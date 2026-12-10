@@ -10,7 +10,7 @@ use crate::access::ScreenId;
 use crate::discovery::{MockDiscovery, Nearby};
 use crate::frame::{Entry, EntryKind, FileState, FinishKind, HostSettings, PenState, QuickButton, Rows, Surface, ThumbFormat, Thumbnail};
 use crate::host::{CompanionHost, HostConfig, HostEvent};
-use crate::limits::{MAX_BUTTON_TEXT_CHARS, MAX_LABEL_CHARS, PAIRING_WINDOW_MS};
+use crate::limits::{MAX_BUTTON_TEXT_CHARS, MAX_LABEL_CHARS, PAIRING_SECRET_BYTES, PAIRING_WINDOW_MS};
 use crate::link::{Delivery, LinkStats};
 use crate::mock::{Knobs, MockLink, MockNet};
 use crate::pairing::SeededEntropy;
@@ -134,7 +134,7 @@ fn mac_hello() -> Frame {
 }
 
 fn offer() -> PairingOffer {
-    PairingOffer { ticket: MAC_TICKET.to_string(), secret: [9; 16] }
+    PairingOffer { ticket: MAC_TICKET.to_string(), secret: [9; PAIRING_SECRET_BYTES] }
 }
 
 impl Rig {
@@ -386,7 +386,7 @@ fn what_the_mac_settled_reaches_the_phone_with_the_pairing() {
 fn a_wrong_secret_is_a_wrong_code_and_nothing_is_kept() {
     let mut duo = Duo::new();
     duo.host.begin_pairing(duo.now).expect("an offer");
-    let forged = PairingOffer { ticket: duo.host.ticket().to_string(), secret: [1; 16] };
+    let forged = PairingOffer { ticket: duo.host.ticket().to_string(), secret: [1; PAIRING_SECRET_BYTES] };
     duo.phone.begin_pairing(duo.now, &forged.to_text()).expect("an offer");
     duo.step(40);
     assert_eq!(duo.phone.view().session, Session::Failed { kind: FailureKind::WrongCode });
@@ -409,7 +409,7 @@ fn the_person_at_the_mac_saying_no_is_declined() {
 #[test]
 fn a_mac_with_no_pairing_open_turns_the_phone_away_and_it_says_the_code_is_no_good_any_more() {
     let mut duo = Duo::new();
-    let stale = PairingOffer { ticket: duo.host.ticket().to_string(), secret: [1; 16] };
+    let stale = PairingOffer { ticket: duo.host.ticket().to_string(), secret: [1; PAIRING_SECRET_BYTES] };
     duo.phone.begin_pairing(duo.now, &stale.to_text()).expect("an offer");
     duo.step(40);
     assert_eq!(duo.phone.view().session, Session::Failed { kind: FailureKind::Expired });
@@ -535,7 +535,7 @@ fn cancelling_a_pairing_with_no_mac_kept_is_an_unpaired_phone_and_the_mac_is_tol
 #[test]
 fn cancelling_a_new_pairing_leaves_the_old_mac_and_looks_for_it_again() {
     let mut rig = Rig::saved();
-    let other = PairingOffer { ticket: "another-macs-ticket".into(), secret: [4; 16] };
+    let other = PairingOffer { ticket: "another-macs-ticket".into(), secret: [4; PAIRING_SECRET_BYTES] };
     rig.phone.begin_pairing(rig.now, &other.to_text()).expect("an offer");
     rig.poll();
     assert_eq!(rig.link.connects(), ["another-macs-ticket"], "the offer's address is dialed");
@@ -549,7 +549,7 @@ fn cancelling_a_new_pairing_leaves_the_old_mac_and_looks_for_it_again() {
 #[test]
 fn cancelling_a_pairing_with_another_mac_brings_back_the_name_of_the_one_the_phone_is_paired_with() {
     let mut rig = Rig::saved();
-    let other = PairingOffer { ticket: "another-macs-ticket".into(), secret: [4; 16] };
+    let other = PairingOffer { ticket: "another-macs-ticket".into(), secret: [4; PAIRING_SECRET_BYTES] };
     rig.phone.begin_pairing(rig.now, &other.to_text()).expect("an offer");
     rig.connect_as(1, &"ee".repeat(16));
     rig.link.frame(1, &Frame::Hello(Hello { role: Role::Host, protocol: 1, min_protocol: 1, app_version: "0.1.0".into(), name: "Other Mac".into(), ticket: String::new() }));
@@ -1601,7 +1601,7 @@ fn a_button_that_does_not_exist_is_not_pressed_even_when_the_mac_serves_the_phon
 #[test]
 fn a_new_pairing_after_a_connection_is_searching_and_not_lost() {
     let mut rig = Rig::active();
-    let other = PairingOffer { ticket: "another-macs-ticket".into(), secret: [4; 16] };
+    let other = PairingOffer { ticket: "another-macs-ticket".into(), secret: [4; PAIRING_SECRET_BYTES] };
     rig.phone.begin_pairing(rig.now, &other.to_text()).expect("an offer");
     rig.poll();
     assert_eq!(rig.session(), Session::Searching { attempt: 1 }, "it is not the old Mac that is lost: a new one is looked for");

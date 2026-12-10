@@ -76,8 +76,8 @@ pub const HELLO_TIMEOUT_MS: u64 = 5_000;
 /// How long a phone may sit between its pairing request and the Mac user's answer.
 pub const CONFIRM_TIMEOUT_MS: u64 = 120_000;
 
-/// The one-time secret of a pairing offer.
-pub const PAIRING_SECRET_BYTES: usize = 16;
+/// The one-time secret of a pairing offer: 256 bits. It is the key of the proof.
+pub const PAIRING_SECRET_BYTES: usize = 32;
 /// How long a pairing offer is valid.
 pub const PAIRING_WINDOW_MS: u64 = 5 * 60_000;
 /// Wrong proofs the open pairing window takes before it closes.

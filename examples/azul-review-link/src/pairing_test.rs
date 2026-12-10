@@ -4,7 +4,9 @@
 
 use super::*;
 
-const SECRET: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const SECRET: [u8; PAIRING_SECRET_BYTES] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+];
 
 fn host_key() -> String {
     "aa".repeat(32)
@@ -22,7 +24,7 @@ fn offer() -> PairingOffer {
 
 #[test]
 fn an_offer_is_written_as_prefix_secret_check_ticket() {
-    assert_eq!(offer().to_text(), "azrv1:000102030405060708090a0b0c0d0e0f:3c32660a:endpointabcdefghij234567");
+    assert_eq!(offer().to_text(), "azrv2:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f:9d37bfc3:endpointabcdefghij234567");
 }
 
 #[test]
@@ -33,18 +35,24 @@ fn an_offer_reads_back_what_was_written_and_ignores_the_white_space_of_a_paste()
 }
 
 #[test]
+fn an_offer_of_the_first_version_with_a_16_byte_secret_is_refused_as_another_version() {
+    let old = "azrv1:000102030405060708090a0b0c0d0e0f:3c32660a:endpointabcdefghij234567";
+    assert_eq!(PairingOffer::parse(old), Err(OfferError::WrongVersion));
+}
+
+#[test]
 fn a_text_that_is_no_offer_says_which_way() {
     let good = offer().to_text();
     assert_eq!(PairingOffer::parse(""), Err(OfferError::NotAnOffer));
     assert_eq!(PairingOffer::parse("hello"), Err(OfferError::NotAnOffer));
-    assert_eq!(PairingOffer::parse("https://example.com/azrv1:x"), Err(OfferError::NotAnOffer));
-    assert_eq!(PairingOffer::parse(&good.replacen("azrv1", "azrv2", 1)), Err(OfferError::WrongVersion));
+    assert_eq!(PairingOffer::parse("https://example.com/azrv2:x"), Err(OfferError::NotAnOffer));
+    assert_eq!(PairingOffer::parse(&good.replacen("azrv2", "azrv3", 1)), Err(OfferError::WrongVersion));
     assert_eq!(PairingOffer::parse(&good.replacen("000102", "0001", 1)), Err(OfferError::BadSecret));
     assert_eq!(PairingOffer::parse(&good.replacen("000102", "00010x", 1)), Err(OfferError::BadSecret));
-    assert_eq!(PairingOffer::parse(&good.replacen("3c32660a", "3c32660b", 1)), Err(OfferError::BadCheck));
+    assert_eq!(PairingOffer::parse(&good.replacen("9d37bfc3", "9d37bfc4", 1)), Err(OfferError::BadCheck));
     assert_eq!(PairingOffer::parse(&good.replacen("endpointabc", "endpointabd", 1)), Err(OfferError::BadCheck));
-    assert_eq!(PairingOffer::parse("azrv1:000102030405060708090a0b0c0d0e0f:3c32660a:"), Err(OfferError::BadTicket));
-    assert_eq!(PairingOffer::parse("azrv1:000102030405060708090a0b0c0d0e0f:3c32660a"), Err(OfferError::NotAnOffer));
+    assert_eq!(PairingOffer::parse("azrv2:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f:9d37bfc3:"), Err(OfferError::BadTicket));
+    assert_eq!(PairingOffer::parse("azrv2:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f:9d37bfc3"), Err(OfferError::NotAnOffer));
 }
 
 #[test]
@@ -72,8 +80,8 @@ fn garbage_never_panics() {
         rng.fill(&mut bytes).expect("a seeded source gives bytes");
         let text = String::from_utf8_lossy(&bytes).to_string();
         let _ = PairingOffer::parse(&text);
-        let _ = PairingOffer::parse(&format!("azrv1:{text}"));
-        let _ = PairingOffer::parse(&format!("azrv1:000102030405060708090a0b0c0d0e0f:{text}"));
+        let _ = PairingOffer::parse(&format!("azrv2:{text}"));
+        let _ = PairingOffer::parse(&format!("azrv2:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f:{text}"));
     }
 }
 
@@ -97,7 +105,7 @@ fn every_error_says_in_words_what_to_do() {
 #[test]
 fn the_proof_is_the_hmac_of_the_domain_and_both_keys() {
     let hex: String = proof(&SECRET, &host_key(), &phone_key()).iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, "8e13e51fbb3ecb01b861485a88920aa3852fbddcf9e294b0be20965fbc086fc2");
+    assert_eq!(hex, "4283e6bfdf8bb7a193a125e28134fd8b4199ff96046849dec5cab4fb66d2536f");
 }
 
 #[test]
@@ -105,7 +113,7 @@ fn the_proof_is_good_for_this_secret_this_mac_and_this_phone_only() {
     let good = proof(&SECRET, &host_key(), &phone_key());
     assert!(verify_proof(&SECRET, &host_key(), &phone_key(), &good));
     let mut other_secret = SECRET;
-    other_secret[15] ^= 1;
+    other_secret[PAIRING_SECRET_BYTES - 1] ^= 1;
     assert!(!verify_proof(&other_secret, &host_key(), &phone_key(), &good));
     assert!(!verify_proof(&SECRET, &"ab".repeat(32), &phone_key(), &good), "another Mac");
     assert!(!verify_proof(&SECRET, &host_key(), &"bc".repeat(32), &good), "another phone replaying it");
@@ -138,7 +146,7 @@ fn a_key_that_runs_into_the_next_does_not_make_another_proof_valid() {
 
 #[test]
 fn the_code_is_the_first_four_bytes_of_a_hash_of_the_secret_and_both_keys_in_six_digits() {
-    assert_eq!(confirmation_code(&SECRET, &host_key(), &phone_key()), 656_503);
+    assert_eq!(confirmation_code(&SECRET, &host_key(), &phone_key()), 782_871);
 }
 
 #[test]
@@ -211,7 +219,7 @@ fn the_seeded_randomness_repeats_for_a_seed_and_differs_between_seeds() {
 }
 
 #[test]
-fn a_secret_is_sixteen_bytes() {
+fn a_secret_is_thirty_two_bytes() {
     assert_eq!(new_secret(&mut SeededEntropy(3)).expect("seeded").len(), PAIRING_SECRET_BYTES);
     assert_ne!(new_secret(&mut SeededEntropy(3)).expect("seeded"), new_secret(&mut SeededEntropy(4)).expect("seeded"));
 }
@@ -232,6 +240,6 @@ fn a_ticket_is_letters_digits_dashes_and_underscores_and_not_longer_than_any_tic
 #[test]
 fn the_sample_offer_in_the_simulators_instructions_is_a_good_offer() {
     // RUN.txt of the simulator tells the user to copy this line and paste it with "Paste pairing code"
-    let sample = "azrv1:01010101010101010101010101010101:61a8c0b3:sim-demo-ticket";
+    let sample = "azrv2:0101010101010101010101010101010101010101010101010101010101010101:cc7cb613:sim-demo-ticket";
     assert_eq!(PairingOffer::parse(sample), Ok(PairingOffer { ticket: "sim-demo-ticket".into(), secret: [1; PAIRING_SECRET_BYTES] }));
 }

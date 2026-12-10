@@ -137,7 +137,7 @@ fn a_mac_that_is_not_running_is_not_found_and_a_declined_pairing_says_so() {
 fn a_pairing_text_that_is_no_offer_is_refused_and_a_good_one_starts_the_search() {
     let (mut phone, _, _) = phone();
     assert!(phone.begin_pairing(0, "hello").is_err());
-    let offer = PairingOffer { ticket: "endpointabc".into(), secret: [1; 16] }.to_text();
+    let offer = PairingOffer { ticket: "endpointabc".into(), secret: [1; azul_review_link::limits::PAIRING_SECRET_BYTES] }.to_text();
     assert!(phone.begin_pairing(0, &offer).is_ok());
     assert!(matches!(phone.view().session, Session::Searching { .. }));
 }

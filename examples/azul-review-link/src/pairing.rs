@@ -1,4 +1,4 @@
-//! The pairing's arithmetic. The Mac makes an OFFER (its dialing ticket and a one-time 16-byte secret) and shows it
+//! The pairing's arithmetic. The Mac makes an OFFER (its dialing ticket and a one-time 32-byte secret) and shows it
 //! as a QR code, or hands it to the phone in a file while the phone is on the cable. The phone dials the ticket and
 //! PROVES it knows the secret (an HMAC-SHA256 over both keys: it cannot be replayed by another key); both sides
 //! work out the same six-digit CODE (SHA-256 over the secret and both keys) and show it, and the person at the Mac
@@ -8,7 +8,7 @@
 //! `azul-crypto`. A pairing starts only with random bytes from the operating system: when it gives none, there is no
 //! secret and no key, and the caller says so (no weaker source takes its place).
 //!
-//! The text of an offer is `azrv1:<32 hex secret>:<8 hex check>:<ticket>`; the check catches a pasted text that was
+//! The text of an offer is `azrv2:<64 hex secret>:<8 hex check>:<ticket>`; the check catches a pasted text that was
 //! cut or mistyped (a QR code has its own error correction). The keys are the transports' authenticated ids, lowercase
 //! hex, as `Link` reports them.
 
@@ -20,7 +20,7 @@ use azul_crypto::rng::{OsRng, Rng};
 use crate::limits::{MAX_TICKET_BYTES, PAIRING_SECRET_BYTES};
 
 /// The first part of an offer's text.
-pub const OFFER_PREFIX: &str = "azrv1";
+pub const OFFER_PREFIX: &str = "azrv2";
 
 /// What a QR code or the cable file carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +38,7 @@ pub enum OfferError {
     NotAnOffer,
     /// An offer of a version this build does not know: update the companion or AzReview.
     WrongVersion,
-    /// The secret is not 32 hex characters.
+    /// The secret is not 64 hex characters.
     BadSecret,
     /// The check does not fit the rest: the text was cut or changed.
     BadCheck,

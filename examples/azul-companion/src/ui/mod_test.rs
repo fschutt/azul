@@ -562,7 +562,7 @@ fn a_cancelled_gesture_ends_at_the_mac_and_the_hint_can_be_dismissed() {
 // ---- pasting the pairing code
 
 fn offer_text() -> String {
-    azul_review_link::pairing::PairingOffer { ticket: "t-1".into(), secret: [3; 16] }.to_text()
+    azul_review_link::pairing::PairingOffer { ticket: "t-1".into(), secret: [3; azul_review_link::limits::PAIRING_SECRET_BYTES] }.to_text()
 }
 
 fn toast_key(root: &Root) -> Option<&str> {
