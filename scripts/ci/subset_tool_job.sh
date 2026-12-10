@@ -5,8 +5,8 @@
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/subset_tool_job.sh' --artifacts $'subset-out/*.txt\nsubset-out/**/*'
 #
 # Steps (SUBSET_ONLY names them, comma separated; none named = all of them):
-#   tests     every test of azul-doc (the generators, the subset filter, `codegen --subset`, the lists of api.json), or only the ones
-#             whose name has $SUBSET_TEST_FILTER in it
+#   tests     the tests of the subset tool (the filter, `codegen --subset`, the lists of api.json): those with `subset` in their name,
+#             or every test of azul-doc with SUBSET_FULL=1
 #   cli       `azul-doc subset list | check --all | print sync ...`
 #   codegen   `azul-doc codegen --subset sync --out subset-out/codegen`, then the C header through the C compiler
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the script is 0
@@ -36,8 +36,10 @@ run() {
 }
 
 tests() {
-  # SUBSET_TEST_FILTER=subset runs the tests of the subset tool only (minutes); without it the whole azul-doc suite runs (about 45 minutes)
-  cargo test -p azul-doc --bins --no-fail-fast ${SUBSET_TEST_FILTER:+"$SUBSET_TEST_FILTER"} 2>&1 | tee "$out/tests.txt"
+  # The tests of the subset tool only (minutes). SUBSET_FULL=1 runs the whole azul-doc suite (about 45 minutes): once, before a landing.
+  local filter=subset
+  [ "${SUBSET_FULL:-}" = 1 ] && filter=
+  cargo test -p azul-doc --bins --no-fail-fast ${filter:+"$filter"} 2>&1 | tee "$out/tests.txt"
   return "${PIPESTATUS[0]}"
 }
 run tests tests
