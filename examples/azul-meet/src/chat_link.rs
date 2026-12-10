@@ -194,6 +194,7 @@ pub(crate) fn announce_job(
         on_result: on_chat_announced,
         session,
         chat: None,
+        build: None,
     }
 }
 
@@ -217,6 +218,7 @@ pub(crate) fn leave_job(worker: &str, room: &str, node: &str, me: &crypto::Ident
         on_result: on_chat_left,
         session: 0,
         chat: None,
+        build: None,
     }
 }
 

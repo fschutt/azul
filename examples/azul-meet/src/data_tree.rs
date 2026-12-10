@@ -420,8 +420,12 @@ pub(crate) fn chat_jobs(s: &mut MeetState) -> Vec<HttpJob> {
         } else {
             CHAT_IDLE_SYNC_MS
         };
-        if let Some(call) = chat.next_call(me, now, every) {
-            jobs.push(HttpJob::chat(chat, me, call, now));
+        // A new room key is sealed to every member on the Thread that sends it, not here: this
+        // is the timer of the window (CRYPTO-43c).
+        match chat.next_work(me, now, every, true) {
+            Some(chatroom::Work::Call(call)) => jobs.push(HttpJob::chat(chat, me, call, now)),
+            Some(chatroom::Work::Key(job)) => jobs.push(HttpJob::chat_key(chat, me, job, now)),
+            None => {}
         }
     }
     jobs

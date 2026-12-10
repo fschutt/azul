@@ -347,6 +347,46 @@ impl fmt::Debug for Identity {
     }
 }
 
+/// The headers of a signed request: device, time, signature (CRYPTO.md section 11).
+fn signed_headers(
+    device: &str,
+    sign: &Ed25519Pair,
+    method: &str,
+    path: &str,
+    ts: u64,
+    body: &[u8],
+) -> [(&'static str, String); 3] {
+    [
+        ("x-azmeet-device", device.to_string()),
+        ("x-azmeet-ts", ts.to_string()),
+        (
+            "x-azmeet-sig",
+            hex(&sign.sign(request_input(method, path, ts, body).as_bytes())),
+        ),
+    ]
+}
+
+/// The part of an [`Identity`] that signs requests (see [`Identity::request_signer`]): it makes
+/// the same headers, and it can move to another thread.
+pub struct RequestSigner {
+    device: String,
+    sign: Ed25519Pair,
+}
+
+impl fmt::Debug for RequestSigner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RequestSigner({})", self.device)
+    }
+}
+
+impl RequestSigner {
+    /// The headers of a signed request (CRYPTO.md section 11): device, time, signature.
+    #[must_use]
+    pub fn headers(&self, method: &str, path: &str, ts: u64, body: &[u8]) -> [(&'static str, String); 3] {
+        signed_headers(&self.device, &self.sign, method, path, ts, body)
+    }
+}
+
 /// The JSON a seed is kept in.
 #[derive(Serialize, Deserialize)]
 struct StoredIdentity {
@@ -482,14 +522,18 @@ impl Identity {
         ts: u64,
         body: &[u8],
     ) -> [(&'static str, String); 3] {
-        [
-            ("x-azmeet-device", self.device.clone()),
-            ("x-azmeet-ts", ts.to_string()),
-            (
-                "x-azmeet-sig",
-                self.sign(&request_input(method, path, ts, body)),
-            ),
-        ]
+        signed_headers(&self.device, &self.sign, method, path, ts, body)
+    }
+
+    /// What signs this device's requests, and nothing else: the device id and the Ed25519 key. A
+    /// request that is made on another thread (a room key sealed for 100 members) is signed there
+    /// with it, because the identity itself stays with the window.
+    #[must_use]
+    pub fn request_signer(&self) -> RequestSigner {
+        RequestSigner {
+            device: self.device.clone(),
+            sign: ed25519_from_seed(&self.sign.seed()),
+        }
     }
 
     /// The seed as the keyring (or an identity file) keeps it: version 1 of the file, 94 bytes.
