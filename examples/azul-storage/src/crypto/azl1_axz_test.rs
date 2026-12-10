@@ -246,26 +246,3 @@ fn another_key_does_not_open_an_axz_object() {
         Err(CryptoError::KeyMismatch)
     ));
 }
-
-// TEMPORARY: prints the vector. Removed once it is in the tests.
-fn hex_of(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[test]
-#[ignore]
-fn print_vectors() {
-    let drive = DriveKey::from_bytes([0x42; 32]);
-    let id = ObjectId([0x17; 16]);
-    let plain: Vec<u8> = (0..300usize).map(|i| (i * 7 % 251) as u8).collect();
-    let options = WriteOptions {
-        segment_size: 1024,
-        compression: Compression::Never,
-    };
-    let (object, _) = encrypt_in(Layout::Legacy, &plain, id, &drive, &options).unwrap();
-    let used = object[..HEADER_LEN].iter().rposition(|b| *b != 0).unwrap() + 1;
-    println!("VEC azl1.legacy.len {}", object.len());
-    println!("VEC azl1.legacy.header {}", hex_of(&object[..used]));
-    println!("VEC azl1.legacy.rest {}", hex_of(&object[HEADER_LEN..]));
-    println!("VEC azl1.drive_key_id {}", hex_of(&drive.id().0));
-}

@@ -208,6 +208,25 @@ def _self_test_files():
         raise AssertionError("a vault file opened for another drive")
 
 
+# Two files the Rust side wrote (azul-storage, crypto/blob_axz_test.rs): the key is 32 times 0x42, the
+# drive is "d_1", the plaintext is {"grants":[],"tokens":["t1"]}. The first is of the form before the
+# AZX header, the second of the form with it.
+RUST_KEY_TEXT = base64.urlsafe_b64encode(bytes([0x42]) * 32).decode().rstrip("=")
+RUST_FILE_OLD = bytes.fromhex(
+    "415a4231242424242424242424242424242424242424242424242424de7cb0170f4a38d58015646722aa79a55994e0c9"
+    "5e252fbf5550c41016ffa19fd75ca5f5a9a740f0c5833351ba")
+RUST_FILE_NEW = bytes.fromhex(
+    "415a58050100033c55c5961b1031cda00ce64990c592a500242424242424242424242424242424242424242424242424"
+    "de7cb0170f4a38d58015646722aa79a55994e0c95e252fbf5550c4101660dd952c808001b823db3945216f5466")
+
+
+def _self_test_rust_files():
+    """The two files the Rust side wrote open here."""
+    for data in (RUST_FILE_OLD, RUST_FILE_NEW):
+        assert open_sealed(RUST_KEY_TEXT, "d_1", data) == {"grants": [], "tokens": ["t1"]}
+    assert len(RUST_FILE_NEW) == len(RUST_FILE_OLD) + 20
+
+
 def _self_test():
     # draft-irtf-cfrg-xchacha-03, appendix A.3.1.
     key = bytes.fromhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
@@ -235,6 +254,7 @@ def _self_test():
     else:
         raise AssertionError("a changed text opened")
     _self_test_files()
+    _self_test_rust_files()
     print("azlin_vault: the XChaCha20-Poly1305 test vector opens, a changed text does not; "
           "a vault file of both forms opens")
 

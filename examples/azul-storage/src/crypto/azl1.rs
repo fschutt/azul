@@ -2217,3 +2217,6 @@ mod hostile_headers {
 #[cfg(test)]
 #[path = "azl1_axz_test.rs"]
 mod azl1_axz_test;
+#[cfg(test)]
+#[path = "azl1_legacy_vector_test.rs"]
+mod azl1_legacy_vector_test;

@@ -88,17 +88,43 @@ fn a_changed_or_cut_new_file_does_not_open() {
     }
 }
 
-// TEMPORARY: prints the vectors. Removed once they are in the tests.
-fn hex_of(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// What the key `[0x42; 32]`, the nonce `[0x24; 24]` and the context `azcloud-kit/period-vault|d_1`
+/// seal this plaintext to: the old form (magic `AZB1`), as the code before the AZX header wrote it.
+const GOLDEN_PLAIN: &[u8] = br#"{"grants":[],"tokens":["t1"]}"#;
+
+const GOLDEN_LEGACY: &str = concat!(
+    "415a4231242424242424242424242424242424242424242424242424de7cb0170f4a38d58015646722aa79a55994e0c9",
+    "5e252fbf5550c41016ffa19fd75ca5f5a9a740f0c5833351ba",
+);
+
+/// The same with the AZX header: the new form.
+
+const GOLDEN_AXZ: &str = concat!(
+    "415a58050100033c55c5961b1031cda00ce64990c592a500242424242424242424242424242424242424242424242424",
+    "de7cb0170f4a38d58015646722aa79a55994e0c95e252fbf5550c4101660dd952c808001b823db3945216f5466",
+);
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
 }
 
 #[test]
-#[ignore]
-fn print_vectors() {
-    let plain = br#"{"grants":[],"tokens":["t1"]}"#;
-    let old = seal_legacy(&KEY, "azcloud-kit/period-vault|d_1", plain, &NONCE).unwrap();
-    let new = seal_with_nonce(&KEY, "azcloud-kit/period-vault|d_1", plain, &NONCE).unwrap();
-    println!("VEC blob.legacy {}", hex_of(&old));
-    println!("VEC blob.axz {}", hex_of(&new));
+fn the_golden_file_of_the_old_form_opens_and_is_what_the_old_writer_wrote() {
+    let old = unhex(GOLDEN_LEGACY);
+    assert_eq!(&old[..4], b"AZB1");
+    assert_eq!(open(&KEY, CONTEXT_GOLDEN, &old).unwrap().as_slice(), GOLDEN_PLAIN);
+    assert_eq!(seal_legacy(&KEY, CONTEXT_GOLDEN, GOLDEN_PLAIN, &NONCE).unwrap(), old);
 }
+
+#[test]
+fn the_golden_file_of_the_new_form_opens_and_is_what_the_writer_writes() {
+    let new = unhex(GOLDEN_AXZ);
+    assert_eq!(&new[..4], b"AZX\x05");
+    assert_eq!(open(&KEY, CONTEXT_GOLDEN, &new).unwrap().as_slice(), GOLDEN_PLAIN);
+    assert_eq!(seal_with_nonce(&KEY, CONTEXT_GOLDEN, GOLDEN_PLAIN, &NONCE).unwrap(), new);
+    assert_eq!(new.len(), unhex(GOLDEN_LEGACY).len() + 20);
+}
+
+const CONTEXT_GOLDEN: &str = "azcloud-kit/period-vault|d_1";

@@ -100,17 +100,40 @@ fn the_header_is_part_of_what_is_authenticated() {
     assert!(key.open(CONTEXT, &sealed[..40]).is_err());
 }
 
-// TEMPORARY: prints the vectors. Removed once they are in the tests.
-fn hex_of(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// What the drive key `[0x42; 32]`, the nonce `[0x24; 24]` and the context `.azlin/meta/manifest`
+/// seal `Holiday photos` to: the old form (magic `AZM1`), as the code before the AZX header wrote it.
+const GOLDEN_LEGACY: &str = concat!(
+    "415a4d3107ee00a58fd249cc8f0a03616e0f424324242424242424242424242424242424242424242424242425b842fd",
+    "c3f98d9f12cf8d897f2bcaa264fdf89393d92c94f5a2d7256569",
+);
+
+/// The same with the AZX header: the new form.
+const GOLDEN_AXZ: &str = concat!(
+    "415a580401000307ee00a58fd249cc8f0a03616e0f424300242424242424242424242424242424242424242424242424",
+    "25b842fdc3f98d9f12cf8d897f2b4ceafd21a117b0594d9b1b442eedba86",
+);
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
 }
 
 #[test]
-#[ignore]
-fn print_vectors() {
+fn the_golden_object_of_the_old_form_opens_and_is_what_the_old_writer_wrote() {
     let key = key();
-    let old = seal_legacy(&key, CONTEXT, b"Holiday photos", &NONCE).unwrap();
-    let new = seal_with_nonce(&key, CONTEXT, b"Holiday photos", &NONCE).unwrap();
-    println!("VEC meta.legacy {}", hex_of(&old));
-    println!("VEC meta.axz {}", hex_of(&new));
+    let old = unhex(GOLDEN_LEGACY);
+    assert_eq!(&old[..4], b"AZM1");
+    assert_eq!(key.open(CONTEXT, &old).unwrap().as_slice(), b"Holiday photos");
+    assert_eq!(seal_legacy(&key, CONTEXT, b"Holiday photos", &NONCE).unwrap(), old);
+}
+
+#[test]
+fn the_golden_object_of_the_new_form_opens_and_is_what_the_writer_writes() {
+    let key = key();
+    let new = unhex(GOLDEN_AXZ);
+    assert_eq!(&new[..4], b"AZX\x04");
+    assert_eq!(key.open(CONTEXT, &new).unwrap().as_slice(), b"Holiday photos");
+    assert_eq!(seal_with_nonce(&key, CONTEXT, b"Holiday photos", &NONCE).unwrap(), new);
+    assert_eq!(new.len(), unhex(GOLDEN_LEGACY).len() + 4);
 }
