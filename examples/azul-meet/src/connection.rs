@@ -392,6 +392,13 @@ pub(crate) fn rebind_endpoint(s: &mut MeetState, relay: Relay) {
     }
 }
 
+/// A service that answers makes the line "No meetings service is set" out of date: it goes. Another notice stays.
+pub(crate) fn forget_no_server_notice(notice: &mut Text) {
+    if *notice == no_server_notice() {
+        *notice = Text::default();
+    }
+}
+
 /// The answer to a meeting server check: the line under the field says whether it answers, and a
 /// server that answers is remembered in `meet/settings.json` (`flush_files`).
 pub(crate) extern "C" fn on_health(data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
@@ -419,6 +426,7 @@ pub(crate) extern "C" fn on_health(data: RefAny, mut info: CallbackInfo, result:
     room.server_ok = true;
     room.server_status = Text::key("azmeet-server-answers");
     let worker = room.worker.clone();
+    forget_no_server_notice(&mut s.notice);
     remember(s, |prefs| prefs.server = Some(worker));
     save_prefs(s, &mut info);
     Update::RefreshDom

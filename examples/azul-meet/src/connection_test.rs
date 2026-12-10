@@ -93,3 +93,36 @@ fn an_endpoint_with_a_connection_is_in_use_and_one_without_is_not() {
     s.chat_pending.push((1, "peer".to_string()));
     assert!(endpoint_in_use(&s));
 }
+
+#[test]
+fn a_service_that_answers_takes_the_no_service_notice_away_and_no_other() {
+    let mut notice = crate::data_tree::no_server_notice();
+    forget_no_server_notice(&mut notice);
+    assert!(notice.is_empty(), "the line that said no service is set is gone once one answers");
+    let mut other = Text::key("azmeet-timed-out");
+    forget_no_server_notice(&mut other);
+    assert_eq!(other, Text::key("azmeet-timed-out"), "another notice stays");
+}
+
+#[test]
+fn a_second_connection_of_a_peer_that_has_one_is_a_duplicate_in_the_call_and_while_it_waits() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Pia", make_kit());
+    assert!(!crate::has_another_connection(&s, 1, "node-ada"), "a peer with no connection has no other");
+
+    s.pending.push(crate::Pending { handle: 1, node_id: String::from("node-ada"), polls: 0, held: Vec::new() });
+    assert!(!crate::has_another_connection(&s, 1, "node-ada"), "the one that waits is not its own duplicate");
+    assert!(crate::has_another_connection(&s, 2, "node-ada"), "a second connection while the first waits for the announcement");
+    assert!(!crate::has_another_connection(&s, 2, "node-ben"), "another peer's connection is none");
+
+    s.pending.clear();
+    s.remotes.push(crate::Remote::new(1, String::from("node-ada")));
+    assert!(crate::has_another_connection(&s, 2, "node-ada"), "a second connection of a peer in the call");
+    assert!(!crate::has_another_connection(&s, 1, "node-ada"), "the one in the call is not its own duplicate");
+
+    s.pending.push(crate::Pending { handle: 2, node_id: String::from("node-ada"), polls: 0, held: Vec::new() });
+    s.pending.push(crate::Pending { handle: 3, node_id: String::from("node-ben"), polls: 0, held: Vec::new() });
+    crate::settle_pending(&mut s);
+    assert_eq!(s.remotes.len(), 1, "the call lists Ada once: her second connection does not join");
+    assert!(s.pending.iter().all(|p| p.node_id != "node-ada"), "and it does not wait on");
+}

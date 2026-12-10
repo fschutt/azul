@@ -2077,6 +2077,10 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
                 );
                 return false;
             }
+            if has_another_connection(s, event.peer, &node_id) {
+                refuse_second_connection(s, event.peer, &node_id);
+                return false;
+            }
             if !peer_announced(s, &node_id) {
                 // Its signed announcement has not been read here yet: nothing goes to it, nothing
                 // it sends is taken, until a read of the peers list confirms it (CRYPTO.md 10).
@@ -2194,6 +2198,27 @@ fn peer_announced(s: &MeetState, node_id: &str) -> bool {
         .is_some_and(|room| room.peers.iter().any(|p| p.node_id == node_id))
 }
 
+/// Whether the peer `node_id` has another connection than `handle`, in the call or waiting for its announcement. A second one is a
+/// duplicate: a peer that was dialed again while its first connection waited for the announcement was listed twice for the whole call,
+/// with a tile each, and got its media twice.
+fn has_another_connection(s: &MeetState, handle: u64, node_id: &str) -> bool {
+    s.remotes.iter().any(|r| r.node_id == node_id && r.handle != handle)
+        || s.pending.iter().any(|p| p.node_id == node_id && p.handle != handle)
+}
+
+/// A second connection of a peer that has one: this side closes it and keeps the first. The peer's own side closes the same one, as the
+/// first it saw is the first this side saw.
+fn refuse_second_connection(s: &MeetState, handle: u64, node_id: &str) {
+    eprintln!(
+        "[azmeet] {}: a second connection of {} is closed",
+        s.name,
+        short_id(node_id)
+    );
+    if let Some(endpoint) = s.endpoint.as_ref() {
+        endpoint.disconnect(handle);
+    }
+}
+
 /// The peer `node_id` behind connection `handle` is in the call: its state, what this side codes,
 /// and a new report for everyone.
 fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
@@ -2222,6 +2247,10 @@ fn settle_pending(s: &mut MeetState) -> bool {
     let pending = std::mem::take(&mut s.pending);
     let mut changed = false;
     for mut p in pending {
+        if has_another_connection(s, p.handle, &p.node_id) {
+            refuse_second_connection(s, p.handle, &p.node_id);
+            continue;
+        }
         if peer_announced(s, &p.node_id) {
             changed |= accept_peer(s, p.handle, p.node_id);
             for bytes in std::mem::take(&mut p.held) {

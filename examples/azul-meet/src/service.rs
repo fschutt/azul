@@ -866,6 +866,8 @@ pub(crate) extern "C" fn on_peers(data: RefAny, _info: CallbackInfo, result: Ref
                 .iter()
                 .map(|r| r.node_id.clone())
                 .chain(s.chat_conns.iter().map(|c| c.node_id.clone()))
+                // a connection that waits for the peer's announcement is not dialed again: the second one was a duplicate
+                .chain(s.pending.iter().map(|p| p.node_id.clone()))
                 .collect();
             let dialable: Vec<PeerRecord> = listed.iter().chain(&chat_only).cloned().collect();
             let plan =

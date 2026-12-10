@@ -603,6 +603,10 @@ pub(crate) const SECTION_TITLE: &str = "font-size: 0.75rem; font-weight: bold; c
 const STAT_LINE: &str = "font-size: 0.75rem; padding: 1px 0px; min-width: 0px;";
 /// A row of controls.
 pub(crate) const ROW: &str = "display: flex; flex-direction: row; align-items: center; min-width: 0px;";
+/// A field of a settings row (and of the waiting room's card): as wide as its place up to a comfortable length. A phone stacks the
+/// row's label over its control and shrink-wraps the control, so a field was as wide as what it held ("Guest" in a box of five
+/// letters, the service's address cut at its last character).
+pub(crate) const FIELD_WIDTH: &str = "width: 100%; max-width: 480px; box-sizing: border-box; min-width: 0px;";
 /// A field that fills its row from a zero basis, so its width never follows what is typed.
 pub(crate) const ROW_FIELD: &str = "flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-width: 0px; \
                          margin-right: 6px;";
@@ -1869,6 +1873,7 @@ fn name_field(name: &str, data: &RefAny, actions: &Actions) -> Dom {
         .with_on_text_input(data.clone(), actions.name_text)
         .with_on_focus_lost(data.clone(), actions.name_blur)
         .dom()
+        .with_css(FIELD_WIDTH)
         .with_id(ids::NAME)
 }
 
@@ -2301,7 +2306,7 @@ fn connection_server(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom 
         .dom()
         .with_css(ROW_FIELD)
         .with_id(ids::SERVER);
-    let mut row = Dom::create_div().with_css(ROW).with_child(field);
+    let mut row = Dom::create_div().with_css(format!("{ROW} width: 100%;").as_str()).with_child(field);
     if !s.server_ok && !s.server_unset {
         row = row.with_child(
             Button::create(label("azmeet-retry"))
@@ -2317,7 +2322,7 @@ fn connection_server(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom 
         format!("margin-top: 4px; {PROBLEM_LINE}")
     };
     Dom::create_div()
-        .with_css("display: flex; flex-direction: column; min-width: 0px;")
+        .with_css(format!("display: flex; flex-direction: column; {FIELD_WIDTH}").as_str())
         .with_child(row)
         .with_child(text(&s.server_status, &status))
 }
@@ -2340,7 +2345,7 @@ pub(crate) fn relay_labels() -> Vec<String> {
 /// The relay: n0's, Azlin's or a company's own, with the company relay's field under the
 /// choice. Only the relay in use while it cannot be changed.
 fn relay_row(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom {
-    let column = Dom::create_div().with_css("display: flex; flex-direction: column; min-width: 0px;");
+    let column = Dom::create_div().with_css(format!("display: flex; flex-direction: column; {FIELD_WIDTH}").as_str());
     if !s.server_editable {
         return column.with_child(text(&s.relay_shown, "font-size: 0.8125rem;"));
     }
