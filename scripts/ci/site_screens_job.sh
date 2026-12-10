@@ -14,6 +14,9 @@
 # the first picture of each platform and prints the HTML and the accessibility tree of the window into the logs of the
 # scenes (site-screens-work/shots/<app>/<platform>.log). It packs nothing.
 #
+# The hero pictures (scripts/site_screens.toml, [[hero]]) are made after the pictures of the apps, into $SITE_SCREENS_OUT/heroes. A try of
+# them alone is SITE_SCREENS_ONLY=heroes: it runs the scenes the heroes are composed from and nothing else.
+#
 # For a try with a few scenes, set SITE_SCREENS_ONLY (for example docs,sheets/desktop,present/mobile-2) and
 # SITE_SCREENS_JOBS (scenes at the same time). The result of such a run is not for the site.
 # SITE_SCREENS_DUMP=end (or steps) prints the HTML and the accessibility tree of the window into each log, before the
@@ -105,4 +108,10 @@ python3 scripts/site_screens.py pack "$WORK/shots" "$OUT"
 # It is not part of the site.
 python3 scripts/site_screens.py contact "$OUT" "$WORK/contact"
 phase pack
+# The hero pictures of the products: a desktop window and a phone, composed from the pictures of the scenes. They land in $OUT/heroes, which
+# rides in the same artifact. A partial run makes them only when it names `heroes`.
+if [ -z "${SITE_SCREENS_ONLY:-}" ] || [[ ",$SITE_SCREENS_ONLY," == *",heroes,"* ]]; then
+  python3 scripts/site_screens.py heroes "$WORK/shots" "$OUT/heroes"
+  phase heroes
+fi
 du -ab "$OUT" | sort -k2
