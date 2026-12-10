@@ -6,11 +6,17 @@
 //! distrusted some), the Azlin Bridge the set of its config. Without them the Mozilla roots
 //! apply. An account's extra certificate (a test server's) is trusted on top of either.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
+use lettre::transport::smtp::client::TlsParameters;
 use rustls::client::Resumption;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
-use rustls_rustcrypto::kx_memory::{RememberingSessions, KX_HINT_LIFETIME};
+use rustls_rustcrypto::kx_memory::{Notice, RememberingSessions, KX_HINT_LIFETIME};
 
 /// How many hosts a [`TlsMemory`] remembers the key exchange group of: the IMAP, SMTP and
 /// submission servers of one account.
@@ -29,9 +35,22 @@ pub const TLS_MEMORY_HOSTS: usize = 64;
 /// roots it is given, also after the user distrusted a root. It is bounded
 /// ([`TLS_MEMORY_HOSTS`]) and forgets a host after 24 hours. A copy shares the memory. There is no
 /// global memory: the account object that makes connections owns one.
-#[derive(Debug, Clone)]
+///
+/// Signed-in submission goes through lettre, which builds its own rustls configuration and takes
+/// no store. For it the memory keeps the lettre parameters of each outgoing server
+/// ([`TlsMemory::submission_parameters`]), built once for the roots they were made for.
+#[derive(Clone)]
 pub struct TlsMemory {
     sessions: Arc<RememberingSessions>,
+    submission: Arc<Mutex<Vec<Submission>>>,
+}
+
+/// The lettre parameters of one outgoing server, and what they were made from.
+struct Submission {
+    host: String,
+    roots: Option<Vec<String>>,
+    extra_ca: Option<Vec<u8>>,
+    parameters: TlsParameters,
 }
 
 impl TlsMemory {
@@ -45,7 +64,10 @@ impl TlsMemory {
     #[must_use]
     pub fn with_lifetime(lifetime: Duration) -> Self {
         Self {
-            sessions: Arc::new(RememberingSessions::kx_only(TLS_MEMORY_HOSTS, lifetime)),
+            sessions: Arc::new(
+                RememberingSessions::kx_only(TLS_MEMORY_HOSTS, lifetime).with_notice(Arc::new(say)),
+            ),
+            submission: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -53,6 +75,83 @@ impl TlsMemory {
     #[must_use]
     pub fn hosts(&self) -> usize {
         self.sessions.memory().hosts()
+    }
+
+    /// How many outgoing servers it keeps lettre parameters for now.
+    #[must_use]
+    pub fn submission_hosts(&self) -> usize {
+        self.submission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// The lettre parameters for the outgoing server `host`: the ones made before for the same
+    /// `roots` and `extra_ca` (the bytes of the extra certificate), else those `build` makes,
+    /// kept for the next send. A server with other roots than before gets new parameters, and the
+    /// old ones are dropped with their sessions: a connection is never resumed under roots it
+    /// was not verified with.
+    ///
+    /// # Errors
+    ///
+    /// What `build` returns.
+    pub fn submission_parameters(
+        &self,
+        host: &str,
+        roots: Option<&[String]>,
+        extra_ca: Option<&[u8]>,
+        build: impl FnOnce() -> Result<TlsParameters, String>,
+    ) -> Result<TlsParameters, String> {
+        let mut kept = self.submission.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = kept.iter().find(|s| {
+            s.host == host && s.roots.as_deref() == roots && s.extra_ca.as_deref() == extra_ca
+        }) {
+            return Ok(found.parameters.clone());
+        }
+        let parameters = build()?;
+        kept.retain(|s| s.host != host);
+        if kept.len() >= TLS_MEMORY_HOSTS {
+            let forgotten = kept.remove(0);
+            eprintln!(
+                "[azmail][tls] the memory of the outgoing servers is full ({TLS_MEMORY_HOSTS} \
+                 hosts); {} is forgotten to make room, and is offered the strongest group first \
+                 again",
+                forgotten.host
+            );
+        }
+        kept.push(Submission {
+            host: host.to_string(),
+            roots: roots.map(<[String]>::to_vec),
+            extra_ca: extra_ca.map(<[u8]>::to_vec),
+            parameters: parameters.clone(),
+        });
+        drop(kept);
+        Ok(parameters)
+    }
+}
+
+/// What the memory says when it is full: said once by the memory itself.
+fn say(notice: &Notice) {
+    // `Notice` may get more variants: what this client does not know it does not say.
+    let Notice::Full {
+        capacity,
+        forgotten,
+    } = notice
+    else {
+        return;
+    };
+    eprintln!(
+        "[azmail][tls] the key exchange memory of the mail connections is full ({capacity} hosts); \
+         {forgotten} is forgotten to make room, and is offered the strongest group first again \
+         (one extra round trip if it knows another)"
+    );
+}
+
+impl fmt::Debug for TlsMemory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TlsMemory")
+            .field("hosts", &self.hosts())
+            .finish_non_exhaustive()
     }
 }
 
