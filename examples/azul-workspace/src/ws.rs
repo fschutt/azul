@@ -297,6 +297,8 @@ impl Drafts {
             Field::VmAddress => &mut self.vm_address,
             Field::Drive(field) => {
                 self.drive.set(*field, text);
+                return;
+            }
             Field::Buy(field) => {
                 self.buy.set(*field, text);
                 return;
