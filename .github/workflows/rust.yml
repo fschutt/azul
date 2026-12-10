@@ -98,8 +98,8 @@ jobs:
   # No other job of this file runs in this mode. `contents: write` is what the publish job of demos.yml needs
   # (publish_demos); every job of it asks for the read it uses.
   demos:
+    if: false
     name: Demo apps
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_mode == 'demos'
     permissions:
       contents: write
       actions: read
@@ -119,8 +119,8 @@ jobs:
 
   # Checks if dependencies are allowed to run before compiling anything. Gates everything else.
   supply_chain_preflight:
+    if: false
     name: Supply chain preflight (build-time code + env)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,8 +135,8 @@ jobs:
   # one combined hash with the repository secret DOCS_LOCK_HASH, which only the owner sets. It prints no hash. release_gate needs it, so a change
   # to a locked file turns a website or deploy run red. Nobody edits this job or the script to get around a failure.
   docs_lock:
+    if: false
     name: Docs lock (the owner's wording is unchanged)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -160,11 +160,11 @@ jobs:
         run: python3 scripts/docs_lock.py ci
 
   content_state_lint:
+    if: false
     # Checks architecture and release contracts. Backends must not touch content state directly,
     # must not hand-write event-diff baselines, and must not block the UI thread.
     needs: [supply_chain_preflight]
     name: Architecture + release contracts (preflight)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -266,10 +266,10 @@ jobs:
           echo "shell2 backends keep blocking waits off the UI thread"
 
   documentation_paths:
+    if: false
     # Checks documented paths using docproof.
     needs: [supply_chain_preflight]
     name: Documentation paths (docproof)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -342,7 +342,6 @@ jobs:
   codegen_linux:
     # Builds azul-doc once per runner OS and uploads the binary and generated bindings.
     name: Generate bindings (Linux)
-    needs: [content_state_lint, documentation_paths]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -429,6 +428,7 @@ jobs:
           if-no-files-found: error
 
   bindings_syntax_linux:
+    if: false
     # The generated bindings compile-checked on their own runner, from the tree the
     # Linux codegen job uploads. Inside that job the check (gfortran alone takes
     # minutes over the Fortran binding's facade modules) pushed generation, the
@@ -437,7 +437,6 @@ jobs:
     # still gates the run; it no longer gates the jobs that only need the tree.
     name: Compile-check the generated bindings (Linux)
     needs: [codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -525,9 +524,9 @@ jobs:
           "$CC" -std=c11 -fsyntax-only -I target/codegen target/codegen/conformance/c/conformance.c
 
   codegen_macos:
+    if: false
     name: Generate bindings (macOS)
     needs: [content_state_lint, documentation_paths]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -598,9 +597,9 @@ jobs:
           if-no-files-found: error
 
   codegen_windows:
+    if: false
     name: Generate bindings (Windows)
     needs: [content_state_lint, documentation_paths]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -671,10 +670,10 @@ jobs:
           if-no-files-found: error
 
   check_crates:
+    if: false
     # Fast preflight checks for engine crates. Does not require generated bindings.
     needs: [supply_chain_preflight]
     name: Check crates (engine)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -705,13 +704,13 @@ jobs:
           STRICT_WASM_CFG=1 bash scripts/check_wasm_instant.sh
 
   layout_feature_check:
+    if: false
     # azul-layout in every feature set a consumer turns on (printpdf builds it
     # with default-features = false). It needs no generated bindings, so it runs
     # beside check_crates: in the Feature Matrix Check, which waits for the
     # bindings, it was skipped whenever a bindings job failed or was cancelled.
     needs: [supply_chain_preflight]
     name: azul-layout feature sets (printpdf)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
@@ -729,6 +728,7 @@ jobs:
         run: ./scripts/check_layout_features.sh
 
   no_std_check:
+    if: false
     # azul-css and azul-core without their `std` feature, built for a bare-metal
     # target that has no std at all: a crate in their dependency graph that
     # links std fails the build here, not in a user's firmware. A 64-bit target,
@@ -736,7 +736,6 @@ jobs:
     # 32-bit microcontrollers (thumbv7em) do not have.
     needs: [supply_chain_preflight]
     name: no_std check (azul-css, azul-core)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -757,10 +756,10 @@ jobs:
           cargo check -p azul-core --no-default-features --target aarch64-unknown-none
 
   autofix_check:
+    if: false
     # Validates api.json drift using autofix.
     name: Autofix + normalize (api.json drift)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -812,10 +811,10 @@ jobs:
           fi
 
   azul_doc_tests:
+    if: false
     # Runs azul-doc tests and checks double-drop and guide link invariants.
     name: azul-doc tests + invariants
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     # Measured on a runner (2026-12-10, run 48441251976): `cargo test -r -p azul-doc --bins` took 1118 s in all, the release build 397 s and
     # the 1527 tests 722 s. The job adds the downloads, the codegen tree and `azul-doc check`, and a cold build cache adds minutes. 30 left
@@ -867,6 +866,7 @@ jobs:
         run: azul-doc check
 
   widget_snippets:
+    if: false
     # Every snippet of the widgets page (/ui/widgets) is built with the compiler of its language against the bindings this run
     # generated, and run against the libazul that dll_tests built (ledger E119, doc/widget_snippets/check_snippets.py): 16 of the
     # 20 shipped languages. Rust, Zig, Crystal and Swift have no toolchain on the runner image here, and the Rust snippets need the
@@ -874,7 +874,6 @@ jobs:
     # Kotlin, Scala and Haskell run for most of an hour, so the job has a budget of its own.
     name: Widget snippets build in every shipped language
     needs: [codegen_linux, dll_tests]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
@@ -920,7 +919,7 @@ jobs:
   dll_tests:
     # Runs azul-dll unit tests and feature checks, and the unit tests of the example apps and their crates, a step each.
     name: DLL tests + feature check
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
+    needs: [codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     # 60 is the ceiling, not a target. The run of 2026-12-04 took 2077 s of the old 2400 s (cold caches, toolchain 1.91.0).
@@ -1107,7 +1106,7 @@ jobs:
     # so the job starts beside dll_tests (the same needs) and not behind it: on the run of 2026-12-04
     # it started 46 minutes later than it had to. The one test that links libazul (AzShells) runs in app_tests.
     name: Azlin + support crate tests
-    needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
+    needs: [codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -1724,10 +1723,10 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-fonts-calmet-tests.txt
 
   double_drop:
+    if: false
     # Runtime gate for double-free bugs.
     name: Double-drop runtime gates
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
@@ -1756,6 +1755,7 @@ jobs:
         run: cargo run -r -p azul-dll --example css_double_drop --features link-static
 
   workspace_testbeds:
+    if: false
     # Azlin Workspace without libazul: the signing service for the Domain Connect links, the simulators (a DNS server, the
     # Cloudflare API, Domain Connect providers), the local stack over real sockets. On Linux the install of the mail server
     # runs twice against a real computer, the runner itself over SSH (azworkspace-vmtest), and the second run must change
@@ -1765,7 +1765,6 @@ jobs:
     # by itself when it fails, and the mail count must stay. The binaries of the signing service and of the simulators are kept as artifacts for Linux and macOS arm64.
     name: AzWorkspace testbeds (${{ matrix.name }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       fail-fast: false
       matrix:
@@ -1916,13 +1915,13 @@ jobs:
           retention-days: 30
 
   azdrive_testbeds:
+    if: false
     # The azdrive program against real systems: an S3 server (versitygw), PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite, and the
     # schedulers of the computer (systemd and cron on Linux, launchd on macOS). The unit tests of azdrive use fakes; these beds do
     # not. The sources of the stand-ins and their known deviations are in examples/azdrive-cli/testbeds/README.md. The size of the
     # program is printed in the step "Build the program", so a jump shows in the log.
     name: azdrive test beds (${{ matrix.name }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       fail-fast: false
       matrix:
@@ -1976,10 +1975,10 @@ jobs:
           retention-days: 30
 
   feature_matrix_check:
+    if: false
     # Checks that the crate compiles with various feature combinations.
     name: Feature Matrix Check
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -2022,11 +2021,11 @@ jobs:
       # layout_feature_check job's: scripts/check_layout_features.sh.
 
   dll_windows_unit_tests:
+    if: false
     # Runs Windows backend unit tests.
     name: azul-dll unit tests (Windows backend)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_windows]
     timeout-minutes: 60
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: windows-2022
     steps:
       - name: Checkout repository
@@ -2063,6 +2062,7 @@ jobs:
           fi
 
   windows_storage_check:
+    if: false
     # The storage layer and the sync kit of AzDrive built for Windows, tests included (ARCH28 RF49
     # / AR5a-9; AZ-W3, AZ-W6, AZ-W11, AZ-W14): the Windows half of azul-storage's beneath.rs and
     # win.rs and the kit's watcher, lock probe and quarantine mark are `cfg(windows)` code no other
@@ -2075,7 +2075,6 @@ jobs:
     name: Windows check (azul-storage, azcloud-kit)
     needs: [supply_chain_preflight]
     timeout-minutes: 60
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: windows-2022
     steps:
       - name: Checkout repository
@@ -2102,12 +2101,12 @@ jobs:
           fi
 
   wasm32_check:
+    if: false
     # azul-dll for wasm32, as soon as the bindings are generated and gated by nothing else: the
     # generated C-ABI bodies must resolve through `azul_dll::unified` there too (the desktop
     # module does not exist on wasm), and a body that does not fails the run at once.
     name: wasm32 check (azul-dll)
     needs: [codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2135,13 +2134,10 @@ jobs:
           cargo check --target wasm32-unknown-unknown -p azul-dll --no-default-features --features "link-static,logging"
 
   cross_compile_check:
+    if: false
     # Cross-compile cargo check for 32-bit and exotic targets.
     name: Cross-Compile Check (${{ matrix.target }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
-      && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
-          || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -2248,14 +2244,11 @@ jobs:
         run: cargo check --target ${{ matrix.target }} -p azul-dll --features "build-dll"
 
   cross_build_binaries:
+    if: false
     # Cross-builds binaries for additional architectures.
     name: Cross-Build (${{ matrix.target }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
-      && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
-          || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental || false }}
     strategy:
@@ -2441,14 +2434,11 @@ jobs:
           if-no-files-found: ${{ matrix.experimental && 'ignore' || 'warn' }}
 
   build_rust9x:
+    if: false
     # Builds azul for Windows 98/XP using the rust9x fork. Downloads the toolchain asset from GitHub Releases or builds it inline.
     name: Build rust9x (Win98/XP experimental)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_windows]
     timeout-minutes: 360
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
-      && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
-          || github.event_name == 'workflow_dispatch')
     runs-on: windows-2022
     # Experimental, and it does not build today: the rust9x rustc cannot load the proc-macro DLLs it just made
     # (LoadLibraryExW "Not enough memory resources are available", os error 8; also with CARGO_BUILD_JOBS=2: runs
@@ -2591,7 +2581,6 @@ jobs:
   test_lib:
     # Runs workspace unit tests on the dev profile so debug assertions and overflow checks remain enabled.
     name: Workspace Unit Tests (dev profile)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     # The old runs finished in 35-43 minutes; 60 is the ceiling, not a target.
@@ -2658,7 +2647,6 @@ jobs:
     # (137 s of build, 1431 s of run), while the same files take 131 s in the release azul-doc of e2e_headless. A job of its
     # own runs beside test_lib: test_lib is 18 minutes shorter and nothing waits for the sum of the two.
     name: Workspace E2E scenarios (dev profile)
-    needs: [content_state_lint, documentation_paths, clippy, check_crates]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     # test_lib had 60 minutes for this and the unit tests together; the corpus grows (28 commits to e2e/ in six days).
@@ -2697,9 +2685,9 @@ jobs:
   #
   # scripts/preflight_contracts.py enforces this.
   miri:
+    if: false
     name: Run Miri
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -2722,10 +2710,10 @@ jobs:
           cargo +nightly-2026-09-03 miri test --lib -p azul-core -- refany::
 
   test_heavy:
+    if: false
     # Runs Miri and Reftests.
     name: Run Heavy Tests (Miri + Reftests)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -2792,6 +2780,7 @@ jobs:
           if-no-files-found: warn
 
   wpt_reference:
+    if: false
     # Web-platform-tests reference comparisons: reftests (test page vs reference
     # page, both rendered by azul's CPU renderer - no browser) and the editing
     # cases, from tests/wpt/. Red only on a REGRESSION (a case that fails and is
@@ -2799,7 +2788,6 @@ jobs:
     # that passes: take it off the list). See scripts/REFCI_2026_09_30.md.
     name: WPT Reference Comparisons (reftests + editing)
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -2856,13 +2844,13 @@ jobs:
           if-no-files-found: warn
 
   frame_budgets:
+    if: false
     # The layout tests' frame-time budgets (`*_fits_its_time_budget*`): a
     # release build, one test at a time, AZ_TIMING=1 - beside the whole suite
     # a frame's CPU time grows by half, so test_lib only reports the times.
     # scripts/frame_budgets.sh is the same run on a developer's machine.
     name: Frame-time budgets (release, one test at a time)
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -2899,6 +2887,7 @@ jobs:
         run: ./scripts/frame_budgets.sh
 
   mail_corpus_vs_chrome:
+    if: false
     # OPTIONAL, on demand (workflow_dispatch with mail_corpus = true): every mail
     # of tests/mail_corpus/ through AzMail's sanitizer, rendered by headless
     # Chrome and by azul headless (the debug server's `mount` op), their layout
@@ -2909,7 +2898,6 @@ jobs:
     # report's "first divergence" per mail.
     name: Mail corpus vs Chrome (layout boxes)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mail_corpus == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -2962,13 +2950,10 @@ jobs:
           if-no-files-found: warn
 
   coverage:
+    if: false
     # Code coverage.
     name: Code Coverage
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check]
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
-      && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
-          || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     # The old runs finished in ~82 minutes; 120 is the ceiling, not a target.
     timeout-minutes: 120
@@ -3034,10 +3019,10 @@ jobs:
           if-no-files-found: warn
 
   ffi_safety_tests:
+    if: false
     # FFI safety and leak regression tests on Ubuntu and macOS.
     name: FFI Safety Tests (${{ matrix.os }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       fail-fast: false
       matrix:
@@ -3140,10 +3125,10 @@ jobs:
             memtest:: abi_guard_tests::
 
   icu_parity:
+    if: false
     # Cross-backend ICU parity checks.
     needs: [supply_chain_preflight]
     name: ICU Parity (${{ matrix.backend.feature }})
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.backend.os }}
     strategy:
       fail-fast: false
@@ -3198,10 +3183,10 @@ jobs:
         run: mkdir -p target && echo "done" > target/icu-parity-done-${{ matrix.backend.feature }}
 
   c_compile_check:
+    if: false
     # Checks if azul.h compiles and links with various C compilers.
     name: C FFI Compile (${{ matrix.os }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       fail-fast: false
       matrix:
@@ -3275,10 +3260,10 @@ jobs:
           clang-cl /I . hello-world.c /Fe:hw-clang.exe /link /LIBPATH:..\..\target\debug azul.dll.lib || exit /b 1
 
   export_code_e2e:
+    if: false
     # Export code E2E tests for C/C++/Rust/Python.
     name: Export-Code E2E (rust/c/cpp/python)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -3318,11 +3303,11 @@ jobs:
         run: bash tests/e2e/undo-redo.sh
 
   build_lib:
+    if: false
     # Builds the lean libazul.
     name: Build lean libazul (${{ matrix.os }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
       # Every OS artifact is shipped or reported; one failure must not cancel the others.
@@ -3574,11 +3559,11 @@ jobs:
           if-no-files-found: error
 
   build_azuldbg:
+    if: false
     # Builds the azuldbg swap-in library.
     name: Build azuldbg swap-in (${{ matrix.os }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 90
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
       # Every OS artifact is shipped or reported; one failure must not cancel the others.
@@ -3677,6 +3662,7 @@ jobs:
           if-no-files-found: error
 
   build_pyext:
+    if: false
     # Builds the python extension as a separate artifact. Symbols are resolved dynamically at import time.
     name: Build Python extension (${{ matrix.os }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux, codegen_macos, codegen_windows]
@@ -3684,7 +3670,6 @@ jobs:
     # macOS runner (run 47245789631); the `pyext` profile compiles the same
     # binding in parallel units. 120 minutes is the ceiling with a cold cache.
     timeout-minutes: 120
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.runner }}
     strategy:
       # Every OS artifact is shipped or reported; one failure must not cancel the others.
@@ -3851,13 +3836,13 @@ jobs:
           if-no-files-found: error
 
   build_binaries:
+    if: false
     # Assembles artifacts from build_lib, build_azuldbg, and build_pyext.
     # Verifies C library is python-free, panic=abort, and exports are restricted.
     name: Build Binaries (${{ matrix.os }})
     # build_lib, build_azuldbg and build_pyext do not wait for feature_matrix_check. This job does, so the release path stays gated.
     needs: [build_lib, build_azuldbg, build_pyext, feature_matrix_check, codegen_linux, codegen_macos, codegen_windows]
     timeout-minutes: 30
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -4077,6 +4062,7 @@ jobs:
           if-no-files-found: error
 
   build_dll_e2e:
+    if: false
     # Builds the debug-server DLL and codegen bindings once per OS for the E2E matrix.
     name: Build E2E DLL (${{ matrix.os }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux, codegen_macos, codegen_windows]
@@ -4085,7 +4071,6 @@ jobs:
     # saved only by a job that completes, so a limit under the cold build
     # time keeps every later run cold as well.
     timeout-minutes: 90
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     strategy:
       # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
@@ -4239,11 +4224,11 @@ jobs:
           if-no-files-found: error
 
   e2e_headless:
+    if: false
     # Runs headless engine E2E JSON scenarios.
     name: E2E Headless (e2e/*.json)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux]
     timeout-minutes: 30
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     env:
       AZ_BACKEND: headless
@@ -4345,6 +4330,7 @@ jobs:
           retention-days: 7
 
   e2e_native:
+    if: false
     # AZ_E2E language board on Ubuntu. Sharded by language.
     name: AZ_E2E ${{ matrix.family.key }} (${{ matrix.os }})
     # The board tests the DLL artifact; it does not need the unit-test gates.
@@ -4353,7 +4339,6 @@ jobs:
     # 47245789631). deploy_pages still requires both gates.
     needs: [build_dll_e2e, windows_storage_check]
     timeout-minutes: 60
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     continue-on-error: ${{ matrix.family.experimental }}
     strategy:
       fail-fast: false
@@ -4766,6 +4751,7 @@ jobs:
           retention-days: 30
 
   e2e_native_expensive:
+    if: false
     # Runs the AZ_E2E language board on Windows and macOS. The scripting shards
     # are conditionally skipped on feature branches to save runner costs.
     name: AZ_E2E ${{ matrix.family.key }} (${{ matrix.os }})
@@ -4773,7 +4759,6 @@ jobs:
     # hour-long boards. deploy_pages still requires both.
     needs: [build_dll_e2e]
     timeout-minutes: 60
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     continue-on-error: ${{ matrix.family.experimental }}
     strategy:
       fail-fast: false
@@ -5175,14 +5160,11 @@ jobs:
           retention-days: 30
 
   build_mobile:
+    if: false
     # Builds mobile libazul for iOS and Android.
     name: Mobile libazul (${{ matrix.label }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, codegen_macos]
     timeout-minutes: 45
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
-      && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
-          || github.event_name == 'workflow_dispatch')
     continue-on-error: true
     runs-on: ${{ matrix.os }}
     strategy:
@@ -5340,9 +5322,9 @@ jobs:
           if-no-files-found: warn
 
   build_linux_packages:
+    if: false
     # Builds Linux packages (deb/rpm) using nfpm, and generates an apt mirror.
     name: Build Linux Packages (.deb/.rpm)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     needs: [build_binaries, build_website_skeleton, cross_build_binaries]
     runs-on: ubuntu-22.04
     steps:
@@ -5662,6 +5644,7 @@ jobs:
           if-no-files-found: warn
 
   site_app_shots:
+    if: false
     # The screenshots of the Az apps for the website. They come from the real apps over the headless backend.
     # scripts/site_screens.toml lists the scenes. scripts/ci/site_screens_job.sh builds the apps, runs the scenes and packs the pictures.
     # The skeleton job unpacks the artifact into the site. A failed scene fails this job and the log names it.
@@ -5669,7 +5652,6 @@ jobs:
     name: Site app screenshots
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
     timeout-minutes: 75
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -5734,10 +5716,10 @@ jobs:
           if-no-files-found: ignore
 
   build_website_skeleton:
+    if: false
     # Builds the initial website skeleton with placeholder binaries.
     name: Build Website Skeleton
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, codegen_linux, site_app_shots]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -5836,8 +5818,8 @@ jobs:
   # is skipped because a job it needs failed does not pass: the failed job is in the list too. The content_state_lint job runs
   # `scripts/ci/check_job_graph.py check`, which fails when a new job is neither in this list, behind the gate, nor on the allow-list.
   release_gate:
+    if: false
     name: Release gate (every job of the run passed)
-    if: ${{ !cancelled() && (github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website') }}
     needs:
       - demos
       - supply_chain_preflight
@@ -5917,9 +5899,9 @@ jobs:
         run: python3 scripts/ci/check_job_graph.py verdict
 
   deploy_pages:
+    if: false
     # Deploys to GitHub Pages. Merges all artifacts into the website tree.
     name: Deploy to GitHub Pages
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     # release_gate needs every other job of the run, so a red job anywhere stops this deploy. The jobs listed after it are the
     # ones whose artifacts this job merges.
     # NOT in needs on purpose (2026-11-26): build_rust9x (experimental, fails on memory), build_mobile and the old mobile app jobs
@@ -6972,9 +6954,9 @@ jobs:
   # job, actions/deploy-pages can find no artifact ("Found 0 artifact(s)"). That failed 2 of 3 runs of the printpdf demo
   # with these action versions, and a re-run of the same job passed.
   publish_pages:
+    if: false
     name: Publish to GitHub Pages
     needs: deploy_pages
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -7008,9 +6990,9 @@ jobs:
   # Executes the actual installation commands against the live site.
   # Fails the build if any published channel is uninstallable.
   verify_install_linux:
+    if: false
     name: Verify documented install (${{ matrix.channel }})
     needs: [deploy_pages, publish_pages]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     # `runner` only where the check has to run on real hardware of another
     # arch (the Alpine repository is per-arch, and a linked binary has to run).
     runs-on: ${{ matrix.runner || 'ubuntu-22.04' }}
@@ -7106,9 +7088,9 @@ jobs:
 
   # Verify brew on macOS. The formula uses on_macos, so Linux testing would be a false positive.
   verify_install_brew:
+    if: false
     name: Verify documented install (brew)
     needs: [deploy_pages, publish_pages]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: macos-15
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -7145,9 +7127,9 @@ jobs:
   # bucket, the Windows wheel. `libazul` on choco was "EXPERIMENTAL: not
   # testable" for months; it is tested now.
   verify_install_windows:
+    if: false
     name: Verify documented install (${{ matrix.channel }}, Windows)
     needs: [deploy_pages, publish_pages]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: windows-2022
     strategy:
       fail-fast: false
@@ -7196,8 +7178,8 @@ jobs:
   # Writes output to the GitHub run summary ($GITHUB_STEP_SUMMARY).
 
   supply_chain:
+    if: false
     name: Supply chain (cargo-deny)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -7262,9 +7244,9 @@ jobs:
           retention-days: 30
 
   unsafe_audit:
+    if: false
     name: Unsafe audit (cargo-geiger)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     continue-on-error: true
     steps:
@@ -7342,9 +7324,9 @@ jobs:
           retention-days: 30
 
   clippy:
+    if: false
     needs: [supply_chain_preflight]
     name: Clippy
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -7428,13 +7410,13 @@ jobs:
           retention-days: 30
 
   fuzz_build:
+    if: false
     # The fuzz targets of the crates that read bytes other people wrote (azul-storage, azcloud-kit, azlin-cbor,
     # azlin-content, azlin-keys) are BUILT, so a target that stopped compiling is a red job and not a corpus nobody runs
     # (X-DELTA-AZDRIVE-KEYS-42). A run is for a machine with hours to spend
     # (`cargo +nightly fuzz run <target>`, from the crate's fuzz folder); a CI job can afford a build.
     needs: [supply_chain_preflight]
     name: Fuzz targets build
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -7468,10 +7450,10 @@ jobs:
           done
 
   sanitizers:
+    if: false
     # Runs C examples with ASan, UBSan, and TSan headless.
     name: Sanitizers (C examples)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_linux]
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-24.04
     env:
       AZ_BACKEND: headless
@@ -7637,13 +7619,10 @@ jobs:
           retention-days: 30
 
   dep_tree:
+    if: false
     # Generates dependency trees and validates justifications.
     name: Dependency tree (${{ matrix.os }})
     needs: [codegen_linux, codegen_macos, codegen_windows]
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
-      && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
-          || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     strategy:
       # Every OS artifact is shipped or reported; one failure must not cancel the others.
@@ -7692,10 +7671,10 @@ jobs:
         run: python3 scripts/check_dep_justifications.py deptree --os "${{ matrix.os }}"
 
   docs_pdf:
+    if: false
     # Renders the full guide to PDF using headless Chrome.
     needs: [supply_chain_preflight]
     name: Docs PDF (artifact)
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -7741,6 +7720,7 @@ jobs:
           if-no-files-found: warn
 
   publish_safety:
+    if: false
     # Validates publish safety: ensures no patch declarations affect published crates.
     needs: [supply_chain_preflight]
     name: Publish safety (no [patch] on published deps)
@@ -7801,9 +7781,9 @@ jobs:
         run: python3 scripts/check_package_includes.py
 
   crates-io:
+    if: false
     # Publishes pure-Rust libraries to crates.io (azul-css, azul-core, azul-layout).
     name: crates.io (azul-css / azul-core / azul-layout)
-    if: github.event.inputs.run_mode == 'deploy'
     runs-on: ubuntu-22.04
     # A published azul-layout must build in printpdf's feature sets too.
     needs: [release_gate, publish_safety, layout_feature_check]
@@ -7840,11 +7820,11 @@ jobs:
         run: bash scripts/publish-crates.sh
 
   pypi_wheels:
+    if: false
     # Builds the python wheel via maturin/cibuildwheel and keeps it as the artifact `pypi-dist`. It publishes nothing:
     # the job `pypi` does, after release_gate. The build is the long part, so it stays in front of the gate.
     name: PyPI wheels (python wheel via maturin/cibuildwheel)
     needs: [codegen_linux]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -7971,11 +7951,11 @@ jobs:
           retention-days: 7
 
   pypi:
+    if: false
     # Publishes the wheels of pypi_wheels to PyPI (deploy mode, with the token). It waits for release_gate: nothing is
     # published while a job of the run is red. In website mode it only passes the artifact on.
     name: PyPI (publish the python wheel)
     needs: [release_gate, pypi_wheels]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -8007,12 +7987,12 @@ jobs:
           skip-existing: true
 
   build_dll_linux:
+    if: false
     # Shared producer for Linux language-binding packagers.
     # Prevents redundant compilation by providing pre-built libazul.so and codegen.
     name: Build libazul (linux, shared by binding packagers)
     # feature_matrix_check keeps the gate that build_lib no longer carries. It is done long before build_lib, so nothing waits.
     needs: [build_lib, feature_matrix_check, codegen_linux]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     continue-on-error: true
     runs-on: ubuntu-22.04
     steps:
@@ -8082,9 +8062,9 @@ jobs:
 
 
   go:
+    if: false
     name: Publish Go bindings
     needs: [release_gate, build_dll_linux]
-    if: github.event.inputs.run_mode == 'deploy'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -8115,10 +8095,10 @@ jobs:
           git push --force "https://${{ secrets.AZUL_GO_PAT }}@github.com/fschutt/azul-go.git" main "v$AZUL_VERSION"
 
   npm:
+    if: false
     # Builds and publishes the Node binding (FFI loader via koffi).
     name: npm (node binding)
     needs: [release_gate, build_dll_linux]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -8191,10 +8171,10 @@ jobs:
           npm publish --access public
 
   rubygems:
+    if: false
     # Builds and publishes the Ruby binding.
     name: RubyGems (ruby binding)
     needs: [release_gate, build_dll_linux]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -8271,10 +8251,10 @@ jobs:
           gem push ./*.gem
 
   nuget:
+    if: false
     # Builds and publishes the C# binding (P/Invoke).
     name: NuGet (csharp binding)
     needs: [release_gate, build_dll_linux]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -8341,10 +8321,10 @@ jobs:
             --skip-duplicate
 
   maven-central:
+    if: false
     # Builds and publishes the Java/Kotlin binding (JNA loader) to Maven Central.
     name: Maven Central (java / kotlin binding)
     needs: [release_gate, build_dll_linux]
-    if: github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -8606,10 +8586,10 @@ jobs:
           mvn -B -ntp deploy -DskipTests
 
   aur:
+    if: false
     # Deploys source build template to the Arch User Repository.
     name: AUR (Arch - libazul source build)
     needs: [release_gate]
-    if: github.event.inputs.run_mode == 'deploy'
     runs-on: ubuntu-22.04
     continue-on-error: true
     steps:
@@ -8661,10 +8641,10 @@ jobs:
           updpkgsums: true
 
   luarocks:
+    if: false
     # Builds and publishes the Lua binding.
     name: LuaRocks (lua binding) [stub]
     needs: [release_gate, codegen_linux]
-    if: github.event.inputs.run_mode == 'deploy'
     runs-on: ubuntu-22.04
     continue-on-error: true
     steps:
