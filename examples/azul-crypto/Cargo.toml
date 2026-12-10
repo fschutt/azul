@@ -54,6 +54,13 @@ argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "ze
 getrandom = { version = "0.2", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 
+# A browser or a Worker (wasm32-unknown-unknown) has no operating system to ask for random bytes: the
+# two getrandom generations in the tree (0.2 for `OsRng`, 0.4 under crypto-common) read them through
+# the host's `crypto.getRandomValues` instead.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
 [lib]
 name = "azul_crypto"
 path = "src/lib.rs"
