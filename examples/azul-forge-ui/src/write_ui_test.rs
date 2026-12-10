@@ -144,7 +144,7 @@ fn close_and_reopen_edit_the_state() {
     push(&api, 200, &item(12));
     push(&api, 200, &item(12));
     push(&api, 200, "[]");
-    write_then_load(&mut p, &request(ItemKind::Issue, 12, WriteOp::Reopen, ""));
+    let _ = write_then_load(&mut p, &request(ItemKind::Issue, 12, WriteOp::Reopen, ""));
     assert_eq!(api.requests()[4].body.as_deref(), Some(br#"{"state":"open"}"#.as_slice()));
 }
 
