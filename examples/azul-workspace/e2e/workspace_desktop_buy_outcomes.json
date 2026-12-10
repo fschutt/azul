@@ -1,0 +1,1192 @@
+[
+  {
+    "name": "azworkspace_desktop_buy_outcomes",
+    "description": "Get a domain on a desktop window (1280 x 800, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. A price above your limit. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-receipt"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt-paid"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt-bought"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt-expires"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt-seller"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-use"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt-close"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-review"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "fresh-start.com is yours"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_receipt",
+        "equals": "fresh-start.com"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_receipts",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-receipt",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The seller answered 201 and the name is registered. The receipt shows the name, what was paid, the dates and the seller. One button uses the name in the workspace."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-waiting"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-waiting-state"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-look"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-dismiss"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-review"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-confirm"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "fresh-start.com is being registered"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_following",
+        "equals": "fresh-start.com"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-waiting",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The seller answered 202 and works on it. Azlin only looks, every few seconds. It does not buy again and has no button that could."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-waiting-done"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-use"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-look"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_receipt",
+        "equals": "fresh-start.com"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-receipt",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Three looks later the registration is done. The receipt replaces the waiting card. The name was bought once."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-action-needed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open-lead"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open-seller"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-look-again"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-dismiss"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-confirm"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The purchase of fresh-start.com is not finished"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_said",
+        "equals": "azworkspace-reg-state-action"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-open",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The seller needs something from you. Azlin stops looking and says where to go. The purchase stays open, so it cannot be bought a second time."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-no-funds"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-said"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-review"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-add-funds"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Your Cloudflare account cannot pay this. Nothing was bought."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_said",
+        "equals": "azworkspace-reg-no-funds"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_receipts",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-said"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-said",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Cloudflare account cannot pay. Nothing was bought, and the words say so plainly. There is no button that adds money."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-no-funds-epik"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-said"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-review"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-add-funds"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_said",
+        "equals": "azworkspace-epik-balance-low"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_epik_creates",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_epik_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-said"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-said",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The balance of the Epik account is too low. Azlin reads it before it sends the order, so nothing was sent. There is no button that adds money."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-lost-after"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-look"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-dismiss"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-confirm"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_following",
+        "equals": "fresh-start.com"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-waiting",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The answer was lost after the call went through. Azlin looked for the name and found the registration in progress. It waits. There was one register call and there is no second."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-unknown"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open-lead"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open-seller"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-look-again"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-dismiss"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-confirm"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Did the purchase of fresh-start.com go through?"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-open",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The call never reached the seller, and Azlin does not know for sure. It asks by name and never buys again. Only you close the purchase, after a look at your account."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-unknown-restart"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open-lead"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-look-again"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-dismiss"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-confirm"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_confirm",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-open",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The app was closed and opened again. Azlin read its journal and asked the seller by name. The purchase that is not known is still open. Nothing was bought again."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-dismissed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-start"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-dismiss"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "equals": "azworkspace-buy-dismissed"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-start"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-start",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT You looked at your account, found no such name and closed the purchase. Nothing was bought. A new purchase asks for the price again."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-over-limit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-said"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-limits"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_limit_one",
+        "equals": "5.00"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_said",
+        "equals": "azworkspace-reg-over-cap"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-said"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-said",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The limit for one name is 5 and the name costs more. The purchase is stopped before anything is sent. The words say which limit it was and where to raise it. Nothing was bought."
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -1,0 +1,323 @@
+[
+  {
+    "name": "azworkspace_desktop_buy_sheets",
+    "description": "Get a domain on a desktop window (1280 x 800, flora). The confirmation of a purchase, for Cloudflare and for Epik, and the confirmation that opens again when the seller raised the price. It is the only place with a button that buys. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-buy-confirm"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-price"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-period"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-charged"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-confirm-words"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-confirm"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-confirm-premium"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "fresh-start.com"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "buy-confirm"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_confirm",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_price",
+        "equals": "10.46 USD"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT The confirmation shows the exact name, the price with its currency and the period. It says that the payment method of the Cloudflare account is charged. One button buys. One button cancels. Nothing was sent."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-buy-confirm-epik"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-price"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-period"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-charged"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-confirm-words"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-confirm"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-confirm-premium"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "buy-confirm"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_seller",
+        "equals": "epik"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_price",
+        "equals": "12.99 USD"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_epik_creates",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_epik_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same confirmation for Epik. It says that the balance of the Epik account is charged."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-buy-price-changed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-price"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-period"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-confirm-charged"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-confirm-words"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-confirm"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "buy-confirm"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "equals": "azworkspace-buy-price-changed"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_price",
+        "equals": "12.99 USD"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT The seller raised the price after the page showed it. Nothing was bought. The confirmation opens again with the new price and needs a new press."
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

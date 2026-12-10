@@ -1,0 +1,110 @@
+[
+  {
+    "name": "azworkspace_desktop_buy_expiry",
+    "description": "The Domains section on a desktop window (1280 x 800, flora), with three domains. The registry gives their dates: one runs out in about 40 days, one in about 9 days, one has run out. The registry is a simulator of the testbeds. Nothing is asked of a real one.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-expiry"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-expiry-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-expiry-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-expiry-2"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-expiry-3"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_expiry",
+        "equals": 3
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT Three domains of the workspace. The registry gives their dates. A yellow line shows 40 days before a name runs out. A red line shows 9 days before. A red line shows a name that ran out."
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
