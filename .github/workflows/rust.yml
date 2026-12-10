@@ -917,6 +917,61 @@ jobs:
             --lib "$RUNNER_TEMP/azul-cabi" \
             --require python,node,ruby,lua,csharp,java,go,pascal,ocaml,kotlin,scala,haskell,c,cpp,fortran,d
 
+  sdk_snippets:
+    # Every program of the Sync SDK page (/sdk) is built with the compiler of its language against the bindings this run generated,
+    # and `sync_folder` runs against the libazul that dll_tests built, with a folder as the service (ledger SDK-10,
+    # doc/sync_sdk/check_sdk_snippets.py). A printer that spells a class, a method, an enum or a result the binding does not have is
+    # red here. The toolchains are the ones of widget_snippets.
+    name: Sync SDK programs build in every shipped language
+    needs: [codegen_linux, dll_tests, build_pyext]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the azul-doc binary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azul-doc-bin-${{ runner.os }}
+          path: .azul-doc-bin
+
+      - name: Make azul-doc executable
+        run: |
+          chmod +x .azul-doc-bin/azul-doc
+          echo "$PWD/.azul-doc-bin" >> "$GITHUB_PATH"
+
+      - name: Download generated bindings (built once by codegen_linux)
+        uses: ./.github/actions/codegen-tree
+        with:
+          os: ${{ runner.os }}
+
+      - name: Download the C-ABI libazul.so
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azul-cabi
+          path: ${{ runner.temp }}/azul-cabi
+
+      - name: Download the Python extension
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azul-pyext-ubuntu-22.04
+          path: ${{ runner.temp }}/azul-pyext
+
+      - name: Write the program of every use case in every language
+        run: azul-doc sdk-snippets sdk-snippets
+
+      - name: Build every program, run the one of the page
+        # Fortran builds a sample: gfortran reads the module azul again for each file. A language whose tool is missing after the
+        # installs fails the job: no language on this list may go unchecked.
+        run: |
+          scripts/check_sdk_snippets.sh sdk-snippets target/codegen --work sdk-snippets-work \
+            --lib "$RUNNER_TEMP/azul-cabi" --pyext "$RUNNER_TEMP/azul-pyext" \
+            --require python,node,ruby,lua,csharp,java,go,pascal,ocaml,kotlin,scala,haskell,c,cpp,fortran,d
+
   dll_tests:
     # Runs azul-dll unit tests and feature checks, and the unit tests of the example apps and their crates, a step each.
     name: DLL tests + feature check
@@ -6040,6 +6095,7 @@ jobs:
       - autofix_check
       - azul_doc_tests
       - widget_snippets
+      - sdk_snippets
       - dll_tests
       - azlin_tests
       - app_tests
