@@ -98,6 +98,13 @@ pub enum ProofError {
     /// The signature bytes are not 64 bytes long.
     #[error("a signature is 64 bytes")]
     SignatureLength,
+    /// The bytes of a signature set are not the length the suite gives, or the suite has no
+    /// signature.
+    #[error("a signature set has the length of its suite")]
+    SetLength,
+    /// The proof could not be made: the policy refuses the suite, or the random source failed.
+    #[error("the key proof could not be made")]
+    Sign,
 }
 
 /// Why a text is not a client version `major.minor.patch`.

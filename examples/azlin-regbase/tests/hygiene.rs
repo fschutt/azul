@@ -554,8 +554,6 @@ fn s9a_21_the_manifest_lists_the_final_dependencies_and_no_forbidden_crate() {
         "azlin-keys",
         "azlin-seams",
         "azul-crypto",
-        "ed25519-dalek",
-        "blake3",
         "subtle",
         "thiserror",
         "zeroize",
