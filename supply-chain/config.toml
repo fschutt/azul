@@ -2108,7 +2108,7 @@ notes = "Microsoft's Lepton (Apache-2.0), azlin-compress's JPEG transform; #![fo
 [[exemptions.lettre]]
 version = "0.11.26"
 criteria = "safe-to-deploy"
-notes = "0.11.26 (published 2026-12-09, younger than the 14-day cooldown on purpose, see supply-chain.yml) fixes RUSTSEC-2026-0665 to 0669, among them SMTP command injection; it also holds the fixes of RUSTSEC-2026-0560 to 0565 from 0.11.24; used by AzMail and azul-mail-core only; the diff from 0.11.24 was not read."
+notes = "0.11.26 (published 2026-12-09, approved by the owner in cooldown-approved.toml) fixes RUSTSEC-2026-0665 to 0669, among them SMTP command injection; it also holds the fixes of RUSTSEC-2026-0560 to 0565 from 0.11.24; used by AzMail and azul-mail-core only; the diff from 0.11.24 was not read."
 
 [[exemptions.levenshtein_automata]]
 version = "0.2.1"
@@ -2337,23 +2337,23 @@ version = "0.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.ml-dsa]]
-version = "0.1.2"
+version = "0.1.3"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane). Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
 
 [[exemptions.ml-kem]]
-version = "0.3.4"
+version = "0.3.7"
 criteria = "safe-to-deploy"
-notes = "ML-KEM of azul-crypto, of the TLS fork and of russh; 40 days old (past the 14-day floor); not read"
+notes = "ML-KEM of azul-crypto, of the TLS fork and of russh. Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
 
 [[exemptions.mmapio]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.module-lattice]]
-version = "0.2.4"
+version = "0.2.6"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane). Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
 
 [[exemptions.moxcms]]
 version = "0.8.1"
