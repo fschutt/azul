@@ -3139,7 +3139,7 @@ mod audit_diff_first_tests {
 
     /// Compares resolved cascade rows, inherited values, compact cache entries, and rest/hover
     /// properties between `kept` and `full`.
-    fn differences(kept: &StyledDom, full: &StyledDom) -> Vec<String> {
+    pub(super) fn differences(kept: &StyledDom, full: &StyledDom) -> Vec<String> {
         let (a, b) = (kept.get_css_property_cache(), full.get_css_property_cache());
         let mut out = Vec::new();
         if kept.node_data.as_ref() != full.node_data.as_ref() {
@@ -4119,5 +4119,249 @@ mod event_boundary_tests {
     fn an_inline_panel_is_content_of_the_page_and_bubbles_into_it() {
         let styled = page(TransientWindowConfig::opened().with_dock(TransientDock::Inline));
         assert_eq!(styled.event_parent_of(NodeId::new(2)), Some(NodeId::new(1)));
+    }
+}
+
+/// Nodes that come at runtime (`insert_runtime_child`, what the `insert_node` step and the debug
+/// API do) are cascaded for what they add. They do not cascade the DOM again, and the parents by
+/// depth are kept, not built again.
+#[cfg(test)]
+mod runtime_insert_tests {
+    use azul_css::css::Css;
+
+    use super::{audit_diff_first_tests::differences, *};
+    use crate::{
+        dom::{Dom, NodeData, NodeType},
+        id::NodeId,
+    };
+
+    const PLAIN: &str = ".list { color: #223344; font-size: 18px; padding: 2px; } \
+                         .row { padding: 3px; background: #eeeeee; } \
+                         .row.wide { width: 80%; font-size: 1.2em; } \
+                         .list > .row { margin-left: 2px; }";
+    /// The sheet of a real page: a `*` rule, structure, siblings, and a state.
+    const STRUCTURAL: &str = "* { box-sizing: border-box; } \
+                              .list { color: #223344; font-size: 18px; padding: 2px; } \
+                              .row { padding: 3px; background: #eeeeee; } \
+                              .row.wide { width: 80%; font-size: 1.2em; } \
+                              .row:last-child { color: #aa0000; margin-bottom: 9px; } \
+                              .row:nth-child(2n) { background: #ddddff; } \
+                              .row + .row { margin-top: 1px; } \
+                              .row:hover { background: #ffff00; }";
+
+    fn row_dom(index: usize) -> Dom {
+        let mut row = Dom::create_div().with_class("row".into());
+        if index.is_multiple_of(3) {
+            row = row.with_class("wide".into());
+        }
+        row
+    }
+
+    /// `body > div.list > div.row*` (every row with a text), the sheet on the body. Node 0 is the
+    /// body, node 1 the list; both are on the rightmost spine.
+    fn page(sheet: &str, rows: usize) -> StyledDom {
+        let mut list = Dom::create_div().with_class("list".into());
+        for index in 0..rows {
+            list = list.with_child(row_dom(index).with_child(
+                Dom::create_text_do_not_use_without_block_level_wrapper(format!("row {index}")),
+            ));
+        }
+        StyledDom::create_from_dom(
+            Dom::create_body()
+                .with_component_css(Css::from_string(sheet.to_string().into()))
+                .with_child(list),
+        )
+    }
+
+    const LIST: NodeId = NodeId::new(1);
+
+    /// What `insert_runtime_child` did before: the node goes in, then the whole cascade and the
+    /// whole compact cache run again.
+    fn insert_with_the_whole_cascade(dom: &mut StyledDom, parent: NodeId, node: NodeData) {
+        let mut one = Dom::create_node(NodeType::Div);
+        one.root = node;
+        let styled = StyledDom::create(&mut one, Css::empty());
+        let new_id = NodeId::new(dom.node_data.as_ref().len());
+        assert!(dom.append_under_rightmost(parent, styled));
+        dom.extend_author_scopes_for_appended(new_id, parent);
+        dom.append_generated_nodes_of(new_id);
+        dom.restyle_retained();
+        dom.recompute_inheritance_and_compact_cache();
+        // What a finished cascade leaves: the resting rows the compact cache holds are pruned.
+        dom.get_css_property_cache_mut().prune_compact_normal_props();
+    }
+
+    fn sorted_table(dom: &StyledDom) -> Vec<(usize, usize)> {
+        let mut table: Vec<(usize, usize)> = dom
+            .non_leaf_nodes
+            .as_ref()
+            .iter()
+            .map(|entry| {
+                (
+                    entry.depth,
+                    entry.node_id.into_crate_internal().map_or(usize::MAX, |id| id.index()),
+                )
+            })
+            .collect();
+        table.sort_unstable();
+        table
+    }
+
+    fn depths_never_fall(dom: &StyledDom) -> bool {
+        dom.non_leaf_nodes
+            .as_ref()
+            .windows(2)
+            .all(|pair| pair[0].depth <= pair[1].depth)
+    }
+
+    /// A batch of inserts cascades the nodes it adds and no other, and builds the compact cache of
+    /// the whole DOM no time. The cost of an insert does not grow with the DOM.
+    #[test]
+    fn inserted_children_are_cascaded_and_no_other_node() {
+        let mut dom = page(PLAIN, 40);
+        let nodes = dom.node_data.as_ref().len();
+        let cascaded = nodes_cascaded_on_this_thread();
+        let rebuilds = compact_cache_rebuilds_on_this_thread();
+        for index in 0..200 {
+            assert!(dom.insert_runtime_child(LIST, row_dom(index).root));
+        }
+        assert_eq!(dom.node_data.as_ref().len(), nodes + 200);
+        // Twice an insert: the node is cascaded in its own DOM when it is made, and once more
+        // under its parent. The 40 rows before it are not.
+        assert_eq!(nodes_cascaded_on_this_thread() - cascaded, 2 * 200);
+        // One compact cache an insert, the one of the node's own one-node DOM. A cache of the whole page
+        // built again would show as a second one each.
+        assert_eq!(
+            compact_cache_rebuilds_on_this_thread() - rebuilds,
+            200,
+            "the compact cache of the page was not built again"
+        );
+    }
+
+    /// Under a `:last-child` rule the row that was last is no longer: it is cascaded with the one
+    /// that comes, and no other row is.
+    #[test]
+    fn a_last_child_rule_cascades_the_row_that_stops_being_last() {
+        let mut dom = page(STRUCTURAL, 40);
+        // The first insert has the last row of the page (two nodes: the div and its text) before it.
+        let cascaded = nodes_cascaded_on_this_thread();
+        for index in 0..30 {
+            assert!(dom.insert_runtime_child(LIST, row_dom(index).root));
+        }
+        // 30 new rows, each cascaded in its own DOM and under its parent: 60. The row before each
+        // of them: the page's last row has 2 nodes, the others 1: 2 + 29.
+        assert_eq!(nodes_cascaded_on_this_thread() - cascaded, 2 * 30 + 2 + 29);
+    }
+
+    /// The cascade of an insert is the cascade a whole run makes, for every row and every state:
+    /// with inheritance, `*`, structure, siblings and a state in the sheet.
+    #[test]
+    fn an_inserted_child_is_cascaded_as_the_whole_cascade_would() {
+        for sheet in [PLAIN, STRUCTURAL] {
+            let mut incremental = page(sheet, 12);
+            let mut whole = incremental.clone();
+            for index in 0..25 {
+                assert!(incremental.insert_runtime_child(LIST, row_dom(index).root));
+                insert_with_the_whole_cascade(&mut whole, LIST, row_dom(index).root);
+                let found = differences(&incremental, &whole);
+                assert!(found.is_empty(), "after insert {index}: {found:?}");
+            }
+        }
+    }
+
+    /// Inserts under a node that is not the list but the last row of it (nested on the spine), and
+    /// under a parent that has no child yet, make the same DOM a build of the result makes.
+    #[test]
+    fn inserts_down_the_spine_make_the_dom_a_build_of_the_result_makes() {
+        let mut dom = page(STRUCTURAL, 6);
+        let before = dom.node_data.as_ref().len();
+        // A row of the list, then children of that row (the new row is the last child of the list,
+        // so it is on the spine), then a grandchild of it.
+        assert!(dom.insert_runtime_child(LIST, row_dom(0).root));
+        let row = NodeId::new(before);
+        assert!(dom.insert_runtime_child(row, row_dom(1).root));
+        assert!(dom.insert_runtime_child(row, row_dom(2).root));
+        let inner = NodeId::new(before + 2);
+        assert!(dom.insert_runtime_child(inner, row_dom(3).root));
+        assert!(dom.insert_runtime_child(LIST, row_dom(4).root));
+
+        // The same DOM, built at once.
+        let mut list = Dom::create_div().with_class("list".into());
+        for index in 0..6 {
+            list = list.with_child(row_dom(index).with_child(
+                Dom::create_text_do_not_use_without_block_level_wrapper(format!("row {index}")),
+            ));
+        }
+        list = list
+            .with_child(
+                row_dom(0)
+                    .with_child(row_dom(1))
+                    .with_child(row_dom(2).with_child(row_dom(3))),
+            )
+            .with_child(row_dom(4));
+        let fresh = StyledDom::create_from_dom(
+            Dom::create_body()
+                .with_component_css(Css::from_string(STRUCTURAL.to_string().into()))
+                .with_child(list),
+        );
+        assert_eq!(dom.node_hierarchy, fresh.node_hierarchy, "the tree");
+        assert_eq!(dom.cascade_info, fresh.cascade_info, "the places among the siblings");
+        let found = differences(&dom, &fresh);
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(sorted_table(&dom), sorted_table(&fresh), "the parents by depth");
+    }
+
+    /// The parents by depth, kept by each insert, are the parents by depth of the tree, and stay
+    /// sorted by depth, with a generated node (the whole cascade runs for it) among them.
+    #[test]
+    fn the_parents_by_depth_are_kept_with_every_insert() {
+        let mut dom = page(".row::before { content: \"x\"; } .list { color: #223344; }", 3);
+        let row = NodeId::new(dom.node_data.as_ref().len());
+        assert!(dom.insert_runtime_child(LIST, row_dom(0).root));
+        // The row has a generated `::before` node under it, and that node has a text. A child of
+        // the row goes in after them.
+        assert!(dom.insert_runtime_child(row, row_dom(1).root));
+        assert!(depths_never_fall(&dom));
+        assert_eq!(sorted_table(&dom), {
+            let mut rebuilt: Vec<(usize, usize)> = dom
+                .non_leaf_nodes_from_hierarchy()
+                .as_ref()
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.depth,
+                        entry.node_id.into_crate_internal().map_or(usize::MAX, |id| id.index()),
+                    )
+                })
+                .collect();
+            rebuilt.sort_unstable();
+            rebuilt
+        });
+    }
+
+    /// The scopes of the retained sheet reach the new node: a row that comes is styled by the
+    /// `.list > .row` rule and by `.row`.
+    #[test]
+    fn an_inserted_child_is_styled_by_the_retained_sheet() {
+        use azul_css::props::property::CssPropertyType;
+
+        let mut dom = page(PLAIN, 4);
+        assert!(dom.insert_runtime_child(LIST, row_dom(0).root));
+        let new = NodeId::new(dom.node_data.as_ref().len() - 1);
+        let state = dom.styled_nodes.as_ref()[new.index()].styled_node_state;
+        let cache = dom.get_css_property_cache();
+        let node = &dom.node_data.as_container()[new];
+        assert!(
+            cache.get_property(node, &new, &state, &CssPropertyType::MarginLeft).is_some(),
+            "`.list > .row` gives the inserted row a left margin"
+        );
+        assert!(
+            cache.get_property(node, &new, &state, &CssPropertyType::BackgroundContent).is_some(),
+            "`.row` gives it a background"
+        );
+        assert!(
+            cache.get_property(node, &new, &state, &CssPropertyType::FontSize).is_some(),
+            "and the font size of the list comes down to it"
+        );
     }
 }

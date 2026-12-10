@@ -2110,6 +2110,10 @@ impl StyledDom {
 
     /// Appends `child` as the last child of `parent` if `parent` is on the rightmost spine,
     /// returning `false` without modifying the DOM otherwise; `child` keeps its own cascade until restyled.
+    ///
+    /// Costs the depth of the tree and the size of `child`, not the size of this DOM: the parents by
+    /// depth ([`Self::non_leaf_nodes`]) gain the entries of `child` and, if `parent` had no child
+    /// before, `parent` itself, each at its place.
     pub fn append_under_rightmost(&mut self, parent: NodeId, child: Self) -> bool {
         if !self.is_on_rightmost_spine(parent) {
             return false;
@@ -2118,10 +2122,36 @@ impl StyledDom {
         let new_id = NodeId::new(self.node_data.as_ref().len());
         let root_last_before = self.node_hierarchy.as_container()[root].last_child_id();
         let parent_last_before = self.node_hierarchy.as_container()[parent].last_child_id();
-        let index_in_parent = parent.az_children(&self.node_hierarchy.as_container()).count();
-        // `append_child` hangs the child under the root; it then moves to
+        // The index of the new child is one past the one of the child before it.
+        let index_in_parent = parent_last_before.map_or(0, |last| {
+            self.cascade_info.as_ref()[last.index()]
+                .index_in_parent
+                .saturating_add(1)
+        });
+        let parent_depth = {
+            let hierarchy = self.node_hierarchy.as_container();
+            let mut depth = 0_usize;
+            let mut at = parent;
+            while let Some(up) = hierarchy[at].parent_id() {
+                depth += 1;
+                at = up;
+            }
+            depth
+        };
+        let table_before = self.non_leaf_nodes.len();
+        // `append_child_with_index` hangs the child under the root; it then moves to
         // `parent`, which the spine puts right before it in document order.
-        self.append_child(child);
+        self.append_child_with_index(child, index_in_parent as usize);
+        // The parents of the child came in with the depth they have under the root; the table is
+        // sorted by depth only after the entries stand at theirs.
+        let mut entering: Vec<ParentWithNodeDepth> = self.non_leaf_nodes.as_ref()[table_before..]
+            .iter()
+            .map(|entry| ParentWithNodeDepth {
+                depth: entry.depth + parent_depth,
+                node_id: entry.node_id,
+            })
+            .collect();
+        self.non_leaf_nodes.truncate(table_before);
         if parent != root {
             let mut h = self.node_hierarchy.as_container_mut();
             h[root].last_child = NodeId::into_raw(&root_last_before);
@@ -2140,10 +2170,28 @@ impl StyledDom {
         if let Some(last) = parent_last_before {
             cascade[last.index()].is_last_child = false;
         }
-        cascade[new_id.index()].index_in_parent = u32::try_from(index_in_parent).unwrap_or(u32::MAX);
+        cascade[new_id.index()].index_in_parent = index_in_parent;
         cascade[new_id.index()].is_last_child = true;
-        // The parents by depth follow the new tree: in document order a
-        // parent comes before its children, so one pass gives every depth.
+        if parent_last_before.is_none() {
+            // The parent was a leaf.
+            entering.push(ParentWithNodeDepth {
+                depth: parent_depth,
+                node_id: NodeHierarchyItemId::from_crate_internal(Some(parent)),
+            });
+        }
+        for entry in entering {
+            let at = self.non_leaf_nodes.as_ref().partition_point(|held| *held < entry);
+            self.non_leaf_nodes.insert(at, entry);
+        }
+        true
+    }
+
+    /// The parents by depth of the tree as it stands: every node that has a child with its depth,
+    /// by depth and, within a depth, in document order. In document order a parent comes before
+    /// its children, so one pass gives every depth. What [`Self::append_under_rightmost`] keeps
+    /// without building it again.
+    #[must_use]
+    pub fn non_leaf_nodes_from_hierarchy(&self) -> ParentWithNodeDepthVec {
         let hierarchy = self.node_hierarchy.as_container();
         let mut depth = vec![0_usize; hierarchy.len()];
         let mut parents = Vec::new();
@@ -2160,13 +2208,17 @@ impl StyledDom {
             }
         }
         parents.sort_by_key(|p| p.depth);
-        let parents: ParentWithNodeDepthVec = parents.into();
-        self.non_leaf_nodes = parents;
-        true
+        parents.into()
     }
 
     /// Inserts `node` as the last child of `parent` (or under the root, returning `false`, if
-    /// `parent` is not on the rightmost spine) and re-runs the retained cascade and derived tables.
+    /// `parent` is not on the rightmost spine) and cascades it.
+    ///
+    /// Only the nodes this adds are cascaded, and the sibling that stops being the last child when a
+    /// rule reads `:last`. The rows of every other node stay as they are, so a batch of inserts costs
+    /// what the inserts add and not the square of the DOM. A rule or a node the incremental cascade
+    /// does not take (generated content, `var()`, more than half of the DOM named) falls back to the
+    /// whole cascade.
     pub fn insert_runtime_child(&mut self, parent: NodeId, node: NodeData) -> bool {
         let mut dom = Dom::create_node(crate::dom::NodeType::Div);
         dom.root = node;
@@ -2175,13 +2227,71 @@ impl StyledDom {
         let new_id = NodeId::new(self.node_data.as_ref().len());
         let placed = self.is_on_rightmost_spine(parent);
         let parent = if placed { parent } else { root };
+        let previous_last = self.node_hierarchy.as_container()[parent].last_child_id();
+        // An append drops the compact cache because node ids shift. The nodes before the new ones
+        // keep their ids, so their rows stay right and the new rows are added to them.
+        let kept_compact = self.css_property_cache.downcast_mut().compact_cache.take();
         // The root is always on the spine.
         self.append_under_rightmost(parent, styled);
         self.extend_author_scopes_for_appended(new_id, parent);
         self.append_generated_nodes_of(new_id);
-        self.restyle_retained();
-        self.recompute_inheritance_and_compact_cache();
+        if !self.cascade_appended(new_id, previous_last, kept_compact) {
+            self.restyle_retained();
+            self.recompute_inheritance_and_compact_cache();
+        }
         placed
+    }
+
+    /// Cascades the nodes from `first_new` to the end of the arena, which an append added, over the
+    /// compact cache `compact` the DOM had before it. Returns `false`, with the cascade of the old
+    /// nodes untouched, when the whole cascade has to run.
+    fn cascade_appended(
+        &mut self,
+        first_new: NodeId,
+        previous_last: Option<NodeId>,
+        compact: Option<azul_css::compact_cache::CompactLayoutCache>,
+    ) -> bool {
+        let count = self.node_data.as_ref().len();
+        let first = first_new.index();
+        let Some(mut compact) = compact else {
+            return false;
+        };
+        if compact.node_count() != first || first >= count {
+            return false;
+        }
+        let mut dirty = vec![false; count];
+        for named in &mut dirty[first..] {
+            *named = true;
+        }
+        // The sibling before is the last child no more: what a `:last` rule says of it, and of
+        // what is below it, is read again.
+        let reads_last = self
+            .get_css_property_cache()
+            .retained_author_css
+            .rules()
+            .any(|rule| crate::style::has_structural_pseudo(&rule.path));
+        if let (true, Some(sibling)) = (reads_last, previous_last) {
+            let end = (sibling.index()
+                + self.node_hierarchy.as_container().subtree_len(sibling)
+                + 1)
+            .min(first);
+            for named in &mut dirty[sibling.index()..end] {
+                *named = true;
+            }
+        }
+        compact.extend_with_defaults(count - first);
+        let cache = self.css_property_cache.downcast_mut();
+        cache.compact_cache = Some(compact);
+        cache.composed_since_recompute = false;
+        if self.restyle_changed_nodes(&dirty) {
+            return true;
+        }
+        // The cascade refused: the cache goes back to what composing leaves, and the caller runs the
+        // whole cascade.
+        let cache = self.css_property_cache.downcast_mut();
+        cache.compact_cache = None;
+        cache.composed_since_recompute = true;
+        false
     }
 
     /// Extends retained author-CSS `Root([start, end])` subtree scopes that contain `parent` to
