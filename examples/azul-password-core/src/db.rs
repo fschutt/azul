@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::{hash, HashAlg};
 
 use crate::crypto::VaultError;
 use crate::engine::{Cell, SqlEngine};
@@ -74,7 +74,14 @@ fn corrupt(e: impl std::fmt::Display) -> VaultError {
 #[must_use]
 pub fn item_digest(item: &Item) -> String {
     let json = serde_json::to_vec(item).unwrap_or_default();
-    Sha256::digest(json)
+    hex_sha256(&json)
+}
+
+/// The SHA-256 of `bytes` as lower-case hex: the digest of an item and of an attachment is stored
+/// in the file this way, so the hash is the same on every device.
+fn hex_sha256(bytes: &[u8]) -> String {
+    hash(HashAlg::Sha256, bytes)
+        .bytes
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
@@ -83,8 +90,10 @@ pub fn item_digest(item: &Item) -> String {
 /// The id of the group at `path` ("Work/Servers") in vault `vault_id`.
 #[must_use]
 pub fn folder_id(vault_id: &str, path: &str) -> String {
-    let digest = Sha256::digest(format!("azvault-group/{vault_id}/{path}").as_bytes());
-    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let hex: String = hex_sha256(format!("azvault-group/{vault_id}/{path}").as_bytes())
+        .chars()
+        .take(32)
+        .collect();
     format!(
         "{}-{}-{}-{}-{}",
         &hex[0..8],
@@ -621,10 +630,7 @@ pub fn attachment_put(
         ));
     }
     let id = crate::crypto::random_hex(16)?;
-    let sha: String = Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha = hex_sha256(bytes);
     db.execute(
         "INSERT INTO attachments (id, entry_id, name, media_type, size, sha256, created, data) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

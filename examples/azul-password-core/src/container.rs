@@ -6,34 +6,47 @@
 //!
 //! ```text
 //! offset  bytes   what
-//! 0       8       magic "AZVAULT\0"
-//! 8       2       format version, little endian (1)
-//! 10      2       flags, 0
-//! 12      4       header length H, little endian (at most `Limits::max_header`)
-//! 16      H       the header: JSON, readable (the unlock screen lists vaults by name)
-//! 16+H    8       body length B, little endian (the image length + 16)
-//! 24+H    B       the body: XChaCha20-Poly1305 over the database image, nonce in the header
+//! 0       24      the AZX header of azul-crypto: magic "AZX", kind 5 (vault), layout version 2,
+//!                 suite 3 (strong-1024: XChaCha20-Poly1305, HKDF-SHA-512, Argon2id), key id (16
+//!                 bytes: SHA-384 over the suite and the vault id), flags 0
+//! 24      4       header length H, little endian (at most `Limits::max_header`)
+//! 28      H       the header: JSON, readable (the unlock screen lists vaults by name)
+//! 28+H    8       body length B, little endian (the image length + 16)
+//! 36+H    B       the body: the suite's AEAD over the database image, nonce in the header
 //! ```
 //!
 //! The header holds the vault's id and name, the revision, the cipher and nonce of the body and the
 //! KEY SLOTS. One random DATA KEY (256 bits) seals the body. A slot seals the data key under
 //! another key:
-//! - the `password` slot: the key is Argon2id of the master password, with the cost and the salt
-//!   stored in the slot (a lowered cost or a swapped salt does not open);
+//! - the `password` slot: Argon2id of the master password, with the cost and the salt stored in
+//!   the slot (a lowered cost or a swapped salt does not open). The cost of a new slot comes from
+//!   the cost registry of `azul-crypto` (512 MiB, 3 passes, 4 lanes);
 //! - a `device` slot per device that unlocks without the password: the key is a random DEVICE KEY
 //!   that only the system keychain of that device holds (Keychain, Android Keystore, Credential
 //!   Manager, Secret Service), behind Touch ID, Face ID, Windows Hello or the system's unlock where
 //!   the system offers it. The file holds nothing that opens it without the password or that key.
+//!
+//! The key that seals a slot is HKDF-SHA-512 of the secret (the Argon2id output or the device key)
+//! under a label, the slot's kind, the vault id and the slot id, so one secret never seals two
+//! slots of two vaults alike.
 //!
 //! A new master password seals the same data key under a new salt: the body is copied byte for byte,
 //! nothing is re-encrypted ([`Container::rewrap_password`]). A lost master password cannot be
 //! recovered: there is no other slot. A new data key ([`Container::rekey`]) drops every device slot.
 //!
 //! What the AEAD authenticates besides the ciphertext: the body binds the format, the id, the name,
-//! the revision, the schema version and the image length; each slot binds its kind, id, dates and,
-//! for the password slot, every KDF parameter. The slots are not part of the body's data, so
-//! changing one needs no re-encryption; a changed byte anywhere else makes the open fail. What no
-//! tag covers: a slot's `label` (a name for the user to read) and the order of the slots.
+//! the revision, the schema version, the image length and the AZX header; each slot binds its kind,
+//! id, dates, the AZX header and, for the password slot, every KDF parameter. The slots are not
+//! part of the body's data, so changing one needs no re-encryption; a changed byte anywhere else
+//! makes the open fail. What no tag covers: a slot's `label` (a name for the user to read) and the
+//! order of the slots.
+//!
+//! The earlier container (version 1: magic `AZVAULT\0`, no AZX header, the Argon2id output as the
+//! key of a slot) is read and never written. Each part of the header names how it is bound
+//! (`binding`, `body_binding`): `azvault-2` is this build's, `azvault-1` the earlier container's and
+//! `azkeys-1` the earlier JSON file's. The first save seals the body anew under `azvault-2`. The
+//! first unlock with the master password makes a new password slot ([`Container::upgraded_by_password`]),
+//! and a device unlock makes its own slot new ([`Container::upgraded_by_device`]).
 //!
 //! Hostile files: [`Container::parse`] reads at most [`Limits`] and says which limit a file
 //! passed (header, slots, image, KDF cost); it never panics on any input (tests flip every byte
@@ -51,32 +64,53 @@
     )
 )]
 
+use azul_crypto::aead::{AeadAlg, TAG_BYTES};
+use azul_crypto::hash::{hash, HashAlg};
+use azul_crypto::header::{Header as AzxHeader, HeaderError, Kind, HEADER_BYTES, MAGIC as AZX_MAGIC};
+use azul_crypto::ids::{KeyId, SuiteId};
+use azul_crypto::kdf::{kdf, Context};
+use azul_crypto::limits::Limits as CryptoLimits;
+use azul_crypto::registry::{self, SUITE_STRONG_1024};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::crypto::{
-    self, open_bytes, random_hex, seal_bytes, KdfParams, Sealed, SecretKey, VaultError, NONCE_LEN,
+    self, cipher_name, open_bytes_with, open_with, random_hex, seal_bytes_with, seal_with,
+    KdfParams, Sealed, SecretKey, VaultError, KEY_LEN,
 };
 
-/// The first bytes of every vault file.
-pub static MAGIC: [u8; 8] = *b"AZVAULT\0";
+/// The first bytes of a vault file of version 1, the earlier layout. It is read, never written.
+pub static MAGIC_V1: [u8; 8] = *b"AZVAULT\0";
 /// The `format` of the header.
 pub const FORMAT: &str = "azvault";
-/// The container version this build writes and reads.
-pub const VERSION: u32 = 1;
+/// The container version this build writes and reads: the layout that starts with the AZX header.
+pub const VERSION: u32 = 2;
+/// The earlier container version, read only.
+pub const VERSION_V1: u32 = 1;
+/// The layout version of the AZX header of a vault file.
+const FMT_VER: u8 = 2;
 /// The vault file's suffix.
 pub const SUFFIX: &str = ".azvault";
-/// The cipher of the body and the slots.
-pub const CIPHER: &str = "xchacha20poly1305";
-/// The tag of XChaCha20-Poly1305.
-pub const TAG_LEN: u64 = 16;
+/// The cipher the earlier container named for its body and its slots.
+pub const CIPHER: &str = crypto::CIPHER;
+/// The tag of the AEAD.
+pub const TAG_LEN: u64 = TAG_BYTES as u64;
 /// The id of the one password slot.
 pub const PASSWORD_SLOT: &str = "password";
-/// How a slot's associated data is built: this build's.
-pub const BINDING: &str = "azvault-1";
+/// How a part's associated data and key are built: this build's.
+pub const BINDING: &str = "azvault-2";
+/// How the earlier container (version 1) bound its body and its slots.
+pub const BINDING_V1: &str = "azvault-1";
 /// How the password slot of the earlier JSON vault file was bound (carried over by the upgrade).
 pub const LEGACY_BINDING: &str = "azkeys-1";
+/// The suite of a vault file this build writes and reads: the strongest, `strong-1024`. A vault
+/// holds no public key, so the suite names the symmetric half only: the AEAD, the key derivation
+/// and the password hash.
+pub const SUITE: SuiteId = SUITE_STRONG_1024;
+
+/// The label of the key that seals a slot (version 2). It names the use: no other key of this
+/// program is derived under it.
+static SLOT_KEY_CONTEXT: Context = Context("azvault 2026-12 slot wrap key v2");
 
 /// What a vault file may ask of this build. A file past a limit is refused with a sentence that
 /// names it; nothing is allocated for it first.
@@ -151,13 +185,93 @@ impl SlotKind {
     }
 }
 
+/// How a part of the file is bound to the file: what its associated data holds and how its key is
+/// made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Binding {
+    /// This build's: the AZX header is in the associated data, the key of a slot is derived.
+    V2,
+    /// The earlier container's: the secret is the key of the slot.
+    V1,
+    /// The earlier JSON file's password slot.
+    Legacy,
+}
+
+fn binding_of(text: &str) -> Result<Binding, VaultError> {
+    match text {
+        BINDING => Ok(Binding::V2),
+        BINDING_V1 => Ok(Binding::V1),
+        LEGACY_BINDING => Ok(Binding::Legacy),
+        other => Err(VaultError::Unsupported(format!(
+            "a key slot bound as \"{}\"",
+            quoted(other, 32)
+        ))),
+    }
+}
+
+/// The AEAD of the suite of the file.
+fn suite_alg() -> Result<AeadAlg, VaultError> {
+    registry::suite(SUITE)
+        .and_then(|suite| AeadAlg::from_id(suite.aead))
+        .map_err(|e| VaultError::Unsupported(format!("the suite of the vault file: {e}")))
+}
+
+/// The AEAD of a part: the suite's for this build's binding, XChaCha20-Poly1305 for the earlier ones.
+fn alg_for(binding: Binding) -> Result<AeadAlg, VaultError> {
+    match binding {
+        Binding::V2 => suite_alg(),
+        Binding::V1 | Binding::Legacy => Ok(AeadAlg::XChaCha20Poly1305),
+    }
+}
+
+/// The name the AZX header gives a vault: the key id is the first 16 bytes of SHA-384 over the suite
+/// and a label with the vault id (a vault holds no public key to name).
+fn key_id_of(vault_id: &str) -> KeyId {
+    KeyId::of_bundle(SUITE, format!("azvault/2 vault {vault_id}").as_bytes())
+}
+
+/// The AZX header of the vault `vault_id`, as this build writes it.
+fn azx_header(vault_id: &str) -> AzxHeader {
+    AzxHeader::new(Kind::Vault, FMT_VER, SUITE, key_id_of(vault_id))
+}
+
+/// Appends the bytes of the AZX header to the associated data of a part bound as [`BINDING`]: a
+/// part cannot be moved to a file with another suite or another vault.
+fn bind_header(mut aad: Vec<u8>, vault_id: &str) -> Vec<u8> {
+    aad.push(0);
+    aad.extend_from_slice(&azx_header(vault_id).to_bytes());
+    aad
+}
+
+/// The words for an AZX header this build refuses.
+fn header_error(error: &HeaderError) -> VaultError {
+    match error {
+        HeaderError::Short => corrupt("too short to be a vault file"),
+        HeaderError::BadMagic | HeaderError::BadKind(_) | HeaderError::WrongKind { .. } => {
+            corrupt("not a vault file")
+        }
+        HeaderError::UnknownSuite(n) => VaultError::Unsupported(format!(
+            "the vault file is under suite {n}; this build reads suite {} only",
+            SUITE.0
+        )),
+        HeaderError::TooNew { found: 0, .. } => corrupt("the layout version of the file is 0"),
+        HeaderError::TooNew { found, .. } => VaultError::Unsupported(format!(
+            "vault file version {found} (this AzPasswordManager reads version {VERSION}; a newer one wrote it)"
+        )),
+        HeaderError::BadKeyId => corrupt("the key id of the file is damaged"),
+        HeaderError::Flags(_) => VaultError::Unsupported(
+            "the vault file sets a flag this build does not know".to_string(),
+        ),
+    }
+}
+
 /// One way to open the vault: the data key sealed under another key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
     pub kind: SlotKind,
     /// [`PASSWORD_SLOT`], or 16 random hex characters for a device.
     pub id: String,
-    /// How the associated data is built ([`BINDING`] or [`LEGACY_BINDING`]).
+    /// How the associated data is built ([`BINDING`], [`BINDING_V1`] or [`LEGACY_BINDING`]).
     pub binding: String,
     /// A name for the user ("Pixel 8"): the one part of a slot no tag covers.
     #[serde(default)]
@@ -200,6 +314,10 @@ pub struct Header {
     pub nonce: String,
     /// The bytes of the database image before sealing.
     pub image_len: u64,
+    /// How the body's associated data is built ([`BINDING`] or [`BINDING_V1`]). The earlier
+    /// container had no such member: a file of version 1 is read as [`BINDING_V1`].
+    #[serde(default)]
+    pub body_binding: String,
     pub slots: Vec<Slot>,
 }
 
@@ -221,40 +339,58 @@ impl Header {
         self.slots.iter().filter(|s| s.kind == SlotKind::Device)
     }
 
-    /// Whether the master password's Argon2id cost is below what this build gives a new vault
-    /// (an older or a weaker file): the unlock screen can offer a stronger one.
+    /// Whether the master password's Argon2id cost is below the floor of the cost registry for a
+    /// new slot (`azul-crypto`: 256 MiB, 3 passes). A file made with less opens as before. A file
+    /// of an earlier build always has such a cost; its first unlock makes the slot anew at the
+    /// default cost (see [`Container::upgraded_by_password`]).
     #[must_use]
     pub fn kdf_is_weak(&self) -> bool {
         self.password_kdf().is_some_and(|k| {
-            k.memory_kib < KdfParams::DEFAULT_MEMORY_KIB
+            k.memory_kib < CryptoLimits::default().min_new_kdf_memory_kib
                 || k.iterations < KdfParams::DEFAULT_ITERATIONS
         })
     }
 
-    fn body_aad(&self, name: &str) -> Vec<u8> {
-        format!(
-            "{FORMAT}/{VERSION}/body/{}/{name}/{}/{}/{}/{}",
+    /// Whether a part of the file is bound the way an earlier build bound it: the next unlock has
+    /// something to make new.
+    #[must_use]
+    pub fn needs_upgrade(&self) -> bool {
+        self.body_binding != BINDING || self.slots.iter().any(|s| s.binding != BINDING)
+    }
+
+    /// The associated data of the body.
+    fn body_aad(&self, name: &str) -> Result<Vec<u8>, VaultError> {
+        let (prefix, binding) = match binding_of(&self.body_binding)? {
+            Binding::V2 => (VERSION, Binding::V2),
+            Binding::V1 => (VERSION_V1, Binding::V1),
+            Binding::Legacy => {
+                return Err(VaultError::Unsupported(
+                    "a body bound as the earlier JSON file".to_string(),
+                ))
+            }
+        };
+        let aad = format!(
+            "{FORMAT}/{prefix}/body/{}/{name}/{}/{}/{}/{}",
             self.id, self.revision.n, self.revision.id, self.schema, self.image_len
         )
-        .into_bytes()
+        .into_bytes();
+        Ok(match binding {
+            Binding::V2 => bind_header(aad, &self.id),
+            _ => aad,
+        })
     }
 }
 
 /// The associated data of a slot: what binds it to its vault, its kind and its dates.
 fn slot_aad(vault_id: &str, slot: &Slot) -> Result<Vec<u8>, VaultError> {
-    if slot.binding == LEGACY_BINDING {
+    let binding = binding_of(&slot.binding)?;
+    if binding == Binding::Legacy {
         return match (&slot.kind, &slot.kdf) {
             (SlotKind::Password, Some(kdf)) => Ok(kdf.key_aad(vault_id)),
             _ => Err(VaultError::Corrupt(
                 "a slot of the earlier kind that is no password slot".to_string(),
             )),
         };
-    }
-    if slot.binding != BINDING {
-        return Err(VaultError::Unsupported(format!(
-            "a key slot bound as \"{}\"",
-            slot.binding.chars().take(32).collect::<String>()
-        )));
     }
     let kdf = match &slot.kdf {
         Some(k) => format!(
@@ -263,14 +399,79 @@ fn slot_aad(vault_id: &str, slot: &Slot) -> Result<Vec<u8>, VaultError> {
         ),
         None => String::new(),
     };
-    Ok(format!(
-        "{FORMAT}/{VERSION}/slot/{}/{vault_id}/{}/{}/{}/{kdf}",
+    let prefix = if binding == Binding::V2 { VERSION } else { VERSION_V1 };
+    let aad = format!(
+        "{FORMAT}/{prefix}/slot/{}/{vault_id}/{}/{}/{}/{kdf}",
         slot.kind.name(),
         slot.id,
         slot.created,
         slot.changed
     )
-    .into_bytes())
+    .into_bytes();
+    Ok(if binding == Binding::V2 {
+        bind_header(aad, vault_id)
+    } else {
+        aad
+    })
+}
+
+/// The key that seals or opens `slot`. For this build's binding it is derived from the secret (the
+/// Argon2id output or the device key), the slot's kind, the vault id and the slot id. For the
+/// earlier bindings the secret is the key.
+fn wrap_key(vault_id: &str, slot: &Slot, secret: &SecretKey) -> Result<SecretKey, VaultError> {
+    match binding_of(&slot.binding)? {
+        Binding::V1 | Binding::Legacy => Ok(secret.clone()),
+        Binding::V2 => {
+            let mut out = Zeroizing::new([0u8; KEY_LEN]);
+            kdf(
+                &SLOT_KEY_CONTEXT,
+                &[
+                    secret.as_bytes().as_slice(),
+                    slot.kind.name().as_bytes(),
+                    vault_id.as_bytes(),
+                    slot.id.as_bytes(),
+                ],
+                out.as_mut_slice(),
+            )
+            .map_err(|e| VaultError::Unsupported(format!("the key of a slot: {e}")))?;
+            SecretKey::from_bytes(out.as_slice())
+                .ok_or_else(|| corrupt("the key of a slot is not 32 bytes"))
+        }
+    }
+}
+
+/// `data_key` sealed in `slot` under `secret`.
+fn seal_slot(
+    vault_id: &str,
+    slot: &Slot,
+    secret: &SecretKey,
+    data_key: &SecretKey,
+) -> Result<Sealed, VaultError> {
+    let alg = alg_for(binding_of(&slot.binding)?)?;
+    let key = wrap_key(vault_id, slot, secret)?;
+    let aad = slot_aad(vault_id, slot)?;
+    seal_with(alg, &key, data_key.as_bytes(), &aad)
+}
+
+/// The data key in `slot`, opened with `secret`. `Corrupt` when the secret is not the slot's.
+fn open_slot(
+    vault_id: &str,
+    slot: &Slot,
+    secret: &SecretKey,
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let alg = alg_for(binding_of(&slot.binding)?)?;
+    let aad = slot_aad(vault_id, slot)?;
+    let key = wrap_key(vault_id, slot, secret)?;
+    open_with(alg, &key, &slot.key, &aad)
+}
+
+/// A slot with nothing sealed in it yet.
+fn empty_sealed() -> Result<Sealed, VaultError> {
+    Ok(Sealed {
+        cipher: cipher_name(suite_alg()?).to_string(),
+        nonce: String::new(),
+        sealed: String::new(),
+    })
 }
 
 /// What a new vault file is made of.
@@ -312,14 +513,18 @@ fn quoted(text: &str, len: usize) -> String {
 /// again; a file that changed since (another device's sync) has another.
 #[must_use]
 pub fn fingerprint(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    hash(HashAlg::Sha256, bytes)
+        .bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 impl Container {
     /// The header and the body's place in `bytes`, with every limit checked and nothing
     /// decrypted. `Unsupported` names what this build cannot read (another format, a newer
-    /// version, a size past a limit); `Corrupt` says the file is not whole.
+    /// version, a size past a limit); `Corrupt` says the file is not whole. A file of version 1 is
+    /// read as a container whose parts are bound as [`BINDING_V1`]; it is written as version 2.
     pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Container, VaultError> {
         if bytes.len() as u64 > limits.max_file {
             return Err(VaultError::Unsupported(format!(
@@ -331,41 +536,109 @@ impl Container {
         let Some(front) = bytes.first_chunk::<16>() else {
             return Err(corrupt("too short to be a vault file"));
         };
-        if front[..8] != MAGIC {
-            return Err(if front[0] == b'{' {
-                VaultError::Unsupported(
-                    "this is the earlier JSON vault file (.azkv): unlock it once to upgrade it"
-                        .to_string(),
-                )
-            } else {
-                corrupt("not a vault file")
-            });
+        if front.starts_with(MAGIC_V1.as_slice()) {
+            return Container::parse_v1(bytes, limits, front);
         }
+        if front.starts_with(AZX_MAGIC.as_slice()) {
+            return Container::parse_v2(bytes, limits);
+        }
+        Err(if front[0] == b'{' {
+            VaultError::Unsupported(
+                "this is the earlier JSON vault file (.azkv): unlock it once to upgrade it"
+                    .to_string(),
+            )
+        } else {
+            corrupt("not a vault file")
+        })
+    }
+
+    /// The file of version 1: magic, version, flags, header length, header, body length, body.
+    fn parse_v1(bytes: &[u8], limits: &Limits, front: &[u8; 16]) -> Result<Container, VaultError> {
         let version = u16::from_le_bytes([front[8], front[9]]);
-        if u32::from(version) != VERSION {
+        if u32::from(version) != VERSION_V1 {
             return Err(VaultError::Unsupported(format!(
                 "vault file version {version} (this AzPasswordManager reads version {VERSION}; a newer one wrote it)"
             )));
         }
         let header_len = u32::from_le_bytes([front[12], front[13], front[14], front[15]]);
+        let mut container = Container::split(bytes, limits, 16, header_len, |header| {
+            if header.version != VERSION_V1 {
+                return Err(VaultError::Unsupported(format!(
+                    "vault version {} (this AzPasswordManager reads version {VERSION}; a newer one wrote it)",
+                    header.version
+                )));
+            }
+            // The earlier container is read as what it was: its body and slots keep the binding
+            // they were sealed with, and its header counts as the one of this build.
+            header.version = VERSION;
+            header.body_binding = BINDING_V1.to_string();
+            Ok(())
+        })?;
+        container.header.version = VERSION;
+        Ok(container)
+    }
+
+    /// The file of version 2: the AZX header, header length, header, body length, body.
+    fn parse_v2(bytes: &[u8], limits: &Limits) -> Result<Container, VaultError> {
+        let azx = AzxHeader::from_bytes(bytes).map_err(|e| header_error(&e))?;
+        azx.accepted(Kind::Vault, FMT_VER, &[SUITE])
+            .map_err(|e| header_error(&e))?;
+        if azx.fmt_ver != FMT_VER {
+            return Err(corrupt("the layout version of the AZX header is not one this build wrote"));
+        }
+        let len_bytes = bytes
+            .get(HEADER_BYTES..HEADER_BYTES + 4)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .ok_or_else(|| corrupt("the file ends inside the header"))?;
+        let header_len = u32::from_le_bytes(len_bytes);
+        let container = Container::split(bytes, limits, HEADER_BYTES + 4, header_len, |header| {
+            if header.version != VERSION {
+                return Err(VaultError::Unsupported(format!(
+                    "vault version {} (this AzPasswordManager reads version {VERSION}; a newer one wrote it)",
+                    header.version
+                )));
+            }
+            if header.body_binding.is_empty() {
+                return Err(corrupt("the header does not say how the body is bound"));
+            }
+            Ok(())
+        })?;
+        if azx.key_id != key_id_of(&container.header.id) {
+            return Err(corrupt("the key id of the file is not its vault's"));
+        }
+        Ok(container)
+    }
+
+    /// The header JSON and the body after a front of `front_len` bytes whose last four bytes (or
+    /// bytes 12 to 16 of the earlier front) say the header's length. `adjust` checks and changes
+    /// the parsed header before the rest is checked.
+    fn split(
+        bytes: &[u8],
+        limits: &Limits,
+        front_len: usize,
+        header_len: u32,
+        adjust: impl FnOnce(&mut Header) -> Result<(), VaultError>,
+    ) -> Result<Container, VaultError> {
         if header_len > limits.max_header {
             return Err(VaultError::Unsupported(format!(
                 "the header is {header_len} bytes, more than the limit of {} bytes",
                 limits.max_header
             )));
         }
-        let header_end = 16usize
+        let header_end = front_len
             .checked_add(header_len as usize)
             .ok_or_else(|| corrupt("the header length is absurd"))?;
-        let body_start = header_end + 8;
+        let body_start = header_end
+            .checked_add(8)
+            .ok_or_else(|| corrupt("the header length is absurd"))?;
         let header_bytes = bytes
-            .get(16..header_end)
+            .get(front_len..header_end)
             .ok_or_else(|| corrupt("the file ends inside the header"))?;
         let body_len_bytes = bytes
             .get(header_end..body_start)
             .and_then(|b| <[u8; 8]>::try_from(b).ok())
             .ok_or_else(|| corrupt("the file ends inside the header"))?;
-        let header: Header = serde_json::from_slice(header_bytes)
+        let mut header: Header = serde_json::from_slice(header_bytes)
             .map_err(|e| corrupt(&format!("the header is not readable (column {})", e.column())))?;
         let body = bytes
             .get(body_start..)
@@ -374,6 +647,7 @@ impl Container {
         if body_len != body.len() as u64 {
             return Err(corrupt("the body is cut short or has bytes after it"));
         }
+        adjust(&mut header)?;
         header.check(limits, body_len)?;
         Ok(Container {
             header,
@@ -386,14 +660,12 @@ impl Container {
         Container::parse(bytes, limits).map(|c| c.header)
     }
 
-    /// The file's bytes.
+    /// The file's bytes: always the layout of version 2.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let header = serde_json::to_vec(&self.header).unwrap_or_default();
-        let mut out = Vec::with_capacity(24 + header.len() + self.body.len());
-        out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&(VERSION as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
+        let mut out = Vec::with_capacity(HEADER_BYTES + 12 + header.len() + self.body.len());
+        out.extend_from_slice(&azx_header(&self.header.id).to_bytes());
         out.extend_from_slice(&(header.len() as u32).to_le_bytes());
         out.extend_from_slice(&header);
         out.extend_from_slice(&(self.body.len() as u64).to_le_bytes());
@@ -411,9 +683,10 @@ impl Container {
             .kdf
             .as_ref()
             .ok_or_else(|| corrupt("the password slot has no key derivation"))?;
+        // A binding this build does not know is told before any memory is spent.
+        binding_of(&slot.binding)?;
         let password_key = kdf.derive(password)?;
-        let aad = slot_aad(&self.header.id, slot)?;
-        match crypto::open(&password_key, &slot.key, &aad) {
+        match open_slot(&self.header.id, slot, &password_key) {
             Ok(bytes) => SecretKey::from_bytes(&bytes)
                 .ok_or_else(|| corrupt("the data key is not 32 bytes")),
             Err(VaultError::Corrupt(_)) => Err(VaultError::WrongPassword),
@@ -428,10 +701,7 @@ impl Container {
         device_key: &SecretKey,
     ) -> Result<(SecretKey, String), VaultError> {
         for slot in self.header.device_slots() {
-            let Ok(aad) = slot_aad(&self.header.id, slot) else {
-                continue;
-            };
-            if let Ok(bytes) = crypto::open(device_key, &slot.key, &aad) {
+            if let Ok(bytes) = open_slot(&self.header.id, slot, device_key) {
                 if let Some(key) = SecretKey::from_bytes(&bytes) {
                     return Ok((key, slot.id.clone()));
                 }
@@ -444,11 +714,17 @@ impl Container {
     /// that came out of one of the file's own slots is the right one, so the body is damaged or
     /// was changed.
     pub fn open_image(&self, data_key: &SecretKey) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let alg = alg_for(binding_of(&self.header.body_binding)?)?;
         let nonce = azul_pim::data_uri::decode_base64(&self.header.nonce)
-            .filter(|n| n.len() == NONCE_LEN)
-            .ok_or_else(|| corrupt("the body's nonce is not 24 bytes of base64"))?;
-        let aad = self.header.body_aad(&self.header.name);
-        let image = open_bytes(data_key, &nonce, &self.body, &aad)?;
+            .filter(|n| n.len() == alg.nonce_len())
+            .ok_or_else(|| {
+                corrupt(&format!(
+                    "the body's nonce is not {} bytes of base64",
+                    alg.nonce_len()
+                ))
+            })?;
+        let aad = self.header.body_aad(&self.header.name)?;
+        let image = open_bytes_with(alg, data_key, &nonce, &self.body, &aad)?;
         if image.len() as u64 != self.header.image_len {
             return Err(corrupt("the image is not the length the header says"));
         }
@@ -475,9 +751,10 @@ impl Container {
                 saved: spec.now,
             },
             schema: spec.schema,
-            cipher: CIPHER.to_string(),
+            cipher: cipher_name(suite_alg()?).to_string(),
             nonce: String::new(),
             image_len: image.len() as u64,
+            body_binding: BINDING.to_string(),
             slots: vec![slot],
         };
         let container = Container::seal_body(header, &data_key, spec.name, image, limits)?;
@@ -485,7 +762,8 @@ impl Container {
     }
 
     /// The same vault after a save: `image` sealed afresh under a new revision (a new nonce, the
-    /// count up by one), the name `name`; the slots as they are.
+    /// count up by one), the name `name`; the slots as they are. A body of the earlier container is
+    /// sealed as this build's.
     pub fn reseal(
         &self,
         data_key: &SecretKey,
@@ -521,8 +799,12 @@ impl Container {
                 limits.max_image
             )));
         }
-        let aad = header.body_aad(name);
-        let (nonce, body) = seal_bytes(data_key, image, &aad)?;
+        let alg = suite_alg()?;
+        header.version = VERSION;
+        header.cipher = cipher_name(alg).to_string();
+        header.body_binding = BINDING.to_string();
+        let aad = header.body_aad(name)?;
+        let (nonce, body) = seal_bytes_with(alg, data_key, image, &aad)?;
         header.nonce = azul_pim::data_uri::encode_base64(&nonce);
         Ok(Container { header, body })
     }
@@ -541,6 +823,94 @@ impl Container {
         next.header.slots.retain(|s| s.kind != SlotKind::Password);
         next.header.slots.insert(0, slot);
         Ok(next)
+    }
+
+    /// The file after an unlock with the master password, when the password slot or the body is
+    /// bound as an earlier build bound it: a new password slot under `kdf`, and the body sealed as
+    /// this build seals it. The device slots stay. `None` when there is nothing this unlock can
+    /// make new.
+    pub fn upgraded_by_password(
+        &self,
+        data_key: &SecretKey,
+        password: &str,
+        kdf: KdfParams,
+        now: u64,
+        limits: &Limits,
+    ) -> Result<Option<Container>, VaultError> {
+        let slot_stale = self
+            .header
+            .password_slot()
+            .is_some_and(|s| s.binding != BINDING);
+        let body_stale = self.header.body_binding != BINDING;
+        if !slot_stale && !body_stale {
+            return Ok(None);
+        }
+        let image = if body_stale {
+            Some(self.open_image(data_key)?)
+        } else {
+            None
+        };
+        let mut next = if slot_stale {
+            self.rewrap_password(data_key, password, kdf, now)?
+        } else {
+            self.clone()
+        };
+        if let Some(image) = image {
+            next = next.reseal(
+                data_key,
+                &self.header.name,
+                &image,
+                self.header.schema,
+                now,
+                limits,
+            )?;
+        }
+        Ok(Some(next))
+    }
+
+    /// The file after an unlock with a device key, when that device's slot or the body is bound as
+    /// an earlier build bound it: the slot sealed anew under the same device key, and the body
+    /// sealed as this build seals it. `None` when there is nothing to make new. The password slot
+    /// stays: only the master password makes it new.
+    pub fn upgraded_by_device(
+        &self,
+        data_key: &SecretKey,
+        device_key: &SecretKey,
+        now: u64,
+        limits: &Limits,
+    ) -> Result<Option<Container>, VaultError> {
+        let (opened, slot_id) = self.data_key_with_device(device_key)?;
+        if opened != *data_key {
+            return Err(VaultError::WrongKey);
+        }
+        let stale_slot = self
+            .header
+            .device_slots()
+            .any(|s| s.id == slot_id && s.binding != BINDING);
+        let stale_body = self.header.body_binding != BINDING;
+        if !stale_slot && !stale_body {
+            return Ok(None);
+        }
+        let mut next = self.clone();
+        if stale_slot {
+            for slot in next
+                .header
+                .slots
+                .iter_mut()
+                .filter(|s| s.kind == SlotKind::Device && s.id == slot_id)
+            {
+                slot.binding = BINDING.to_string();
+                slot.changed = now;
+                slot.key = empty_sealed()?;
+                let sealed = seal_slot(&self.header.id, slot, device_key, data_key)?;
+                slot.key = sealed;
+            }
+        }
+        if stale_body {
+            let image = self.open_image(data_key)?;
+            next = next.reseal(data_key, &self.header.name, &image, self.header.schema, now, limits)?;
+        }
+        Ok(Some(next))
     }
 
     /// The file with one more device that opens it: a new device slot and the device key to keep
@@ -568,14 +938,9 @@ impl Container {
             created: now,
             changed: now,
             kdf: None,
-            key: Sealed {
-                cipher: CIPHER.to_string(),
-                nonce: String::new(),
-                sealed: String::new(),
-            },
+            key: empty_sealed()?,
         };
-        let aad = slot_aad(&self.header.id, &slot)?;
-        slot.key = crypto::seal(&device_key, data_key.as_bytes(), &aad)?;
+        slot.key = seal_slot(&self.header.id, &slot, &device_key, data_key)?;
         let mut next = self.clone();
         let slot_id = slot.id.clone();
         next.header.slots.push(slot);
@@ -641,18 +1006,13 @@ fn password_slot(
         created: now,
         changed: now,
         kdf: Some(kdf),
-        key: Sealed {
-            cipher: CIPHER.to_string(),
-            nonce: String::new(),
-            sealed: String::new(),
-        },
+        key: empty_sealed()?,
     };
     let password_key = match &slot.kdf {
         Some(kdf) => kdf.derive(password)?,
         None => return Err(corrupt("a password slot needs a key derivation")),
     };
-    let aad = slot_aad(vault_id, &slot)?;
-    slot.key = crypto::seal(&password_key, data_key.as_bytes(), &aad)?;
+    slot.key = seal_slot(vault_id, &slot, &password_key, data_key)?;
     Ok(slot)
 }
 
@@ -672,10 +1032,16 @@ impl Header {
                 self.version
             )));
         }
-        if self.cipher != CIPHER {
+        if self.cipher != cipher_name(suite_alg()?) {
             return Err(VaultError::Unsupported(format!(
-                "the cipher \"{}\" is not XChaCha20-Poly1305",
+                "the cipher \"{}\" is not the one of the suite of the file",
                 quoted(&self.cipher, 32)
+            )));
+        }
+        if !matches!(self.body_binding.as_str(), BINDING | BINDING_V1) {
+            return Err(VaultError::Unsupported(format!(
+                "a body bound as \"{}\"",
+                quoted(&self.body_binding, 32)
             )));
         }
         let id_ok = !self.id.is_empty()
@@ -763,9 +1129,10 @@ impl Container {
                 saved: spec.now,
             },
             schema: spec.schema,
-            cipher: CIPHER.to_string(),
+            cipher: cipher_name(suite_alg()?).to_string(),
             nonce: String::new(),
             image_len: image.len() as u64,
+            body_binding: BINDING.to_string(),
             slots: spec.slots,
         };
         Container::seal_body(header, data_key, spec.name, image, limits)

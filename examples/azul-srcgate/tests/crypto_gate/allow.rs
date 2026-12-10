@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 76] = [
+pub static ALLOWED: [Allow; 68] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -27,14 +27,6 @@ pub static ALLOWED: [Allow; 76] = [
     Allow::exactly("examples/azul-office-core/Cargo.toml", "dep:sha1", 1, "CRYPTO-51: legacy Office decryption is fixed by the file format; decrypt only, stays"),
     Allow::exactly("examples/azul-office-core/src/xls_crypt.rs", "md5", 1, "CRYPTO-51: legacy Office decryption is fixed by the file format; decrypt only, stays"),
     Allow::exactly("examples/azul-office-core/src/xls_crypt.rs", "sha1", 1, "CRYPTO-51: legacy Office decryption is fixed by the file format; decrypt only, stays"),
-    Allow::exactly("examples/azul-password-core/Cargo.toml", "dep:argon2", 1, "CRYPTO-49: the .azvault container; moves to the kdf, pwhash and aead roles"),
-    Allow::exactly("examples/azul-password-core/Cargo.toml", "dep:chacha20poly1305", 1, "CRYPTO-49: the .azvault container; moves to the kdf, pwhash and aead roles"),
-    Allow::exactly("examples/azul-password-core/Cargo.toml", "dep:sha2", 1, "CRYPTO-49: the .azvault container; moves to the kdf, pwhash and aead roles"),
-    Allow::exactly("examples/azul-password-core/src/container.rs", "sha2", 1, "CRYPTO-49: the .azvault container; moves to the kdf, pwhash and aead roles"),
-    Allow::exactly("examples/azul-password-core/src/crypto.rs", "argon2", 4, "CRYPTO-49: the .azvault container; moves to the kdf, pwhash and aead roles"),
-    Allow::exactly("examples/azul-password-core/src/crypto.rs", "chacha20poly1305", 1, "CRYPTO-49: the .azvault container; moves to the kdf, pwhash and aead roles"),
-    Allow::exactly("examples/azul-password-core/src/crypto.rs", "sha2", 1, "CRYPTO-49: the .azvault container; moves to the kdf, pwhash and aead roles"),
-    Allow::exactly("examples/azul-password-core/src/db.rs", "sha2", 1, "CRYPTO-49: the .azvault container; moves to the kdf, pwhash and aead roles"),
     Allow::exactly("examples/azul-password-manager/Cargo.toml", "dep:hmac", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
     Allow::exactly("examples/azul-password-manager/Cargo.toml", "dep:sha1", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
     Allow::exactly("examples/azul-password-manager/Cargo.toml", "dep:sha2", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
