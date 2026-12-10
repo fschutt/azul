@@ -573,7 +573,7 @@ fn run(options: &Options) -> Result<bool, String> {
     let touched = sims.iter().zip(&marks).filter(|(sim, mark)| sim.events().len() > **mark).count();
     v.say(touched == 0, format!("the mail did not go to any relay ({touched} of {} relays saw a connection)", sims.len()));
     v.show("the queue (the mail goes out directly, to a domain that does not exist)", &server.queue());
-    let (_, direct) = server.run(&format!("{PRELUDE}$SUDO journalctl -u stalwart.service --since '2 minutes ago' --no-pager -o cat 2>&1 | grep -i 'outside.invalid' | cut -c1-300 | tail -n 12\n"), 60);
+    let (_, direct) = server.run(&format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep -i 'outside.invalid' | cut -c1-360 | tail -n 14\n"), 60);
     v.show("what the log says about the address outside", &direct);
 
     // ---- 4. the log patterns against the real log ----
@@ -582,16 +582,25 @@ fn run(options: &Options) -> Result<bool, String> {
     v.show("the end of the real log, as it is written", &shape);
     let (_, tracer) = server.cli("ID=$(cli query Tracer --json 2>&1 | grep -o '\"id\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); echo \"TRACER-ID=$ID\"; cli get Tracer \"$ID\" --json 2>&1 | head -c 1500; echo; echo '== describe'; cli describe Tracer 2>&1 | head -n 60\n", 60);
     v.show("where the server writes its log (Tracer)", &tracer);
-    let (_, files) = server.run(&format!("{PRELUDE}$SUDO find / -xdev -type f \\( -name '*.log' -o -name '*.log.*' -o -name '*.jsonl' \\) -mmin -180 2>/dev/null | grep -v -E '^/(proc|sys|usr|home/runner/work|var/lib/(dpkg|apt)|var/log/(apt|dpkg|journal))' | head -n 30; echo ==; $SUDO ls -la /opt/stalwart /opt/stalwart/logs /var/log/stalwart 2>&1 | head -n 40\n"), 90);
-    v.show("log files written in the last hours", &files);
-    let (_, filelines) = server.run(&format!("{PRELUDE}for f in $($SUDO find /opt/stalwart /var/log /var/lib/stalwart -xdev -type f \\( -name '*.log' -o -name '*.log.*' \\) -mmin -180 2>/dev/null | grep -i stalwart | head -n 2); do echo \"== $f\"; $SUDO wc -l \"$f\"; $SUDO grep -i -E 'delivery|queue' \"$f\" | cut -c1-400 | tail -n 40; done\n"), 90);
-    v.show("lines about delivery in the log files", &filelines);
+    let (_, files) = server.run(&format!("{PRELUDE}$SUDO ls -la /var/log/stalwart 2>&1 | head -n 20\n"), 60);
+    v.show("the log directory of the server", &files);
+    let (_, shape) = server.run(
+        &format!(
+            "{PRELUDE}T=$(mktemp)\n\
+             $SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' > \"$T\"\n\
+             wc -l \"$T\"\n\
+             echo '== the first lines'; head -n 6 \"$T\" | cut -c1-420\n\
+             echo '== the names of the events (count, name)'; grep -o -E '\\([a-z]+\\.[a-z0-9-]+\\)' \"$T\" | sort | uniq -c | sort -rn | head -n 70\n\
+             echo '== lines about delivery'; grep -E 'delivery|queue' \"$T\" | grep -v -E 'queue.(queue-message|quota)' | cut -c1-440 | tail -n 60\n\
+             rm -f \"$T\"\n"
+        ),
+        90,
+    );
+    v.show("the real log files of the server", &shape);
     let (code, counted) = server.run(&delivery_script(24), 90);
     let found = parse_delivery(&counted, &limits);
     v.show("the answer of delivery_script(24)", &counted);
     v.say(code == 0 && found.is_some(), format!("the script runs and its answer is read ({found:?})"));
-    let (_, lines) = server.run(&format!("{PRELUDE}$SUDO journalctl -u stalwart.service --since '24 hours ago' --no-pager -o cat 2>&1 | grep -i -E 'delivery|queue|smtp.*(tls|connect)' | cut -c1-260 | tail -n 60\n"), 90);
-    v.show("lines of the real log about delivery", &lines);
     if let Some(found) = found {
         v.say(found.delivered >= 1, format!("the real log counts the delivered mail ({} delivered)", found.delivered));
         v.say(found.deferred >= 1, format!("the real log counts the delayed attempts ({} deferred)", found.deferred));
