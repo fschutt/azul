@@ -1,4 +1,4 @@
-# AzVideoCut's words in German (src/l10n.rs): Premiere's and DaVinci Resolve's German terms, "du".
+# AzVideoCut's words in German (src/l10n.rs): Premiere's and DaVinci Resolve's German terms, "Sie".
 
 azvideocut-about = Info
 azvideocut-about-azvideocut = Über AzVideoCut
@@ -15,7 +15,7 @@ azvideocut-cross-dissolve = Weiche Blende
 azvideocut-dip-to-black = Blende über Schwarz
 azvideocut-disable-clip = Clip deaktivieren
 azvideocut-done = Fertig: { $file }
-azvideocut-double-click-an-item-of-the = Doppelklicke auf ein Element der Ablage, um es hier zu öffnen.
+azvideocut-double-click-an-item-of-the = Doppelklicken Sie auf ein Element der Ablage, um es hier zu öffnen.
 azvideocut-edit-effects = Effekte
 azvideocut-edit-enable = Aktivieren
 azvideocut-edit-insert = Einfügen
@@ -102,7 +102,7 @@ azvideocut-no-media = Keine Medien
 azvideocut-no-project-yet = Noch kein Projekt
 azvideocut-nothing-to-redo = Nichts zu wiederholen.
 azvideocut-nothing-to-undo = Nichts rückgängig zu machen.
-azvideocut-open-clip-first = Öffne zuerst einen Clip im Quellmonitor.
+azvideocut-open-clip-first = Öffnen Sie zuerst einen Clip im Quellmonitor.
 azvideocut-open-in-source = Im Quellmonitor öffnen
 azvideocut-opening-the-project = Das Projekt wird geöffnet...
 azvideocut-out-before-in = Der Out-Punkt liegt vor dem In-Punkt.
@@ -122,14 +122,14 @@ azvideocut-range-sequence = Sequenz
 azvideocut-ready = Bereit.
 azvideocut-save-failed = Das Projekt konnte nicht gespeichert werden: { $why }
 azvideocut-changes-not-saved = { $count ->
-    [one] 1 Speichern ist nicht angekommen. Schließe das Fenster noch einmal, um ohne es zu beenden.
-   *[other] { $count } Speichervorgänge sind nicht angekommen. Schließe das Fenster noch einmal, um ohne sie zu beenden.
+    [one] 1 Speichern ist nicht angekommen. Schließen Sie das Fenster noch einmal, um ohne es zu beenden.
+   *[other] { $count } Speichervorgänge sind nicht angekommen. Schließen Sie das Fenster noch einmal, um ohne sie zu beenden.
  }
 azvideocut-redo = Wiederholen
 azvideocut-redo-edit = { $edit } wiederholen
 azvideocut-reset-effects = Effekte zurücksetzen
-azvideocut-select-a-clip-in-the-timeline = Wähle einen Clip in der Zeitleiste aus, um Position, Skalierung, Deckkraft, Beschnitt und Übergang einzustellen.
-azvideocut-select-clip-to-delete = Wähle einen Clip zum Löschen aus.
+azvideocut-select-a-clip-in-the-timeline = Wählen Sie einen Clip in der Zeitleiste aus, um Position, Skalierung, Deckkraft, Beschnitt und Übergang einzustellen.
+azvideocut-select-clip-to-delete = Wählen Sie einen Clip zum Löschen aus.
 azvideocut-settings = Einstellungen
 azvideocut-shortcut-export-into-the-data = Video exportieren
 azvideocut-shortcut-import-media = Medien importieren
