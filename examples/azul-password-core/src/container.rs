@@ -78,6 +78,7 @@ use crate::crypto::{
     self, cipher_name, open_bytes_with, open_with, random_hex, seal_bytes_with, seal_with,
     KdfParams, Sealed, SecretKey, VaultError, KEY_LEN,
 };
+use crate::memory::FreeMemory;
 
 /// The first bytes of a vault file of version 1, the earlier layout. It is read, never written.
 pub static MAGIC_V1: [u8; 8] = *b"AZVAULT\0";
@@ -127,6 +128,9 @@ pub struct Limits {
     pub max_slots: usize,
     /// The longest vault name, in characters.
     pub max_name: usize,
+    /// What the device has free in memory, asked before an Argon2id run. A build that has no reading
+    /// passes [`FreeMemory::unknown`].
+    pub free_memory: FreeMemory,
 }
 
 impl Limits {
@@ -140,6 +144,7 @@ impl Limits {
             max_image: 256 * 1024 * 1024,
             max_slots: 32,
             max_name: 256,
+            free_memory: FreeMemory::unknown(),
         }
     }
 
@@ -156,6 +161,7 @@ impl Limits {
             max_header: self.max_header.clamp(4096, 1024 * 1024),
             max_slots: self.max_slots.clamp(2, 256),
             max_name: self.max_name.clamp(16, 1024),
+            free_memory: self.free_memory,
         }
     }
 }
@@ -356,6 +362,13 @@ impl Header {
     #[must_use]
     pub fn needs_upgrade(&self) -> bool {
         self.body_binding != BINDING || self.slots.iter().any(|s| s.binding != BINDING)
+    }
+
+    /// Whether the password slot is bound as an earlier build bound it. An unlock with the master
+    /// password makes it anew, and that runs Argon2id once more.
+    #[must_use]
+    pub fn password_slot_stale(&self) -> bool {
+        self.password_slot().is_some_and(|s| s.binding != BINDING)
     }
 
     /// The associated data of the body.
@@ -837,10 +850,7 @@ impl Container {
         now: u64,
         limits: &Limits,
     ) -> Result<Option<Container>, VaultError> {
-        let slot_stale = self
-            .header
-            .password_slot()
-            .is_some_and(|s| s.binding != BINDING);
+        let slot_stale = self.header.password_slot_stale();
         let body_stale = self.header.body_binding != BINDING;
         if !slot_stale && !body_stale {
             return Ok(None);
