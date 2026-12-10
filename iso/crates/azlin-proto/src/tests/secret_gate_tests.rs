@@ -247,6 +247,7 @@ const ROOTS: &[Root] = &[
     root("iso/crates/azlin-pay-service", 1),
     root("iso/crates/azlin-cfdeploy", 1),
     root("iso/crates/azlin-priceview", 1),
+    root("iso/crates/azlin-idp-groups", 1),
     root("iso/azworker/token/src", 1),
     root("iso/azworker/watcher/src", 1),
     root("apps/azctl/src", 40),

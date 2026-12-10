@@ -1,0 +1,10 @@
+[package]
+name = "azlin-idp-groups"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "The identity service's mirror of the IdP's nested groups: what an IdP sends (SCIM groups, parents, members) as proposals for the admins, and the refusals with their reasons. Pure logic."
+
+[dependencies]

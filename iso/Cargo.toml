@@ -26,6 +26,7 @@ members = [
     "crates/azlin-pay-service",
     "crates/azlin-cfdeploy",
     "crates/azlin-priceview",
+    "crates/azlin-idp-groups",
 ]
 # The Workers are built with `worker-build` from their own directories (wasm32); they are excluded so a
 # plain `cargo build` here never needs the wasm target.
@@ -62,6 +63,7 @@ azlin-pay-router = { path = "crates/azlin-pay-router" }
 azlin-pay-service = { path = "crates/azlin-pay-service" }
 azlin-cfdeploy = { path = "crates/azlin-cfdeploy" }
 azlin-priceview = { path = "crates/azlin-priceview" }
+azlin-idp-groups = { path = "crates/azlin-idp-groups" }
 # W1-SCAF: the shared engine crates of wave W1 live in the sibling azul checkout (public); iso/AZUL_CONTRACT's commit must contain
 # them before an iso lane that uses them is pushed. EVERY dependent uses azlin-keys with default-features = false (R3).
 azlin-cbor = { path = "../../azul/examples/azlin-cbor" }
