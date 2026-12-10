@@ -43,8 +43,8 @@ fn manifest() -> String {
     r#"{
  "schema": 1,
  "heroes": [
-  {"product": "workspace", "file": "workspace.webp", "alt": "AzWorkspace on a desktop and on a phone.", "width": 1200, "height": 760, "bytes": 1200},
-  {"product": "ui", "file": "ui.webp", "alt": "The widget showcase on a desktop and on a phone.", "width": 1200, "height": 760, "bytes": 1100}
+  {"product": "workspace", "name": "workspace", "file": "workspace.webp", "alt": "AzWorkspace on a desktop and on a phone.", "width": 1200, "height": 760, "bytes": 1200},
+  {"product": "ui", "name": "ui", "file": "ui.webp", "alt": "The widget showcase on a desktop and on a phone.", "width": 1200, "height": 760, "bytes": 1100}
  ]
 }"#
     .to_string()
@@ -67,8 +67,19 @@ fn problems_of(dir: &Path) -> String {
 #[test]
 fn the_hero_data_of_the_repository_has_one_picture_for_each_product_of_the_site() {
     let (sizes, list) = data(site_screens::DATA_TOML).expect("scripts/site_screens.toml reads");
-    let products: Vec<&str> = list.iter().map(|h| h.product.as_str()).collect();
-    assert_eq!(products, PRODUCTS, "the heroes are in the order of the products of the site");
+    // the hero of each product comes first, in the order of the products of the site; the pictures for a block further down follow
+    let heroes: Vec<&str> = list.iter().filter(|h| h.name.is_none()).map(|h| h.product.as_str()).collect();
+    assert_eq!(heroes, PRODUCTS, "the heroes are in the order of the products of the site");
+    assert!(list.iter().take(PRODUCTS.len()).all(|h| h.name.is_none()), "the heroes of the products come before the other pictures");
+    for extra in list.iter().filter(|h| h.name.is_some()) {
+        let name = extra.name().to_string();
+        assert!(name.starts_with(&format!("{}-", extra.product)), "{name} starts with its product and a dash");
+    }
+    let names: Vec<&str> = list.iter().map(HeroData::name).collect();
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "a picture is listed twice: {names:?}");
     let map = SiteMap::embedded();
     for product in PRODUCTS {
         assert!(map.product(product).is_some(), "{product} is no product of doc/site_map.toml");
@@ -202,6 +213,8 @@ fn the_screenshot_loader_leaves_the_hero_folder_alone() {
     folder(root.path());
     let err = site_screens::load(root.path()).expect_err("the apps of the data have no folder");
     assert!(!err.iter().any(|p| p.contains("heroes/ is in")), "{err:?}");
+    // the forge views are no app of a page: they have no folder, and none is asked for
+    assert!(!err.iter().any(|p| p.contains("forge")), "{err:?}");
     fs::create_dir_all(root.path().join("another")).unwrap();
     let err = site_screens::load(root.path()).expect_err("another folder");
     assert!(err.iter().any(|p| p.contains("another/ is in")), "{err:?}");
@@ -210,6 +223,7 @@ fn the_screenshot_loader_leaves_the_hero_folder_alone() {
 fn hero(product: &str) -> Hero {
     Hero {
         product: product.to_string(),
+        name: product.to_string(),
         file: format!("{product}.webp"),
         alt: "A desktop window & a phone, \"in front\".".to_string(),
         width: 1200,
@@ -246,20 +260,26 @@ fn publishing_copies_the_pictures_to_the_heroes_folder_of_the_site() {
     let mut entries = Vec::new();
     for spec in &list {
         let bytes = 40_000usize;
-        fs::write(dir.join(format!("{}.webp", spec.product)), lossy_file(sizes.width as u16, sizes.height as u16, bytes)).unwrap();
+        fs::write(dir.join(format!("{}.webp", spec.name())), lossy_file(sizes.width as u16, sizes.height as u16, bytes)).unwrap();
         entries.push(format!(
-            "{{\"product\": {:?}, \"file\": \"{}.webp\", \"alt\": {:?}, \"width\": {}, \"height\": {}, \"bytes\": {bytes}}}",
-            spec.product, spec.product, spec.alt, sizes.width, sizes.height
+            "{{\"product\": {:?}, \"name\": {:?}, \"file\": \"{}.webp\", \"alt\": {:?}, \"width\": {}, \"height\": {}, \"bytes\": {bytes}}}",
+            spec.product,
+            spec.name(),
+            spec.name(),
+            spec.alt,
+            sizes.width,
+            sizes.height
         ));
     }
     fs::write(dir.join(MANIFEST), format!("{{\"schema\": 1, \"heroes\": [{}]}}", entries.join(","))).unwrap();
     let site = tempfile::tempdir().unwrap();
-    assert_eq!(publish(project.path(), site.path(), true).unwrap(), 6);
-    for product in PRODUCTS {
-        assert!(site.path().join("heroes").join(format!("{product}.webp")).is_file(), "{product}");
+    assert_eq!(publish(project.path(), site.path(), true).unwrap(), list.len());
+    for spec in &list {
+        assert!(site.path().join("heroes").join(format!("{}.webp", spec.name())).is_file(), "{}", spec.name());
     }
     let heroes = load_for_pages(project.path(), true).unwrap();
-    assert_eq!(heroes.len(), 6);
+    assert_eq!(heroes.len(), list.len());
+    assert!(heroes.iter().any(|h| h.name == "ci-runs" && h.product == "ci"), "the picture of the block of /ci");
     // the six together are in the budget of the data
     assert!(heroes.iter().map(|h| h.bytes).sum::<u64>() <= sizes.total_bytes);
 }

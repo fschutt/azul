@@ -1080,14 +1080,16 @@ def heroes_data(text=HEROES):
 
 
 class HeroData(unittest.TestCase):
-    def test_the_data_of_the_repository_has_one_hero_for_each_product_of_the_site(self):
+    def test_the_data_of_the_repository_has_one_hero_for_each_product_of_the_site_and_the_picture_of_ci_runs(self):
         m = ss.load()
-        self.assertEqual([h["product"] for h in m["hero"]], ["workspace", "ui", "storage", "sdk", "ci", "pages"])
-        self.assertEqual(sorted(h["product"] for h in m["hero"]), sorted(ss.HERO_PRODUCTS))
+        # the six heroes of the products come first, in the order of the site; the pictures for a block further down follow
+        self.assertEqual([ss.hero_name(h) for h in m["hero"]], ["workspace", "ui", "storage", "sdk", "ci", "pages", "ci-runs"])
+        self.assertEqual([h["product"] for h in m["hero"] if "name" not in h], list(ss.HERO_PRODUCTS))
+        self.assertEqual([h["product"] for h in m["hero"] if "name" in h], ["ci"])
         self.assertEqual(ss.check_data(m), [])
         for hero in m["hero"]:
-            self.assertEqual(len(hero["alt"].split()) <= ss.HERO_ALT_WORDS, True, hero["product"])
-            self.assertTrue(hero["alt"].endswith("."), hero["product"])
+            self.assertEqual(len(hero["alt"].split()) <= ss.HERO_ALT_WORDS, True, ss.hero_name(hero))
+            self.assertTrue(hero["alt"].endswith("."), ss.hero_name(hero))
 
     def test_the_sizes_and_budgets_of_the_heroes_of_the_repository(self):
         spec = ss.load()["heroes"]
@@ -1157,7 +1159,7 @@ class HeroData(unittest.TestCase):
     def test_the_scenes_of_the_heroes_of_the_repository_run_in_the_apps_the_job_builds(self):
         m = ss.load()
         slugs = {slug for slug, _ in ss.hero_scene_ids(m)}
-        self.assertEqual(slugs, {"workspace", "widgets", "drive"})
+        self.assertEqual(slugs, {"workspace", "widgets", "drive", "forge"})
 
     def test_a_hero_scene_needs_a_name_and_a_key_but_no_alt_text(self):
         with self.assertRaises(ss.DataError) as raised:
@@ -1180,11 +1182,33 @@ class HeroData(unittest.TestCase):
                 heroes_data(text)
             self.assertIn(message, str(raised.exception))
 
+    def test_a_picture_besides_the_hero_has_a_name_that_starts_with_the_product(self):
+        extra = """
+    [[hero]]
+    product = "ui"
+    name = "ui-grid"
+    desktop = "docs:document"
+    phone = "docs:home"
+    alt = "A second picture."
+"""
+        m = heroes_data(HEROES + extra)
+        self.assertEqual([ss.hero_name(h) for h in m["hero"]], ["workspace", "ui", "ui-grid"])
+        for name, message in (("grid", "starts with the product and a dash"), ("workspace-grid", "starts with the product and a dash"), ("ui", "hero ui is listed twice"), ("ui-Grid", "starts with the product and a dash")):
+            with self.assertRaises(ss.DataError) as raised:
+                heroes_data(HEROES + extra.replace("ui-grid", name))
+            self.assertIn(message, str(raised.exception), name)
+
+    def test_the_hero_of_a_product_is_needed_even_when_a_named_picture_of_it_exists(self):
+        only_named = HEROES.replace('product = "ui"', 'product = "ui"\n    name = "ui-grid"')
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(only_named)
+        self.assertIn("the product ui has no [[hero]] of its own", str(raised.exception))
+
     def test_a_product_without_a_hero_is_named(self):
         with unittest.mock.patch.object(ss, "HERO_PRODUCTS", ("workspace", "ui", "sdk")):
             with self.assertRaises(ss.DataError) as raised:
                 small(HEROES)
-        self.assertIn("the product sdk has no [[hero]]", str(raised.exception))
+        self.assertIn("the product sdk has no [[hero]] of its own", str(raised.exception))
 
     def test_the_alt_text_is_one_sentence_of_at_most_32_words(self):
         long_text = " ".join(["word"] * 40) + "."
@@ -1217,6 +1241,114 @@ class HeroData(unittest.TestCase):
 
     def test_a_scene_of_the_data_without_heroes_is_still_fit(self):
         self.assertEqual(small()["app"][0]["hero_scene"], [])
+
+
+# An app that no page of /apps shows (the forge views): one app besides the one of SMALL, with a binary and a feature of its own.
+PREVIEW_APP = """
+    [[app]]
+    package = "azul-forge-ui"
+    bin = "forge-preview"
+    features = ["preview"]
+    slug = "forge"
+    name = "Forge views"
+    platforms = []
+    sample = false
+    [[app.hero_scene]]
+    platform = "desktop"
+    name = "Actions"
+    key = "actions"
+    args = ["--screen", "actions"]
+    [[app.hero_scene]]
+    platform = "mobile"
+    name = "Actions"
+    key = "actions"
+    args = ["--screen", "actions"]
+"""
+
+
+def preview_data(extra=""):
+    text = HEROES.replace("    [heroes]", PREVIEW_APP + "    [heroes]", 1) + extra
+    return heroes_data(text)
+
+
+class PreviewApp(unittest.TestCase):
+    def test_an_app_with_no_page_has_hero_scenes_and_no_scene_of_the_pages(self):
+        m = preview_data()
+        app = m["app"][1]
+        self.assertEqual(app["scene"], [])
+        self.assertEqual([s["id"] for s in app["hero_scene"]], ["hero-desktop-actions", "hero-mobile-actions"])
+        self.assertEqual(ss.scenes_of(m, None), [(m["app"][0], s) for s in m["app"][0]["scene"]])
+        self.assertIn(("forge", "hero-mobile-actions"), [(a["slug"], s["id"]) for a, s in ss.scenes_of(m, heroes=True)])
+
+    def test_the_list_names_the_package_and_the_plan_names_the_binary(self):
+        m = preview_data()
+        with tempfile.TemporaryDirectory() as d:
+            with contextlib.redirect_stdout(io.StringIO()):
+                ss.cmd_scenarios(m, d)
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text())
+        forge = [p for p in plan if p["slug"] == "forge"]
+        self.assertEqual([p["scene"] for p in forge], ["hero-desktop-actions", "hero-mobile-actions"])
+        for item in forge:
+            self.assertEqual((item["package"], item["bin"]), ("azul-forge-ui", "forge-preview"))
+            self.assertEqual(item["args"][-2:], ["--screen", "actions"])
+            self.assertNotIn("--sample", item["args"])
+        for item in plan:
+            if item["slug"] == "docs":
+                self.assertEqual(item["bin"], "AzWriter")
+
+    def test_a_scene_runs_the_binary_of_its_app_not_the_package(self):
+        with tempfile.TemporaryDirectory() as d:
+            bins = pathlib.Path(d)
+            item = {"item": None, "package": "azul-forge-ui", "bin": "forge-preview", "slug": "forge", "scene": "hero-mobile-actions",
+                    "scenario": "x.json", "args": [], "data": None, "env": {}}
+            result = ss.run_once(item, bins, pathlib.Path(d), pathlib.Path(d))
+            self.assertEqual(result["problem"], "no binary %s" % (bins / "forge-preview"))
+
+    def test_the_features_are_the_features_of_the_packages_the_scenes_run(self):
+        m = preview_data()
+        wanted = sorted({(a["package"], f) for a, _ in ss.scenes_of(m, heroes=True) for f in a.get("features", [])})
+        self.assertEqual(wanted, [("azul-forge-ui", "preview")])
+        self.assertEqual(m["app"][0].get("features"), None)
+
+    def test_the_apps_of_the_pages_are_held_to_the_demo_list_and_this_one_is_not(self):
+        m = preview_data()
+        listed = {"AzWriter": {"platforms": ["linux", "macos-arm64", "android"]}}
+        with unittest.mock.patch.object(ss, "demo_apps", return_value=listed), unittest.mock.patch.object(ss, "op_schema", return_value=None):
+            self.assertEqual(ss.check_data(m), [])
+
+    def test_an_app_with_no_platforms_may_not_have_scenes_for_the_pages(self):
+        text = HEROES.replace("    [heroes]", PREVIEW_APP.replace('platforms = []', 'platforms = []\n    [[app.scene]]\n    platform = "desktop"\n    name = "A"\n    key = "a"\n    alt = "A."') + "    [heroes]", 1)
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(text)
+        self.assertIn("platforms is empty and the app has scenes for the pages", str(raised.exception))
+
+    def test_an_app_with_no_platforms_needs_a_hero_scene(self):
+        no_hero = PREVIEW_APP.split("    [[app.hero_scene]]")[0]
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(HEROES.replace("    [heroes]", no_hero + "    [heroes]", 1))
+        self.assertIn("platforms is empty and the app has no hero scene", str(raised.exception))
+
+    def test_the_name_of_a_binary_and_of_a_feature_is_a_plain_word(self):
+        for old, new, message in (
+            ('bin = "forge-preview"', 'bin = "../forge"', "bin is the name of a binary of the package"),
+            ('features = ["preview"]', 'features = []', "features is a list of names of features"),
+            ('features = ["preview"]', 'features = ["a b"]', "features is a list of names of features"),
+            ('features = ["preview"]', 'features = "preview"', "features is a list of names of features"),
+        ):
+            with self.assertRaises(ss.DataError) as raised:
+                heroes_data(HEROES.replace("    [heroes]", PREVIEW_APP.replace(old, new) + "    [heroes]", 1))
+            self.assertIn(message, str(raised.exception), new)
+
+    def test_a_packed_tree_has_no_folder_for_an_app_with_no_page(self):
+        m = preview_data()
+        with tempfile.TemporaryDirectory() as d:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ss.cmd_check(m, d, only={("forge", "hero-mobile-actions")}), 0)
+
+    def test_the_picture_of_a_named_hero_has_the_name_for_its_file_and_its_jitter(self):
+        self.assertNotEqual(ss.hero_jitter("ci"), ss.hero_jitter("ci-runs"))
+        self.assertEqual(ss.hero_name({"product": "ci"}), "ci")
+        self.assertEqual(ss.hero_name({"product": "ci", "name": "ci-runs"}), "ci-runs")
 
 
 class HeroLayout(unittest.TestCase):
@@ -1297,6 +1429,7 @@ class HeroPictures(unittest.TestCase):
         self.assertEqual(code, 0, err)
         manifest = json.loads((self.out / "heroes.json").read_text())
         self.assertEqual([e["product"] for e in manifest["heroes"]], ["workspace", "ui"])
+        self.assertEqual([e["name"] for e in manifest["heroes"]], ["workspace", "ui"])
         for e in manifest["heroes"]:
             path = self.out / e["file"]
             self.assertEqual(e["bytes"], path.stat().st_size)
@@ -1306,6 +1439,26 @@ class HeroPictures(unittest.TestCase):
                 self.assertEqual((img.format, img.size), ("WEBP", (300, 190)))
         self.assertEqual(manifest["heroes"][0]["alt"], "A document on a desktop and on a phone.")
         self.assertIn("site heroes ok: 2 pictures", out)
+
+    def test_a_picture_besides_the_hero_of_its_product_is_a_file_of_its_name(self):
+        self.m = heroes_data(HEROES + """
+    [[hero]]
+    product = "ui"
+    name = "ui-grid"
+    desktop = "docs:document"
+    phone = "docs:home"
+    alt = "A second picture of the framework."
+""")
+        self.put_all()
+        code, out, err = self.heroes()
+        self.assertEqual(code, 0, err)
+        manifest = json.loads((self.out / "heroes.json").read_text())
+        self.assertEqual([(e["product"], e["name"], e["file"]) for e in manifest["heroes"]],
+                         [("workspace", "workspace", "workspace.webp"), ("ui", "ui", "ui.webp"), ("ui", "ui-grid", "ui-grid.webp")])
+        self.assertTrue((self.out / "ui-grid.webp").is_file())
+        self.assertIn("site heroes ok: 3 pictures", out)
+        # the two pictures of one product do not stand alike
+        self.assertNotEqual((self.out / "ui.webp").read_bytes(), (self.out / "ui-grid.webp").read_bytes())
 
     def test_the_corners_are_transparent_and_the_windows_are_not(self):
         self.put_all()

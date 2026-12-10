@@ -85,7 +85,9 @@ fi
 export AZ_LINK_PATH="$LINK"
 export LD_LIBRARY_PATH="$LINK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # --keep-going: an app that does not compile fails only its own scenes ("no binary" below), and the pictures of the other apps are made.
-cargo build --keep-going "${packages[@]}" || echo "site screens: an app did not build, its scenes fail below"
+# A binary that needs a feature of its package (the preview window of the forge views): package/feature, as cargo takes it.
+features="$(python3 scripts/site_screens.py features)"
+cargo build --keep-going "${packages[@]}" ${features:+--features "$features"} || echo "site screens: an app did not build, its scenes fail below"
 phase apps
 
 if [ -n "${SITE_SCREENS_EXPLORE:-}" ]; then

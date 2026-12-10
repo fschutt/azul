@@ -182,6 +182,17 @@ struct AppData {
     app_bytes: Option<u64>,
     #[serde(default, rename = "scene")]
     scenes: Vec<SceneData>,
+    /// The platforms the pages show. An empty list: no page of /apps shows the app, and its scenes only make pictures for the product
+    /// pages (the forge views). Without the key the app shows both.
+    #[serde(default)]
+    platforms: Option<Vec<String>>,
+}
+
+impl AppData {
+    /// Whether a page of /apps shows pictures of this app: it has a folder in the artifact.
+    fn has_pages(&self) -> bool {
+        self.platforms.as_ref().is_none_or(|p| !p.is_empty())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -389,6 +400,10 @@ pub fn load(root: &Path) -> Result<Vec<AppScreens>, Vec<String>> {
     let mut apps = Vec::new();
     let mut problems = Vec::new();
     for app in &spec.apps {
+        // An app that no page shows (the forge views: the source of a picture of /ci) has no folder.
+        if !app.has_pages() {
+            continue;
+        }
         match check_app(&root.join(&app.slug)) {
             Ok(a) => apps.push(a),
             Err(p) => problems.extend(p),

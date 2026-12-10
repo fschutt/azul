@@ -150,6 +150,7 @@ fn heroes() -> Vec<Hero> {
         .iter()
         .map(|p| Hero {
             product: p.to_string(),
+            name: p.to_string(),
             file: format!("{p}.webp"),
             alt: format!("The {p} on a desktop and on a phone."),
             width: 1200,

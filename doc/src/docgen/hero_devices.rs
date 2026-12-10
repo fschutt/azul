@@ -40,7 +40,10 @@ pub const PRODUCTS: [&str; 6] = ["workspace", "ui", "storage", "sdk", "ci", "pag
 pub struct Hero {
     /// The id of the product in `doc/site_map.toml`.
     pub product: String,
-    /// The file in the folder: `<product>.webp`.
+    /// The name of the picture. The hero of a product has the id of the product as its name. A picture for a block further down the
+    /// page of the product (`ci-runs`) has a name that starts with the id and a dash.
+    pub name: String,
+    /// The file in the folder: `<name>.webp`.
     pub file: String,
     /// One sentence that says what the picture shows.
     pub alt: String,
@@ -85,7 +88,16 @@ pub(crate) struct Sizes {
 #[derive(Debug, Deserialize)]
 pub(crate) struct HeroData {
     pub(crate) product: String,
+    #[serde(default)]
+    pub(crate) name: Option<String>,
     pub(crate) alt: String,
+}
+
+impl HeroData {
+    /// The name of the picture: its own, else the id of its product.
+    pub(crate) fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.product)
+    }
 }
 
 fn data(text: &str) -> Result<(Sizes, Vec<HeroData>), String> {
@@ -108,20 +120,23 @@ pub(crate) fn check_against(text: &str, dir: &Path) -> Result<Vec<Hero>, Vec<Str
     if manifest.schema != site_screens::SCHEMA {
         problems.push(format!("{DIR}/{MANIFEST} has the schema {}, this reader knows {}", manifest.schema, site_screens::SCHEMA));
     }
-    let listed: Vec<&str> = manifest.heroes.iter().map(|h| h.product.as_str()).collect();
-    let expected: Vec<&str> = list.iter().map(|h| h.product.as_str()).collect();
+    let listed: Vec<&str> = manifest.heroes.iter().map(|h| h.name.as_str()).collect();
+    let expected: Vec<&str> = list.iter().map(HeroData::name).collect();
     if listed != expected {
         problems.push(format!("{DIR}/{MANIFEST} lists {listed:?}, the data has {expected:?}"));
         return Err(problems);
     }
     let mut total = 0u64;
     for (hero, spec) in manifest.heroes.iter().zip(&list) {
-        let who = format!("hero {}", hero.product);
+        let who = format!("hero {}", hero.name);
+        if hero.product != spec.product {
+            problems.push(format!("{who}: the product is {}, the data says {}", hero.product, spec.product));
+        }
         if hero.alt != spec.alt || hero.alt.trim().is_empty() {
             problems.push(format!("{who}: the alt text differs from the data"));
         }
-        if hero.file != format!("{}.webp", hero.product) {
-            problems.push(format!("{who}: the file is {}, not {}.webp", hero.file, hero.product));
+        if hero.file != format!("{}.webp", hero.name) {
+            problems.push(format!("{who}: the file is {}, not {}.webp", hero.file, hero.name));
         }
         if (hero.width, hero.height) != (sizes.width, sizes.height) {
             problems.push(format!("{who}: the size is {}x{}, the data says {}x{}", hero.width, hero.height, sizes.width, sizes.height));
@@ -204,9 +219,9 @@ pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow:
     Ok(heroes.len())
 }
 
-/// The picture of a product, if the build has one.
-pub fn find<'a>(heroes: &'a [Hero], product: &str) -> Option<&'a Hero> {
-    heroes.iter().find(|h| h.product == product)
+/// The picture with a name, if the build has one: the hero of a product by the id of the product.
+pub fn find<'a>(heroes: &'a [Hero], name: &str) -> Option<&'a Hero> {
+    heroes.iter().find(|h| h.name == name)
 }
 
 fn esc(s: &str) -> String {

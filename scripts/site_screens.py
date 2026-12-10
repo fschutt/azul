@@ -3,6 +3,7 @@
 
     site_screens.py list                          the scenes, one per line
     site_screens.py check-data                    the scene data and scripts/demo_apps.toml agree
+    site_screens.py features                      the cargo features some binary needs (package/feature, comma separated)
     site_screens.py scenarios <dir>               one scenario file per scene in <dir>/<slug>/, and <dir>/plan.json
     site_screens.py run <bins> <dir> <shots>      every scenario of <dir> in its app (<bins>/<package>); the pictures land in <shots>
     site_screens.py pack <shots> <out>            the pictures of a run into <out>/<slug>/<platform>-<n>.webp and screens.json
@@ -20,11 +21,13 @@ into screens.json. The file names are positional and can change when scenes are 
 A scene with `strip = false` is for a feature section only: the front strip of the app leaves it out.
 A scene may name `open` (a file the system hands to the app), `args` (more switches) and `data` (a folder of the repository
 whose files are copied into the fresh data folder of the run, in the layout the app keeps its data in).
-An app that shows the desktop only says `platforms = ["desktop"]`.
+An app that shows the desktop only says `platforms = ["desktop"]`. An app that no page of /apps shows says `platforms = []`: it has
+hero scenes only. It may name its binary (`bin`) and the features of its package that the binary needs (`features`).
 A `[[app.hero_scene]]` is a scene for a hero picture only. It is run like a scene and leaves no picture in the folder of the app, so
 the pages of the app do not change. It may be on a platform the app does not show. Its id is hero-<platform>-<key>.
 A `[[hero]]` names the product, the alt text and the two scenes (`desktop` and `phone`, each `<slug>:<key>`) or files of the
 repository (`desktop_file`, `phone_file`) that the picture of the product is composed from. `[heroes]` holds its size and budgets.
+A product has one hero without a `name`. A picture for a block further down its page has a `name` that starts with the product and a dash.
 
 Options of scenarios, run, pack and check:
     --only <scenes>    only these scenes. A comma separated list of <slug>, <slug>/<platform> or <slug>/<id>,
@@ -95,10 +98,12 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
 SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom"}
-APP_KEYS = {"package", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
+APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
+# The name of a binary of a package: `bin` of an app.
+BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
 # The products of the site that have a hero picture (doc/site_map.toml), the keys of a [[hero]] and of [heroes].
 HERO_PRODUCTS = ("workspace", "ui", "storage", "sdk", "ci", "pages")
-HERO_KEYS = {"product", "alt", "desktop", "phone", "desktop_file", "phone_file"}
+HERO_KEYS = {"product", "name", "alt", "desktop", "phone", "desktop_file", "phone_file"}
 HEROES_KEYS = {"width", "height", "max_bytes", "total_bytes"}
 # The most words of the alt text of a hero picture: one sentence.
 HERO_ALT_WORDS = 32
@@ -191,9 +196,19 @@ def load(path=SCENES):
         # An app shows the platforms it names, both unless it says otherwise (`platforms = ["desktop"]`: an app
         # with no phone build, or a phone layout that has not landed).
         shown = app.get("platforms", list(PLATFORMS))
-        if not isinstance(shown, list) or not shown or not all(p in PLATFORMS for p in shown):
+        if not isinstance(shown, list) or not all(p in PLATFORMS for p in shown):
             errors.append("%s: platforms is a list of mobile and desktop" % where)
             shown = list(PLATFORMS)
+        elif not shown:
+            # No page of /apps shows this app: it is the source of pictures for the product pages, and nothing else.
+            if app.get("scene"):
+                errors.append("%s: platforms is empty and the app has scenes for the pages" % where)
+            elif not app.get("hero_scene"):
+                errors.append("%s: platforms is empty and the app has no hero scene" % where)
+        if "bin" in app and not (isinstance(app["bin"], str) and BIN_NAME.match(app["bin"])):
+            errors.append("%s: bin is the name of a binary of the package" % where)
+        if "features" in app and not (isinstance(app["features"], list) and app["features"] and all(isinstance(f, str) and BIN_NAME.match(f) for f in app["features"])):
+            errors.append("%s: features is a list of names of features of the package" % where)
         counts = {p: 0 for p in PLATFORMS}
         seen_keys = set()
         # The scenes of the pages, then the scenes of the hero pictures. A hero scene is run like the others and leaves no picture in the
@@ -280,6 +295,7 @@ def load(path=SCENES):
                 errors.append("%s has no %s scene" % (where, p))
         # The two lists are told apart from here on: `scene` is what the pages show, `hero_scene` what the heroes are composed from.
         app["hero_scene"] = [s for is_hero, s in entries if is_hero]
+        app.setdefault("scene", [])
     errors += check_heroes_data(raw)
     if errors:
         raise DataError("\n".join(errors))
@@ -314,14 +330,17 @@ def check_heroes_data(raw):
     seen = set()
     for hero in heroes:
         product = hero.get("product")
-        at = "hero %s" % product
+        name = hero.get("name", product)
+        at = "hero %s" % name
         for key in sorted(set(hero) - HERO_KEYS):
             errors.append("%s has the unknown key %s" % (at, key))
         if product not in HERO_PRODUCTS:
             errors.append("%s: the product is one of %s" % (at, ", ".join(HERO_PRODUCTS)))
-        if product in seen:
+        if "name" in hero and not (isinstance(name, str) and SLUG.match(name) and name.startswith("%s-" % product)):
+            errors.append("%s: the name of a picture besides the hero of a product starts with the product and a dash" % at)
+        if name in seen:
             errors.append("%s is listed twice" % at)
-        seen.add(product)
+        seen.add(name)
         alt = hero.get("alt", "")
         if not isinstance(alt, str) or not alt.strip():
             errors.append("%s needs an alt text" % at)
@@ -343,7 +362,7 @@ def check_heroes_data(raw):
                 errors.append("%s: %s_file names %s, which is not a file of the repository" % (at, side, file))
     for product in HERO_PRODUCTS:
         if heroes and product not in seen:
-            errors.append("the product %s has no [[hero]]" % product)
+            errors.append("the product %s has no [[hero]] of its own (one without a name)" % product)
     return errors
 
 
@@ -379,6 +398,9 @@ def check_data(m):
     listed = demo_apps()
     errors = []
     for app in m["app"]:
+        if app.get("platforms") == []:
+            # an app that no page of /apps shows (the forge views): a preview of a package, not a product of the demo list
+            continue
         entry = listed.get(app["package"])
         if entry is None:
             errors.append("%s is not in scripts/demo_apps.toml" % app["package"])
@@ -610,6 +632,7 @@ def cmd_scenarios(m, out, only=None, dump=None):
         path.write_text(json.dumps(scenario(m, app, scene, dump), indent=1) + "\n", encoding="utf-8")
         plan.append({
             "package": app["package"],
+            "bin": app.get("bin", app["package"]),
             "slug": app["slug"],
             "scene": scene["id"],
             "scenario": str(path.relative_to(out)),
@@ -725,7 +748,7 @@ def data_folder():
 
 def run_once(item, bins, out, shots):
     """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
-    binary = bins / item["package"]
+    binary = bins / item.get("bin", item["package"])
     if not binary.is_file():
         return {"item": item, "code": None, "problem": "no binary %s" % binary, "text": "", "seconds": 0.0, "pictures": 0}
     folder = shots / item["slug"] / item["scene"]
@@ -1209,8 +1232,13 @@ HERO_MANIFEST = "heroes.json"
 HERO_DIR = "heroes"
 
 
+def hero_name(hero):
+    """The name of a picture, which is the name of its file: the product of the hero of a product, else the `name` of the entry."""
+    return hero.get("name", hero["product"])
+
+
 def hero_jitter(product):
-    """Two numbers in -1..1, the same on every build, from the name of the product."""
+    """Two numbers in -1..1, the same on every build, from the name of the picture."""
     import hashlib
     digest = hashlib.sha256(("hero-" + product).encode("utf-8")).digest()
     return (digest[0] / 127.5 - 1.0, digest[1] / 127.5 - 1.0)
@@ -1291,7 +1319,7 @@ def hero_source(m, hero, side, shots):
     slug, _, key = hero[side].partition(":")
     platform = "desktop" if side == "desktop" else "mobile"
     app, scene = hero_scene_of(m, slug, platform, key)
-    who = "hero %s: %s %s (%s)" % (hero["product"], slug, scene["id"], scene["name"])
+    who = "hero %s: %s %s (%s)" % (hero_name(hero), slug, scene["id"], scene["name"])
     found = shots_of(shots, app, scene)
     if len(found) != 1:
         return None, "%s: %d pictures in the run, one expected" % (who, len(found))
@@ -1315,7 +1343,7 @@ def cmd_heroes(m, shots, out):
     canvas = (spec["width"], spec["height"])
     failures, entries = [], []
     for hero in m["hero"]:
-        product = hero["product"]
+        product = hero_name(hero)
         pictures, problems = {}, []
         for side in ("desktop", "phone"):
             picture, problem = hero_source(m, hero, side, shots)
@@ -1330,7 +1358,7 @@ def cmd_heroes(m, shots, out):
         target = out / (product + ".webp")
         size, quality = save_hero(img, target, spec["max_bytes"])
         print("hero %s: %d bytes at quality %s" % (product, size, quality if quality is not None else "%d (over the budget)" % HERO_QUALITY_FLOOR), flush=True)
-        entries.append({"product": product, "file": target.name, "alt": hero["alt"], "width": canvas[0], "height": canvas[1], "bytes": size})
+        entries.append({"product": hero["product"], "name": product, "file": target.name, "alt": hero["alt"], "width": canvas[0], "height": canvas[1], "bytes": size})
     if failures:
         print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
         return 1
@@ -1352,14 +1380,14 @@ def cmd_check_heroes(m, out):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if manifest.get("schema") != SCHEMA:
             errors.append("%s has the schema %r" % (HERO_MANIFEST, manifest.get("schema")))
-        listed = {e.get("product"): e for e in manifest.get("heroes", [])}
-        if [e.get("product") for e in manifest.get("heroes", [])] != [h["product"] for h in m["hero"]]:
-            errors.append("%s lists %s, the data has %s" % (HERO_MANIFEST, [e.get("product") for e in manifest.get("heroes", [])], [h["product"] for h in m["hero"]]))
+        listed = {e.get("name"): e for e in manifest.get("heroes", [])}
+        if [e.get("name") for e in manifest.get("heroes", [])] != [hero_name(h) for h in m["hero"]]:
+            errors.append("%s lists %s, the data has %s" % (HERO_MANIFEST, [e.get("name") for e in manifest.get("heroes", [])], [hero_name(h) for h in m["hero"]]))
     else:
         errors.append("%s is missing" % HERO_MANIFEST)
     total = 0
     for hero in m["hero"]:
-        product = hero["product"]
+        product = hero_name(hero)
         path = out / (product + ".webp")
         if not path.is_file():
             errors.append("hero %s: no picture" % product)
@@ -1369,7 +1397,7 @@ def cmd_check_heroes(m, out):
         if size > spec["max_bytes"]:
             errors.append("hero %s: %d bytes, the budget of a hero picture is %d" % (product, size, spec["max_bytes"]))
         entry = listed.get(product)
-        want = {"file": path.name, "alt": hero["alt"], "width": spec["width"], "height": spec["height"], "bytes": size}
+        want = {"product": hero["product"], "file": path.name, "alt": hero["alt"], "width": spec["width"], "height": spec["height"], "bytes": size}
         if entry is not None:
             for key, value in want.items():
                 if entry.get(key) != value:
@@ -1389,7 +1417,7 @@ def cmd_check_heroes(m, out):
                         errors.append("hero %s: the picture is blank (%d colors)" % (product, colors))
         except (OSError, ValueError) as e:
             errors.append("hero %s: %s is not a picture (%s)" % (product, path.name, e))
-    expected = {h["product"] + ".webp" for h in m["hero"]} | {HERO_MANIFEST}
+    expected = {hero_name(h) + ".webp" for h in m["hero"]} | {HERO_MANIFEST}
     if out.is_dir():
         for extra in sorted({p.name for p in out.iterdir()} - expected):
             errors.append("%s/%s is in the folder but in no hero" % (out.name, extra))
@@ -1440,6 +1468,11 @@ def main(argv):
     if cmd == "list":
         for app, scene in scenes_of(m, only, heroes=True):
             print("%s\t%s\t%s\t%dx%d@%dx\t%s" % (app["package"], app["slug"], scene["id"], scene["width"], scene["height"], scene["scale"], scene["name"]))
+        return 0
+    if cmd == "features":
+        # the features some package needs for its binary, as cargo takes them: package/feature,package/feature
+        wanted = {(app["package"], f) for app, _ in scenes_of(m, only, heroes=True) for f in app.get("features", [])}
+        print(",".join("%s/%s" % pair for pair in sorted(wanted)))
         return 0
     if cmd == "check-data":
         errors = check_data(m)
