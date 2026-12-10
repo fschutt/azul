@@ -1194,7 +1194,12 @@ fn hs_steps(c: &mut Code, steps: &[Stmt], in_except: bool, types: &[(String, Str
                         }
                     }
                 }
-                c.line(&lift(format!("putStrLn ({})", items.join(" ++ "))));
+                let (head, tail) = if in_except {
+                    ("liftIO (putStrLn (", "))")
+                } else {
+                    ("putStrLn (", ")")
+                };
+                c.chain(head, &items, " ++ ", false, tail);
             }
         }
     }

@@ -66,7 +66,7 @@ A new version of a file uploads only the chunks that changed, and other devices 
 - Equal chunks in one space are stored once.
 - Uploads run in parallel and resume after a stop.
 
-Your app gets an event when a local file changes and when a change arrives from another device. Your app picks the spaces it wants events for.
+Your app gets an event when a sync pass plans its work, when it starts and when it ends.
 
 Sync works both ways. When two devices change the same file, the saved version keeps its name, and the other becomes a copy named with the device and the date.
 
