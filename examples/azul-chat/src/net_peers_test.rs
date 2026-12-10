@@ -2,6 +2,7 @@ use super::*;
 use azul_chat_core::space::{chat_link, Space, SpaceKind};
 use azul_chat_core::limits::MAX_LIVE_ROOMS;
 use azul_room_core::crypto::{random_id, Invite};
+use azul_room_core::{crypto, strong};
 
 const SERVER: &str = "https://meet.example";
 const NOW: u64 = 1_800_000_000_000;
@@ -303,8 +304,22 @@ fn the_announcement_is_signed_chat_only_and_names_this_endpoint() {
     assert_eq!(body["ticket"], serde_json::json!("ticket-me"));
     assert_eq!(body["device"], serde_json::json!(me.device()));
     let sig = body["sig"].as_str().expect("sig");
-    assert!(crypto::verify(me.device(), sig, &crypto::peer_input(&sp.id, "node-me", "ticket-me")), "a member's device signs it as a call's is");
+    assert!(
+        crypto::verify_member(me.device(), me.sig_pk(), sig, &strong::peer_input(&sp.id, "node-me", "ticket-me")),
+        "a member of version 2 signs it with its signature set, as a call's is"
+    );
     assert!(net.peer_jobs(&me, NOW + 1, Some(&sp.id)).is_empty(), "one at a time");
+}
+
+#[test]
+fn a_member_of_version_1_signs_the_announcement_bare() {
+    let (mut net, sp, _) = member_net();
+    let me = Identity::from_seed([7u8; 32]);
+    assert!(!me.is_v2());
+    let jobs = net.peer_jobs(&me, NOW, Some(&sp.id));
+    let body: serde_json::Value = serde_json::from_slice(&jobs[0].body).expect("json");
+    let sig = body["sig"].as_str().expect("sig");
+    assert!(crypto::verify(me.device(), sig, &crypto::peer_input(&sp.id, "node-me", "ticket-me")), "the bare Ed25519 signature of version 1");
 }
 
 #[test]

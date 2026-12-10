@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azul_chat_core::limits::MAX_PEER_CONNECTIONS;
 use azul_room_core::{
     chatroom::{Changes, ChatHave, ChatRecord, Membership},
-    crypto::{self, Identity},
+    crypto::Identity,
     routing,
 };
 
@@ -473,9 +473,10 @@ impl Links {
     }
 }
 
-/// `POST /rooms/<room>/peers`: this device's chat-only ticket, signed by the device (CRYPTO.md section 10).
+/// `POST /rooms/<room>/peers`: this device's chat-only ticket, signed by the device (CRYPTO.md section 10). A device of version 2 signs
+/// it with its signature set (`sign_peer`), as AzMeet does: the service and every member refuse the bare Ed25519 signature of it.
 fn announce_job(server: &str, key: &str, room: &str, node: &str, ticket: &str, me: &Identity, ts: u64) -> Job {
-    let sig = me.sign(&crypto::peer_input(room, node, ticket));
+    let sig = me.sign_peer(room, node, ticket);
     let body = serde_json::json!({
         "node_id": node,
         "ticket": ticket,
