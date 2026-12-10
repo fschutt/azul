@@ -1785,7 +1785,7 @@ class HeldPullProbeTests(unittest.TestCase):
 
     def test_the_probe_pulls_twice_with_one_finger_and_keeps_five_pictures(self):
         body = self.TEXT[self.TEXT.index("def s_probe_heldpull(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
-        self.assertIn('caption, selector = "A vertical swipe on the panel flips to the next / previous tab", "#touch-panel-text"', body)
+        self.assertIn('caption, selector = "Swipe vertically on the panel to switch tabs", "#touch-panel-text"', body)
         self.assertEqual(body.count("dev.touch_down("), 2)
         self.assertEqual(body.count("dev.touch_up("), 2)
         for name in ("heldpull-rest", "heldpull-short-held", "heldpull-short-released", "heldpull-past-held", "heldpull-past-released"):

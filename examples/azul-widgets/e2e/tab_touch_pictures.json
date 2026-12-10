@@ -445,7 +445,7 @@
       },
       {
         "op": "scroll_into_view",
-        "text": "A vertical swipe on the panel flips to the next / previous tab",
+        "text": "Swipe vertically on the panel to switch tabs",
         "block": "center",
         "behavior": "instant"
       },

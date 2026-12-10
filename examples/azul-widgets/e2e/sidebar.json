@@ -233,7 +233,7 @@
       },
       {
         "op": "click",
-        "text": "Favourites"
+        "text": "Favorites"
       },
       {
         "op": "wait_settled",
@@ -257,7 +257,7 @@
       },
       {
         "op": "click",
-        "text": "Favourites"
+        "text": "Favorites"
       },
       {
         "op": "wait_settled",
@@ -1201,7 +1201,7 @@
   },
   {
     "name": "azul_widgets_the_rails_quick_access_buttons_report_and_a_toggle_asks_for_the_other_state",
-    "description": "The collapsed rail holds the app's own quick-access buttons at its bottom (Bold is the first: a toggle that is off, Font colour has a colour bar, Undo cannot run): a press reports its place, its tag and the state a toggle is asked for; once the app has it, the toggle is lit; a button that cannot run reports nothing.",
+    "description": "The collapsed rail holds the app's own quick-access buttons at its bottom (Bold is the first: a toggle that is off, Font color has a colour bar, Undo cannot run): a press reports its place, its tag and the state a toggle is asked for; once the app has it, the toggle is lit; a button that cannot run reports nothing.",
     "only_on": [
       "linux",
       "windows",
@@ -1305,7 +1305,7 @@
   },
   {
     "name": "azul_widgets_the_expanded_sidebars_tools_are_a_grid_in_groups_under_the_list",
-    "description": "The expanded sidebar holds the app's tools in a zone between the list and the foot: a grid of 28 px buttons, each group under its title. The rail shows the tools that are for it (Bold, Font colour, Undo) and not the alignments, which are for the zone only. A press reports the tool's place in the app's list, and a toggle is lit once the app has the state. The title of a group folds it: its tools go, its title stays, and a second press opens it again.",
+    "description": "The expanded sidebar holds the app's tools in a zone between the list and the foot: a grid of 28 px buttons, each group under its title. The rail shows the tools that are for it (Bold, Font color, Undo) and not the alignments, which are for the zone only. A press reports the tool's place in the app's list, and a toggle is lit once the app has the state. The title of a group folds it: its tools go, its title stays, and a second press opens it again.",
     "only_on": [
       "linux",
       "windows",

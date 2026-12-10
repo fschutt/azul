@@ -169,7 +169,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "What it may do"
+        "text": "Permissions"
       },
       {
         "op": "assert_response",

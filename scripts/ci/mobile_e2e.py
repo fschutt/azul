@@ -1910,11 +1910,11 @@ def e2e_session(args):
 
     # ---- AZ_QA_PROBES=heldpull: a finger that pulls on a tab panel and HOLDS (Android: a real finger through `input motionevent`)
     def s_probe_heldpull(s):
-        """TABS' FLIP CHIP (2 Dec 2026): a vertical pull on the tab panel of AzWidgets (`#touch-panel-text` inside the section captioned 'A vertical swipe on the panel flips to the next / previous tab')
+        """TABS' FLIP CHIP (2 Dec 2026): a vertical pull on the tab panel of AzWidgets (`#touch-panel-text` inside the section captioned 'Swipe vertically on the panel to switch tabs')
         shows a chip with the next tab's name from 16.4 dp of travel and flips the tab at 64 dp (8 dp slop + 56): next = the finger UP. On a fresh start the page is on 'Home'. Two pulls with ONE finger each,
         held still for a moment before every picture (a fast lift flips early): A = 100 px (38 dp) held, then let go (the panel springs back, 'Home panel' stays); B = 200 px (76 dp) held (the tab has flipped,
         'Share panel') and let go (it stays). Pictures: heldpull-rest, -short-held, -short-released, -past-held, -past-released; the box, the way and the numbers go into logs/heldpull-probe.json."""
-        caption, selector = "A vertical swipe on the panel flips to the next / previous tab", "#touch-panel-text"
+        caption, selector = "Swipe vertically on the panel to switch tabs", "#touch-panel-text"
         dev.sh(f"am force-stop {args.package}")                  # a fresh process: the page starts on its first tab
         dev.home()
         time.sleep(2.0)

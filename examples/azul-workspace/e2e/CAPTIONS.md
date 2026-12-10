@@ -301,7 +301,7 @@ The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain
 5. Step 5 of 13, Your server
 6. Step 6 of 13, The key
 7. Step 7 of 13, Is this your server
-8. Step 8 of 13, Looking at your server
+8. Step 8 of 13, Checking your server
 9. Step 9 of 13, Setting up the mail program
 10. Step 10 of 13, Add the lines to your web address
 11. Step 11 of 13, Waiting for the internet
@@ -607,7 +607,7 @@ The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen page
 5. Step 5 of 13, Your server
 6. Step 6 of 13, The key
 7. Step 7 of 13, Is this your server
-8. Step 8 of 13, Looking at your server
+8. Step 8 of 13, Checking your server
 9. Step 9 of 13, Setting up the mail program
 10. Step 10 of 13, Add the lines to your web address
 11. Step 11 of 13, Waiting for the internet

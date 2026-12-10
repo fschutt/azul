@@ -140,7 +140,7 @@ Built. One device writes the transcript of a call, on its own computer.
   `receive_audio` for the others and in `send_audio` for the person's own voice (after the echo is
   removed). A voice that did not agree never reaches a feed.
 - The built-in recognizer is the only one that takes pushed sound. A public build ships without it.
-  Then the call says "No recognizer on this device accepts a call's sound" and goes on.
+  Then the call says "No speech recognition engine available on this device" and goes on.
 - The call's timer takes the finished utterances out and writes `meet/<room id>/transcript.jsonl`
   whole on the save thread after each line. A call that goes on after a pause continues the file.
 - The banner under the tabs says that transcription is on and whose voices are in it. The call's

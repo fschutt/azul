@@ -115,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Give what the server needs to reach your drive. The key is the public one. Nothing secret is typed here."
+        "text": "Enter what the server needs to reach your drive. Only the public key is needed; no secret keys are entered here."
       },
       {
         "op": "assert_response",

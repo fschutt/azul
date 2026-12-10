@@ -223,7 +223,7 @@ def contacts_walk(w, app, label):
         # the Preview's first (?) opens its popover over the window; Escape closes it
         w.step("desktop preview details", lambda: (app.click(selector=".__azul-native-preview-help"), app.frame(3), w.shot(d, "preview-details"), app.key("escape"), app.frame(2)))
         w.step("desktop rail", lambda: (app.click(selector=".__azul-native-sidebar-toggle"), app.frame(3), w.shot(d, "rail"), app.click(selector=".__azul-native-sidebar-toggle"), app.frame(3)))
-        w.step("desktop favourites", lambda: (app.click(text="Favourites"), app.frame(3), w.shot(d, "favourites"), app.click(text="All contacts"), app.frame(3)))
+        w.step("desktop favourites", lambda: (app.click(text="Favorites"), app.frame(3), w.shot(d, "favourites"), app.click(text="All contacts"), app.frame(3)))
         w.step("desktop file tab is the location", lambda: (app.click(text="File"), app.frame(3), w.shot(d, "file-location")))
         w.step("desktop home ribbon", lambda: (app.click(text="Home"), app.frame(3), w.shot(d, "home-ribbon")))
         w.step("desktop share ribbon", lambda: (app.click(text="Share"), app.frame(3), w.shot(d, "share-ribbon")))

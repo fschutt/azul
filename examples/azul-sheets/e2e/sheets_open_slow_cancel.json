@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets opens a workbook that takes a long time to calculate: the first picture (the sheet tabs, the saved values) is there at once with the status 'Opening ...' and a Cancel button, Cancel puts the window back at once ('Cancelled.'), and a workbook opened right after it opens at once.",
+    "description": "AzSheets opens a workbook that takes a long time to calculate: the first picture (the sheet tabs, the saved values) is there at once with the status 'Opening ...' and a Cancel button, Cancel puts the window back at once ('Canceled.'), and a workbook opened right after it opens at once.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -107,7 +107,7 @@
       },
       {
         "op": "assert_response",
-        "contains": "\"name\":\"Cancelled."
+        "contains": "\"name\":\"Canceled."
       },
       {
         "op": "assert_response",
