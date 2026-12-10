@@ -9,7 +9,7 @@
 #   scripts/remote.sh log <id> [lines]                                          the end of the log (default 150 lines), also while it runs
 #   scripts/remote.sh download <id> <dir>                                       the uploaded log and files
 #
-# <ref> is a branch (pushed to origin), tag or commit. <runner> is ubuntu-22.04, macos-15 (3 cores, 7 GB),
+# <ref> is a branch (pushed to origin), tag or commit. <runner> is ubuntu-22.04, ubuntu-24.04 (the sanitizers job runs there), macos-15 (3 cores, 7 GB),
 # macos-15-intel (4 cores, 14 GB) or windows-2022. The command runs with bash at the repository root, e.g.
 #   scripts/remote.sh run ci-wip/hf ubuntu-22.04 'cargo test -p azul-layout --lib running_text'
 # A run is free (the repository is public) and does not queue behind your other builds; several can run at
