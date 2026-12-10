@@ -1358,12 +1358,11 @@ name = "azlin-compress"
 version = "0.1.0"
 dependencies = [
  "azlin-preflate",
- "blake3",
+ "azul-crypto",
  "brotli",
  "crc32fast",
  "flate2",
  "lepton_jpeg",
- "sha2 0.10.9",
  "zeroize",
  "zstd 0.14.3",
 ]
