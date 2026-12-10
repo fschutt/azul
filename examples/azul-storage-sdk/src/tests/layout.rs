@@ -107,7 +107,7 @@ fn the_c_rules_of_the_helpers() {
 }
 
 // ---- structs ---------------------------------------------------------------------------------
-struct_layout!(sync_error, SyncError { kind: SyncErrorKind, message: AzString, status: u16, code: AzString, retry_after_seconds: u32 });
+struct_layout!(sync_error, SyncError { message: AzString, code: AzString, kind: SyncErrorKind, retry_after_seconds: u32, status: u16 });
 struct_layout!(storage_object_info, StorageObjectInfo { path: AzString, size: u64, modified: OptionI64, etag: OptionString, is_folder: bool });
 struct_layout!(storage_bytes, StorageBytes { size: u64, data: U8Vec });
 struct_layout!(storage_list_page, StorageListPage { folders: StringVec, objects: StorageObjectInfoVec, next: OptionString });

@@ -192,7 +192,7 @@ class StorageSpace
   method head(path: string) -> StorageObjectInfo!
   method list(prefix: string) -> list StorageObjectInfo!
   method list_page(prefix: string, continuation: string?, max_keys: u32) -> StorageListPage!
-  method delete(path: string) -> unit!
+  method delete_file(path: string) -> unit!
   method delete_folder(path: string) -> StorageRemoveReport!
   method copy(from: string, to: string) -> unit!
   method rename(from: string, to: string) -> unit!

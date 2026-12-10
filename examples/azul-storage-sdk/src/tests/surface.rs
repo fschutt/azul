@@ -38,7 +38,7 @@ fn every_method_of_the_c_surface_has_its_type() {
     let _: fn(&StorageSpace, AzString) -> Result<StorageObjectInfo, SyncError> = StorageSpace::head;
     let _: fn(&StorageSpace, AzString) -> Result<StorageObjectInfoVec, SyncError> = StorageSpace::list;
     let _: fn(&StorageSpace, AzString, OptionString, u32) -> Result<StorageListPage, SyncError> = StorageSpace::list_page;
-    let _: fn(&StorageSpace, AzString) -> Result<(), SyncError> = StorageSpace::delete;
+    let _: fn(&StorageSpace, AzString) -> Result<(), SyncError> = StorageSpace::delete_file;
     let _: fn(&StorageSpace, AzString) -> Result<StorageRemoveReport, SyncError> = StorageSpace::delete_folder;
     let _: fn(&StorageSpace, AzString, AzString) -> Result<(), SyncError> = StorageSpace::copy;
     let _: fn(&StorageSpace, AzString, AzString) -> Result<(), SyncError> = StorageSpace::rename;
