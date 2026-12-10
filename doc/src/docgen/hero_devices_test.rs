@@ -285,6 +285,60 @@ fn a_product_without_a_picture_has_no_figure() {
 }
 
 #[test]
+fn the_empty_panel_is_a_figure_of_the_class_of_the_picture_with_no_image_and_no_text() {
+    let html = placeholder_html();
+    assert!(html.starts_with("<figure class=\"hero-devices hero-devices-empty\" aria-hidden=\"true\"></figure>"), "{html}");
+    assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("alt="), "{html}");
+    let text: String = html.split('<').filter_map(|part| part.split_once('>').map(|(_, text)| text)).collect();
+    assert!(text.trim().is_empty(), "no text in the panel: {html}");
+    // the panel stands where the picture would stand: for a product the build has no picture of
+    assert_eq!(picture_or_placeholder_html(&[], "ui"), html);
+    assert_eq!(picture_or_placeholder_html(&[hero("workspace")], "ui"), html);
+    let picture = picture_or_placeholder_html(&[hero("ui")], "ui");
+    assert_eq!(picture, picture_html(&[hero("ui")], "ui"));
+    assert!(!picture.contains("hero-devices-empty"), "{picture}");
+    // the box of the panel is the box of the picture: 600 by 380, the file at half the size
+    let css = include_str!("../../templates/flora.css");
+    let at = css.find(".hero-devices-empty,\n.pf-shot-empty {").expect("flora.css has a rule for the empty panel");
+    let rule = &css[at..at + css[at..].find('}').unwrap()];
+    assert!(rule.contains("aspect-ratio: 600 / 380") && rule.contains("width: 100%"), "{rule}");
+    assert!(!rule.contains("content:"), "no text in the panel: {rule}");
+    assert!(picture_html(&[hero("ui")], "ui").contains("width=\"600\" height=\"380\""));
+}
+
+/// The pages the build writes for the products, as the finished site fills them.
+fn filled_pages(heroes: &[Hero]) -> Vec<(String, String)> {
+    let map = SiteMap::embedded();
+    let mut pages = crate::docgen::product_page::pages_for(&map, Some(heroes));
+    pages.push(("front".to_string(), include_str!("../../templates/azlin-index.template.html").to_string()));
+    pages.push(("ui".to_string(), include_str!("../../templates/index.template.html").to_string()));
+    pages
+        .into_iter()
+        .map(|(path, html)| {
+            let filled = fill_page(&html, heroes).unwrap_or_else(|| panic!("{path}: no marker in the page"));
+            (path, filled)
+        })
+        .collect()
+}
+
+#[test]
+fn a_build_without_pictures_has_the_empty_panel_in_the_top_band_of_every_page_and_with_pictures_none() {
+    for (path, html) in filled_pages(&[]) {
+        assert_eq!(html.matches("hero-devices-empty").count(), 1, "{path}: one panel");
+        assert!(!html.contains("hero-devices-img") && !html.contains(MARKER_START), "{path}");
+        let band_end = html.find("</section>").unwrap_or_else(|| panic!("{path}"));
+        assert!(html.find("hero-devices-empty").unwrap() < band_end, "{path}: the panel is in the top band");
+    }
+    let all: Vec<Hero> = PRODUCTS.iter().map(|p| hero(p)).collect();
+    for (path, html) in filled_pages(&all) {
+        assert!(!html.contains("hero-devices-empty"), "{path}: the picture takes the place of the panel");
+        assert_eq!(html.matches("class=\"hero-devices-img\"").count(), 1, "{path}: one picture");
+        let band_end = html.find("</section>").unwrap();
+        assert!(html.find("hero-devices-img").unwrap() < band_end, "{path}: the picture is in the top band");
+    }
+}
+
+#[test]
 fn publishing_copies_the_pictures_to_the_heroes_folder_of_the_site() {
     // the data of the repository is six products: a folder of six pictures that fit it
     let (sizes, list) = data(site_screens::DATA_TOML).unwrap();
@@ -363,9 +417,14 @@ fn ci_page_for(heroes: Option<&[Hero]>) -> String {
 }
 
 #[test]
-fn a_build_without_hero_pictures_leaves_the_picture_of_the_runs_out_of_its_block_and_the_check_of_the_site_passes() {
+fn a_build_without_hero_pictures_shows_the_empty_panel_in_the_block_of_the_runs_and_the_check_of_the_site_passes() {
     let page = ci_page_for(Some(&[]));
     assert!(!page.contains("/heroes/"), "no hero picture in a block of a build without pictures");
+    assert_eq!(page.matches("<div class=\"pf-shot-empty\" aria-hidden=\"true\"></div>").count(), 1, "the panel stands where the picture was");
+    assert!(!page.contains("<img class=\"pf-shot\""), "no image in the block");
+    let block = &page[page.find("Integrated with AzDrive").unwrap()..];
+    assert!(block.find("pf-shot-empty").unwrap() < block.find("</section>").unwrap(), "the panel is in the block");
+    assert!(block.contains("<div class=\"feature-image\">"), "the block keeps its two columns");
     assert_eq!(page.matches("Azlin CI is integrated with AzDrive").count(), 1, "the words of the block stay, once");
     assert!(page.contains("Integrated with AzDrive"), "the block keeps its name");
     let site = site_with(&[("ci/index.html", &page)]);
@@ -377,6 +436,7 @@ fn a_build_with_hero_pictures_keeps_every_block_picture_and_a_missing_one_fails_
     // some pictures, but not the one of the block: the page keeps naming it, and the check names it
     let page = ci_page_for(Some(&[hero("ci")]));
     assert!(page.contains("src=\"/heroes/ci-runs.webp\""), "the block keeps its picture");
+    assert!(!page.contains("pf-shot-empty"), "and shows no panel");
     let site = site_with(&[("ci/index.html", &page), ("heroes/ci.webp", "x")]);
     let problems = verify_tree(site.path()).join("\n");
     assert!(problems.contains("ci/index.html shows /heroes/ci-runs.webp, which is not in the site"), "{problems}");

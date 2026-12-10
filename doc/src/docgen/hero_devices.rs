@@ -12,7 +12,7 @@
 //!
 //! The file has [`SCALE`] times as many pixels as the page shows, so the picture stays sharp on a dense display.
 //! A page asks for the picture of its product with [`picture_html`]. A local build has no input folder, and the page then
-//! has no picture in its top band.
+//! has [`placeholder_html`] in its top band: an empty panel of the size of the picture, so the band keeps its two columns.
 
 use std::{
     fs,
@@ -207,7 +207,7 @@ pub fn load_for_pages(project_root: &Path, require: bool) -> anyhow::Result<Vec<
 pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow::Result<usize> {
     let heroes = load_for_pages(project_root, required)?;
     if heroes.is_empty() {
-        println!("  [--] no hero pictures in {}: the product pages have no picture in their top band and in their blocks", input_dir(project_root).display());
+        println!("  [--] no hero pictures in {}: the product pages show an empty panel in their top band and in their blocks", input_dir(project_root).display());
         return Ok(0);
     }
     let to = site_root.join(DIR);
@@ -245,6 +245,23 @@ pub fn picture_html(heroes: &[Hero], product: &str) -> String {
     )
 }
 
+/// The empty panel that stands where the picture of the top band goes when the build has none: a figure of the same class and the
+/// same box as the picture (the CSS gives it the aspect ratio of the file, 600 by 380), with no text, hidden from a screen reader.
+pub fn placeholder_html() -> String {
+    "<figure class=\"hero-devices hero-devices-empty\" aria-hidden=\"true\"></figure>\n".to_string()
+}
+
+/// The empty panel of a block further down the page whose picture the build does not have.
+pub const EMPTY_BLOCK_PICTURE: &str = "<div class=\"pf-shot-empty\" aria-hidden=\"true\"></div>\n";
+
+/// What fills the marker of a product: its picture, else the empty panel.
+pub fn picture_or_placeholder_html(heroes: &[Hero], product: &str) -> String {
+    match find(heroes, product) {
+        Some(_) => picture_html(heroes, product),
+        None => placeholder_html(),
+    }
+}
+
 /// The start of the marker of the picture in a page: `<!-- HERO_PICTURE ci -->`.
 pub const MARKER_START: &str = "<!-- HERO_PICTURE ";
 
@@ -277,10 +294,10 @@ fn replace_markers(html: &str, start: &str, make: &dyn Fn(&str, &str) -> String)
     Some(out)
 }
 
-/// The page with the picture and the closing band in the place of their markers. A marker of a product with no picture, or of a page
-/// with no button, is taken away. `None` for a page without a marker.
+/// The page with the picture and the closing band in the place of their markers. A marker of a product with no picture gets the empty
+/// panel, and a closing band of a page with no button is taken away. `None` for a page without a marker.
 pub fn fill_page(html: &str, heroes: &[Hero]) -> Option<String> {
-    let with_picture = replace_markers(html, MARKER_START, &|product, _| picture_html(heroes, product));
+    let with_picture = replace_markers(html, MARKER_START, &|product, _| picture_or_placeholder_html(heroes, product));
     let page = with_picture.as_deref().unwrap_or(html);
     let with_band = replace_markers(page, super::closing_band::MARKER_START, &|product, whole| {
         super::closing_band::band_for(product, whole)

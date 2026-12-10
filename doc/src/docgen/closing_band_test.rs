@@ -190,11 +190,12 @@ fn the_picture_stands_in_the_top_band_and_the_band_has_none() {
 }
 
 #[test]
-fn a_page_without_a_picture_of_its_product_or_without_a_button_loses_only_the_marker() {
+fn a_page_without_a_picture_of_its_product_gets_the_empty_panel_and_one_without_a_button_loses_only_the_band_marker() {
     let mut list = heroes();
     list.retain(|h| h.product != "ci");
     let filled = hero_devices::fill_page(&page("ci"), &list).unwrap();
-    assert!(!filled.contains("<figure"), "{filled}");
+    assert!(filled.contains("<figure class=\"hero-devices hero-devices-empty\" aria-hidden=\"true\"></figure>"), "{filled}");
+    assert!(!filled.contains("<img"), "{filled}");
     assert!(filled.contains("cta-band"), "the band does not depend on the picture");
     let bare = "<section class=\"hero\"><div class=\"container\"><h1>T</h1></div></section><main></main><!-- CLOSING_BAND ci --><footer></footer>";
     let filled = hero_devices::fill_page(bare, &heroes()).unwrap();

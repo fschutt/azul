@@ -69,6 +69,10 @@ pub struct Feature {
     /// product that is planned carries the beta bar of the page and no label of its own.
     #[serde(default)]
     pub terminal: Vec<String>,
+    /// Set by the build, never by the data: the block had a hero picture, and this build has none. The block then shows the empty
+    /// panel of the size of the picture (`pf-shot-empty`), so the page keeps its two columns.
+    #[serde(skip)]
+    pub placeholder: bool,
 }
 
 /// A picture of a feature. The size keeps the page from jumping while it loads.
@@ -401,7 +405,7 @@ fn esc(s: &str) -> String {
 /// /ui do: the words on one side, the picture or the code on the other. On a phone the parts stand
 /// one below the other.
 fn is_pair(feature: &Feature) -> bool {
-    feature.image.is_some() || right_column(feature).is_some()
+    feature.image.is_some() || feature.placeholder || right_column(feature).is_some()
 }
 
 /// The right column of a block: its code as it is, or the panels of its terminal session.
@@ -499,6 +503,11 @@ pub fn pair_section_html(feature: &Feature) -> String {
         out.push_str(&format!(
             "<div class=\"feature-image\">\n<div class=\"screenshot-wrapper\">\n{}</div>\n</div>\n",
             image_html(image)
+        ));
+    } else if feature.placeholder {
+        out.push_str(&format!(
+            "<div class=\"feature-image\">\n<div class=\"screenshot-wrapper\">\n{}</div>\n</div>\n",
+            super::hero_devices::EMPTY_BLOCK_PICTURE
         ));
     }
     if let Some(code) = right {
@@ -604,7 +613,7 @@ pub fn page_html_with(product: &Product, features: &[Feature], buttons: &[Button
 }
 
 /// Where the top band of a page of a product has its picture: the marker that the finished site turns into the hero picture
-/// (docgen/hero_devices.rs). A build with no pictures takes the marker away, and the band has the words only.
+/// (docgen/hero_devices.rs). A build with no picture of the product puts an empty panel of the size of the picture in its place.
 pub fn hero_picture_slot(product_id: &str) -> String {
     super::hero_devices::marker(product_id)
 }
@@ -814,8 +823,8 @@ pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
 }
 
 /// [`pages`] for a build that knows its hero pictures. A block may show a hero picture (`/heroes/<file>.webp`). A build that has no hero
-/// pictures at all (`Some` with an empty list: the screenshot job did not run) leaves those block pictures out, as it leaves out the
-/// picture in the top band. A build that has some keeps every block picture: one that is missing fails the check of the finished site
+/// pictures at all (`Some` with an empty list: the screenshot job did not run) shows an empty panel of the size of the picture in
+/// their place, as the top band does. A build that has some keeps every block picture: one that is missing fails the check of the finished site
 /// (`hero_devices::verify_tree`). `None` keeps everything, for a caller that does not ask.
 pub fn pages_for(map: &SiteMap, heroes: Option<&[super::hero_devices::Hero]>) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -845,7 +854,7 @@ pub fn pages_for(map: &SiteMap, heroes: Option<&[super::hero_devices::Hero]>) ->
 }
 
 /// The blocks of a page for a build: the pictures that point into the folder of the hero pictures are taken out when the build has no hero
-/// pictures at all. A block without its picture is a block of words.
+/// pictures at all, and the block shows the empty panel (`placeholder`) where the picture was.
 fn features_for_build(features: &[Feature], heroes: Option<&[super::hero_devices::Hero]>) -> Vec<Feature> {
     let none_at_all = heroes.is_some_and(<[_]>::is_empty);
     let prefix = format!("/{}/", super::hero_devices::DIR);
@@ -855,6 +864,7 @@ fn features_for_build(features: &[Feature], heroes: Option<&[super::hero_devices
         .map(|mut feature| {
             if none_at_all && feature.image.as_ref().is_some_and(|image| image.src.starts_with(&prefix)) {
                 feature.image = None;
+                feature.placeholder = true;
             }
             feature
         })
