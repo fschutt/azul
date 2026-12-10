@@ -163,6 +163,8 @@ fn the_drive_layout_is_one_a_reader_takes() {
         &FileHint::default(),
     )
     .unwrap();
+    assert_eq!(DRIVE_LAYOUT, Layout::Axz, "a new object of the drive starts with the AZX header");
+    assert!(object.starts_with(b"AZX\x03"), "AZX, then the kind File");
     assert_eq!(PublicHeader::parse(&object).unwrap().layout, DRIVE_LAYOUT);
     assert_eq!(decrypt(&object, &id, &file_key_of(&drive, &summary)).unwrap(), plain());
 }

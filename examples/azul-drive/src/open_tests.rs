@@ -802,8 +802,8 @@ fn x_delta_struct4_3_a_drive_set_up_under_its_id_opens_with_its_key_and_a_put_la
         .filter(|(name, _)| !before.contains_key(*name))
         .collect();
     assert!(
-        new.iter().any(|(_, bytes)| bytes.starts_with(b"AZL1")),
-        "the put lands as an AZL1 object: {:?}",
+        new.iter().any(|(_, bytes)| bytes.starts_with(b"AZX\x03")),
+        "the put lands as an AZL1 object with the AZX header (kind File): {:?}",
         new.iter().map(|(name, _)| name).collect::<Vec<_>>()
     );
     for (name, bytes) in &after {

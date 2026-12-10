@@ -184,12 +184,10 @@ pub enum Layout {
     Axz,
 }
 
-/// The layout the drive writes new objects in. Every write of production goes through it.
-///
-/// It is [`Layout::Legacy`] for now. `azul-drive/src/open_tests.rs` asserts that a put lands as
-/// bytes that start with `AZL1`, and that assertion is not edited from here. Once it expects the
-/// AZX header, this becomes [`Layout::Axz`] and nothing else changes.
-pub const DRIVE_LAYOUT: Layout = Layout::Legacy;
+/// The layout the drive writes new objects in. Every write of production goes through it. It is
+/// [`Layout::Axz`]: a new object starts with the AZX header. The objects written before
+/// (magic `AZL1`) are read for good ([`Layout::Legacy`]).
+pub const DRIVE_LAYOUT: Layout = Layout::Axz;
 
 /// BLAKE3 `derive_key` contexts of the keys derived from a file key (one key, one purpose).
 const SEGMENT_KEY_CONTEXT: &str = "Azlin 2026-10-08 AZL1 segment key";
@@ -1003,7 +1001,8 @@ fn seal_in_memory(
 }
 
 /// A new object of `plaintext` in memory, its file key wrapped with `drive_key`, in
-/// [`Layout::Legacy`]. The drive writes through [`encrypt_in`] with [`DRIVE_LAYOUT`].
+/// [`Layout::Legacy`]. The drive writes through [`encrypt_in`] with [`DRIVE_LAYOUT`]. This name is
+/// for the tests that pin the old bytes.
 pub fn encrypt(
     plaintext: &[u8],
     object_id: ObjectId,
@@ -2218,3 +2217,6 @@ mod hostile_headers {
 #[cfg(test)]
 #[path = "azl1_axz_test.rs"]
 mod azl1_axz_test;
+#[cfg(test)]
+#[path = "azl1_legacy_vector_test.rs"]
+mod azl1_legacy_vector_test;
