@@ -373,6 +373,33 @@ terminal = [
 ]
 
 [[showcase.block]]
+name = "Backups from the command line"
+text = "For people who run servers: one program that seals every backup on the host before it uploads, in shell scripts, cron, CI and containers. The host holds only a public key, so it can make backups and cannot read one."
+terminal = [
+  "$ azdrive keygen bk",
+  "secret key  ./bk.key (mode 0600)",
+  "public key  ./bk.pub",
+  "key id      35a0e4e0ad82b00da0faea78a153991a",
+  "",
+  "Keep the secret key off the servers. It is the only way to",
+  "read what they seal.",
+  "Copy the public key to every computer that makes backups.",
+  "$ azdrive backup db postgres shop --user azd --keep-last 7",
+  "backup db postgres-shop: backups/postgres-shop/",
+  "  20261209T194656Z.pgdump.azb",
+  "  20.8 KiB read, 10.4 KiB stored, sealed to key 35a0e4e0, 0.0 s",
+  "retention: kept 2, removed 0",
+  "$ azdrive backup verify postgres-shop --secret-file bk.key",
+  "backup verify backups/postgres-shop/20261209T194656Z.pgdump.azb:",
+  "  20.8 KiB read, sha256 daf7f24c...e0590241,",
+  "  sealed to key 35a0e4e0, made 2026-12-09 19:46:56 UTC",
+  "  by pg_dump (PostgreSQL) 14.25 ...",
+  "$ azdrive backup prune postgres-shop --keep-last 1 --dry-run",
+  "would remove backups/postgres-shop/20261209T194653Z.pgdump.azb",
+  "kept 1, would remove 1",
+]
+
+[[showcase.block]]
 name = "Set fixed-tier prices capped to real disk space"
 text = "Publish a cryptographically signed price ladder with monthly and yearly tiers for your customers. Sales pause automatically before sold quota can exceed your real usable disk capacity."
 picture = "prices"

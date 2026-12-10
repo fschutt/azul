@@ -121,6 +121,13 @@ pub struct Content {
     pub showcase: Showcase,
 }
 
+/// Whether a terminal line is a command of one of the programs of the page: `azctl` (the window and
+/// the command line of the cluster) or `azdrive` (the command line of the drive, for servers).
+fn is_program_line(line: &str) -> bool {
+    let command = line.strip_prefix("$ ").unwrap_or("");
+    ["azctl ", "AzCtl --cli ", "azdrive "].iter().any(|p| command.starts_with(p))
+}
+
 /// Counts the sentences of a text of plain words: a full stop and a space end one.
 fn sentences(text: &str) -> usize {
     text.split(". ").count()
@@ -229,11 +236,9 @@ impl Content {
                         "{what}: `terminal` is 1 to {TERMINAL_LINES_MAX} lines of at most {TERMINAL_CHARS_MAX} ASCII characters"
                     ));
                 }
-                if !(b.terminal[0].starts_with("$ azctl ")
-                    || b.terminal[0].starts_with("$ AzCtl --cli "))
-                {
+                if !is_program_line(&b.terminal[0]) {
                     out.push(format!(
-                        "{what}: `terminal` starts with `$ azctl ` or `$ AzCtl --cli `"
+                        "{what}: `terminal` starts with `$ azctl `, `$ AzCtl --cli ` or `$ azdrive `"
                     ));
                 }
                 let mut pending_cmd: Option<&str> = None;
@@ -247,10 +252,9 @@ impl Content {
                                 ));
                             }
                         }
-                        let cmd = line.strip_prefix("$ ").unwrap_or("");
-                        if !(cmd.starts_with("azctl ") || cmd.starts_with("AzCtl --cli ")) {
+                        if !is_program_line(line) {
                             out.push(format!(
-                                "{what}: `{line}` must start with `$ azctl ` or `$ AzCtl --cli `"
+                                "{what}: `{line}` must start with `$ azctl `, `$ AzCtl --cli ` or `$ azdrive `"
                             ));
                         }
                         pending_cmd = Some(line.as_str());

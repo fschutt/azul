@@ -221,7 +221,7 @@ fn the_page_is_a_hero_and_one_section_for_each_block_with_no_heading_above_them(
 }
 
 #[test]
-fn the_first_block_has_a_sample_output_under_its_command_and_says_what_azctl_is() {
+fn the_first_block_has_a_sample_output_under_its_command_and_every_section_has_a_command_with_its_output() {
     let content = Content::parse(&content_text()).unwrap();
     let first = &content.showcase.blocks[0];
     assert_eq!(first.terminal.first().map(String::as_str), Some("$ azctl disks"));
@@ -236,7 +236,10 @@ fn the_first_block_has_a_sample_output_under_its_command_and_says_what_azctl_is(
     for section in html.split("<section class=\"feature-section\"").skip(1) {
         let end = section.find("</section>").unwrap();
         let body = &section[..end];
-        let copy_pos = body.find("data-copy=\"azctl ").expect("command copy button in section");
+        let copy_pos = body
+            .find("data-copy=\"azctl ")
+            .or_else(|| body.find("data-copy=\"azdrive "))
+            .expect("command copy button in section");
         let pre_pos = body.find("<pre class=\"out\">").expect("terminal output in section");
         assert!(copy_pos < pre_pos, "command precedes output in section");
         let after_pre = &body[pre_pos + "<pre class=\"out\">".len()..];
@@ -346,10 +349,16 @@ static AZCTL_COMMANDS: &[&str] = &[
     "canary", "offsite", "backup", "verify", "trial", "voucher", "jwt",
 ];
 
+/// The subcommands of `azdrive` that exist in `examples/azdrive-cli` (its `help` lists them).
+static AZDRIVE_COMMANDS: &[&str] = &[
+    "put", "get", "ls", "rm", "backup", "restore", "hook", "login", "logout", "whoami", "keygen", "completions", "man", "help",
+];
+
 #[test]
-fn the_commands_of_the_page_are_subcommands_of_azctl_that_exist_and_are_written_without_cli() {
+fn the_commands_of_the_page_are_subcommands_of_azctl_or_azdrive_that_exist_and_are_written_without_cli() {
     // AzCtl is one program, the window and the command line. A command is `azctl <command>`, and the
-    // first word is a command of the command reference of azctl.
+    // first word is a command of the command reference of azctl. A block of the drive command line
+    // shows `azdrive <command>`, and the first word is a subcommand of that program.
     let content = Content::parse(&content_text()).unwrap();
     let mut seen: Vec<&str> = Vec::new();
     for b in &content.showcase.blocks {
@@ -361,10 +370,16 @@ fn the_commands_of_the_page_are_subcommands_of_azctl_that_exist_and_are_written_
             .collect();
         assert!(!cmds.is_empty(), "block `{}` has at least one command", b.name);
         for c in cmds {
-            assert!(c.starts_with("azctl ") && !c.contains("--cli"), "`{c}` is written as a subcommand");
-            let word = c["azctl ".len()..].split_whitespace().next().unwrap();
-            assert!(AZCTL_COMMANDS.contains(&word), "`{c}`: `{word}` is not a command of azctl");
-            seen.push(word);
+            assert!(!c.contains("--cli"), "`{c}` is written as a subcommand");
+            if let Some(rest) = c.strip_prefix("azdrive ") {
+                let word = rest.split_whitespace().next().unwrap();
+                assert!(AZDRIVE_COMMANDS.contains(&word), "`{c}`: `{word}` is not a command of azdrive");
+            } else {
+                assert!(c.starts_with("azctl "), "`{c}` is a command of azctl or azdrive");
+                let word = c["azctl ".len()..].split_whitespace().next().unwrap();
+                assert!(AZCTL_COMMANDS.contains(&word), "`{c}`: `{word}` is not a command of azctl");
+                seen.push(word);
+            }
         }
     }
     // what a user can do: look, read, back up, keep certificates, grow, update, sell, try
@@ -374,6 +389,34 @@ fn the_commands_of_the_page_are_subcommands_of_azctl_that_exist_and_are_written_
     ] {
         assert!(seen.contains(&word), "the page shows `azctl {word}`");
     }
+}
+
+#[test]
+fn the_azdrive_block_says_who_can_read_a_backup_and_shows_only_what_exists_today() {
+    let content = Content::parse(&content_text()).unwrap();
+    let b = content
+        .showcase
+        .blocks
+        .iter()
+        .find(|b| b.name == "Backups from the command line")
+        .expect("the block of the drive command line");
+    assert!(b.picture.is_empty(), "a session, no picture");
+    assert!(b.text.contains("holds only a public key") && b.text.contains("cannot read one"), "the rule: {}", b.text);
+    let commands: Vec<&str> = b.terminal.iter().filter_map(|l| l.strip_prefix("$ azdrive ")).collect();
+    let words: Vec<String> = commands.iter().map(|c| c.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).collect();
+    assert_eq!(words, ["keygen bk", "backup db", "backup verify", "backup prune"], "{commands:?}");
+    assert!(commands.iter().any(|c| c.starts_with("backup verify") && c.contains("--secret-file")), "verify needs the secret key");
+    assert!(commands.iter().any(|c| c.starts_with("backup prune") && c.contains("--dry-run")), "prune is shown as a dry run");
+    // what is not there yet is not shown, and no number of speed is claimed
+    let all = format!("{}\n{}", b.text, b.terminal.join("\n"));
+    for not_yet in ["--restore-test", "--pairing", "--device-code", "backup dir", "restore dir", "binlog", "Windows"] {
+        assert!(!all.contains(not_yet), "`{not_yet}` does not exist yet");
+    }
+    for speed in ["MB/s", "MiB/s", "GiB/s", "faster", "fastest"] {
+        assert!(!all.contains(speed), "no speed is claimed: `{speed}`");
+    }
+    // the paths of the CI runner are not in the sample
+    assert!(!all.contains("/tmp/") && !all.contains("/home/runner"), "{all}");
 }
 
 #[test]
