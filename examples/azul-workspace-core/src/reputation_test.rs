@@ -231,19 +231,6 @@ fn the_dmarc_reports_join_the_same_list() {
 }
 
 #[test]
-fn the_script_counts_the_log_and_its_answer_is_read_back() {
-    let script = delivery_script(24);
-    assert!(script.contains("journalctl -u stalwart.service --since \"24 hours ago\""));
-    assert!(script.contains("AZ-DELIVERY="));
-    assert!(delivery_script(0).contains("\"1 hours ago\"") && delivery_script(1_000_000).contains("336 hours ago"));
-    assert_eq!(parse_delivery("noise\nAZ-DELIVERY=120 3 7 2\n", &limits()), Some(Delivery { delivered: 120, plain: 3, deferred: 7, bounced: 2 }));
-    assert_eq!(parse_delivery("AZ-DELIVERY=10 50 0 0\n", &limits()).unwrap().plain, 10, "plain cannot exceed delivered");
-    for bad in ["", "AZ-DELIVERY=", "AZ-DELIVERY=1 2 3", "AZ-DELIVERY=a b c d", "AZ-DELIVERY=1 2 3 4 5", "AZ-DELIVERY=-1 0 0 0"] {
-        assert_eq!(parse_delivery(bad, &limits()), None, "{bad:?}");
-    }
-}
-
-#[test]
 fn the_two_cards_only_explain_and_say_what_is_not_confirmed() {
     assert_eq!(CARDS.len(), 2);
     for card in &CARDS {

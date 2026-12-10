@@ -25,9 +25,10 @@
 //!
 //! Where it may differ from the real world: the rates in [`BOUNCE_WARN`] and the next constants are
 //! the rules of thumb of the sender guides of the big providers, not a rule that any of them
-//! publishes. The patterns that [`delivery_script`] counts are the event names of the Stalwart log as
-//! remembered; they are checked against a real Stalwart in the ledger row WS-29d. A pattern that
-//! matches nothing gives "too early to say" ([`MIN_SAMPLE`]), never a false alarm.
+//! publishes. The patterns that [`delivery_script`] counts are the event names of the log of a real
+//! Stalwart 1.2.4 (`azworkspace-vmrelay`, ledger row WS-29d). A pattern that matches nothing gives
+//! "too early to say" ([`MIN_SAMPLE`]), never a false alarm. The count of mail without TLS is zero
+//! with the log at its default level: the server writes that line at debug level only.
 
 use std::net::IpAddr;
 
@@ -101,7 +102,8 @@ pub fn fcrdns(dns: &dyn DnsLookup, ip: &str) -> Rdns {
 pub struct Delivery {
     /// Mails delivered to the next server.
     pub delivered: u32,
-    /// Of them, delivered without TLS.
+    /// Of them, delivered without TLS. Zero when the log is at its default level (info): the server
+    /// writes the line about a delivery without TLS at debug level.
     pub plain: u32,
     /// Delivery attempts the next server asked to try again later (4xx).
     pub deferred: u32,
@@ -117,21 +119,53 @@ impl Delivery {
     }
 }
 
-/// The Stalwart log patterns that are counted. Remembered, not read from a release; see the head.
-const P_DELIVERED: &str = "delivery.completed";
-const P_BOUNCED: &str = "delivery.failed";
-const P_DEFERRED: &str = "delivery.delivery-delayed";
-const P_PLAIN: &str = "delivery.tls-plain|delivery.start-tls-unavailable";
+/// Where the log of the mail service is. The default log of Stalwart 1.2.4 is a file per day,
+/// `stalwart.log.<date>`, in `/var/log/stalwart`; the unit of the install has `LogsDirectory=stalwart`,
+/// which makes the directory for the service user (without it the server wrote no log at all).
+pub const LOG_DIR: &str = "/var/log/stalwart";
+
+/// The Stalwart log patterns that are counted, read from the log of a real Stalwart 1.2.4
+/// (`azworkspace-vmrelay`, run on 2026-12-10). A line is `<UTC time> <LEVEL> <text> (<event>) <fields>`;
+/// the event is the word in brackets, and that is what is counted.
+///
+/// - `delivery.delivered`: the next server took the message (`code = 250`).
+/// - `delivery.dsn-perm-fail`: the message was given up for good and the sender gets a report: a 5xx at
+///   the recipient, a relay that offers no STARTTLS when it is required, an address that has no MX.
+/// - `queue.rescheduled`: an attempt failed for now and the message waits for the next one: a 4xx, a
+///   login that was refused, a certificate that was not good, a STARTTLS that was refused.
+/// - `delivery.start-tls-unavailable`: the next server offers no STARTTLS and the policy lets the message
+///   go in the clear. The server writes it at debug level only, so a server that logs at info (the
+///   default) counts none; `delivery.start-tls-disabled` (info) is the same for a policy that
+///   switches STARTTLS off.
+const P_DELIVERED: &str = "\\(delivery\\.delivered\\)";
+const P_BOUNCED: &str = "\\(delivery\\.dsn-perm-fail\\)";
+const P_DEFERRED: &str = "\\(queue\\.rescheduled\\)";
+const P_PLAIN: &str = "\\(delivery\\.start-tls-(unavailable|disabled)\\)";
 
 /// The script that counts the outcomes of the last `hours` hours in the log of the mail service. It
 /// prints `AZ-DELIVERY=<delivered> <plain> <deferred> <bounced>` and holds no secret.
 #[must_use]
 pub fn delivery_script(hours: u32) -> String {
+    delivery_script_in(hours, LOG_DIR, "if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi")
+}
+
+/// The same script for another log directory and another way to become root (the tests read a
+/// directory of their own and need no root). `dir` is a path of this crate, never of a user.
+#[must_use]
+pub(crate) fn delivery_script_in(hours: u32, dir: &str, become_root: &str) -> String {
     let hours = hours.clamp(1, 24 * 14);
+    // the files that may hold a line of the window: a file is written until its day ends
+    let minutes = u64::from(hours) * 60 + 24 * 60;
     format!(
-        "LOG=$(journalctl -u stalwart.service --since \"{hours} hours ago\" --no-pager -o cat 2>/dev/null || true)\n\
-         count() {{ printf '%s\\n' \"$LOG\" | grep -Ec \"$1\" || true; }}\n\
-         echo \"AZ-DELIVERY=$(count '{P_DELIVERED}') $(count '{P_PLAIN}') $(count '{P_DEFERRED}') $(count '{P_BOUNCED}')\"\n"
+        "{become_root}\n\
+         CUT=$(date -u -d \"{hours} hours ago\" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)\n\
+         $SUDO find '{dir}' -maxdepth 1 -type f -name 'stalwart.log*' -mmin -{minutes} -exec cat {{}} + 2>/dev/null | awk -v cut=\"$CUT\" '\n\
+         cut != \"\" && $1 < cut {{ next }}\n\
+         /{P_DELIVERED}/ {{ delivered++ }}\n\
+         /{P_PLAIN}/ {{ plain++ }}\n\
+         /{P_DEFERRED}/ {{ deferred++ }}\n\
+         /{P_BOUNCED}/ {{ bounced++ }}\n\
+         END {{ printf \"AZ-DELIVERY=%d %d %d %d\\n\", delivered, plain, deferred, bounced }}'\n"
     )
 }
 
@@ -369,3 +403,7 @@ pub fn findings(i: &Inputs<'_>) -> Vec<Check> {
 #[cfg(test)]
 #[path = "reputation_test.rs"]
 mod reputation_test;
+
+#[cfg(test)]
+#[path = "reputation_log_test.rs"]
+mod reputation_log_test;
