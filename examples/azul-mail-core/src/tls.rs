@@ -168,3 +168,7 @@ fn configuration(
             .with_no_client_auth();
     Ok(config)
 }
+
+#[cfg(test)]
+#[path = "tls_test.rs"]
+mod tls_test;

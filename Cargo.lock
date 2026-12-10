@@ -1328,6 +1328,7 @@ dependencies = [
  "azlin-deliver",
  "azlin-drop",
  "azlin-metrics",
+ "azul-core",
  "azul-storage",
  "rustls-rustcrypto-azul",
  "serde",
@@ -12795,7 +12796,7 @@ checksum = "f87165f0995f63a9fbeea62b64d10b4d9d8e78ec6d7d51fb2125fda7bb36788f"
 [[package]]
 name = "rustls-rustcrypto-azul"
 version = "0.1.3"
-source = "git+https://github.com/fschutt/rustls-rustcrypto-azul?rev=47f63ead34c4f5ad88434793b78ee491c818ac16#47f63ead34c4f5ad88434793b78ee491c818ac16"
+source = "git+https://github.com/fschutt/rustls-rustcrypto-azul?rev=172670ce9f8ebaa4db87680a585efbeca56aff06#172670ce9f8ebaa4db87680a585efbeca56aff06"
 dependencies = [
  "aead 0.6.1",
  "aes-gcm 0.11.1",
@@ -12819,6 +12820,8 @@ dependencies = [
  "sec1",
  "sha2 0.11.0",
  "signature 3.0.0",
+ "ureq",
+ "webpki-roots 1.0.10",
  "x25519-dalek 3.0.0",
  "zeroize",
 ]

@@ -472,6 +472,8 @@ fn run(
         job.extra_ca.as_deref(),
         MailStore::new(job.old_root.clone()),
         now,
+        // A migration opens each server once: there is nothing to remember between connections.
+        &azmail_core::tls::TlsMemory::new(),
     )
     .map_err(|e| Failure::Old(e.to_string()))?;
     let mut new = match sources::open(
@@ -481,6 +483,7 @@ fn run(
         job.extra_ca.as_deref(),
         new_store.clone(),
         now,
+        &azmail_core::tls::TlsMemory::new(),
     ) {
         Ok(source) => source,
         Err(e) => {
