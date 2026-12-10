@@ -26,7 +26,7 @@ lists what the drills need beyond it.
 | x86_64 Linux, KVM (`/dev/kvm`, the user in group `kvm`) | the VMs boot the x86 image (`generic-x86-v1`) under KVM | `sudo adduser $USER kvm`, log in again |
 | 16 GB of memory | four VMs of 2.5 GB at stage 1' | - |
 | 40 GB free | the inputs (~2 GB), kernels, ISOs, VM disks | - |
-| rustup | `iso/rust-toolchain.toml` pins Rust 1.99.0; rustup installs it on the first build | https://rustup.rs |
+| rustup | `iso/rust-toolchain.toml` pins Rust 1.100.1; rustup installs it on the first build | https://rustup.rs |
 | qemu-system-x86_64, zstd, python3, curl, git | the VMs, the blank data disks, the scripts | `sudo apt install qemu-system-x86 zstd python3 curl git` |
 | docker | the kernels and images build in the pinned Debian container (`image/Dockerfile`) | `sudo apt install docker.io`, `sudo adduser $USER docker` |
 | sqld | the control plane of the local stack | the `libsql-server-x86_64-unknown-linux-gnu` release of tursodatabase/libsql, on PATH |

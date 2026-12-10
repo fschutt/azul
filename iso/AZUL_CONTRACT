@@ -5,5 +5,5 @@
 # (.github/actions/azul-sibling). A pin (iso/docs/TESTING.md "Pins"): never edit the three lines by
 # hand; azlin-proto's rf12_pin_azul_contract checks them and writes them under UPDATE_PINS=1.
 contract = 4
-fixtures = fnv1a64:84e9bd8fe0d8a0ef
-commit = 094361a72131c478cbe5ff6d744d1be7e7f45c7c
+fixtures = fnv1a64:62191d2560b80c79
+commit = 065cba0947a6751fd237b8ebed3ed189f34f21e9

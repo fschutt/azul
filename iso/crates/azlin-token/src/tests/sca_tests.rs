@@ -32,6 +32,10 @@ use crate::{Request, Service};
 /// 2026-10-05 12:00 UTC: the sandbox's clock.
 const T: i64 = 1_791_255_600;
 const REF: &str = "pr_abcdefghijklmnopqrstuvwxyz";
+/// The references of the sessions a test makes next to the first one: a reference is the idempotency
+/// key of its session, and the provider refuses a key that is reused with other parameters.
+const REF_RECURRING: &str = "pr_bbcdefghijklmnopqrstuvwxyz";
+const REF_DEBIT: &str = "pr_cbcdefghijklmnopqrstuvwxyz";
 const BASE: &str = "http://127.0.0.1:8081";
 const SANDBOX: &str = "http://127.0.0.1:8784";
 /// A hosted invoice page as Stripe makes them: a secret of the payer.
@@ -318,13 +322,13 @@ fn a_card_checkout_asks_for_the_contracts_one_value_a_debit_asks_for_nothing() {
     assert_eq!(azlin_contract::CARD_3DS_REQUEST, "challenge");
     let local = Local::new();
     let field = azlin_contract::CARD_3DS_FIELD;
-    for recurring in [false, true] {
-        let s = ready(sandbox_stripe().create_session(
-            &local,
-            &sandbox_keys(),
-            &request("card", recurring),
-        ))
-        .expect("a session");
+    for (recurring, provider_ref) in [(false, REF), (true, REF_RECURRING)] {
+        let one = SessionRequest {
+            provider_ref,
+            ..request("card", recurring)
+        };
+        let s = ready(sandbox_stripe().create_session(&local, &sandbox_keys(), &one))
+            .expect("a session");
         let read = session_json(&local, &s.session_id);
         assert_eq!(
             read["payment_method_options"]["card"]["request_three_d_secure"],
@@ -333,6 +337,7 @@ fn a_card_checkout_asks_for_the_contracts_one_value_a_debit_asks_for_nothing() {
         );
     }
     let debit = SessionRequest {
+        provider_ref: REF_DEBIT,
         surface: SurfaceKind::Browser,
         ..request("sepa_debit", false)
     };

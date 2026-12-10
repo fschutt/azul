@@ -2277,7 +2277,8 @@ impl<H: HttpPost> Service<H> {
                 providers::routes::cancel(self, id, &req, now).await
             }
             ("POST", ["v1", "checkout", id, "action"]) => {
-                providers::routes::action(self, id, &req, now).await
+                providers::routes::action(self, id, &req, azlin_proto::units::UnixSecs::new(now))
+                    .await
             }
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
             ("GET", ["return", page]) => Ok(providers::routes::return_page(page)),
@@ -2681,8 +2682,7 @@ mod tests {
             use rsa::pkcs8::DecodePrivateKey;
             use rsa::signature::{SignatureEncoding, Signer};
             Box::pin(async move {
-                let key =
-                    rsa::RsaPrivateKey::from_pkcs8_der(pkcs8_der).map_err(|e| e.to_string())?;
+                let key = rsa::PrivateKey::from_pkcs8_der(pkcs8_der).map_err(|e| e.to_string())?;
                 let sig = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(key)
                     .try_sign(msg)
                     .map_err(|e| e.to_string())?;
@@ -2700,7 +2700,7 @@ mod tests {
             use rsa::signature::Verifier;
             Box::pin(async move {
                 let key =
-                    rsa::RsaPublicKey::from_public_key_der(spki_der).map_err(|e| e.to_string())?;
+                    rsa::PublicKey::from_public_key_der(spki_der).map_err(|e| e.to_string())?;
                 let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig) else {
                     return Ok(false);
                 };
@@ -2729,7 +2729,7 @@ mod tests {
         pub fn sign_notification(msg: &[u8]) -> String {
             use rsa::pkcs8::DecodePrivateKey;
             use rsa::signature::{SignatureEncoding, Signer};
-            let key = rsa::RsaPrivateKey::from_pkcs8_der(NOTIFY_KEY).unwrap();
+            let key = rsa::PrivateKey::from_pkcs8_der(NOTIFY_KEY).unwrap();
             azlin_proto::b64(
                 &rsa::pkcs1v15::SigningKey::<sha1::Sha1>::new(key)
                     .sign(msg)

@@ -136,7 +136,7 @@ pub(crate) const INPUT_MAX: usize = 512 * 1024 * 1024;
 pub const WARP_SHA256: &str = "e406bf04136ac1545b2a61d8d2b01823ec6e5f039d1af1b762a585e210a1b245";
 
 pub const DEBIAN_IMAGE: &str = "debian:trixie-20261020-slim";
-pub const RUST_VERSION: &str = "1.99.1";
+pub const RUST_VERSION: &str = "1.100.1";
 pub const ZIGBUILD_VERSION: &str = "0.23.4";
 
 pub fn cache_dir() -> PathBuf {

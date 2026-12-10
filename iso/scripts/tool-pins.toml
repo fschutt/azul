@@ -9,7 +9,7 @@
 
 [rust]
 # = iso/rust-toolchain.toml's channel (the lint checks that too)
-toolchain = "1.99.1"
+toolchain = "1.100.1"
 # cargo-fuzz needs a nightly; a dated one, so a night's result says which compiler it was.
 nightly = "nightly-2026-10-28"
 

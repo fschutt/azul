@@ -976,7 +976,12 @@ pub async fn cancel<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
 /// page's address is current and a payment made on it is seen at once. The answers are
 /// [`azlin_contract::ActionAnswer`]'s; a provider that did not answer is `provider_unavailable`
 /// and the app asks again.
-pub async fn action<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+pub async fn action<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> ApiResult {
     let (p, c) = open_checkout(svc, id).await?;
     let body = req.json();
     let given = body.get("issue_key").and_then(Value::as_str);
@@ -1006,7 +1011,7 @@ pub async fn action<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     }
     let view = adapter_view(&c, objects_of(svc, id).await?);
     let http = http_of(svc)?;
-    match p.adapter.plan_action(http, &p.keys, &view, now).await {
+    match p.adapter.plan_action(http, &p.keys, &view, now.get()).await {
         Ok(super::PlanAction::Settled) => Ok(Response::json(200, json!({"status": "none"}))),
         Ok(super::PlanAction::Ended) => Ok(Response::json(200, json!({"status": "plan_ended"}))),
         Ok(super::PlanAction::Waiting { since, url }) => Ok(Response::json(

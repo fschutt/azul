@@ -240,7 +240,7 @@ version = "1.8.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.blind-rsa-signatures]]
-version = "0.18.0"
+version = "0.19.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]
@@ -1974,7 +1974,7 @@ version = "0.9.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.rsa]]
-version = "0.10.0-rc.18"
+version = "0.10.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rsqlite-vfs]]

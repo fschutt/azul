@@ -222,8 +222,7 @@ fn a_typed_reads_database_error_is_read_as_the_databases() {
     let refused: anyhow::Error =
         azlin_proto::q::Error::Db(HranaError::Http(401, "no".into())).into();
     assert_eq!(out::kind_of(&refused), "denied");
-    let other: anyhow::Error =
-        azlin_proto::q::Error::Db(HranaError::Http(500, "no".into())).into();
+    let other: anyhow::Error = azlin_proto::q::Error::Db(HranaError::Http(500, "no".into())).into();
     assert_eq!(out::kind_of(&other), "failed");
 }
 

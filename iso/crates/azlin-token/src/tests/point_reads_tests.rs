@@ -46,9 +46,8 @@ fn arch31_4p_the_point_reads_equal_the_join_in_every_case() {
                     "insert into node_config(key, value, version, sig) values('drive_mac_required', '{value}', {version}, {sig})"
                 ));
             }
-            match bucket_case {
-                "no bucket row" => db.exec("delete from buckets where name = 'd-x'"),
-                _ => {}
+            if bucket_case == "no bucket row" {
+                db.exec("delete from buckets where name = 'd-x'");
             }
             let (old, new) = (old_answer(&svc), new_answer(&svc));
             assert_eq!(new, old, "{bucket_case}, knob {knob:?}");

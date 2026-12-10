@@ -36,7 +36,7 @@ ignore = [
     { id = "RUSTSEC-2024-0384", reason = "instant unmaintained. Pulled by parking_lot 0.11: azctl through age -> i18n-embed, azinit only as a dev-dependency (reed-solomon-erasure, the EC test's independent witness). On native targets instant is std::time::Instant. Goes with parking_lot 0.12 upstream." },
     { id = "RUSTSEC-2024-0436", reason = "paste unmaintained (archived): a proc-macro used at compile time by netlink-packet-core (netdev, netwatch; the iroh feature's network monitor). Runs no code in the image beyond its expansion. Goes when netlink-packet-core moves to pastey." },
 
-    # rsa 0.9.10 (via jsonwebtoken) and 0.10.0-rc.18 (via blind-rsa-signatures). No fixed release
+    # rsa 0.9.10 (via jsonwebtoken) and 0.10.0 (via blind-rsa-signatures and azul-crypto). No fixed release
     # exists for either. The two paths are NOT equivalent and the second is the one to watch:
     #
     #  - jsonwebtoken: azctl's, verification only (ctl/control.rs reads the control-plane JWT), a

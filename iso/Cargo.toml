@@ -36,7 +36,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-rust-version = "1.99"
+rust-version = "1.100"
 
 [workspace.dependencies]
 azlin-proto = { path = "crates/azlin-proto" }
@@ -118,7 +118,7 @@ md-5 = "=0.11.0"
 jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["rust_crypto", "use_pem"] }
 subtle = "2"
 getrandom = "0.3"
-blind-rsa-signatures = "=0.18.0"
+blind-rsa-signatures = "=0.19.0"
 
 # misc
 mimalloc = "=0.1.52"
