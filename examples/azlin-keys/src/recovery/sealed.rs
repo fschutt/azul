@@ -22,13 +22,16 @@
 //! contact learns the owner's signing key is the integration's (INT-S15-1; DRIFT
 //! X-DELTA-W1S15D-12).
 
+#[cfg(any(test, feature = "test-support"))]
 use zeroize::Zeroizing;
 
 use super::code::CODE_LEN;
 #[cfg(any(test, feature = "test-support"))]
 use super::contacts::ContactKey;
 use super::error::RecoveryError;
-use super::open::{malformed, open_recovery, require_method};
+use super::open::{malformed, open_recovery};
+#[cfg(any(test, feature = "test-support"))]
+use super::open::require_method;
 use super::shamir::Share;
 use crate::envelope::combiner::{alg1_key, Alg1Input};
 use crate::envelope::wire::field;

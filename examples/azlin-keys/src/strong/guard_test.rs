@@ -107,13 +107,14 @@ const TEST_ONLY: &str = "#[cfg(any(test, feature = \"test-support\"))]";
 
 /// The retired writers: the file and the start of the definition. A function with two builds, one
 /// with the feature `pq` and one without, appears once and is checked at every definition.
-static RETIRED: [(&str, &str); 9] = [
+static RETIRED: [(&str, &str); 10] = [
     ("src/envelope/x25519.rs", "pub fn wrap_x25519("),
     ("src/envelope/hybrid.rs", "pub fn wrap_hybrid("),
     ("src/envelope/opening.rs", "pub fn seal_with_key("),
     ("src/member.rs", "pub fn wrap_member_key_to_device("),
     ("src/group.rs", "pub fn wrap_group_key_to_member("),
     ("src/space.rs", "pub fn wrap_space_key("),
+    ("src/space.rs", "pub fn chain_wrap("),
     ("src/recovery/sealed.rs", "pub fn seal_share_to_contact("),
     ("src/recovery/passphrase.rs", "pub fn wrap_with_code<"),
     ("src/recovery/passphrase.rs", "pub(crate) fn wrap_code_with_params("),

@@ -24,13 +24,17 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::code::RecoveryCode;
 use super::error::RecoveryError;
-use super::open::{malformed, open_recovery, require_method};
+use super::open::{malformed, open_recovery};
+#[cfg(any(test, feature = "test-support"))]
+use super::open::require_method;
 #[cfg(any(test, feature = "test-support"))]
 use super::open::slot_rcpt;
 use crate::derive::{derive, RECOVERY_WRAP};
 #[cfg(any(test, feature = "test-support"))]
 use crate::envelope::{seal_with_key, Header};
-use crate::envelope::{Alg, Ctx, Envelope, EnvelopeError, Params, ParamsError, RecoveryMethod};
+#[cfg(any(test, feature = "test-support"))]
+use crate::envelope::Alg;
+use crate::envelope::{Ctx, Envelope, EnvelopeError, Params, ParamsError, RecoveryMethod};
 #[cfg(any(test, feature = "test-support"))]
 use crate::ids::DeviceId;
 #[cfg(any(test, feature = "test-support"))]

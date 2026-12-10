@@ -53,7 +53,9 @@ use crate::envelope::{open, Ctx, Envelope, RecipientSecret, RecipientX25519};
 use crate::ids::DeviceId;
 use crate::ids::{Epoch, GroupId, KeyId};
 pub use crate::member::KeyError;
-use crate::member::{KeyBundle, PublicBundle};
+use crate::member::KeyBundle;
+#[cfg(any(test, feature = "test-support"))]
+use crate::member::PublicBundle;
 use crate::seam::Entropy;
 use crate::secret::Secret;
 #[cfg(any(test, feature = "test-support"))]
