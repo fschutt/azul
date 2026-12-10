@@ -97,7 +97,7 @@ pub struct A11yTreeFeed {
 #[cfg(feature = "a11y")]
 #[derive(Debug, Clone)]
 struct CompleteTree {
-    tree: accesskit::Tree,
+    tree: accesskit::TreeInfo,
     tree_id: accesskit::TreeId,
     focus: accesskit::NodeId,
     nodes: std::collections::HashMap<accesskit::NodeId, accesskit::Node>,
@@ -287,7 +287,7 @@ mod tests {
 
     #[cfg(feature = "a11y")]
     mod feed {
-        use accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+        use accesskit::{Node, NodeId, Role, TreeInfo, TreeId, TreeUpdate};
 
         use super::super::A11yTreeFeed;
 
@@ -302,7 +302,7 @@ mod tests {
             nodes.extend(children.iter().map(|c| (NodeId(*c), node(&[]))));
             TreeUpdate {
                 nodes,
-                tree: Some(Tree::new(NodeId(0))),
+                tree: Some(TreeInfo::new(NodeId(0))),
                 tree_id: TreeId::ROOT,
                 focus: NodeId(0),
             }
@@ -381,7 +381,7 @@ mod tests {
                     (NodeId(3), node(&[4])),
                     (NodeId(4), node(&[])),
                 ],
-                tree: Some(Tree::new(NodeId(0))),
+                tree: Some(TreeInfo::new(NodeId(0))),
                 tree_id: TreeId::ROOT,
                 focus: NodeId(0),
             });

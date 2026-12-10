@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant as StdInstant};
 
-use accesskit::{Node, NodeId as A11yNodeId, Role, Tree as A11yTree, TreeId, TreeUpdate};
+use accesskit::{Node, NodeId as A11yNodeId, Role, TreeInfo as A11yTree, TreeId, TreeUpdate};
 use accesskit_consumer::{Tree, TreeChangeHandler};
 use azul_core::{
     dom::{Dom, DomId, DomNodeId, NodeId},
