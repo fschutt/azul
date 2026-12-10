@@ -254,7 +254,7 @@ fn run(name: &str, dom: impl Fn(usize) -> StyledDom, steps: &[(f32, f32)], rebui
     );
 }
 
-/// AzMeet's start screen (examples/azul-meet `start_layout`): a 520 px card of
+/// AzMeet's start screen (apps/meet `start_layout`): a 520 px card of
 /// labels, two REAL TextInputs (one in a row beside a Button, `flex-grow: 1`)
 /// and a Button, centred in the window.
 fn lobby(_tick: usize) -> StyledDom {

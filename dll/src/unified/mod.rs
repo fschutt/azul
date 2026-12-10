@@ -25,7 +25,7 @@ pub mod sensors;
 /// The system's speech (said aloud, heard): api.json's `speech` module.
 pub mod speech;
 pub mod sqlite;
-/// The Sync SDK: api.json's `storage` module. The classes are in the crate `azul-storage-sdk`.
+/// The Sync SDK: api.json's `storage` module. The classes are in the crate `azlin-storage-sdk`.
 #[cfg(any(az_desktop, az_engine_stubs, target_arch = "wasm32"))]
 pub mod storage;
 pub mod video_codec;

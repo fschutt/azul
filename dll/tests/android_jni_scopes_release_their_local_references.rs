@@ -29,7 +29,7 @@ const WITHIN: usize = 6;
 
 #[test]
 fn every_attach_to_the_jvm_pushes_a_local_frame() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dll/src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     rust_files(&root, &mut files);
     files.sort();

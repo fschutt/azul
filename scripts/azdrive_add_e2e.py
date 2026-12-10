@@ -134,7 +134,7 @@ in the web views either: the scenario plays the pages (simulate_webview_*) and t
 Usage (from the azul repository, after building libazul with the debug server and the test hooks
 (`--features build-dll,test-hooks`: its keyring file AZ_KEYRING_FILE needs them) and AzDrive with
 its default features `opendal` and `sql` plus `fake-providers` and `test-hooks` - steps 7 - 11
-need the fakes in azul-pay's registry: `cargo build --release -p AzDrive --features
+need the fakes in azlin-pay's registry: `cargo build --release -p azlin-drive --features
 fake-providers,test-hooks`):
 
     python3 scripts/azdrive_add_e2e.py [--bin target/release/AzDrive] [--debug-port 8783]
@@ -174,7 +174,7 @@ import azlin_vault
 from azlin_e2e import Failure
 from azdrive_e2e import Drive, I, item_names, open_item, select_item, side_open
 
-# The ids of the dialog (examples/azul-drive/src/ids.rs).
+# The ids of the dialog (apps/drive/src/ids.rs).
 DIALOG = "#__azdrive_add_drive"
 BUCKET = "e2e-photos"
 BUCKET_FILES = {
@@ -412,7 +412,7 @@ def buy_and_stop_waiting(app, stack, keyring_file, name):
 
 # ==== The payment through azul-pay (steps 7 - 11) ====
 
-# The payment popover's ids (examples/azul-drive/src/ids.rs).
+# The payment popover's ids (apps/drive/src/ids.rs).
 POPOVER = "#__azdrive_pay_popover"
 
 

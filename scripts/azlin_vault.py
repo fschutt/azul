@@ -7,7 +7,7 @@ as `<drives file's folder>/period-tokens/<drive id>.json`, but sealed. A file st
 byte of zero), then a 24-byte nonce and XChaCha20-Poly1305's ciphertext. The key is a random
 256-bit one in the keyring entry `azul-storage/vault-key/<drive id>` (base64url, no padding) and
 nowhere else. The associated data is the 24 header bytes, `AZB1 sealed file v2|` and
-`azcloud-kit/period-vault|<drive id>` (examples/azul-storage/src/crypto/blob.rs). The script does
+`azcloud-kit/period-vault|<drive id>` (libs/storage/src/crypto/blob.rs). The script does
 not check the key id in the header: that takes BLAKE3, and the tag proves the key anyway.
 
 A file written before the header starts with `AZB1`, then the nonce and the ciphertext, with the
