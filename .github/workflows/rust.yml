@@ -1229,6 +1229,23 @@ jobs:
           cargo test -p azlin-drop -p azlin-drop-wasm -p azlin-deliver -p azdrive-cli --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-deliver-tests.txt
 
+      # The Email Worker seals a hybrid drive's mail with the Rust code of azlin-drop, built as a
+      # WebAssembly module (examples/azlin-drop-wasm). This builds the module as the Worker's deploy
+      # does and runs the Worker's tests under Node: the module must import nothing and must give the
+      # bytes of the known-answer vector of suite 5 (examples/azlin-drop/vectors/suite5.kat).
+      - name: Setup Node (the mail Worker's tests)
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+
+      - name: Build the mail Worker's suite 5 module and run the Worker's tests
+        run: |
+          set -o pipefail
+          rustup target add wasm32-unknown-unknown
+          sh examples/azlin-mail-worker/build-wasm.sh
+          (cd examples/azlin-mail-worker && npm test) 2>&1 | tee azlin-mail-worker-tests.txt
+          grep -E '^ℹ (pass|fail)' azlin-mail-worker-tests.txt
+
       # The Azlin engine's own crates: the wire codec, the chains, the content store, the
       # credentials, the keys, the links, the policy, the team log, the transparency log and the
       # sync heads. None of them links libazul. The ten placeholder crates of the plan's other
