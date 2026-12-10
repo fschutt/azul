@@ -13,23 +13,28 @@ publish = false
 
 [dependencies]
 azlin-cbor = { path = "../azlin-cbor" }
-# DEP-2 (D-W1S15A -7): a hasher that held key material must be wipeable. blake3 1.8 defines `zeroize` as
-# ["dep:zeroize", "arrayvec/zeroize"]: two lock edges (zeroize is a package already), no new package.
-blake3 = { version = "1.8", features = ["zeroize"] }
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
-x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
-argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
+# Every primitive (the AEAD, the hashes, the curves, ML-KEM, Argon2id) is a role of azul-crypto: this crate names no
+# primitive crate in its code (crypto audit 2026-12-09, rule R2).
+azul-crypto = { path = "../azul-crypto", default-features = false }
 subtle = "2"
 zeroize = { version = "1.8", features = ["alloc"] }
 getrandom = { version = "0.2", optional = true }
-ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"], optional = true }
-p256 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic"], optional = true }
+
+[dev-dependencies]
+# Test oracles only: the tests check the bytes of the stored formats against the primitive crates, which are the
+# independent implementations. No code of this crate uses them.
+blake3 = "1.8"
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
+ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"] }
 
 [features]
 default = ["os-rng"]
 os-rng = ["dep:getrandom"]
-# ML-KEM-768 (envelope algorithm 2): NOT a default feature until the owner has reviewed the crate (ARCH29 9.13 point 3, D-W1 point 2).
-pq = ["dep:ml-kem"]
-binding = ["dep:p256"]
+# Envelope algorithm 2 (X25519 + ML-KEM-768, a suite-2 envelope that is still read and written for a named peer).
+# NOT a default feature (ARCH29 9.13 decision 3). ML-KEM-768 itself is the compatibility helper of azul-crypto, so the
+# feature adds no dependency. New writes use the strong suite of `strong`, with or without it.
+pq = []
+# The hardware binding of S15e (an empty module until that lane lands). P-256 was never used here and is gone.
+binding = []
 test-support = []

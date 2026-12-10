@@ -177,6 +177,12 @@ impl RecipientSecret {
         self.pq_seed.as_ref()
     }
 
+    /// The ML-KEM seed, whether or not this build can use it for the ML-KEM-768 of algorithm 2:
+    /// the strong lane derives its keys from it in every build.
+    pub(crate) fn pq_seed_bytes(&self) -> Option<&Secret<64>> {
+        self.pq_seed.as_ref()
+    }
+
     /// Whether the recipient was given an ML-KEM seed, whether or not this build (without the
     /// feature `pq`) can use it: a recipient with a seed that cannot compute its public key is
     /// not the same as a recipient that never had one.

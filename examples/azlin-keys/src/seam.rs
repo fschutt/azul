@@ -171,7 +171,7 @@ impl Entropy for OsEntropy {
 }
 
 /// A deterministic stream of bytes from a seed (the BLAKE3 extendable output of the keyed hash of
-/// the seed), for tests that must replay: the same seed gives the same stream however it is cut
+/// the seed, `azul_crypto::kdf::Blake3Stream`), for tests that must replay: the same seed gives the same stream however it is cut
 /// into draws. It counts the bytes drawn. The stream is pinned by `tests/vectors/seeded_entropy.json`
 /// because the known-answer vectors of the other lanes are made with it: it never changes.
 ///
@@ -180,7 +180,7 @@ impl Entropy for OsEntropy {
 /// Seam: tests of every lane (a dev-dependency feature of azlin-content and the key lanes).
 #[cfg(any(test, feature = "test-support"))]
 pub struct SeededEntropy {
-    stream: blake3::OutputReader,
+    stream: azul_crypto::kdf::Blake3Stream,
     drawn: usize,
 }
 
@@ -188,10 +188,8 @@ pub struct SeededEntropy {
 impl SeededEntropy {
     /// The stream of this 32-byte seed.
     pub fn new(seed: [u8; 32]) -> SeededEntropy {
-        let mut hasher = blake3::Hasher::new_keyed(&seed);
-        hasher.update(b"azlin seeded entropy v1");
         SeededEntropy {
-            stream: hasher.finalize_xof(),
+            stream: azul_crypto::kdf::Blake3Stream::keyed(&seed, b"azlin seeded entropy v1"),
             drawn: 0,
         }
     }

@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use azlin_chain::{Chain, ChainEntry, ChainId, Head};
+use azul_crypto::kdf::Blake3Derive;
 use azlin_keys::CommitKind;
 use azlin_seams::{
     AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash32, MemberId, RestoreEpoch, SpaceId, Stamp,
@@ -516,13 +517,14 @@ impl SpaceState {
     }
 }
 
-/// The writer of the state hash: BLAKE3 in `derive_key` mode under [`STATE_HASH_DOMAIN`], every field
+/// The writer of the state hash: BLAKE3 in `derive_key` mode under [`STATE_HASH_DOMAIN`] (the KDF
+/// role of azul-crypto), every field
 /// preceded by its length, so no two different states give the same input.
-struct Digest(blake3::Hasher);
+struct Digest(Blake3Derive);
 
 impl Digest {
     fn new() -> Digest {
-        Digest(blake3::Hasher::new_derive_key(STATE_HASH_DOMAIN))
+        Digest(Blake3Derive::new(STATE_HASH_DOMAIN))
     }
 
     /// A length-framed byte string.
@@ -600,6 +602,6 @@ impl Digest {
     }
 
     fn finish(self) -> Hash32 {
-        Hash32::from_bytes(*self.0.finalize().as_bytes())
+        Hash32::from_bytes(*self.0.finish())
     }
 }

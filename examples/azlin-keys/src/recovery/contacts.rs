@@ -21,6 +21,7 @@
 //! a contact answers a recovery request, against a substituted key: it is a function of TWO public
 //! keys and the same in either order (DRIFT X-DELTA-W1S15D-14).
 
+use azul_crypto::kdf::Blake3Derive;
 use zeroize::Zeroizing;
 
 use super::code::{grouped_text, symbols_of, RecoveryCode};
@@ -454,12 +455,12 @@ pub fn safety_number(request_pub: &[u8; 32], owner_pub: &[u8; 32]) -> [u8; SAFET
     } else {
         (owner_pub, request_pub)
     };
-    let mut hasher = blake3::Hasher::new_derive_key(SAFETY_NUMBER_CONTEXT);
+    let mut hasher = Blake3Derive::new(SAFETY_NUMBER_CONTEXT);
     hasher.update(low);
     hasher.update(high);
-    let hash = hasher.finalize();
+    let hash = hasher.finish();
     let mut head = [0u8; 16];
-    for (slot, byte) in head.iter_mut().zip(hash.as_bytes().iter()) {
+    for (slot, byte) in head.iter_mut().zip(hash.iter()) {
         *slot = *byte;
     }
     let mut value = u128::from_le_bytes(head) % 10u128.pow(20);
