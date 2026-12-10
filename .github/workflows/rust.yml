@@ -2628,7 +2628,7 @@ jobs:
           cargo test -p azul-css -p azul-core -p azul-layout -p webrender -p webrender_build --lib --tests \
             --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater \
             --no-fail-fast -- --skip run_all_e2e_scenarios 2>&1 | tee workspace-tests.txt
-          # The e2e scenarios (thousands, every core, debug assertions) run once, in their own step below.
+          # The e2e scenarios (thousands, every core, debug assertions) run once, in their own job: test_lib_e2e.
           ./scripts/zero_test_guard.sh workspace-tests.txt
 
       - name: Run the system-style IO test (required-features gate)
@@ -2638,19 +2638,143 @@ jobs:
             | tee css-io-test.txt
           ./scripts/zero_test_guard.sh --strict css-io-test.txt
 
-      - name: Run the JSON-driven E2E scenario target (required-features gate)
-        run: |
-          set -o pipefail
-          cargo test -p azul-layout --test e2e_json --features e2e-json 2>&1 \
-            | tee e2e-json.txt
-          ./scripts/zero_test_guard.sh --strict e2e-json.txt
-
       - name: Run the test-hooks twin of the run-mode gate (required-features gate)
         run: |
           set -o pipefail
           cargo test -p azul-core --features test-hooks --test run_mode_hooks 2>&1 \
             | tee core-test-hooks.txt
           ./scripts/zero_test_guard.sh --strict core-test-hooks.txt
+
+  # The JSON-driven e2e scenarios of e2e/ on the dev profile: debug assertions and overflow checks ON. One test of
+  # layout/tests/e2e_json.rs runs every scenario, 7,537 of them, in worker threads. It was a step of test_lib; on
+  # 2026-12-04 it took 1568 s of the job's 2577 s, and on 2026-12-10 2453 s (the corpus grows; the same files take
+  # 131 s in the release azul-doc of e2e_headless). It is three jobs now:
+  #   test_lib_e2e_build  builds the test binary once and uploads it,
+  #   test_lib_e2e        runs slice k of 6 of the sorted scenario list (AZ_E2E_SHARD=k/6) on 6 runners at once,
+  #   test_lib_e2e_total  adds the six summaries up and fails unless the slices are the whole suite
+  #                       (scripts/ci/e2e_shard_gate.py): a slice that never ran turns it red.
+  # Every scenario owns its window and its clock; the ones that measure the process's memory take the exclusive side of
+  # a gate inside their own process, so a slice runs them as the whole run did. The shards share nothing.
+  test_lib_e2e_build:
+    name: Workspace E2E scenarios (build the test binary)
+    needs: [content_state_lint, documentation_paths, clippy, check_crates]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
+        with:
+          toolchain: 1.100.1
+
+      # The path of the binary is baked in (CARGO_MANif: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'EST_DIR): every runner checks out to the same folder, so the
+      # binary runs where it is downloaded.
+      - name: Build the e2e_json test binary (dev profile)
+        run: |
+          set -o pipefail
+          cargo test -p azul-layout --test e2e_json --features e2e-json --no-run --message-format=json-render-diagnostics \
+            | python3 -c 'import json,sys
+          for line in sys.stdin:
+              try:
+                  m = json.loads(line)
+              except ValueError:
+                  continue
+              if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "e2e_json" and m.get("executable"):
+                  print(m["executable"])' > e2e-json-binary.path
+          test "$(wc -l < e2e-json-binary.path | tr -d ' ')" = 1
+          cp "$(cat e2e-json-binary.path)" e2e-json-binary
+          ls -l e2e-json-binary
+
+      - name: Upload the test binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-json-binary
+          path: e2e-json-binary
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+
+  test_lib_e2e:
+    name: Workspace E2E scenarios (dev profile, slice ${{ matrix.shard }} of 6)
+    needs: [test_lib_e2e_build]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    strategy:
+      # Every slice is read: one red slice must not hide the others.
+      fail-fast: false
+      matrix:
+        # The six numbers, the `/6` below and the `6` of test_lib_e2e_total go together; the gate reads the n out of every summary.
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The layout tests take Chrome's numbers for 16px Arial; on Linux azul draws
+      # Arial in its metric-compatible Liberation Sans, as Chrome does.
+      - name: Install the fonts the layout tests measure
+        run: sudo apt-get update -qq || true && sudo apt-get install -y fonts-liberation fonts-dejavu-core
+
+      - name: Download the test binary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: e2e-json-binary
+          path: e2e-json-binary-download
+
+      - name: Run slice ${{ matrix.shard }} of the scenarios
+        env:
+          AZ_E2E_SHARD: ${{ matrix.shard }}/6
+          AZ_E2E_SUMMARY_FILE: e2e-summary/shard-${{ matrix.shard }}.txt
+        run: |
+          set -o pipefail
+          chmod +x e2e-json-binary-download/e2e-json-binary
+          e2e-json-binary-download/e2e-json-binary --exact run_all_e2e_scenarios 2>&1 | tee e2e-json.txt
+          cat e2e-summary/shard-${{ matrix.shard }}.txt
+          # The summary above is the proof that the slice ran its scenarios, test_lib_e2e_total adds the slices up.
+          grep -q '^test result: ok. 1 passed' e2e-json.txt
+
+      - name: Upload the summary of the slice
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-shard-${{ matrix.shard }}
+          path: e2e-summary/shard-${{ matrix.shard }}.txt
+          retention-days: 1
+          if-no-files-found: ignore
+
+  test_lib_e2e_total:
+    name: Workspace E2E scenarios (the slices add up to the suite)
+    needs: [test_lib_e2e]
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No slice, no summary: the gate below names the slice that is missing.
+      - name: Download the summaries of the slices
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: e2e-shard-*
+          merge-multiple: true
+          path: e2e-summaries
+
+      - name: The slices are the whole suite and none is red
+        run: |
+          mkdir -p e2e-summaries
+          python3 scripts/test_e2e_shard_gate.py
+          python3 scripts/ci/e2e_shard_gate.py e2e-summaries 6
 
   # Miri lives ALONE, with no cache and no secrets, on purpose.
   #
@@ -5900,6 +6024,9 @@ jobs:
       - cross_compile_check
       - cross_build_binaries
       - test_lib
+      - test_lib_e2e_build
+      - test_lib_e2e
+      - test_lib_e2e_total
       - miri
       - test_heavy
       - wpt_reference
@@ -5958,7 +6085,7 @@ jobs:
     # (best-effort, continue-on-error, hours long): the demos workflow (demos.yml, run mode `demos`) builds every app now, and
     # a page must not wait for it or be blocked by it; the links to what it did not publish are pruned below
     # (scripts/prune_dead_release_links.py). They are on ALLOW in scripts/ci/check_job_graph.py, with their reasons.
-    needs: [release_gate, test_lib, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, dll_windows_unit_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
+    needs: [release_gate, test_lib, test_lib_e2e_total, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, dll_windows_unit_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -7476,7 +7603,7 @@ jobs:
           cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee clippy.txt
 
       # The feature set the tests compile, linted as the step above lints the default features. The `--features` list
-      # is the UNION of the two test steps of the `test_lib` job, the workspace step and the corpus step: code that a
+      # is the UNION of the two test steps of `test_lib` and `test_lib_e2e`, the workspace step and the corpus step: code that a
       # step compiles is code that a step lints (before this step about 1,250 findings sat unseen in it, 2026-11-26).
       # It holds the E2E op-dispatch, the JSON scenario runner and AzBuilder's project and export code
       # (`azul-layout/e2e-server`, `json`: layout/src/e2e, layout/src/json.rs), the code generators (`e2e-server`
