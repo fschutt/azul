@@ -1,8 +1,13 @@
 # The Email Worker on YOUR Cloudflare account: Email Routing -> "Send to a Worker" -> this one.
 # `npx wrangler deploy` from this folder; then set the secrets below with `npx wrangler secret put`.
 name = "azlin-mail-worker"
-main = "src/worker.js"
+main = "src/entry.js"
 compatibility_date = "2026-01-01"
+
+# The suite 5 module (src/azlin_drop.wasm) is built from examples/azlin-drop-wasm before each
+# deploy. It needs Rust with the wasm32-unknown-unknown target.
+[build]
+command = "sh build-wasm.sh"
 
 [vars]
 # The drive's bucket (what the Azlin app shows under the drive's "Incoming mail" settings).
@@ -15,11 +20,17 @@ AZLIN_DRIVE_ID = "your-drive-id"
 # key below, the Worker refuses to file any mail unless this says "yes", in so many words. Mail
 # then lands as plain .eml objects in the bucket, which its operator can read.
 # AZLIN_PLAIN_DRIVE = "yes"
+# The most bytes of one message this Worker files. Left out: 25 MiB (what Email Routing takes), or
+# 10 MiB for a drive with a hybrid drop key, whose sealing holds the message in memory three times.
+# AZLIN_MAX_MESSAGE_BYTES = "10485760"
 
 # Secrets (never in this file):
 #   S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY   the drive's write credentials for incoming mail
 #   S3_SESSION_TOKEN                         only with temporary credentials
-#   AZLIN_DROP_PUBLIC_KEY                    an encrypted drive's drop key (64 hex digits); the
-#                                            app sets it with your own Cloudflare API token.
+#   AZLIN_DROP_PUBLIC_KEY                    an encrypted drive's drop key: 64 hex digits (an
+#                                            X25519 key, sealed as AZD1), or the JSON key record
+#                                            of the hybrid drop key (azdrive's drop.json, sealed
+#                                            as suite 5); the app sets it with your own
+#                                            Cloudflare API token.
 #                                            Without it (and without AZLIN_PLAIN_DRIVE) the
 #                                            Worker files nothing and the sender tries again
