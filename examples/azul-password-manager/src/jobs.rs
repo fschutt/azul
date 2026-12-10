@@ -1,6 +1,6 @@
 //! What does not run in a callback, and what answers later:
 //!
-//! - the vault thread: every [`Work`] (list, create, unlock - Argon2id takes a quarter second -,
+//! - the vault thread: every [`Work`] (list, create, unlock - Argon2id takes about a second -,
 //!   save, change the master password, write an export) runs on an azul `Thread` against the data
 //!   root's drive (`store::run`), its [`Done`] comes back to [`on_done`] on the UI thread. One save
 //!   at a time: a change during a save saves again after it;
@@ -171,13 +171,16 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
                 listed.key = opened.key.clone();
                 listed.legacy = false;
             }
-            let (upgraded, reenroll, merged_copies) =
-                (opened.upgraded, opened.reenroll, opened.merged_copies);
+            let (upgraded, reenroll, merged_copies, renewed) =
+                (opened.upgraded, opened.reenroll, opened.merged_copies, opened.renewed);
             let id = opened.vault.id.clone();
             open_session(s, info, app, opened);
             if upgraded {
                 println!("AZPASSWORDMANAGER_UPGRADED {id}");
                 s.notice = t("azpasswordmanager-vault-upgraded");
+            } else if renewed {
+                println!("AZPASSWORDMANAGER_RENEWED {id}");
+                s.notice = t("azpasswordmanager-vault-renewed");
             } else if merged_copies > 0 {
                 s.notice = t("azpasswordmanager-merged-copy");
             }

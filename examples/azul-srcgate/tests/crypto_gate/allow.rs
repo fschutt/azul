@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 68] = [
+pub static ALLOWED: [Allow; 67] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -30,7 +30,6 @@ pub static ALLOWED: [Allow; 68] = [
     Allow::exactly("examples/azul-password-manager/Cargo.toml", "dep:hmac", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
     Allow::exactly("examples/azul-password-manager/Cargo.toml", "dep:sha1", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
     Allow::exactly("examples/azul-password-manager/Cargo.toml", "dep:sha2", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
-    Allow::exactly("examples/azul-password-manager/src/clipboard.rs", "sha2", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
     Allow::exactly("examples/azul-password-manager/src/totp.rs", "hmac", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
     Allow::exactly("examples/azul-password-manager/src/totp.rs", "sha1", 1, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),
     Allow::exactly("examples/azul-password-manager/src/totp.rs", "sha2", 2, "CRYPTO-50: TOTP and HOTP are fixed by RFC 4226 and 6238; stays, named here"),

@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::{hash, HashAlg};
 
 /// The default seconds before a copied secret is cleared.
 pub const DEFAULT_CLEAR_SECONDS: u64 = 30;
@@ -16,7 +16,7 @@ pub const DEFAULT_CLEAR_SECONDS: u64 = 30;
 /// What was copied, as a digest, and when.
 #[derive(Clone, Default)]
 pub struct ClipboardGuard {
-    digest: Option<[u8; 32]>,
+    digest: Option<Vec<u8>>,
     label: String,
     copied_at: u64,
     /// Seconds before the clipboard is cleared (0 = never).
@@ -68,7 +68,7 @@ impl ClipboardGuard {
     /// Whether the guarded value is `value`.
     #[must_use]
     pub fn holds(&self, value: &str) -> bool {
-        self.digest == Some(digest_of(value))
+        self.digest.as_deref() == Some(digest_of(value).as_slice())
     }
 
     /// The clipboard was cleared (or the guard is dropped on lock): nothing is waiting.
@@ -85,10 +85,8 @@ impl ClipboardGuard {
 }
 
 /// The digest the guard keeps.
-fn digest_of(value: &str) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&Sha256::digest(value.as_bytes()));
-    out
+fn digest_of(value: &str) -> Vec<u8> {
+    hash(HashAlg::Sha256, value.as_bytes()).bytes
 }
 
 #[cfg(test)]

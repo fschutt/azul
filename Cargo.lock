@@ -281,6 +281,7 @@ name = "AzPasswordManager"
 version = "0.1.0"
 dependencies = [
  "azul-appkit",
+ "azul-crypto",
  "azul-dll",
  "azul-password-core",
  "azul-pim",

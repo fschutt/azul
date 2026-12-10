@@ -3,7 +3,7 @@
 //! - [`AutoLock`]: the vault locks after N minutes without input (0 = never); every key or click
 //!   in the window restarts the count.
 //! - [`Attempts`]: after the third wrong password the next try waits 30 s, after every further
-//!   one twice as long, at most 5 minutes. (Argon2id already makes each try cost a quarter second; this is
+//!   one twice as long, at most 5 minutes. (Argon2id already makes each try cost about a second; this is
 //!   the visible back-off the plan asks for.)
 
 use azul_appkit::l10n::{t, t_args, Arg};
