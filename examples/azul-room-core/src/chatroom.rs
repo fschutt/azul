@@ -1486,7 +1486,7 @@ impl ChatRoom {
         let members: Vec<String> = self.members.keys().cloned().collect();
         // A key for more members than the service allows, or one that would not fit its body
         // limit, is not made: it would be refused after the work of sealing it.
-        let copy_chars = strong::base64_chars(1800);
+        let copy_chars = strong::base64_chars(strong::sealed_copy_len());
         let estimate = limits::key_body_bytes(members.len(), copy_chars);
         if members.len() > self.limits.members {
             self.key_blocked = true;
@@ -2418,6 +2418,10 @@ mod chatroom_key_job_test;
 #[cfg(test)]
 #[path = "chatroom_message_v3_test.rs"]
 mod chatroom_message_v3_test;
+
+#[cfg(test)]
+#[path = "chatroom_secret_copy_test.rs"]
+mod chatroom_secret_copy_test;
 
 #[cfg(test)]
 #[path = "chatroom_v2_test.rs"]

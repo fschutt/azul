@@ -220,9 +220,13 @@ pub fn read_chat_link(input: &str) -> Option<(String, Option<String>)> {
     }
     let f = fragment.trim();
     let f = f.strip_prefix("k=").unwrap_or(f).to_ascii_lowercase();
-    Some((room, is_id(&f).then_some(f)))
+    Some((room, azul_room_core::invite::is_secret(&f).then_some(f)))
 }
 
 #[cfg(test)]
 #[path = "space_test.rs"]
 mod space_test;
+
+#[cfg(test)]
+#[path = "space_secret_test.rs"]
+mod space_secret_test;

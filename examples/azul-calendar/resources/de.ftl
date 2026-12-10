@@ -234,6 +234,7 @@ azcalendar-give-a-title = Gib dem Termin einen Titel.
 azcalendar-end-after-start = Der Termin muss nach seinem Beginn enden.
 azcalendar-end-on-first-day = Der Termin muss an seinem ersten Tag oder danach enden.
 azcalendar-cannot-save = Dieser Termin kann nicht gespeichert werden: { $why }.
+azcalendar-no-random-bytes = Dieser Besprechungslink kann nicht erstellt werden: Das System hat keine Zufallsbytes geliefert.
 azcalendar-not-an-address = { $who } ist keine E-Mail-Adresse.
 azcalendar-repeat-never = Wiederholt sich nicht
 azcalendar-repeat-weekdays = Jeden Werktag (Montag bis Freitag)

@@ -19,6 +19,10 @@ pub const REDIAL_AFTER_POLLS: u32 = 5;
 /// The alphabet of room ids (lower-case Crockford base32), as the meet Worker mints them.
 const ID_ALPHABET: &str = "0123456789abcdefghjkmnpqrstvwxyz";
 const ID_LEN: usize = 26;
+/// The characters of a new invite secret, and of one made before. `invite.rs` has the same two
+/// numbers (this file is compiled into programs that do not have it).
+pub const SECRET_LEN: usize = 52;
+pub const SECRET_LEN_V1: usize = 26;
 /// The alphabet of room codes: no `0`, `1`, `i`, `l` or `o`.
 const CODE_ALPHABET: &str = "23456789abcdefghjkmnpqrstuvwxyz";
 const CODE_LEN: usize = 9;
@@ -46,8 +50,8 @@ impl RoomKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomLink {
     pub key: RoomKey,
-    /// 26 characters of the id alphabet; `None` for a code, or a link without its fragment (a
-    /// knock).
+    /// 52 characters of the id alphabet, or 26 of a link made before; `None` for a code, or a
+    /// link without its fragment (a knock).
     pub secret: Option<String>,
 }
 
@@ -55,7 +59,8 @@ pub struct RoomLink {
 fn fragment_secret(fragment: &str) -> Option<String> {
     let f = fragment.trim();
     let f = f.strip_prefix("k=").unwrap_or(f).to_ascii_lowercase();
-    (f.len() == ID_LEN && f.chars().all(|c| ID_ALPHABET.contains(c))).then_some(f)
+    let sized = f.len() == SECRET_LEN || f.len() == SECRET_LEN_V1;
+    (sized && f.chars().all(|c| ID_ALPHABET.contains(c))).then_some(f)
 }
 
 /// Reads `azlin://meet/<key>`, the landing page `http(s)://<host>/rooms/<key>`, or a bare key,

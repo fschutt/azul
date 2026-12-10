@@ -234,6 +234,7 @@ azcalendar-give-a-title = Give the event a title.
 azcalendar-end-after-start = The event must end after it starts.
 azcalendar-end-on-first-day = The event must end on or after its first day.
 azcalendar-cannot-save = This event cannot be saved: { $why }.
+azcalendar-no-random-bytes = This meeting link cannot be made: the system gave no random bytes.
 azcalendar-not-an-address = { $who } is not an e-mail address.
 azcalendar-repeat-never = Does not repeat
 azcalendar-repeat-weekdays = Every weekday (Monday to Friday)

@@ -8,23 +8,28 @@
 //!
 //! The invite key is an Ed25519 key that everyone with the link derives. The service checks the
 //! proof it signs (Cloudflare WebCrypto has no ML-DSA), and so does every device. It proves that a
-//! device holds the link's secret, and nothing more. The secret stays 130 bits (CRYPTO.md section
-//! 12): Grover halves it to 65 bits of work that cannot be run in parallel, a link lives for
-//! days, and the room key it leads to is sealed with suite 3.
+//! device holds the link's secret, and nothing more. A new secret is 52 characters, 260 bits
+//! (CRYPTO.md section 12): Grover halves it to 130 bits of work that cannot be run in parallel. A
+//! link made before has 26 characters, 130 bits. It still opens, and it is never made again.
 
 use azul_crypto::compat::{ed25519_from_seed, hkdf_sha256};
+use azul_crypto::rng::{OsRng, Rng};
 
 /// The HKDF salt of everything derived from an invite secret.
 pub const INVITE_SALT: &[u8] = b"azmeet/v1/invite";
 /// The alphabet of room ids and invite secrets (lower-case Crockford base32).
 pub const SECRET_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
-/// The characters of an invite secret (130 random bits).
-pub const SECRET_LEN: usize = 26;
+/// The characters of a new invite secret (260 random bits).
+pub const SECRET_LEN: usize = 52;
+/// The characters of an invite secret made before (130 random bits): read, never made.
+pub const SECRET_LEN_V1: usize = 26;
 
-/// Whether `secret` is an invite secret: 26 characters of the alphabet.
+/// Whether `secret` is an invite secret: 52 characters of the alphabet, or 26 of a link made
+/// before.
 #[must_use]
 pub fn is_secret(secret: &str) -> bool {
-    secret.len() == SECRET_LEN && secret.bytes().all(|b| SECRET_ALPHABET.contains(&b))
+    (secret.len() == SECRET_LEN || secret.len() == SECRET_LEN_V1)
+        && secret.bytes().all(|b| SECRET_ALPHABET.contains(&b))
 }
 
 /// The seed of the invite's signing key for room `room`: HKDF-SHA256 of the secret, salt
@@ -50,24 +55,22 @@ pub fn invite_key(room: &str, secret: &str) -> Option<String> {
     Some(key.public().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// 26 characters of the alphabet from 130 of `entropy`'s bits (both first words, the two lowest
-/// bits of the third): an invite secret, or a room id, from three random 64-bit words.
+/// The invite secret `bytes` make: one character of the alphabet for the five low bits of each
+/// byte, so 260 bits when the bytes are random.
 #[must_use]
-pub fn secret_from(entropy: [u64; 3]) -> String {
-    let mut bits = (u128::from(entropy[0]) << 64) | u128::from(entropy[1]);
-    (0..SECRET_LEN)
-        .map(|i| {
-            let value = if i + 1 < SECRET_LEN {
-                let v = (bits & 31) as usize;
-                bits >>= 5;
-                v
-            } else {
-                // 125 bits used: the last three of the pair and two of the third word.
-                (bits & 7) as usize | (((entropy[2] & 3) as usize) << 3)
-            };
-            char::from(SECRET_ALPHABET[value])
-        })
-        .collect()
+pub fn secret_from(bytes: &[u8; SECRET_LEN]) -> String {
+    bytes.iter().map(|b| char::from(SECRET_ALPHABET[usize::from(b & 31)])).collect()
+}
+
+/// A new invite secret of 260 random bits, from the operating system's random source. `None`
+/// when the source fails: no link is made then.
+#[must_use]
+pub fn new_secret() -> Option<String> {
+    let mut bytes = [0u8; SECRET_LEN];
+    let drawn = OsRng.fill(&mut bytes).is_ok();
+    let secret = drawn.then(|| secret_from(&bytes));
+    bytes.fill(0);
+    secret
 }
 
 #[cfg(test)]
@@ -101,15 +104,17 @@ mod tests {
     }
 
     #[test]
-    fn three_random_words_make_a_secret_of_the_alphabet() {
-        let secret = secret_from([u64::MAX, u64::MAX, 3]);
+    fn random_bytes_make_a_secret_of_the_alphabet() {
+        let secret = secret_from(&[0xff; SECRET_LEN]);
         assert!(is_secret(&secret), "{secret}");
-        assert_eq!(secret, "z".repeat(26));
-        assert_eq!(secret_from([0, 0, 0]), "0".repeat(26));
-        assert_ne!(
-            secret_from([1, 2, 3]),
-            secret_from([1, 2, 2]),
-            "the third word counts"
-        );
+        assert_eq!(secret, "z".repeat(52));
+        assert_eq!(secret_from(&[0; SECRET_LEN]), "0".repeat(52));
+        let mut last = [0u8; SECRET_LEN];
+        last[SECRET_LEN - 1] = 1;
+        assert_ne!(secret_from(&last), secret_from(&[0; SECRET_LEN]), "the last byte counts");
     }
 }
+
+#[cfg(test)]
+#[path = "invite_secret_test.rs"]
+mod invite_secret_test;
