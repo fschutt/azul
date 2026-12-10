@@ -52,7 +52,7 @@ pass() { # name, wrapper yes|no, cargo words (the json flag is appended)
   shift 2
   if [ "$wrap" = yes ]; then export RUSTC_WORKSPACE_WRAPPER="$H/ws_rustc.sh"; else unset RUSTC_WORKSPACE_WRAPPER; fi
   rm -rf target/cargo-timings
-  timeout ${PASS_TIMEOUT:-55m} "$@" --message-format=json 2> "$OUT/$name.err" | $PY "$H/jsonsum.py" "$OUT/$name.tsv"
+  timeout ${PASS_TIMEOUT:-55m} "$@" --message-format=json 2> "$OUT/$name.err" | tee >(grep -F '"tail_expr_drop_order"' > "$OUT/$name.tail.json") | $PY "$H/jsonsum.py" "$OUT/$name.tsv"
   rc=${PIPESTATUS[0]}
   unset RUSTC_WORKSPACE_WRAPPER
   pass_report "$name" $rc
@@ -77,6 +77,7 @@ pass_report() {
     $PY "$H/timings.py" "$OUT/timing_$name.html" 8
   fi
   $PY "$H/sumtsv2.py" "$OUT/$name.tsv" 40
+  if [ -s "$OUT/$name.tail.json" ]; then $PY "$H/tail_classify.py" "$OUT/$name.tail.json" 14; fi
 }
 
 apply2021() {
