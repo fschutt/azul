@@ -12795,7 +12795,8 @@ checksum = "f87165f0995f63a9fbeea62b64d10b4d9d8e78ec6d7d51fb2125fda7bb36788f"
 [[package]]
 name = "rustls-rustcrypto-azul"
 version = "0.1.3"
-source = "git+https://github.com/fschutt/rustls-rustcrypto-azul?rev=47f63ead34c4f5ad88434793b78ee491c818ac16#47f63ead34c4f5ad88434793b78ee491c818ac16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f1cc832027c470e75f4479c52f68c5bbf97b9be2d003eb209df9ec8f33c672d"
 dependencies = [
  "aead 0.6.1",
  "aes-gcm 0.11.1",
