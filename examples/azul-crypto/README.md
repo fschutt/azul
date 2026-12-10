@@ -132,6 +132,18 @@ uses 0.3.
 Licences: Apache-2.0 OR MIT for the RustCrypto crates; BSD-3-Clause for the dalek crates and
 `subtle`; CC0-1.0 OR Apache-2.0 for `blake3`. Checked by `cargo deny`, not here.
 
+## Random bytes on wasm32
+
+The crate takes its random bytes from a caller (`rng::Rng`). `OsRng` is the operating system's
+source (feature `os-rng`). On `wasm32-unknown-unknown` the operating system is the host, and the
+feature `wasm-js` (on by default) reads `crypto.getRandomValues` through wasm-bindgen glue.
+
+The glue puts imports and exports into a module, and a Cloudflare Worker cannot instantiate a
+module that has imports it does not supply. A module that is given its random bytes by its caller
+leaves the feature off and builds with `RUSTFLAGS='--cfg getrandom_backend="unsupported"'`, which
+is what the getrandom under `crypto-common` needs without the glue. `azlin-drop-wasm` is such a
+module (`examples/azlin-mail-worker/build-wasm.sh`).
+
 ## Known-answer vectors
 
 `vectors/kat.txt` holds 37 blocks. Each block names its source. `src/vectors.rs` documents them.
