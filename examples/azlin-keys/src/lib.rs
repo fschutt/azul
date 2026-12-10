@@ -71,6 +71,7 @@ pub mod recovery;
 pub mod reg_wrap;
 pub mod rekey;
 pub mod space;
+pub mod strong;
 
 #[cfg(feature = "binding")]
 pub mod binding;

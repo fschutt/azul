@@ -2,14 +2,15 @@
 //! drawn from the entropy seam, and the associated data the caller passes (planning/architecture.md
 //! section 5.5, "`nonce`, `ct` | XChaCha20-Poly1305"; build unit S15, lane W1-S15b).
 //!
+//! The cipher is the AEAD role of azul-crypto. This crate names no cipher crate.
+//!
 //! Algorithms 1 and 2 reach this layer through their own key derivations; lane W1-S15d reuses it
 //! for algorithms 3, 4 and 5 (through `seal_with_key`, which also builds the associated data
 //! and the signature, or directly). The nonce is ALWAYS drawn here, from the seam passed in, so a
 //! key is never used with a nonce the caller chose; a wrap that fails to draw one fails and
 //! returns nothing (UNKNOWN IS A STATE: no function goes on with zeroes).
 
-use chacha20poly1305::aead::{Aead, Payload};
-use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
+use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
 use zeroize::Zeroizing;
 
 use super::error::{OpenError, WrapError};
@@ -48,15 +49,7 @@ pub fn seal_under(
     }
     let mut nonce = [0u8; NONCE_LEN];
     ent.fill(&mut nonce).map_err(WrapError::Entropy)?;
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(key.expose()));
-    let ct = cipher
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext,
-                aad: header_ad,
-            },
-        )
+    let ct = aead_seal_with_nonce(AeadAlg::XChaCha20Poly1305, key.expose(), &nonce, header_ad, plaintext)
         .map_err(|_| WrapError::Cipher)?;
     Ok((nonce, ct))
 }
@@ -77,15 +70,6 @@ pub fn open_under(
     if ct.len() > MAX_PLAINTEXT + TAG_LEN {
         return Err(OpenError::Auth);
     }
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(key.expose()));
-    cipher
-        .decrypt(
-            XNonce::from_slice(nonce),
-            Payload {
-                msg: ct,
-                aad: header_ad,
-            },
-        )
-        .map(Zeroizing::new)
+    aead_open_with_nonce(AeadAlg::XChaCha20Poly1305, key.expose(), nonce, header_ad, ct)
         .map_err(|_| OpenError::Auth)
 }

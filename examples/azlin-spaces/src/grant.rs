@@ -14,6 +14,7 @@
 //! only, and a presented secret is hashed and compared in constant time (`access`).
 
 use azlin_seams::{AccountId, ByteCount, ChainSeq, GroupId, Hash32, MemberId, Secret, Stamp};
+use azul_crypto::kdf::Blake3Derive;
 
 use crate::role::{role_caps, Caps, SpaceRole};
 
@@ -196,8 +197,9 @@ pub const CAPABILITY_HASH_DOMAIN: &str = "azlin-spaces-capability-v1";
 /// generated; a node computes it from the secret a connection presents. The secret itself is never
 /// stored, signed into the chain or printed.
 ///
-/// A stack copy of the secret inside BLAKE3's one-shot hasher is not wiped (the crate has no `zeroize`
-/// of its own; drift row X-DELTA-W1S16B-14).
+/// The hasher that sees the secret is `azul_crypto::kdf::Blake3Derive`: its state is wiped when it
+/// drops (drift row X-DELTA-W1S16B-14). The copy of the secret that the caller holds is the
+/// caller's, as before.
 ///
 /// Implements planning/architecture.md section 5.15 M6 and section 5.4 (`reg_grant`: "for a
 /// capability, the hash of its secret").
@@ -205,5 +207,7 @@ pub const CAPABILITY_HASH_DOMAIN: &str = "azlin-spaces-capability-v1";
 /// Caller: the granting device (building `Grantee::Capability`), `access` and `charge` (hashing the
 /// presented secret).
 pub fn capability_hash(secret: &Secret<32>) -> Hash32 {
-    Hash32::from_bytes(blake3::derive_key(CAPABILITY_HASH_DOMAIN, secret.expose()))
+    let mut hasher = Blake3Derive::new(CAPABILITY_HASH_DOMAIN);
+    hasher.update(secret.expose());
+    Hash32::from_bytes(*hasher.finish())
 }

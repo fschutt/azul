@@ -11,7 +11,7 @@
 //! result refused, BLAKE3 `derive_key` over the shared secret, the ephemeral and the member key,
 //! XChaCha20-Poly1305), with the header authenticated and the whole envelope signed.
 
-use x25519_dalek::{PublicKey, StaticSecret};
+use azul_crypto::compat::{x25519_dh, x25519_public_of};
 
 use super::alg_table::Alg;
 use super::combiner::{alg1_key, Alg1Input};
@@ -43,25 +43,17 @@ impl RecipientX25519 {
     }
 }
 
-/// The X25519 public key of a secret: `mul_base` of the clamped scalar.
-///
-/// The temporary `StaticSecret` is wiped when it drops.
+/// The X25519 public key of a secret: `mul_base` of the clamped scalar (`azul_crypto::compat`;
+/// the temporary key is wiped there when it drops).
 pub(crate) fn public_of(secret: &Secret<32>) -> [u8; 32] {
-    let key = StaticSecret::from(*secret.expose());
-    PublicKey::from(&key).to_bytes()
+    x25519_public_of(secret.expose())
 }
 
 /// The X25519 shared secret of `secret` and the public key `public`, or `None` when it is the
 /// all-zero secret that a key of low order gives (it depends on the public key alone, never on
 /// the secret). Every caller refuses `None`: a non-contributory result never keys anything.
 pub(crate) fn dh(secret: &Secret<32>, public: &[u8; 32]) -> Option<Secret<32>> {
-    let key = StaticSecret::from(*secret.expose());
-    let shared = key.diffie_hellman(&PublicKey::from(*public));
-    if shared.was_contributory() {
-        Some(Secret::from_bytes(*shared.as_bytes()))
-    } else {
-        None
-    }
+    x25519_dh(secret.expose(), public).map(|shared| Secret::from_bytes(*shared))
 }
 
 /// Wraps `plaintext` to the X25519 key `r` as an envelope of algorithm 1 for the context `ctx`,

@@ -18,6 +18,8 @@
 //!
 //! Draws from the entropy seam, in this order: the 16-byte salt, then the 24-byte nonce.
 
+use azul_crypto::policy::Policy;
+use azul_crypto::pwhash::{password_hash_in, KdfCost, KdfMemory};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::code::RecoveryCode;
@@ -177,37 +179,29 @@ pub(crate) fn check_limits(params: &KdfParams) -> Result<(), RecoveryError> {
 }
 
 /// The root key of `code`: Argon2id (version 1.3) over the code's bytes, the salt and the cost,
-/// 32 bytes. The memory is taken fallibly (a device that cannot give it gets `Kdf`, not an abort)
-/// and wiped afterwards.
+/// 32 bytes, through the password role of azul-crypto. The memory is taken fallibly (a device that
+/// cannot give it gets `Kdf`, not an abort) and wiped afterwards.
 fn derive_root(
     code: &RecoveryCode,
     salt: &[u8; 16],
     params: &KdfParams,
 ) -> Result<Secret<32>, RecoveryError> {
-    let argon_params =
-        argon2::Params::new(params.memory.get(), params.passes, params.lanes, Some(32))
-            .map_err(|_| RecoveryError::Kdf)?;
-    let blocks = argon_params.block_count();
-    let argon = argon2::Argon2::new(
-        argon2::Algorithm::Argon2id,
-        argon2::Version::V0x13,
-        argon_params,
-    );
-    let mut memory: Vec<argon2::Block> = Vec::new();
-    memory
-        .try_reserve_exact(blocks)
-        .map_err(|_| RecoveryError::Kdf)?;
-    memory.resize(blocks, argon2::Block::default());
-    let mut root = Secret::<32>::from_bytes([0u8; 32]);
-    let outcome = argon.hash_password_into_with_memory(
+    let cost = KdfCost {
+        memory_kib: params.memory.get(),
+        passes: params.passes,
+        lanes: params.lanes,
+    };
+    let mut memory = KdfMemory::try_new(&cost).map_err(|_| RecoveryError::Kdf)?;
+    let outcome = password_hash_in(
+        &Policy::strongest(),
         code.as_secret().expose(),
         salt,
-        root.expose_mut().as_mut_slice(),
+        &cost,
         &mut memory,
     );
     memory.zeroize();
-    outcome.map_err(|_| RecoveryError::Kdf)?;
-    Ok(root)
+    let root = outcome.map_err(|_| RecoveryError::Kdf)?;
+    Ok(Secret::from_bytes(*root.expose()))
 }
 
 /// The AEAD key of an algorithm 3 wrap: BLAKE3 `derive_key` under the context

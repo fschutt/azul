@@ -82,7 +82,8 @@ use core::fmt;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
-use zeroize::{Zeroize, Zeroizing};
+use azul_crypto::kdf::Blake3Derive;
+use zeroize::Zeroizing;
 
 use crate::derive::{derive_public, CHAIN_WRAP, K_CHUNK, K_SEAL, SPACE_KEY_ID};
 use crate::envelope::{open, Ctx, CtxKind, Envelope, Recipient, RecipientSecret};
@@ -384,17 +385,20 @@ impl SpaceKey {
     /// What opens a chain link sealed to THIS epoch: the secret side of [`SpaceKey::chain_recipient`],
     /// derived from the seal seed alone (DRIFT X-DELTA-W1S15C1-5): the BLAKE3 `derive_key` stream
     /// under the context `CHAIN_WRAP`, its first 32 bytes the X25519 secret and the next 64 the
-    /// ML-KEM seed. The hasher and the stream are wiped.
+    /// ML-KEM seed (`azul_crypto::kdf::Blake3Derive`). The hasher and the stream are wiped.
     fn chain_secret(&self) -> RecipientSecret {
-        let mut hasher = blake3::Hasher::new_derive_key(CHAIN_WRAP.as_str());
+        let mut hasher = Blake3Derive::new(CHAIN_WRAP.as_str());
         hasher.update(self.seal_seed.expose());
-        let mut stream = hasher.finalize_xof();
+        let mut stream = Zeroizing::new([0u8; 96]);
+        hasher.finish_into(stream.as_mut_slice());
         let mut kx = Secret::<32>::from_bytes([0u8; 32]);
         let mut pq_seed = Secret::<64>::from_bytes([0u8; 64]);
-        stream.fill(kx.expose_mut());
-        stream.fill(pq_seed.expose_mut());
-        hasher.zeroize();
-        stream.zeroize();
+        for (slot, byte) in kx.expose_mut().iter_mut().zip(stream.iter()) {
+            *slot = *byte;
+        }
+        for (slot, byte) in pq_seed.expose_mut().iter_mut().zip(stream.iter().skip(32)) {
+            *slot = *byte;
+        }
         RecipientSecret::new(&kx, Some(&pq_seed))
     }
 

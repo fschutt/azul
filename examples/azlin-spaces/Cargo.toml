@@ -15,6 +15,10 @@ azlin-seams = { path = "../azlin-seams" }
 azlin-chain = { path = "../azlin-chain" }
 azlin-policy = { path = "../azlin-policy" }
 azlin-keys = { path = "../azlin-keys", default-features = false }
-blake3 = "1.8"
+azul-crypto = { path = "../azul-crypto", default-features = false }
 subtle = "2"
 thiserror = "2"
+
+[dev-dependencies]
+# The tests check the hash of a capability against the BLAKE3 crate: the independent check (a test oracle).
+blake3 = "1.8"
