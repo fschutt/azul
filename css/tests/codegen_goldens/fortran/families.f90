@@ -303,7 +303,7 @@ contains
   ! CSS: .fragment
   function style_fragment() result(r)
     type(AzCssPropertyWithConditionsVec) :: r
-    type(AzCssPropertyWithConditions), target :: t1(16)
+    type(AzCssPropertyWithConditions), target :: t1(20)
     t1(1) = az_css_property_with_conditions_simple(az_css_property_break_before(PageBreak_Page))
     t1(2) = az_css_property_with_conditions_simple(az_css_property_break_after(PageBreak_Avoid))
     t1(3) = az_css_property_with_conditions_simple(az_css_property_break_inside(BreakInside_Avoid))
@@ -317,10 +317,14 @@ contains
     t1(11) = az_css_property_with_conditions_simple(az_css_property_column_rule_width(AzColumnRuleWidth(inner=az_pixel_value_px(1.0_c_float))))
     t1(12) = az_css_property_with_conditions_simple(az_css_property_column_rule_style(AzColumnRuleStyle(inner=BorderStyle_Solid)))
     t1(13) = az_css_property_with_conditions_simple(az_css_property_column_rule_color(AzColumnRuleColor(inner=AzColorU(r_=-52_c_int8_t, g=-52_c_int8_t, b=-52_c_int8_t, a=-1_c_int8_t))))
-    t1(14) = az_css_property_with_conditions_simple(az_css_property_flow_into(az_flow_into_named(azul_string('article'))))
-    t1(15) = az_css_property_with_conditions_simple(az_css_property_flow_from(az_flow_from_named(azul_string('article'))))
-    t1(16) = az_css_property_with_conditions_simple(az_css_property_region_fragment(RegionFragment_Break))
-    r = az_css_property_with_conditions_vec_copy_from_ptr(c_loc(t1(1)), 16_c_size_t)
+    t1(14) = az_css_property_with_conditions_simple(az_css_property_outline_width(AzOutlineWidth(inner=az_pixel_value_px(2.0_c_float))))
+    t1(15) = az_css_property_with_conditions_simple(az_css_property_outline_style(AzOutlineStyle(inner=BorderStyle_Dashed)))
+    t1(16) = az_css_property_with_conditions_simple(az_css_property_outline_color(AzOutlineColor(inner=AzColorU(r_=51_c_int8_t, g=102_c_int8_t, b=-103_c_int8_t, a=-1_c_int8_t))))
+    t1(17) = az_css_property_with_conditions_simple(az_css_property_outline_offset(AzOutlineOffset(inner=az_pixel_value_px(3.0_c_float))))
+    t1(18) = az_css_property_with_conditions_simple(az_css_property_flow_into(az_flow_into_named(azul_string('article'))))
+    t1(19) = az_css_property_with_conditions_simple(az_css_property_flow_from(az_flow_from_named(azul_string('article'))))
+    t1(20) = az_css_property_with_conditions_simple(az_css_property_region_fragment(RegionFragment_Break))
+    r = az_css_property_with_conditions_vec_copy_from_ptr(c_loc(t1(1)), 20_c_size_t)
   end function style_fragment
 
   ! CSS: .flow-content

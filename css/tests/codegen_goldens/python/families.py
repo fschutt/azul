@@ -318,6 +318,10 @@ def style_fragment():
         CssPropertyWithConditions.simple(CssProperty.column_rule_width(_with(ColumnRuleWidth.default(), inner=PixelValue.px(1.0)))),
         CssPropertyWithConditions.simple(CssProperty.column_rule_style(_with(ColumnRuleStyle.default(), inner=BorderStyle.Solid))),
         CssPropertyWithConditions.simple(CssProperty.column_rule_color(_with(ColumnRuleColor.default(), inner=_with(ColorU.default(), r=204, g=204, b=204, a=255)))),
+        CssPropertyWithConditions.simple(CssProperty.outline_width(_with(OutlineWidth.default(), inner=PixelValue.px(2.0)))),
+        CssPropertyWithConditions.simple(CssProperty.outline_style(_with(OutlineStyle.default(), inner=BorderStyle.Dashed))),
+        CssPropertyWithConditions.simple(CssProperty.outline_color(_with(OutlineColor.default(), inner=_with(ColorU.default(), r=51, g=102, b=153, a=255)))),
+        CssPropertyWithConditions.simple(CssProperty.outline_offset(_with(OutlineOffset.default(), inner=PixelValue.px(3.0)))),
         CssPropertyWithConditions.simple(CssProperty.region_fragment(RegionFragment.Break)),
     ]
 

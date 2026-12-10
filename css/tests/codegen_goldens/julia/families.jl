@@ -393,6 +393,10 @@ function style_fragment()
         Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_columnRuleWidth(Azul.AzColumnRuleWidth(Azul.AzPixelValue_px(1.0f0)))),
         Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_columnRuleStyle(Azul.AzColumnRuleStyle(Azul.AzBorderStyle_Solid))),
         Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_columnRuleColor(Azul.AzColumnRuleColor(Azul.AzColorU(204, 204, 204, 255)))),
+        Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_outlineWidth(Azul.AzOutlineWidth(Azul.AzPixelValue_px(2.0f0)))),
+        Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_outlineStyle(Azul.AzOutlineStyle(Azul.AzBorderStyle_Dashed))),
+        Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_outlineColor(Azul.AzOutlineColor(Azul.AzColorU(51, 102, 153, 255)))),
+        Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_outlineOffset(Azul.AzOutlineOffset(Azul.AzPixelValue_px(3.0f0)))),
         Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_flowInto(Azul.AzFlowInto_named(Azul.az_string("article")))),
         Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_flowFrom(Azul.AzFlowFrom_named(Azul.az_string("article")))),
         Azul.AzCssPropertyWithConditions_simple(Azul.AzCssProperty_regionFragment(Azul.AzRegionFragment_Break))

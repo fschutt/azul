@@ -154,9 +154,11 @@ fn ring_of(html: &str, color: ColorU) -> Ring {
     found.into_iter().next().unwrap()
 }
 
+/// The body holds its boxes 40px in from the page, so that no ring is cut at the page edge (the
+/// paged build slices what lies outside the page).
 fn page(style: &str, body: &str) -> String {
     format!(
-        "<html><head><style>body {{ margin: 0; }} {style}</style></head><body>{body}</body></html>"
+        "<html><head><style>body {{ margin: 0; padding: 40px; }} {style}</style></head><body>{body}</body></html>"
     )
 }
 

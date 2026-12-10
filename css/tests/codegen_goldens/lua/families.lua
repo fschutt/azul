@@ -347,7 +347,7 @@ end
 
 -- CSS: .fragment
 function M.style_fragment()
-    return C.AzCssPropertyWithConditionsVec_copyFromPtr(ffi.new('AzCssPropertyWithConditions[16]', {
+    return C.AzCssPropertyWithConditionsVec_copyFromPtr(ffi.new('AzCssPropertyWithConditions[20]', {
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_breakBefore(C.AzPageBreak_Page)),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_breakAfter(C.AzPageBreak_Avoid)),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_breakInside(C.AzBreakInside_Avoid)),
@@ -361,10 +361,14 @@ function M.style_fragment()
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleWidth(ffi.new('AzColumnRuleWidth', { inner = C.AzPixelValue_px(1.0) }))),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleStyle(ffi.new('AzColumnRuleStyle', { inner = C.AzBorderStyle_Solid }))),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleColor(ffi.new('AzColumnRuleColor', { inner = ffi.new('AzColorU', { r = 204, g = 204, b = 204, a = 255 }) }))),
+        C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineWidth(ffi.new('AzOutlineWidth', { inner = C.AzPixelValue_px(2.0) }))),
+        C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineStyle(ffi.new('AzOutlineStyle', { inner = C.AzBorderStyle_Dashed }))),
+        C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineColor(ffi.new('AzOutlineColor', { inner = ffi.new('AzColorU', { r = 51, g = 102, b = 153, a = 255 }) }))),
+        C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineOffset(ffi.new('AzOutlineOffset', { inner = C.AzPixelValue_px(3.0) }))),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_flowInto(C.AzFlowInto_named(azul._az_string("article")))),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_flowFrom(C.AzFlowFrom_named(azul._az_string("article")))),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_regionFragment(C.AzRegionFragment_Break)),
-    }), 16)
+    }), 20)
 end
 
 -- CSS: .flow-content

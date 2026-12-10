@@ -419,6 +419,10 @@ module AzulStyles
       N.az_css_property_with_conditions_simple(N.az_css_property_column_rule_width(AzulCodegen.struct(N::AzColumnRuleWidth, inner: N.az_pixel_value_px(1.0)))),
       N.az_css_property_with_conditions_simple(N.az_css_property_column_rule_style(AzulCodegen.struct(N::AzColumnRuleStyle, inner: N::AzBorderStyle::Solid))),
       N.az_css_property_with_conditions_simple(N.az_css_property_column_rule_color(AzulCodegen.struct(N::AzColumnRuleColor, inner: AzulCodegen.struct(N::AzColorU, r: 204, g: 204, b: 204, a: 255)))),
+      N.az_css_property_with_conditions_simple(N.az_css_property_outline_width(AzulCodegen.struct(N::AzOutlineWidth, inner: N.az_pixel_value_px(2.0)))),
+      N.az_css_property_with_conditions_simple(N.az_css_property_outline_style(AzulCodegen.struct(N::AzOutlineStyle, inner: N::AzBorderStyle::Dashed))),
+      N.az_css_property_with_conditions_simple(N.az_css_property_outline_color(AzulCodegen.struct(N::AzOutlineColor, inner: AzulCodegen.struct(N::AzColorU, r: 51, g: 102, b: 153, a: 255)))),
+      N.az_css_property_with_conditions_simple(N.az_css_property_outline_offset(AzulCodegen.struct(N::AzOutlineOffset, inner: N.az_pixel_value_px(3.0)))),
       N.az_css_property_with_conditions_simple(N.az_css_property_flow_into(N.az_flow_into_named(Azul._az_string("article")))),
       N.az_css_property_with_conditions_simple(N.az_css_property_flow_from(N.az_flow_from_named(Azul._az_string("article")))),
       N.az_css_property_with_conditions_simple(N.az_css_property_region_fragment(N::AzRegionFragment::Break))

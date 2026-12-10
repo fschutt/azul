@@ -346,7 +346,7 @@ package body Styles is
 
    --  CSS: .fragment
    function Style_Fragment return Az_CssPropertyWithConditionsVec is
-      t1 : aliased array (0 .. 15) of Az_CssPropertyWithConditions;
+      t1 : aliased array (0 .. 19) of Az_CssPropertyWithConditions;
    begin
       t1 (0) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Break_Before (Az_PageBreak'(Page)));
       t1 (1) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Break_After (Az_PageBreak'(Avoid)));
@@ -361,10 +361,14 @@ package body Styles is
       t1 (10) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Column_Rule_Width (Az_ColumnRuleWidth'(Inner => Az_PixelValue_Px (1.0))));
       t1 (11) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Column_Rule_Style (Az_ColumnRuleStyle'(Inner => Az_BorderStyle'(Solid))));
       t1 (12) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Column_Rule_Color (Az_ColumnRuleColor'(Inner => Az_ColorU'(R => 204, G => 204, B => 204, A => 255))));
-      t1 (13) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Flow_Into (Az_FlowInto_Named (To_Az_String ("article"))));
-      t1 (14) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Flow_From (Az_FlowFrom_Named (To_Az_String ("article"))));
-      t1 (15) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Region_Fragment (Az_RegionFragment'(Break)));
-      return Az_CssPropertyWithConditionsVec_Copy_From_Ptr (t1 (0)'Address, 16);
+      t1 (13) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Outline_Width (Az_OutlineWidth'(Inner => Az_PixelValue_Px (2.0))));
+      t1 (14) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Outline_Style (Az_OutlineStyle'(Inner => Az_BorderStyle'(Dashed))));
+      t1 (15) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Outline_Color (Az_OutlineColor'(Inner => Az_ColorU'(R => 51, G => 102, B => 153, A => 255))));
+      t1 (16) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Outline_Offset (Az_OutlineOffset'(Inner => Az_PixelValue_Px (3.0))));
+      t1 (17) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Flow_Into (Az_FlowInto_Named (To_Az_String ("article"))));
+      t1 (18) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Flow_From (Az_FlowFrom_Named (To_Az_String ("article"))));
+      t1 (19) := Az_CssPropertyWithConditions_Simple (Az_CssProperty_Region_Fragment (Az_RegionFragment'(Break)));
+      return Az_CssPropertyWithConditionsVec_Copy_From_Ptr (t1 (0)'Address, 20);
    end Style_Fragment;
 
    --  CSS: .flow-content

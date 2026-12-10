@@ -341,10 +341,14 @@ function styleFragment() {
         lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_columnRuleWidth({ inner: lib.AzPixelValue_px(1.0) })),
         lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_columnRuleStyle({ inner: azul.BorderStyle.Solid })),
         lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_columnRuleColor({ inner: { r: 204, g: 204, b: 204, a: 255 } })),
+        lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_outlineWidth({ inner: lib.AzPixelValue_px(2.0) })),
+        lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_outlineStyle({ inner: azul.BorderStyle.Dashed })),
+        lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_outlineColor({ inner: { r: 51, g: 102, b: 153, a: 255 } })),
+        lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_outlineOffset({ inner: lib.AzPixelValue_px(3.0) })),
         lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_flowInto(lib.AzFlowInto_named(azul._azString("article")))),
         lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_flowFrom(lib.AzFlowFrom_named(azul._azString("article")))),
         lib.AzCssPropertyWithConditions_simple(lib.AzCssProperty_regionFragment(azul.RegionFragment.Break)),
-    ], 16));
+    ], 20));
 }
 
 // CSS: .flow-content

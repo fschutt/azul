@@ -369,6 +369,10 @@ namespace AzulStyles
                 NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_columnRuleWidth(new AzColumnRuleWidth { inner = NativeMethods.AzPixelValue_px(1.0f) })),
                 NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_columnRuleStyle(new AzColumnRuleStyle { inner = BorderStyle.Solid })),
                 NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_columnRuleColor(new AzColumnRuleColor { inner = new AzColorU { r = 204, g = 204, b = 204, a = 255 } })),
+                NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_outlineWidth(new AzOutlineWidth { inner = NativeMethods.AzPixelValue_px(2.0f) })),
+                NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_outlineStyle(new AzOutlineStyle { inner = BorderStyle.Dashed })),
+                NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_outlineColor(new AzOutlineColor { inner = new AzColorU { r = 51, g = 102, b = 153, a = 255 } })),
+                NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_outlineOffset(new AzOutlineOffset { inner = NativeMethods.AzPixelValue_px(3.0f) })),
                 NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_flowInto(NativeMethods.AzFlowInto_named(AzulCodegen.Str("article")))),
                 NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_flowFrom(NativeMethods.AzFlowFrom_named(AzulCodegen.Str("article")))),
                 NativeMethods.AzCssPropertyWithConditions_simple(NativeMethods.AzCssProperty_regionFragment(RegionFragment.Break))

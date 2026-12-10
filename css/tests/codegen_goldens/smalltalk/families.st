@@ -320,6 +320,10 @@ AzulStyles class >> styleFragment [
         (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyColumnRuleWidth: (AzColumnRuleWidth new inner: (AzulNative azPixelValuePx: 1.0); yourself))).
         (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyColumnRuleStyle: (AzColumnRuleStyle new inner: (AzBorderStyle Solid); yourself))).
         (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyColumnRuleColor: (AzColumnRuleColor new inner: (AzColorU new r: 204; g: 204; b: 204; a: 255; yourself); yourself))).
+        (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyOutlineWidth: (AzOutlineWidth new inner: (AzulNative azPixelValuePx: 2.0); yourself))).
+        (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyOutlineStyle: (AzOutlineStyle new inner: (AzBorderStyle Dashed); yourself))).
+        (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyOutlineColor: (AzOutlineColor new inner: (AzColorU new r: 51; g: 102; b: 153; a: 255; yourself); yourself))).
+        (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyOutlineOffset: (AzOutlineOffset new inner: (AzulNative azPixelValuePx: 3.0); yourself))).
         (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyFlowInto: (AzulNative azFlowIntoNamed: (self str: 'article')))).
         (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyFlowFrom: (AzulNative azFlowFromNamed: (self str: 'article')))).
         (AzulNative azCssPropertyWithConditionsSimple: (AzulNative azCssPropertyRegionFragment: (AzRegionFragment Break)))

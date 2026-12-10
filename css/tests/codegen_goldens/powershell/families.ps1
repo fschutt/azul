@@ -371,6 +371,10 @@ function Get-StyleFragment {
         [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_columnRuleWidth([Azul.AzColumnRuleWidth]@{ inner = [Azul.NativeMethods]::AzPixelValue_px([float]1.0) })),
         [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_columnRuleStyle([Azul.AzColumnRuleStyle]@{ inner = [Azul.BorderStyle]::Solid })),
         [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_columnRuleColor([Azul.AzColumnRuleColor]@{ inner = [Azul.AzColorU]@{ r = [byte]204; g = [byte]204; b = [byte]204; a = [byte]255 } })),
+        [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_outlineWidth([Azul.AzOutlineWidth]@{ inner = [Azul.NativeMethods]::AzPixelValue_px([float]2.0) })),
+        [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_outlineStyle([Azul.AzOutlineStyle]@{ inner = [Azul.BorderStyle]::Dashed })),
+        [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_outlineColor([Azul.AzOutlineColor]@{ inner = [Azul.AzColorU]@{ r = [byte]51; g = [byte]102; b = [byte]153; a = [byte]255 } })),
+        [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_outlineOffset([Azul.AzOutlineOffset]@{ inner = [Azul.NativeMethods]::AzPixelValue_px([float]3.0) })),
         [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_flowInto([Azul.NativeMethods]::AzFlowInto_named((New-CssString 'article')))),
         [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_flowFrom([Azul.NativeMethods]::AzFlowFrom_named((New-CssString 'article')))),
         [Azul.NativeMethods]::AzCssPropertyWithConditions_simple([Azul.NativeMethods]::AzCssProperty_regionFragment([Azul.RegionFragment]::Break))
