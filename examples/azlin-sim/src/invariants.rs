@@ -1430,10 +1430,6 @@ fn c_held(w: &World) -> Option<String> {
             })
         });
         if !present {
-            eprintln!("DBG c_held FAIL held {:?}", w.ledger.held_beyond);
-            eprintln!("DBG c_held resend_refusals {:?}", w.ledger.resend_refusals);
-            eprintln!("DBG c_held leader chain {:?}", w.leader.chains.get(&h.chain).map(|lc| lc.chain.entries().iter().map(|e| (e.seq.get(), e.epoch.get(), e.signer, e.payload.clone())).collect::<Vec<_>>()));
-            eprintln!("DBG c_held dev resend {:?} resent {:?}", dev.resend, dev.resent);
             return Some(format!(
                 "device {} held an entry (payload {}) of {} beyond the survivors of a restore and the leader has neither it nor a typed refusal after resend and quiesce",
                 h.dev, h.payload, h.chain

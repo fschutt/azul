@@ -252,7 +252,6 @@ impl World {
     /// The group signs a head of a chain at its tip, in the leader's current epoch.
     fn sign_tip(&mut self, head: Head, epoch: RestoreEpoch, stamp: Stamp) -> SignedHead {
         let signed = self.keys.sign_head(head, epoch, stamp);
-        eprintln!("DBG L.sign_tip {} seq {} epoch {} at {:?}", crate::world::short_chain(&head.chain), head.seq.get(), epoch, stamp);
         self.ledger.signed.insert((head.chain, head.seq, head.hash));
         if self.ledger.head_log.len() >= 4096 {
             self.ledger.head_log.pop_front();
@@ -492,7 +491,6 @@ impl World {
             (None, None) => return,
         };
         job.acked_sent = true;
-        eprintln!("DBG L.ack to {} proposal-original {:?} result {:?} sealed {:?}", job.from, job.original, result, job.sealed.as_ref().map(|s| (s.seq.get(), s.epoch, s.at, s.payload.clone())));
         if let (AckResult::Acked(head), Some(sealed)) = (&result, &job.sealed) {
             self.ledger
                 .acked
@@ -886,7 +884,6 @@ impl World {
     }
 
     fn l_restore_build(&mut self, job: &mut Job) {
-        eprintln!("DBG L.restore.build begins: restoring was {} leader.epoch {} up {} faulted {}", self.leader.restoring, self.leader.epoch, self.leader.up, self.leader.faulted);
         self.leader.restoring = true;
         job.gen = self.leader.gen;
         let copies = self.leader.offsite.len();
@@ -986,9 +983,6 @@ impl World {
             staged.push(LRec::Restore(record.clone()));
             made.push(record);
         }
-        for r in &made {
-            eprintln!("DBG L.restore.build epoch {} at {:?} copy {} restored.epoch {} leader.epoch {} stamper-last {:?} positions {:?}", r.epoch, r.at, job.copy, restored.epoch, self.leader.epoch, self.leader.stamper, r.positions.iter().map(|h| (crate::world::short_chain(&h.chain), h.seq.get())).collect::<Vec<_>>());
-        }
         job.staged = staged;
         job.records = made;
         // The restore is applied under the group's lock: the leader's jobs that are in flight (an
@@ -1045,7 +1039,6 @@ impl World {
         };
         let before = self.leader.epoch;
         let replayed = replay_leader(&job.staged, &self.machine, self.leader.start_epoch);
-        eprintln!("DBG L.restore.apply epoch {} chains {:?}", record.epoch, replayed.chains.iter().map(|(id, lc)| (crate::world::short_chain(id), lc.chain.head().map(|h| h.seq.get()))).collect::<Vec<_>>());
         self.leader.chains = replayed.chains;
         self.leader.epoch = record.epoch;
         self.leader.gen = self.leader.gen.saturating_add(1);
@@ -1103,7 +1096,6 @@ impl World {
     }
 
     fn l_restore_broadcast(&mut self, job: &mut Job) {
-        eprintln!("DBG L.restore.broadcast skip_rest {} announce {} records {:?}", job.skip_rest, job.announce, job.records.iter().map(|r| r.epoch.get()).collect::<Vec<_>>());
         self.leader.restoring = false;
         if job.skip_rest || !job.announce {
             return;

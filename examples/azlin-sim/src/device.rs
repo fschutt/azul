@@ -448,29 +448,6 @@ pub(crate) fn apply_record(
     ledger: &mut Option<&mut Ledger>,
     fx: &mut Effects,
 ) {
-    {
-        let pins: Vec<String> = dev.chain_ids.iter().map(|id| format!("{}:pin={:?}/ep{:?}/at{:?} copy={:?}", crate::world::short_chain(id), dev.pin.head(id).map(|h| h.seq.get()), dev.pin.signed_head(id).map(|s| s.epoch.get()), dev.pin.signed_head(id).map(|s| s.signed_at), dev.copies.get(id).and_then(Chain::head).map(|h| h.seq.get()))).collect();
-        match rec {
-            DRec::Head(h) => eprintln!("DBG D{}.apply Head {} seq {} epoch {} at {:?} BEFORE floor {} {:?}", dev.idx, crate::world::short_chain(&h.head.chain), h.head.seq.get(), h.epoch, h.signed_at, dev.pin.restore_epoch(), pins),
-            DRec::Entries(c, es) => eprintln!("DBG D{}.apply Entries {} seqs {:?} epochs {:?} BEFORE {:?}", dev.idx, crate::world::short_chain(c), es.iter().map(|e| e.seq.get()).collect::<Vec<_>>(), es.iter().map(|e| e.epoch.get()).collect::<Vec<_>>(), pins),
-            DRec::Restore(r) => eprintln!("DBG D{}.apply Restore epoch {} at {:?} positions {:?} BEFORE floor {} {:?}", dev.idx, r.epoch, r.at, r.positions.iter().map(|h| (crate::world::short_chain(&h.chain), h.seq.get())).collect::<Vec<_>>(), dev.pin.restore_epoch(), pins),
-            DRec::Resent(h) => eprintln!("DBG D{}.apply Resent {:?}", dev.idx, h),
-        }
-    }
-    apply_record_inner(dev, rec, env, ledger, fx);
-    {
-        let pins: Vec<String> = dev.chain_ids.iter().map(|id| format!("{}:pin={:?}/ep{:?}/at{:?} copy={:?}", crate::world::short_chain(id), dev.pin.head(id).map(|h| h.seq.get()), dev.pin.signed_head(id).map(|s| s.epoch.get()), dev.pin.signed_head(id).map(|s| s.signed_at), dev.copies.get(id).and_then(Chain::head).map(|h| h.seq.get()))).collect();
-        eprintln!("DBG D{}.apply AFTER floor {} {:?} resend-queue {:?}", dev.idx, dev.pin.restore_epoch(), pins, dev.resend.iter().map(|i| i.payload).collect::<Vec<_>>());
-    }
-}
-
-fn apply_record_inner(
-    dev: &mut Device,
-    rec: &DRec,
-    env: &Env<'_>,
-    ledger: &mut Option<&mut Ledger>,
-    fx: &mut Effects,
-) {
     match rec {
         DRec::Head(h) => {
             let chain = h.head.chain;
@@ -504,7 +481,6 @@ fn apply_record_inner(
                 .unwrap_or(RestoreEpoch::ZERO);
             for e in entries {
                 let v = apply_entry(dev, *declared, e, env, floor, fx);
-                eprintln!("DBG D{}.entry seq {} -> {:?}", dev.idx, e.seq.get(), v);
             }
         }
         DRec::Resent(hash) => {
@@ -549,7 +525,6 @@ fn apply_restore(
                 s.by == RestoreSigner::MapKey && verifier.verify_signature(record, s).is_ok()
             })
     });
-    eprintln!("DBG D{}.reanchor result {:?}", dev.idx, result.as_ref().map(|(_, r)| (r.moved.iter().map(|m| (m.chain.id[0], m.before.map(|h| h.seq.get()), m.after.seq.get())).collect::<Vec<_>>(), r.kept.iter().map(|k| (k.chain.id[0], k.pinned.seq.get(), k.listed.seq.get())).collect::<Vec<_>>())));
     let accepted = match result {
         Ok((_, reanchored)) => {
             // The entries of its own that the device holds beyond the survivors are queued to be
@@ -586,7 +561,6 @@ fn apply_restore(
                     {
                         continue;
                     }
-                    eprintln!("DBG D{}.held-beyond payload {} orig {:?}", dev.idx, intent_of(&e.payload), e.hash);
                     fx.held.push(HeldBeyond {
                         dev: dev.idx,
                         chain: moved.chain,
@@ -897,7 +871,6 @@ impl World {
             Some(_) | None => return false,
         };
         let mut any = false;
-        eprintln!("DBG D{}.dev_resend items {:?}", di, items);
         for item in items {
             // The entries of one device on one chain are sent again one after the other, in the
             // order the device wrote them: a proposal is built on the tip of the device's copy, and
@@ -1342,7 +1315,6 @@ impl World {
             }
             2 => {
                 job.waiting = false;
-                eprintln!("DBG D{}.propose phase2 original {:?} answer {:?}", di, job.original, job.answer);
                 match job.answer.take() {
                     Some(AckResult::Acked(head)) => {
                         if let Some(original) = job.original {

@@ -479,7 +479,7 @@ pub struct World {
 }
 
 /// A chain in a few characters, for the state dump.
-pub(crate) fn short_chain(id: &ChainId) -> String {
+fn short_chain(id: &ChainId) -> String {
     let hex: String = id.id.iter().take(3).map(|b| format!("{b:02x}")).collect();
     format!("{}:{hex}", id.kind.as_str())
 }
@@ -992,7 +992,6 @@ impl World {
                 true
             }
         };
-        eprintln!("DBG ===== step {}: {} -> {}", self.step_no, step.to_line(), if applied { "ok" } else { "skip" });
         self.cov.steps += 1;
         if !applied {
             self.cov.skipped += 1;
