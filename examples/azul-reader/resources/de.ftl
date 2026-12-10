@@ -1,4 +1,4 @@
-# AzReader's words in German (src/l10n.rs): the terms of e-readers and Office, "Sie".
+# AzReader's words in German (src/l10n.rs): the terms of e-readers and Office, formal, never "du".
 
 ## The window
 
@@ -66,8 +66,8 @@ azreader-shelf-not-started = Nicht begonnen
 azreader-shelf-finished = Gelesen
 azreader-badge-finished = Gelesen
 azreader-badge-new = Neu
-azreader-library-empty = Ihre Bibliothek ist leer
-azreader-library-empty-detail = Fügen Sie eine EPUB-, Text- oder HTML-Datei hinzu, um zu lesen.
+azreader-library-empty = Die Bibliothek ist leer
+azreader-library-empty-detail = Eine EPUB-, Text- oder HTML-Datei hinzufügen, um zu lesen.
 azreader-search = Titel und Autoren durchsuchen
 azreader-search-library = Die Bibliothek durchsuchen
 azreader-no-book-here = Hier ist kein Buch.
@@ -78,7 +78,7 @@ azreader-books-shown = { $shown } VON { $count } BÜCHERN
 
 azreader-pane-contents = INHALT
 azreader-pane-bookmarks = LESEZEICHEN
-azreader-no-bookmark = Noch kein Lesezeichen. Drücken Sie Strg/Cmd+D („Seite merken“), um die aktuelle Seite zu speichern.
+azreader-no-bookmark = Noch kein Lesezeichen. Strg/Cmd+D („Seite merken“) drücken, um die aktuelle Seite zu speichern.
 azreader-laying-out-pages = Die Seiten werden gesetzt…
 azreader-chapter-of = KAPITEL { $chapter } VON { $count }
 azreader-page-of = SEITE { $page } VON { $count }
