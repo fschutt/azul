@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 134] = [
+pub static ALLOWED: [Allow; 128] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -20,13 +20,7 @@ pub static ALLOWED: [Allow; 134] = [
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:rsa", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:sha2", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:x25519_dalek", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
-    Allow::exactly("examples/azcloud-kit/src/cash.rs", "sha2", 1, "CRYPTO-62: blind-signed period tokens and the cash codes; move to the sign and mac roles"),
-    Allow::exactly("examples/azcloud-kit/src/claim.rs", "chacha20poly1305", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
-    Allow::exactly("examples/azcloud-kit/src/claim.rs", "hkdf", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
-    Allow::exactly("examples/azcloud-kit/src/claim.rs", "sha2", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
-    Allow::exactly("examples/azcloud-kit/src/claim.rs", "x25519_dalek", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
     Allow::exactly("examples/azcloud-kit/src/device_key.rs", "ed25519_dalek", 1, "CRYPTO-27: token server device and recovery keys; move to the sign role"),
-    Allow::exactly("examples/azcloud-kit/src/pending/mod.rs", "sha2", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
     Allow::exactly("examples/azcloud-kit/src/period.rs", "blake3", 3, "CRYPTO-62: blind-signed period tokens and the cash codes; move to the sign and mac roles"),
     Allow::exactly("examples/azcloud-kit/src/period.rs", "rsa", 1, "CRYPTO-62: blind-signed period tokens and the cash codes; move to the sign and mac roles"),
     Allow::exactly("examples/azcloud-kit/src/period.rs", "sha2", 1, "CRYPTO-62: blind-signed period tokens and the cash codes; move to the sign and mac roles"),
