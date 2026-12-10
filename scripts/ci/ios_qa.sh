@@ -289,4 +289,12 @@ if [ "$session" = e2e ] || [ "$session" = both ]; then
   python3 "$here/mobile_e2e.py" ios --out "$out/e2e" --udid "$udid" --bundle "$bid" --exe "$exe" --apk "$appdir" \
     --label "$label e2e" ${scen[@]+"${scen[@]}"} ${AZ_QA_E2E_ARGS:-} 2>&1 | tee "$out/e2e.log"
 fi
+if [ "$session" = call ]; then
+  # a call between the app in this Simulator and two AzMeet processes of the runner (scripts/azmeet_phone_proof.py): AZ_QA_CALL_BIN is the macOS AzMeet of
+  # the two simulated peers (its library next to it), AZ_QA_CALL_ARGS more options for the script; the Simulator shares the runner's loopback
+  mkdir -p "$out/call"
+  python3 "$here/../azmeet_phone_proof.py" --platform ios --bin "${AZ_QA_CALL_BIN:?the desktop AzMeet of the simulated peers}" --out "$out/call" \
+    --udid "$udid" --bundle "$bid" --app "$appdir" ${AZ_QA_CALL_ARGS:-} 2>&1 | tee "$out/call/proof.txt" | grep -E "PASS|FAIL|metric|====|checks,|Traceback|Error"
+  echo "=== STEP phone call proof (ios): exit ${PIPESTATUS[0]}"
+fi
 exit 0

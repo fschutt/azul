@@ -97,7 +97,7 @@ for mode in "${mode_list[@]}"; do
   { echo "hw.keyboard=no"; echo "hw.ramSize=3072"; echo "disk.dataPartition.size=4G"; } >>"$cfg" 2>/dev/null || true
   boot_start=$(date +%s)
   nohup emulator -avd "qa_$mode" -no-window -no-audio -no-boot-anim -no-snapshot -gpu "$mode" -accel on \
-    -memory 3072 -cores 3 -no-metrics >"$d/emulator.log" 2>&1 &
+    -memory 3072 -cores "${AZ_EMU_CORES:-3}" -no-metrics >"$d/emulator.log" 2>&1 &
   emu=$!
   adb start-server >/dev/null 2>&1
   adb wait-for-device
@@ -143,6 +143,14 @@ for mode in "${mode_list[@]}"; do
     for f in ${AZ_QA_SCENARIOS:-}; do scen+=(--scenario "$f"); done
     python3 "$here/mobile_e2e.py" android --out "$d/e2e" --apk "$apk" --package "$pkg" --activity "${act:-}" \
       --label "$label e2e" ${scen[@]+"${scen[@]}"} 2>&1 | tee "$d/e2e.log"
+  fi
+  # session `call`: a call between the app on this emulator and two AzMeet processes of the runner (scripts/azmeet_phone_proof.py): AZ_QA_CALL_BIN is
+  # the desktop AzMeet of the two simulated peers (the library next to it, on LD_LIBRARY_PATH), AZ_QA_CALL_ARGS more options for the script
+  if [ "$session" = call ] && [ "$mode" = "${mode_list[0]}" ]; then
+    mkdir -p "$d/call"
+    python3 "$here/../azmeet_phone_proof.py" --platform android --bin "${AZ_QA_CALL_BIN:?the desktop AzMeet of the simulated peers}" --out "$d/call" \
+      --package "$pkg" --apk "$apk" ${AZ_QA_CALL_ARGS:-} 2>&1 | tee "$d/call/proof.txt" | grep -E "PASS|FAIL|metric|====|checks,|Traceback|Error"
+    echo "=== STEP phone call proof (android): exit ${PIPESTATUS[0]}"
   fi
   # AZ_QA_EXTRA_APKS="a.apk b.apk": a FIRST LOOK at other apps on the same boot (first mode only): the steps of AZ_QA_ONLY_EXTRA
   # (default 03 cold start, 08 rotate, 09 home and resume, 12 dark mode, 13 font scale), an out folder per app

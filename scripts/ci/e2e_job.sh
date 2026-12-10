@@ -10,6 +10,8 @@ set -uxo pipefail
 # every scenario file after the first gets a FRESH process of the app (AZ_QA_FRESH_APP=0 turns it off): files that share one page see what the file before left behind
 export AZ_QA_FRESH_APP="${AZ_QA_FRESH_APP:-1}"
 platform="${1:?android or ios}"; app="${2:?an app name of the manifest, e.g. AzWidgets}"; files="${3:?the scenario file(s), space separated}"
+# the session the QA script runs on the booted phone: e2e (the scenario files through the debug server), or another of android_qa.sh / ios_qa.sh (`call`: scripts/azmeet_phone_proof.py)
+session="${AZ_QA_SESSION:-e2e}"
 # the QA library the app links: `mobile-e2e`, or its iroh twin `mobile-e2e-iroh` for an app whose manifest entry says `e2e_lib = "mobile-e2e-iroh"` (AzMeet, AzCompanion)
 lib="${AZ_E2E_LIB:-mobile-e2e}"
 mkdir -p demo-out/libs demo-out/apps demo-out/results
@@ -36,7 +38,7 @@ case "$platform" in
     ls -la demo-out/apps
     apk="$(ls demo-out/apps/$app-e2e-$col.apk 2>/dev/null | head -n 1)"
     [ -n "$apk" ] || { echo "no e2e APK of $app"; exit 3; }
-    AZ_QA_SCENARIOS="$files" timeout 3000 bash scripts/ci/android_qa.sh demo-out/qa-e2e "$apk" swiftshader_indirect "$app e2e" e2e ;;
+    AZ_QA_SCENARIOS="$files" timeout 3000 bash scripts/ci/android_qa.sh demo-out/qa-e2e "$apk" swiftshader_indirect "$app e2e" "$session" ;;
   ios)
     target=aarch64-apple-ios-sim
     rustup target add "$target"
@@ -47,7 +49,7 @@ case "$platform" in
     ls -la demo-out/apps
     zip="$(ls demo-out/apps/$app-e2e-ios-sim*.zip 2>/dev/null | head -n 1)"
     [ -n "$zip" ] || { echo "no e2e Simulator app of $app"; exit 3; }
-    AZ_QA_SCENARIOS="$files" bash scripts/ci/ios_qa.sh demo-out/qa-e2e "$zip" "$app e2e" e2e ;;
+    AZ_QA_SCENARIOS="$files" bash scripts/ci/ios_qa.sh demo-out/qa-e2e "$zip" "$app e2e" "$session" ;;
   *) echo "usage: e2e_job.sh android|ios <App> \"<files>\""; exit 2 ;;
 esac
 echo "SESSION e2e $platform: exit $?"
