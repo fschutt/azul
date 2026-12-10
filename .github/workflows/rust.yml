@@ -4019,6 +4019,11 @@ jobs:
           # routines with cc, and a C object's symbols are not subject to the
           # cdylib export restriction at all (`blake3_compress_in_place_portable`,
           # plus the SIMD variants the other runners select).
+          #
+          # Measured on 2026-12-10 with nm on the dist libraries of two release runs (remote runs 48551236447 and 48551262213).
+          # Linux, run 47498680679: 195 symbols that are not Az or Py. macOS, run 47757668268: 196.
+          # Every one matched, and every entry below matched at least one symbol. `blake3_` was seen on macOS only.
+          # Do not narrow the list from these numbers alone: Cargo.lock has changed since the Linux build.
           RESIDUAL_ALLOW='^(.*VTabModule|register_.*|time_.*|dur_.*|uuid.*|make_date|make_timestamp|to_timestamp|icon_to_char|turso_.*|regexp|blake3_.*|[A-Z][A-Za-z0-9]*_(init|step|finalize|value))$'
           if [ "${{ runner.os }}" = "macOS" ]; then
             LIST() { nm -gU "$1" 2>/dev/null | awk '{print $NF}'; }
