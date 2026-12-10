@@ -262,19 +262,116 @@ fn add_pasted_with(
     now_ms: i64,
 ) -> Result<Account, ForgeError> {
     let token = clean_token(pasted)?;
+    let grant = Grant::pasted(token.expose());
+    let landing = Landing {
+        index,
+        grants,
+        forge,
+        host,
+        now_ms,
+    };
+    add_with_grant(open, &landing, &token, grant, SignIn::Pasted)
+}
+
+/// Where a new account lands: the index and the keyring, and which host it signed in at.
+#[derive(Clone, Copy)]
+pub struct Landing<'a> {
+    pub index: &'a IndexFile,
+    pub grants: &'a GrantStore,
+    pub forge: ForgeKind,
+    pub host: &'a str,
+    pub now_ms: i64,
+}
+
+/// Adds an account from the tokens of a device-flow or browser sign-in, the way [`add_pasted`]
+/// does: the host is asked who the access token belongs to first, and nothing is stored for a
+/// token that does not work. The grant keeps the refresh token and the expiry.
+///
+/// # Errors
+///
+/// [`ForgeError::Limit`] for a host or a method that cannot be right, the host's error for a token
+/// it rejects, [`ForgeError::Keyring`] or [`ForgeError::Store`].
+pub fn add_oauth(
+    http: Arc<dyn Transport>,
+    landing: &Landing<'_>,
+    tokens: crate::oauth::Tokens,
+    method: SignIn,
+) -> Result<Account, ForgeError> {
+    add_oauth_with(
+        &|root: &ApiRoot, token: &Secret| -> Box<dyn ApiTransport> {
+            Box::new(HttpTransport::new(Arc::clone(&http), root.clone(), Some(token.clone())))
+        },
+        landing,
+        tokens,
+        method,
+    )
+}
+
+/// [`add_oauth`] through the doors of the app (the connector's [`crate::connect::DoorMaker`]).
+///
+/// # Errors
+///
+/// As [`add_oauth`].
+pub fn add_oauth_through(
+    doors: &dyn DoorMaker,
+    landing: &Landing<'_>,
+    tokens: crate::oauth::Tokens,
+    method: SignIn,
+) -> Result<Account, ForgeError> {
+    add_oauth_with(
+        &|root: &ApiRoot, token: &Secret| doors.http(root, Some(token.clone())),
+        landing,
+        tokens,
+        method,
+    )
+}
+
+fn add_oauth_with(
+    open: &dyn Fn(&ApiRoot, &Secret) -> Box<dyn ApiTransport>,
+    landing: &Landing<'_>,
+    tokens: crate::oauth::Tokens,
+    method: SignIn,
+) -> Result<Account, ForgeError> {
+    if !matches!(method, SignIn::DeviceFlow | SignIn::Pkce) {
+        return Err(ForgeError::Limit(String::from(
+            "only a device or browser sign-in brings OAuth tokens",
+        )));
+    }
+    let access = tokens.access.clone();
+    let grant = tokens.into_grant(landing.now_ms, None);
+    add_with_grant(open, landing, &access, grant, method)
+}
+
+/// The end of every sign-in that leaves a grant: ask the host who `token` is, list the
+/// organisations, store the grant, put the account in the index.
+fn add_with_grant(
+    open: &dyn Fn(&ApiRoot, &Secret) -> Box<dyn ApiTransport>,
+    landing: &Landing<'_>,
+    token: &Secret,
+    grant: Grant,
+    method: SignIn,
+) -> Result<Account, ForgeError> {
+    let Landing {
+        index,
+        grants,
+        forge,
+        host,
+        now_ms,
+    } = *landing;
     if !valid_host(host) {
         return Err(ForgeError::Limit(String::from(
             "the host is no plausible name (letters, digits, - and . only)",
         )));
     }
     let root = root_for(forge, host)?;
-    let mut session = Session::new(open(&root, &token), root);
+    let mut session = Session::new(open(&root, token), root);
     let who = whoami(&mut session, forge)?;
     let list = orgs(&mut session, forge);
-    let account = account_from(forge, host, &who, list, SignIn::Pasted, now_ms);
+    let mut account = account_from(forge, host, &who, list, method, now_ms);
+    account.expires_at = grant.expires_at;
     let id = account.id.clone();
     // The token first: an account in the index with no token would be a red row for nothing.
-    grants.save(&id, &Grant::pasted(token.expose()))?;
+    grants.save(&id, &grant)?;
     match index.edit(|i| i.upsert(account.clone())) {
         Ok(_) => Ok(account),
         Err(error) => {
