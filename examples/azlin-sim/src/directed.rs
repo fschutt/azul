@@ -836,12 +836,16 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
         JobKind::LCheckpoint => (base.checkpoint(0).polls(0, more), 0),
         JobKind::LRestore => (base.disaster(0, SigChoice::Map, true).polls(0, more), 0),
         JobKind::LOffsite => (base.offsite(), 0),
-        JobKind::LFetch => (base.fetch(0, 0).tick(3).deliver(1).polls(0, more), 0),
+        // A device waits twenty seconds between two fetches of a chain: the quiesce has just made one.
+        JobKind::LFetch => (
+            base.tick(25).fetch(0, 0).tick(3).deliver(1).polls(0, more),
+            0,
+        ),
         JobKind::DOnHead => (
             base.head_tick()
                 .poll(0, 3)
                 .tick(3)
-                .deliver(1)
+                .deliver(12)
                 .polls(1, more),
             1,
         ),
@@ -860,7 +864,7 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
             base.disaster(0, SigChoice::Map, true)
                 .poll(0, 4)
                 .tick(3)
-                .deliver(1)
+                .deliver(12)
                 .polls(1, more),
             1,
         ),
@@ -876,8 +880,8 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
                         .deliver(1)
                         .poll(0, 5)
                         .tick(3)
-                        .deliver(1)
-                        .poll(1, phase.saturating_sub(2)),
+                        .deliver(12)
+                        .poll(1, phase.saturating_sub(1)),
                     1,
                 )
             }

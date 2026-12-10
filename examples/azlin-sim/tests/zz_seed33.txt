@@ -1,0 +1,20 @@
+azlin-sim-seed v1
+name: zz-33
+stage: 1
+seed: 0x0000000000000021
+config: profile=chaos scheme=fake accounts=1 members=2 devices=1 spaces=0 steps=250
+invariant: inv_restore_heals_every_device
+expect: fails
+note: survey
+steps: 11
+append dev=0x01 chain=0xce payload=0xa8f9 salt=0x6c4c63e9
+quiesce salt=0x668f0049
+disk node=0x02 fault=flip salt=0x3764a94b
+offsite salt=0x110ab93a
+disaster copy=0x35 sig=map announce=1 salt=0xd5e9cbf4
+crash node=0x02 salt=0x3a660451
+poll node=0x00 n=0x01 salt=0x8ceca739
+poll node=0x00 n=0x01 salt=0x43250df5
+poll node=0x00 n=0x01 salt=0x13691793
+checkpoint chain=0xad salt=0xc14ff650
+quiesce salt=0xd9958026

@@ -1,0 +1,40 @@
+azlin-sim-seed v1
+name: zz-123
+stage: 1
+seed: 0x000000000000007b
+config: profile=adversarial scheme=fake accounts=1 members=3 devices=2 spaces=0 steps=250
+invariant: inv_peer_a_hidden_head_shows
+expect: fails
+note: survey
+steps: 31
+offsite salt=0x39a2d337
+append dev=0x00 chain=0xb0 payload=0x5356 salt=0x47dd9eb7
+quiesce salt=0xa26b6166
+disaster copy=0x48 sig=map announce=1 salt=0x81dd3f36
+attack kind=second-genesis dev=0x00 chain=0xc4 salt=0x8ec72f02
+head_tick salt=0xd7ab9bd1
+head_tick salt=0xe77ac395
+append dev=0x00 chain=0xee payload=0x361c salt=0x89b75270
+append dev=0x02 chain=0xe7 payload=0x7d83 salt=0x3ab13960
+append dev=0x00 chain=0x6f payload=0x6435 salt=0xefb2f2e6
+head_tick salt=0x01d91c49
+head_tick salt=0xb1b73df6
+poll node=0x01 n=0x02 salt=0x1506e371
+append dev=0x03 chain=0x7b payload=0xb40a salt=0x4c5e5c74
+attack kind=second-genesis dev=0x01 chain=0x9a salt=0xa61ec25c
+attack kind=second-genesis dev=0x00 chain=0x06 salt=0x7686ea82
+meet a=0x00 b=0x03 salt=0xdf8338eb
+attack kind=corrupt-entry dev=0x05 chain=0x88 salt=0x6cc0da9a
+deliver n=0x02 salt=0x8acbb317
+tick secs=0x00000004 salt=0xe55f7c58
+tick secs=0x00000001 salt=0x6dd2e309
+deliver n=0x01 salt=0x7fa1c9c5
+deliver n=0x04 salt=0x3c527681
+attack kind=second-genesis dev=0x03 chain=0xd6 salt=0xe91d92d9
+tick secs=0x00000001 salt=0xfedd4151
+poll node=0x00 n=0x01 salt=0x760cc7ec
+head_tick salt=0xe70ed436
+poll node=0x03 n=0x02 salt=0xab349288
+deliver n=0x03 salt=0xb402ef38
+poll node=0x06 n=0x03 salt=0x251a4798
+attack kind=stale-head-to-one dev=0x05 chain=0x70 salt=0x0563220e
