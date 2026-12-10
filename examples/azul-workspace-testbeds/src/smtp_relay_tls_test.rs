@@ -209,10 +209,12 @@ fn tls_from_the_first_byte_greets_inside_the_handshake() {
     assert!(client.say(&format!("AUTH PLAIN {}", plain_token())).starts_with("235"));
     let events = settled(&sim);
     assert_eq!(events[..2], [Event::Connected, Event::TlsEstablished], "{events:?}");
-    // a client that does not speak TLS gets nothing it can read
+    // a client that does not speak TLS gets no SMTP answer: the relay may close the connection or send
+    // an alert of the TLS layer first, and which one comes first is a matter of timing
     let (mut stranger, greeting) = Client::connect(&sim);
     assert!(!greeting.starts_with("220"), "{greeting:?}");
-    assert!(stranger.send("EHLO test.example").is_err() || stranger.reply().is_empty());
+    let answer = if stranger.send("EHLO test.example").is_err() { String::new() } else { stranger.reply() };
+    assert!(!answer.starts_with('2') && !answer.contains("test.example"), "{answer:?}");
 }
 
 // ---- the app's look at the relay, over TLS ----
