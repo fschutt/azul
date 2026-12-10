@@ -378,10 +378,11 @@ fn delete_on_a_server_without_a_trash_says_so_and_deletes_nothing() {
     let mut server = Server::new().with("INBOX", &[], &[1]);
     let (_dir, store) = synced("imap-no-trash", &mut server);
     let refused = run(&mut server, &store, &delete("inbox", &[1]), SEP_30);
-    assert!(
-        matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("no Trash")),
-        "{refused:?}"
-    );
+    // The refusal is a message of the resources, which the window says in its language.
+    assert_eq!(refused, Err(SyncError::Refused(Phrase::new("azmail-refuse-no-trash"))));
+    let _words = crate::l10n::in_english();
+    let said = refused.unwrap_err().to_string();
+    assert!(said.contains("no Trash folder"), "{said}");
     assert_eq!(server.uids("INBOX"), vec![1]);
     assert_eq!(uids_here(&store, "inbox"), vec![1]);
 }

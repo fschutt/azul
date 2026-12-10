@@ -842,7 +842,7 @@ pub(crate) enum RescueProblem {
 
 impl RescueProblem {
     /// What the bar says of it.
-    fn phrase(&self, folder: &str) -> Phrase {
+    pub(crate) fn phrase(&self, folder: &str) -> Phrase {
         let (key, why) = match self {
             RescueProblem::RecordUnreadable(why) => ("azdrive-archive-rescue-problem-record", why),
             RescueProblem::ListUnreadable(why) => ("azdrive-archive-rescue-problem-list", why),
