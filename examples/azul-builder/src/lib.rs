@@ -183,7 +183,7 @@ pub fn run_app() {
 // doc/guide/en/deploying/mobile.md). The shim this replaces named `azul::dll::AndroidApp` and
 // `azul::dll::android_main_glue`, which no azul version has had.
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     run_app();
 }

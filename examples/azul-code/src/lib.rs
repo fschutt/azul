@@ -470,7 +470,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
 /// The Android activity loads this library; starting the app on load is how a `cdylib` app begins there
 /// (the binary's `main` is the desktop's and iOS's way in).
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start();
 }

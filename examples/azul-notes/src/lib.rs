@@ -481,7 +481,7 @@ pub fn start(args: Args) {
 /// The entry point of the Android build: the activity loads the library and this constructor starts the app (a phone has
 /// no command line: the defaults, the data root in the app's own folder).
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start(Args::default());
 }

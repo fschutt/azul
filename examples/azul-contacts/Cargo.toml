@@ -30,7 +30,7 @@ azul-contacts-core = { path = "../azul-contacts-core" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The entry point of a phone app (the activity loads the library, the constructor starts the app).
-ctor = "0.2"
+ctor = "1.0"
 
 [lib]
 name = "azcontacts"

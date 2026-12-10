@@ -574,7 +574,7 @@ pub fn start() -> i32 {
 // Android has no `main()`: the OS loads this cdylib and calls libazul's `android_main`; `start()` has to run BEFORE
 // `ANativeActivity_onCreate`, from a load-time constructor (guide: deploying/mobile).
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn android_ctor() {
     let _ = start();
 }

@@ -814,7 +814,7 @@ pub fn start(args: Args) {
 }
 
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start(Args::default());
 }

@@ -25,7 +25,7 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 # There is no `e2e` feature here. The E2E scripting (AZ_E2E=script.json) and the debug server (AZ_DEBUG=<port>) belong to the library
 # this app links, not to the app: `azul = link-dynamic` leaves every Az* symbol to the prebuilt libazul, so a feature that compiles the

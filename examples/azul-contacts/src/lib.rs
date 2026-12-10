@@ -59,7 +59,7 @@ pub fn start() {
 
 /// The entry point of the Android build: the activity loads the library and this constructor starts the app.
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start();
 }

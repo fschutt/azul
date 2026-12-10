@@ -61,7 +61,7 @@ syntect = { version = "5.2", default-features = false, features = ["parsing", "d
 # The Android activity loads the app's library and the library starts the app on load (as AzMaps' and
 # AzWriter's do); on iOS and the desktop the binary's `main` does.
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [lib]
 name = "azcode"
