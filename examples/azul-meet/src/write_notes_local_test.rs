@@ -122,7 +122,7 @@ fn proof_models() -> std::path::PathBuf {
 /// files (`examples/azul-localai/bench/run.sh apps-proof`): `AZLIN_LOCALAI_PROOF_MODELS` is its models folder, `AZLIN_LOCALAI_RUNTIME`
 /// the runtime. With enough free memory the largest installed writer is used.
 #[test]
-#[ignore = "needs the runtime library and the writer files (bench/run.sh apps-proof sets AZLIN_LOCALAI_PROOF_MODELS and AZLIN_LOCALAI_RUNTIME)"]
+#[cfg_attr(not(feature = "bench-inputs"), ignore = "needs the runtime library and the writer files (feature bench-inputs, bench/run.sh apps-proof sets AZLIN_LOCALAI_PROOF_MODELS and AZLIN_LOCALAI_RUNTIME)")]
 fn the_writer_model_writes_the_notes_of_a_small_meeting() {
     let _words = crate::l10n::in_english();
     let started = std::time::Instant::now();
@@ -142,7 +142,7 @@ fn the_writer_model_writes_the_notes_of_a_small_meeting() {
 
 /// With little free memory the smaller writer is the one that runs (the same files, the pick is by what is free).
 #[test]
-#[ignore = "needs the runtime library and the writer files (bench/run.sh apps-proof sets AZLIN_LOCALAI_PROOF_MODELS and AZLIN_LOCALAI_RUNTIME)"]
+#[cfg_attr(not(feature = "bench-inputs"), ignore = "needs the runtime library and the writer files (feature bench-inputs, bench/run.sh apps-proof sets AZLIN_LOCALAI_PROOF_MODELS and AZLIN_LOCALAI_RUNTIME)")]
 fn the_smaller_writer_writes_the_notes_when_the_free_memory_is_short() {
     let _words = crate::l10n::in_english();
     let started = std::time::Instant::now();

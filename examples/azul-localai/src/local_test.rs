@@ -161,7 +161,7 @@ fn no_progress(_: Progress) {}
 /// models folder to install into. Every file is checked against the SHA-384 pin of the catalog, so a file that is not the catalog's is
 /// refused. This is also how the Kev GGUF is put on a computer until it is published (ledger LAI-14).
 #[test]
-#[ignore = "installs the model files a runner made (bench/run.sh apps-proof sets AZLIN_PROOF_SOURCE and AZLIN_LOCALAI_PROOF_MODELS)"]
+#[cfg_attr(not(feature = "bench-inputs"), ignore = "installs the model files a runner made (feature bench-inputs, bench/run.sh apps-proof sets AZLIN_PROOF_SOURCE and AZLIN_LOCALAI_PROOF_MODELS)")]
 fn proof_install_the_models_from_folders_and_check_them_against_the_pins() {
     let source = std::path::PathBuf::from(std::env::var("AZLIN_PROOF_SOURCE").expect("AZLIN_PROOF_SOURCE"));
     let models = std::path::PathBuf::from(std::env::var("AZLIN_LOCALAI_PROOF_MODELS").expect("AZLIN_LOCALAI_PROOF_MODELS"));

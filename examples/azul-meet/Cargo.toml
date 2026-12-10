@@ -41,6 +41,11 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # records the peers exchange. Shared with AzChat. It does its cryptography through azul-crypto (suite 3).
 azul-room-core = { path = "../azul-room-core" }
 
+# The tests that need the on-device AI runtime and the writer files named in the environment (`examples/azul-localai/bench/run.sh
+# apps-proof` sets them): `cargo test -p AzMeet --features bench-inputs`. Without it they are ignored, and say why.
+[features]
+bench-inputs = []
+
 [lib]
 name = "azmeet"
 path = "src/lib.rs"

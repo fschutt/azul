@@ -1,5 +1,6 @@
 //! Reads against the real GitHub, through the `gh` of the machine. They need the network and a login
-//! (or a `GH_TOKEN`), so they are ignored; the live step of the CI run starts them with `--ignored`.
+//! (or a `GH_TOKEN`), so they are ignored; the live step of the CI run starts them with `--ignored`,
+//! and a person with a login runs them with `cargo test -p azul-forge --features real-github-tests`.
 //! They read one public repository and write nothing.
 //!
 //! What they prove is what the stand-ins cannot say: that the mapping of the provider holds for what
@@ -26,7 +27,7 @@ fn repo() -> RepoPath {
 }
 
 #[test]
-#[ignore = "needs gh with a login and the network"]
+#[cfg_attr(not(feature = "real-github-tests"), ignore = "needs gh with a login and the network (feature real-github-tests)")]
 fn the_code_of_a_public_repository_reads_from_the_real_github() {
     let mut p = provider();
     let repo = repo();
@@ -50,7 +51,7 @@ fn the_code_of_a_public_repository_reads_from_the_real_github() {
 }
 
 #[test]
-#[ignore = "needs gh with a login and the network"]
+#[cfg_attr(not(feature = "real-github-tests"), ignore = "needs gh with a login and the network (feature real-github-tests)")]
 fn issues_and_pull_requests_read_from_the_real_github() {
     let mut p = provider();
     let repo = repo();
@@ -77,7 +78,7 @@ fn issues_and_pull_requests_read_from_the_real_github() {
 }
 
 #[test]
-#[ignore = "needs gh with a login and the network"]
+#[cfg_attr(not(feature = "real-github-tests"), ignore = "needs gh with a login and the network (feature real-github-tests)")]
 fn runs_and_their_jobs_read_from_the_real_github() {
     let mut p = provider();
     let repo = repo();

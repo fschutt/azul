@@ -121,7 +121,7 @@ fn chance(store: &MailStore, uid: u32, rule: &Rule) -> Option<f32> {
 /// thank-you note that only has a word in common with an invoice. The request to pay is printed, not asserted: it is a case the model
 /// may call either way (the first run of this test gave it 0.13).
 #[test]
-#[ignore = "needs the runtime library and the Kev files (bench/run.sh apps-proof sets AZLIN_LOCALAI_PROOF_MODELS and AZLIN_LOCALAI_RUNTIME)"]
+#[cfg_attr(not(feature = "bench-inputs"), ignore = "needs the runtime library and the Kev files (feature bench-inputs, bench/run.sh apps-proof sets AZLIN_LOCALAI_PROOF_MODELS and AZLIN_LOCALAI_RUNTIME)")]
 fn the_kev_model_sorts_a_small_inbox_in_the_sync_pass() {
     let models = std::env::var("AZLIN_LOCALAI_PROOF_MODELS").expect("AZLIN_LOCALAI_PROOF_MODELS");
     let dir = TempDir::new("local-proof");

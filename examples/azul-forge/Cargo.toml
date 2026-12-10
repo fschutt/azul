@@ -37,6 +37,9 @@ tempfile = "3"
 
 [features]
 default = []
+# The reads against the real GitHub (`src/live_test.rs`), which a person with `gh` logged in and the network switches on:
+# `cargo test -p azul-forge --features real-github-tests`. Without it they are ignored, and say why.
+real-github-tests = []
 # The stand-ins of `testkit` (a scripted transport, spawner and HTTP) for the tests of crates above this one.
 testing = ["azul-storage/testing"]
 # The git credential helper's keyring is the OS keyring through libazul (azul-storage's
