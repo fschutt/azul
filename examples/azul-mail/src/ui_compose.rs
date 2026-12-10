@@ -1448,6 +1448,7 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                     relay_key,
                     sign_in,
                     azlin,
+                    tls_memory: s.tls_memory.clone(),
                 };
                 info.add_thread(
                     ThreadId::unique(),
@@ -1526,6 +1527,8 @@ struct OutgoingJob {
     sign_in: Option<crate::account::Secret>,
     /// An Azlin account's drive: a saved draft goes there too, a sent one leaves it.
     azlin: Option<crate::AzlinContext>,
+    /// The key exchange memory of the app's mail connections.
+    tls_memory: azmail_core::tls::TlsMemory,
 }
 
 /// What the thread did.
@@ -1642,6 +1645,7 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     settings.relay_secret = job.relay_key.clone();
     settings.sign_in = job.sign_in.clone();
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
+    settings.tls_memory = job.tls_memory.clone();
     settings.jmap = Some(crate::sources::jmap_link());
     // Without an account (Local Folders) it leaves from this computer: their `sending.json`,
     // else straight to the recipients' mail servers.

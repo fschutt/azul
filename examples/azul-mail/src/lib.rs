@@ -211,6 +211,10 @@ pub(crate) struct MailApp {
     /// The screen `--screen` asked for.
     pub(crate) screen: Screen,
     pub(crate) accounts: Vec<Account>,
+    /// The key exchange group each mail host took in its last connection: one memory for the
+    /// life of the app, handed to every sync, watch and send, so a second connection to a host
+    /// without the first hybrid group does not pay the retry again.
+    pub(crate) tls_memory: azmail_core::tls::TlsMemory,
     /// The mailbox shown: an index into `accounts`, or [`MailApp::local_index`] for Local
     /// Folders (the mail written without an account).
     pub(crate) current: Option<usize>,
@@ -583,6 +587,7 @@ impl MailApp {
             ai,
             screen,
             accounts,
+            tls_memory: azmail_core::tls::TlsMemory::new(),
             current: None,
             local_used: false,
             secrets: HashMap::new(),
@@ -1580,6 +1585,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         store_first,
         window: s.window,
         categorize: s.show_chips,
+        tls_memory: s.tls_memory.clone(),
     };
     info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai }), app, sync_thread));
 }
@@ -1626,6 +1632,8 @@ struct SyncInit {
     window: Option<sync::Window>,
     /// The Inbox is given its categories after the sync (the chips are on).
     categorize: bool,
+    /// The key exchange memory of the app's mail connections.
+    tls_memory: azmail_core::tls::TlsMemory,
 }
 
 /// What the thread reports.
@@ -1794,9 +1802,10 @@ fn retry_outboxes(job: &SyncInit) -> Vec<(String, send::SendStatus)> {
     // Azlin account's secret opens its drive, it is no password of a mail server.
     settings.sign_in = (!job.account.is_azlin()).then(|| job.secret.clone());
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
+    settings.tls_memory = job.tls_memory.clone();
     settings.jmap = Some(sources::jmap_link());
     let mut results = send::retry_outbox(&job.azmail_root, &job.account.id, &settings, false);
-    results.extend(retry_local_outbox(&job.azmail_root));
+    results.extend(retry_local_outbox(&job.azmail_root, &job.tls_memory));
     results
 }
 
@@ -2052,6 +2061,7 @@ fn run_sync(
         job.extra_ca.as_deref(),
         store.clone(),
         now,
+        &job.tls_memory,
     )?;
     let options = SyncOptions {
         now,
@@ -2350,9 +2360,13 @@ fn outbox_counts(results: &[(String, send::SendStatus)]) -> (usize, usize, usize
 
 /// Every mail waiting in Local Folders' Outbox tried again, from this computer (their own
 /// `sending.json`, else straight to the recipients' mail servers). Blocking: on a Thread.
-fn retry_local_outbox(root: &DriveFolder) -> Vec<(String, send::SendStatus)> {
+fn retry_local_outbox(
+    root: &DriveFolder,
+    memory: &azmail_core::tls::TlsMemory,
+) -> Vec<(String, send::SendStatus)> {
     let mut settings = send::SendSettings::load(root, account::LOCAL_ID);
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
+    settings.tls_memory = memory.clone();
     send::retry_outbox(root, account::LOCAL_ID, &settings, true)
 }
 
@@ -2379,6 +2393,7 @@ pub(crate) fn send_local_outbox(s: &mut MailApp, info: &mut CallbackInfo, app: R
     };
     let job = LocalOutboxJob {
         root: s.root.clone(),
+        tls_memory: s.tls_memory.clone(),
     };
     info.add_thread(thread, Thread::create(RefAny::new(job), app, local_outbox_thread));
 }
@@ -2411,6 +2426,8 @@ fn outbox_text(sent: usize, queued: usize, failed: usize) -> String {
 #[derive(Clone)]
 struct LocalOutboxJob {
     root: DriveFolder,
+    /// The key exchange memory of the app's mail connections.
+    tls_memory: azmail_core::tls::TlsMemory,
 }
 
 /// What it did: sent, still waiting, failed.
@@ -2426,7 +2443,7 @@ extern "C" fn local_outbox_thread(mut init: RefAny, mut sender: ThreadSender, _r
     else {
         return;
     };
-    let counts = outbox_counts(&retry_local_outbox(&job.root));
+    let counts = outbox_counts(&retry_local_outbox(&job.root, &job.tls_memory));
     sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg {
         refany: RefAny::new(LocalOutboxDone { counts }),
         callback: WriteBackCallback {
@@ -2618,6 +2635,8 @@ pub(crate) struct ImapContext {
     pub(crate) store_root: DriveFolder,
     /// How much of a folder its first Send/Receive downloads (a folder an action looks at for the first time).
     pub(crate) window: Option<sync::Window>,
+    /// The key exchange memory of the app's mail connections.
+    pub(crate) tls_memory: azmail_core::tls::TlsMemory,
 }
 
 impl ImapContext {
@@ -2636,6 +2655,7 @@ impl ImapContext {
             secret,
             extra_ca: test_ca(),
             window: s.window,
+            tls_memory: s.tls_memory.clone(),
         })
     }
 }
@@ -2663,6 +2683,7 @@ fn run_imap_action_unguarded(context: &ImapContext, action: &ImapAction) -> Resu
             context.extra_ca.as_deref(),
             store.clone(),
             now,
+            &context.tls_memory,
         )
     })
     .map_err(|e| e.to_string())

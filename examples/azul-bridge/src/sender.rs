@@ -57,6 +57,9 @@ pub struct AzMailSubmitter {
     /// The roots the mail's connections trust (the shared config's set); `None`: the Mozilla
     /// roots ([`AzMailSubmitter::trusting`]).
     trusted_roots: azmail_core::tls::TrustedRoots,
+    /// The key exchange group each mail host took in the last connection: one memory for the
+    /// life of the submitter, so the second send to a host does not pay the retry again.
+    tls_memory: azmail_core::tls::TlsMemory,
 }
 
 impl std::fmt::Debug for AzMailSubmitter {
@@ -91,6 +94,7 @@ impl AzMailSubmitter {
             sent,
             drain_lock: Mutex::new(()),
             trusted_roots: None,
+            tls_memory: azmail_core::tls::TlsMemory::new(),
         }
     }
 
@@ -111,6 +115,7 @@ impl AzMailSubmitter {
             None => SendSettings::load(&self.spool, &self.account_id),
         };
         settings.trusted_roots = self.trusted_roots.clone();
+        settings.tls_memory = self.tls_memory.clone();
         let wants_key = settings
             .dkim
             .as_ref()
