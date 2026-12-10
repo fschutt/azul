@@ -504,8 +504,9 @@ pub trait Writer {
     /// As above.
     fn cancel_run(&mut self, repo: &RepoPath, run_id: &str) -> Result<(), ForgeError>;
 
-    /// Resolves a discussion on code, or opens it again. GitHub: `thread_id` is the thread's
-    /// GraphQL id (`PRRT_...`). GitLab: the discussion's id.
+    /// Resolves a discussion on code, or opens it again. `thread_id` is the id a
+    /// [`crate::model::Thread`] carries. GitHub also takes the thread's own GraphQL id
+    /// (`PRRT_...`). GitLab: the discussion's id.
     ///
     /// # Errors
     ///
