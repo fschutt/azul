@@ -181,7 +181,7 @@ pub fn planted() -> Vec<Planted> {
             config: base,
             variants: 1,
             steps: |v| {
-                azlin_sim::directed_named("restore_late_record_keeps_progress").map_or_else(
+                azlin_sim::directed_named("restore_late_record_after_progress").map_or_else(
                     Vec::new,
                     |d| {
                         let _ = v;

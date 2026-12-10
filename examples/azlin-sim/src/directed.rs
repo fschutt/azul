@@ -435,14 +435,35 @@ fn peers_and_withheld_heads() -> Vec<Step> {
 }
 
 fn restore_late_record_keeps_progress() -> Vec<Step> {
-    Steps::new()
-        .append(0, 0, 1)
-        .quiesce()
-        .offsite()
-        .append(0, 0, 2)
-        .quiesce()
-        // Device 1 (node 2) is down when the restore is announced.
-        .crash(2)
+    late_record_tail(
+        Steps::new()
+            .append(0, 0, 1)
+            .quiesce()
+            .offsite()
+            .append(0, 0, 2)
+            .quiesce()
+            // Device 1 (node 2) is down when the restore is announced.
+            .crash(2),
+    )
+}
+
+/// The same story with a device that never held the entry the restore loses: it went down before that
+/// entry. When it is back it takes entries of the restored timeline onto its copy before the record
+/// reaches it, so the copy has grown beyond the survivor and the record must leave it so.
+fn restore_late_record_after_progress() -> Vec<Step> {
+    late_record_tail(
+        Steps::new()
+            .append(0, 0, 1)
+            .quiesce()
+            .offsite()
+            .crash(2)
+            .append(0, 0, 2)
+            .pump(8),
+    )
+}
+
+fn late_record_tail(steps: Steps) -> Vec<Step> {
+    steps
         .disaster(0, SigChoice::Map, true)
         .poll(0, 4)
         .tick(60)
@@ -458,7 +479,7 @@ fn restore_late_record_keeps_progress() -> Vec<Step> {
         .tick(60)
         .head_tick()
         .pump(4)
-        // Device 1 is back, with the lost timeline in its pin: it is offered a head of the restored
+        // Device 1 is back, with the old timeline in its pin: it is offered a head of the restored
         // timeline, higher than its own, before it is offered the record.
         .restart(2, false)
         .head_tick()
@@ -632,6 +653,12 @@ pub const DIRECTED: &[Directed] = &[
         name: "restore_late_record_keeps_progress",
         config: small_world,
         steps: restore_late_record_keeps_progress,
+        expect: DirectedExpect::Green,
+    },
+    Directed {
+        name: "restore_late_record_after_progress",
+        config: small_world,
+        steps: restore_late_record_after_progress,
         expect: DirectedExpect::Green,
     },
     Directed {

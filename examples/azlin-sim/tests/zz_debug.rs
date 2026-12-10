@@ -211,3 +211,20 @@ fn zz_survey_fast() {
     }
     println!("SURVEY fast done");
 }
+
+#[test]
+fn zz_late_after() {
+    use azlin_sim::{small_world, Defect, DIRECTED_SEED};
+    let d = directed_named("restore_late_record_after_progress").expect("directed");
+    let honest = run_directed(d).expect("built");
+    match &honest.verdict {
+        Verdict::Green => eprintln!("DBG late-after honest green"),
+        Verdict::Red(f) => eprintln!("DBG late-after honest RED {} at {}: {}\n{}\n{}", f.invariant.name(), f.at_step, f.message, f.trace_tail.join("\n"), f.state.join("\n")),
+    }
+    let scenario = Scenario::new(DIRECTED_SEED, small_world()).expect("valid").with_defect(Defect::LateRecordRebuildsAll);
+    let out = scenario.replay(&(d.steps)());
+    match &out.verdict {
+        Verdict::Green => eprintln!("DBG late-after plant GREEN\n{}\n{}", out.trace_tail.join("\n"), out.state.join("\n")),
+        Verdict::Red(f) => eprintln!("DBG late-after plant red {} at {}: {}", f.invariant.name(), f.at_step, f.message),
+    }
+}
