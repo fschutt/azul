@@ -18,7 +18,8 @@ publish = false
 zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 # Word files in: office_oxide reads them into a semantic intermediate representation (headings, lists, tables, runs): MIT or Apache-2.0, on crates.io, bounded by
-# limits. Off by default; AzWriter turns it on.
+# limits. Off by default; AzWriter turns it on. Pinned exactly like calamine below: the reader is a 0.1.x crate, any release may change what it
+# returns, so a bump runs the office-file corpus first.
 office_oxide = { version = "=0.1.17", optional = true }
 # PowerPoint files in: the viewer's parser resolves masters, layouts and groups into shapes with their places (git, pinned; the model crates are not on
 # crates.io). Off by default; AzShow turns it on.
@@ -37,7 +38,7 @@ calamine = { version = "=0.38.0", default-features = false, optional = true }
 
 # OpenDocument text files and presentations in (the XML of `content.xml` and `styles.xml`): roxmltree reads it without a DTD and with a ceiling on its
 # elements (MIT or Apache-2.0, already in the lock file). Off by default; AzWriter and AzShow turn it on.
-roxmltree = { version = "0.20", optional = true }
+roxmltree = { version = "0.21", optional = true }
 
 [features]
 odf = ["dep:roxmltree"]
@@ -54,4 +55,4 @@ path = "src/lib.rs"
 
 [dev-dependencies]
 # Every part the writer makes must be well-formed XML (already in the lock file through the viewer's parsers).
-roxmltree = "0.20"
+roxmltree = "0.21"
