@@ -174,11 +174,11 @@ fn a_complete_copy_has_no_problems() {
 #[test]
 fn an_app_without_copy_is_reported_unless_it_is_pending() {
     let mut apps = everything();
-    apps.shift_remove("AzShells");
+    apps.shift_remove("AzSetup");
     apps.shift_remove("AzWriter");
-    let found = problems_with(&apps, &manifest(), &SiteMap::embedded(), &["AzShells"], &scenes());
+    let found = problems_with(&apps, &manifest(), &SiteMap::embedded(), &["AzSetup"], &scenes());
     assert!(found.iter().any(|p| p.starts_with("AzWriter:")), "{found:?}");
-    assert!(!found.iter().any(|p| p.starts_with("AzShells:")), "{found:?}");
+    assert!(!found.iter().any(|p| p.starts_with("AzSetup:")), "{found:?}");
 }
 
 #[test]
@@ -762,9 +762,9 @@ fn an_app_of_the_front_page_needs_three_sections() {
     let found = section_problems_of(vec![section("Pages"), section("Styles")]);
     assert!(found.iter().any(|p| p.contains("at least 3 sections")), "{found:?}");
     let mut apps = everything();
-    apps.get_mut("AzShells").unwrap().sections.clear();
+    apps.get_mut("AzSetup").unwrap().sections.clear();
     let found = problems_of(&apps);
-    assert!(!found.iter().any(|p| p.starts_with("AzShells")), "an app that is not on the front page needs none: {found:?}");
+    assert!(!found.iter().any(|p| p.starts_with("AzSetup")), "an app that is not on the front page needs none: {found:?}");
 }
 
 #[test]

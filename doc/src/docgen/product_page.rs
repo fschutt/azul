@@ -751,7 +751,7 @@ fn hero_with_media(title: &str, after: &str, media: &str) -> String {
 pub const APP_TILES: &[&str] = &[
     "builder", "calculator", "calendar", "clock", "code", "companion", "contacts", "dashboard", "docs",
     "drive", "erp", "mail", "maps", "meet", "monitor", "music", "news", "notes", "paint", "passwordmanager",
-    "pdf", "photo", "player", "present", "reader", "review", "setup", "sheets", "shells", "tasks", "term",
+    "pdf", "photo", "player", "present", "reader", "review", "setup", "sheets", "tasks", "term",
     "videocut", "widgets", "workspace",
 ];
 

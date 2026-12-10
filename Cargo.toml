@@ -78,7 +78,6 @@ members = [
     "examples/azul-localai", # azul-localai: the on-device AI layer without azul types (model catalog and store, limits, Kev layout, mail sorter, meeting summary)
     "examples/azul-mail-core", # azul-mail-core: AzMail's mail logic without azul types (accounts, folders, the store, the Azlin drive's layout, sending, DKIM), shared with the Azlin Bridge
     "examples/azul-bridge", # azul-bridge: the Azlin Bridge, IMAP / SMTP submission / WebDAV on 127.0.0.1 over the drive (headless, no libazul)
-    "examples/azul-shells", # AzShells: the eleven app shells (S1..S11) with placeholder content, a picker, the headless E2E
     "examples/azul-appkit-config", # azul-appkit-config: the part of azul-appkit without a window and without libazul (the shared config file, the anchors, the data layout, the switches, the phrases); azcloud-kit links it, so libazul can contain the storage engine
     "examples/azul-appkit", # azul-appkit: the shared app skeleton (switches, data layout, settings, shortcuts, About, file jobs)
     "examples/azul-icons-haiku", # azul-icons-haiku: Haiku's icons (HVIF, MIT) under Material names, an optional flora icon pack (azul-appkit's `haiku-icons` feature, off by default)

@@ -1,6 +1,6 @@
 //! An app's shell body fills its window, and an install wizard keeps its buttons in it.
 //!
-//! The wave-6 LOOK at AzSetup, AzShells and AzCalculator (headless screenshots): every app that
+//! The wave-6 LOOK at AzSetup and AzCalculator (headless screenshots): every app that
 //! returned `Dom::create_body().with_css("display: flex; flex-direction: column;")` around its
 //! `ShellThemeScope` showed the shell in a band at the top of the window - the UA's 8px body
 //! margin around it, its panes collapsed to their content (S5's tree / content / preview had no

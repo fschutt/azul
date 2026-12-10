@@ -11,7 +11,7 @@ fn app<'a>(m: &'a Manifest, package: &str) -> &'a App {
 }
 
 /// The apps of the demo list that are in no group of the site map: the hidden demos.
-const HIDDEN: [&str; 14] = [
+const HIDDEN: [&str; 13] = [
     "AzWidgets",
     "AzPaint",
     "AzChat",
@@ -24,7 +24,6 @@ const HIDDEN: [&str; 14] = [
     "AzPdf",
     "AzPhoto",
     "AzSetup",
-    "AzShells",
     "AzVideoCut",
 ];
 

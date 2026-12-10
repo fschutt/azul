@@ -589,8 +589,7 @@ P.7 The wave-9 api list after the merge: one `autofix add` round from the packag
 - The suites (scripts/waves/tools/suites.sh), every E2E script (wait_settled before screenshots), the mail corpus,
   the WPT bless (and whether whitespace-001 / anonymous-table-ws-001 pass), pdf_chrome_probe.py, WAYLAND8 on Linux
   (KDE 6.7, X11, ssh -X), the SYSUI8 look compare (record + compare, then fix the widget CSS it flags). (A, MONDAY)
-- LOOK at every app in flat / flora x light / dark (PIM6, SHEETSHOW6, MEDIA6, AzContacts, AzSetup checkbox row,
-  AzShells S11 tab labels). (A)
+- LOOK at every app in flat / flora x light / dark (PIM6, SHEETSHOW6, MEDIA6, AzContacts, AzSetup checkbox row). (A)
 - VERIFY items fixed blind: Ctrl+C after a calculator key, Cmd/Ctrl+A/C/X/V on a non-editable focus (azdrive step
   16), the too-wide line overflows at its end. (A)
 - MAILENG6: the PANE_BASE / FILL_COLUMN_BASE / split-pane percentage heights still fill their panes. (B)

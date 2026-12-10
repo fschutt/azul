@@ -1618,21 +1618,6 @@ args = ["--screen", "components"]
 
 # ---------------------------------------------------------------------------------------------------
 [[app]]
-package = "AzShells"
-slug = "shells"
-name = "AzShells"
-platforms = ["desktop"]
-sample = false
-
-[[app.scene]]
-platform = "desktop"
-name = "Shell"
-key = "shell"
-alt = "The three-pane application shell with navigation, list and reading panes."
-args = ["--screen", "S4"]
-
-# ---------------------------------------------------------------------------------------------------
-[[app]]
 package = "AzPlayer"
 slug = "player"
 name = "AzPlayer"
