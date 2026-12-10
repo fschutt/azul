@@ -416,6 +416,6 @@ azpasswordmanager-cost-mib = { $mib } MiB
 azpasswordmanager-unlock-cost = Speicher eines neuen Master-Passworts
 azpasswordmanager-unlock-cost-label = Speicher, den ein neues Master-Passwort verlangt
 azpasswordmanager-unlock-cost-note = Jedes Entsperren mit dem Master-Passwort verlangt vom Gerät so viel Speicher. Der Wert gilt, wenn ein Master-Passwort festgelegt oder ein Tresor erneuert wird. Senken Sie ihn nur, wenn dieses Gerät den Speicher nicht geben kann. Ein niedrigerer Wert schützt den Tresor weniger, wenn jemand die Datei kopiert.
-azpasswordmanager-unlock-cost-weak = Unter 256 MiB lässt sich der Tresor viel leichter angreifen, wenn jemand die Datei kopiert. Verwenden Sie ein langes Master-Passwort und erhöhen Sie den Wert, sobald Sie können.
+azpasswordmanager-unlock-cost-weak = Unter 512 MiB lässt sich der Tresor leichter angreifen, wenn jemand die Datei kopiert. Verwenden Sie ein langes Master-Passwort und erhöhen Sie den Wert, sobald Sie können.
 azpasswordmanager-kdf-weak-note = Das Master-Passwort dieses Tresors ist mit einem niedrigen Aufwand geschützt. Legen Sie unten ein neues Master-Passwort fest, um es zu erneuern.
 azpasswordmanager-merged-copy = Änderungen eines anderen Geräts wurden in diesen Tresor übernommen.

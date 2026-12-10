@@ -27,8 +27,10 @@ pub struct Limits {
     pub max_domain: usize,
     /// The largest Argon2id memory in KiB a call may ask for (1 GiB).
     pub max_kdf_memory_kib: u32,
-    /// The smallest Argon2id memory in KiB a NEW password slot may use (256 MiB). Old slots with
-    /// less (a 64 MiB vault) still open; they are flagged for rotation.
+    /// The smallest Argon2id memory in KiB a NEW password slot may use (512 MiB, the memory of
+    /// [`crate::pwhash::COST_PHONE`]). Old slots with less (a 64 MiB vault, a 256 MiB wrap) still
+    /// open; they are flagged for rotation. A device that cannot give this memory holds no
+    /// password slot. It can still hold a device slot.
     pub min_new_kdf_memory_kib: u32,
     /// The largest Argon2id pass count.
     pub max_kdf_passes: u32,
@@ -48,7 +50,7 @@ impl Default for Limits {
             max_message: 256 * 1024 * 1024,
             max_domain: 256,
             max_kdf_memory_kib: 1024 * 1024,
-            min_new_kdf_memory_kib: 256 * 1024,
+            min_new_kdf_memory_kib: 512 * 1024,
             max_kdf_passes: 64,
             max_kdf_lanes: 16,
         }

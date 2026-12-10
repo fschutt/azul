@@ -346,7 +346,7 @@ impl Header {
     }
 
     /// Whether the master password's Argon2id cost is below the floor of the cost registry for a
-    /// new slot (`azul-crypto`: 256 MiB, 3 passes). A file made with less opens as before. A file
+    /// new slot (`azul-crypto`: 512 MiB, 3 passes). A file made with less opens as before. A file
     /// of an earlier build always has such a cost; its first unlock makes the slot anew at the
     /// default cost (see [`Container::upgraded_by_password`]).
     #[must_use]

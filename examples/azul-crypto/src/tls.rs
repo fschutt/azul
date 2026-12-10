@@ -16,6 +16,11 @@ use crate::policy::{PeerRule, Policy, RuleUse};
 /// `SecP384r1MLKEM1024`: P-384 and ML-KEM-1024, the strongest group.
 pub const SECP384R1_MLKEM1024: u16 = 0x11ED;
 /// `X25519MLKEM768`: the compatibility hybrid group.
+///
+/// It is offered to every peer, after the strongest group, and it is a weaker choice than suite 3.
+/// The peer that fixes it: the public HTTPS servers of 2026 (CDNs, cloud and mail providers). Where
+/// they have a post-quantum group at all, it is this one. The strongest group goes first, so a
+/// peer that knows it never gets this one.
 pub const X25519_MLKEM768: u16 = 0x11EC;
 /// `secp256r1MLKEM768`: a hybrid group this crate does not offer, named so that a negotiated one is
 /// still marked as post-quantum.

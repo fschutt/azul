@@ -261,7 +261,7 @@ impl KdfParams {
     ///
     /// A choice at or over the floor of a new slot is lowered to what the device has free.
     /// `password_cost_for` of azul-crypto does that, and `DeviceCost::lowered` says it. The floor is
-    /// `min_new_kdf_memory_kib`, 256 MiB. A device with less than the floor free cannot make the
+    /// `min_new_kdf_memory_kib`, 512 MiB. A device with less than the floor free cannot make the
     /// slot. The error names the need.
     ///
     /// A choice under the floor is the person's own override. It is taken as it is when the device

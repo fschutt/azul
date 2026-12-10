@@ -15,5 +15,5 @@ fn the_defaults_hold_the_largest_known_objects() {
     assert!(l.max_key_bundle >= 1_665 + 21_520 + 1_568, "root suite bundle");
     assert!(l.max_sig_records >= 3);
     assert!(l.max_kdf_memory_kib >= 1024 * 1024);
-    assert!(l.min_new_kdf_memory_kib >= 256 * 1024);
+    assert!(l.min_new_kdf_memory_kib >= 512 * 1024);
 }

@@ -33,6 +33,10 @@ fn three_hundred_mib() -> Option<u64> {
     mib(300)
 }
 
+fn seven_hundred_mib() -> Option<u64> {
+    mib(700)
+}
+
 fn four_gib() -> Option<u64> {
     mib(4096)
 }
@@ -231,13 +235,13 @@ fn a_new_slot_gets_the_default_cost_when_the_device_has_it() {
 
 #[test]
 fn a_device_with_less_memory_than_chosen_gets_what_it_can_afford_and_says_so() {
-    let cost = KdfParams::for_device(512, FreeMemory::reading(three_hundred_mib)).expect("a cost");
+    let cost = KdfParams::for_device(1024, FreeMemory::reading(seven_hundred_mib)).expect("a cost");
     let p = &cost.params;
-    assert!(p.memory_kib <= 300 * 1024 && p.memory_kib >= 256 * 1024, "{}", p.memory_kib);
+    assert!(p.memory_kib <= 700 * 1024 && p.memory_kib >= 512 * 1024, "{}", p.memory_kib);
     assert_eq!(p.memory_kib % 32, 0, "a multiple of 8 KiB per lane");
     assert_eq!((p.iterations, p.parallelism), (3, 4));
     assert!(cost.lowered());
-    assert_eq!(cost.wanted_kib, 512 * 1024);
+    assert_eq!(cost.wanted_kib, 1024 * 1024);
     // A person who chose less than the device has is not lowered.
     let cost = KdfParams::for_device(256, FreeMemory::reading(three_hundred_mib)).expect("a cost");
     assert_eq!(cost.params.memory_kib, 256 * 1024);
@@ -249,7 +253,13 @@ fn a_device_under_the_floor_of_a_new_slot_cannot_make_one_and_the_error_names_th
     let e = KdfParams::for_device(512, FreeMemory::reading(a_hundred_mib)).expect_err("short");
     assert_eq!(
         e,
-        VaultError::NotEnoughMemory { need_kib: 256 * 1024, free_kib: 100 * 1024 }
+        VaultError::NotEnoughMemory { need_kib: 512 * 1024, free_kib: 100 * 1024 }
+    );
+    let e = KdfParams::for_device(512, FreeMemory::reading(three_hundred_mib)).expect_err("short");
+    assert_eq!(
+        e,
+        VaultError::NotEnoughMemory { need_kib: 512 * 1024, free_kib: 300 * 1024 },
+        "300 MiB is under the floor of 512 MiB: the default is not lowered below it"
     );
 }
 

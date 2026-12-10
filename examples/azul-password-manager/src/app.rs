@@ -209,7 +209,7 @@ pub const COST_KEY: &str = "kdf_memory_mib";
 /// The choices the settings page offers, the strongest first. The first is the default.
 pub const COST_CHOICES: [u32; 4] = [512, 256, 128, 64];
 /// A choice under this many MiB is under the floor of a new slot: the page warns.
-pub const COST_WEAK_BELOW_MIB: u32 = 256;
+pub const COST_WEAK_BELOW_MIB: u32 = 512;
 
 /// The memory, in MiB, a settings value chooses for a new master-password slot. A value that is not
 /// one of the choices is the default (512): a hand-edited settings file does not lower it by accident.

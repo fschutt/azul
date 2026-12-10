@@ -63,16 +63,26 @@ fn the_cost_for_a_new_slot_is_the_most_the_weakest_device_affords() {
     assert_eq!(password_cost_for(&policy, mib(512)).unwrap(), COST_PHONE);
     assert_eq!(password_cost_for(&policy, mib(1024)).unwrap(), COST_DESKTOP);
     assert_eq!(password_cost_for(&policy, mib(16 * 1024)).unwrap(), COST_DESKTOP, "never above 1 GiB");
-    assert_eq!(password_cost_for(&policy, mib(300)).unwrap(), KdfCost { memory_kib: 300 * 1024, passes: 3, lanes: 4 });
-    assert_eq!(password_cost_for(&policy, mib(256)).unwrap().memory_kib, 256 * 1024, "exactly the floor");
+    assert_eq!(password_cost_for(&policy, mib(700)).unwrap(), KdfCost { memory_kib: 700 * 1024, passes: 3, lanes: 4 });
+    assert_eq!(password_cost_for(&policy, mib(512)).unwrap().memory_kib, 512 * 1024, "exactly the floor");
     // Odd sizes are rounded down to a multiple of 8 * lanes KiB.
-    assert_eq!(password_cost_for(&policy, DeviceMemory { max_kib: 300_001 }).unwrap().memory_kib, 300_000);
+    assert_eq!(password_cost_for(&policy, DeviceMemory { max_kib: 700_001 }).unwrap().memory_kib, 700_000);
 }
 
 #[test]
 fn a_device_below_the_floor_cannot_enrol_a_password_slot() {
     let policy = Policy::strongest();
     let error = password_cost_for(&policy, DeviceMemory { max_kib: 100 * 1024 }).unwrap_err();
-    assert_eq!(error, CryptoError::CostOutOfRange { what: "kdf-memory-kib", value: 100 * 1024, min: 256 * 1024, max: 1024 * 1024 });
+    assert_eq!(error, CryptoError::CostOutOfRange { what: "kdf-memory-kib", value: 100 * 1024, min: 512 * 1024, max: 1024 * 1024 });
     assert_eq!(error.code(), "crypto-cost-out-of-range");
+}
+
+#[test]
+fn the_floor_of_a_new_slot_is_the_memory_of_the_phone_cost() {
+    let policy = Policy::strongest();
+    assert_eq!(policy.limits.min_new_kdf_memory_kib, COST_PHONE.memory_kib);
+    let weaker = KdfCost { memory_kib: 256 * 1024, ..COST_PHONE };
+    assert!(weaker.below_floor(&policy.limits), "the 256 MiB cost of before is flagged for rotation");
+    let error = password_cost_for(&policy, DeviceMemory { max_kib: 300 * 1024 }).unwrap_err();
+    assert!(matches!(error, CryptoError::CostOutOfRange { what: "kdf-memory-kib", .. }), "{error:?}");
 }

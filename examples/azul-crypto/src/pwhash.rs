@@ -1,8 +1,9 @@
 //! Password hashing: Argon2id v1.3 (alg 64), the strongest cost the weakest enrolled device can
 //! afford. The cost is stored in the key slot, never hard-coded at a call site, so it can rise.
 //!
-//! The ledger of today's costs (audit 2.5): 256 MiB / 3 / 1 (drive recovery), 256 MiB / 3 / 4
-//! (azlin-keys), 64 MiB / 3 / 1 (vault, release key).
+//! The costs of the slots made before 2026-12-10 (audit 2.5): 256 MiB / 3 / 1 (drive recovery),
+//! 256 MiB / 3 / 4 (azlin-keys), 64 MiB / 3 / 1 (vault, release key). They still open and are
+//! flagged for rotation. A new slot has at least [`COST_PHONE`].
 //!
 //! The cost registry is this module:
 //!
@@ -13,8 +14,8 @@
 //! * [`password_hash`] derives the key. [`password_hash_in`] does the same in a [`KdfMemory`] that
 //!   the caller took and wipes.
 //!
-//! A floor applies to NEW slots ([`Limits::min_new_kdf_memory_kib`]). An old slot below it still
-//! opens and is flagged by [`KdfCost::below_floor`].
+//! A floor applies to NEW slots ([`Limits::min_new_kdf_memory_kib`], the memory of [`COST_PHONE`]).
+//! An old slot below it still opens and is flagged by [`KdfCost::below_floor`].
 //!
 //! The first user of the registry for a 256-bit recovery code is `azlin-keys`, module
 //! `strong::recovery`. A slot of the drive key (CRYPTO-14) uses the same functions.

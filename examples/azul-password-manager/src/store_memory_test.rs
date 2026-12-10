@@ -39,8 +39,8 @@ fn a_hundred_mib() -> Option<u64> {
     mib(100)
 }
 
-fn three_hundred_mib() -> Option<u64> {
-    mib(300)
+fn seven_hundred_mib() -> Option<u64> {
+    mib(700)
 }
 
 fn four_gib() -> Option<u64> {
@@ -120,7 +120,7 @@ fn a_device_short_of_memory_is_told_the_need_and_the_file_is_not_touched() {
 #[test]
 fn a_renewal_the_device_cannot_afford_leaves_the_vault_open_and_the_file_as_it_was_and_says_why() {
     let (_dir, drive) = drive_with_the_old_file();
-    // 100 MiB opens the old slot (it asks for 64 KiB) and is under the floor of a new slot (256 MiB).
+    // 100 MiB opens the old slot (it asks for 64 KiB) and is under the floor of a new slot (512 MiB).
     let Done::Unlocked(opened) = unlock(&drive, &device(512, a_hundred_mib)) else {
         panic!("the old slot did not open");
     };
@@ -128,7 +128,7 @@ fn a_renewal_the_device_cannot_afford_leaves_the_vault_open_and_the_file_as_it_w
     assert!(!opened.renewed);
     assert_eq!(
         opened.skipped,
-        Some(Skipped::Memory { need_mib: 256, free_mib: 100 })
+        Some(Skipped::Memory { need_mib: 512, free_mib: 100 })
     );
     assert_eq!(drive.get(&file_key(ID)).expect("the file"), SAMPLE_V1);
     assert!(drive.get(&backup_key(ID)).is_err(), "nothing was written, so nothing was backed up");
@@ -137,12 +137,12 @@ fn a_renewal_the_device_cannot_afford_leaves_the_vault_open_and_the_file_as_it_w
 #[test]
 fn a_renewal_on_a_device_with_less_memory_than_chosen_takes_what_it_can_and_says_so() {
     let (_dir, drive) = drive_with_the_old_file();
-    let Done::Unlocked(opened) = unlock(&drive, &device(512, three_hundred_mib)) else {
+    let Done::Unlocked(opened) = unlock(&drive, &device(1024, seven_hundred_mib)) else {
         panic!("not unlocked");
     };
     assert!(opened.renewed);
     let lowered = opened.lowered_to_mib.expect("the person is told");
-    assert!((256..=300).contains(&lowered), "{lowered}");
+    assert!((512..=700).contains(&lowered), "{lowered}");
     let header = header_of(&drive);
     assert_eq!(
         header.password_kdf().map(|k| k.memory_kib),
@@ -192,7 +192,7 @@ fn a_new_vault_gets_the_memory_the_person_chose_and_a_device_under_the_floor_mak
     let Done::Failed(failure) = run_with(&drive, new_vault(), &device(512, a_hundred_mib)) else {
         panic!("a vault was made on a device with 100 MiB free");
     };
-    assert_eq!(failure.memory, Some((256, 100)));
+    assert_eq!(failure.memory, Some((512, 100)));
     assert_eq!(failure.what, "create");
 }
 

@@ -416,6 +416,6 @@ azpasswordmanager-cost-mib = { $mib } MiB
 azpasswordmanager-unlock-cost = Memory of a new master password
 azpasswordmanager-unlock-cost-label = Memory that a new master password asks for
 azpasswordmanager-unlock-cost-note = Every unlock with the master password asks the device for this much memory. The value applies when a master password is set or a vault is made new. Lower it only if this device cannot give the memory. A lower value protects the vault less if someone copies the file.
-azpasswordmanager-unlock-cost-weak = Under 256 MiB the vault is much easier to attack if someone copies the file. Use a long master password, and raise the value when you can.
+azpasswordmanager-unlock-cost-weak = Under 512 MiB the vault is easier to attack if someone copies the file. Use a long master password, and raise the value when you can.
 azpasswordmanager-kdf-weak-note = The master password of this vault is protected with a low cost. Set a new master password below to renew it.
 azpasswordmanager-merged-copy = Changes from another device were merged into this vault.
