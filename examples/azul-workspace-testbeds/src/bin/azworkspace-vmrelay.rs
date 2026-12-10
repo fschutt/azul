@@ -319,6 +319,23 @@ fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits) -
     Ok(Run { domain_id: installed.domain_id.clone() })
 }
 
+/// A relay that offers no STARTTLS, a plan that asks for STARTTLS but does not require it, and one mail
+/// through it. Returns the relay (it must stay up), what it saw, and what the tool said when it did not
+/// take the plan.
+fn send_in_the_clear(server: &Server<'_>, domain: &str, address: &str, password: &str) -> (SmtpRelaySim, Vec<Seen>, Option<String>) {
+    let sim = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
+    sim.offer_starttls(false);
+    let entry = entry_for(domain, sim.port(), Security::Starttls);
+    let optional = plan_text(&entry, RELAY_PASSWORD).replace("\"startTls\":\"require\"", "\"startTls\":\"optional\"");
+    let (taken, said) = apply_text(server, &optional);
+    server.clear_queue();
+    server.send_outside(address, password);
+    wait_until(45, || sim.events().iter().any(|e| matches!(e, Seen::Data(_))));
+    std::thread::sleep(Duration::from_secs(4));
+    let events = sim.events();
+    (sim, events, if taken { None } else { Some(said) })
+}
+
 fn run(options: &Options) -> Result<bool, String> {
     let limits = Limits::default();
     fs::create_dir_all(&options.work).map_err(|e| format!("cannot make {}: {e}", options.work.display()))?;
@@ -565,23 +582,43 @@ fn run(options: &Options) -> Result<bool, String> {
 
     // ---- 2f. TLS is asked for but not required: a relay that offers none gets the mail in the clear ----
     println!("--- 2f. STARTTLS is optional in the plan and the relay offers none");
-    let sim_clear = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
-    sim_clear.offer_starttls(false);
-    let entry_clear = entry_for(&options.domain, sim_clear.port(), Security::Starttls);
-    let optional = plan_text(&entry_clear, RELAY_PASSWORD).replace("\"startTls\":\"require\"", "\"startTls\":\"optional\"");
-    let (taken, said) = apply_text(&server, &optional);
-    v.say(taken, "the plan with STARTTLS as optional is taken");
-    if !taken {
-        v.show("what the tool said", &said);
-    }
-    server.clear_queue();
-    server.send_outside(&address, &password);
-    wait_until(45, || sim_clear.events().iter().any(|e| matches!(e, Seen::Data(_))));
-    std::thread::sleep(Duration::from_secs(4));
-    let events = sim_clear.events();
+    let (sim_clear, events, said) = send_in_the_clear(&server, &options.domain, &address, &password);
+    v.say(said.is_none(), "the plan with STARTTLS as optional is taken");
     v.show("what the relay saw", &format!("{events:?}"));
     v.say(events.iter().any(|e| matches!(e, Seen::Data(_))) && !events.iter().any(|e| matches!(e, Seen::StartTls)), "the message went to the relay in the clear, as the plan allowed");
     kept.push(sim_clear);
+
+    // ---- 2g. the same, with the log at debug level: this is where the server names a delivery without TLS ----
+    println!("--- 2g. the log at debug level names a delivery without TLS");
+    let set_level = |level: &str| {
+        let body = format!(
+            "ID=$(cli query Tracer --json 2>&1 | grep -o '\"id\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4)\ncli update Tracer \"$ID\" --field level={level} 2>&1\ncli create Action/ReloadSettings --json '{{}}' 2>&1\n"
+        );
+        server.cli(&body, 60)
+    };
+    let (code, said) = set_level("debug");
+    v.say(code == 0, "the level of the log is set to debug and the settings are reloaded");
+    v.show("what the tool said", &said);
+    let (sim_debug, events, _) = send_in_the_clear(&server, &options.domain, &address, &password);
+    v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "a second message went to the relay in the clear");
+    kept.push(sim_debug);
+    let unavailable = "grep -c '(delivery.start-tls-unavailable)'";
+    let count_line = format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | {unavailable} || true\n");
+    let mut seen_unavailable = server.run(&count_line, 60).1.trim().parse::<u32>().unwrap_or(0);
+    if seen_unavailable == 0 {
+        println!("NOTE the log level is not taken from a reload; the service is started again once");
+        let _ = server.run(&format!("{PRELUDE}$SUDO systemctl restart stalwart.service; sleep 6\n"), 90);
+        let (sim_again, events, _) = send_in_the_clear(&server, &options.domain, &address, &password);
+        v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "a third message went to the relay in the clear");
+        kept.push(sim_again);
+        seen_unavailable = server.run(&count_line, 60).1.trim().parse::<u32>().unwrap_or(0);
+    }
+    v.say(seen_unavailable >= 1, format!("the log names the delivery without TLS ({seen_unavailable} lines of delivery.start-tls-unavailable)"));
+    let (_, line) = server.run(&format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep '(delivery.start-tls-unavailable)' | cut -c1-700 | tail -n 2\n"), 60);
+    v.show("the line as the server writes it", &line);
+    let (code, said) = set_level("info");
+    v.say(code == 0, "the level of the log is back at info");
+    v.show("what the tool said", &said);
 
     // ---- 3. switched off ----
     println!("--- 3. the relay is switched off");
