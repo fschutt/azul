@@ -578,6 +578,10 @@ struct SyncAnswer {
     /// The numbers the service holds the request bodies and the room to (`limits.rs`).
     #[serde(default)]
     limits: Option<serde_json::Value>,
+    /// The versions of the signed message text the service checks (`[2, 3]`); none for a service
+    /// from before version 3.
+    #[serde(default)]
+    message_texts: Vec<u8>,
     now: u64,
     members_rev: u64,
     #[serde(default)]
@@ -728,6 +732,10 @@ pub struct ChatRoom {
     last_record_ts: u64,
     /// The sizes the service holds a request to; the defaults until its answer lists its own.
     limits: ServiceLimits,
+    /// Whether the service lists version 3 of the signed message text (`message_texts` in its
+    /// sync answer): then a message is signed over the SHA-384 text (CRYPTO-D1-7). Until it does,
+    /// a message is signed over the text of version 2, which every service reads.
+    message_v3: bool,
     /// A notice for a request this device did not send because the service would refuse it (too
     /// many members, a body past its limit): shown with the next answer.
     pending_problem: Option<Text>,
@@ -798,6 +806,7 @@ impl ChatRoom {
             clock_offset: 0,
             last_record_ts: 0,
             limits: ServiceLimits::default(),
+            message_v3: false,
             pending_problem: None,
             key_blocked: false,
         }
@@ -1541,7 +1550,12 @@ impl ChatRoom {
         };
         let body = crypto::seal_entry(key, &self.room, &out.id, me.device(), &entry).ok()?;
         let sig = if me.is_v2() {
-            me.sign_text(&strong::message_input(&self.room, &out.id, key.id(), &body))
+            let text = if self.message_v3 {
+                strong::message_input_v3(&self.room, &out.id, key.id(), &body)
+            } else {
+                strong::message_input(&self.room, &out.id, key.id(), &body)
+            };
+            me.sign_text(&text)
         } else {
             me.sign(&crypto::message_input(&self.room, &out.id, key.id(), &body))
         };
@@ -1842,6 +1856,7 @@ impl ChatRoom {
         if !self.take_room(&answer.room, changes) {
             return;
         }
+        self.message_v3 = answer.message_texts.contains(&3);
         if let Some(view) = &answer.limits {
             let limits = ServiceLimits::default().with_view(view);
             if limits != self.limits {
@@ -2249,12 +2264,17 @@ impl ChatRoom {
         }
         let signed = match self.known.get(&m.sender) {
             Some(sender) => {
-                let text = if sender.sig_pk.is_empty() {
-                    crypto::message_input(&self.room, &m.id, &m.key_id, &m.body)
+                if sender.sig_pk.is_empty() {
+                    let text = crypto::message_input(&self.room, &m.id, &m.key_id, &m.body);
+                    crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &text)
                 } else {
-                    strong::message_input(&self.room, &m.id, &m.key_id, &m.body)
-                };
-                crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &text)
+                    // Version 3 of the text first, then version 2: both are read, always.
+                    let v3 = strong::message_input_v3(&self.room, &m.id, &m.key_id, &m.body);
+                    crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &v3) || {
+                        let v2 = strong::message_input(&self.room, &m.id, &m.key_id, &m.body);
+                        crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &v2)
+                    }
+                }
             }
             // Its sender's record is not read yet. A bare signature is checked now. A set needs
             // the keys of the record: the message waits for it below and is checked then.
@@ -2394,6 +2414,10 @@ mod chatroom_sample_test;
 #[cfg(test)]
 #[path = "chatroom_key_job_test.rs"]
 mod chatroom_key_job_test;
+
+#[cfg(test)]
+#[path = "chatroom_message_v3_test.rs"]
+mod chatroom_message_v3_test;
 
 #[cfg(test)]
 #[path = "chatroom_v2_test.rs"]

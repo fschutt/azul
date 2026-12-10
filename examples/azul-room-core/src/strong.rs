@@ -315,11 +315,20 @@ pub fn key_input(room: &str, key_id: &str, epoch: u64, members: &[String]) -> St
     format!("azmeet/v2/key\n{room}\n{key_id}\n{epoch}\n{}", sorted.join(","))
 }
 
-/// A message's signed text: its id, its key and the hash of its base64 body. The service
-/// recomputes the SHA-256 in hex, so it stays.
+/// A message's signed text of version 2: its id, its key and the SHA-256 of its base64 body in
+/// hex. Every device reads it. A device writes it only to a service that does not list version 3
+/// in its answers (`message_texts`).
 #[must_use]
 pub fn message_input(room: &str, id: &str, key_id: &str, body: &str) -> String {
     format!("azmeet/v2/msg\n{room}\n{id}\n{key_id}\n{}", hex(&azul_crypto::compat::sha256(body.as_bytes())))
+}
+
+/// A message's signed text of version 3 (CRYPTO-D1-7): the same, with the SHA-384 `Id` digest of
+/// the base64 body in hex. The service recomputes the digest and checks the Ed25519 part over
+/// this text when its answers list version 3.
+#[must_use]
+pub fn message_input_v3(room: &str, id: &str, key_id: &str, body: &str) -> String {
+    format!("azmeet/v3/msg\n{room}\n{id}\n{key_id}\n{}", hex(&hash_role(HashRole::Id, body.as_bytes()).bytes))
 }
 
 /// An iroh announcement's signed text: the endpoint and its ticket.
@@ -337,3 +346,6 @@ pub fn seal_context(room: &str, key_id: &str, epoch: u64, sender: &str, recipien
 #[cfg(test)]
 #[path = "strong_test.rs"]
 mod strong_test;
+#[cfg(test)]
+#[path = "strong_message_test.rs"]
+mod strong_message_test;
