@@ -3138,17 +3138,18 @@ impl DisplayListItem {
                     widths: w1,
                     colors: c1,
                     styles: s1,
-                    ..
+                    border_radius: r1,
                 },
                 Self::Border {
                     bounds: b2,
                     widths: w2,
                     colors: c2,
                     styles: s2,
-                    ..
+                    border_radius: r2,
                 },
             ) => {
                 b1 == b2
+                    && r1 == r2
                     && w1.top == w2.top
                     && w1.right == w2.right
                     && w1.bottom == w2.bottom
@@ -3273,7 +3274,12 @@ impl DisplayListItem {
                     ..
                 },
             ) => b1 == b2 && c1 == c2,
-            (Self::PushClip { bounds: b1, .. }, Self::PushClip { bounds: b2, .. }) => b1 == b2,
+            // The corners of a clip are what it clips: a box whose radius changed shows the
+            // content at its corners in another shape.
+            (
+                Self::PushClip { bounds: b1, border_radius: r1 },
+                Self::PushClip { bounds: b2, border_radius: r2 },
+            ) => b1 == b2 && r1 == r2,
             (
                 Self::PushScrollFrame {
                     clip_bounds: b1,

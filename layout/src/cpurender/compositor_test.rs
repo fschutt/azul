@@ -609,3 +609,273 @@ mod a_changed_window_matched_item_by_item {
         assert!(touches(&damage, rect(40.0, 40.0, 10.0, 10.0)), "{damage:?}");
     }
 }
+
+/// A box whose corners alone changed. The border and the clip of a box did not compare their
+/// corners, so a changed `border-radius` was damaged by the fill of the box alone. A box with no
+/// fill kept its old corners, and so did the content under a clip whose corners reach past those
+/// of the fill.
+mod a_box_whose_corners_changed {
+    use azul_css::{
+        css::CssPropertyValue,
+        props::{
+            basic::{color::ColorU, pixel::PixelValue},
+            style as s,
+        },
+    };
+
+    use super::*;
+    use crate::solver3::display_list::{
+        BorderRadius, DisplayList, DisplayListItem, StyleBorderColors, StyleBorderStyles,
+        StyleBorderWidths, WindowLogicalRect,
+    };
+
+    fn list(items: Vec<DisplayListItem>) -> DisplayList {
+        DisplayList { items, ..Default::default() }
+    }
+
+    fn round(radius: f32) -> BorderRadius {
+        BorderRadius { top_left: radius, top_right: radius, bottom_left: radius, bottom_right: radius }
+    }
+
+    fn clip(r: LogicalRect, radius: f32) -> DisplayListItem {
+        DisplayListItem::PushClip { bounds: WindowLogicalRect(r), border_radius: round(radius) }
+    }
+
+    /// A solid black border of 4 px around `r`, `radius` px at every corner.
+    fn ring(r: LogicalRect, radius: f32) -> DisplayListItem {
+        let (inner, black, solid) =
+            (PixelValue::px(4.0), ColorU { r: 0, g: 0, b: 0, a: 255 }, s::BorderStyle::Solid);
+        let radius = PixelValue::px(radius);
+        DisplayListItem::Border {
+            bounds: WindowLogicalRect(r),
+            widths: StyleBorderWidths {
+                top: Some(CssPropertyValue::Exact(s::LayoutBorderTopWidth { inner })),
+                right: Some(CssPropertyValue::Exact(s::LayoutBorderRightWidth { inner })),
+                bottom: Some(CssPropertyValue::Exact(s::LayoutBorderBottomWidth { inner })),
+                left: Some(CssPropertyValue::Exact(s::LayoutBorderLeftWidth { inner })),
+            },
+            colors: StyleBorderColors {
+                top: Some(CssPropertyValue::Exact(s::StyleBorderTopColor { inner: black })),
+                right: Some(CssPropertyValue::Exact(s::StyleBorderRightColor { inner: black })),
+                bottom: Some(CssPropertyValue::Exact(s::StyleBorderBottomColor { inner: black })),
+                left: Some(CssPropertyValue::Exact(s::StyleBorderLeftColor { inner: black })),
+            },
+            styles: StyleBorderStyles {
+                top: Some(CssPropertyValue::Exact(s::StyleBorderTopStyle { inner: solid })),
+                right: Some(CssPropertyValue::Exact(s::StyleBorderRightStyle { inner: solid })),
+                bottom: Some(CssPropertyValue::Exact(s::StyleBorderBottomStyle { inner: solid })),
+                left: Some(CssPropertyValue::Exact(s::StyleBorderLeftStyle { inner: solid })),
+            },
+            border_radius: s::StyleBorderRadius {
+                top_left: radius,
+                top_right: radius,
+                bottom_left: radius,
+                bottom_right: radius,
+            },
+        }
+    }
+
+    fn damage_of(old: &DisplayList, new: &DisplayList) -> Vec<LogicalRect> {
+        let at_rest = ScrollOffsetMap::new();
+        compute_display_list_damage_live(old, new, &at_rest, &at_rest, None, FrameValues::default())
+            .expect("a bounded patch")
+            .0
+    }
+
+    fn touches(damage: &[LogicalRect], r: LogicalRect) -> bool {
+        damage.iter().any(|d| {
+            d.origin.x < r.origin.x + r.size.width
+                && r.origin.x < d.origin.x + d.size.width
+                && d.origin.y < r.origin.y + r.size.height
+                && r.origin.y < d.origin.y + d.size.height
+        })
+    }
+
+    /// The four squares of side `side` in the corners of `r`.
+    fn corners(r: LogicalRect, side: f32) -> [LogicalRect; 4] {
+        let (x1, y1) = (r.origin.x + r.size.width - side, r.origin.y + r.size.height - side);
+        [
+            rect(r.origin.x, r.origin.y, side, side),
+            rect(x1, r.origin.y, side, side),
+            rect(r.origin.x, y1, side, side),
+            rect(x1, y1, side, side),
+        ]
+    }
+
+    /// The same visible clip with its corners rounded to 12 px is not the same item.
+    #[test]
+    fn a_clip_and_a_border_are_not_equal_when_their_corners_are_not() {
+        let b = rect(24.0, 24.0, 200.0, 40.0);
+        assert!(clip(b, 0.0).is_visually_equal(&clip(b, 0.0)));
+        assert!(!clip(b, 0.0).is_visually_equal(&clip(b, 12.0)));
+        assert!(ring(b, 0.0).is_visually_equal(&ring(b, 0.0)));
+        assert!(!ring(b, 0.0).is_visually_equal(&ring(b, 12.0)));
+    }
+
+    /// A clip that got 12 px corners: the content at its four corners is clipped in another
+    /// shape, and the rest of the content is where it was and as it was.
+    #[test]
+    fn a_clip_that_got_rounded_corners_damages_its_four_corners() {
+        let b = rect(24.0, 24.0, 200.0, 40.0);
+        let inside = DisplayListItem::Rect {
+            bounds: WindowLogicalRect(rect(24.0, 24.0, 200.0, 40.0)),
+            color: ColorU { r: 0, g: 0, b: 255, a: 255 },
+            border_radius: BorderRadius::default(),
+        };
+        let old = list(vec![clip(b, 0.0), inside.clone(), DisplayListItem::PopClip]);
+        let new = list(vec![clip(b, 12.0), inside, DisplayListItem::PopClip]);
+        let damage = damage_of(&old, &new);
+        for corner in corners(b, 12.0) {
+            assert!(
+                damage.iter().any(|d| {
+                    d.origin.x <= corner.origin.x
+                        && d.origin.y <= corner.origin.y
+                        && d.origin.x + d.size.width >= corner.origin.x + corner.size.width
+                        && d.origin.y + d.size.height >= corner.origin.y + corner.size.height
+                }),
+                "corner {corner:?} not covered by {damage:?}"
+            );
+        }
+        // Not the middle of the box.
+        assert!(!touches(&damage, rect(60.0, 30.0, 120.0, 28.0)), "{damage:?}");
+    }
+
+    /// A border that got 12 px corners: the ring differs in the four corners only.
+    #[test]
+    fn a_border_that_got_rounded_corners_damages_its_four_corners() {
+        let b = rect(20.0, 20.0, 208.0, 48.0);
+        let old = list(vec![ring(b, 0.0)]);
+        let new = list(vec![ring(b, 12.0)]);
+        let damage = damage_of(&old, &new);
+        for corner in corners(b, 12.0) {
+            assert!(touches(&damage, corner), "corner {corner:?} not touched by {damage:?}");
+        }
+        assert!(!touches(&damage, rect(60.0, 20.0, 120.0, 4.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(60.0, 64.0, 120.0, 4.0)), "{damage:?}");
+    }
+
+    /// The same border and the same clip are not damaged.
+    #[test]
+    fn the_same_corners_are_not_damaged() {
+        let b = rect(20.0, 20.0, 208.0, 48.0);
+        let old = list(vec![clip(b, 12.0), ring(b, 12.0), DisplayListItem::PopClip]);
+        let new = list(vec![clip(b, 12.0), ring(b, 12.0), DisplayListItem::PopClip]);
+        assert!(damage_of(&old, &new).is_empty());
+    }
+}
+
+/// A run of text of which some glyphs changed. The damage is the changed glyphs, from the first of
+/// them to the glyph that is the same again, or to the end of the run, and room on each side.
+mod a_run_of_text_with_some_glyphs_changed {
+    use azul_core::ui_solver::GlyphInstance;
+    use azul_css::props::basic::color::ColorU;
+
+    use super::*;
+    use crate::{
+        solver3::display_list::{DisplayList, DisplayListItem},
+        text3::cache::FontHash,
+    };
+
+    /// Glyphs 16 px apart from `x`, as a run of 16 px text lays them out (the pen position of a
+    /// glyph is all the item says of it; its advance is the distance to the next).
+    fn run(x: f32, ids: &[u32]) -> DisplayListItem {
+        let line = rect(0.0, 0.0, 400.0, 100.0);
+        DisplayListItem::Text {
+            glyphs: ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| GlyphInstance {
+                    index: *id,
+                    point: LogicalPosition { x: x + 16.0 * i as f32, y: 40.0 },
+                    size: LogicalSize::zero(),
+                })
+                .collect(),
+            font_hash: FontHash::from_hash(1),
+            font_size_px: 16.0,
+            color: ColorU { r: 0, g: 0, b: 0, a: 255 },
+            clip_rect: line.into(),
+            line_box: line.into(),
+            source_node_index: None,
+        }
+    }
+
+    fn damage_of(old: DisplayListItem, new: DisplayListItem) -> Vec<LogicalRect> {
+        let list = |item| DisplayList { items: vec![item], ..Default::default() };
+        let at_rest = ScrollOffsetMap::new();
+        compute_display_list_damage_live(
+            &list(old),
+            &list(new),
+            &at_rest,
+            &at_rest,
+            None,
+            FrameValues::default(),
+        )
+        .expect("a bounded patch")
+        .0
+    }
+
+    fn touches(damage: &[LogicalRect], r: LogicalRect) -> bool {
+        damage.iter().any(|d| {
+            d.origin.x < r.origin.x + r.size.width
+                && r.origin.x < d.origin.x + d.size.width
+                && d.origin.y < r.origin.y + r.size.height
+                && r.origin.y < d.origin.y + d.size.height
+        })
+    }
+
+    fn covers(damage: &[LogicalRect], r: LogicalRect) -> bool {
+        damage.iter().any(|d| {
+            d.origin.x <= r.origin.x
+                && d.origin.y <= r.origin.y
+                && d.origin.x + d.size.width >= r.origin.x + r.size.width
+                && d.origin.y + d.size.height >= r.origin.y + r.size.height
+        })
+    }
+
+    /// The last glyph of "Hello" is replaced. Its ink is the 16 px after its pen position: the
+    /// damage reaches the end of the run, not only the pen position and the room beside it.
+    #[test]
+    fn the_last_glyph_changed_is_damaged_to_the_end_of_its_advance() {
+        let old = run(20.0, &[1, 2, 3, 3, 4]);
+        let new = run(20.0, &[1, 2, 3, 3, 5]);
+        let damage = damage_of(old, new);
+        // The glyph stands at 84 .. 100, from the baseline at 40 up by the size of the font.
+        assert!(covers(&damage, rect(84.0, 28.0, 16.0, 12.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(20.0, 28.0, 32.0, 12.0)), "{damage:?}");
+    }
+
+    /// A glyph in the middle is replaced by one of the same width. The glyphs before and after it
+    /// are the same pixels, so they are not damaged, and the glyph itself is, to its advance.
+    #[test]
+    fn a_glyph_in_the_middle_is_damaged_between_its_neighbours() {
+        let old = run(20.0, &[1, 2, 3, 4, 5]);
+        let new = run(20.0, &[1, 2, 9, 4, 5]);
+        let damage = damage_of(old, new);
+        assert!(covers(&damage, rect(52.0, 28.0, 16.0, 12.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(20.0, 28.0, 16.0, 12.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(84.0, 28.0, 16.0, 12.0)), "{damage:?}");
+    }
+
+    /// The whole run moved, as a `text-align` does: it is damaged where it was and where it is,
+    /// each to the end of its last glyph.
+    #[test]
+    fn a_run_that_moved_is_damaged_where_it_was_and_where_it_is() {
+        let old = run(20.0, &[1, 2, 3, 3, 4]);
+        let new = run(220.0, &[1, 2, 3, 3, 4]);
+        let damage = damage_of(old, new);
+        assert!(covers(&damage, rect(84.0, 28.0, 16.0, 12.0)), "{damage:?}");
+        assert!(covers(&damage, rect(284.0, 28.0, 16.0, 12.0)), "{damage:?}");
+        assert!(covers(&damage, rect(20.0, 28.0, 16.0, 12.0)), "{damage:?}");
+        assert!(covers(&damage, rect(220.0, 28.0, 16.0, 12.0)), "{damage:?}");
+    }
+
+    /// A glyph typed at the end: nothing of the old run is damaged but the end of it.
+    #[test]
+    fn a_glyph_added_at_the_end_damages_the_place_it_takes() {
+        let old = run(20.0, &[1, 2, 3]);
+        let new = run(20.0, &[1, 2, 3, 4]);
+        let damage = damage_of(old, new);
+        assert!(covers(&damage, rect(68.0, 28.0, 16.0, 12.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(20.0, 28.0, 16.0, 12.0)), "{damage:?}");
+    }
+}

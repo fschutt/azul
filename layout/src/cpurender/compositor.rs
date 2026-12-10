@@ -6516,6 +6516,17 @@ fn compute_display_list_damage_impl(
                     // pushed down by a ribbon damaged its clip whole.
                     let blitted =
                         hint.is_some_and(|h| items_equal_translated(old_item, new_item, h.delta));
+                    // The same clip with other corners: what it clips changes in the squares at
+                    // its corners (the rounded corners are painted back over the content in
+                    // boxes of the radius, `RoundedClip`), and nowhere else.
+                    if !blitted && only_the_corners_differ(old_item, new_item) {
+                        let (old_radii, new_radii) = (radii_of(obr), radii_of(nbr));
+                        damage.extend(corner_squares(ob.0, acc_old, old_radii, new_radii));
+                        if acc_old != acc_new {
+                            damage.extend(corner_squares(nb.0, acc_new, old_radii, new_radii));
+                        }
+                        continue;
+                    }
                     if obr == nbr && (same_origin || obr.is_zero()) && !blitted {
                         let at = |r: LogicalRect, acc: (f32, f32)| LogicalRect {
                             origin: LogicalPosition {
@@ -6557,6 +6568,16 @@ fn compute_display_list_damage_impl(
             {
                 let blitted =
                     hint.is_some_and(|h| items_equal_translated(old_item, new_item, h.delta));
+                // The same border with other corners: the ring differs in the squares at the
+                // corners only.
+                if refine && !dragged && !blitted && only_the_corners_differ(old_item, new_item) {
+                    let (old_radii, new_radii) = (style_radii_of(obr, ob.0), style_radii_of(nbr, nb.0));
+                    damage.extend(corner_squares(ob.0, acc_old, old_radii, new_radii));
+                    if acc_old != acc_new {
+                        damage.extend(corner_squares(nb.0, acc_new, old_radii, new_radii));
+                    }
+                    continue;
+                }
                 if refine && !dragged && !blitted && radius_is_zero(obr) && radius_is_zero(nbr) {
                     let at = |r: LogicalRect, acc: (f32, f32)| LogicalRect {
                         origin: LogicalPosition {
@@ -6651,33 +6672,10 @@ fn compute_display_list_damage_impl(
                         && near(ob.0.size.width, nb.0.size.width)
                         && near(ob.0.size.height, nb.0.size.height)
                     {
-                        let corner_squares = |r: LogicalRect, acc: (f32, f32)| {
-                            let side = |a: f32, b: f32| a.max(b).max(0.0) + 1.0;
-                            let sides = [
-                                (side(obr.top_left, nbr.top_left), false, false),
-                                (side(obr.top_right, nbr.top_right), true, false),
-                                (side(obr.bottom_left, nbr.bottom_left), false, true),
-                                (side(obr.bottom_right, nbr.bottom_right), true, true),
-                            ];
-                            let r = LogicalRect {
-                                origin: LogicalPosition { x: r.origin.x - acc.0, y: r.origin.y - acc.1 },
-                                size: r.size,
-                            };
-                            sides.into_iter().map(move |(side, right, bottom)| {
-                                let side_w = side.min(r.size.width);
-                                let side_h = side.min(r.size.height);
-                                LogicalRect {
-                                    origin: LogicalPosition {
-                                        x: if right { r.origin.x + r.size.width - side_w } else { r.origin.x },
-                                        y: if bottom { r.origin.y + r.size.height - side_h } else { r.origin.y },
-                                    },
-                                    size: LogicalSize { width: side_w, height: side_h },
-                                }
-                            })
-                        };
-                        damage.extend(corner_squares(ob.0, acc_old));
+                        let (old_radii, new_radii) = (radii_of(obr), radii_of(nbr));
+                        damage.extend(corner_squares(ob.0, acc_old, old_radii, new_radii));
                         if acc_old != acc_new {
-                            damage.extend(corner_squares(nb.0, acc_new));
+                            damage.extend(corner_squares(nb.0, acc_new, old_radii, new_radii));
                         }
                         continue;
                     }
@@ -6904,29 +6902,34 @@ fn compute_display_list_damage_impl(
                         &old_glyphs[prefix..old_glyphs.len() - suffix],
                         &new_glyphs[prefix..new_glyphs.len() - suffix],
                     );
-                    if alike && !(old_changed.is_empty() && new_changed.is_empty()) {
+                    if alike
+                        && !(old_changed.is_empty() && new_changed.is_empty())
+                        && old_glyphs.windows(2).all(|pair| pair[0].point.x <= pair[1].point.x)
+                        && new_glyphs.windows(2).all(|pair| pair[0].point.x <= pair[1].point.x)
+                    {
                         // Room for what hangs past the advance of a glyph (italics, an `f`
                         // over its neighbour) and for the fringe of the filter.
                         let room = (0.5 * *new_size).max(0.0) + 2.0;
-                        let columns = |glyphs: &[azul_core::ui_solver::GlyphInstance]| {
-                            glyphs.iter().fold(None, |span: Option<(f32, f32)>, g| {
-                                let (x0, x1) = (g.point.x, g.point.x + g.size.width);
-                                Some(span.map_or((x0, x1), |(a, b)| (a.min(x0), b.max(x1))))
-                            })
-                        };
+                        // A glyph is placed by its pen position, and its advance is the next
+                        // glyph's, so the changed glyphs reach from the first of them to the first
+                        // glyph that is the same again, or to the end of the ink of the run when
+                        // none is.
                         let band = |list: &DisplayList, glyphs: &[azul_core::ui_solver::GlyphInstance], acc: (f32, f32)| {
                             let ink = list.visual_bounds_of(idx)?;
-                            let (x0, x1) = columns(glyphs)?;
-                            let x0 = (x0 - room).max(ink.origin.x - 1.0);
-                            let x1 = (x1 + room).min(ink.origin.x + ink.size.width + 1.0);
+                            let changed = &glyphs[prefix..glyphs.len() - suffix];
+                            let ink_end = ink.origin.x + ink.size.width;
+                            let from = changed.first()?.point.x;
+                            let to = glyphs.get(glyphs.len() - suffix).map_or(ink_end, |next| next.point.x);
+                            let x0 = (from - room).max(ink.origin.x - 1.0);
+                            let x1 = (to + room).min(ink_end + 1.0);
                             (x1 > x0).then(|| LogicalRect {
                                 origin: LogicalPosition { x: x0 - acc.0, y: ink.origin.y - 1.0 - acc.1 },
                                 size: LogicalSize { width: x1 - x0, height: ink.size.height + 2.0 },
                             })
                         };
                         // Both ends or neither: a run whose columns cannot be read is damaged whole below.
-                        let old_band = if old_changed.is_empty() { Some(None) } else { band(old, old_changed, acc_old).map(Some) };
-                        let new_band = if new_changed.is_empty() { Some(None) } else { band(new, new_changed, acc_new).map(Some) };
+                        let old_band = if old_changed.is_empty() { Some(None) } else { band(old, old_glyphs, acc_old).map(Some) };
+                        let new_band = if new_changed.is_empty() { Some(None) } else { band(new, new_glyphs, acc_new).map(Some) };
                         if let (Some(old_band), Some(new_band)) = (old_band, new_band) {
                             damage.extend(old_band);
                             damage.extend(new_band);
@@ -7010,6 +7013,91 @@ fn compute_display_list_damage_impl(
     cut_to_the_frame(&mut damage, values);
     coalesce_damage_rects(&mut damage);
     Some((damage, moved_union))
+}
+
+/// The corner radii of a rounded box as `(across, down)` per corner: top left, top right, bottom
+/// left, bottom right.
+fn radii_of(r: &crate::solver3::display_list::BorderRadius) -> [(f32, f32); 4] {
+    [
+        (r.top_left, r.top_left),
+        (r.top_right, r.top_right),
+        (r.bottom_left, r.bottom_left),
+        (r.bottom_right, r.bottom_right),
+    ]
+}
+
+/// The radii of a border as [`radii_of`]: a percentage is of the width across and of the height
+/// down, as the border is drawn.
+fn style_radii_of(
+    r: &azul_css::props::style::border_radius::StyleBorderRadius,
+    bounds: LogicalRect,
+) -> [(f32, f32); 4] {
+    use azul_css::props::basic::pixel::DEFAULT_FONT_SIZE;
+    let px = |v: &azul_css::props::basic::pixel::PixelValue| {
+        (
+            v.to_pixels_internal(bounds.size.width, DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE),
+            v.to_pixels_internal(bounds.size.height, DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE),
+        )
+    };
+    [px(&r.top_left), px(&r.top_right), px(&r.bottom_left), px(&r.bottom_right)]
+}
+
+/// The squares at the four corners of the box `r` (moved by what scrolls it, `acc`): where the
+/// pixels of a box differ when only its corners do. Each is as large as the larger of the
+/// two radii of its corner, and two pixels more for the edge of the curve and the rounding of the
+/// painter to whole device pixels.
+fn corner_squares(
+    r: LogicalRect,
+    acc: (f32, f32),
+    old: [(f32, f32); 4],
+    new: [(f32, f32); 4],
+) -> Vec<LogicalRect> {
+    let r = LogicalRect {
+        origin: LogicalPosition { x: r.origin.x - acc.0, y: r.origin.y - acc.1 },
+        size: r.size,
+    };
+    let reach = |a: f32, b: f32| a.max(b).max(0.0) + 2.0;
+    (0..4)
+        .map(|corner| {
+            let (right, bottom) = (corner % 2 == 1, corner >= 2);
+            let width = reach(old[corner].0, new[corner].0).min(r.size.width);
+            let height = reach(old[corner].1, new[corner].1).min(r.size.height);
+            LogicalRect {
+                origin: LogicalPosition {
+                    x: if right { r.origin.x + r.size.width - width } else { r.origin.x },
+                    y: if bottom { r.origin.y + r.size.height - height } else { r.origin.y },
+                },
+                size: LogicalSize { width, height },
+            }
+        })
+        .collect()
+}
+
+/// Whether two borders or two clips are the same in everything but the radii of their corners.
+fn only_the_corners_differ(old: &DisplayListItem, new: &DisplayListItem) -> bool {
+    match (old, new) {
+        (
+            DisplayListItem::Border { border_radius: a, .. },
+            DisplayListItem::Border { border_radius: b, .. },
+        ) if a != b => {
+            let mut rounded_alike = old.clone();
+            if let DisplayListItem::Border { border_radius, .. } = &mut rounded_alike {
+                *border_radius = *b;
+            }
+            rounded_alike.is_visually_equal(new)
+        }
+        (
+            DisplayListItem::PushClip { border_radius: a, .. },
+            DisplayListItem::PushClip { border_radius: b, .. },
+        ) if a != b => {
+            let mut rounded_alike = old.clone();
+            if let DisplayListItem::PushClip { border_radius, .. } = &mut rounded_alike {
+                *border_radius = *b;
+            }
+            rounded_alike.is_visually_equal(new)
+        }
+        _ => false,
+    }
 }
 
 /// Whether every corner of a border is square.
