@@ -349,3 +349,24 @@ fn the_two_templates_that_are_no_product_pages_carry_the_markers_of_their_produc
     assert!(ui.find(&hero_devices::marker("ui")).unwrap() < hero_end, "the picture is in the top band of /ui");
     assert!(ui.find("ui-hero-side").unwrap() < ui.find(&hero_devices::marker("ui")).unwrap(), "the picture of /ui is in its right column");
 }
+
+#[test]
+fn the_top_band_of_the_ui_framework_has_get_started_and_browse_widgets_and_no_api_docs_button() {
+    let ui = include_str!("../../templates/index.template.html");
+    let buttons = buttons_of(ui);
+    assert_eq!(
+        buttons,
+        vec![
+            "<a href=\"/ui/guide\" class=\"btn btn-primary btn-hero-primary\">Get started</a>".to_string(),
+            "<a href=\"/ui/widgets\" class=\"btn btn-secondary btn-hero-secondary\">Browse Widgets</a>".to_string(),
+        ]
+    );
+    let band = &ui[..ui.find("</section>").unwrap()];
+    assert!(!band.contains("API docs →") && !band.contains("API Docs"), "the button to the API is gone from the band");
+    // the button leads to the page of the widgets that the site map lists
+    let map = crate::docgen::site_map::SiteMap::embedded();
+    assert!(map.product("ui").unwrap().pages().any(|p| p.id == "widgets" && p.href == "/ui/widgets"));
+    // the closing band of /ui takes the same two buttons and has no line
+    let band = band_for("ui", ui);
+    assert!(band.contains("Browse Widgets") && band.contains("Get started") && !band.contains("<h2"), "{band}");
+}
