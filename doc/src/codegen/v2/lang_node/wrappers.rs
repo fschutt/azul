@@ -1213,7 +1213,8 @@ fn emit_node_from_list(b: &mut CodeBuilder, s: &StructDef, class: &str, ir: &Cod
 /// Java/Kotlin/C#/Ruby/Lua Vec-iterator clone-via-_clone fix):
 ///
 ///   - Primitive element (`u8`/`i32`/`f64`/...): `buf[i]` is a JS Number — value-decoded by koffi,
-///     fully independent.
+///     fully independent. `buf` is the array `koffi.decode(ptr, <type>, len)` reads out of the Vec's
+///     `void *` buffer.
 ///   - Wrapper-class element with `_deepCopy`: clone each element via
 ///     `lib.Az<Elem>_deepCopy(buf[i])`, wrap in `new <Elem>(__cloned)`. Safe past the Vec being
 ///     closed.
@@ -1277,8 +1278,13 @@ fn emit_node_iterator_if_vec(b: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR)
     b.line("*[Symbol.iterator]() {");
     b.indent();
     b.line("if (this._ptr == null) return;");
-    b.line("const buf = this._ptr.ptr;");
     b.line("const n = Number(this._ptr.len);");
+    b.line("if (n === 0) return;");
+    // The `ptr` field is an opaque `void *`: the elements are read out of native memory by type.
+    b.line(&format!(
+        "const buf = koffi.decode(this._ptr.ptr, '{}', n);",
+        map_type_to_koffi(&elem_ty, ir)
+    ));
     b.line("for (let i = 0; i < n; i++) {");
     b.indent();
     match (is_primitive, has_clone, wrapper_class) {

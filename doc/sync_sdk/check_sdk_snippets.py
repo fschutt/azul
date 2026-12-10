@@ -169,12 +169,13 @@ def judge(case, proc):
     """None when a run did what its use case says; else the lines that show what it did.
 
     A program prints a line that starts with `sync error` when a call failed; only `resolve_conflict`
-    may, because a folder with no conflict has none to settle."""
+    may, and it may also exit with an error, because a folder with no conflict has none to settle."""
     out = proc.stdout + proc.stderr
     want = EXPECTED if case == REAL else CASE_OUT.get(case, ())
     missing = [w for w in want if w not in out]
     failed_call = "sync error" in out and case != NO_CONFLICT
-    if proc.returncode == 0 and not missing and not failed_call:
+    answered = case == NO_CONFLICT and "has no conflict to answer" in out
+    if (proc.returncode == 0 or answered) and not missing and not failed_call:
         return None
     lines = out.splitlines()
     shown = lines if len(lines) <= 16 else lines[:8] + ["..."] + lines[-8:]
@@ -504,7 +505,7 @@ def check_csharp(ctx):
     if ctx.lib:
         bad = {}
         run_judged("csharp", files,
-                   lambda case, path: ["dotnet", "run", "--no-build", "-c", "Release", "--", case],
+                   lambda case, path: ["dotnet", "run", "--no-build", "-c", "Release", "--project", proj, "--", case],
                    lib_env(ctx), bad)
         if bad:
             fail_by_case("csharp", bad, len(files), "")

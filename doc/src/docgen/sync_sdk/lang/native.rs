@@ -1234,10 +1234,10 @@ fn hs_steps(c: &mut Code, steps: &[Stmt], in_except: bool, types: &[(String, Str
                 c.line(&format!("{var} <- ExceptT ({})", hs_call(call)));
             }
             Stmt::Let { var, call } => c.line(&format!("{var} <- {}", lift(hs_call(call)))),
-            Stmt::Do { call } if in_except => {
+            Stmt::Do { call } if in_except && call.fallible => {
                 c.line(&format!("ExceptT ({})", hs_call(call)));
             }
-            Stmt::Do { call } => c.line(&hs_call(call)),
+            Stmt::Do { call } => c.line(&lift(hs_call(call))),
             Stmt::Each { item, list, elem, body } => {
                 let list_name = format!("{list}List");
                 c.line(&format!(
