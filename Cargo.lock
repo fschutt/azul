@@ -2446,6 +2446,7 @@ dependencies = [
  "base64 0.22.1",
  "microdns 0.2.1",
  "russh",
+ "rustls",
  "serde_json",
  "tokio",
 ]
