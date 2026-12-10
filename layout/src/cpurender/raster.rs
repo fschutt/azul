@@ -5925,6 +5925,21 @@ pub fn render_single_item(
             let grayscale = inside_isolated_transform(mask_stack)
                 || inside_blended_group(mask_stack)
                 || run.is_some_and(|run| !backdrop_is_opaque(pixmap, run));
+            // BISECT-TEMP: which way a run is drawn (AZ_TEXT_DEBUG=1).
+            if std::env::var_os("AZ_TEXT_DEBUG").is_some() {
+                eprintln!(
+                    "[text] pixmap={}x{} run={:?} clip={:?} gray={} isolated={} blended={} transparent_under={} masks={}",
+                    pixmap.width,
+                    pixmap.height,
+                    run.map(|r| (r.x, r.y, r.width, r.height)),
+                    clip.map(|r| (r.x, r.y, r.width, r.height)),
+                    grayscale,
+                    inside_isolated_transform(mask_stack),
+                    inside_blended_group(mask_stack),
+                    run.is_some_and(|run| !backdrop_is_opaque(pixmap, run)),
+                    mask_stack.len()
+                );
+            }
             // The display list's uniform background is a HINT from the
             // ancestors (`compute_uniform_text_bg`: the first one painting an
             // opaque colour) - but a layer painted between that ancestor and

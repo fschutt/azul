@@ -1563,3 +1563,63 @@ mod a_changed_window_told_apart_by_what_is_painted {
         assert!(!touches(&damage, rect(20.0, 20.0, 50.0, 50.0)), "{damage:?}");
     }
 }
+
+/// A reference frame whose key is new in the live values: a transform put on a box that had none.
+/// The list is rebuilt with the frame in it and with the matrix of the rule, so the live value is
+/// that matrix and the frame moved from nowhere. What it paints is the item diff's.
+mod a_frame_whose_value_is_the_matrix_it_was_built_with {
+    use std::collections::HashMap;
+
+    use azul_core::{resources::TransformKey, transform::ComputedTransform3D};
+
+    use super::*;
+    use crate::solver3::display_list::{DisplayList, DisplayListItem, WindowLogicalRect};
+
+    fn translate(tx: f32, ty: f32) -> ComputedTransform3D {
+        let mut m = ComputedTransform3D::IDENTITY;
+        m.m[3][0] = tx;
+        m.m[3][1] = ty;
+        m
+    }
+
+    fn frame_built_with(built: ComputedTransform3D) -> DisplayList {
+        DisplayList {
+            items: vec![
+                DisplayListItem::PushReferenceFrame {
+                    transform_key: TransformKey { id: 3 },
+                    initial_transform: built,
+                    bounds: WindowLogicalRect(rect(0.0, 0.0, 50.0, 50.0)),
+                },
+                DisplayListItem::PopReferenceFrame,
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn damage(
+        list: &DisplayList,
+        old: HashMap<usize, ComputedTransform3D>,
+        new: HashMap<usize, ComputedTransform3D>,
+    ) -> GpuValueDamage {
+        let opacities = HashMap::new();
+        gpu_value_damage(list, &old, &opacities, &new, &opacities, &ScrollOffsetMap::new())
+    }
+
+    #[test]
+    fn a_value_equal_to_the_built_matrix_moved_nothing() {
+        let list = frame_built_with(translate(20.0, 0.0));
+        let new = HashMap::from([(3, translate(20.0, 0.0))]);
+        let d = damage(&list, HashMap::new(), new);
+        assert!(d.rects.is_empty(), "{:?}", d.rects);
+        assert!(!d.needs_full);
+    }
+
+    #[test]
+    fn a_value_other_than_the_built_matrix_damages_both_places() {
+        let list = frame_built_with(ComputedTransform3D::IDENTITY);
+        let new = HashMap::from([(3, translate(20.0, 0.0))]);
+        let d = damage(&list, HashMap::new(), new);
+        assert_eq!(d.rects.len(), 2, "{:?}", d.rects);
+        assert!(!d.needs_full);
+    }
+}

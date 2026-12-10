@@ -2990,7 +2990,10 @@ fn gpu_value_damage_of(
                     .get(&transform_key.id)
                     .copied()
                     .unwrap_or(*initial_transform);
-                if changed_t.contains(&transform_key.id) {
+                // A key that is new in the values (the frame is new in the list, or the value is
+                // the matrix the list was built with) paints the frame as it was painted: nothing
+                // moved. A frame that is in the new list only is the item diff's.
+                if changed_t.contains(&transform_key.id) && old_m != new_m {
                     // What the frame paints WITH the frames inside it moved by their
                     // matrices, as each frame painted them (A2-cpu-04): `None` is an inner
                     // perspective, unbounded.
@@ -4769,7 +4772,23 @@ pub fn translate_hint_for_patch(
     let py = m.dominant_delta.y * dpi_factor;
     let integral = (px - px.round()).abs() < 0.001 && (py - py.round()).abs() < 0.001;
     let moved_any = px.round().abs() >= 1.0 || py.round().abs() >= 1.0;
-    if integral && moved_any && can_reuse_previous_frame && !already_shifted {
+    // A blit carries the pixels of the movers and repaints the exceptions. Movers that lie wholly
+    // inside one exception carry nothing: what the blit moved is painted again over it, and its
+    // regions would be reported as changed on screen for no gain.
+    let inside_an_exception = |mover: &LogicalRect| {
+        m.exceptions.iter().any(|exception| {
+            exception.origin.x <= mover.origin.x + 0.5
+                && exception.origin.y <= mover.origin.y + 0.5
+                && exception.origin.x + exception.size.width + 0.5 >= mover.origin.x + mover.size.width
+                && exception.origin.y + exception.size.height + 0.5 >= mover.origin.y + mover.size.height
+        })
+    };
+    let carries_nothing = if m.mover_rects_old.is_empty() {
+        inside_an_exception(&m.moved_region_old)
+    } else {
+        m.mover_rects_old.iter().all(inside_an_exception)
+    };
+    if integral && moved_any && can_reuse_previous_frame && !already_shifted && !carries_nothing {
         Some((
             TranslateHint {
                 delta: (m.dominant_delta.x, m.dominant_delta.y),
@@ -8649,6 +8668,27 @@ mod translate_hint_contract {
             exceptions: Vec::new(),
             rider_rects_new: Vec::new(),
         }
+    }
+
+    /// Movers that lie wholly inside an exception carry no pixel the exception does not paint
+    /// again: the blit is refused, and the items are damaged as they are. A mover beside the
+    /// exception keeps it.
+    #[test]
+    fn a_blit_whose_movers_lie_inside_an_exception_is_refused() {
+        let mover = LogicalRect::new(LogicalPosition::new(0.0, 0.0), LogicalSize::new(100.0, 100.0));
+        let around = LogicalRect::new(LogicalPosition::new(0.0, 0.0), LogicalSize::new(100.0, 124.0));
+        let beside = LogicalRect::new(LogicalPosition::new(200.0, 0.0), LogicalSize::new(50.0, 50.0));
+        let mut covered = mv(0.0, 12.0);
+        covered.exceptions = vec![around];
+        assert!(translate_hint_for_patch(Some(&covered), 1.0, true, false, false).is_none());
+        let mut apart = mv(0.0, 12.0);
+        apart.exceptions = vec![beside];
+        assert!(translate_hint_for_patch(Some(&apart), 1.0, true, false, false).is_some());
+        // One mover inside the exception, another outside it: the second is carried.
+        let mut mixed = mv(0.0, 12.0);
+        mixed.mover_rects_old = vec![mover, beside];
+        mixed.exceptions = vec![around];
+        assert!(translate_hint_for_patch(Some(&mixed), 1.0, true, false, false).is_some());
     }
 
     /// A fractional physical delta must NOT blit: it would change every
