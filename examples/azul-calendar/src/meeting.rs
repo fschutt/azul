@@ -93,7 +93,7 @@ pub fn pending_meeting(server: &str, room_id: &str) -> Meeting {
     }
 }
 
-/// A meeting AzCalendar made for `room_id` with the invite secret `secret` (26 characters of the
+/// A meeting AzCalendar made for `room_id` with the invite secret `secret` (52 characters of the
 /// room-id alphabet, `meet_invite::secret_from`) as its link's fragment, to be registered with
 /// `server` under the secret's invite key: pending until it is. AzMeet joins it end-to-end
 /// encrypted; whoever has the link has the secret, a code alone knocks.

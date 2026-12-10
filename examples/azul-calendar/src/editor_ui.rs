@@ -990,15 +990,15 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     form.error.clear();
-    let meeting = if form.add_meet {
-        Some(
-            form.meeting
-                .get_or_insert_with(|| crate::new_meeting(&server))
-                .clone(),
-        )
-    } else {
-        None
-    };
+    if form.add_meet && form.meeting.is_none() {
+        form.meeting = crate::new_meeting(&server);
+        if form.meeting.is_none() {
+            form.error = t("azcalendar-no-random-bytes");
+            eprintln!("[azcalendar] cannot save: {}", form.error);
+            return Update::RefreshDom;
+        }
+    }
+    let meeting = if form.add_meet { form.meeting.clone() } else { None };
     // One occurrence of a series: the series skips its day, the occurrence is an event of its
     // own. Anything else: the form's event.
     let made = if form.edits_one_occurrence() {
