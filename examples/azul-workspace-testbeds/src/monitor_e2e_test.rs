@@ -32,7 +32,8 @@ use azworkspace_core::{
 
 use crate::server_sim::ServerSim;
 
-const T0: u64 = 1_800_057_600 - 1_800_057_600 % 3600;
+// the start of an hour: 1_800_057_600 is 500_016 hours
+const T0: u64 = 1_800_057_600;
 
 fn target() -> Target {
     Target { host: "203.0.113.7".to_string(), port: 22, user: "root".to_string(), key_path: std::path::PathBuf::from("/k"), known_hosts: std::path::PathBuf::from("/h") }

@@ -23,7 +23,7 @@ use crate::{
 };
 
 fn value(samples: &[Sample], name: &str, label: Option<(&str, &str)>) -> Option<f64> {
-    samples.iter().find(|s| s.key.name == name && label.map_or(true, |(k, v)| s.key.label(k) == Some(v))).map(|s| s.value)
+    samples.iter().find(|s| s.key.name == name && label.is_none_or(|(k, v)| s.key.label(k) == Some(v))).map(|s| s.value)
 }
 
 const HOST_TEXT: &str = "AZ-BEGIN stat1\ncpu  100 0 100 800 0 0 0 0\nAZ-END stat1\nAZ-BEGIN stat2\ncpu  150 0 150 900 0 0 0 0\nAZ-END stat2\nAZ-BEGIN loadavg\n0.5 0.4 0.3 1/2 3\nAZ-END loadavg\n\

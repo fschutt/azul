@@ -18,7 +18,8 @@ use azworkspace_core::{
 
 use crate::server_sim::{Program, ServerSim};
 
-const NOW: u64 = 1_800_057_600 - 1_800_057_600 % 60;
+// the start of a minute: 1_800_057_600 is 30_000_960 minutes
+const NOW: u64 = 1_800_057_600;
 
 fn target() -> Target {
     Target { host: "203.0.113.7".to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::from("/k"), known_hosts: PathBuf::from("/h") }

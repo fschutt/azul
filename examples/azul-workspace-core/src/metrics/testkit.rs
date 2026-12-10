@@ -13,8 +13,11 @@ use crate::{
 /// The start of 2027-01-16, a day boundary, so that tests read in whole days.
 pub const NOW: u64 = 1_800_000_000 - 1_800_000_000 % 86_400 + 86_400;
 
+/// The answer of the fake: the script goes in, the output comes out.
+type Answer = Box<dyn Fn(&str) -> Outcome<Output> + Send + Sync>;
+
 pub struct FakeSsh {
-    answer: Box<dyn Fn(&str) -> Outcome<Output> + Send + Sync>,
+    answer: Answer,
     calls: Mutex<Vec<String>>,
 }
 

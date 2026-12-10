@@ -240,7 +240,7 @@ struct Fixture {
 fn fixture(reply: Reply, kex_only: Option<Vec<kex::Name>>) -> Fixture {
     let pair = generate("loopback").unwrap();
     let key = Secret::new(&pair.private_pem);
-    let server = TestServer::start(7, &[pair.public_line.clone()], reply, kex_only);
+    let server = TestServer::start(7, std::slice::from_ref(&pair.public_line), reply, kex_only);
     let dir = TempDir::new("russh-loopback");
     let ssh = RusshSsh::new(&key, None, NOW).unwrap();
     let target = Target {
@@ -334,7 +334,7 @@ fn a_server_that_shows_another_key_than_the_pinned_one_is_refused_before_the_sig
     let confirmed = fixture(Reply::Echo { code: 0 }, None);
     // the server that was confirmed shows the key of seed 7; the one answering now shows the key of seed 9
     let pair = generate("loopback").unwrap();
-    let impostor = TestServer::start(9, &[pair.public_line.clone()], Reply::Echo { code: 0 }, None);
+    let impostor = TestServer::start(9, std::slice::from_ref(&pair.public_line), Reply::Echo { code: 0 }, None);
     let ssh = RusshSsh::new(&Secret::new(&pair.private_pem), None, NOW).unwrap();
     let dir = TempDir::new("russh-impostor");
     let known_hosts = dir.path().join("known_hosts");

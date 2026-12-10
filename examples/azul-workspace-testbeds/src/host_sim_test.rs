@@ -17,7 +17,7 @@ fn look(machine: &mut Machine) -> Vec<Sample> {
 }
 
 fn value(samples: &[Sample], name: &str, label: Option<(&str, &str)>) -> Option<f64> {
-    samples.iter().find(|s| s.key.name == name && label.map_or(true, |(k, v)| s.key.label(k) == Some(v))).map(|s| s.value)
+    samples.iter().find(|s| s.key.name == name && label.is_none_or(|(k, v)| s.key.label(k) == Some(v))).map(|s| s.value)
 }
 
 fn near(a: Option<f64>, b: f64, within: f64) -> bool {

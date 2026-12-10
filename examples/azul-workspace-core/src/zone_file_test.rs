@@ -142,6 +142,6 @@ fn what_is_rendered_reads_back_the_same() {
     assert_eq!(a, b);
     // a TXT value over 255 bytes is cut into strings and joins again
     let long = ZoneRecord { name: "t.example-test.invalid".to_string(), ttl: Some(60), kind: "TXT".to_string(), value: "x".repeat(600), alias: false };
-    let back = parse(&render(&[long.clone()]), "example-test.invalid", &Limits::default());
+    let back = parse(&render(std::slice::from_ref(&long)), "example-test.invalid", &Limits::default());
     assert_eq!(back.records[0].value, long.value);
 }
