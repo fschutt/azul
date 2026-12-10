@@ -116,7 +116,7 @@ getrandom = { version = "0.2", optional = true }
 zeroize = { version = "1.8", features = ["alloc"], optional = true }
 # The drive's policy file, `.azlin/policy.toml` in the drive index (src/meta/policy.rs);
 # toml 0.9 is in Cargo.lock already (azul-doc).
-toml = { version = "0.9", optional = true }
+toml = { version = "1.2", optional = true }
 # ---- feature `index-cache`: the drive index's local query cache (src/meta/cache.rs) ----
 # The SQLite azul's own `Db` runs on (the dll's `db-sqlite`): turso, pure Rust, as the
 # published fork `turso-azul` 0.7.4 with default features off (no mimalloc, no FTS, no

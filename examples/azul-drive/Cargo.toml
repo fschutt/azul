@@ -42,8 +42,9 @@ azul-search-index = { path = "../azul-search-index" }
 # switcher's branches, the check before a switch): gitoxide, pure Rust, the version azctl uses.
 # SHA-1 repositories, and `status` for the uncommitted changes (it brings the index, the folder
 # walk with the ignore rules and the tree diff). It never runs a git program and never talks to
-# a remote; the switch itself runs `git switch` in the command bar.
-gix = { version = "=0.89.0", default-features = false, features = ["sha1", "status"] }
+# a remote; the switch itself runs `git switch` in the command bar. Pinned exactly: gix may break its API in any 0.x release and moves
+# its gix-* crates together, so the set changes in one edit.
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "status"] }
 # The command bar's command on a PTY and its screen in a TerminalView: AzTerm's and AzCode's
 # terminal plumbing.
 azul-termkit = { path = "../azul-termkit" }
@@ -56,7 +57,7 @@ serde_json = "1"
 # The Android activity loads the app's library and the library starts the app on load (as AzCode's does); on iOS and the
 # desktop the binary's `main` does.
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir), and the keyring a test reaches

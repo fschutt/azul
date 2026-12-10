@@ -19,7 +19,7 @@ azul-review-link = { path = "../azul-review-link", features = ["azul"] }
 
 # Android loads the app as a library (its entry is a load-time constructor, see lib.rs); iOS and the desktop run the binary.
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [lib]
 name = "azul_companion"

@@ -66,7 +66,7 @@ rsa = { version = "0.9", features = ["pem"] }
 base64 = "0.22"
 # The TXT lookup that checks the DKIM / DMARC / SPF records (the UDP resolver micromail's MX
 # lookup uses).
-microdns = "0.1"
+microdns = "0.2.1"
 # Submission (submit.rs, the optional signed-in route): lettre's blocking SMTP client -
 # implicit TLS or STARTTLS, EHLO, AUTH PLAIN / LOGIN / XOAUTH2 - over rustls with the RustCrypto
 # provider above (installed as the process default) and the Mozilla roots. No message builder:
@@ -75,7 +75,7 @@ lettre = { version = "0.11.23", default-features = false, features = ["smtp-tran
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The Android entry: the library starts the app when the activity loads it (lib.rs, android_ctor), as the other phone apps do.
-ctor = "0.2"
+ctor = "1.0"
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir), and the keyring a test reaches

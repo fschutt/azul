@@ -20,7 +20,7 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [lib]
 name = "azul_paint"

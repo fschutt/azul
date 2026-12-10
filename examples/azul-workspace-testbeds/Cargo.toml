@@ -34,7 +34,7 @@ azlin-deliver = { path = "../azlin-deliver" }
 azdrive-cli = { path = "../azdrive-cli" }
 azlin-drop = { path = "../azlin-drop" }
 # The server side of the loopback tests of the SSH client of the phones (the same crate and features as the client in the core).
-russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-sntrup"] }
+russh = { version = "0.66.1", default-features = false, features = ["ring", "kex-sntrup"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"] }
 
 [lib]

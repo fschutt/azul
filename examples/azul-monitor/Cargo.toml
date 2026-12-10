@@ -26,7 +26,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # rustc 1.95); it reuses the locked objc2-core-foundation / objc2-io-kit
 # 0.3.2 and windows 0.62 - only ntapi 0.4 (Windows) is new. No `component` (temperatures),
 # no `multithread` (rayon): one refresh a second needs neither.
-sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "network", "user"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "user"] }
 
 [lib]
 name = "azmonitor"

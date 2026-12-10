@@ -38,7 +38,7 @@ micromail = { version = "0.2.1", default-features = false, features = ["tls-rust
 rsa = { version = "0.9", features = ["pem"] }
 base64 = "0.22"
 # The TXT lookups of the DKIM / DMARC / SPF checks (dkim.rs).
-microdns = "0.1"
+microdns = "0.2.1"
 # Signed-in submission (submit.rs): lettre's blocking SMTP client over rustls with the RustCrypto
 # provider and the Mozilla roots.
 lettre = { version = "0.11.23", default-features = false, features = ["smtp-transport", "rustls-no-provider", "webpki-roots"] }
