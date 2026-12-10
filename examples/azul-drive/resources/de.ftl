@@ -1246,7 +1246,7 @@ azdrive-methods-warning = Weniger als zwei Wege zurück: Mit nur einem führt se
 ## The emergency kit and the drills
 
 azdrive-kit-title = Azlin-Notfallkit
-azdrive-kit-generic-name = Ihr Azlin-Laufwerk
+azdrive-kit-generic-name = das Azlin-Laufwerk
 azdrive-kit-only-key = Dies ist der einzige Schlüssel zu Ihren Dateien. Azlin kann ihn nicht zurücksetzen: Ohne diesen Code und ohne Ihre Geräte kann niemand sie öffnen, auch Azlin nicht.
 azdrive-kit-keep-apart = Bewahren Sie ihn getrennt von Ihren Computern und Telefonen auf: in einer Schublade zu Hause, in einem Tresor oder auf einem USB-Stick an einem sicheren Ort. Geben Sie ihn nie auf einer Website ein und schicken Sie ihn nie jemandem.
 azdrive-kit-how-to-use = So verwenden Sie ihn in AzDrive: im Menü des Laufwerks „Mit dem Wiederherstellungscode entsperren“ auf einem Computer, auf dem das Laufwerk ist, oder „Mit dem Wiederherstellungscode sperren“, wenn Ihre Geräte verloren oder in fremden Händen sind.
