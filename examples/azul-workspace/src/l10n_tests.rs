@@ -71,6 +71,15 @@ fn the_new_german_words_of_mail_sending_the_relay_and_the_reputation_speak_to_yo
 }
 
 #[test]
+fn the_new_german_words_of_get_a_domain_speak_to_you_as_du() {
+    let heading = "## Domain kaufen";
+    let section = german_section(heading);
+    assert!(formal_words(section).is_empty(), "{heading}: {:?}", formal_words(section));
+    assert!(section.contains("deine") || section.contains("Deine") || section.contains("dein "), "{heading} has no word in the du form: the check would pass on nothing");
+    assert!(section.contains("azworkspace-buy-confirm-title"), "{heading} is not the section of the buy screens: the check would pass on another text");
+}
+
+#[test]
 fn the_check_for_the_formal_address_finds_sie_and_ihr_and_leaves_du_alone() {
     assert_eq!(formal_words("Prüfen Sie Ihren Server. Dein Server."), vec!["Sie", "Ihren"]);
     assert!(formal_words("Prüfe deinen Server und sieh nach.").is_empty());

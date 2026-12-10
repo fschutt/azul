@@ -124,6 +124,8 @@ pub(crate) enum WsJob {
     Upgrade(Box<crate::ws_upgrade::Job>),
     /// Work of the move of a domain's DNS to Cloudflare: the key, the zone, the lines, the look at the registry.
     Move(Box<crate::ws_move_dns::Job>),
+    /// Work of "Get a domain": the key, the price, the call that buys a name, the looks at a purchase that waits.
+    Buy(Box<crate::ws_buy_jobs::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
     Monitor(Box<crate::ws_monitor::Job>),
     /// Look at the steps of the install on the server, change nothing.
@@ -166,6 +168,7 @@ impl WsJob {
             WsJob::Vm(_) => "vm",
             WsJob::Upgrade(_) => "upgrade",
             WsJob::Move(_) => "move",
+            WsJob::Buy(_) => "buy",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -238,6 +241,8 @@ pub(crate) enum WsResult {
     Upgrade(Box<crate::ws_upgrade::Answer>),
     /// What the work of the move of a domain's DNS found.
     Move(Box<crate::ws_move_dns::Answer>),
+    /// What the work of "Get a domain" found.
+    Buy(Box<crate::ws_buy_jobs::Answer>),
     /// What the monitor found.
     Monitor(Box<crate::ws_monitor::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
@@ -648,6 +653,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
         WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, &mut |answer| emit(WsResult::Upgrade(Box::new(answer)))))),
         WsJob::Move(job) => WsResult::Move(Box::new(crate::ws_move_dns::run(*job, limits))),
+        WsJob::Buy(job) => WsResult::Buy(Box::new(crate::ws_buy_jobs::run(*job, limits))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
@@ -910,6 +916,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Vm(answer) => crate::ws_vm_picker::apply(ws, *answer),
         WsResult::Upgrade(answer) => crate::ws_upgrade::apply(ws, *answer),
         WsResult::Move(answer) => crate::ws_move_dns::apply(ws, *answer),
+        WsResult::Buy(answer) => crate::ws_buy::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);

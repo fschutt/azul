@@ -267,7 +267,7 @@ fn what_next(app: &RefAny, picker: &Picker) -> Vec<Dom> {
 }
 
 /// The dot and the short word of one checked name.
-fn verdict_marks(verdict: Verdict) -> (Dom, &'static str) {
+pub(crate) fn verdict_marks(verdict: Verdict) -> (Dom, &'static str) {
     match verdict {
         Verdict::LooksFree => (dot(Level::Ok), "azworkspace-name-looks-free"),
         Verdict::Taken => (dot(Level::Fail), "azworkspace-name-taken"),
@@ -312,9 +312,11 @@ fn no_domain(m: &Manager, app: &RefAny) -> Vec<Dom> {
             out.push(muted(&ws_look::say(note)));
         }
         if found.verdict != Verdict::Taken {
+            out.extend(crate::ws_buy_page::offer(m, app, &found.name));
             out.extend(sellers(app, &found.name));
         }
     }
+    out.extend(crate::ws_buy_page::purchases(m, app));
     out.push(controls(vec![button(app, "azworkspace-name-back", "workspace-name-back", Act::BackToList)]));
     out
 }

@@ -138,6 +138,8 @@ pub(crate) struct SampleHttp {
     cloudflare: azworkspace_testbeds::net::VirtualNet,
     /// The hosting companies of "Get a server": four accounts and the shop of BuyVM.
     vm: crate::ws_vm_fakes::VmWorld,
+    /// The registrars of "Get a domain": a Cloudflare account and an Epik account, and the registry's date for the names a scene taught it.
+    buy: crate::ws_buy_fakes::BuyWorld,
 }
 
 impl Default for SampleHttp {
@@ -150,6 +152,11 @@ impl SampleHttp {
     /// The web of a sample run with the hosting companies of `world`: what the window orders is
     /// what the scene looks at.
     pub(crate) fn with_world(vm: crate::ws_vm_fakes::VmWorld) -> SampleHttp {
+        SampleHttp::with_worlds(vm, crate::ws_buy_fakes::BuyWorld::new())
+    }
+
+    /// The same, with the registrars of `buy`: what the window buys is what the scene looks at.
+    pub(crate) fn with_worlds(vm: crate::ws_vm_fakes::VmWorld, buy: crate::ws_buy_fakes::BuyWorld) -> SampleHttp {
         let account = azworkspace_testbeds::cloudflare_sim::CloudflareSim::new();
         account.add_token(SAMPLE_CF_TOKEN);
         let zone = account.add_zone(CASE_CONNECT, "active");
@@ -157,7 +164,7 @@ impl SampleHttp {
         account.put_record(&zone, "TXT", CASE_CONNECT, OLD_SPF, None, None);
         let net = azworkspace_testbeds::net::VirtualNet::new();
         net.add("api.cloudflare.com", Arc::new(account));
-        SampleHttp { cloudflare: net, vm }
+        SampleHttp { cloudflare: net, vm, buy }
     }
 }
 
@@ -166,6 +173,9 @@ impl Transport for SampleHttp {
         let url = call.url.as_str();
         if let Some(reply) = crate::ws_mail_fakes::ticket_answer(call) {
             return Ok(reply);
+        }
+        if let Some(reply) = self.buy.answer(call) {
+            return reply;
         }
         if crate::ws_vm_fakes::VmWorld::serves(url) {
             return self.vm.send(call);
