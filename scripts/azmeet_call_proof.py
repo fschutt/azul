@@ -57,6 +57,8 @@ MESSAGES = ("Hello Ben, can you see me?", "Loud and clear, Ada", "Back again, Ad
 SET_UP_LINE = "Testing one two, this line makes the room key"
 
 MIN_FPS = [8.0]
+# On a runner with few cores the checks of a rate or a delay only warn (see `timing_check`); every other check stays hard.
+SOFT_TIMING = [False]
 RESULTS = {"checks": [], "metrics": {}, "reports": {}}
 
 
@@ -69,6 +71,27 @@ def check(name, ok, detail=""):
     RESULTS["checks"].append({"name": name, "ok": bool(ok), "detail": str(detail)})
     log("%s  %s%s" % ("PASS" if ok else "FAIL", name, "  (%s)" % detail if detail != "" else ""))
     return bool(ok)
+
+
+def timing_check(name, ok, detail=""):
+    """A check of a rate or a delay. Where SOFT_TIMING is on, a miss prints a WARN line with the measured numbers and the target, and
+    the run does not fail for it: a 3-core runner shares its cores between the phone and both peers, so the numbers move from run to run."""
+    if ok or not SOFT_TIMING[0]:
+        return check(name, ok, detail)
+    RESULTS["checks"].append({"name": name, "ok": True, "warn": True, "detail": str(detail)})
+    log("WARN  %s%s  (target missed, not a failure on this runner: %s cores)" % (name, "  (%s)" % detail if detail != "" else "", os.cpu_count()))
+    return True
+
+
+def summary_line(results=None):
+    """"N checks, M failed: names" and, when timing checks only warned, "K warned: names"."""
+    checks = (results or RESULTS)["checks"]
+    failed = [c for c in checks if not c["ok"]]
+    warned = [c for c in checks if c.get("warn")]
+    line = "%d checks, %d failed%s" % (len(checks), len(failed), ": " + "; ".join(c["name"] for c in failed) if failed else "")
+    if warned:
+        line += ". %d warned (timing, not failed): %s" % (len(warned), "; ".join(c["name"] for c in warned))
+    return line
 
 
 def metric(name, value):
@@ -205,7 +228,7 @@ def check_hears(observer, source, report_a, report_b, label):
     if ea is not None and ea.get("audio"):
         grown = audio.get("samples", 0) - ea["audio"].get("samples", 0)
         seconds = (report_b["now_ms"] - report_a["now_ms"]) / 1000.0
-        check("%s: %s gets %s's audio at the sample rate" % (label, observer, source),
+        timing_check("%s: %s gets %s's audio at the sample rate" % (label, observer, source),
               seconds > 0 and 0.8 <= grown / (seconds * SAMPLE_RATE) <= 1.2,
               "%d samples in %.1f s = %.2f of real time" % (grown, seconds, grown / (seconds * SAMPLE_RATE) if seconds else 0))
     return True
@@ -220,7 +243,7 @@ def check_sees(observer, source, report_a, report_b, label, min_fps=None):
     if vb is None:
         return check("%s: %s decodes %s's camera" % (label, observer, source), False, "no camera stream in the report")
     fps = rate(report_a, report_b, lambda r: (video_of(next(p for p in r["peers"] if p["name"] == source)) or {}).get("pictures") or 0)
-    check("%s: %s decodes %s's camera at %.1f pictures/s (at least %.0f)" % (label, observer, source, fps, min_fps), fps >= min_fps,
+    timing_check("%s: %s decodes %s's camera at %.1f pictures/s (at least %.0f)" % (label, observer, source, fps, min_fps), fps >= min_fps,
           "%s, %sx%s, %s pictures" % (vb.get("codec"), vb.get("width"), vb.get("rows"), vb.get("pictures")))
     check("%s: %s's pictures of %s have a size" % (label, observer, source), (vb.get("width") or 0) >= 64 and (vb.get("rows") or 0) >= 36,
           "%sx%s" % (vb.get("width"), vb.get("rows")))
@@ -741,8 +764,7 @@ def main():
         for entry in os.listdir(logs):
             if entry.endswith((".stdout", ".stderr", ".runner", ".log")):
                 shutil.copy(os.path.join(logs, entry), os.path.join(args.out, entry))
-    failed = [c for c in RESULTS["checks"] if not c["ok"]]
-    log("%d checks, %d failed%s" % (len(RESULTS["checks"]), len(failed), ": " + "; ".join(c["name"] for c in failed) if failed else ""))
+    log(summary_line())
     log("PASS" if passed else "FAIL")
     return 0 if passed else 1
 

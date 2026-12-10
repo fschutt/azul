@@ -75,6 +75,15 @@ class Devices(unittest.TestCase):
         self.assertFalse(phone.AndroidPhone.shares_clock)
         self.assertTrue(phone.IosPhone.shares_clock)
 
+    def test_only_the_ios_simulator_of_a_runner_with_fewer_than_four_cores_has_soft_timing(self):
+        from unittest import mock
+
+        for cores, expected in ((3, True), (2, True), (4, False), (8, False)):
+            with mock.patch.object(phone.os, "cpu_count", return_value=cores):
+                self.assertEqual(phone.soft_timing_runner("ios"), expected, "ios with %d cores" % cores)
+                self.assertFalse(phone.soft_timing_runner("android"), "android is hard with %d cores" % cores)
+                self.assertFalse(phone.soft_timing_runner("desktop"), "the desktop stand-in is hard with %d cores" % cores)
+
 
 if __name__ == "__main__":
     unittest.main()

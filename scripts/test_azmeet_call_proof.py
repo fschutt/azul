@@ -107,5 +107,48 @@ class Keys(unittest.TestCase):
         self.assertFalse(proof.holds_room_key(self.peer({"AZMEET_ROOM": room, "AZMEET_KEY": ["r1 epoch=1 key=aa members=22 by=me"]}), 2))
 
 
+class TimingChecks(unittest.TestCase):
+    def setUp(self):
+        proof.RESULTS["checks"].clear()
+        proof.SOFT_TIMING[0] = False
+
+    def tearDown(self):
+        proof.SOFT_TIMING[0] = False
+
+    def test_a_missed_timing_check_fails_where_the_timing_is_hard(self):
+        self.assertFalse(proof.timing_check("rate", False, "2 of 8"))
+        self.assertEqual([c["ok"] for c in proof.RESULTS["checks"]], [False])
+        self.assertIn("1 failed", proof.summary_line())
+
+    def test_a_missed_timing_check_only_warns_where_the_timing_is_soft_and_says_what_it_measured(self):
+        proof.SOFT_TIMING[0] = True
+        self.assertTrue(proof.timing_check("rate", False, "2 of 8"))
+        self.assertEqual(proof.RESULTS["checks"], [{"name": "rate", "ok": True, "warn": True, "detail": "2 of 8"}])
+        line = proof.summary_line()
+        self.assertIn("0 failed", line)
+        self.assertIn("1 warned", line)
+        self.assertIn("rate", line)
+
+    def test_a_met_timing_check_passes_in_both_modes_and_a_check_that_is_no_timing_stays_hard(self):
+        for soft in (False, True):
+            proof.RESULTS["checks"].clear()
+            proof.SOFT_TIMING[0] = soft
+            self.assertTrue(proof.timing_check("rate", True, "9 of 8"))
+            self.assertFalse(proof.check("in the call", False))
+            self.assertEqual([c["ok"] for c in proof.RESULTS["checks"]], [True, False])
+            self.assertNotIn("warned", proof.summary_line())
+
+    def test_the_sample_rate_and_the_picture_rate_of_a_stream_warn_where_the_timing_is_soft(self):
+        proof.SOFT_TIMING[0] = True
+        slow = report(10_000, [peer("Ben", 100, 9_000, 660.0, 480_000)])
+        later = report(20_000, [peer("Ben", 120, 19_000, 660.0, 480_000 + 5 * 48_000)])
+        proof.check_hears("Ada", "Ben", slow, later, "call")
+        proof.check_sees("Ada", "Ben", slow, later, "call")
+        warned = [c["name"] for c in proof.RESULTS["checks"] if c.get("warn")]
+        self.assertTrue(any("at the sample rate" in n for n in warned), warned)
+        self.assertTrue(any("pictures/s" in n for n in warned), warned)
+        self.assertEqual([c["name"] for c in proof.RESULTS["checks"] if not c["ok"]], [])
+
+
 if __name__ == "__main__":
     unittest.main()
