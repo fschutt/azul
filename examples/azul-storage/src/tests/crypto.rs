@@ -570,16 +570,18 @@ fn a_recovery_code_is_26_base32_characters_and_reads_back_as_people_type_it() {
 }
 
 #[test]
-fn the_default_recovery_cost_is_argon2id_with_256_mib_and_3_passes() {
+fn the_default_recovery_cost_is_argon2id_with_512_mib_3_passes_and_4_lanes() {
     assert_eq!(
         (
             RecoveryKdf::DEFAULT_MEMORY_KIB,
-            RecoveryKdf::DEFAULT_ITERATIONS
+            RecoveryKdf::DEFAULT_ITERATIONS,
+            RecoveryKdf::DEFAULT_PARALLELISM
         ),
-        (262_144, 3)
+        (524_288, 3, 4)
     );
     let kdf = RecoveryKdf::fresh().unwrap();
-    assert_eq!(kdf.memory_kib, 256 * 1024);
+    assert_eq!(kdf.memory_kib, 512 * 1024);
+    assert_eq!(kdf.parallelism, 4);
     assert_ne!(kdf.salt, RecoveryKdf::fresh().unwrap().salt, "a fresh salt");
     assert!(
         RecoveryKdf::with_cost(4, 1, 1).is_err(),

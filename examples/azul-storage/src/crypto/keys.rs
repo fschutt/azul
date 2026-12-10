@@ -18,8 +18,8 @@
 //!
 //! The RECOVERY CODE ([`RecoveryCode`]) is 256 random bits, written as 52 Crockford base32
 //! symbols in groups of four. The password-hash role of `azul-crypto` (Argon2id) turns it into a
-//! root key. It uses 256 MiB and 3 passes by default, and the cost and the salt are stored with the
-//! wrap. The key-derivation role turns the root key into the wrapping key, and the AEAD role seals
+//! root key. It uses 512 MiB, 3 passes and 4 lanes by default, and the cost and the salt are stored
+//! with the wrap. The key-derivation role turns the root key into the wrapping key, and the AEAD role seals
 //! the drive key with it. Other keys, like the lockdown signing key, can come from the same root
 //! under other contexts later. The wrap stays symmetric. A code of 128 bits keeps about 64 bits
 //! against a quantum computer, so no new code has that length (CRYPTO-14). A classic code, 26
@@ -40,7 +40,7 @@ use azul_crypto::{
     kdf::blake3_derive_key,
     kem::{kem_keygen, kem_keygen_from_seed, kem_secret_len, KemPublic, KemSecret},
     policy::Policy,
-    pwhash::{check_cost, password_hash_in, KdfCost, KdfMemory},
+    pwhash::{check_cost, password_hash_in, KdfCost, KdfMemory, COST_PHONE},
     recovery_code::{code_from_text, code_to_text, CODE_BYTES, CODE_SYMBOLS},
     registry::SUITE_STRONG_1024,
     rng::OsRng,
@@ -1058,12 +1058,14 @@ pub struct RecoveryKdf {
 }
 
 impl RecoveryKdf {
-    /// The cost of a new recovery wrap: 256 MiB, 3 passes, 1 lane (a second or so, once per
-    /// recovery; the code itself has 256 bits, the cost is the margin). It is the floor of a new
-    /// slot in the cost registry of `azul-crypto` (`Limits::min_new_kdf_memory_kib`).
-    pub const DEFAULT_MEMORY_KIB: u32 = 256 * 1024;
-    pub const DEFAULT_ITERATIONS: u32 = 3;
-    pub const DEFAULT_PARALLELISM: u32 = 1;
+    /// The cost of a new recovery wrap: the phone cost of the cost registry of `azul-crypto`
+    /// (`COST_PHONE`: 512 MiB, 3 passes, 4 lanes). It takes about a second, once per recovery.
+    /// The code itself has 256 bits, the cost is the margin. It is the floor of a new slot
+    /// (`Limits::min_new_kdf_memory_kib`). A wrap of before (256 MiB, 3 passes, 1 lane) still
+    /// opens, with the cost its file names.
+    pub const DEFAULT_MEMORY_KIB: u32 = COST_PHONE.memory_kib;
+    pub const DEFAULT_ITERATIONS: u32 = COST_PHONE.passes;
+    pub const DEFAULT_PARALLELISM: u32 = COST_PHONE.lanes;
     /// The most a key file may ask for (a file asking for more is refused rather than
     /// exhausting the machine). The cost comes from the bucket - whoever can write to it can
     /// name any - and is paid before the code is known to be right, once per recovery file, so

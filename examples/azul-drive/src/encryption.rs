@@ -7235,7 +7235,7 @@ mod tests {
         (auto, code)
     }
 
-    /// The cost of a recovery code's key derivation a test pays (the shipped one is 256 MiB x 3).
+    /// The cost of a recovery code's key derivation a test pays (the shipped one is 512 MiB x 3, 4 lanes).
     fn cheap_kdf() -> Result<RecoveryKdf, CryptoError> {
         RecoveryKdf::with_cost(64, 1, 1)
     }
