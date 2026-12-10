@@ -6688,6 +6688,11 @@ pub trait PlatformWindow {
                     scroll_state::{ScrollInputDevice, ScrollInputSource},
                 };
                 let now = azul_core::task::Instant::from(std::time::Instant::now());
+                // What is under the pointer is read now, as the shells do on every wheel event:
+                // the layout may have changed under a pointer that did not move.
+                if let Some(position) = self.get_current_window_state().mouse_state.cursor_position.get_position() {
+                    self.update_hit_test_at(position);
+                }
                 let recorded = self
                     .get_layout_window_mut()
                     .and_then(|lw| {

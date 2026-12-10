@@ -6207,30 +6207,43 @@ impl CallbackInfo {
             );
         }
 
-        // COMPOSITED render, not the flat item walk. The flat rasteriser's
-        // per-item pass maintains a transform stack that nothing consumes —
-        // transforms (drag, CSS `transform`, scrollbar thumbs, diff-driven
-        // animation) are realised exclusively by the compositor's layer
-        // promotion. Rendering a screenshot through the flat walk therefore
-        // produced pixels where every transformed node sat at its LAYOUT
-        // position: a mid-animation screenshot was byte-identical to the
-        // settled one, which is exactly how the transition e2e captured six
-        // identical "mid-flight" frames while the engine state was provably
-        // animating. The present path (headless CpuBackend and the shells)
-        // composites; a screenshot must go through the same door.
+        // The full repaint the present path makes: the walk that repaints damage, over the whole
+        // frame, and the layered compositor only for a list that needs it (`CpuBackend::render_frame`
+        // takes the same branch). The damage of a frame is held to this picture, so it must be that
+        // path's: the compositor draws a scroll frame into a surface of its own, which ends at the
+        // clip, and a glyph at the clip's edge loses the fringe that the frame shows (a column of
+        // another colour), and it decides the text of a faded group by other rules than the walk.
         let pixel_w = (width * dpi_factor).ceil().max(1.0) as u32;
         let pixel_h = (height * dpi_factor).ceil().max(1.0) as u32;
         let mut glyph_cache = crate::glyph_cache::GlyphCache::new();
-        let mut compositor = crate::cpurender::CompositorState::new(pixel_w, pixel_h);
-        compositor.allocate_layers_from_display_list(
-            display_list,
-            dpi_factor,
-            &render_state.transforms,
-            &render_state.opacities,
-        );
-        compositor
-            .render_layers(
+        let mut pixmap = crate::cpurender::AzulPixmap::new(pixel_w, pixel_h)
+            .ok_or_else(|| AzString::from("pixmap alloc failed"))?;
+        pixmap.fill(255, 255, 255, 255);
+        if crate::cpurender::full_repaint_needs_layers(display_list)
+            || layout_window.settings.render.full_in_layers
+        {
+            let mut compositor = crate::cpurender::CompositorState::new(pixel_w, pixel_h);
+            compositor.allocate_layers_from_display_list(
                 display_list,
+                dpi_factor,
+                &render_state.transforms,
+                &render_state.opacities,
+            );
+            compositor
+                .render_layers(
+                    display_list,
+                    dpi_factor,
+                    renderer_resources,
+                    &layout_window.font_manager,
+                    &mut glyph_cache,
+                    &render_state,
+                )
+                .map_err(AzString::from)?;
+            compositor.composite_frame(&mut pixmap, dpi_factor);
+        } else {
+            crate::cpurender::render_display_list_whole(
+                display_list,
+                &mut pixmap,
                 dpi_factor,
                 renderer_resources,
                 &layout_window.font_manager,
@@ -6238,10 +6251,7 @@ impl CallbackInfo {
                 &render_state,
             )
             .map_err(AzString::from)?;
-        let mut pixmap = crate::cpurender::AzulPixmap::new(pixel_w, pixel_h)
-            .ok_or_else(|| AzString::from("pixmap alloc failed"))?;
-        pixmap.fill(255, 255, 255, 255);
-        compositor.composite_frame(&mut pixmap, dpi_factor);
+        }
         // B ∪ retained-A-zombies: exits are part of the frame a screenshot
         // must show, same as the present path.
         layout_window.composite_zombies_cpu(
