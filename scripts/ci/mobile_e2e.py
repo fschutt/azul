@@ -2140,6 +2140,10 @@ def e2e_session(args):
         if args.platform == "android":
             full = dev.adb("logcat", "-d", "-v", "threadtime", timeout=120)
             dev.save_log("logcat.txt", full)
+            if "ANR in" in full:
+                # an ANR: the system's own stack of the app's threads (the emulator's image is userdebug: /data/anr is readable), so the
+                # next one says what the main thread was doing for the five seconds
+                dev.save_log("anr.txt", dev.sh("ls -la /data/anr 2>&1; for f in /data/anr/*; do echo \"==== $f\"; head -c 80000 \"$f\" 2>&1; done"))
             present = [l for l in full.splitlines() if "present" in l and "rows" in l]
             s.note(f"{len(present)} present lines (AZ_DUMP_PRESENT): first: {present[0].split('RustStdoutStderr:')[-1].strip()[:100] if present else '-'}")
             bad = q.fatal_lines(full, args.package)
