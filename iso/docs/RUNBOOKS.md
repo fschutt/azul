@@ -86,8 +86,9 @@ azctl keys status                        # keys per environment, what each node 
 - **Payments key**: `azctl keys rotate payments`. The new public half goes into `ctl` signed with the map key; the
   metadata groups accept entitlements under both keys for a week, then only the new one.
 - **Release key**: as RELEASES.md says.
-- **Credential keys** of the metadata group rotate themselves every 30 days through Raft. **WireGuard preshared
-  keys** renew themselves every hour (ML-KEM-1024). Neither needs the operator.
+- **Credential keys** of the metadata group rotate themselves every 30 days through Raft. Neither needs the
+  operator. **WireGuard preshared keys** are planned to renew every hour through an ML-KEM-1024 exchange. That
+  exchange is not built. Today the nodes have no `wg-kx` and no preshared keys.
 
 ## The issuer keys of a new year
 
@@ -615,7 +616,7 @@ live in `ops`.
 | What | Ends | Renewed by | Watch |
 |---|---|---|---|
 | The metadata group's credential key | 30-day epochs | the voters, through Raft | `credential-key-ending` (only if renewal stalls) |
-| WireGuard preshared keys | every hour | the nodes (ML-KEM-1024 exchange) | `wg-psk-stale` |
+| WireGuard preshared keys (planned, not built) | every hour | the nodes (ML-KEM-1024 exchange) | `wg-psk-stale` (does not exist yet) |
 | Database tokens | their expiry | `azctl db rotate`, by hand or on AzCtl's reminder | `db-token-ending` (14 days left) |
 | The issuer keys of a year | 31 December | by hand, before the new year (above) | `azctl keys status` |
 | A release's manifest | its expiry (D40) | the next release | `release-expiring` |
