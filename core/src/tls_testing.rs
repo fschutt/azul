@@ -10,7 +10,9 @@ use std::{
     sync::{mpsc, Arc},
 };
 
-use ed25519_dalek::{Signer, SigningKey};
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::sign::SigningKey;
+use rustls::SignatureScheme;
 
 /// One DER element: `tag`, its length, `body`.
 fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
@@ -73,12 +75,62 @@ fn fresh_bytes() -> [u8; 32] {
     out
 }
 
+/// A throwaway Ed25519 key: the PKCS#8 a server loads, and the signing key the provider made of it.
+///
+/// The provider (rustls with the pure-Rust crypto of azul's HTTP client) signs and reports the
+/// public key, so this file needs no crate of signatures of its own.
+struct TestKey {
+    pkcs8: Vec<u8>,
+    signing: Arc<dyn SigningKey>,
+}
+
+impl std::fmt::Debug for TestKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestKey").finish_non_exhaustive()
+    }
+}
+
+impl TestKey {
+    /// A new key from a fresh seed.
+    fn new() -> Self {
+        // PKCS#8 v1 of an Ed25519 key (RFC 8410): the fixed prefix, then the 32-byte seed.
+        let mut pkcs8 = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        pkcs8.extend_from_slice(&fresh_bytes());
+        let signing = rustls_rustcrypto::provider()
+            .key_provider
+            .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.clone())))
+            .expect("an Ed25519 seed makes a key");
+        Self { pkcs8, signing }
+    }
+
+    /// The public key as a `SubjectPublicKeyInfo`, DER.
+    fn spki(&self) -> Vec<u8> {
+        self.signing
+            .public_key()
+            .expect("an Ed25519 key reports its public key")
+            .as_ref()
+            .to_vec()
+    }
+
+    /// The Ed25519 signature of `message`.
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        self.signing
+            .choose_scheme(&[SignatureScheme::ED25519])
+            .expect("the key signs with Ed25519")
+            .sign(message)
+            .expect("an Ed25519 signature")
+    }
+}
+
 /// A certificate signed with `issuer_key`: `subject` named, `key` its public key, `extensions`.
 fn certificate(
     issuer: &str,
-    issuer_key: &SigningKey,
+    issuer_key: &TestKey,
     subject: &str,
-    key: &SigningKey,
+    key: &TestKey,
     extensions: &[Vec<u8>],
 ) -> Vec<u8> {
     let mut serial = fresh_bytes()[..8].to_vec();
@@ -88,9 +140,7 @@ fn certificate(
         tlv(0x17, b"200101000000Z"),
         tlv(0x17, b"491231235959Z"),
     ]);
-    let mut public_key = vec![0u8];
-    public_key.extend_from_slice(key.verifying_key().as_bytes());
-    let spki = seq(&[ed25519_algorithm(), tlv(0x03, &public_key)]);
+    let spki = key.spki();
     let tbs = seq(&[
         tlv(0xa0, &tlv(0x02, &[0x02])),
         tlv(0x02, &serial),
@@ -101,7 +151,7 @@ fn certificate(
         spki,
         tlv(0xa3, &seq(extensions)),
     ]);
-    let signature = issuer_key.sign(&tbs).to_bytes();
+    let signature = issuer_key.sign(&tbs);
     let mut bits = vec![0u8];
     bits.extend_from_slice(&signature);
     seq(&[tbs, ed25519_algorithm(), tlv(0x03, &bits)])
@@ -111,7 +161,7 @@ fn certificate(
 #[derive(Debug)]
 pub struct TestCa {
     name: String,
-    key: SigningKey,
+    key: TestKey,
     /// The root certificate, DER.
     pub cert_der: Vec<u8>,
     /// The root certificate, PEM: what an app pins.
@@ -139,7 +189,7 @@ impl TestCa {
     /// A new root named `name` (`CN=<name>`), with a key made now.
     #[must_use]
     pub fn new(name: &str) -> Self {
-        let key = SigningKey::from_bytes(&fresh_bytes());
+        let key = TestKey::new();
         let basic_constraints = extension(&[0x55, 0x1d, 0x13], true, &seq(&[tlv(0x01, &[0xff])]));
         let key_usage = extension(&[0x55, 0x1d, 0x0f], true, &tlv(0x03, &[0x01, 0x06]));
         let cert_der = certificate(name, &key, name, &key, &[basic_constraints, key_usage]);
@@ -155,21 +205,15 @@ impl TestCa {
     /// root.
     #[must_use]
     pub fn server_for_loopback(&self) -> ServerCert {
-        let key = SigningKey::from_bytes(&fresh_bytes());
+        let key = TestKey::new();
         let names = seq(&[tlv(0x87, &[127, 0, 0, 1]), tlv(0x82, b"localhost")]);
         let san = extension(&[0x55, 0x1d, 0x11], false, &names);
         let server_auth = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
         let eku = extension(&[0x55, 0x1d, 0x25], false, &seq(&[tlv(0x06, &server_auth)]));
         let leaf = certificate(&self.name, &self.key, "127.0.0.1", &key, &[san, eku]);
-        // PKCS#8 v1 of an Ed25519 key: the fixed prefix, then the 32-byte seed.
-        let mut key_pkcs8 = vec![
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ];
-        key_pkcs8.extend_from_slice(&key.to_bytes());
         ServerCert {
             chain: vec![leaf, self.cert_der.clone()],
-            key_pkcs8,
+            key_pkcs8: key.pkcs8,
         }
     }
 }

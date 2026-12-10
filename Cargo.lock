@@ -1840,7 +1840,6 @@ name = "azul-core"
 version = "0.0.22"
 dependencies = [
  "azul-css",
- "ed25519-dalek 2.2.0",
  "gl-context-loader",
  "libm",
  "proptest",
@@ -12802,7 +12801,7 @@ checksum = "f87165f0995f63a9fbeea62b64d10b4d9d8e78ec6d7d51fb2125fda7bb36788f"
 [[package]]
 name = "rustls-rustcrypto-azul"
 version = "0.1.2"
-source = "git+https://github.com/fschutt/rustls-rustcrypto-azul?rev=e6ca307ef260305abc4628222deb1c8d889879c1#e6ca307ef260305abc4628222deb1c8d889879c1"
+source = "git+https://github.com/fschutt/rustls-rustcrypto-azul?rev=0dfdcb0776ec3c19b26928b75519ed54923ea5a4#0dfdcb0776ec3c19b26928b75519ed54923ea5a4"
 dependencies = [
  "aead 0.6.1",
  "aes-gcm 0.11.1",

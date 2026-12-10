@@ -155,7 +155,7 @@ azul-css = { path = "css" }
 # TEMPORARY git pin: the fork's 0.1.2 (the hybrid TLS groups `provider_hybrid()`, which layout's HTTPS
 # client uses) is not on crates.io yet. The publish_safety job refuses this line until it is
 # gone: publish the fork's 0.1.2, then delete the line (core and layout already require 0.1.2).
-rustls-rustcrypto-azul = { git = "https://github.com/fschutt/rustls-rustcrypto-azul", rev = "e6ca307ef260305abc4628222deb1c8d889879c1" }
+rustls-rustcrypto-azul = { git = "https://github.com/fschutt/rustls-rustcrypto-azul", rev = "0dfdcb0776ec3c19b26928b75519ed54923ea5a4" }
 azul-core = { path = "core" }
 azul-layout = { path = "layout" }
 # agg-rust-azul (our fork) is never [patch]ed: publish the fork, then bump the pin in layout/Cargo.toml.
