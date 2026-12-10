@@ -7,7 +7,8 @@
 #[cfg(not(target_os = "ios"))]
 #[must_use]
 pub fn free_kib() -> Option<u64> {
-    let mut system = sysinfo::System::new();
+    // sysinfo 0.40 answers `System::new` with a Result: a system it cannot read says no reading.
+    let mut system = sysinfo::System::new().ok()?;
     system.refresh_memory();
     let kib = system.available_memory() / 1024;
     (kib > 0).then_some(kib)
