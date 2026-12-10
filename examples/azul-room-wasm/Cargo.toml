@@ -1,0 +1,28 @@
+[package]
+name = "azul-room-wasm"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The signature half of the AzMeet room Worker: one function that checks a signature set of
+    suite 3 (Ed25519 and ML-DSA-87, both required) as a WebAssembly module of
+    wasm32-unknown-unknown. Cloudflare WebCrypto has no ML-DSA, so the Worker loads this module for
+    the part of a set that it cannot check itself. The module imports nothing and draws no random
+    bytes.
+"""
+publish = false
+
+[dependencies]
+# No random source of the operating system: verifying needs none.
+azul-crypto = { path = "../azul-crypto", default-features = false }
+
+[dev-dependencies]
+# The host tests and the vector example make keys and signatures: they need the random source.
+azul-crypto = { path = "../azul-crypto" }
+
+[lib]
+name = "azul_room_wasm"
+path = "src/lib.rs"
+# cdylib is the module the Worker loads; rlib is for the tests on the host.
+crate-type = ["cdylib", "rlib"]
