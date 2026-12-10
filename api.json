@@ -10970,6 +10970,32 @@
                 ]
             }
         },
+        "subsets": {
+            "sync": {
+                "doc": [
+                    "The Sync SDK as a library of its own: a service, its spaces, files and synced folders, without a window.",
+                    "The functions of the module `storage` are in it with the same `Az` names as in the main library."
+                ],
+                "library": "azlin_sync",
+                "modules": [
+                    "storage"
+                ],
+                "base_types": [
+                    "String",
+                    "RefAny",
+                    "RefCount"
+                ],
+                "main_only": [
+                    "SyncFolder.set_on_event"
+                ],
+                "engine_crates": [
+                    "azul-storage-sdk"
+                ],
+                "size_budget_bytes": {
+                    "linux_so": 6000000
+                }
+            }
+        },
         "api": {
             "window": {
                 "doc": [

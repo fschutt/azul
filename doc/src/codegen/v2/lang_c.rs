@@ -157,9 +157,10 @@ impl LanguageGenerator for CGenerator {
         builder.line(" */");
         builder.blank();
 
-        // Include guards
-        builder.line("#ifndef AZUL_H");
-        builder.line("#define AZUL_H");
+        // Include guards: AZUL_H for the main library, AZLIN_SYNC_H for the subset library azlin_sync
+        let guard = format!("{}_H", config.library_stem().to_ascii_uppercase());
+        builder.line(&format!("#ifndef {guard}"));
+        builder.line(&format!("#define {guard}"));
         builder.blank();
 
         // Standard includes
@@ -171,7 +172,7 @@ impl LanguageGenerator for CGenerator {
         }
 
         // Platform-specific DLL export/import macros
-        self.generate_dll_macros(&mut builder);
+        self.generate_dll_macros(&mut builder, config);
 
         // Forward declarations
         builder.line("/* Forward declarations */");
@@ -221,7 +222,7 @@ impl LanguageGenerator for CGenerator {
         builder.blank();
 
         // Close include guards
-        builder.line("#endif /* AZUL_H */");
+        builder.line(&format!("#endif /* {guard} */"));
 
         Ok(builder.finish())
     }
@@ -346,7 +347,7 @@ impl LanguageGenerator for CGenerator {
 impl CGenerator {
     /// Generate the compatibility preamble with all necessary macros
     /// for cross-platform and cross-compiler support
-    fn generate_preamble(&self, builder: &mut CodeBuilder) {
+    fn generate_preamble(&self, builder: &mut CodeBuilder, config: &CodegenConfig) {
         // C89 restrict keyword portability. The macro `restrict` lives only inside this header
         // (it is undefined again at the end): the Windows SDK spells `__declspec(restrict)` and
         // stops at `__declspec(__restrict)` in every header that a program includes after
@@ -399,7 +400,7 @@ impl CGenerator {
         // DLL import/export macros
         builder.line("/* cross-platform define for __declspec(dllimport) */");
         builder.line("#ifdef _WIN32");
-        builder.line("    #ifdef AZUL_EXPORTS");
+        builder.line(&format!("    #ifdef {}_EXPORTS", config.library_stem().to_ascii_uppercase()));
         builder.line("        #define DLLIMPORT __declspec(dllexport)");
         builder.line("    #else");
         builder.line("        #define DLLIMPORT __declspec(dllimport)");
@@ -454,9 +455,9 @@ impl CGenerator {
         builder.blank();
     }
 
-    fn generate_dll_macros(&self, builder: &mut CodeBuilder) {
+    fn generate_dll_macros(&self, builder: &mut CodeBuilder, config: &CodegenConfig) {
         // Now just calls generate_preamble which includes DLL macros
-        self.generate_preamble(builder);
+        self.generate_preamble(builder, config);
     }
 
     fn generate_forward_declarations(

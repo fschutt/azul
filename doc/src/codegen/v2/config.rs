@@ -302,7 +302,30 @@ pub struct CodegenConfig {
     pub extra_module_declarations: Vec<String>,
 }
 
+/// The stem of the main library: `libazul.so`, `libazul.dylib`, `azul.dll`, the header `azul.h`, the Python module `azul`.
+pub const MAIN_LIBRARY: &str = "azul";
+
 impl CodegenConfig {
+    /// The stem of the library the output of this configuration belongs to: the name a binding links (`#[link(name = ..)]`, the file
+    /// `lib<stem>.so`), and from which the C header takes its guard and its export macro. [`MAIN_LIBRARY`] for the main library, and for
+    /// a configuration that names no library to link.
+    pub fn library_stem(&self) -> &str {
+        match &self.cabi_functions {
+            CAbiFunctionMode::ExternalBindings { link_library } => link_library,
+            _ => MAIN_LIBRARY,
+        }
+    }
+
+    /// The same configuration for the library `stem` (a subset library, `azlin_sync`). The C symbols keep the prefix `Az`, so a binding
+    /// works with either library; only the name of the library changes.
+    #[must_use]
+    pub fn for_library(mut self, stem: &str) -> Self {
+        if let CAbiFunctionMode::ExternalBindings { link_library } = &mut self.cabi_functions {
+            *link_library = stem.to_string();
+        }
+        self
+    }
+
     /// Transform an external path based on external_crate_replacement
     pub fn transform_external_path(&self, path: &str) -> String {
         // NOTE: `::wasm_stub` no longer appears anywhere in api.json. This
@@ -764,6 +787,10 @@ pub struct PythonConfig {
 
     /// Types to skip in Python (recursive types, etc.)
     pub skip_types: BTreeSet<String>,
+
+    /// The name of the Python module (`PyInit_<module>`, `module = "<module>"` on every class): [`MAIN_LIBRARY`], or the stem of a
+    /// subset library.
+    pub module: String,
 }
 
 impl Default for PythonConfig {
@@ -812,6 +839,14 @@ impl PythonConfig {
             generate_pyclass: true,
             generate_pymethods: true,
             skip_types,
+            module: MAIN_LIBRARY.to_string(),
         }
+    }
+
+    /// The same configuration for the Python module `module` (the stem of a subset library).
+    #[must_use]
+    pub fn for_module(mut self, module: &str) -> Self {
+        self.module = module.to_string();
+        self
     }
 }
