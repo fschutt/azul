@@ -99,6 +99,14 @@ const ALLOWED: &[Allow] = &[
          with a conditional request and no data of the user); all anybody's, never an Azlin \
          host; the one transport of the app's services, nothing of Azlin's is sent",
     ),
+    Allow::exactly(
+        "examples/azul-code/src/repo.rs",
+        FOREIGN,
+        1,
+        "the forge doors of the repository page: the HTTPS API of the git host that the remote of the folder names (GitHub, GitLab, \
+         a server of the user's own), with the account's own token; the host is the remote's, never an Azlin host, and nothing of \
+         Azlin's is sent",
+    ),
 ];
 
 fn rules() -> Vec<Rule> {
