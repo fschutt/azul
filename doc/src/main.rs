@@ -2079,10 +2079,16 @@ fn main() -> anyhow::Result<()> {
         ["widget-snippets", dir] => {
             // `widget-snippets <dir>`: the code of every widget in every language of the widgets page,
             // one file each, for scripts/check_widget_snippets.sh.
+            // A folder named on the command line is relative to the folder the tool was started in
+            // (the tool itself works in doc/, where the check script would not look for the files).
             let api_data = load_api_json(&api_path)?;
-            let written = docgen::widgets::snippets::write_all(&api_data, &PathBuf::from(dir))
+            let out = match &start_dir {
+                Some(start) => start.join(dir),
+                None => PathBuf::from(dir),
+            };
+            let written = docgen::widgets::snippets::write_all(&api_data, &out)
                 .map_err(|e| anyhow::anyhow!("widget-snippets: {e}"))?;
-            println!("[widget-snippets] {written} snippets in {dir}");
+            println!("[widget-snippets] {written} snippets in {}", out.display());
             return Ok(());
         }
         ["deploy"]
