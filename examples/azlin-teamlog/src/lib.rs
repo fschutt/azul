@@ -103,7 +103,7 @@ pub use effects::{
     RevocationReason, RevocationSubject, Subject,
 };
 pub use groups::{Group, GroupFacts, Groups, MemberFacts};
-pub use hash::{entry_hash, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
+pub use hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
 pub use invite::{invite_hash, INVITE_HASH_DOMAIN};
 pub use members::{AppSpec, Invite, Member, MemberState};
 pub use ops::{

@@ -347,6 +347,21 @@ fn request_policy_patch(enc: &mut Enc, value: &RequestPolicyPatch) {
     enc.opt(*max_bytes, |enc, bytes| enc.u64(bytes.get()));
 }
 
+/// The canonical bytes of a policy patch: the encoding the state hash writes for the patch of a
+/// group, with nothing before or after it. The same patch always gives the same bytes, and two
+/// patches that differ in any field give different bytes. The registry keeps them in the policy row
+/// of a group and reads none of them.
+///
+/// Implements planning/architecture.md section 5.3 (`reg_group_policy`) and section 5.9
+/// (`policy_set`).
+///
+/// Caller: the registry glue (TEAMLOG-APPLY) for `RegistryDelta::GroupPolicy`.
+pub fn policy_patch_bytes(patch: &PolicyPatch) -> Vec<u8> {
+    let mut enc = Enc(Vec::new());
+    policy_patch(&mut enc, patch);
+    enc.0
+}
+
 fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
     let PolicyPatch {
         credential_ttl,

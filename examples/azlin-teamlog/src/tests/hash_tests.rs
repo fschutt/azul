@@ -17,7 +17,7 @@ use super::kit::{account, at, by, device, group, hash, keys, member, rich_busine
 use crate::apply::{apply, Admitted, EntryMeta};
 use crate::devices::{Device, DeviceState, EnrolledBy, PublicKeys};
 use crate::groups::Group;
-use crate::hash::{entry_hash, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
+use crate::hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
 use crate::members::{AppSpec, Invite, Member, MemberState};
 use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, Op, OpName};
 use crate::roles::Role;
@@ -968,4 +968,26 @@ fn the_canonical_bytes_do_not_confuse_a_split_byte_string() {
     group_mut(&mut b, 12).name_sealed = Some(vec![2, 3]);
     assert_ne!(a.canonical_bytes(), b.canonical_bytes());
     assert_ne!(a.state_hash(), b.state_hash());
+}
+
+#[test]
+fn the_bytes_of_a_patch_are_the_same_for_the_same_patch_and_differ_for_every_field() {
+    let none = policy_patch_bytes(&PolicyPatch::none());
+    assert_eq!(none, policy_patch_bytes(&PolicyPatch::none()));
+    let mut seen = vec![none.clone()];
+    for field in Field::ALL.iter().copied() {
+        let bytes = policy_patch_bytes(&patch_for(field));
+        assert_eq!(
+            bytes,
+            policy_patch_bytes(&patch_for(field)),
+            "{field:?} twice"
+        );
+        assert!(
+            !seen.contains(&bytes),
+            "{field:?} has the bytes of another patch"
+        );
+        seen.push(bytes);
+    }
+    // a patch of the registry's row is small
+    assert!(seen.iter().all(|bytes| bytes.len() < 1024));
 }
