@@ -716,13 +716,6 @@ fn configure_ios() {
     );
 }
 
-fn check_tool(name: &str, args: &[&str], install_hint: &str) {
-    match Command::new(name).args(args).status() {
-        Ok(s) if s.success() => {}
-        _ => panic!("'{}' not found. {}", name, install_hint),
-    }
-}
-
 fn warn_if_tool_missing(name: &str, args: &[&str], install_hint: &str) {
     match Command::new(name).args(args).status() {
         Ok(s) if s.success() => {}

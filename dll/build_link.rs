@@ -269,7 +269,7 @@ fn link_static(target: &str, src: &Path, out_dir: &str) {
 fn link_shared(target: &str, src: &Path, is_system: bool, out_dir: &str, bin_dir: Option<&Path>) {
     // An import library stands for the DLL next to it.
     let src = if target.contains("windows")
-        && src.extension().map_or(false, |e| e == "lib" || e == "a")
+        && src.extension().is_some_and(|e| e == "lib" || e == "a")
     {
         src.parent().unwrap_or(Path::new(".")).join(lib_filename(target))
     } else {
