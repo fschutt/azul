@@ -232,7 +232,7 @@ permissions = ["android.permission.CAMERA", "android.permission.RECORD_AUDIO", "
 # the local-network traffic of the app and the call goes through the relay only (the Simulator does not show the prompt: TN3179).
 local_network = "AzMeet finds the other people of a meeting on your Wi-Fi to connect to them directly."
 [app.ios.strings.de]
-NSLocalNetworkUsageDescription = "AzMeet findet die anderen Teilnehmer eines Meetings in deinem WLAN, um dich direkt mit ihnen zu verbinden."
+NSLocalNetworkUsageDescription = "AzMeet findet die anderen Teilnehmer eines Meetings in Ihrem WLAN, um Sie direkt mit ihnen zu verbinden."
 [app.ios.usage]
 # iOS refuses the camera and the microphone without the text that says why (the engine refuses to start them and names the key):
 # these texts are the ones of the Android permissions above, in the words of the prompt. build-ios.sh writes them (AZ_IOS_USAGE).
@@ -267,7 +267,7 @@ permissions = ["android.permission.ACCESS_WIFI_STATE"]
 # the local-network traffic of the app and the messages go through the relay only.
 local_network = "AzChat finds the other devices of a conversation on your Wi-Fi to send messages to them directly."
 [app.ios.strings.de]
-NSLocalNetworkUsageDescription = "AzChat findet die anderen Geräte einer Unterhaltung in deinem WLAN, um Nachrichten direkt an sie zu senden."
+NSLocalNetworkUsageDescription = "AzChat findet die anderen Geräte einer Unterhaltung in Ihrem WLAN, um Nachrichten direkt an sie zu senden."
 
 # What AzChat opens: the links of a conversation (azlin://chat/<room>#<secret>) in a mail, a message or an invitation. The scheme is shared
 # with the other Azlin apps (azlin://meet/..., azlin://drive/...): `hosts` narrows Android's filter to the `chat` host, and on iOS (no host
@@ -398,8 +398,8 @@ local_network = "AzReview Companion finds AzReview on your Mac over your Wi-Fi t
 [app.ios.usage]
 NSCameraUsageDescription = "AzReview Companion scans the pairing code AzReview shows on your Mac."
 [app.ios.strings.de]
-NSLocalNetworkUsageDescription = "AzReview Companion findet AzReview auf deinem Mac über dein WLAN, damit dein Telefon als Fernbedienung dient."
-NSCameraUsageDescription = "AzReview Companion liest den Kopplungscode, den AzReview auf deinem Mac zeigt."
+NSLocalNetworkUsageDescription = "AzReview Companion findet AzReview auf Ihrem Mac über Ihr WLAN, damit Ihr Telefon als Fernbedienung dient."
+NSCameraUsageDescription = "AzReview Companion liest den Kopplungscode, den AzReview auf Ihrem Mac zeigt."
 
 [[app]]
 package = "AzBuilder"
