@@ -71,7 +71,7 @@ microdns = "0.2.1"
 # implicit TLS or STARTTLS, EHLO, AUTH PLAIN / LOGIN / XOAUTH2 - over rustls with the RustCrypto
 # provider above (installed as the process default) and the Mozilla roots. No message builder:
 # the message stays micromail's. New in the tree: lettre and email_address only.
-lettre = { version = "0.11.23", default-features = false, features = ["smtp-transport", "rustls-no-provider", "webpki-roots"] }
+lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "rustls-no-provider", "webpki-roots"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The Android entry: the library starts the app when the activity loads it (lib.rs, android_ctor), as the other phone apps do.

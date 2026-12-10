@@ -219,6 +219,15 @@ jobs:
             EXEMPT+=(--exempt ecdsa)
             echo "cooldown: ecdsa exempt until 2026-12-24 (0.17.0 yanked, 0.17.1 fixes the P-521 prehash conversion)"
           fi
+          # lettre 0.11.26 (published 2026-12-09): RUSTSEC-2026-0665 to -0669 fix (SMTP command injection through line breaks in
+          # arguments, header injection through CR and LF in header names, path traversal in FileTransport::read, quadratic line
+          # ending conversion, predictable MIME boundaries on wasm32). AzMail sends mail through lettre; 0.11.24 carries all five.
+          # cargo-vet exemption in supply-chain/config.toml.
+          # Exempt until it is 14 days old on every hour of the day.
+          if [[ "$(date -u +%F)" < "2026-12-24" ]]; then
+            EXEMPT+=(--exempt lettre)
+            echo "cooldown: lettre exempt until 2026-12-24 (RUSTSEC-2026-0665 to RUSTSEC-2026-0669 fix)"
+          fi
           python3 scripts/supply-chain/lockfile_guard.py \
             --check cooldown --min-age-days 14 \
             --changed-only --base-ref "$BASE" --no-cache "${EXEMPT[@]}"
