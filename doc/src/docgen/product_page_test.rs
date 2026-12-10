@@ -62,16 +62,16 @@ fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
     let data = data_of("ci");
     assert!(data.features.len() >= 5, "the page has its blocks");
     assert!(
-        data.features[0].name.contains("in parallel") && data.features[0].text.contains("read call"),
-        "running a sequential script in parallel, pausing at a read call, is the lead feature on /ci"
+        data.features[0].name.contains("all machines at once") && data.features[0].text.contains("one plain build script"),
+        "running one script on all machines at once is the lead feature on /ci"
     );
     assert!(
-        data.features.iter().any(|f| f.name.contains("AzWorkspace") && f.text.contains("secret")),
-        "per-runner secret scoping via AzWorkspace is covered"
+        data.features.iter().any(|f| f.name.contains("AzWorkspace") && f.text.contains("secrets")),
+        "the secrets of the runner groups, set in AzWorkspace, are covered"
     );
     assert!(
-        data.features.iter().any(|f| f.text.contains("Coding agents") && f.text.contains("confidential WASM compute")),
-        "agent cluster offload and opt-in confidential WASM compute are covered"
+        data.features.iter().any(|f| f.text.contains("Coding agents") && f.text.contains("encrypted memory")),
+        "agents that build without tokens, and cloud jobs in encrypted memory, are covered"
     );
     for f in &data.features {
         // every block is a terminal section, but the one that says how AzCI and AzDrive belong together
@@ -701,8 +701,8 @@ fn the_pages_page_does_not_promise_a_domain_set_up_in_one_click() {
 
 /// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
 /// the top, unchanged.
-const WASM_CI_IS: &str = "WASM CI runs builds and tests on your own servers, desktops, and phones, falling back to cloud runners only when needed. Independent steps run in parallel automatically.";
-const SHAREDOT_PAGES_IS: &str = "Copy a website, documentation folder, or small team app into AzDrive to put it online. Share it via an encrypted link or serve it over HTTPS on your own domain.";
+const WASM_CI_IS: &str = "Build and test on the servers, desktops, and phones you already own, with cloud runners only as overflow.";
+const SHAREDOT_PAGES_IS: &str = "Put static files or a client-side WebAssembly app in AzDrive to go live, with no server running your code or ours.";
 
 /// The band at the top of a page: from the title to the end of the hero section.
 fn hero_of(html: &str) -> &str {
@@ -1046,33 +1046,34 @@ fn a_service_without_downloads_has_its_intro_and_its_own_action_under_the_title_
 // ---- /ci: parallel steps at the top, the secrets, the agents --------------------------------------
 
 #[test]
-fn what_wasm_ci_is_stands_under_the_headline_and_says_that_independent_steps_run_in_parallel() {
+fn what_wasm_ci_is_stands_under_the_headline_and_says_that_the_machines_are_the_users_own() {
     let html = written("ci");
     let hero = hero_of(&html);
     assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{WASM_CI_IS}</p>")), "{hero}");
     assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
-    assert!(WASM_CI_IS.contains("Independent steps run in parallel"));
+    assert!(WASM_CI_IS.contains("servers, desktops, and phones you already own") && WASM_CI_IS.contains("cloud runners only as overflow"));
     assert_eq!(html.matches(WASM_CI_IS).count(), 1, "once, in the hero");
     assert!(!html.contains("What WASM CI is"), "no block of that name below");
     assert!(!html.contains("Runner API"), "the label of the first section is gone");
 }
 
 #[test]
-fn the_first_block_of_ci_explains_the_parallel_steps_to_a_user_and_comes_before_the_others() {
+fn the_first_block_of_ci_says_that_one_script_runs_on_all_machines_and_comes_before_the_others() {
     let data = data_of("ci");
     let first = &data.features[0];
-    assert!(first.name.contains("sequential scripts in parallel"), "{}", first.name);
-    assert!(first.text.starts_with("Instead of running build steps one by one,"), "{}", first.text);
-    assert!(first.text.contains("read call"), "the call that the runner pauses at and continues from");
-    let items = first.items.join(" ");
-    assert!(items.contains("intercepts file reads") && items.contains("pauses automatically"), "{items}");
-    assert!(items.contains("stay on disk") && items.contains("instead of holding memory"), "{items}");
-    assert!(items.contains("without rewriting pipeline files"), "{items}");
+    assert_eq!(first.name, "One script, all machines at once");
+    assert!(first.text.starts_with("Write one plain build script."), "{}", first.text);
+    assert!(first.text.contains("wait only when a step needs a file from another"), "{}", first.text);
+    // what the runner does inside is not on the page: no list that repeats the text
+    assert!(first.items.is_empty(), "{:?}", first.items);
+    for inside in ["intercept", "read call", "suspend"] {
+        assert!(!first.text.contains(inside), "`{inside}` is how it works, not what the user does");
+    }
     // the first block, not the fourth
     let html = written("ci");
     let at = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}"));
-    for later in ["Your pipeline files, unchanged", "Per-runner secret scoping", "Agent cluster offload"] {
-        assert!(at("Run sequential scripts in parallel") < at(later), "{later}");
+    for later in ["Your pipeline files, unchanged", "Limit runner secrets in AzWorkspace", "Let agents build without workspace tokens"] {
+        assert!(at("One script, all machines at once") < at(later), "{later}");
     }
 }
 
@@ -1080,19 +1081,20 @@ fn the_first_block_of_ci_explains_the_parallel_steps_to_a_user_and_comes_before_
 fn the_secret_block_says_that_azworkspace_decides_which_secrets_each_runner_sees() {
     let data = data_of("ci");
     let f = data.features.iter().find(|f| f.name.contains("secret")).expect("the secret block");
-    assert!(f.name.contains("AzWorkspace"), "{}", f.name);
-    assert!(f.text.contains("AzWorkspace controls which secrets each runner can access"), "{}", f.text);
-    assert!(f.text.contains("exposing all credentials to every CI job"), "the problem of larger workspaces: {}", f.text);
+    assert_eq!(f.name, "Limit runner secrets in AzWorkspace");
+    assert!(f.text.contains("Pick in AzWorkspace which secrets each runner group gets"), "{}", f.text);
+    assert!(f.text.contains("Untrusted runners never see deploy keys"), "the point of the block: {}", f.text);
     let commands: Vec<&str> = f.terminal.iter().filter_map(|l| l.strip_prefix("$ ")).collect();
     assert!(commands.iter().any(|c| c.starts_with("azci sources")) && commands.iter().any(|c| c.starts_with("azci policy test")), "{commands:?}");
 }
 
 #[test]
-fn the_agent_block_offloads_runs_with_commands_that_exist_and_names_confidential_compute() {
+fn the_agent_block_starts_runs_with_commands_that_exist_and_names_encrypted_memory() {
     let data = data_of("ci");
     let f = data.features.iter().find(|f| f.text.contains("Coding agents")).expect("the agent block");
-    assert!(f.text.contains("send builds and tests to your cluster"), "{}", f.text);
-    assert!(f.text.contains("Optional confidential WASM compute"), "{}", f.text);
+    assert_eq!(f.name, "Let agents build without workspace tokens");
+    assert!(f.text.contains("start builds on your cluster and read results later without holding tokens"), "{}", f.text);
+    assert!(f.text.contains("Cloud jobs can require encrypted memory"), "{}", f.text);
     // every azci command on the page is one of the planning (compute-api.md, section 4)
     const VERBS: &[&str] = &["run", "wait", "log", "watch", "nodes", "queue", "plan", "status", "pipeline", "sources", "policy"];
     let mut all: Vec<&String> = data.hero_terminal.iter().collect();
@@ -1117,10 +1119,12 @@ fn what_a_sharedot_page_is_is_said_from_the_users_side_under_the_headline() {
     assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{SHAREDOT_PAGES_IS}</p>")), "{hero}");
     assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
     assert_eq!(html.matches(SHAREDOT_PAGES_IS).count(), 1, "once, in the hero");
-    for inside in ["zip", "WebAssembly", "small app. It is"] {
+    // The page says plainly what "serverless" means here: static files and client-side WebAssembly, and no
+    // server that runs the code of the user or ours.
+    for inside in ["zip", "small app. It is"] {
         assert!(!SHAREDOT_PAGES_IS.contains(inside), "`{inside}` is how it is made, not what the user does");
     }
-    assert!(SHAREDOT_PAGES_IS.contains("into AzDrive") && SHAREDOT_PAGES_IS.contains("encrypted link") && SHAREDOT_PAGES_IS.contains("your own domain"));
+    assert!(SHAREDOT_PAGES_IS.contains("in AzDrive") && SHAREDOT_PAGES_IS.contains("client-side WebAssembly") && SHAREDOT_PAGES_IS.contains("no server running your code or ours"));
 }
 
 #[test]

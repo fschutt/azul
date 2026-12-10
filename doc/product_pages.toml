@@ -15,7 +15,7 @@
 
 [[page]]
 product = "ci"
-intro = "WASM CI runs builds and tests on your own servers, desktops, and phones, falling back to cloud runners only when needed. Independent steps run in parallel automatically."
+intro = "Build and test on the servers, desktops, and phones you already own, with cloud runners only as overflow."
 hero_terminal = [
   "$ azci run --os linux -- 'cargo test'",
   "0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
@@ -31,13 +31,8 @@ label = "Download AzCI"
 href = "/ci/ctl"
 
 [[page.feature]]
-name = "Run sequential scripts in parallel"
-text = "Instead of running build steps one by one, WASM CI starts them together across your machines. Any step waiting for a missing file pauses at its read call and resumes as soon as that file is ready."
-items = [
-  "Existing sequential scripts run in parallel without rewriting pipeline files",
-  "The runner intercepts file reads and pauses automatically when an output is missing",
-  "Paused steps stay on disk instead of holding memory until inputs arrive",
-]
+name = "One script, all machines at once"
+text = "Write one plain build script. Your machines run its steps together and wait only when a step needs a file from another."
 terminal = [
   "$ azci run --os linux -- './ci.sh'",
   "0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
@@ -45,16 +40,14 @@ terminal = [
   " 00.0s  build    started on desktop",
   " 00.0s  test     started on server (concurrent)",
   " 00.0s  package  started on server (concurrent)",
-  " 01.4s  test     fs.Read(\"target/deps\") -> suspended to disk",
-  " 01.6s  package  fs.Read(\"target/app\") -> suspended to disk",
-  " 38.2s  build    done, streaming verified target/ to server",
-  " 38.9s  test     resumed at fs.Read(), 214 passed (exit 0)",
-  " 41.2s  package  resumed at fs.Read(), bundle ready (84s serial)",
+  " 38.2s  build    done",
+  " 38.9s  test     214 passed (exit 0)",
+  " 41.2s  package  bundle ready (84s serial)",
 ]
 
 [[page.feature]]
 name = "Your pipeline files, unchanged"
-text = "Run existing GitHub Actions and GitLab CI workflows without rewriting YAML. Steps that require an unsupported container image or operating system are flagged before the run starts."
+text = "Run GitHub Actions and GitLab CI files unchanged. Unsupported container images or systems are flagged before the run."
 terminal = [
   "$ cat .github/workflows/rust.yml",
   "on: [push]",
@@ -70,8 +63,8 @@ terminal = [
 ]
 
 [[page.feature]]
-name = "Use your own devices first, cloud only as overflow"
-text = "Run builds, tests, and packaging on your team's servers, desktops, and phones when charging on Wi-Fi. Jobs spill over to cloud runners only when all of your own machines are busy."
+name = "Your devices first, cloud as overflow"
+text = "Run jobs on your servers, desktops, and charging Wi-Fi phones. Cloud runners take jobs only when yours are full."
 terminal = [
   "$ azci nodes",
   " NODE     TIER   STATE    FREE SLOTS  NOTE",
@@ -84,13 +77,8 @@ terminal = [
 ]
 
 [[page.feature]]
-name = "Per-runner secret scoping via AzWorkspace"
-text = "AzWorkspace controls which secrets each runner can access, instead of exposing all credentials to every CI job. Untrusted or external runners never receive deploy keys."
-items = [
-  "Set each runner group to no secrets, scoped secrets, or attested-only access",
-  "Issue short-lived per-job leases instead of storing static tokens on runners",
-  "Block pull-request and external runners from accessing deploy keys by policy",
-]
+name = "Limit runner secrets in AzWorkspace"
+text = "Pick in AzWorkspace which secrets each runner group gets, with short-lived access per job. Untrusted runners never see deploy keys."
 terminal = [
   "$ azci sources",
   " SOURCE       TIER   SECRETS  ALLOWED PIPELINES",
@@ -102,13 +90,8 @@ terminal = [
 ]
 
 [[page.feature]]
-name = "Agent cluster offload and confidential WASM compute"
-text = "Coding agents can send builds and tests to your cluster without holding any workspace tokens. Optional confidential WASM compute runs cloud burst jobs in encrypted memory on attested hardware."
-items = [
-  "An agent starts a run, collects the result later, and holds no tokens",
-  "Signed WebAssembly tools pinned by hash keep builds reproducible everywhere",
-  "Attested cloud hardware encrypts memory while a confidential job runs",
-]
+name = "Let agents build without workspace tokens"
+text = "Coding agents start builds on your cluster and read results later without holding tokens. Cloud jobs can require encrypted memory."
 terminal = [
   "$ azci run --allow attest:tee --lease 30m -- 'cargo test'",
   "0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
@@ -131,7 +114,7 @@ product = "storage"
 
 [[page]]
 product = "sdk"
-intro = "Add encrypted backup and multi-device file sync to your own app or service. The Sync SDK provides a C library and bindings for many languages."
+intro = "Add encrypted backups and multi-device file sync to your app from one C library, with flat-rate storage behind it."
 
 # The page of the Sync SDK says in its intro what it is. The use cases with their code come from
 # doc/sync_sdk, and everything else (login, keys, spaces, sync, sharing, the API, the payment) is on the docs
@@ -139,7 +122,7 @@ intro = "Add encrypted backup and multi-device file sync to your own app or serv
 
 [[page]]
 product = "pages"
-intro = "Copy a website, documentation folder, or small team app into AzDrive to put it online. Share it via an encrypted link or serve it over HTTPS on your own domain."
+intro = "Put static files or a client-side WebAssembly app in AzDrive to go live, with no server running your code or ours."
 hero_diagram = "sharedot_mesh"
 
 [[page.button]]
@@ -147,32 +130,17 @@ label = "Download AzPageProxy"
 href = "/pages/proxy"
 
 [[page.feature]]
-name = "Publish from a folder and roll back instantly"
-text = "Place a static site, docs bundle, or packaged .sdt app into your pages folder in AzDrive, or deploy directly from WASM CI. Every deployment creates a signed snapshot so rollbacks take one click."
-items = [
-  "Publish static sites, documentation, blogs or client-run apps from AzDrive",
-  "Atomic version switches update live sites with zero partial uploads",
-  "Roll back to any earlier snapshot in one click or CLI call",
-]
+name = "Publish a folder, roll back anytime"
+text = "Drop a site or .sdt app into AzDrive, or deploy from WASM CI. Visitors never see partial uploads, and you can restore any earlier version."
 
 [[page.feature]]
-name = "Instant share links or your own custom domain"
-text = "Share an encrypted link with the decryption key in the URL fragment so storage servers see only ciphertext. For custom domains over HTTPS, AzWorkspace configures AzPageProxy VMs to sync, cache, and serve your site."
+name = "Encrypted links or your own domain"
+text = "Send an encrypted link that opens in the browser. For your own domain, AzWorkspace connects AzPageProxy over HTTPS with DNS lines you copy."
 
 [[page.feature]]
-name = "Previews, passwords and team access"
-text = "Publish temporary preview links for branches and pull requests, or protect any page with a password. Restrict internal tools to signed-in workspace members without running your own auth server."
-items = [
-  "Ephemeral PR and branch previews clean themselves up automatically",
-  "Password protection and workspace-member access built into every link",
-  "Pause or revoke any published link immediately across all mirrors",
-]
+name = "Previews, passwords, and team access"
+text = "Create expiring preview links for branches, add a password, or limit pages to workspace members. Pause or revoke any link anytime."
 
 [[page.feature]]
-name = "Interactive team apps with isolated secrets"
-text = "Host forms, wikis, tables, and dashboards inside a local sandbox that syncs edits through an ordered log in your encrypted space. External API keys stay on one host device instead of reaching visitors."
-items = [
-  "Forms, wikis and tables sync through your space with full history",
-  "Pages run sandboxed with network access off by default",
-  "API keys stay on one host device that processes queued requests",
-]
+name = "Interactive apps with private API keys"
+text = "Run forms, wikis, and tables in a browser sandbox with network off, synced through your space. API keys stay on a device you own."
