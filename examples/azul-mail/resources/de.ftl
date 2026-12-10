@@ -332,6 +332,16 @@ azmail-acct-jmap-url = Sitzungs-URL (nur wenn sie nicht https://<Server>/.well-k
 azmail-acct-jmap-url-example = https://mail.example.org/jmap/session
 azmail-acct-azlin-note = AzMail bewahrt die E-Mails als Dateien im Azlin-Laufwerk auf (eine Datei pro Nachricht, unter mail/) und eine Kopie auf diesem Computer. Das Laufwerkstoken bleibt im Schlüsselbund des Systems.
 azmail-acct-azlin-sending-note = Das Azlin-Laufwerk speichert die E-Mails; es sendet sie nicht. AzMail sendet von diesem Computer, wie hier gewählt, und das nächste Senden/Empfangen legt die Kopie aus „Gesendete Elemente“ ins Laufwerk.
+# Modus B: Das Laufwerk nennt den Mailserver, die E-Mails werden aus dem Laufwerk gelesen und über den Server gesendet.
+azmail-acct-server-note = E-Mails werden aus dem Azlin-Laufwerk gelesen. Gesendet werden sie über den Mailserver { $host }.
+azmail-acct-server-password = Postfach-Passwort
+azmail-acct-server-password-note = Das Passwort dieses Postfachs auf dem Mailserver. AzMail bewahrt es im Schlüsselbund des Systems auf. Es wird nie ins Laufwerk geschrieben.
+azmail-server-mode-on = Versand dieses Kontos jetzt über { $host }.
+azmail-server-mode-password = Versand dieses Kontos jetzt über { $host }. Postfach-Passwort unter Kontoeinstellungen, Senden eingeben.
+azmail-server-login-differs = Der Mailserver nennt für dieses Postfach den Login „{ $login }“. AzMail meldet sich nur mit der Adresse an. Dieses Konto sendet weiter von diesem Computer.
+azmail-server-file-problem = Datei über den Mailserver im Laufwerk nicht verwendbar: { $why }. Das Konto sendet wie bisher.
+azmail-reading-server-password = Lese Postfach-Passwort aus dem Schlüsselbund des Systems…
+azmail-keyring-no-server-password = Kein Postfach-Passwort für dieses Konto im Schlüsselbund des Systems ({ $outcome }). E-Mails warten im Postausgang. Passwort unter Kontoeinstellungen, Senden eingeben.
 azmail-acct-saved = Die Kontoeinstellungen sind gespeichert.
 azmail-acct-added = { $address } wurde hinzugefügt.
 azmail-acct-enter-address = E-Mail-Adresse eingeben.

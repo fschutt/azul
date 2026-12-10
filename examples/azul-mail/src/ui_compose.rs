@@ -1643,7 +1643,13 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     let mut settings = send::SendSettings::load(&job.root, &job.account_id);
     settings.dkim_key = job.dkim_key.clone();
     settings.relay_secret = job.relay_key.clone();
-    settings.sign_in = job.sign_in.clone();
+    // Mode B (an Azlin account that sends through its mail server) signs in with the mailbox password, kept like a relay's key.
+    // An Azlin account's other secret is the drive's session: no mail server gets it.
+    settings.sign_in = if settings.azlin_submission {
+        job.relay_key.clone()
+    } else {
+        job.sign_in.clone()
+    };
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
     settings.tls_memory = job.tls_memory.clone();
     settings.jmap = Some(crate::sources::jmap_link());

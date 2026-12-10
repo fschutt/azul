@@ -968,6 +968,15 @@ pub fn sync_account(
     Ok(report)
 }
 
+/// Puts what the drive's file about its mail server gave into the report of the Send/Receive (mode B): the file, or why it cannot
+/// be used. `Ok(None)`: the drive names no server. The caller read it with the bucket, which this module has no door to.
+pub fn note_server_file(report: &mut SyncReport, read: Result<Option<crate::server_settings::ServerSettings>, String>) {
+    match read {
+        Ok(file) => report.server = file,
+        Err(why) => report.server_problem = Some(why),
+    }
+}
+
 /// One Send/Receive of the drive with `session`'s credentials: [`sync_account`] with the options
 /// the session makes ([`AzlinOptions::for_session`]). The one door the app's sync thread goes
 /// through, so a test enters it with a session (X-DELTA-APPS3-10).
@@ -1707,6 +1716,10 @@ pub fn drive_sentences(report: &SyncReport) -> Vec<String> {
                 ("days", Arg::from(HOLD_DAYS)),
             ],
         ));
+    }
+    // The drive's file about its mail server cannot be used: the account sends as before.
+    if let Some(why) = &report.server_problem {
+        sentences.push(t_args("azmail-server-file-problem", &[("why", Arg::from(why.as_str()))]));
     }
     // The holding area could not be cleaned up this time: nothing was deleted, and it grows until it can.
     if let Some(why) = &report.sweep_failed {

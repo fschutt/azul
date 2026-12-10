@@ -50,6 +50,16 @@ pub fn settings_for(azlin: bool, settings: SendSettings) -> SendSettings {
     settings
 }
 
+/// [`settings_for`] for `account`: an Azlin account that sends through its mail server's submission (mode B: the drive names the
+/// server, `server_settings`) keeps that route.
+#[must_use]
+pub fn settings_for_account(account: &crate::account::Account, settings: SendSettings) -> SendSettings {
+    if account.is_azlin() && settings.azlin_submission {
+        return settings;
+    }
+    settings_for(account.is_azlin(), settings)
+}
+
 /// The page's route choices, in the order it shows them ([`SendingForm::route_index`]).
 /// Keys of the resources: the page says them in the window's language.
 pub const ROUTE_CHOICES: [&str; 4] = [

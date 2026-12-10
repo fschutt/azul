@@ -332,6 +332,16 @@ azmail-acct-jmap-url = Session URL (only when it is not https://<server>/.well-k
 azmail-acct-jmap-url-example = https://mail.example.org/jmap/session
 azmail-acct-azlin-note = AzMail keeps your mail as files in your Azlin drive (one file per message, under mail/) and a copy on this computer. The drive token stays in the system keyring.
 azmail-acct-azlin-sending-note = Your Azlin drive stores your mail; it does not send it. AzMail sends from this computer as chosen here, and the next Send/Receive puts the copy from Sent Items into the drive.
+# Mode B: the drive names the mail server, the mail is read from the drive and sent through the server.
+azmail-acct-server-note = Your mail is read from your Azlin drive. It leaves through your mail server, { $host }.
+azmail-acct-server-password = Mailbox password
+azmail-acct-server-password-note = The password of this mailbox on your mail server. AzMail keeps it in the system keyring. It is never written into the drive.
+azmail-server-mode-on = Mail from this account now leaves through { $host }.
+azmail-server-mode-password = Mail from this account now leaves through { $host }. Enter the mailbox password under Account Settings, Sending.
+azmail-server-login-differs = Your mail server names the login "{ $login }" for this mailbox. AzMail signs in with the address only, so this account still sends from this computer.
+azmail-server-file-problem = The file about your mail server in the drive cannot be used: { $why }. The account sends as before.
+azmail-reading-server-password = Reading the mailbox password from the system keyring…
+azmail-keyring-no-server-password = The system keyring has no mailbox password for this account ({ $outcome }): mail waits in the Outbox until you enter it under Account Settings, Sending.
 azmail-acct-saved = The account settings are saved.
 azmail-acct-added = { $address } was added.
 azmail-acct-enter-address = Enter your email address.

@@ -224,7 +224,9 @@ impl AccountEditor {
     /// The key typed for the relay service, trimmed: `None` when the route is no relay or the field is empty.
     pub(crate) fn relay_key_typed(&self) -> Option<Secret> {
         let typed = self.sending.relay_key.trim();
-        (self.sending.relay && !typed.is_empty()).then(|| Secret::new(typed.to_string()))
+        // A mode B account (the drive names its mail server) keeps the mailbox password the same way.
+        ((self.sending.relay || self.settings.azlin_submission) && !typed.is_empty())
+            .then(|| Secret::new(typed.to_string()))
     }
 
     /// The relay route is chosen, no key is typed, and none is saved for this service: a saved route of the same
@@ -486,7 +488,7 @@ fn save(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
             editor.error = error;
         }
         Ok((account, settings, editing)) => {
-            let settings = crate::sending::settings_for(account.is_azlin(), settings);
+            let settings = crate::sending::settings_for_account(&account, settings);
             editor.error.clear();
             editor.saving = true;
             crate::spawn_io(
@@ -963,6 +965,26 @@ fn server_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
 fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     let sending = &editor.sending;
     let mut page = Dom::create_div().with_css("display: flex; flex-direction: column;");
+    if editor.form.azlin && editor.settings.azlin_submission {
+        // Mode B: the mail leaves through the server the drive names; the only thing to enter is the mailbox password.
+        let host = editor.form.smtp_host.trim().to_string();
+        let saved = editor.editing;
+        return page
+            .with_child(note(&t_args(
+                "azmail-acct-server-note",
+                &[("host", Arg::from(host.as_str()))],
+            )))
+            .with_child(label("azmail-acct-server-password"))
+            .with_child(input(
+                app,
+                TextInput::create_password(),
+                Field::RelayKey,
+                &sending.relay_key,
+                if saved { "azmail-acct-keep-saved" } else { "" },
+                ids::RELAY_KEY,
+            ))
+            .with_child(note("azmail-acct-server-password-note"));
+    }
     if editor.form.azlin {
         page.add_child(note(AZLIN_SENDING_NOTE));
     }

@@ -76,7 +76,8 @@
 // Bridge) runs the same code; it keeps its module names here (`azmail::send`, `crate::folders`).
 pub use azmail_core::{
     account, args, auth, azlin, categories, dkim, emlheader, folders, jmap, jmap_submit, mail_drive, managesieve,
-    message, mutf7, oauth, pending_code, pop3, relay, rules, search, send, spam, store, submit, thread,
+    message, mutf7, oauth, pending_code, pop3, relay, rules, search, send, server_settings, spam, store, submit,
+    thread,
 };
 
 pub mod ai_run;
@@ -128,6 +129,8 @@ mod test_switch_tests;
 mod marks_tests;
 #[cfg(test)]
 mod sync_drive_tests;
+#[cfg(test)]
+mod server_mode_test;
 mod mailto;
 mod nav;
 mod ui_account;
@@ -1329,8 +1332,9 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             (Some(KeyringOp::GetRelay { account }), _) => {
                 // Asked once per run: mail waits in the Outbox until a key is typed under Account Settings.
                 s.relay_keys.insert(account.clone(), None);
+                let server = send::SendSettings::load(&s.root, &account).azlin_submission;
                 s.notice = t_args(
-                    "azmail-keyring-no-relay",
+                    if server { "azmail-keyring-no-server-password" } else { "azmail-keyring-no-relay" },
                     &[("outcome", Arg::from(outcome_text(outcome)))],
                 );
                 start_sync_for(s, &mut info, app, &account);
@@ -1538,7 +1542,9 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         return;
     }
     // An account that sends through a relay service needs the service's key: read once per run too.
-    if matches!(sending.route, send::SendRoute::Relay { .. }) && !s.relay_keys.contains_key(&account.id) {
+    // An Azlin account that sends through its mail server (mode B) needs the mailbox password, kept the same way.
+    let needs_relay_key = matches!(sending.route, send::SendRoute::Relay { .. }) || sending.azlin_submission;
+    if needs_relay_key && !s.relay_keys.contains_key(&account.id) {
         if !keyring_reading(s, &account.id, Wanted::Relay) {
             keyring_call(
                 s,
@@ -1552,7 +1558,11 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
                 },
             );
         }
-        s.sync = SyncState::Waiting(t("azmail-reading-relay"));
+        s.sync = SyncState::Waiting(t(if sending.azlin_submission {
+            "azmail-reading-server-password"
+        } else {
+            "azmail-reading-relay"
+        }));
         return;
     }
     let dkim_key = s.dkim_keys.get(&account.id).cloned().flatten();
@@ -1660,6 +1670,11 @@ enum SyncEvent {
     /// An Azlin account's drive status said a ban (ban contract v1), or none: before the
     /// outbox and the folders.
     Ban(Option<azcloud_kit::Ban>),
+    /// The drive names a mail server for this mailbox, and the account now reads its mail from the drive and sends through
+    /// the server's submission (mode B, `server_settings`). The account is saved already: this is for memory.
+    Server(Box<account::Account>),
+    /// The drive's file gives this mailbox a login that is not its address: the account keeps sending from this computer.
+    ServerLogin(String),
 }
 
 struct SyncMessage {
@@ -1717,12 +1732,45 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
             eprintln!("[azmail] the pass over the categories of {} stopped unexpectedly", job.account.id);
         }
     }
+    if let Ok(report) = &outcome {
+        if let Some(file) = report.server.as_ref().filter(|_| job.account.is_azlin()) {
+            adopt_server_settings(&job, file, &mut sender);
+        }
+    }
     post(
         &mut sender,
         job.thread,
         &job.account.id,
         SyncEvent::Finished(outcome.map(Box::new), outbox),
     );
+}
+
+/// Mode B: the drive names a mail server for this Azlin account's mailbox. The account's files say from now on that the mail
+/// leaves through the server's submission ([`server_settings::adopt`]), and the window is told. Nothing is written when the
+/// account is set up so already, when the file lists no such mailbox, or when the file says the mail is read from the server.
+fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings, sender: &mut ThreadSender) {
+    let current = send::SendSettings::load(&job.azmail_root, &job.account.id);
+    if current.unreadable.is_some() {
+        // A sending file that cannot be read is never written over.
+        return;
+    }
+    match server_settings::adopt(&job.account, &current, file) {
+        server_settings::Adopted::Unchanged => {}
+        server_settings::Adopted::LoginDiffers(login) => {
+            post(sender, job.thread, &job.account.id, SyncEvent::ServerLogin(login));
+        }
+        server_settings::Adopted::Changed(changed) => {
+            let (account, settings) = *changed;
+            let saved = account::save(&job.azmail_root, &account)
+                .and_then(|_| settings.save(&job.azmail_root, &account.id));
+            match saved {
+                Ok(_) => {
+                    post(sender, job.thread, &job.account.id, SyncEvent::Server(Box::new(account)));
+                }
+                Err(e) => eprintln!("[azmail] the mail server of {} could not be saved: {e}", job.account.id),
+            }
+        }
+    }
 }
 
 /// After a Send / Receive: every message of the Inbox that has no category gets one ([`categorize::categorize_folder`]).
@@ -1806,7 +1854,12 @@ fn retry_outboxes(job: &SyncInit) -> Vec<(String, send::SendStatus)> {
     settings.relay_secret = job.relay_key.clone();
     // Submission signs in with the secret the sync signed in with - an IMAP account's: an
     // Azlin account's secret opens its drive, it is no password of a mail server.
-    settings.sign_in = (!job.account.is_azlin()).then(|| job.secret.clone());
+    // Mode B signs in with the mailbox password (kept like a relay's key): never with the drive's session.
+    settings.sign_in = if settings.azlin_submission {
+        job.relay_key.clone()
+    } else {
+        (!job.account.is_azlin()).then(|| job.secret.clone())
+    };
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
     settings.tls_memory = job.tls_memory.clone();
     settings.jmap = Some(sources::jmap_link());
@@ -1927,7 +1980,7 @@ fn sync_drive(
     now: i64,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<SyncReport, SyncError> {
-    sync_drive_over(
+    let mut report = sync_drive_over(
         job,
         session,
         transport,
@@ -1949,7 +2002,13 @@ fn sync_drive(
                 std::sync::Arc::new(azlin_keyring(Asking::User)),
             )
         },
-    )
+    )?;
+    // The mail server the drive names, when it names one (mode B): what the account does with it is decided at the end of the pass.
+    azlin_sync::note_server_file(
+        &mut report,
+        mail_drive::read_server_settings(session, job.endpoints.s3_url.as_deref(), Box::new(transport.clone())),
+    );
+    Ok(report)
 }
 
 /// The sync of an Azlin account's drive over what files its incoming mail (`receive`) and what opens it
@@ -2327,6 +2386,21 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
             s.sync = SyncState::Done(text);
             s.reload_folders();
             s.reload_messages();
+        }
+        SyncEvent::Server(changed) => {
+            let host = changed.smtp.host.clone();
+            println!("AZMAIL_SERVER_MODE {} {host}", changed.id);
+            let has_password = s.relay_keys.get(&changed.id).is_some_and(Option::is_some);
+            if let Some(slot) = s.accounts.iter_mut().find(|a| a.id == changed.id) {
+                *slot = *changed;
+            }
+            s.notice = t_args(
+                if has_password { "azmail-server-mode-on" } else { "azmail-server-mode-password" },
+                &[("host", Arg::from(host))],
+            );
+        }
+        SyncEvent::ServerLogin(login) => {
+            s.notice = t_args("azmail-server-login-differs", &[("login", Arg::from(login))]);
         }
         SyncEvent::Ban(ban) => {
             let now = u64::try_from(now_unix()).unwrap_or(0);
