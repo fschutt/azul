@@ -768,6 +768,17 @@ fn run(options: &Options) -> Result<bool, String> {
         let (_, json) = server.cli(&format!("cli get DmarcExternalReport '{id}' --json 2>&1 | head -c 2500\n"), 60);
         v.show("cli get DmarcExternalReport --json", &json);
     }
+    // the script takes the first ids: the tool must list the newest report first
+    std::thread::sleep(Duration::from_secs(2));
+    let second_ip = "198.51.100.24";
+    let sent_again = server.send_dmarc_report(&options.domain, second_ip, 3);
+    v.say(sent_again.contains("SENT=yes"), "postmaster@ takes a second report");
+    v.say(wait_until(40, || server.dmarc_ids().len() >= known_before + 2), "the server keeps the second report as well");
+    let ids = server.dmarc_ids();
+    if let Some(first) = ids.first() {
+        let (_, json) = server.cli(&format!("cli get DmarcExternalReport '{first}' --json 2>&1 | head -c 3000\n"), 60);
+        v.say(json.contains(second_ip), format!("the id that the tool lists first is the newest report (ids in the order of the tool: {ids:?})"));
+    }
     match dmarc_script(&options.domain) {
         Some(script) => {
             let (code, answer) = server.run(&script, 120);
@@ -775,10 +786,12 @@ fn run(options: &Options) -> Result<bool, String> {
             v.show("the answer of dmarc_script", &cut);
             let read = parse_reports(&answer, &options.domain, &limits);
             v.say(code == 0 && read.asked, format!("the script runs and the tool answered the question (exit {code}, asked {})", read.asked));
-            v.say(!read.reports.is_empty(), format!("the report is read back ({} reports, {} unreadable)", read.reports.len(), read.unreadable));
+            v.say(read.reports.len() >= 2, format!("both reports are read back ({} reports, {} unreadable)", read.reports.len(), read.unreadable));
             v.say(read.unreadable == 0, "no answer of the tool is left unread");
             let row = read.reports.iter().flat_map(|r| r.rows.iter()).find(|row| row.source_ip == reporter_ip);
             v.say(row.is_some_and(|row| row.count == 7 && !row.dkim_pass && !row.spf_pass), format!("the row of the sending address has its count and both checks failed ({row:?})"));
+            let other = read.reports.iter().flat_map(|r| r.rows.iter()).find(|row| row.source_ip == second_ip);
+            v.say(other.is_some_and(|row| row.count == 3), format!("the row of the second report is there ({other:?})"));
         }
         None => v.say(false, "the domain of the test makes a script"),
     }

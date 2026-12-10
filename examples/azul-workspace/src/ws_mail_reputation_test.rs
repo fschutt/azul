@@ -180,7 +180,8 @@ fn the_look_asks_the_server_for_the_dmarc_reports_in_the_same_call_and_sums_them
     look(&mut ws);
     let scripts = wire.scripts();
     assert_eq!(scripts.len(), 1, "the reports are asked with the block lists and the log");
-    assert!(scripts[0].contains("cli query DmarcExternalReport") && scripts[0].contains("'domain=example.org'"));
+    // the real tool (Stalwart 1.2.4) does not filter by domain: the script asks for the newest ids and the app keeps the reports of the domain
+    assert!(scripts[0].contains("cli query DmarcExternalReport --json --fields id") && !scripts[0].contains("domain="), "{}", scripts[0]);
     assert_eq!(reports_of(&ws), Some(2));
     assert_eq!(level_of(&ws, "rep-dmarc-reports"), Some(Level::Ok), "{:?}", ids(&ws));
     assert_eq!(state_json(&ws)["domains"][0]["dmarc_reports"], 2);

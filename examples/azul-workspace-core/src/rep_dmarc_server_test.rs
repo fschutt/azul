@@ -30,12 +30,14 @@ fn answer(blocks: &[String]) -> String {
 }
 
 #[test]
-fn the_script_asks_for_the_reports_of_one_domain_and_holds_no_secret() {
+fn the_script_asks_for_the_newest_reports_and_holds_no_secret() {
     let script = dmarc_script("example.org").expect("a script");
-    assert!(script.contains("cli query DmarcExternalReport --json --fields id --where 'domain=example.org'"));
+    // the real server refuses a filter on the domain (`unsupportedFilter`): the reader keeps the domain
+    assert!(script.contains("cli query DmarcExternalReport --json --fields id 2>/dev/null"));
+    assert!(!script.contains("--where"));
     assert!(script.contains("cli get DmarcExternalReport \"$ID\""));
     assert!(script.contains("AZ-DMARC-QUERY=ok") && script.contains("AZ-DMARC-QUERY=failed"));
-    assert!(script.contains(&format!("head -n {MAX_REPORTS}")));
+    assert!(script.contains(&format!("head -n {MAX_REPORTS}")), "the newest ids, which the server lists first");
     assert!(script.contains("sudo -n"), "a user that is not root asks with sudo, as the other scripts do");
     // the administrator's secret comes from the file on the server, by its name only
     assert!(script.contains("/etc/stalwart/cli.env"));

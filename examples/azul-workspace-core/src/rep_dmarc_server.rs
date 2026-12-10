@@ -8,15 +8,23 @@
 //! mail client or an unpacker: it asks the server for those objects over the same SSH call as the
 //! rest of the look, and reads the JSON of the tool.
 //!
-//! What is read: the objects of the reference page `DmarcExternalReport` (read 2026-12-10): the
-//! `report` with `orgName`, `reportId`, `dateRangeStart`, `dateRangeEnd`, `policyDomain` and the
-//! `records`, each with `sourceIp`, `count`, `evaluatedDisposition`, `evaluatedDkim` and
-//! `evaluatedSpf`. What is not on that page, and is therefore read with care: the exact shape of
-//! what `stalwart-cli get` prints (the object itself, or the object with its `id`, or a list). The
-//! reader takes all three. A block that is not JSON, or has no report, is counted as unreadable and
-//! never turned into numbers.
+//! What is read: the objects of the reference page `DmarcExternalReport`: the `report` with
+//! `orgName`, `reportId`, `dateRangeStart`, `dateRangeEnd`, `policyDomain` and the `records`, each
+//! with `sourceIp`, `count`, `evaluatedDisposition`, `evaluatedDkim` and `evaluatedSpf`.
 //!
-//! The script holds no secret: it names the domain and nothing else. The result is the reports of
+//! Seen on a real Stalwart 1.2.4 (the program `azworkspace-vmrelay`, case 6):
+//!
+//! - `stalwart-cli get DmarcExternalReport <id> --json` prints the object with its `id` last, and the
+//!   `report` inside it. The rows are NOT a JSON array but an object whose keys are the places
+//!   (`"records":{"0":{...}}`). The reader takes both.
+//! - `stalwart-cli query DmarcExternalReport --where domain=...` is refused (`unsupportedFilter`), so
+//!   the script asks for all the ids and the reader keeps the reports of the domain. The tool lists
+//!   the newest report first, and the script takes the first ones; the program checks that order.
+//! - Without a mailbox of that name the server refuses the report with 550: the install makes
+//!   `postmaster@` for that reason ([`crate::stalwart_plan::POSTMASTER`]).
+//!
+//! A block that is not JSON, or has no report, is counted as unreadable and never turned into
+//! numbers. The script holds no secret and names nothing but the tool. The result is the reports of
 //! [`crate::rep_dmarc`], so its sum and its findings work unchanged.
 
 use serde_json::Value;
@@ -24,7 +32,7 @@ use serde_json::Value;
 use crate::{
     limits::{cap_text, Limits},
     rep_dmarc::{Report, Row, MAX_REPORT_BYTES, MAX_ROWS},
-    stalwart_plan::{sh_quote, values, CLI_FUNCTION},
+    stalwart_plan::{values, CLI_FUNCTION},
     timing::days_from_civil,
 };
 
@@ -52,9 +60,10 @@ fn domain_ok(domain: &str) -> bool {
     !domain.is_empty() && domain.len() <= 253 && domain.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
-/// The script that lists the reports of `domain` and prints each between `AZ-DMARC-BEGIN` and
+/// The script that prints the newest reports of the server (the tool lists them newest first), each between `AZ-DMARC-BEGIN` and
 /// `AZ-DMARC-END`, after `AZ-DMARC-QUERY=ok` (or `AZ-DMARC-QUERY=failed` when the tool did not run).
-/// `None` for a name that is no domain name (it goes into the script).
+/// The tool cannot ask for one domain, so [`parse_reports`] keeps the ones of `domain`. `None` for a
+/// name that is no domain name.
 #[must_use]
 pub fn dmarc_script(domain: &str) -> Option<String> {
     if !domain_ok(domain) {
@@ -63,7 +72,7 @@ pub fn dmarc_script(domain: &str) -> Option<String> {
     Some(format!(
         "if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n\
          {CLI_FUNCTION}\
-         if IDS=$(cli query DmarcExternalReport --json --fields id --where {where_domain} 2>/dev/null); then\n\
+         if IDS=$(cli query DmarcExternalReport --json --fields id 2>/dev/null); then\n\
          \x20 echo AZ-DMARC-QUERY=ok\n\
          \x20 for ID in $(printf '%s\\n' \"$IDS\" | grep -o '\"id\" *: *\"[A-Za-z0-9]*\"' | sed 's/^.*: *\"//; s/\"$//' | head -n {MAX_REPORTS}); do\n\
          \x20   echo {BEGIN}\n\
@@ -74,7 +83,6 @@ pub fn dmarc_script(domain: &str) -> Option<String> {
          else\n\
          \x20 echo AZ-DMARC-QUERY=failed\n\
          fi\n",
-        where_domain = sh_quote(&format!("domain={domain}")),
     ))
 }
 
@@ -128,6 +136,21 @@ fn report_object(value: &Value) -> Option<&Value> {
     found.is_object().then_some(found)
 }
 
+/// The items of a list as the tool prints it: a JSON array, or an object whose keys are the places
+/// (`{"0": {...}, "1": {...}}`), which is how Stalwart 1.2.4 prints the rows of a report. The places
+/// are read as numbers, so that `10` comes after `9`.
+fn items_of(value: Option<&Value>) -> Vec<&Value> {
+    match value {
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(Value::Object(map)) => {
+            let mut keyed: Vec<(u64, &Value)> = map.iter().map(|(place, item)| (place.parse().unwrap_or(u64::MAX), item)).collect();
+            keyed.sort_by_key(|(place, _)| *place);
+            keyed.into_iter().map(|(_, item)| item).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn passes(value: Option<&Value>) -> bool {
     value.and_then(Value::as_str).is_some_and(|s| s.trim().eq_ignore_ascii_case("pass"))
 }
@@ -144,7 +167,7 @@ fn report_of_block(block: &str, limits: &Limits) -> Option<Report> {
     if id.is_empty() || domain.is_empty() {
         return None;
     }
-    let records = report.get("records").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let records = items_of(report.get("records"));
     let rows = records
         .iter()
         .take(MAX_ROWS)
@@ -211,3 +234,7 @@ pub fn parse_reports(stdout: &str, domain: &str, limits: &Limits) -> Read {
 #[cfg(test)]
 #[path = "rep_dmarc_server_test.rs"]
 mod rep_dmarc_server_test;
+
+#[cfg(test)]
+#[path = "rep_dmarc_real_test.rs"]
+mod rep_dmarc_real_test;
