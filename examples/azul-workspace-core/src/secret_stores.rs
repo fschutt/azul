@@ -22,9 +22,11 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use crate::words::{Outcome, Words};
+
+/// A text that is overwritten with zeros when it is dropped: a token, a value. The type of the seam.
+pub use zeroize::Zeroizing;
 
 /// What a store is. The names are the ones of `~/.azlin/ci/stores.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -308,7 +310,8 @@ impl std::error::Error for StoreError {}
 /// Every write names the store it goes to. The library owns the state (no global): one handle is
 /// made at the start and shared; the adapter keeps it behind one lock.
 pub trait SecretStores: Send + Sync {
-    /// The caps of the library.
+    /// The caps of the library. Cheap: no input or output and no waiting, because the window asks
+    /// while it draws, and a call that waits for the keyring or the person may be running.
     fn caps(&self) -> Caps;
 
     /// Whether this computer has a system keyring that can hold the tokens and the keys.

@@ -29,6 +29,11 @@ use crate::{
     words::{Outcome, Words},
 };
 
+/// Overwrites a typed text with zeros and empties it: a token or a value that is no longer needed.
+pub fn wipe(text: &mut String) {
+    zeroize::Zeroize::zeroize(text);
+}
+
 // ---- what the page shows ----
 
 /// What a look at the stores found: the stores, the active one, and the secrets in it.
