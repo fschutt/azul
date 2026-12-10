@@ -143,7 +143,7 @@ fn the_copy_of_every_page_is_short_and_has_the_three_parts() {
         for heading in ["<h2>Install</h2>", "<h2>Use</h2>", "<h2>Where it fits</h2>"] {
             assert!(html.contains(heading), "{}: {heading}", tool.name);
         }
-        assert!(html.contains("<pre><code class=\"language-bash\">") || tool.name == "PageProxy", "{}: the commands are code", tool.name);
+        assert!(html.contains("<pre><code class=\"language-bash\">") || tool.name == "Page Proxy", "{}: the commands are code", tool.name);
     }
 }
 
@@ -235,7 +235,7 @@ fn the_page_of_azctl_links_the_files_of_the_storage_release_with_the_one_url_bui
     let html = written("/storage/ctl");
     let content = server::Content::parse(&server::content_text()).unwrap();
     let settings = content.downloads.as_ref().unwrap();
-    let azctl = content.download.iter().find(|d| d.label == "Download Control Plane").unwrap();
+    let azctl = content.download.iter().find(|d| d.label == "Download Azlin Control").unwrap();
     let want: Vec<String> = azctl.files.iter().map(|f| downloads::url(settings, &f.file)).collect();
     assert_eq!(tile_links(&html), want);
     assert_eq!(
@@ -381,13 +381,13 @@ fn the_product_pages_have_a_button_that_leads_to_the_page_of_their_tool_and_it_n
             "{page}: {label} -> {href}"
         );
     };
-    button("pages", "Download PageProxy", "/pages/proxy");
+    button("pages", "Download Page Proxy", "/pages/proxy");
     button("ci", "Download Azlin CI", "/ci/ctl");
     // the Storage Server page is built from its own data
     let content = server::Content::parse(&server::content_text()).unwrap();
     let map = SiteMap::embedded();
     let storage = crate::docgen::storage_pages::server_page(map.product("storage").unwrap(), &content, "/storage/releases");
-    assert!(storage.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download Control Plane</a>"), "{storage}");
+    assert!(storage.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download Azlin Control</a>"), "{storage}");
     assert_eq!(path_of("storage").as_deref(), Some("/storage/ctl"));
     assert_eq!(path_of("pages").as_deref(), Some("/pages/proxy"));
     assert_eq!(path_of("ci").as_deref(), Some("/ci/ctl"));
@@ -478,8 +478,26 @@ fn the_three_tools_are_pages_of_their_product_in_the_group_about() {
         assert!(page.noindex && !page.external && !page.planned, "{id}: carries noindex, is no link away");
         let group = product.groups.iter().find(|g| g.pages.iter().any(|p| p.id == id)).unwrap();
         assert_eq!(group.title, "About", "{id}");
-        assert_eq!(page.title, tool(href).name, "{id}: the entry of the menu is the name of the tool");
         assert_eq!(product_page::tile_for(id), product_page::tile_for(&product.id), "{id}: the band has the pattern of its product");
+    }
+    // The menus and the pages call two of the tools differently: the owner chose the words of the menu first, and the names of the
+    // pages after (2026-12-10). Each is pinned on its own, so a change of one is a change on purpose.
+    for (id, product, menu_label, page_name) in [
+        ("storage-ctl", "storage", "Control Plane", "Azlin Control"),
+        ("ci-ctl", "ci", "Azlin CI", "Azlin CI"),
+        ("pages-proxy", "pages", "PageProxy", "Page Proxy"),
+    ] {
+        let page = m.product(product).unwrap().pages().find(|p| p.id == id).unwrap();
+        assert_eq!(page.title, menu_label, "{id}: the entry of the menu");
+        assert_eq!(tool(&page.href).name, page_name, "{id}: the name on its page");
+        let html = written(&page.href);
+        assert!(html.contains(&format!("<h1 id=\"hero-heading\">{page_name}</h1>")), "{id}");
+        assert!(html.contains(&format!("<title>{page_name} - Azlin</title>")), "{id}");
+        // the words of the page, not the menu above it
+        let main = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
+        for gone in ["AzCtl is", "AzCI is", "AzPageProxy", "Control Plane", "PageProxy"] {
+            assert!(!main.contains(gone), "{id}: `{gone}` is not the name of the tool on its page");
+        }
     }
     // no group "Server tools" in the map and none in any menu
     assert!(m.products.iter().all(|p| p.groups.iter().all(|g| g.title != "Server tools")));

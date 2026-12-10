@@ -127,7 +127,7 @@ intro = "Put static files or a client-side WebAssembly app in AzDrive to go live
 hero_diagram = "sharedot_mesh"
 
 [[page.button]]
-label = "Download PageProxy"
+label = "Download Page Proxy"
 href = "/pages/proxy"
 
 [[page.feature]]

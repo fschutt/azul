@@ -15,7 +15,7 @@ product = "ui"
 
 [[cta]]
 product = "storage"
-cta_title = "Your servers are idle. Start with Control Plane."
+cta_title = "Your servers are idle. Start with Azlin Control."
 
 [[cta]]
 product = "sdk"

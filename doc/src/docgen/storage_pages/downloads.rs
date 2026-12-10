@@ -179,7 +179,7 @@ pub fn buttons_html(
     out
 }
 
-/// The Storage Server hero actions: the primary button (`Download Control Plane`) and a second button that
+/// The Storage Server hero actions: the primary button (`Download Azlin Control`) and a second button that
 /// links to the ISO releases page. The primary button goes to the page of the tool (`tool_href`),
 /// where the visitor picks the file of the system. Its label names no system.
 pub fn server_hero_buttons_html(
