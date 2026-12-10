@@ -208,3 +208,15 @@ fn a_public_bundle_is_validated_whole() {
     let unknown = KemPublic { suite: SuiteId(77), bytes: public.bytes.clone() };
     assert_eq!(unknown.validate().unwrap_err(), CryptoError::UnknownSuite(77));
 }
+
+#[test]
+fn a_wiped_secret_is_zero_in_place_and_keeps_its_length() {
+    let (_, mut secret) = kem_keygen(SUITE_DROP, &mut SeqRng::counting(1, 96)).unwrap();
+    let len = secret.to_bytes().len();
+    assert!(secret.to_bytes().iter().any(|byte| *byte != 0));
+    assert!(secret.wipe());
+    let after = secret.to_bytes();
+    assert_eq!(after.len(), len);
+    assert!(after.iter().all(|byte| *byte == 0));
+    assert_eq!(secret.suite(), SUITE_DROP);
+}

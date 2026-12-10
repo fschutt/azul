@@ -2,7 +2,7 @@
 
 ## The window
 
-azreader-about-summary = An e-reader: EPUB books, text and HTML files on reflowable pages, a library of covers, the table of contents, bookmarks and your reading position, kept as files in your data folder.
+azreader-about-summary = E-book reader for EPUB, plain text, and HTML files with reflowable pages, cover library, table of contents, bookmarks, and saved reading positions.
 azreader-category-reading = Reading
 azreader-library = Library
 azreader-version = Version { $version }
@@ -67,7 +67,7 @@ azreader-shelf-finished = Finished
 azreader-badge-finished = Finished
 azreader-badge-new = New
 azreader-library-empty = Your library is empty
-azreader-library-empty-detail = Add an EPUB book, a text or an HTML file. Each book is kept in your data folder.
+azreader-library-empty-detail = Add an EPUB, text, or HTML file to start reading.
 azreader-search = Search titles and authors
 azreader-search-library = Search the library
 azreader-no-book-here = No book here.
@@ -78,7 +78,7 @@ azreader-books-shown = { $shown } OF { $count } BOOKS
 
 azreader-pane-contents = CONTENTS
 azreader-pane-bookmarks = BOOKMARKS
-azreader-no-bookmark = No bookmark yet. Bookmark Page (Ctrl/Cmd+D) keeps the page you read.
+azreader-no-bookmark = No bookmark yet. Press Ctrl/Cmd+D (Bookmark Page) to save your current page.
 azreader-laying-out-pages = Laying out the pages…
 azreader-chapter-of = CHAPTER { $chapter } OF { $count }
 azreader-page-of = PAGE { $page } OF { $count }
@@ -113,9 +113,9 @@ azreader-toggle-controls = Show or hide the controls
 azreader-shelves = Shelves
 azreader-this-book = This book
 azreader-saved-a-copy = Saved { $name }
-azreader-copy-not-saved = Nothing was saved.
-azreader-copy-failed = The copy could not be made: { $why }
-azreader-pdf-failed = The PDF could not be made.
+azreader-copy-not-saved = Changes could not be saved.
+azreader-copy-failed = Could not save copy: { $why }
+azreader-pdf-failed = Could not export PDF.
 
 ## Settings
 

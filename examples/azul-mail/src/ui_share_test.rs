@@ -76,6 +76,6 @@ fn the_status_bar_says_nothing_where_the_sheet_is_up_and_the_reason_where_it_is_
     assert!(unsupported.contains("no share sheet"), "{unsupported}");
     assert!(notice_of(&Handed::Failed(String::from("boom"))).contains("boom"));
     assert!(notice_of(&Handed::Refused(String::from("too many"))).contains("too many"));
-    assert_eq!(refusal_notice(&Refusal::Nothing), "There is nothing to share.");
+    assert_eq!(refusal_notice(&Refusal::Nothing), "Select an item to share first.");
     assert!(refusal_notice(&Refusal::TooBig(300 * 1024 * 1024)).contains("too big"));
 }

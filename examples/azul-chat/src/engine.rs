@@ -9,7 +9,6 @@ use azul_appkit::{
 };
 use azul_chat_core::{
     limits,
-    log::Log,
     space::{Space, SpaceState},
 };
 use azul_room_core::chatroom::Changes;
@@ -65,7 +64,7 @@ pub(crate) fn start(s: &mut ChatApp) {
     }
     println!("AZCHAT_SERVER {}", s.net.server());
     let mut spaces: Vec<Space> = s.index.spaces.iter().filter(|sp| sp.state != SpaceState::Request).cloned().collect();
-    spaces.sort_by(|a, b| b.active.cmp(&a.active));
+    spaces.sort_by_key(|sp| std::cmp::Reverse(sp.active));
     let now = s.now_ms();
     let name = s.name_for_records();
     for space in spaces.iter().take(limits::MAX_LIVE_ROOMS) {
@@ -101,7 +100,7 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
         return shown;
     }
     let landed = {
-        let log = s.logs.entry(room.to_string()).or_insert_with(Log::new);
+        let log = s.logs.entry(room.to_string()).or_default();
         net::land(log, changes, &s.me)
     };
     let people = net::merged_people(s.index.find(room).map(|sp| sp.people.as_slice()).unwrap_or_default(), s.net.people(room));

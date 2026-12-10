@@ -263,7 +263,7 @@ pub(crate) fn message_block(s: &ChatApp, app: &RefAny, m: &Message, head: bool, 
     };
     let shade = if chosen {
         CHOSEN_BG
-    } else if m.mentions.iter().any(|d| *d == s.me) && !m.deleted {
+    } else if m.mentions.contains(&s.me) && !m.deleted {
         MENTION_BG
     } else {
         ""

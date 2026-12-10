@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow opens a PowerPoint file of 2,000 slides, which takes longer to read than the steps before the first look: the first three slides are on the screen at once as a read-only deck, the slide list says that 1,997 more are loading, and the status says 'Opening ...' with Cancel. The person cancels: the first slides go, the window says 'Cancelled.' at once, and a small PowerPoint file opened right after it opens as a whole.",
+    "description": "AzShow opens a PowerPoint file of 2,000 slides, which takes longer to read than the steps before the first look: the first three slides are on the screen at once as a read-only deck, the slide list says that 1,997 more are loading, and the status says 'Opening ...' with Cancel. The person cancels: the first slides go, the window says 'Canceled.' at once, and a small PowerPoint file opened right after it opens as a whole.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -114,7 +114,7 @@
       },
       {
         "op": "assert_response",
-        "contains": "\"name\":\"Cancelled."
+        "contains": "\"name\":\"Canceled."
       },
       {
         "op": "assert_response",

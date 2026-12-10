@@ -128,18 +128,18 @@ impl Notice {
             ),
             Notice::FieldsIncomplete => String::from("Fill in the payment details first."),
             Notice::LoadFailed { host } => {
-                format!("The payment page of {host} did not load; trying another way.")
+                format!("Could not load the payment page for {host}; trying another method.")
             }
             Notice::ProviderUnavailable { provider } => {
                 format!("{provider} is not reachable. Try another payment method.")
             }
-            Notice::Cancelled => String::from("The payment was cancelled; nothing was charged."),
+            Notice::Cancelled => String::from("Payment canceled; you were not charged."),
             Notice::SettlesInDays => String::from(
                 "We'll add the drive when your bank confirms. You can close AzDrive.",
             ),
             Notice::StoppedWaiting => String::from(
-                "Stopped waiting. A payment made now still brings the drive: it is asked for in \
-                 the background, and again at the next start.",
+                "Stopped waiting. If payment still goes through, the drive will be added \
+                 automatically.",
             ),
             Notice::Declined(why) => format!("The payment did not go through: {why}"),
             Notice::NoBrowserSurface => {
@@ -149,8 +149,8 @@ impl Notice {
                 format!("The payment could not be moved to the browser: {why}")
             }
             Notice::WaitingForLetter => String::from(
-                "Waiting for your letter: postal cash takes a while, AzDrive checks once a day. \
-                 Nothing else tells you - look here again in a few days.",
+                "Waiting for postal cash. AzDrive checks once per day with no separate \
+                 notification; check back in a few days.",
             ),
             Notice::IdentityIncomplete(fields) => format!(
                 "This payment method needs your {} first. They are sent once with the order \

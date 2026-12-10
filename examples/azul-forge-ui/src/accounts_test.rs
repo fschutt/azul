@@ -145,7 +145,7 @@ fn the_words_of_the_cards_in_the_picture() {
     assert_eq!(how_text(cli.how), "Signed in with the gh CLI. No token is kept here.");
     assert_eq!(health_text(cli.health), "Works");
     assert_eq!(groups_text(&cli), "Orgs: acme, platform-team");
-    assert_eq!(scopes_text(&cli), "Scopes: as gh holds them");
+    assert_eq!(scopes_text(&cli), "Scopes managed by gh");
     assert_eq!(reach_text(&cli), "Reaches the forge: gh CLI, then read-only");
     let token = row("fschutt", How::Token, Health::ExpiresIn(23), Groups::Personal, &[], &[Door::Token, Door::ReadOnly]);
     assert_eq!(health_text(token.health), "Expires in 23 days");
@@ -220,6 +220,6 @@ fn the_helper_card_with_no_account_asks_for_one_and_names_no_host() {
     let _language = azul_appkit::l10n::set_locale("de-DE");
     assert_eq!(
         helper_line(&[], &[]).0,
-        "Noch kein Konto. Füge eines hinzu, dann kannst du git für seinen Server einrichten."
+        "Noch kein Konto. Eines hinzufügen, dann lässt sich git für seinen Server einrichten."
     );
 }

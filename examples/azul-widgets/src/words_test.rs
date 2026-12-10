@@ -6,7 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 
 /// The sources that name keys of the page's messages.
-const SOURCES: [&str; 2] = [include_str!("lib.rs"), include_str!("display_settings.rs")];
+const SOURCES: [&str; 7] = [
+    include_str!("lib.rs"),
+    include_str!("display_settings.rs"),
+    include_str!("dialogs.rs"),
+    include_str!("forms.rs"),
+    include_str!("notifications.rs"),
+    include_str!("sounds.rs"),
+    include_str!("tab_looks.rs"),
+];
 
 /// The messages a Fluent resource defines, by id: the line `id = value`, comments and blank lines left out.
 fn messages(resource: &str) -> BTreeMap<String, String> {
@@ -20,11 +28,11 @@ fn messages(resource: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The keys `source` says: the literal of `say("..")`, `say_with("..", ..)`, `said_in_callback(info, "..", ..)` and of the
+/// The keys `source` says: the literal of `say("..")`, `say_with("..", ..)`, `say_texts("..", ..)`, `said_in_callback(info, "..", ..)` and of the
 /// engine's own `AzString::tr("..")`, and the lists of `w.strs(&[".."])` and of the `CHOICES` constant.
 fn keys_said_by(source: &str) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
-    for call in ["say(\"", "say_with(\"", "said_in_callback(info, \"", "AzString::tr(\""] {
+    for call in ["say(\"", "say_with(\"", "say_texts(\"", "said_in_callback(info, \"", "AzString::tr(\""] {
         let mut rest = source;
         while let Some(at) = rest.find(call) {
             rest = &rest[at + call.len()..];
@@ -166,4 +174,81 @@ fn the_words_of_a_list_follow_the_language() {
     };
     assert_eq!(said("en-US"), ["System", "Light", "Dark"]);
     assert_eq!(said("de-DE"), ["System", "Hell", "Dunkel"]);
+}
+
+/// The variables a message names (`{ $count }`), sorted.
+fn variables(words: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut rest = words;
+    while let Some(at) = rest.find("{ $") {
+        rest = &rest[at + 3..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
+        names.insert(rest[..end].to_string());
+    }
+    names
+}
+
+#[test]
+fn english_and_german_name_the_same_variables() {
+    let english = messages(EN);
+    let german = messages(DE);
+    for (id, words) in &english {
+        let translated = german.get(id).unwrap_or_else(|| panic!("`{id}` is not in de.ftl"));
+        assert_eq!(variables(words), variables(translated), "`{id}` names other variables in German than in English");
+    }
+}
+
+#[test]
+fn the_state_lines_are_said_with_their_texts() {
+    let english = Words::in_language("en-US");
+    let german = Words::in_language("de-DE");
+    assert_eq!(english.say("dialogs-no-result"), "No dialog result yet.");
+    assert_eq!(german.say("dialogs-no-result"), "Noch kein Dialogergebnis.");
+    assert_eq!(
+        english.say_texts("dialogs-last-reported", &[("status", "Page: Next 2")]),
+        "Last reported: Page: Next 2"
+    );
+    assert_eq!(
+        german.say_texts("dialogs-last-reported", &[("status", "Page: Next 2")]),
+        "Zuletzt gemeldet: Page: Next 2"
+    );
+    assert_eq!(
+        english.say_texts("forms-submitted-passed", &[("count", "4")]),
+        "Submitted 4 value(s); all passed validation."
+    );
+    let failed = [("count", "4"), ("failed", "2"), ("names", "email, postcode")];
+    assert_eq!(
+        english.say_texts("forms-submitted-failed", &failed),
+        "Submitted 4 value(s); 2 failed validation (email, postcode) and appear marked invalid. Unlike a browser, azul \
+         hands values over and lets the app decide."
+    );
+    let in_german = german.say_texts("forms-submitted-failed", &failed);
+    assert!(in_german.contains("(email, postcode)") && in_german.starts_with("4 Wert(e) gesendet"), "{in_german}");
+    // the words of the notification section, which the page keeps as a typed state until it says them
+    assert_eq!(english.say("notifications-none"), "No notifications sent yet.");
+    assert_eq!(
+        english.say("notifications-sent"),
+        "Notification sent \u{2014} click it, press its button, or dismiss it."
+    );
+    assert_eq!(english.say("notifications-withdrawn"), "Notification withdrawn.");
+    assert_eq!(german.say("notifications-withdrawn"), "Benachrichtigung zur\u{00FC}ckgezogen.");
+}
+
+#[test]
+fn the_captions_of_the_display_settings_are_the_words_the_scenarios_look_for() {
+    // e2e/a11y_display_settings.json names the list's caption; the English words stay what the code had
+    let english = Words::in_language("en-US");
+    for (key, words) in [
+        ("caption-display-reads", "Active system accessibility settings"),
+        ("caption-display-text", "System text scaling"),
+        ("caption-display-language", "System language"),
+        ("display-reads-none", "All settings are at their defaults."),
+        ("display-reads-forced-colors", "High contrast theme (forced colors)"),
+        ("display-reads-differentiate", "Differentiate without color"),
+        ("tab-looks-caption-swipe", "Swipe vertically on the panel to switch tabs"),
+        ("sounds-none-yet", "No sound played yet."),
+        ("files-none-yet", "(no files dropped yet)"),
+    ] {
+        assert_eq!(english.say(key), words, "{key}");
+    }
 }

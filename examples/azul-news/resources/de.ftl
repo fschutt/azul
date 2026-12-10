@@ -1,8 +1,8 @@
-# AzNews' words in German (src/l10n.rs): Mail's and Outlook's terms, "du".
+# AzNews' words in German (src/l10n.rs): Mail's and Outlook's terms, formal, never "du".
 
 ## The window
 
-aznews-about-summary = Deine Feeds - RSS, Atom und JSON Feed - in Ordnern, rücksichtsvoll aktualisiert (ETag, Last-Modified), gelesen in einer aufgeräumten Leseansicht. Die Liste ist eine OPML-Datei, die Artikel und deine Markierungen sind einfache Dateien. Teil der Azlin-Apps, gebaut mit azul.
+aznews-about-summary = Feedreader für RSS, Atom und JSON Feed mit Ordnern, sparsamer Aktualisierung (ETag/Last-Modified), Leseansicht und OPML-Import/-Export.
 aznews-articles = Artikel
 aznews-sources = Quellen
 aznews-feeds = Feeds
@@ -72,11 +72,11 @@ aznews-view-all = Alle Artikel
 aznews-view-later = Später lesen
 aznews-view-broken = Fehlerhafte Feeds
 aznews-no-title = (kein Titel)
-aznews-reading-feeds = Deine Feeds werden gelesen…
+aznews-reading-feeds = Lese Feeds …
 aznews-no-feeds = Noch keine Feeds
-aznews-no-feeds-detail = Füge einen Feed über seine Adresse oder die einer Website hinzu, oder importiere eine OPML-Datei aus einem anderen Reader.
+aznews-no-feeds-detail = Einen Feed über seine Adresse oder die einer Website hinzufügen oder eine OPML-Datei aus einem anderen Reader importieren.
 aznews-add-feed = Feed hinzufügen
-aznews-nothing-here = Hier ist nichts
+aznews-nothing-here = Keine Artikel
 aznews-no-articles-in-view = Keine Artikel in dieser Ansicht.
 aznews-no-match = Kein Artikel passt zu „{ $query }“.
 aznews-count-unread =
@@ -102,7 +102,7 @@ aznews-sort-date = Nach Datum sortieren
 ## The reading pane
 
 aznews-no-article = Kein Artikel ausgewählt
-aznews-no-article-detail = Wähle einen Artikel in der Liste aus oder füge einen Feed hinzu.
+aznews-no-article-detail = Einen Artikel in der Liste auswählen oder einen Feed hinzufügen.
 aznews-reading-time = Lesezeit
 aznews-minutes = { $n } Min.
 aznews-author = Autor
@@ -114,8 +114,8 @@ aznews-pictures-not-shown =
     }
 aznews-pictures-not-loaded =
     { $count ->
-        [one] 1 Bild wurde nicht geladen: Die Website, auf der es liegt, erfährt nichts davon, was du liest.
-       *[other] { $count } Bilder wurden nicht geladen: Die Websites, auf denen sie liegen, erfahren nichts davon, was du liest.
+        [one] 1 externes Bild blockiert, damit die Website das Leseverhalten nicht verfolgen kann.
+       *[other] { $count } externe Bilder blockiert, damit die Websites das Leseverhalten nicht verfolgen können.
     }
 aznews-load-pictures = Bilder laden
 aznews-layout-list = Liste
@@ -126,7 +126,7 @@ aznews-show-full-text = Volltext anzeigen
 aznews-loading-full-text = Der Volltext wird von der Seite des Artikels geladen...
 aznews-full-text-shown = Der Volltext, von der Seite des Artikels.
 aznews-show-feed-text = Text des Feeds anzeigen
-aznews-no-full-text = Die Seite des Artikels enthält keinen Text, der sich hier zeigen lässt.
+aznews-no-full-text = Die Seite des Artikels enthält keinen lesbaren Text für diese Ansicht.
 aznews-full-text-failed = Der Volltext konnte nicht geladen werden: { $why }
 aznews-try-again = Erneut versuchen
 aznews-play-episode = { $name } abspielen
@@ -156,9 +156,9 @@ aznews-count-articles =
 aznews-folder = Ordner
 aznews-no-folder = Kein Ordner
 aznews-subscribe = Abonnieren
-aznews-type-address = Gib die Adresse einer Website oder eines Feeds ein.
+aznews-type-address = Die Adresse einer Website oder eines Feeds eingeben.
 aznews-not-web-address = „{ $address }“ ist keine Webadresse.
-aznews-no-feed-on = Auf { $url } gibt es keinen Feed.
+aznews-no-feed-on = Auf { $url } wurde kein Feed gefunden.
 aznews-feeds-unreadable = { $url } nennt Feeds, aber keiner davon ließ sich lesen.
 aznews-not-modified-first = Der Server hat auf eine erste Anfrage mit „nicht geändert“ geantwortet.
 
@@ -180,7 +180,7 @@ aznews-import-not-opml = Das ist keine OPML-Datei.
 aznews-file-missing = „{ $file }“ gibt es nicht.
 aznews-file-unreadable = Die Datei konnte nicht gelesen werden: { $why }
 aznews-not-a-file = „{ $path }“ ist keine Datei.
-aznews-type-path = Gib den Pfad einer .opml-Datei ein oder wähle eine aus.
+aznews-type-path = Den Pfad einer .opml-Datei eingeben oder eine auswählen.
 aznews-imported =
     { $count ->
         [one] 1 Feed importiert
@@ -202,13 +202,13 @@ aznews-last-asked = Zuletzt abgefragt
 aznews-refresh-failed = Die letzte Aktualisierung ist fehlgeschlagen: { $why }
 aznews-error-http = Der Server hat mit HTTP { $status } geantwortet
 aznews-error-not-a-feed = Das ist kein Feed
-aznews-error-web-page = Diese Adresse ist eine Webseite, kein Feed
+aznews-error-web-page = diese Adresse ist eine Webseite, kein Feed
 aznews-refresh-now = Jetzt aktualisieren
 aznews-show-articles = Seine Artikel anzeigen
 aznews-unsubscribe = Abbestellen
 aznews-unsubscribe-delete = Abbestellen und seine Artikel löschen
 aznews-done = Fertig
-aznews-sources-note = { $count } Feeds, { $followed } verfolgt. Ein Feed, dem du nicht folgst, behält seine Artikel, wird aber nicht aktualisiert, und seine Artikel erscheinen nicht unter „Alle Artikel“ und „Ungelesen“.
+aznews-sources-note = { $count } Feeds, { $followed } verfolgt. Ein nicht verfolgter Feed behält seine Artikel. Er wird nicht aktualisiert, und seine Artikel erscheinen nicht unter „Alle Artikel“ und „Ungelesen“.
 aznews-import-opml = OPML importieren…
 aznews-export-opml = OPML exportieren
 aznews-row-no-folder = kein Ordner
@@ -244,7 +244,7 @@ aznews-keep-articles = Artikel behalten
 aznews-keep-week = Eine Woche
 aznews-keep-month = Einen Monat
 aznews-keep-three-months = Drei Monate
-aznews-refresh-note = Eine Aktualisierung fragt jeden verfolgten Feed mit dem, was er beim letzten Mal gesagt hat (ETag, Last-Modified): Ein Feed ohne Neuigkeiten kostet nichts. Deine Feeds, Artikel und Markierungen sind Dateien in { $folder }.
+aznews-refresh-note = Aktualisiert abonnierte Feeds sparsam über Caching-Header (ETag, Last-Modified). Feeds, Artikel und Markierungen liegen in { $folder }.
 
 ## Shortcuts
 
@@ -262,9 +262,9 @@ aznews-shortcut-panes = Nächster / vorheriger Bereich
 
 ## Notices
 
-aznews-nothing-to-refresh = Nichts zu aktualisieren.
+aznews-nothing-to-refresh = Alle Feeds sind aktuell.
 aznews-followed-again = { $name } wird wieder verfolgt
-aznews-no-longer-followed = { $name } wird nicht mehr verfolgt
+aznews-no-longer-followed = { $name } nicht mehr abonniert
 aznews-files-not-read =
     { $count ->
         [one] 1 Datei konnte nicht vollständig gelesen werden - siehe Protokoll
@@ -275,7 +275,7 @@ aznews-files-not-written =
         [one] 1 Datei konnte nicht gespeichert werden - siehe Protokoll
        *[other] { $count } Dateien konnten nicht gespeichert werden - siehe Protokoll
     }
-aznews-list-not-written = Die Abonnementliste konnte nicht gespeichert werden - siehe Protokoll. Schließe das Fenster noch einmal, um ohne sie zu beenden.
+aznews-list-not-written = Die Abonnementliste konnte nicht gespeichert werden - siehe Protokoll. Das Fenster noch einmal schließen, um ohne sie zu beenden.
 aznews-exported-to = Exportiert nach { $path }
 aznews-marked-read =
     { $count ->

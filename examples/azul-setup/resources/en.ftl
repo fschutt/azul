@@ -46,7 +46,7 @@ azsetup-option-path-text = So a terminal finds azwriter, azsheets and azslides.
 azsetup-option-just-me = Just for me
 azsetup-option-everyone = For everyone on this computer
 azsetup-option-everyone-text = Needs administrator rights.
-azsetup-ready-intro = Setup is ready to copy AzOffice onto this computer. Review the choices below; go back to change one.
+azsetup-ready-intro = Setup is ready to install AzOffice on this computer. Review your choices below, or go back to change them.
 azsetup-row-destination = Destination folder
 azsetup-row-components = Components
 azsetup-row-tasks = Additional tasks
@@ -69,7 +69,7 @@ azsetup-yes = Yes
 azsetup-no = No
 azsetup-about-title = About AzOffice Setup
 azsetup-version = Version 1.0.0
-azsetup-about-text = A demonstration of azul's install wizard pages, settings dialog and standard dialogs. It installs nothing.
+azsetup-about-text = Demo of azul's installer wizard, settings dialog, and standard dialogs (no software is installed).
 azsetup-copyright = Copyright 2026 the azul contributors
 
 ## Shortcuts
@@ -89,7 +89,7 @@ azsetup-group-language = Language
 azsetup-group-text = Text
 azsetup-group-keyboard = Keyboard
 azsetup-group-theme = Theme
-azsetup-group-colours = Colours
+azsetup-group-colours = Colors
 azsetup-group-size = Size
 azsetup-group-performance = Performance
 azsetup-group-privacy = Privacy
@@ -113,12 +113,12 @@ azsetup-set-mode = Mode
 azsetup-mode-light = Light
 azsetup-mode-dark = Dark
 azsetup-mode-system = System
-azsetup-set-accent = Accent colour
+azsetup-set-accent = Accent color
 azsetup-set-zoom = Interface zoom
 azsetup-set-gpu = Hardware acceleration
 azsetup-set-gpu-help = Draw with the graphics card.
 azsetup-set-telemetry = Send usage statistics
-azsetup-set-telemetry-help = AzOffice sends nothing; this is a demonstration.
+azsetup-set-telemetry-help = Demo toggle: AzOffice transmits no telemetry.
 
 ## The words of azul's wizard pages and settings dialog (their own are English)
 azsetup-license-intro = Please read the following license agreement.
@@ -133,7 +133,7 @@ azsetup-license-text =
 
     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 
-    This is a demonstration: AzSetup installs nothing.
+    Demo notice: AzSetup does not install any software.
 azsetup-destination-field = Destination folder
 azsetup-browse = Browse...
 azsetup-destination-picker = Choose the destination folder
@@ -153,7 +153,7 @@ azsetup-restart-notice = Restart to apply some changes.
 azsetup-no-match = No settings match the search.
 azsetup-search-settings = Search settings
 azsetup-folder-picker = Choose a folder
-azsetup-color-picker = Pick a colour
+azsetup-color-picker = Pick a color
 azsetup-no-shortcut = None
 azsetup-shortcut-prompt = Press a shortcut...
 azsetup-modified = Modified

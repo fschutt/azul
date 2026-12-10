@@ -7,13 +7,14 @@
 //! - the list of the drawer that the logo orb opens on a phone ([`drawer_html`]).
 //!
 //! Both show names only, and both build the lists of the groups with [`groups_html`], so they
-//! cannot list different pages. The footer does not repeat them.
+//! cannot list different pages. The footer does not repeat them. The group "Server tools"
+//! ([`server_tools_html`]) ends every flyover and the drawer: the same three links everywhere.
 //!
 //! The behavior (hover, keyboard, tap, the orb, the dismiss button of the beta banner) is in
 //! `templates/site-nav.js`. Without script every tab is a plain link, and the flyover opens on
 //! hover and on focus through CSS alone.
 
-use super::site_map::{Page, Product, SiteMap};
+use super::site_map::{Page, Product, ServerTools, SiteMap};
 
 /// The product whose flyover the orb opens on a page that belongs to no product.
 pub static ORB_DEFAULT: &str = "workspace";
@@ -91,6 +92,11 @@ fn groups_html(product: &Product, active: &str, class: &str) -> String {
 ///
 /// `active` is the id of the page being built. The tab of its product is the sunken button of
 /// the strip. The others are raised. The item the orb opens carries `data-orb`.
+///
+/// A tab holds two labels: the name of the product (`fl-tab-long`) and its short label
+/// (`fl-tab-short`). The stylesheet shows the long one while the strip has room and the short one
+/// when it has not. The accessible name is the name of the product (`aria-label`), so the short
+/// label is only for the eye.
 pub fn tabs_html(map: &SiteMap, active: &str) -> String {
     let orb = orb_product(map, active).map(|p| p.id.as_str());
     let mut out = String::from("<ul class=\"nav-links\">\n");
@@ -103,14 +109,17 @@ pub fn tabs_html(map: &SiteMap, active: &str) -> String {
         };
         out.push_str(&format!(
             "<li class=\"nav-item\" data-accent=\"{accent}\"{target}>\n\
-             <a class=\"btn btn-primary fl-tab\" href=\"{href}\"{state} aria-expanded=\"false\" \
-             aria-controls=\"fly-{id}\">{name}</a>\n{fly}</li>\n",
+             <a class=\"btn btn-primary fl-tab\" href=\"{href}\"{state} aria-label=\"{name}\" \
+             aria-expanded=\"false\" aria-controls=\"fly-{id}\">\
+             <span class=\"fl-tab-long\">{name}</span>\
+             <span class=\"fl-tab-short\" aria-hidden=\"true\">{short}</span></a>\n{fly}</li>\n",
             accent = product.accent,
             href = esc(&home.href),
             state = product_state(product, active),
             id = product.id,
             name = esc(&product.name),
-            fly = flyover_html(product, active),
+            short = esc(&product.short),
+            fly = flyover_html(map, product, active),
         ));
     }
     out.push_str("</ul>");
@@ -118,13 +127,32 @@ pub fn tabs_html(map: &SiteMap, active: &str) -> String {
 }
 
 /// The flyover of a product: its groups, each with the names of its pages.
-fn flyover_html(product: &Product, active: &str) -> String {
+fn flyover_html(map: &SiteMap, product: &Product, active: &str) -> String {
     format!(
         "<div class=\"fl-fly\" id=\"fly-{id}\" role=\"group\" aria-label=\"{name}\">\n\
-         <div class=\"fl-fly-in\">\n{groups}</div>\n</div>\n",
+         <div class=\"fl-fly-in\">\n{groups}{tools}</div>\n</div>\n",
         id = product.id,
         name = esc(&product.name),
         groups = groups_html(product, active, "fl-fly-group"),
+        tools = server_tools_html(&map.server_tools, "fl-fly-group"),
+    )
+}
+
+/// The group "Server tools": the plain name of each tool as a link to its page, in the same markup as
+/// the groups of a product. The flyover of every product ends with it, and the drawer holds it once.
+/// Nothing when the map has no tool link.
+fn server_tools_html(tools: &ServerTools, class: &str) -> String {
+    if tools.links.is_empty() {
+        return String::new();
+    }
+    let items: String = tools
+        .links
+        .iter()
+        .map(|l| format!("<li><a href=\"{}\">{}</a></li>\n", esc(&l.href), esc(&l.name)))
+        .collect();
+    format!(
+        "<div class=\"{class}\"><p aria-hidden=\"true\">{title}</p>\n<ul aria-label=\"{title}\">\n{items}</ul></div>\n",
+        title = esc(&tools.title),
     )
 }
 
@@ -146,6 +174,13 @@ pub fn drawer_html(map: &SiteMap, active: &str) -> String {
             state = product_state(product, active),
             name = esc(&product.name),
             groups = groups_html(product, active, "fl-m-group"),
+        ));
+    }
+    if !map.server_tools.links.is_empty() {
+        out.push_str(&format!(
+            "<div class=\"fl-m\" role=\"group\" aria-label=\"{}\">\n{}</div>\n",
+            esc(&map.server_tools.title),
+            server_tools_html(&map.server_tools, "fl-m-group"),
         ));
     }
     out.push_str("</aside>");

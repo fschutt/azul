@@ -10,6 +10,9 @@
 # are all planned is hidden: it has no tab, no flyover, no drawer entry, no page and no entry in
 # the sign-up form.
 #
+# `short` is the label of the tab when the strip is too narrow for the name: one word, at most ten
+# characters, different for every product. The accessible name of the tab stays the name.
+#
 # `accent` names a color set in flora.css (`--site-accent-<accent>`).
 # `status` is available, beta or planned.
 # `beta = true` shows the beta banner on every page of the product.
@@ -17,12 +20,13 @@
 [[product]]
 id = "workspace"
 name = "Workspace"
+short = "Workspace"
 accent = "green"
 status = "beta"
 beta = true
 
 [[product.group]]
-title = "The suite"
+title = "Suite"
 
 [[product.group.page]]
 id = "workspace"
@@ -48,6 +52,7 @@ href = "/#faq"
 [[product]]
 id = "ui"
 name = "UI Framework"
+short = "GUI"
 accent = "blue"
 status = "available"
 beta = false
@@ -111,6 +116,7 @@ href = "/ui/donate"
 [[product]]
 id = "storage"
 name = "Storage Server"
+short = "Storage"
 accent = "pink"
 status = "planned"
 beta = true
@@ -137,6 +143,7 @@ href = "/storage/docs"
 [[product]]
 id = "sdk"
 name = "Sync SDK"
+short = "Sync"
 accent = "red"
 status = "planned"
 beta = true
@@ -158,6 +165,7 @@ href = "/sdk/docs"
 [[product]]
 id = "ci"
 name = "WASM CI"
+short = "CI"
 accent = "violet"
 status = "planned"
 beta = true
@@ -177,6 +185,7 @@ href = "/ci"
 [[product]]
 id = "pages"
 name = "ShareDot Pages"
+short = "Pages"
 accent = "black"
 status = "planned"
 beta = true

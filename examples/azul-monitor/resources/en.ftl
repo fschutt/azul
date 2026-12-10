@@ -2,7 +2,7 @@
 
 ## The window
 
-azmonitor-about-summary = What uses the CPU, the memory, the disk and the network - and a way to stop it. Readings once a second on a background thread, a minute of history, and a window that never lays itself out again to show them. Part of the Azlin apps, built with azul.
+azmonitor-about-summary = System monitor tracking per-second CPU, memory, disk, and network usage with a 1-minute history and process management.
 azmonitor-category-monitor = Monitor
 azmonitor-tab-processes = Processes
 azmonitor-tab-performance = Performance
@@ -34,7 +34,7 @@ azmonitor-end-button = End process
 azmonitor-kill = Kill
 azmonitor-killed = Killed { $name } ({ $pid })
 azmonitor-ended = Ended { $name } ({ $pid })
-azmonitor-not-ended = { $name } ({ $pid }) could not be ended: it belongs to another user (administrator rights are needed) or it has just quit.
+azmonitor-not-ended = Could not end { $name } ({ $pid }): it belongs to another user (requires administrator rights) or already exited.
 azmonitor-cannot-end = { $name } ({ $pid }) cannot be ended on this system.
 azmonitor-needs-admin = Ending { $name } ({ $pid }) needs administrator rights.
 azmonitor-no-process = No process { $pid } is running.
@@ -91,8 +91,8 @@ azmonitor-speed-two = 2 s
 azmonitor-update-speed = Update speed
 azmonitor-history = History
 azmonitor-export-minute = Export the last minute
-azmonitor-export-note = The export is a CSV file in the data folder: monitor/history/<date>.csv.
-azmonitor-source-sample = The readings come from the sample machine (--sample): nothing on this computer is ended.
+azmonitor-export-note = Exports a CSV history file to monitor/history/<date>.csv.
+azmonitor-source-sample = Showing simulated readings (--sample): no local processes are affected.
 azmonitor-source-live = The readings come from this computer (processes, CPU, memory, disks, networks).
 azmonitor-export-failed = The history could not be exported: { $why }
 azmonitor-exported = Exported { $key }

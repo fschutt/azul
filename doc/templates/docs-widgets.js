@@ -119,7 +119,7 @@
       b.setAttribute('data-lang', l.id);
       b.setAttribute('aria-selected', 'false');
       b.tabIndex = -1;
-      if (!l.dom) b.title = 'The ' + l.name + ' generator does not print DOM construction yet';
+      if (!l.dom) b.title = l.name + ' code generation is not available yet';
       b.addEventListener('click', function () {
         if (FORMATS.indexOf(l.id) >= 0) {
           setFormat(l.id);
@@ -187,22 +187,22 @@
       ui.pre.hidden = true;
       ui.copy.hidden = true;
       ui.note.hidden = false;
-      ui.note.textContent = 'The ' + lang.name + ' generator does not print DOM construction yet, ' +
-        'so this widget has no ' + lang.name + ' code. Pick another language.';
+      ui.note.textContent = lang.name + ' code generation is not available for this widget yet. ' +
+        'Pick another language.';
       return;
     }
     ui.pre.hidden = false;
     if (!id) {
       ui.note.hidden = false;
-      ui.note.textContent = 'There is no generator for your language yet. The code is Rust.';
+      ui.note.textContent = 'No generator for your language yet; showing Rust.';
     }
     if (!card._data) {
-      ui.code.textContent = 'Loading the code';
+      ui.code.textContent = 'Loading code...';
       load(card.getAttribute('data-class')).then(function (data) {
         card._data = data;
         show(card);
       }, function () {
-        ui.code.textContent = 'The code could not be loaded. Reload the page to try again.';
+        ui.code.textContent = 'Could not load code. Reload the page to try again.';
       });
       return;
     }
@@ -211,7 +211,7 @@
       ui.pre.hidden = true;
       ui.copy.hidden = true;
       ui.note.hidden = false;
-      ui.note.textContent = 'The ' + lang.name + ' generator cannot print this widget yet: ' + text.limit;
+      ui.note.textContent = lang.name + ' code generation cannot render this widget yet: ' + text.limit;
       return;
     }
     ui.code.textContent = typeof text === 'string' ? text : 'No code for ' + lang.name + '.';

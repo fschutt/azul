@@ -136,7 +136,7 @@ fn the_rails_quick_access_is_the_view_switch_then_the_size_the_marker_and_the_in
     assert_eq!(quick.first().map(|q| q.tag), Some(VIEW_TAG), "the view switch is the top button");
     assert_eq!(quick.get(1).map(|q| q.label.as_str()), Some("Larger text"));
     assert_eq!(quick.get(2).map(|q| q.label.as_str()), Some("Highlight"));
-    assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Text colour"));
+    assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Text color"));
     assert_eq!(quick.last().map(|q| q.tag), Some(Quick::FontColor.tag()));
     assert!(quick.iter().skip(1).all(|q| q.tag < flow::TAG_LIMIT), "the kit's tags are below the limit");
     assert_eq!(VIEW_TAG, flow::TAG_LIMIT, "the app's own tags start at the limit");
@@ -163,8 +163,8 @@ fn a_short_phone_keeps_the_view_switch_and_the_last_buttons_and_a_desktop_keeps_
             .map(|q| q.label.as_str().to_string())
             .collect()
     };
-    assert_eq!(names(5), ["Page layout", "Larger text", "Highlight", "Text colour"], "a Pixel 8 (five): all four");
-    assert_eq!(names(3), ["Page layout", "Highlight", "Text colour"], "three: the size goes");
+    assert_eq!(names(5), ["Page layout", "Larger text", "Highlight", "Text color"], "a Pixel 8 (five): all four");
+    assert_eq!(names(3), ["Page layout", "Highlight", "Text color"], "three: the size goes");
     assert_eq!(names(1), ["Page layout"], "one: the view switch alone, a phone has no other way to switch the view");
     assert_eq!(names(0), ["Page layout"]);
 }

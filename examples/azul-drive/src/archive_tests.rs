@@ -17,8 +17,8 @@ use azul_appkit::phrase::{Arg, Phrase};
 
 use crate::archive::{
     decide, flush_due, folder_name_among, keep_due, landed_dir, months_needed, rescue_due,
-    rescue_phrase, run_rescue, stage_of, stage_phrase, target_of, target_of_on, Rescue, Stage,
-    Step, Written, KEEP_EVERY,
+    rescue_phrase, run_rescue, stage_of, stage_phrase, target_of, target_of_on, Rescue, RescueNote,
+    RescueProblem, Stage, Step, Written, KEEP_EVERY,
 };
 
 /// A disk whose free space the test's system cannot tell.
@@ -265,6 +265,50 @@ fn the_unpaid_promise_is_the_contracts_sentence_with_its_days() {
         let message = ftl[start..].lines().next().unwrap_or("");
         assert!(!message.chars().any(|c| c.is_ascii_digit()), "{message}");
     }
+}
+
+/// The notes and the problem of a rescue are typed values until the window says them: a record written before the
+/// notes were typed reads as it was, and a note or a problem is said in the language of the window.
+#[test]
+fn the_notes_and_problems_of_a_rescue_are_said_in_the_windows_language() {
+    use azul_appkit::l10n::{set_locale, t_phrase, t_text};
+    let _words = crate::l10n::in_english();
+    let room = RescueNote::RoomUnknown { room_unknown: String::from("azdrive-archive-rescue-why-disk-space") };
+    assert_eq!(
+        t_text(&room.text()),
+        "the free space of the disk cannot be read: the copy begins without the look at its room (could not read available disk space)"
+    );
+    let two = RescueNote::Unrecorded { unrecorded: 2 };
+    assert_eq!(
+        t_text(&two.text()),
+        "2 files were in the folder with no record that this copy wrote them: they are kept as they are, and a change on the drive does not reach them"
+    );
+    assert!(t_text(&RescueNote::Unrecorded { unrecorded: 1 }.text()).starts_with("1 file was in the folder"));
+    assert_eq!(t_text(&RescueNote::Plain(String::from("an older note")).text()), "an older note");
+    let record = RescueProblem::RecordUnreadable(String::from("bad json"));
+    assert_eq!(
+        t_phrase(&record.phrase("/home/u/Photos")),
+        "AzDrive tried to copy this drive's files to /home/u/Photos, but the backup record cannot be read now: bad json; copy skipped. AzDrive tries again at its next look."
+    );
+    let list = RescueProblem::ListUnreadable(String::from("timed out"));
+    assert_eq!(
+        t_phrase(&list.phrase("/home/u/Photos")),
+        "AzDrive could not copy this drive's files to /home/u/Photos: the drive's list cannot be read (timed out). AzDrive tries again at its next look."
+    );
+    // the German says the same things with the same values
+    let _language = set_locale("de-DE");
+    let german = t_text(&two.text());
+    assert!(german.starts_with("2 Dateien lagen im Ordner"), "{german}");
+    assert!(t_phrase(&record.phrase("/home/u/Photos")).contains("bad json"));
+    assert!(t_phrase(&list.phrase("/home/u/Photos")).contains("/home/u/Photos"));
+    assert!(t_text(&room.text()).contains("Speicherplatz"), "{}", t_text(&room.text()));
+    let _language = set_locale("en-US");
+    // an old record (notes as plain strings, no problem) still reads, and a new one writes its notes as values
+    let old: Rescue = serde_json::from_str(r#"{"folder":"/f","total":3,"copied":1,"missing":[],"notes":["an older note"]}"#).expect("an old record reads");
+    assert_eq!(old.notes, vec![RescueNote::Plain(String::from("an older note"))]);
+    assert!(old.problem.is_none());
+    let text = serde_json::to_string(&Rescue { notes: vec![two.clone()], ..Rescue::default() }).unwrap();
+    assert!(text.contains(r#""unrecorded":2"#), "{text}");
 }
 
 #[test]
@@ -1139,12 +1183,10 @@ fn x_delta_azdrive_files_33_a_rescue_that_began_without_the_look_at_the_room_say
         &mut |_, _| {},
     );
     assert_eq!((unknown.copied, unknown.total), (1, 1), "{unknown:?}");
-    assert_eq!(unknown.notes.len(), 1, "{unknown:?}");
-    assert!(
-        unknown.notes[0].contains("without the look at its room")
-            && unknown.notes[0].contains("the system did not say"),
-        "{:?}",
-        unknown.notes
+    assert_eq!(
+        unknown.notes,
+        vec![RescueNote::RoomUnknown { room_unknown: String::from("the system did not say") }],
+        "{unknown:?}"
     );
     let known = run_rescue(
         &drive,
@@ -1212,9 +1254,7 @@ fn x_delta_sync4_14_a_state_that_cannot_be_read_now_stops_the_copy_and_is_not_se
     std::fs::remove_dir(&state).unwrap();
     std::fs::write(&state, &record).unwrap();
     assert!(
-        busy.missing
-            .iter()
-            .any(|m| m.contains("cannot be read now")),
+        matches!(busy.problem, Some(RescueProblem::RecordUnreadable(_))),
         "{busy:?}"
     );
     assert_eq!(
@@ -1258,9 +1298,7 @@ fn x_delta_sync8_7_a_landed_record_that_cannot_be_read_now_stops_the_copy_and_st
     drive.put("a.txt", b"the drive's newer a").unwrap();
     let busy = run_rescue(&drive, &folder, NO_PROBE, Some(&state), &mut |_, _| {});
     assert!(
-        busy.missing
-            .iter()
-            .any(|m| m.contains("cannot be read now")),
+        matches!(busy.problem, Some(RescueProblem::RecordUnreadable(_))),
         "{busy:?}"
     );
     assert_eq!(
@@ -1474,7 +1512,7 @@ fn x_delta_sync2_10_a_run_cut_between_two_ledger_writes_loses_one_file_not_every
         "the file that landed before the cut had its version written down: it is copied again"
     );
     assert!(
-        end.notes.iter().all(|note| !note.contains("no record")),
+        end.notes.iter().all(|note| !matches!(note, RescueNote::Unrecorded { .. })),
         "every file was recorded: {:?}",
         end.notes
     );
@@ -1534,7 +1572,7 @@ fn x_delta_sync2_10_files_with_no_record_are_kept_and_said_not_taken_for_the_cop
         again
             .notes
             .iter()
-            .any(|note| note.contains("2 files") && note.contains("no record")),
+            .any(|note| matches!(note, RescueNote::Unrecorded { unrecorded: 2 })),
         "{:?}",
         again.notes
     );

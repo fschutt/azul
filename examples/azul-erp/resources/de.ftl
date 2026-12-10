@@ -1,11 +1,11 @@
 # AzERP's words in German (src/l10n.rs): the terms of German asset accounting (Anlagenbuchhaltung,
-# AfA), "du". The views' labels are the last section.
+# AfA), "Sie". The views' labels are the last section.
 
 ## The window
 
-azerp-about-summary = Die Anlagenverwaltung des ERP auf azul: Anlagevermögen mit linearer und degressiver Abschreibung, Kategorien, Standorte, ein Wartungsprotokoll, Ausleihe und Rückgabe, CSV-Import und -Export sowie Berichte. Die Ansichten kommen aus den Ansichtsdefinitionen des ERP; jeder Datensatz ist eine Datei in deinem Datenordner. Teil der Azlin-Apps, gebaut mit azul.
+azerp-about-summary = Anlagenverwaltung für Anlagevermögen, Abschreibungen, Kategorien, Standorte, Wartungsprotokolle, Ausleihe/Rückgabe, CSV-Import/-Export und Berichte.
 azerp-close-question = Das geöffnete Formular speichern?
-azerp-close-text = Deine Änderungen gehen verloren, wenn du sie nicht speicherst.
+azerp-close-text = Ungespeicherte Änderungen gehen verloren.
 azerp-close-discard = Nicht speichern
 azerp-save = Speichern
 azerp-back = Zurück
@@ -19,27 +19,27 @@ azerp-status-assets =
 azerp-status-book-value = Buchwert { $value }
 azerp-status-saving =
     { $count ->
-        [one] 1 Datei wird gespeichert...
-       *[other] { $count } Dateien werden gespeichert...
+        [one] Speichere 1 Datei...
+       *[other] Speichere { $count } Dateien...
     }
-azerp-reading-register = Das Anlagenverzeichnis wird gelesen...
-azerp-reading-register-detail = Die Datensätze sind Dateien in deinem Datenordner.
-azerp-nothing-here = Hier ist nichts.
+azerp-reading-register = Lese das Anlagenverzeichnis...
+azerp-reading-register-detail = Lade Anlagendateien...
+azerp-nothing-here = Keine Einträge vorhanden.
 azerp-no-screen = Diese Seite hat noch keine Ansicht.
 azerp-panel-not-built = Dieser Bereich ist noch nicht gebaut.
 azerp-not-built = „{ $name }“ ist noch nicht gebaut.
 azerp-tab-table-missing = Die Tabelle dieser Registerkarte fehlt.
 azerp-table-no-records = Diese Tabelle liest keine Datensätze.
 azerp-nothing-recorded-asset = Für diese Anlage ist noch nichts erfasst.
-azerp-add-first = Füge den ersten mit der Schaltfläche unten hinzu.
-azerp-nothing-recorded = Es ist noch nichts erfasst.
+azerp-add-first = Den ersten mit der Schaltfläche unten hinzufügen.
+azerp-nothing-recorded = Noch nichts erfasst.
 azerp-none-yet = { $title }: noch keine
 azerp-date-placeholder = JJJJ-MM-TT
 azerp-type-to-find = Zum Suchen tippen: { $what }
 azerp-choice-none = (keine)
 azerp-delete-ask = { $number } löschen?
 azerp-delete-what = { $number } { $name } mit seinen Wartungs- und Ausleihdatensätzen.
-azerp-delete-detail = Die Dateien werden aus dem Datenordner entfernt. Das kann nicht rückgängig gemacht werden.
+azerp-delete-detail = Löscht die Anlagendateien endgültig. Das lässt sich nicht rückgängig machen.
 azerp-delete = Löschen
 
 ## The window's frame (the widget family: sidebar, ribbon, Preview, empty states)
@@ -52,8 +52,8 @@ azerp-quick-export = CSV exportieren
 azerp-quick-new = Neu
 azerp-sync = Sync
 azerp-sync-saved = Alles gespeichert
-azerp-sync-saved-detail = Jede Änderung ist als Datei in deinem Datenordner gespeichert.
-azerp-sync-saving = Speichern...
+azerp-sync-saved-detail = Alle Änderungen werden lokal als Dateien gespeichert.
+azerp-sync-saving = Speichere...
 azerp-overdue = Überfällig
 azerp-overdue-detail =
     { $checkouts ->
@@ -77,8 +77,8 @@ azerp-group-depreciation = Abschreibung
 azerp-group-panes = Bereiche
 azerp-open = Öffnen
 azerp-select-first = Datensatz wählen
-azerp-select-first-why = Wähle zuerst einen Datensatz in der Tabelle.
-azerp-select-asset-why = Wähle zuerst eine Anlage im Anlagenverzeichnis.
+azerp-select-first-why = Zuerst einen Datensatz in der Tabelle wählen.
+azerp-select-asset-why = Zuerst eine Anlage im Anlagenverzeichnis wählen.
 azerp-cmd-open-reports = Berichte
 azerp-cmd-export-register = CSV exportieren
 azerp-cmd-run = Abschreibungslauf
@@ -87,7 +87,7 @@ azerp-cmd-preview = Vorschau
 azerp-cmd-navigation-pane = Navigation
 azerp-preview = Vorschau
 azerp-preview-nothing = Kein Datensatz gewählt
-azerp-preview-nothing-detail = Wähle eine Zeile der Tabelle, um den Datensatz hier zu sehen.
+azerp-preview-nothing-detail = Eine Zeile der Tabelle wählen, um den Datensatz hier zu sehen.
 azerp-preview-properties = Eigenschaften
 azerp-schedule-line = { $year }: { $depreciation } abgeschrieben, { $closing } übrig
 azerp-more-lines = ... und { $count } weitere
@@ -104,9 +104,9 @@ azerp-banner-checkout-overdue-detail =
 azerp-banner-service-overdue = Wartung überfällig seit { $when }
 azerp-banner-service-due = Wartung fällig am { $when }
 azerp-banner-service-detail = Diese Anlage wird alle { $every } Monate gewartet; die nächste Wartung ist { $when }.
-azerp-no-screen-detail = Die Ansicht { $view } des ERP ist eine Ansicht vom Typ { $kind }; AzERP zeichnet bisher Tabellen, Datensatzseiten, Formulare, Berichte, Assistenten und den CSV-Import.
+azerp-no-screen-detail = Die Ansicht { $view } ist vom Typ { $kind }; AzERP unterstützt bisher Tabellen, Datensatzseiten, Formulare, Berichte, Assistenten und CSV-Import.
 azerp-load-sample = Beispieldaten laden
-azerp-empty-first = Lege den ersten Datensatz an, importiere eine CSV-Datei oder lade Beispieldaten, um dich umzusehen.
+azerp-empty-first = Den ersten Datensatz anlegen, eine CSV-Datei importieren oder Beispieldaten laden, um sich umzusehen.
 
 ## The records' words
 
@@ -137,8 +137,8 @@ azerp-col-opening = Anfangswert
 azerp-col-depreciation = Abschreibung
 azerp-col-accumulated = Kumuliert
 azerp-col-closing = Endwert
-azerp-nothing-to-depreciate = Nichts abzuschreiben.
-azerp-nothing-to-depreciate-detail = Der Restwert ist so hoch wie die Anschaffungskosten, oder die Anlage ging vor ihrem ersten Monat ab.
+azerp-nothing-to-depreciate = Keine Anlagen abzuschreiben.
+azerp-nothing-to-depreciate-detail = Alle Anlagen haben bereits ihren Restwert erreicht oder schieden vorab aus.
 azerp-schedule = Abschreibungsplan
 azerp-chart-year-end-value = Buchwert am Ende jedes Jahres
 azerp-book-value = Buchwert
@@ -173,8 +173,8 @@ azerp-run-and-post = Ausführen und buchen
 
 azerp-choose-csv = CSV-Datei auswählen...
 azerp-import-help = Eine CSV-Datei aus einer Tabellenkalkulation oder einem anderen Anlagenverzeichnis: eine Kopfzeile mit den Spaltennamen, eine Anlage pro Zeile (Komma, Semikolon oder Tabulator). Eine Zeile, deren Anlagennummer im Verzeichnis steht, aktualisiert diese Anlage.
-azerp-import-summary = { $file }: { $rows } Zeilen - { $new } neu, { $changed } geändert, { $left } ausgelassen
-azerp-rows-left-out = Ausgelassene Zeilen
+azerp-import-summary = { $file }: { $rows } Zeilen – { $new } neu, { $changed } geändert, { $left } übersprungen
+azerp-rows-left-out = Übersprungene Zeilen
 azerp-import-assets =
     { $count ->
         [one] 1 Anlage importieren
@@ -201,18 +201,18 @@ azerp-import-field-disposed = Abgangsdatum
 azerp-import-field-disposal-amount = Abgangserlös
 azerp-import-field-book-value = Buchwert
 azerp-import-field-notes = Notizen
-azerp-import-number-twice = Zeile { $row }: Die Anlagennummer { $number } steht zweimal in der Datei; die Zeile wird ausgelassen.
+azerp-import-number-twice = Zeile { $row }: Die Anlagennummer { $number } kommt zweimal vor; Zeile übersprungen.
 azerp-import-row = Zeile { $row }: { $problems }
-azerp-import-acquired-not-a-day = das Anschaffungsdatum „{ $text }“ ist kein Tag
+azerp-import-acquired-not-a-day = ungültiges Anschaffungsdatum „{ $text }“
 azerp-import-no-acquisition-date = es gibt kein Anschaffungsdatum
 azerp-import-no-acquisition-cost = es gibt keine Anschaffungskosten
-azerp-import-life-not-years = die Nutzungsdauer „{ $text }“ ist keine Zahl von Jahren
+azerp-import-life-not-years = Nutzungsdauer „{ $text }“ muss eine Jahreszahl sein
 azerp-import-no-useful-life = es gibt keine Nutzungsdauer
-azerp-import-unknown-method = die AfA-Methode „{ $text }“ kennt AzERP nicht
-azerp-import-rate-not-percent = der degressive Satz „{ $text }“ ist kein Prozentsatz
-azerp-import-unknown-status = den Status „{ $text }“ kennt AzERP nicht
-azerp-import-interval-not-months = das Wartungsintervall „{ $text }“ ist keine Zahl von Monaten
-azerp-import-disposal-not-a-day = das Abgangsdatum „{ $text }“ ist kein Tag
+azerp-import-unknown-method = unbekannte AfA-Methode „{ $text }“
+azerp-import-rate-not-percent = degressiver Satz „{ $text }“ muss ein Prozentsatz sein
+azerp-import-unknown-status = unbekannter Status „{ $text }“
+azerp-import-interval-not-months = Wartungsintervall „{ $text }“ muss eine Monatszahl sein
+azerp-import-disposal-not-a-day = ungültiges Abgangsdatum „{ $text }“
 
 ## Problems
 
@@ -224,7 +224,7 @@ azerp-problem-life-at-most = Die Nutzungsdauer beträgt höchstens { $years } Ja
 azerp-problem-rate-at-most = Der degressive Satz beträgt höchstens 100 %.
 azerp-problem-disposal-negative = Der Abgangserlös kann nicht negativ sein.
 azerp-problem-disposal-before-acquisition = Das Abgangsdatum liegt vor dem Anschaffungsdatum.
-azerp-problem-not-an-amount = „{ $text }“ ist kein Betrag: { $why }
+azerp-problem-not-an-amount = „{ $text }“ ist kein gültiger Betrag: { $why }
 azerp-amount-two-minus-signs = zwei Minuszeichen
 azerp-amount-no-digits = keine Ziffern
 azerp-amount-only-digits = nur Ziffern, ein Dezimaltrennzeichen und Tausendertrennzeichen
@@ -232,12 +232,12 @@ azerp-amount-two-decimal-separators = zwei Dezimaltrennzeichen
 azerp-amount-more-than-two-decimals = mehr als zwei Nachkommastellen
 azerp-amount-not-grouped-by-three = die Tausender sind nicht in Dreiergruppen
 azerp-amount-too-large = zu groß
-azerp-problem-not-a-day = „{ $text }“ ist kein Tag
-azerp-problem-not-a-whole-number = „{ $text }“ ist keine ganze Zahl
-azerp-problem-not-a-method = „{ $text }“ ist keine AfA-Methode
-azerp-problem-not-a-rate = „{ $text }“ ist kein Satz
-azerp-problem-not-a-status = „{ $text }“ ist kein Status
-azerp-problem-not-a-maintenance-kind = „{ $text }“ ist keine Wartungsart
+azerp-problem-not-a-day = „{ $text }“ ist kein gültiges Datum
+azerp-problem-not-a-whole-number = „{ $text }“ muss eine ganze Zahl sein
+azerp-problem-not-a-method = „{ $text }“ ist keine gültige AfA-Methode
+azerp-problem-not-a-rate = „{ $text }“ ist kein gültiger Satz
+azerp-problem-not-a-status = „{ $text }“ ist kein gültiger Status
+azerp-problem-not-a-maintenance-kind = „{ $text }“ ist keine gültige Wartungsart
 azerp-problem-required = { $label } ist erforderlich.
 azerp-problem-at-least = { $label } muss mindestens { $min } sein.
 azerp-problem-at-most = { $label } darf höchstens { $max } sein.
@@ -248,7 +248,7 @@ azerp-problem-field-choice = { $label } muss eine der Auswahlmöglichkeiten sein
 
 ## Notices
 
-azerp-no-page = Unter { $path } gibt es keine Seite.
+azerp-no-page = Unter { $path } wurde keine Seite gefunden.
 azerp-form-not-savable = Dieses Formular kann noch nicht gespeichert werden.
 azerp-record-gone = Der Datensatz ist nicht mehr da.
 azerp-asset-gone = Die Anlage ist nicht mehr da.
@@ -256,7 +256,7 @@ azerp-saved = Gespeichert.
 azerp-number-taken = { $number } ist schon die Nummer von { $name }.
 azerp-saved-asset = { $number } { $name } gespeichert.
 azerp-maintenance-logged = Wartung von { $number } erfasst.
-azerp-checked-out-already = { $number } ist schon ausgeliehen; nimm es zuerst zurück.
+azerp-checked-out-already = { $number } ist schon ausgeliehen; zuerst zurücknehmen.
 azerp-disposed-no-checkout = Eine abgegangene Anlage kann nicht ausgeliehen werden.
 azerp-checked-out-to = { $number } ist an { $custodian } ausgeliehen.
 azerp-disposed-of = { $number } ist abgegangen.
@@ -273,7 +273,7 @@ azerp-files-unreadable =
     }
 azerp-sample-in = Das Beispielverzeichnis ist da: { $count } Anlagen.
 azerp-imported = { $new } neue und { $changed } geänderte Anlagen aus { $file } importiert.
-azerp-imported-left-out = { $new } neue und { $changed } geänderte Anlagen aus { $file } importiert; { $left } Zeilen ausgelassen.
+azerp-imported-left-out = { $new } neue und { $changed } geänderte Anlagen aus { $file } importiert; { $left } Zeilen übersprungen.
 azerp-not-saved = { $key } konnte nicht gespeichert werden: { $why }
 azerp-file-missing = { $key } gibt es nicht.
 

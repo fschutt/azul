@@ -1,12 +1,12 @@
 //! The "Display settings" section: what the user's own settings (the system's text size, bold text,
-//! increased contrast, reduced motion, reduced transparency, differentiate without colour) do to a
+//! increased contrast, reduced motion, reduced transparency, differentiate without color) do to a
 //! page, and nothing else.
 //!
 //! No line of this file reads a setting. The text grows because the engine multiplies every font
 //! size by the user's scale; the borders and the text are read at higher contrast because the
 //! painters ask the contrast setting; the frosted panel is opaque because the transparency effects
 //! are off. The only code that answers a setting is a media query: the lines of the "What this
-//! window reads" list are hidden until the setting that names them is on, and the glyphs of the
+//! window reads" list ("Active system accessibility settings") are hidden until the setting that names them is on, and the glyphs of the
 //! status chips appear with `differentiate-without-color`.
 //!
 //! The same file runs on a desktop, an emulator and a Simulator (the system's settings change under
@@ -14,7 +14,7 @@
 
 use azul::{prelude::*, str::String as AzString, widgets::*};
 
-use crate::{captioned, keep, section};
+use crate::{captioned, keep, section, words::Words};
 
 /// The language the window speaks: two Fluent keys of the DOM (translated into the system's language by
 /// the layout pass, and again in place when the system's language changes), and the tag the page was built
@@ -62,11 +62,11 @@ fn read_by(query: &str, words: &str) -> Dom {
 }
 
 /// The settings this window reads, one line each while it is on.
-fn what_this_window_reads() -> Dom {
+fn what_this_window_reads(w: &Words) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; min-height: 18px;")
         .with_child(
-            Dom::create_span_with_text("Nothing is switched on: the page is as it was written.").with_css(
+            Dom::create_span_with_text(w.say("display-reads-none")).with_css(
                 "font-size: 13px; color: system:secondary-text; margin-bottom: 2px; \
                  @media (min-text-scale: 1.01) { display: none; } \
                  @media (prefers-bold-text: bold) { display: none; } \
@@ -76,16 +76,16 @@ fn what_this_window_reads() -> Dom {
                  @media (differentiate-without-color: active) { display: none; }",
             ),
         )
-        .with_child(read_by("min-text-scale: 1.01", "Text size: larger than the default"))
-        .with_child(read_by("min-text-scale: 1.3", "Text size: 1.3 or more"))
-        .with_child(read_by("min-text-scale: 2", "Text size: 2.0 or more"))
-        .with_child(read_by("prefers-bold-text: bold", "Bold text"))
-        .with_child(read_by("prefers-contrast: more", "Increased contrast"))
-        .with_child(read_by("forced-colors: active", "A contrast theme (forced colours)"))
-        .with_child(read_by("prefers-reduced-motion: reduce", "Reduced motion"))
-        .with_child(read_by("prefers-reduced-transparency: reduce", "Reduced transparency"))
-        .with_child(read_by("differentiate-without-color: active", "Differentiate without colour"))
-        .with_child(read_by("screen-reader: active", "A screen reader is running"))
+        .with_child(read_by("min-text-scale: 1.01", &w.say("display-reads-text-larger")))
+        .with_child(read_by("min-text-scale: 1.3", &w.say("display-reads-text-1-3")))
+        .with_child(read_by("min-text-scale: 2", &w.say("display-reads-text-2")))
+        .with_child(read_by("prefers-bold-text: bold", &w.say("display-reads-bold")))
+        .with_child(read_by("prefers-contrast: more", &w.say("display-reads-contrast")))
+        .with_child(read_by("forced-colors: active", &w.say("display-reads-forced-colors")))
+        .with_child(read_by("prefers-reduced-motion: reduce", &w.say("display-reads-motion")))
+        .with_child(read_by("prefers-reduced-transparency: reduce", &w.say("display-reads-transparency")))
+        .with_child(read_by("differentiate-without-color: active", &w.say("display-reads-differentiate")))
+        .with_child(read_by("screen-reader: active", &w.say("display-reads-screen-reader")))
 }
 
 /// Text at four sizes, a box that is sized in px and one that is sized by its text.
@@ -221,6 +221,7 @@ pub(crate) fn display_settings_section(
     theme: UiTheme,
     readout: &str,
     locale: &str,
+    w: &Words,
 ) -> Dom {
     section(
         "Display settings",
@@ -230,12 +231,12 @@ pub(crate) fn display_settings_section(
                 Dom::create_span_with_text(readout)
                     .with_css("font-size: 12px; color: system:secondary-text;"),
             ),
-            captioned("What this window reads", what_this_window_reads()),
-            captioned("Text: the system's text size", text_samples()),
-            captioned("A frosted surface: the transparency effects", frosted_panel()),
-            captioned("Edges, rings and rules: the contrast", controls(data, demo, theme)),
-            captioned("Status that does not rely on colour: differentiate without colour", status_chips()),
-            captioned("Words: the system's language", language_block(locale)),
+            captioned(&w.say("caption-display-reads"), what_this_window_reads(w)),
+            captioned(&w.say("caption-display-text"), text_samples()),
+            captioned(&w.say("caption-display-transparency"), frosted_panel()),
+            captioned(&w.say("caption-display-contrast"), controls(data, demo, theme)),
+            captioned(&w.say("caption-display-chips"), status_chips()),
+            captioned(&w.say("caption-display-language"), language_block(locale)),
         ],
     )
 }

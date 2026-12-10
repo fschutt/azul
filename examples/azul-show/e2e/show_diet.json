@@ -45,7 +45,7 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Next theme colour\""
+    "contains": "\"name\":\"Next theme color\""
    },
    {
     "op": "resize",

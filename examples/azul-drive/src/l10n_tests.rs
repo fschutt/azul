@@ -57,7 +57,7 @@ fn switching_the_language_changes_a_label_of_azdrive() {
     assert_eq!(t("azdrive-tab-home"), "Home");
     let _language = set_locale("de-DE");
     assert_eq!(t("azdrive-tab-home"), "Start");
-    assert!(t(&Code::ReadOnlyUnpaid.message_id()).starts_with("Dein bezahlter Zeitraum"));
+    assert!(t(&Code::ReadOnlyUnpaid.message_id()).starts_with("Der bezahlte Zeitraum"));
     let _language = set_locale("en-US");
 }
 
@@ -173,7 +173,7 @@ fn a_storage_reason_is_said_in_the_windows_language_even_from_a_worker() {
 fn x_delta_azdrive_keys_32_the_remove_dialog_says_what_becomes_of_the_keys_in_both_languages() {
     let _words = keep(&sources());
     for (locale, goes, stays) in [
-        ("en-US", "AzMail", "never checked"),
+        ("en-US", "AzMail", "never verified"),
         ("de-DE", "AzMail", "nie geprüft"),
     ] {
         let _language = set_locale(locale);

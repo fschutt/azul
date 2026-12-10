@@ -16,28 +16,34 @@
 .fl-notify-form label {
     display: block;
     margin: 0 0 6px;
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     letter-spacing: 0.01em;
+    line-height: 1.3;
 }
 
 .fl-notify-row { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .fl-notify-form input[type="email"],
 .fl-notify-form select {
-    flex: 1 1 11rem;
+    flex: 1 1 9rem;
     min-width: 0;
     box-sizing: border-box;
-    height: 42px;
-    padding: 0 12px;
+    height: 38px;
+    padding: 0 10px;
     font: inherit;
-    font-size: 16px;  /* 16px keeps iOS from zooming the page on focus */
+    font-size: 15px;
     color: var(--fl-ink, #262521);
     background: var(--fl-fld, #fbfaf6);
     border: 1px solid var(--fl-bd, #c6c3bb);
     border-radius: var(--fl-r, 6px);
 }
-.fl-notify-form select { width: 100%; margin: 0 0 12px; flex: none; }
+.fl-notify-form select { width: 100%; margin: 0 0 10px; flex: none; }
+/* 16px keeps iOS from zooming the page on focus of a field. */
+@media (pointer: coarse) {
+    .fl-notify-form input[type="email"],
+    .fl-notify-form select { font-size: 16px; }
+}
 .fl-notify-form input[type="email"]:focus-visible,
 .fl-notify-form select:focus-visible,
 .fl-notify-form button:focus-visible {
@@ -48,10 +54,10 @@
 
 .fl-notify-form button[type="submit"] {
     flex: 0 0 auto;
-    height: 42px;
+    height: 38px;
     box-sizing: border-box;
-    padding: 0 20px;
-    font-size: 17px;
+    padding: 0 16px;
+    font-size: 15px;
     line-height: 1;
 }
 .fl-notify-form button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
@@ -70,10 +76,10 @@
 .fl-notify-form .fl-notify-status[data-state="error"] { color: var(--notify-bad); }
 
 .fl-notify-form .fl-notify-privacy {
-    margin: 4px 0 0;
+    margin: 8px 0 0;
     font-family: inherit;
     font-size: 13px;
-    line-height: 1.5;
+    line-height: 1.4;
     color: var(--fl-intro, #4e4c45);
 }
 .fl-notify-form .fl-notify-privacy a {
@@ -98,8 +104,8 @@
     margin: 0;
     z-index: 2147483000;
     box-sizing: border-box;
-    width: min(23rem, calc(100vw - 24px));
-    padding: 16px;
+    width: min(21rem, calc(100vw - 24px));
+    padding: 14px;
     color: var(--fl-ink, #262521);
     background: var(--fl-sur, #f2f1ed);
     border: 1px solid var(--fl-bd, #c6c3bb);
@@ -108,6 +114,8 @@
     animation: fl-notify-in 0.14s ease-out;
 }
 .fl-notify-pop[hidden] { display: none; }
+/* The popover has no empty band: the status line takes room only while it has a message. */
+.fl-notify-pop .fl-notify-status:empty { min-height: 0; margin: 0; }
 @keyframes fl-notify-in {
     from { opacity: 0; transform: translateY(-4px); }
     to { opacity: 1; transform: none; }

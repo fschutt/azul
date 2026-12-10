@@ -211,7 +211,7 @@ fn every_failure_says_what_happened_in_words_the_user_can_act_on() {
         "claude is not installed (looked in /usr/bin, /Users/x/.local/bin)"
     );
     assert_eq!(said[4], "Timeout after 90 s");
-    assert_eq!(said[5], "Cancelled");
+    assert_eq!(said[5], "Canceled");
     assert_eq!(
         said[6],
         "2 agents are working already (at most 2 at once): wait for one to finish"

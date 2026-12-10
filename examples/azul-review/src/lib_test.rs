@@ -643,7 +643,7 @@ fn a_file_that_is_no_text_or_too_large_is_not_shown_and_the_window_says_why() {
     let relist = s.source.list("").expect("list");
     s.take_listing(s.workspace, "", Ok(relist));
     assert!(!s.open_path("bin.rs"));
-    assert!(s.problem.as_deref().is_some_and(|p| p.contains("bin.rs") && p.contains("no text")), "{:?}", s.problem);
+    assert!(s.problem.as_deref().is_some_and(|p| p.contains("bin.rs") && p.contains("not a plain text file")), "{:?}", s.problem);
     assert_eq!(s.file().map(|f| f.display.as_str()), Some("a.rs"), "the file that was open stays open");
 
     // one byte over the limit, as a hole: the size is all that is looked at, and the disk keeps nothing of it (the 64 MB of 'a' that this

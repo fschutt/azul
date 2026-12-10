@@ -1,0 +1,163 @@
+# The pages of the tools: the programs a person downloads and runs, apart from the apps of the suite.
+#
+# A tool page has the layout of an app page (`/apps/<slug>`): the title, two sentences, a download box for each
+# system, then Install, Use and Where it fits. The pages are not in the sitemap and carry `noindex`. A button of the
+# page of the product leads to them (doc/product_pages.toml, `[[page.button]]`), and the label of that button is
+# `Download <name>`, never a system. The tools with `menu = true` are also in the menus and the footer (see [menu]).
+#
+# `path` is the address. `product` is the product of the site map whose tab the page lights and whose color it
+# takes. `lights` names another page of the site map to light, when the tool belongs to a page of the suite.
+# `source` says where the files are: `none` (no file is published: every box says "Not yet available"),
+# `server-tools` (the release `server-tools-<version>` of this repository, listed in
+# examples/azlin-deliver/server-binaries.json) or `storage` (the release of the Storage Server,
+# doc/storage_pages/storage_server.toml, the download `Download AzCtl`). `platforms` are the boxes of the page,
+# shown in one fixed order. `files` names the file of each system that has one. A system with no file shows the grey box.
+#
+# The copy is Markdown. `install`, `use` and `fits` together are about 250 words without the code blocks.
+# The commands and flags are the ones the program prints for `--help`. A program that is not in the repository
+# has no such text yet: its commands are the ones the page of its product shows. The pages say nothing about
+# dates and nothing about what is planned.
+
+# THE MENUS. A tool with `menu = true` is linked in the group `title` of every flyover, of the drawer and of the
+# footer, and under the title of the page of its product (`line`, then the name as a link). A product has at most
+# one such tool. The words are plain: the group names the tools, the line says what the link is.
+[menu]
+title = "Server tools"
+line = "Server tool"
+
+[[tool]]
+path = "/storage/ctl"
+product = "storage"
+menu = true
+name = "AzCtl"
+summary = "AzCtl is the operator app of the Storage Server. It opens as a window, and it runs in the terminal with the same commands."
+source = "storage"
+platforms = ["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64", "android-arm64"]
+files = { linux-x86_64 = "AzCtl-linux-x86_64.tar.gz", macos-arm64 = "AzCtl-macos-arm64.tar.gz", macos-x86_64 = "AzCtl-macos-x86_64.tar.gz", windows-x86_64 = "AzCtl-windows-x86_64.zip", android-arm64 = "AzCtl-android-arm64.apk" }
+install = """
+Download the file of your system. AzCtl is one file with nothing else to install. On Linux, unpack it and run it:
+
+```bash
+tar -xzf AzCtl-linux-x86_64.tar.gz
+./AzCtl
+```
+
+The first start opens a checklist of the steps for a new environment. To check a file, compare it with `SHA256SUMS` from the same release.
+"""
+use = """
+Try it on one computer first. This starts a test cluster with test drives:
+
+```bash
+azctl dev up --processes
+azctl dev status
+azctl dev down --wipe
+```
+
+Then add your first server and look at the cluster:
+
+```bash
+azctl server add --name <name> --dc <datacenter> --profile <profile>
+azctl status
+azctl check
+```
+
+A command that spends money or deletes data shows its plan first. `--dry-run` shows the plan and changes nothing.
+"""
+fits = """
+AzCtl runs the cluster of a [Storage Server](/storage). The [documentation](/storage/docs) lists every command.
+"""
+
+[[tool]]
+path = "/ci/ctl"
+product = "ci"
+menu = true
+name = "AzCI"
+summary = "AzCI is the command line tool of WASM CI. You start a build or a test run in the terminal, and it runs on your own machines."
+source = "none"
+platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "android-arm64"]
+install = """
+No file is published yet. A published file shows in the box of its system.
+"""
+use = """
+The command is `azci`. A run starts in the background and prints its id:
+
+```bash
+azci run --os linux -- 'cargo test'
+azci wait <id>
+azci log <id> -n 50
+```
+
+`azci wait` ends with the exit code of the run. `azci log` prints the last lines of its output. To see which machines are open, type:
+
+```bash
+azci nodes
+```
+"""
+fits = """
+AzCI is the command line of [WASM CI](/ci). That page shows how a run spreads over your machines and where your secrets stay.
+"""
+
+[[tool]]
+path = "/pages/proxy"
+product = "pages"
+menu = true
+name = "AzPageProxy"
+summary = "AzPageProxy serves a page of yours on your own domain, over HTTPS. It syncs the page from your drive, keeps a copy ready, and answers visitors from that copy."
+source = "none"
+platforms = ["linux-x86_64", "linux-arm64"]
+install = """
+No file is published yet. A published file shows in the box of its system.
+
+You do not install AzPageProxy by hand. AzWorkspace sets it up on a computer that you add as a Pages VM, the way it sets up your mail server.
+"""
+use = """
+You work in AzDrive and AzWorkspace, not in a terminal.
+
+Copy the page into your pages folder in AzDrive. In AzWorkspace, choose the Pages VM for the page and copy the DNS lines to your domain provider. The page is then served on your domain.
+
+A page without a Pages VM stays reachable by its share link.
+"""
+fits = """
+AzPageProxy is the way to serve a page of [ShareDot Pages](/pages) on your own domain. The share link needs no server of yours, and AzPageProxy takes over when you want your own address.
+"""
+
+[[tool]]
+path = "/apps/drive/server"
+product = "workspace"
+lights = "app-drive"
+name = "AzDrive for servers"
+summary = "azdrive is the AzDrive program for servers. It seals files and database backups on your server and sends them to your drive, so the server cannot open them again."
+source = "server-tools"
+platforms = ["linux-x86_64", "linux-arm64"]
+files = { linux-x86_64 = "azdrive-x86_64-unknown-linux-musl", linux-arm64 = "azdrive-aarch64-unknown-linux-musl" }
+install = """
+Download the file for your computer. Both files run on any Linux, with nothing else to install. Put the file on your path and look at its help:
+
+```bash
+sudo install -m 0755 azdrive-x86_64-unknown-linux-musl /usr/local/bin/azdrive
+azdrive --help
+```
+
+The SHA-256 of each file is in `server-binaries.json`, from the same release.
+"""
+use = """
+Make a key pair on your own computer, and copy only the public key to the server. Then log in on the server:
+
+```bash
+azdrive keygen backups
+azdrive login --from-link ./drive.json --credentials ./credentials.json --recipient ./backups.pub
+```
+
+Send a file, back up a database, and put the backup on the schedule of the server:
+
+```bash
+azdrive put report.pdf reports/
+azdrive backup db postgres shop --user shop --keep-daily 7
+azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
+```
+
+To read a backup you need the secret key. The server never holds it.
+"""
+fits = """
+azdrive belongs to [AzDrive](/apps/drive). AzWorkspace installs the same program on the mail server of a team drive.
+"""

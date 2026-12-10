@@ -24,7 +24,7 @@ use azul::{
     widgets::*,
 };
 
-use crate::{captioned, section, Showcase};
+use crate::{captioned, section, words::Words, Showcase};
 
 /// Every system sound, in the order of the enum, with the word on its button.
 static SOUNDS: [(SystemSound, &str); 25] = [
@@ -179,6 +179,7 @@ pub(crate) fn sounds_section(
     state: &SoundsDemo,
     info: &LayoutCallbackInfo,
     theme: UiTheme,
+    w: &Words,
 ) -> Dom {
     let row = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;";
 
@@ -218,13 +219,13 @@ pub(crate) fn sounds_section(
     }
 
     let last = if state.last.is_empty() {
-        "Press a button."
+        w.say("sounds-press-a-button")
     } else {
-        state.last.as_str()
+        state.last.clone()
     };
     let mut log = Dom::create_div().with_css("display: flex; flex-direction: column;");
     if state.log.is_empty() {
-        log.add_child(note("Nothing asked for yet."));
+        log.add_child(note(&w.say("sounds-none-yet")));
     }
     for line in state.log.iter().rev().take(LOG_LINES).rev() {
         log.add_child(note(line));
@@ -233,13 +234,10 @@ pub(crate) fn sounds_section(
     section(
         "Sounds",
         vec![
-            captioned("This device", note(&device_line(info))),
+            captioned(&w.say("sounds-caption-device"), note(&device_line(info))),
+            captioned(&w.say("sounds-caption-sounds"), sounds),
             captioned(
-                "System sounds: one per meaning, the route it takes on this device",
-                sounds,
-            ),
-            captioned(
-                "Which sound is which on Android",
+                &w.say("sounds-caption-android"),
                 note(
                     "Click, ToggleOn, ToggleOff, TabChange and DropAccept play the click of \"Touch \
                      sounds\" (AudioManager id 0, Effect_Tick.ogg); Tick and Back play the same \
@@ -249,18 +247,12 @@ pub(crate) fn sounds_section(
                      vibration > Touch sounds (Tap & click sounds) switches the clicks off.",
                 ),
             ),
+            captioned(&w.say("sounds-caption-haptics"), haptics),
             captioned(
-                "Haptic patterns: the actuator of this device",
-                haptics,
-            ),
-            captioned(
-                "Last button",
+                &w.say("sounds-caption-last"),
                 Dom::create_span_with_text(last).with_css("color: system:text;"),
             ),
-            captioned(
-                "What the window recorded of the earlier requests (route, why it did not play, outcome)",
-                log,
-            ),
+            captioned(&w.say("sounds-caption-log"), log),
         ],
     )
 }

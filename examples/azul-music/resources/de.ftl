@@ -1,4 +1,4 @@
-# AzMusic's words in German (src/l10n.rs): iTunes' terms, "du".
+# AzMusic's words in German (src/l10n.rs): iTunes' terms, formal, never "du".
 
 ## AzMusic
 
@@ -55,9 +55,9 @@ azmusic-sort-by = Sortieren nach { $column }
 azmusic-play-title = { $title } wiedergeben
 azmusic-the-album = Das Album { $title }
 azmusic-the-artist = Der Interpret { $name }
-azmusic-empty-detail = Durchsuche deinen Musikordner ({ $folder }) oder probiere die sechs Beispieltöne.
+azmusic-empty-detail = Den Musikordner ({ $folder }) durchsuchen oder die sechs Beispieltöne probieren.
 azmusic-reading-library = Die Mediathek wird gelesen…
-azmusic-formats-note = AzMusic liest MP3, AAC / M4A, ALAC, FLAC, Ogg Vorbis, Opus (Apple), WAV und AIFF dort, wo sie liegen; nur die Mediathek (Tags) und die Wiedergabelisten werden im Datenordner aufbewahrt.
+azmusic-formats-note = Liest MP3, AAC/M4A, ALAC, FLAC, Ogg Vorbis, Opus, WAV und AIFF direkt am Speicherort; nur Mediathek-Index und Wiedergabelisten liegen im Speicherordner.
 azmusic-count-song = { $count ->
     [one] { $count } Titel
    *[other] { $count } Titel
@@ -87,11 +87,11 @@ azmusic-no-genres = Kein Titel der Mediathek nennt ein Genre.
 azmusic-album-gone = Dieses Album ist nicht mehr in der Mediathek.
 azmusic-artist-gone = Dieser Interpret ist nicht mehr in der Mediathek.
 azmusic-genre-empty = Kein Titel der Mediathek ist in diesem Genre.
-azmusic-playlist-empty = Leer. Klicke irgendwo mit der rechten Maustaste auf einen Titel, um ihn hier hinzuzufügen.
+azmusic-playlist-empty = Leer. Irgendwo mit der rechten Maustaste auf einen Titel klicken, um ihn hier hinzuzufügen.
 azmusic-playlist-gone = Diese Wiedergabeliste gibt es nicht mehr.
-azmusic-search-hint = Tippe in das Suchfeld, was du suchst.
-azmusic-no-match = Nichts in der Mediathek passt.
-azmusic-queue-empty = Nichts in der Warteschlange. Spiele ein Album, eine Wiedergabeliste oder einen Titel.
+azmusic-search-hint = In das Suchfeld tippen, was gesucht wird.
+azmusic-no-match = Keine passenden Titel gefunden.
+azmusic-queue-empty = Warteschlange ist leer. Ein Album, eine Wiedergabeliste oder einen Titel starten.
 azmusic-untitled = Ohne Titel
 azmusic-unknown-artist = Unbekannter Interpret
 azmusic-shortcuts-playback = Wiedergabe
@@ -103,7 +103,7 @@ azmusic-shortcut-play-from-here = Den Titel ab hier spielen
 azmusic-shortcut-context = Als Nächstes spielen, zur Warteschlange oder zu einer Wiedergabeliste hinzufügen
 azmusic-shortcut-back-forward = Zurück / vorwärts
 azmusic-shortcut-rescan = Den Musikordner erneut durchsuchen
-azmusic-about-summary = Dein Musikordner als Mediathek aus Alben, Interpreten und Titeln, lückenlos abgespielt von azuls AudioPlayer, mit den Medientasten des Systems. Teil der Azlin-Apps, gebaut mit azul.
+azmusic-about-summary = Musikbibliothek und lückenloser Player für lokale Audioordner mit Alben-, Interpreten- und Genre-Ansichten sowie Medientasten-Unterstützung.
 azmusic-not-saved = Nicht gespeichert: { $why }
 azmusic-sample-library = Die Beispielmediathek: sechs erzeugte Töne.
 azmusic-scanning-folder = { $folder } wird durchsucht...

@@ -21,6 +21,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use azul_appkit::phrase::{Phrase, Text};
+
 use crate::{
     folders::{self, LocalMailbox, ServerMailbox},
     message,
@@ -62,6 +64,9 @@ pub enum SyncError {
     Storage(String),
     /// The sync was asked to stop.
     Stopped,
+    /// AzMail's own refusal, made before the server was asked. Its words are a message of the app's resources,
+    /// said in the window's language by the window.
+    Refused(Phrase),
 }
 
 impl std::fmt::Display for SyncError {
@@ -72,6 +77,7 @@ impl std::fmt::Display for SyncError {
             SyncError::Protocol(e) => write!(f, "the server answered unexpectedly: {e}"),
             SyncError::Storage(e) => write!(f, "could not write the mail folder: {e}"),
             SyncError::Stopped => write!(f, "stopped"),
+            SyncError::Refused(phrase) => write!(f, "{}", Text::from(phrase.clone())),
         }
     }
 }

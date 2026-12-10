@@ -11,7 +11,7 @@
 //! A file that is not published (yet) must not be a dead link. The page lists its files in
 //! `storage-downloads.json`, and the deploy of the site (rust.yml) asks GitHub which assets the
 //! release has and runs `scripts/prune_dead_release_links.py` on the page. A button whose file is
-//! missing becomes a disabled button that says "Coming soon".
+//! missing becomes a disabled button that says "Not yet available".
 
 use serde_derive::Deserialize;
 
@@ -39,12 +39,6 @@ pub struct File {
     /// What the file is, in a few words: the docs page says it beside the link.
     #[serde(default)]
     pub about: String,
-    /// Optional OS family (`linux`, `macos`, `windows`, `android`) for browser OS auto-detection.
-    #[serde(default)]
-    pub os: String,
-    /// Optional human OS name (`Linux`, `macOS`, `Windows`, `Android`) for the auto-detected button.
-    #[serde(default)]
-    pub os_label: String,
 }
 
 /// One button. Its first file is what the button downloads. The other files of the download are
@@ -130,12 +124,16 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The address of a file of the release.
+/// The address of a file of a release: the ONE function that builds a download address on the site.
+/// The pages of the Storage Server and the pages of the tools (`docgen::tool_pages`) call it, so the
+/// day the downloads go through another host, this is the place that changes.
+pub fn release_asset_url(repo: &str, tag: &str, file: &str) -> String {
+    format!("https://github.com/{repo}/releases/download/{tag}/{file}")
+}
+
+/// The address of a file of the release of the Storage Server.
 pub fn url(settings: &Settings, file: &str) -> String {
-    format!(
-        "https://github.com/{}/releases/download/{}/{}",
-        settings.repo, settings.tag, file
-    )
+    release_asset_url(&settings.repo, &settings.tag, file)
 }
 
 /// The button of one download: the first one is the accent stone, the others raised paper.
@@ -181,18 +179,19 @@ pub fn buttons_html(
     out
 }
 
-/// The Storage Server hero actions: the primary button (`Download AzCtl`, rewritten by a small
-/// browser OS auto-detection script to `Download AzCtl for <OS>` including Android) and a second
-/// button linking to the ISO Releases page.
+/// The Storage Server hero actions: the primary button (`Download AzCtl`) and a second button that
+/// links to the ISO releases page. The primary button goes to the page of the tool (`tool_href`),
+/// where the visitor picks the file of the system. Its label names no system.
 pub fn server_hero_buttons_html(
     settings: &Option<Settings>,
     downloads: &[Download],
+    tool_href: &str,
     releases_label: &str,
     releases_href: &str,
 ) -> String {
-    let Some(s) = settings else {
+    if settings.is_none() {
         return String::new();
-    };
+    }
     let Some(primary) = downloads.first() else {
         return String::new();
     };
@@ -200,35 +199,17 @@ pub fn server_hero_buttons_html(
         "<link rel=\"stylesheet\" href=\"/storage-pages.css\">\n\
          <div class=\"app-actions sp-dl\" role=\"group\" aria-label=\"Downloads\">\n",
     );
-    out.push_str(&button(s, primary, true));
+    out.push_str(&format!(
+        "<a class=\"btn btn-primary\" href=\"{}\">{}</a>\n",
+        esc(tool_href),
+        esc(&primary.label)
+    ));
     out.push_str(&format!(
         "<a class=\"btn btn-secondary\" href=\"{}\">{}</a>\n",
         esc(releases_href),
         esc(releases_label)
     ));
     out.push_str("</div>\n");
-    // Build first-per-OS lookup for browser auto-detection (Linux, macOS, Windows, Android).
-    let mut entries = Vec::new();
-    let mut seen = Vec::new();
-    for f in &primary.files {
-        if !f.os.is_empty() && !f.os_label.is_empty() && !seen.contains(&f.os.as_str()) {
-            seen.push(f.os.as_str());
-            entries.push(format!(
-                "\"{}\":[\"{}\",\"{}\",\"{}\"]",
-                f.os,
-                url(s, &f.file),
-                f.os_label,
-                f.name.replace('"', "")
-            ));
-        }
-    }
-    if !entries.is_empty() {
-        out.push_str(&format!(
-            "<script>(function(){{var m={{{}}};var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||\"\";var os=/Android/i.test(p)?\"android\":/Win/i.test(p)?\"windows\":/Mac/i.test(p)?\"macos\":/Linux|X11|CrOS/i.test(p)?\"linux\":\"\";var b=document.querySelector(\".sp-dl a.btn-primary\");var e=m[os];if(b&&e){{b.href=e[0];b.textContent=\"{} for \"+e[1];b.title=e[2];}}}})();</script>\n",
-            entries.join(","),
-            esc(&primary.label),
-        ));
-    }
     out
 }
 
@@ -243,7 +224,7 @@ fn row_html(settings: &Settings, f: &File) -> String {
 }
 
 /// The table of the docs page: every file of the release in the order of [`files`], each linked by
-/// its name beside the words that say what it is. A file that is not published shows "Coming soon"
+/// its name beside the words that say what it is. A file that is not published shows "Not yet available"
 /// in place of its link (the deploy of the site).
 pub fn table_html(settings: &Settings, downloads: &[Download], extra: &[File]) -> String {
     let mut out = String::from(

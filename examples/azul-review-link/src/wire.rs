@@ -78,7 +78,7 @@ impl core::fmt::Display for DecodeError {
             DecodeError::TooLarge { len, max } => write!(f, "a frame of {len} bytes is over the limit of {max}"),
             DecodeError::BadMagic => write!(f, "these bytes are not an AzReview companion frame"),
             DecodeError::UnsupportedVersion { got, ours } => {
-                write!(f, "a frame of wire version {got}; this build speaks {ours}: update the companion or AzReview")
+                write!(f, "incompatible wire version {got} (expected {ours}): update the companion app or AzReview")
             }
             DecodeError::UnknownTag(tag) => write!(f, "a frame of kind {tag}, which this build does not know"),
             DecodeError::Truncated { field } => write!(f, "the frame ends inside {field}"),

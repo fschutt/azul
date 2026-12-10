@@ -63,7 +63,8 @@ pub const SECTION_SENTENCE_MAX_WORDS: usize = 25;
 pub const ALT_MAX_CHARS: usize = 160;
 
 /// Strings that must not reach a public page: web addresses, mail addresses, the header of a key
-/// and notes to self. What a product is, how it works and what is built or planned may be public.
+/// and notes to self. What a product is and how it works may be public. A page says what exists and
+/// nothing about plans.
 static PRIVATE: &[&str] = &[
     "http://",
     "https://",
@@ -122,16 +123,16 @@ pub fn card_html(copy: Option<&AppCopy>) -> String {
 }
 
 /// The parts of a description, which is Markdown lines: the short description before its first list
-/// item, the list items that say what the app does (the sections of the page hold the same words,
-/// with pictures), and the items that start with `Status: planned.`, without that label.
+/// item, and the list items that say what the app does (the sections of the page hold the same words,
+/// with pictures). An item that starts with `Status: planned.` is shown nowhere, and
+/// [`problems`] fails on it: a page says what exists, nothing about plans.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct DescriptionParts {
     pub intro: Vec<String>,
     pub features: Vec<String>,
-    pub planned: Vec<String>,
 }
 
-/// What a list item starts with when the thing it names is not built yet.
+/// What a list item must never start with: it would say that the thing it names is not built yet.
 const PLANNED_LABEL: &str = "Status: planned.";
 
 pub fn description_parts(lines: &[String]) -> DescriptionParts {
@@ -140,9 +141,8 @@ pub fn description_parts(lines: &[String]) -> DescriptionParts {
     for line in lines {
         if let Some(item) = line.trim_start().strip_prefix("- ") {
             in_list = true;
-            match item.strip_prefix(PLANNED_LABEL) {
-                Some(rest) => parts.planned.push(rest.trim().to_string()),
-                None => parts.features.push(item.trim().to_string()),
+            if !item.starts_with(PLANNED_LABEL) {
+                parts.features.push(item.trim().to_string());
             }
         } else if !in_list {
             parts.intro.push(line.clone());
@@ -184,18 +184,6 @@ pub fn points_html(copy: Option<&AppCopy>) -> String {
         .map(|f| format!("<div class=\"app-point\">\n{}</div>\n", markdown_html(std::slice::from_ref(f))))
         .collect();
     format!("<div class=\"app-points\">\n{cards}</div>\n")
-}
-
-/// The things that are planned, as one short paragraph at the end of the page.
-pub fn planned_html(copy: Option<&AppCopy>) -> String {
-    let Some(copy) = copy else {
-        return String::new();
-    };
-    let parts = description_parts(&copy.description);
-    if parts.planned.is_empty() {
-        return String::new();
-    }
-    block("app-copy app-planned", &[format!("**Planned.** {}", parts.planned.join(" "))])
 }
 
 /// The body of the docs page.
@@ -694,10 +682,10 @@ fn line_problems(what: &str, lines: &[String], out: &mut Vec<String>) {
                 out.push(format!("{at}: `{word}` is British, use US spelling"));
             }
         }
-        if let Some(pos) = line.find("Status:") {
-            if !line[pos..].starts_with("Status: planned") {
-                out.push(format!("{at}: the only status is `Status: planned`"));
-            }
+        if line.contains("Status:") {
+            out.push(format!(
+                "{at}: no status line. A page says what exists and nothing about plans, so a `Status: planned.` item is not allowed"
+            ));
         }
         for sentence in plain.split(". ") {
             if sentence.split_whitespace().count() > SENTENCE_MAX_WORDS {

@@ -70,7 +70,7 @@ pub enum Applied {
 type Order = (u64, String);
 
 /// One conversation's messages.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Log {
     messages: BTreeMap<Order, Message>,
     by_id: HashMap<String, Order>,
@@ -82,9 +82,25 @@ pub struct Log {
     kept: usize,
 }
 
+impl Default for Log {
+    /// An empty log that keeps at most `MAX_KEPT` messages, as [`Log::new`] makes it.
+    fn default() -> Log {
+        Log {
+            messages: BTreeMap::new(),
+            by_id: HashMap::new(),
+            seen: HashSet::new(),
+            replies: HashMap::new(),
+            orphans: Vec::new(),
+            edit_at: HashMap::new(),
+            react_at: HashMap::new(),
+            kept: MAX_KEPT,
+        }
+    }
+}
+
 impl Log {
     pub fn new() -> Log {
-        Log { kept: MAX_KEPT, ..Log::default() }
+        Log::default()
     }
 
     /// A log that keeps at most `kept` messages (the settings can raise or lower it).

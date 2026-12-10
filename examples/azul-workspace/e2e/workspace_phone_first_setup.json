@@ -579,7 +579,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 8 of 13, Looking at your server"
+        "text": "SHOT Step 8 of 13, Checking your server"
       },
       {
         "op": "take_screenshot"

@@ -853,13 +853,13 @@ mod tests {
         assert_eq!(parse_attendees("  "), Ok(Vec::new()));
         assert_eq!(
             parse_attendees("ana@example.com, team"),
-            Err(String::from("\"team\" is not an e-mail address."))
+            Err(String::from("\"team\" is not a valid email address."))
         );
         let mut f = form();
         f.attendees = String::from("nobody");
         assert_eq!(
             f.event(None),
-            Err(String::from("\"nobody\" is not an e-mail address."))
+            Err(String::from("\"nobody\" is not a valid email address."))
         );
     }
 
@@ -868,7 +868,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         let mut f = form();
         f.title = String::from("  ");
-        assert_eq!(f.event(None), Err(String::from("Give the event a title.")));
+        assert_eq!(f.event(None), Err(String::from("Enter an event title.")));
         let mut f = form();
         f.end = at(8, 0);
         assert_eq!(

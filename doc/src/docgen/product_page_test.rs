@@ -62,8 +62,8 @@ fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
     let data = data_of("ci");
     assert!(data.features.len() >= 5, "the page has its blocks");
     assert!(
-        data.features[0].name.contains("Auto-parallel") && data.features[0].text.contains("fs.Read()"),
-        "auto-parallel fs.Read() interrupt-and-continue is the lead feature on /ci"
+        data.features[0].name.contains("in parallel") && data.features[0].text.contains("read call"),
+        "running a sequential script in parallel, pausing at a read call, is the lead feature on /ci"
     );
     assert!(
         data.features.iter().any(|f| f.name.contains("AzWorkspace") && f.text.contains("secret")),
@@ -74,7 +74,12 @@ fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
         "agent cluster offload and opt-in confidential WASM compute are covered"
     );
     for f in &data.features {
-        assert!(is_pair(f) && !f.terminal.is_empty(), "{}: every /ci block is a 2-column terminal section", f.name);
+        // every block is a terminal section, but the one that says how AzCI and AzDrive belong together
+        assert!(
+            is_pair(f) && !f.terminal.is_empty() || f.name == "Integrated with AzDrive" && f.terminal.is_empty(),
+            "{}: every /ci block is a 2-column terminal section",
+            f.name
+        );
         let flag = f
             .flag
             .as_ref()
@@ -170,7 +175,7 @@ fn a_page_has_the_navigation_once_the_beta_banner_and_the_title() {
             "{id}"
         );
         assert!(
-            html.contains("aria-current=\"page\" aria-expanded"),
+            html.contains("aria-current=\"page\" aria-label=\""),
             "{id}: the tab of the product is not lit"
         );
         assert!(html.contains("<span>Product still in Beta:</span>"), "{id}");
@@ -213,15 +218,41 @@ fn a_feature_is_one_or_two_short_sentences() {
     assert!(broken(&long).iter().any(|p| p.contains("40 words")));
 }
 
-/// WASM CI deploys through AzDrive, so its page has a button to the page of that app.
+/// The main button of WASM CI is its command line tool. AzDrive is one sentence and one block further
+/// down the page, never the main action.
 #[test]
-fn the_ci_page_leads_to_the_azdrive_page() {
+fn the_ci_page_leads_to_the_page_of_the_azci_tool_and_azdrive_is_a_block_further_down() {
     let written = pages(&map());
     let (_, html) = written.iter().find(|(p, _)| p == "ci").expect("the page of WASM CI");
     assert!(
-        html.contains("<a class=\"btn btn-primary\" href=\"/apps/drive\">Download AzDrive</a>"),
+        html.contains("<a class=\"btn btn-primary\" href=\"/ci/ctl\">Download AzCI</a>"),
         "{html}"
     );
+    let hero = hero_of(html);
+    assert!(
+        !hero.contains("Download AzDrive") && !hero.contains("href=\"/apps/drive\""),
+        "AzDrive is no button of this page"
+    );
+    let top = html.find(hero).expect("the hero") + hero.len();
+    let block = html.find("Integrated with AzDrive").expect("the block that says how AzCI and AzDrive belong together");
+    assert!(top < block, "the block is below the top of the page");
+    assert_eq!(html.matches("AzCI is integrated with AzDrive").count(), 1, "one sentence says it");
+}
+
+/// The label of a button names the program, never a system: the choice of the system is on the page
+/// of the tool.
+#[test]
+fn no_button_of_a_product_page_names_a_system() {
+    for data in embedded() {
+        for button in &data.buttons {
+            assert!(
+                !button.label.contains(" for ") && button.label.starts_with("Download "),
+                "{}: `{}` is `Download <name>`",
+                data.product,
+                button.label
+            );
+        }
+    }
 }
 
 // ---- ShareDot Pages: a public product, planned like WASM CI --------------------------------------
@@ -262,10 +293,10 @@ fn sharedot_pages_is_a_public_product_with_the_treatment_of_wasm_ci() {
 fn sharedot_pages_shows_in_the_strip_the_flyover_the_drawer_the_sitemap_and_the_search() {
     let map = crate::docgen::site_map::SiteMap::embedded();
     let tabs = crate::docgen::site_nav::tabs_html(&map, "workspace");
-    assert!(tabs.contains(">ShareDot Pages</a>") && tabs.contains("id=\"fly-pages\""), "{tabs}");
+    assert!(tabs.contains(">ShareDot Pages</span>") && tabs.contains("id=\"fly-pages\""), "{tabs}");
     assert!(tabs.contains("data-accent=\"black\""), "{tabs}");
     assert!(
-        tabs.find(">WASM CI</a>").unwrap() < tabs.find(">ShareDot Pages</a>").unwrap(),
+        tabs.find(">WASM CI</span>").unwrap() < tabs.find(">ShareDot Pages</span>").unwrap(),
         "the tab comes after WASM CI"
     );
     let drawer = crate::docgen::site_nav::drawer_html(&map, "workspace");
@@ -670,8 +701,8 @@ fn the_pages_page_does_not_promise_a_domain_set_up_in_one_click() {
 
 /// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
 /// the top, unchanged.
-const WASM_CI_IS: &str = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free. It runs independent steps in parallel across your machines.";
-const SHAREDOT_PAGES_IS: &str = "Copy a website, your documentation or a small team app into a folder in AzDrive, and it is online. Share it with an encrypted link, or serve it over HTTPS on your own domain.";
+const WASM_CI_IS: &str = "WASM CI runs builds and tests on your own servers, desktops, and phones, falling back to cloud runners only when needed. Independent steps run in parallel automatically.";
+const SHAREDOT_PAGES_IS: &str = "Copy a website, documentation folder, or small team app into AzDrive to put it online. Share it via an encrypted link or serve it over HTTPS on your own domain.";
 
 /// The band at the top of a page: from the title to the end of the hero section.
 fn hero_of(html: &str) -> &str {
@@ -699,7 +730,10 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
     let data = data_of("ci");
     let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
     assert!(sessions.len() >= 4, "pipeline, nodes, queue, plan/watch and tools are shown");
-    assert_eq!(sessions.len(), data.features.len(), "every /ci block has a terminal session");
+    // every block shows a session, except the block that says how AzCI and AzDrive belong together
+    assert_eq!(sessions.len() + 1, data.features.len(), "every /ci block has a terminal session but one");
+    let plain: Vec<&str> = data.features.iter().filter(|f| f.terminal.is_empty()).map(|f| f.name.as_str()).collect();
+    assert_eq!(plain, ["Integrated with AzDrive"]);
     let html = written("ci");
     for f in &sessions {
         assert!(f.terminal[0].starts_with("$ "), "{}", f.name);
@@ -826,7 +860,8 @@ fn the_session_of_the_hero_and_of_every_feature_of_wasm_ci_has_a_panel_for_each_
     assert_eq!(hero.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal), "{hero}");
     let features: usize = data.features.iter().map(|f| commands(&f.terminal)).sum();
     assert_eq!(html.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal) + features);
-    assert_eq!(html.matches("<div class=\"term-stack\">").count(), 1 + data.features.len());
+    let with_session = data.features.iter().filter(|f| !f.terminal.is_empty()).count();
+    assert_eq!(html.matches("<div class=\"term-stack\">").count(), 1 + with_session);
 }
 
 #[test]
@@ -1016,7 +1051,7 @@ fn what_wasm_ci_is_stands_under_the_headline_and_says_that_independent_steps_run
     let hero = hero_of(&html);
     assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{WASM_CI_IS}</p>")), "{hero}");
     assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
-    assert!(WASM_CI_IS.contains("in parallel across your machines"));
+    assert!(WASM_CI_IS.contains("Independent steps run in parallel"));
     assert_eq!(html.matches(WASM_CI_IS).count(), 1, "once, in the hero");
     assert!(!html.contains("What WASM CI is"), "no block of that name below");
     assert!(!html.contains("Runner API"), "the label of the first section is gone");
@@ -1026,18 +1061,18 @@ fn what_wasm_ci_is_stands_under_the_headline_and_says_that_independent_steps_run
 fn the_first_block_of_ci_explains_the_parallel_steps_to_a_user_and_comes_before_the_others() {
     let data = data_of("ci");
     let first = &data.features[0];
-    assert!(first.name.contains("Auto-parallel"), "{}", first.name);
-    assert!(first.text.starts_with("Classical CI runs your steps one after the other."), "{}", first.text);
-    assert!(first.text.contains("fs.Read()"), "the call that the runner interrupts and continues at");
+    assert!(first.name.contains("sequential scripts in parallel"), "{}", first.name);
+    assert!(first.text.starts_with("Instead of running build steps one by one,"), "{}", first.text);
+    assert!(first.text.contains("read call"), "the call that the runner pauses at and continues from");
     let items = first.items.join(" ");
-    assert!(items.contains("sees every call") && items.contains("pause at any fs.Read()"), "{items}");
-    assert!(items.contains("on disk, not in RAM") && items.contains("resumes where it stopped"), "{items}");
-    assert!(items.contains("no pipeline changes"), "{items}");
+    assert!(items.contains("intercepts file reads") && items.contains("pauses automatically"), "{items}");
+    assert!(items.contains("stay on disk") && items.contains("instead of holding memory"), "{items}");
+    assert!(items.contains("without rewriting pipeline files"), "{items}");
     // the first block, not the fourth
     let html = written("ci");
     let at = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}"));
     for later in ["Your pipeline files, unchanged", "Per-runner secret scoping", "Agent cluster offload"] {
-        assert!(at("Auto-parallel") < at(later), "{later}");
+        assert!(at("Run sequential scripts in parallel") < at(later), "{later}");
     }
 }
 
@@ -1046,8 +1081,8 @@ fn the_secret_block_says_that_azworkspace_decides_which_secrets_each_runner_sees
     let data = data_of("ci");
     let f = data.features.iter().find(|f| f.name.contains("secret")).expect("the secret block");
     assert!(f.name.contains("AzWorkspace"), "{}", f.name);
-    assert!(f.text.contains("AzWorkspace decides which secrets each runner may see"), "{}", f.text);
-    assert!(f.text.contains("far too many secrets"), "the problem of larger workspaces: {}", f.text);
+    assert!(f.text.contains("AzWorkspace controls which secrets each runner can access"), "{}", f.text);
+    assert!(f.text.contains("exposing all credentials to every CI job"), "the problem of larger workspaces: {}", f.text);
     let commands: Vec<&str> = f.terminal.iter().filter_map(|l| l.strip_prefix("$ ")).collect();
     assert!(commands.iter().any(|c| c.starts_with("azci sources")) && commands.iter().any(|c| c.starts_with("azci policy test")), "{commands:?}");
 }
@@ -1056,8 +1091,8 @@ fn the_secret_block_says_that_azworkspace_decides_which_secrets_each_runner_sees
 fn the_agent_block_offloads_runs_with_commands_that_exist_and_names_confidential_compute() {
     let data = data_of("ci");
     let f = data.features.iter().find(|f| f.text.contains("Coding agents")).expect("the agent block");
-    assert!(f.text.contains("offload builds and tests to your cluster"), "{}", f.text);
-    assert!(f.text.contains("Opt-in confidential WASM compute"), "{}", f.text);
+    assert!(f.text.contains("send builds and tests to your cluster"), "{}", f.text);
+    assert!(f.text.contains("Optional confidential WASM compute"), "{}", f.text);
     // every azci command on the page is one of the planning (compute-api.md, section 4)
     const VERBS: &[&str] = &["run", "wait", "log", "watch", "nodes", "queue", "plan", "status", "pipeline", "sources", "policy"];
     let mut all: Vec<&String> = data.hero_terminal.iter().collect();
@@ -1085,7 +1120,7 @@ fn what_a_sharedot_page_is_is_said_from_the_users_side_under_the_headline() {
     for inside in ["zip", "WebAssembly", "small app. It is"] {
         assert!(!SHAREDOT_PAGES_IS.contains(inside), "`{inside}` is how it is made, not what the user does");
     }
-    assert!(SHAREDOT_PAGES_IS.contains("folder in AzDrive") && SHAREDOT_PAGES_IS.contains("encrypted link") && SHAREDOT_PAGES_IS.contains("your own domain"));
+    assert!(SHAREDOT_PAGES_IS.contains("into AzDrive") && SHAREDOT_PAGES_IS.contains("encrypted link") && SHAREDOT_PAGES_IS.contains("your own domain"));
 }
 
 #[test]

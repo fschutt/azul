@@ -421,7 +421,7 @@ secret used to be 130 bits (26 characters). That was a decision for version 2, a
 
 The question (CRYPTO-43b) is whether the room Worker can check a signature set of suite 3, so that
 the proof of the link and the messages would not rest on Ed25519 alone. The answer is yes. The
-crate `examples/azul-room-wasm` is a `wasm32-unknown-unknown` module of the technique of
+crate `libs/room-wasm` (package `azlin-room-wasm`) is a `wasm32-unknown-unknown` module of the technique of
 `azlin-drop-wasm`. It exports `az_alloc`, `az_free` and `az_verify_set`, and it imports nothing.
 `az_verify_set` takes the key bundle, the domain, the text and the set, and it answers 1 only when
 both Ed25519 and ML-DSA-87 verify. The measurement ran on the runner with Node 22 (V8 12.4):

@@ -1,9 +1,9 @@
-# AzVideoCut's words in German (src/l10n.rs): Premiere's and DaVinci Resolve's German terms, "du".
+# AzVideoCut's words in German (src/l10n.rs): Premiere's and DaVinci Resolve's German terms, formal, never "du".
 
 azvideocut-about = Info
 azvideocut-about-azvideocut = Über AzVideoCut
 azvideocut-about-credits = Mitwirkende
-azvideocut-about-summary = Ein Videoschnittprogramm auf azuls Video-Stack: eine Medienablage, Quell- und Programmmonitor, eine Zeitleiste aus Spuren, Effekte, Übergänge und H.264-Export. Teil der Azlin-Apps.
+azvideocut-about-summary = Videoschnittprogramm mit Medienablage, Quell- und Programmmonitor, Mehrspur-Zeitleiste, Effekten, Übergängen und H.264-Export.
 azvideocut-active = {" "}(aktiv)
 azvideocut-bitrate = Bitrate
 azvideocut-cancel-export = Export abbrechen
@@ -15,7 +15,7 @@ azvideocut-cross-dissolve = Weiche Blende
 azvideocut-dip-to-black = Blende über Schwarz
 azvideocut-disable-clip = Clip deaktivieren
 azvideocut-done = Fertig: { $file }
-azvideocut-double-click-an-item-of-the = Doppelklicke auf ein Element der Ablage, um es hier zu öffnen.
+azvideocut-double-click-an-item-of-the = Doppelklick auf ein Element der Ablage öffnet es hier.
 azvideocut-edit-effects = Effekte
 azvideocut-edit-enable = Aktivieren
 azvideocut-edit-insert = Einfügen
@@ -36,14 +36,14 @@ azvideocut-encoder = Encoder: { $encoder }
 azvideocut-encoder-note = H.264 in MP4, kodiert von { $encoder }; ein Rechner ohne H.264-Encoder schreibt Y4M.
 azvideocut-error-clip-gone = Dieser Clip ist nicht mehr da.
 azvideocut-error-no-track = Diese Spur gibt es nicht.
-azvideocut-error-nothing = Nichts zu ändern.
+azvideocut-error-nothing = Keine Änderungen vorhanden.
 azvideocut-error-track-locked = Die Spur ist gesperrt.
 azvideocut-error-wrong-track = Dieser Clip passt nicht auf diese Art von Spur.
 azvideocut-export = Exportieren
 azvideocut-export-failed = Export fehlgeschlagen: { $why }
 azvideocut-export-now = Jetzt exportieren
 azvideocut-export-open = Exportieren...
-azvideocut-export-settings-note = Encoder: { $encoder }. Exporte landen in videocut/<Projekt>/exports/ im Datenordner.
+azvideocut-export-settings-note = Encoder: { $encoder }. Exporte landen in videocut/<Projekt>/exports/.
 azvideocut-exported = { $key } exportiert ({ $bytes } Bytes).
 azvideocut-exporting = Wird exportiert...
 azvideocut-exporting-title = Export
@@ -102,7 +102,7 @@ azvideocut-no-media = Keine Medien
 azvideocut-no-project-yet = Noch kein Projekt
 azvideocut-nothing-to-redo = Nichts zu wiederholen.
 azvideocut-nothing-to-undo = Nichts rückgängig zu machen.
-azvideocut-open-clip-first = Öffne zuerst einen Clip im Quellmonitor.
+azvideocut-open-clip-first = Zuerst einen Clip im Quellmonitor öffnen.
 azvideocut-open-in-source = Im Quellmonitor öffnen
 azvideocut-opening-the-project = Das Projekt wird geöffnet...
 azvideocut-out-before-in = Der Out-Punkt liegt vor dem In-Punkt.
@@ -122,16 +122,16 @@ azvideocut-range-sequence = Sequenz
 azvideocut-ready = Bereit.
 azvideocut-save-failed = Das Projekt konnte nicht gespeichert werden: { $why }
 azvideocut-changes-not-saved = { $count ->
-    [one] 1 Speichern ist nicht angekommen. Schließe das Fenster noch einmal, um ohne es zu beenden.
-   *[other] { $count } Speichervorgänge sind nicht angekommen. Schließe das Fenster noch einmal, um ohne sie zu beenden.
+    [one] 1 Speichern ist nicht angekommen. Das Fenster noch einmal schließen, um ohne es zu beenden.
+   *[other] { $count } Speichervorgänge sind nicht angekommen. Das Fenster noch einmal schließen, um ohne sie zu beenden.
  }
 azvideocut-redo = Wiederholen
 azvideocut-redo-edit = { $edit } wiederholen
 azvideocut-reset-effects = Effekte zurücksetzen
-azvideocut-select-a-clip-in-the-timeline = Wähle einen Clip in der Zeitleiste aus, um Position, Skalierung, Deckkraft, Beschnitt und Übergang einzustellen.
-azvideocut-select-clip-to-delete = Wähle einen Clip zum Löschen aus.
+azvideocut-select-a-clip-in-the-timeline = Einen Clip in der Zeitleiste auswählen, um Position, Skalierung, Deckkraft, Beschnitt und Übergang einzustellen.
+azvideocut-select-clip-to-delete = Einen Clip zum Löschen auswählen.
 azvideocut-settings = Einstellungen
-azvideocut-shortcut-export-into-the-data = In den Datenordner exportieren
+azvideocut-shortcut-export-into-the-data = Video exportieren
 azvideocut-shortcut-import-media = Medien importieren
 azvideocut-shortcut-insert-overwrite-the-source = Den Quellbereich einfügen, überschreiben
 azvideocut-shortcut-lift-ripple-delete = Herausnehmen, löschen und Lücke schließen

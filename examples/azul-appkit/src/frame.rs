@@ -131,7 +131,7 @@ pub fn example(
     // navigation at the top of the rail, quick access at the bottom, the status slot above the toggle
     let sidebar = Sidebar::create()
         .with_section(
-            SidebarSection::create("Favourites")
+            SidebarSection::create("Favorites")
                 .with_row(row("Inbox", "inbox", 1).with_badge("329"))
                 .with_row(row("Flagged", "flag", 2)),
         )

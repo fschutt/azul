@@ -214,7 +214,7 @@ pub fn docs_shell(
          <body class=\"docs\">\n  {nav}\n  <main id=\"main-content\" role=\"main\">\n{main}  </main>\n  {footer}\n</body>\n</html>\n",
         accent = esc(accent),
         title = esc(title),
-        head = super::get_docs_head_tags(false, Some(css.as_ref())),
+        head = super::get_docs_head_tags(false, Some(css.as_ref()), page_id),
         prism = super::get_prism_script(),
         nav = super::azlin_nav(page_id),
         footer = super::azlin_footer(),

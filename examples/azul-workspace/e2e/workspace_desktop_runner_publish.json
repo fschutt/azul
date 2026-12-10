@@ -109,7 +109,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Nothing is published yet."
+        "text": "No pages published yet."
       },
       {
         "op": "assert_response",
@@ -209,7 +209,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Nothing is published yet."
+        "text": "No pages published yet."
       },
       {
         "op": "assert_response",

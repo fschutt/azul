@@ -132,7 +132,7 @@ fn buy_storage_says_its_prices_and_payments_in_the_windows_language() {
     );
     assert_eq!(
         pay_words::notice(&Notice::Cancelled),
-        "Die Zahlung wurde abgebrochen; es wurde nichts berechnet."
+        "Zahlung abgebrochen; es wurde kein Betrag belastet."
     );
     for notice in notices() {
         // The provider's own message stays the provider's.
@@ -236,7 +236,7 @@ fn a_pills_note_says_what_the_method_tells_about_the_payer() {
     );
     let cash = choice_of(Method::Cash, serde_json::json!({"surfaces": ["paper"]}));
     assert!(said(&cash)
-        .contains("Cash by post needs nothing about you: no name, no account, no email address."));
+        .contains("Cash by post requires no personal details—no name, account, or email address."));
     let asked = choice_of(
         Method::Card,
         serde_json::json!({"needs_identity": ["name", "email", "national_id"],

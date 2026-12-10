@@ -1637,7 +1637,7 @@ fn az_cn4_an_opendal_or_database_drive_is_refused_the_folder_sync_and_a_bucket_i
 fn az_cn4_the_refusal_is_said_in_english_and_german() {
     let _words = crate::l10n::in_english();
     let said = azul_appkit::l10n::t("azdrive-sync-why-no-conditional-writes");
-    assert!(said.contains("only if unchanged"), "{said}");
+    assert!(said.contains("conditional writes"), "{said}");
     for (tag, source) in crate::l10n::sources() {
         assert!(
             source.contains("azdrive-sync-why-no-conditional-writes = "),

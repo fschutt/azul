@@ -16,7 +16,7 @@ members = [
     "examples/azul-chat", # AzChat: the team chat of the Azlin apps (channels, direct messages, groups; sealed rooms over the meeting service; backup into the team drive)
     "examples/azul-chat-core", # azul-chat-core: AzChat's model without azul types (the fold of a conversation, the sealed store, the drive backup, the directory seam); plain Rust
     "examples/azul-room-core", # azul-room-core: the sealed rooms AzMeet and AzChat share (identity, room keys, the room state machine, the peer records), plain Rust
-    "examples/azul-room-wasm", # azul-room-wasm: the signature half of the AzMeet room Worker as a wasm32 module (suite 3 signature sets: Ed25519 and ML-DSA-87); imports nothing, draws no random bytes
+    "libs/room-wasm", # azlin-room-wasm: the signature half of the AzMeet room Worker as a wasm32 module (suite 3 signature sets: Ed25519 and ML-DSA-87); imports nothing, draws no random bytes
     "examples/azul-calendar", # AzCalendar test app: week view, event files, mints AzMeet links
     "examples/azul-calendar-core", # azul-calendar-core: AzCalendar's events without azul types (event files, calendars, iCalendar), shared with the Azlin Bridge's CalDAV
     "examples/azul-office-core", # azul-office-core: the file formats of AzWriter, AzSheets and AzShow without azul types (OOXML package limits, the report of what is not kept, Word documents read and written)
@@ -47,7 +47,7 @@ members = [
     "examples/azlin-teamlog", # Azlin team log: ops, roles, groups, the permission check (admit) and the deterministic apply (W1-S17c1)
     "examples/azlin-webauthn", # Azlin WebAuthn: passkey assertion verification (authenticator data, client data, COSE keys) (W1-S17d)
     "examples/azlin-enroll", # Azlin enroll: enrollment holds, recovery paths and escrow-opening waits (W1-S17e)
-    "examples/azlin-escrow", # Azlin escrow: threshold escrow (envelope algorithm 7): Feldman shares, DKG, resharing, partial decryption (W1-S17f)
+    "examples/azlin-escrow", # Azlin escrow: the escrow key as a split seed, sealed shares, wraps and an attested key agent, on azul-crypto (W1-S17f)
     "examples/azlin-idtoken", # Azlin idtoken: strict checking of an identity provider's ID token for the key agent (W1-S17g)
     "examples/azlin-sync", # Azlin sync: space heads, compare-and-swap, append logs and the device's head guard (W1-S16a)
     "examples/azlin-spaces", # Azlin spaces: space chains, grants and authorized key epochs (W1-S16b)

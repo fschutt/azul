@@ -171,7 +171,7 @@ fn no_review_waits_and_a_request_for_changes_stops() {
     assert_eq!((rows[0].light, rows[0].sub.as_str()), (Light::Wait, "No approving review yet."));
     let against = [review("a", ReviewState::ChangesRequested, Some(1)), review("b", ReviewState::ChangesRequested, Some(2))];
     let rows = merge_rows(&change(MergeState::Clean, Some(true)), &against, &[]);
-    assert_eq!((rows[0].light, rows[0].title.as_str(), rows[0].sub.as_str()), (Light::Bad, "Changes were asked for", "2 reviewers ask for changes."));
+    assert_eq!((rows[0].light, rows[0].title.as_str(), rows[0].sub.as_str()), (Light::Bad, "Changes requested", "2 reviewers ask for changes."));
 }
 
 #[test]

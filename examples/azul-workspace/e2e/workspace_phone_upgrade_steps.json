@@ -115,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "This is what we found on the server. Nothing has been changed yet."
+        "text": "Found on the server (no changes applied yet)."
       },
       {
         "op": "assert_response",
@@ -295,7 +295,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Nothing was changed on the server."
+        "text": "No server changes were applied."
       },
       {
         "op": "assert_response",

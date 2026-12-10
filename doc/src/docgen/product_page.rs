@@ -693,9 +693,11 @@ pub fn page_html_with_hero_media(
     } else {
         String::new()
     };
+    // The buttons, then one line with the server tool of the product when it has one.
+    let actions = format!("{}{}", buttons_html(buttons), super::tool_pages::hero_line_html(&product.id));
     let main = format!(
         "{}{blocks}{script}",
-        top_html_with_media(heading_of(&product.name, headline), intro, &buttons_html(buttons), "", &media)
+        top_html_with_media(heading_of(&product.name, headline), intro, &actions, "", &media)
     );
     shell(
         &format!("{} - Azlin", product.name),
@@ -749,6 +751,10 @@ pub fn tile_for(page_id: &str) -> Option<String> {
     Some(tile.to_string())
 }
 
+/// The icon of a page that belongs to no product: the one `favicon.ico` of the site.
+static DEFAULT_FAVICON: &str = "<link rel=\"icon\" type=\"image/x-icon\" href=\"/favicon.ico\">\n    \
+     <link rel=\"shortcut icon\" type=\"image/x-icon\" href=\"/favicon.ico\">";
+
 /// Puts `main` into the page shell. `page_id` is the page of the site map that lights the
 /// navigation, and `accent` the color set of the page.
 pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
@@ -773,6 +779,7 @@ pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, ext
         .replace("@TITLE@", &esc(title))
         .replace("@ACCENT@", accent)
         .replace("@TILE@", &tile_for(page_id).map(|t| format!(" data-tile=\"{t}\"")).unwrap_or_default())
+        .replace("@FAVICON@", &super::favicon::links_or(page_id, DEFAULT_FAVICON))
         .replace("<!-- HEAD -->", &head)
         .replace("<!-- NAV -->", &super::azlin_nav(page_id))
         .replace("<!-- MAIN -->", main)

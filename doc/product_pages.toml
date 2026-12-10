@@ -15,7 +15,7 @@
 
 [[page]]
 product = "ci"
-intro = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free. It runs independent steps in parallel across your machines."
+intro = "WASM CI runs builds and tests on your own servers, desktops, and phones, falling back to cloud runners only when needed. Independent steps run in parallel automatically."
 hero_terminal = [
   "$ azci run --os linux -- 'cargo test'",
   "0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
@@ -27,16 +27,16 @@ hero_terminal = [
 ]
 
 [[page.button]]
-label = "Download AzDrive"
-href = "/apps/drive"
+label = "Download AzCI"
+href = "/ci/ctl"
 
 [[page.feature]]
-name = "Auto-parallel pipelines, from a script that runs in sequence"
-text = "Classical CI runs your steps one after the other. WASM CI starts them all at once across your machines, and a step that needs a missing file waits at that exact fs.Read() and goes on when the file arrives."
+name = "Run sequential scripts in parallel"
+text = "Instead of running build steps one by one, WASM CI starts them together across your machines. Any step waiting for a missing file pauses at its read call and resumes as soon as that file is ready."
 items = [
-  "A sequential script runs in parallel on your machines with no pipeline changes",
-  "The WASM runner sees every call, so it can pause at any fs.Read()",
-  "A waiting step lives on disk, not in RAM, and resumes where it stopped",
+  "Existing sequential scripts run in parallel without rewriting pipeline files",
+  "The runner intercepts file reads and pauses automatically when an output is missing",
+  "Paused steps stay on disk instead of holding memory until inputs arrive",
 ]
 terminal = [
   "$ azci run --os linux -- './ci.sh'",
@@ -54,7 +54,7 @@ terminal = [
 
 [[page.feature]]
 name = "Your pipeline files, unchanged"
-text = "Run existing GitHub Actions and GitLab CI workflows with no YAML rewrite. Jobs that need an unsupported container image or operating system are flagged upfront before anything starts."
+text = "Run existing GitHub Actions and GitLab CI workflows without rewriting YAML. Steps that require an unsupported container image or operating system are flagged before the run starts."
 terminal = [
   "$ cat .github/workflows/rust.yml",
   "on: [push]",
@@ -70,8 +70,8 @@ terminal = [
 ]
 
 [[page.feature]]
-name = "Your own devices first, cloud as overflow"
-text = "Build, test and package on the servers, desktops and phones your team already owns, with phones joining only while charging on Wi-Fi. Queued jobs spill over to cloud burst runners automatically when every machine of yours is busy."
+name = "Use your own devices first, cloud only as overflow"
+text = "Run builds, tests, and packaging on your team's servers, desktops, and phones when charging on Wi-Fi. Jobs spill over to cloud runners only when all of your own machines are busy."
 terminal = [
   "$ azci nodes",
   " NODE     TIER   STATE    FREE SLOTS  NOTE",
@@ -85,11 +85,11 @@ terminal = [
 
 [[page.feature]]
 name = "Per-runner secret scoping via AzWorkspace"
-text = "In a large workspace, classical CI runners can reach far too many secrets. AzWorkspace decides which secrets each runner may see, so a runner you do not control never gets a deploy key."
+text = "AzWorkspace controls which secrets each runner can access, instead of exposing all credentials to every CI job. Untrusted or external runners never receive deploy keys."
 items = [
-  "Set runner secret policy to none, scoped, or own and attested only",
-  "Short-lived per-job leases replace static workspace credentials on runners",
-  "Public-repo and external runners are blocked from deploy keys by policy",
+  "Set each runner group to no secrets, scoped secrets, or attested-only access",
+  "Issue short-lived per-job leases instead of storing static tokens on runners",
+  "Block pull-request and external runners from accessing deploy keys by policy",
 ]
 terminal = [
   "$ azci sources",
@@ -103,7 +103,7 @@ terminal = [
 
 [[page.feature]]
 name = "Agent cluster offload and confidential WASM compute"
-text = "Coding agents can offload builds and tests to your cluster, without holding your keys or tokens. Opt-in confidential WASM compute runs the cloud overflow on attested hardware with encrypted memory."
+text = "Coding agents can send builds and tests to your cluster without holding any workspace tokens. Optional confidential WASM compute runs cloud burst jobs in encrypted memory on attested hardware."
 items = [
   "An agent starts a run, collects the result later, and holds no tokens",
   "Signed WebAssembly tools pinned by hash keep builds reproducible everywhere",
@@ -119,13 +119,19 @@ terminal = [
   "success (exit 0) in 34.8s",
 ]
 
+# The block that says how AzCI and AzDrive belong together. A picture of it goes in its `image` key (a
+# `src`, an `alt`, a `width` and a `height`): the block stands in two columns once it has one.
+[[page.feature]]
+name = "Integrated with AzDrive"
+text = "AzCI is integrated with AzDrive: the logs and files of a run are kept in your drive, encrypted, and your team opens them there."
+
 # The content of this page is written elsewhere. Until it lands, it shows the title.
 [[page]]
 product = "storage"
 
 [[page]]
 product = "sdk"
-intro = "The Sync SDK adds encrypted backup and sync to your own app or service, from the language you already use. The library has a C interface and bindings for many languages."
+intro = "Add encrypted backup and multi-device file sync to your own app or service. The Sync SDK provides a C library and bindings for many languages."
 
 # The page of the Sync SDK says in its intro what it is. The use cases with their code come from
 # doc/sync_sdk, and everything else (login, keys, spaces, sync, sharing, the API, the payment) is on the docs
@@ -133,12 +139,16 @@ intro = "The Sync SDK adds encrypted backup and sync to your own app or service,
 
 [[page]]
 product = "pages"
-intro = "Copy a website, your documentation or a small team app into a folder in AzDrive, and it is online. Share it with an encrypted link, or serve it over HTTPS on your own domain."
+intro = "Copy a website, documentation folder, or small team app into AzDrive to put it online. Share it via an encrypted link or serve it over HTTPS on your own domain."
 hero_diagram = "sharedot_mesh"
 
+[[page.button]]
+label = "Download AzPageProxy"
+href = "/pages/proxy"
+
 [[page.feature]]
-name = "Publish from a folder, roll back in one click"
-text = "Drop a static site, docs bundle or packaged .sdt app into your pages folder in AzDrive, or publish straight from WASM CI. Every deployment is an immutable, signed snapshot, so switching versions or rolling back is instant."
+name = "Publish from a folder and roll back instantly"
+text = "Place a static site, docs bundle, or packaged .sdt app into your pages folder in AzDrive, or deploy directly from WASM CI. Every deployment creates a signed snapshot so rollbacks take one click."
 items = [
   "Publish static sites, documentation, blogs or client-run apps from AzDrive",
   "Atomic version switches update live sites with zero partial uploads",
@@ -147,11 +157,11 @@ items = [
 
 [[page.feature]]
 name = "Instant share links or your own custom domain"
-text = "Share an encrypted link where the decryption key stays in the URL fragment and storage servers see only ciphertext. For public HTTPS and custom domains, AzWorkspace configures AzPageProxy VMs to sync the public link and serve the internet."
+text = "Share an encrypted link with the decryption key in the URL fragment so storage servers see only ciphertext. For custom domains over HTTPS, AzWorkspace configures AzPageProxy VMs to sync, cache, and serve your site."
 
 [[page.feature]]
 name = "Previews, passwords and team access"
-text = "Turn any build into a time-limited branch preview that expires automatically, or gate a page behind a password. Restrict internal tools and runbooks to signed-in workspace members without running an auth server."
+text = "Publish temporary preview links for branches and pull requests, or protect any page with a password. Restrict internal tools to signed-in workspace members without running your own auth server."
 items = [
   "Ephemeral PR and branch previews clean themselves up automatically",
   "Password protection and workspace-member access built into every link",
@@ -160,7 +170,7 @@ items = [
 
 [[page.feature]]
 name = "Interactive team apps with isolated secrets"
-text = "Run forms, wikis, tables and dashboards inside a local sandbox that syncs edits through an ordered log in your encrypted space. External API keys stay locked on one designated host device and never sync to visitors."
+text = "Host forms, wikis, tables, and dashboards inside a local sandbox that syncs edits through an ordered log in your encrypted space. External API keys stay on one host device instead of reaching visitors."
 items = [
   "Forms, wikis and tables sync through your space with full history",
   "Pages run sandboxed with network access off by default",

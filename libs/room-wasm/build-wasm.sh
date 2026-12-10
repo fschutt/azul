@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the signature module of the room Worker: examples/azul-room-wasm for wasm32-unknown-unknown,
+# Builds the signature module of the room Worker: libs/room-wasm for wasm32-unknown-unknown,
 # copied to the path given as the first argument (default: azul_room.wasm next to this script).
 # Needs Rust and the wasm32 target:
 #
@@ -23,7 +23,7 @@ CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
 CARGO_PROFILE_RELEASE_DEBUG=0 \
 CARGO_PROFILE_RELEASE_STRIP=symbols \
     cargo build --manifest-path "$root/Cargo.toml" --locked --release \
-        --package azul-room-wasm --target wasm32-unknown-unknown
+        --package azlin-room-wasm --target wasm32-unknown-unknown
 
-cp "$target/wasm32-unknown-unknown/release/azul_room_wasm.wasm" "$out"
+cp "$target/wasm32-unknown-unknown/release/azlin_room_wasm.wasm" "$out"
 ls -l "$out"

@@ -147,6 +147,14 @@ impl KemSecret {
         Ok(KemPublic { suite: self.suite, bytes: bundle })
     }
 
+    /// Zeroes the seeds in place. Gives whether every byte is zero afterwards, so a key agent can
+    /// report that it wiped. The secret is of no use after this. Dropping a secret wipes it too.
+    pub fn wipe(&mut self) -> bool {
+        use zeroize::Zeroize;
+        self.seeds.as_mut_slice().zeroize();
+        self.seeds.iter().all(|byte| *byte == 0)
+    }
+
     pub(crate) fn seeds(&self) -> &[u8] {
         &self.seeds
     }

@@ -129,6 +129,6 @@ def videocut_ready(app):
     app.until("the sample project", lambda: app.printed("AZVIDEOCUT_PROJECT"))
     app.frame(3)
 
-proof("azvideocut", "AzVideoCut", ["--sample"], videocut_ready, "Colour bars", None, None, check=bin_selected)
+proof("azvideocut", "AzVideoCut", ["--sample"], videocut_ready, "Color bars", None, None, check=bin_selected)
 print("\n".join(results))
 sys.exit(1 if any(r.startswith("FAIL") for r in results) else 0)

@@ -388,7 +388,7 @@ fn a_jump_to_a_file_that_is_not_as_it_was_tells_so_and_one_to_a_file_that_is_tak
     let moved = jump_words(&target(Freshness::LinesMoved)).expect("told");
     assert!(moved.contains("20") && moved.contains("24"), "where the lines went: {moved}");
     assert!(jump_words(&target(Freshness::LinesChanged)).expect("told").contains("have changed"));
-    assert!(jump_words(&target(Freshness::FileMissing)).expect("told").contains("no longer there"));
+    assert!(jump_words(&target(Freshness::FileMissing)).expect("told").contains("File not found"));
     let mut panel = Panel::new("/w");
     panel.tell_jump(&target(Freshness::LinesChanged));
     assert!(panel.hint.is_some());

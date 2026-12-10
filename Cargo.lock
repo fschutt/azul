@@ -1624,6 +1624,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-room-wasm"
+version = "0.1.0"
+dependencies = [
+ "azul-crypto",
+]
+
+[[package]]
 name = "azlin-seams"
 version = "0.1.0"
 dependencies = [
@@ -2255,13 +2262,6 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
-]
-
-[[package]]
-name = "azul-room-wasm"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
 ]
 
 [[package]]

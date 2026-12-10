@@ -78,7 +78,7 @@ tested: azlin-preflate       # dll_tests (deflate streams rebuilt bit for bit, d
 tested: azlin-compress       # dll_tests (detection, Lepton, the deflate rebuild, the codecs, the golden vectors)
 tested: azlin-drop           # dll_tests (the sealed drop: header, suite 5, plain text, hand-over files, key file, known-answer vector)
 tested: azlin-drop-wasm      # azlin_tests (the sealing half of azlin-drop as a wasm32 module for the Email Worker: the vector, the C functions; the Worker's Node tests run in the same job)
-tested: azul-room-wasm       # azlin_tests (the room Worker's signature module: the verdicts of a set of suite 3, the C functions, the limits of the arguments; a build and a Node check run in the same job)
+tested: azlin-room-wasm      # azlin_tests (the room Worker's signature module: the verdicts of a set of suite 3, the C functions, the limits of the arguments; a build and a Node check run in the same job)
 tested: azlin-deliver        # dll_tests (JMAP reader against a stand-in and a TCP stub, the journal, the delete rule, the spool, the check)
 tested: azdrive-cli          # dll_tests (the link, the credentials file, upload and read-back against a bucket stand-in, the ack, notes and backoff, the check)
 tested: azlin-metrics      # dll_tests (names and caps, the three tiers, the ring file round trip and its damage, the query, the dump, the parsers against real /proc, df and ss text)

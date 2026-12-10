@@ -6,6 +6,7 @@ const SMALL: &str = r#"
 [[product]]
 id = "alpha"
 name = "Alpha"
+short = "Alpha"
 accent = "blue"
 status = "available"
 beta = false
@@ -33,6 +34,7 @@ external = true
 [[product]]
 id = "beta"
 name = "Beta"
+short = "Beta"
 accent = "green"
 status = "planned"
 beta = true
@@ -172,7 +174,7 @@ fn the_ui_framework_menu_has_start_reference_and_project_with_code_under_referen
 fn the_suite_of_the_workspace_is_overview_workspace_apps_and_faq_and_the_workspace_entry_is_the_app_page() {
     let map = SiteMap::embedded();
     let suite = &map.product("workspace").unwrap().groups[0];
-    assert_eq!(suite.title, "The suite");
+    assert_eq!(suite.title, "Suite");
     let pages: Vec<(&str, &str)> = suite.pages.iter().map(|p| (p.title.as_str(), p.href.as_str())).collect();
     assert_eq!(
         pages,
@@ -554,6 +556,23 @@ fn a_missing_page_is_found() {
         mentions(&problems, "`alpha-home` points to /alpha/"),
         "{problems:?}"
     );
+}
+
+#[test]
+fn a_server_tool_whose_page_the_build_did_not_write_is_found() {
+    let mut map = small();
+    map.server_tools = ServerTools {
+        title: "Server tools".to_string(),
+        links: vec![ToolLink { name: "AzCtl".to_string(), href: "/storage/ctl".to_string() }],
+    };
+    let dir = tree();
+    let problems = map.verify_tree(dir.path());
+    assert!(
+        mentions(&problems, "the server tool `AzCtl` points to /storage/ctl, but the build wrote no file for it"),
+        "{problems:?}"
+    );
+    write(dir.path(), "storage/ctl/index.html", "");
+    assert!(map.verify_tree(dir.path()).is_empty());
 }
 
 #[test]
@@ -1088,4 +1107,65 @@ fn the_build_checks_that_a_redirect_page_exists_and_forwards() {
         "<meta http-equiv=\"refresh\" content=\"0; url=/alpha/\">",
     );
     assert!(map.verify_tree(dir.path()).is_empty());
+}
+
+// ---- the short label of a tab ----------------------------------------------------------------
+
+#[test]
+fn every_product_has_a_short_label_of_one_word_and_at_most_ten_characters() {
+    let map = SiteMap::embedded();
+    let shorts: Vec<&str> = map.products.iter().map(|p| p.short.as_str()).collect();
+    assert_eq!(shorts, ["Workspace", "GUI", "Storage", "Sync", "CI", "Pages"]);
+    for short in shorts {
+        assert!(!short.is_empty() && short.chars().count() <= SHORT_MAX, "{short}");
+        assert_eq!(short.split_whitespace().count(), 1, "{short}");
+    }
+}
+
+#[test]
+fn a_missing_short_label_is_a_problem() {
+    let problems = broken("short = \"Alpha\"\n", "short = \"\"\n");
+    assert!(mentions(&problems, "needs a short label for its tab"), "{problems:?}");
+    let problems = broken("short = \"Alpha\"\n", "");
+    assert!(mentions(&problems, "missing field `short`"), "{problems:?}");
+}
+
+#[test]
+fn a_short_label_is_one_word() {
+    let problems = broken("short = \"Alpha\"", "short = \"Alpha One\"");
+    assert!(mentions(&problems, "it is one word"), "{problems:?}");
+    let problems = broken("short = \"Alpha\"", "short = \" Alpha\"");
+    assert!(mentions(&problems, "it is one word"), "{problems:?}");
+}
+
+#[test]
+fn a_short_label_has_at_most_ten_characters() {
+    let problems = broken("short = \"Alpha\"", "short = \"Elevenchars\"");
+    assert!(mentions(&problems, "at most 10 characters"), "{problems:?}");
+    // ten characters are fine
+    assert!(broken("short = \"Alpha\"", "short = \"Tencharsok\"\n").is_empty());
+}
+
+#[test]
+fn two_products_do_not_share_a_short_label() {
+    let problems = broken("short = \"Beta\"", "short = \"Alpha\"");
+    assert!(mentions(&problems, "which another product has"), "{problems:?}");
+}
+
+// ---- the grey box of a platform that has no file -----------------------------------------------
+
+#[test]
+fn the_box_of_a_missing_file_is_grey_inert_and_readable_in_every_theme() {
+    let grey = rule(".docs-card.docs-card-unavailable");
+    assert!(grey.contains("background: var(--fl-fld2)") && grey.contains("color: var(--fl-soft1)"), "{grey}");
+    assert!(grey.contains("box-shadow: none") && grey.contains("cursor: default"), "{grey}");
+    assert!(!grey.contains("pointer"), "{grey}");
+    assert!(
+        !FLORA.contains("docs-card-unavailable:hover"),
+        "a box that is no link has no hover state"
+    );
+    for (theme, block, _night) in tab_grounds() {
+        let ratio = contrast(paper(&block, "fl-soft1"), paper(&block, "fl-fld2"));
+        assert!(ratio >= AA_TEXT, "{theme}: the words of the grey box are {ratio:.2}:1");
+    }
 }

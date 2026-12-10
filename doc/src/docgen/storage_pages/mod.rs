@@ -136,8 +136,7 @@ pub fn sdk_page_with(
 }
 
 /// The right-column hero box on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
-/// two big sizes greyed out with an asterisk and "on request" in place of a price, and the link to the open Azlin Storage Server that the
-/// SDK just uses.
+/// two big sizes greyed out with an asterisk and "on request" in place of a price.
 pub fn sdk_pricing_box_html() -> String {
     let mut cells = String::new();
     for &(size, monthly) in SDK_PLANS {
@@ -170,7 +169,6 @@ pub fn sdk_pricing_box_html() -> String {
          <div class=\"sdk-price-grid\">\n{cells}</div>\n\
          <p class=\"sdk-price-note\">{note}</p>\
          </div>\n\
-         <p class=\"sdk-price-foot\">The Sync SDK just uses the <a href=\"/storage\">Azlin Storage Server</a>, ours or your own. Everything is encrypted on your device.</p>\n\
          </aside>\n",
         note = esc(SDK_BIG_PLANS_NOTE),
     )
@@ -225,12 +223,14 @@ pub fn sdk_page_full(
     ))
 }
 
-/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download AzCtl`
-/// with browser OS auto-detection and `ISO Releases`) and, beside them, a picture of AzCtl.
+/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download AzCtl`,
+/// which leads to the page of the tool, and `ISO Releases`) and, beside them, a picture of AzCtl.
 fn server_hero_html(product: &Product, content: &server::Content, releases_path: &str) -> String {
+    let tool_path = super::tool_pages::path_of(&product.id).unwrap_or_default();
     let buttons = downloads::server_hero_buttons_html(
         &content.downloads,
         &content.download,
+        &tool_path,
         "ISO Releases",
         releases_path,
     );
@@ -248,10 +248,11 @@ fn server_hero_html(product: &Product, content: &server::Content, releases_path:
             )
         })
         .unwrap_or_default();
+    let actions = format!("{buttons}{}", super::tool_pages::hero_line_html(&product.id));
     product_page::top_html_with_media(
         product_page::heading_of(&product.name, product_page::headline_of(&product.id).as_deref()),
         Some(&content.hero.text),
-        &buttons,
+        &actions,
         "",
         &picture,
     )

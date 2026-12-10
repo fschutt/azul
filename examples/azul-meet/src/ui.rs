@@ -2512,7 +2512,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         assert_eq!(server_problem(&lobby(true, false)), None);
         let silent = server_problem(&lobby(false, false)).expect("a silent service is said");
-        assert_eq!(silent, "The meetings service does not answer.");
+        assert_eq!(silent, "The meetings service is not responding.");
         let unset = server_problem(&lobby(false, true)).expect("a missing service is said");
         assert_eq!(unset, "No meetings service is set.");
         assert!(!silent.contains("://") && !unset.contains("://"));

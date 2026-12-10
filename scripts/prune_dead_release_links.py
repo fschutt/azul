@@ -126,7 +126,7 @@ def label_of(inner):
 
 
 def replacement(attrs, rest, inner, missing_label=None):
-    """The inert stand-in for a dead link. `missing_label` (--missing-label) says "Coming soon" or the like
+    """The inert stand-in for a dead link. `missing_label` (--missing-label) says "Not yet available" or the like
     instead of "not available", and turns a link that is a button (class `btn`) into a disabled button of
     the same look."""
     classes = ""
@@ -142,6 +142,14 @@ def replacement(attrs, rest, inner, missing_label=None):
             f"{inner}<small class='btn-note'>{label}</small></span>"
         )
     text = missing_label or "not available"
+    if missing_label and "docs-card" in classes.split():
+        # The box of a download that is not published: the one grey box of the pages of the apps and of the
+        # tools (docgen::apps::unavailable_box_html), under the heading of the tile, in the same markup.
+        heading = re.search(r"<h4>.*?</h4>", inner, flags=re.DOTALL)
+        return (
+            '<div class="docs-card docs-card-unavailable" role="group" aria-disabled="true">'
+            f'{heading.group(0) if heading else ""}<p class="docs-card-file">{html.escape(missing_label)}</p></div>'
+        )
     if "docs-card" in classes:
         # Mirror deploy.rs::generate_asset_card's missing-asset tile exactly, so
         # a pruned card looks identical to one the generator knew was absent.
@@ -174,7 +182,8 @@ def main():
     ap.add_argument(
         "--missing-label",
         help="what a link that was never published says instead of \"not available\" (the Storage Server "
-             "page: \"Coming soon\"); a link that is a button (class btn) becomes a disabled button",
+             "pages: \"Not yet available\"); a link that is a button (class btn) becomes a disabled button, "
+             "and a download tile (class docs-card) becomes the grey box of the pages of the apps",
     )
     ap.add_argument(
         "--fail-on-missing",
@@ -251,7 +260,7 @@ def main():
         print(f"    [{kind}] {key}  ({label})")
 
     if pruned and args.missing_label and not args.fail_on_missing:
-        # A page that says "Coming soon" is the plan, not a defect: nothing is published yet.
+        # A page that says "Not yet available" is the plan, not a defect: nothing is published yet.
         print(f"  {len(pruned)} link(s) say \"{args.missing_label}\": " + ", ".join(k for _, k in sorted(pruned)))
         return 0
     if pruned:

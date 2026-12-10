@@ -280,3 +280,51 @@ fn the_product_list_in_the_worker_config_is_the_site_map() {
     let expected: std::collections::BTreeSet<&str> = site.products.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(listed, expected, "update PRODUCTS in doc/workers/notify/wrangler.toml to the product ids of doc/site_map.toml");
 }
+
+// ---- the popover is compact ----------------------------------------------------------------------
+
+/// The declarations of the rule of `css` that starts with `selector`.
+fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
+    let start = css
+        .find(&format!("\n{selector} {{"))
+        .unwrap_or_else(|| panic!("notify.css has no rule `{selector}`"))
+        + 1;
+    let end = css[start..].find("\n}").expect("the rule is never closed") + start;
+    &css[start..end]
+}
+
+/// The pixel value of `property` in a rule.
+fn px(rule: &str, property: &str) -> f64 {
+    let at = rule
+        .find(&format!("{property}: "))
+        .unwrap_or_else(|| panic!("no `{property}` in {rule}"))
+        + property.len()
+        + 2;
+    rule[at..].split("px").next().unwrap().trim().parse().unwrap_or_else(|_| panic!("`{property}` is no pixel value in {rule}"))
+}
+
+#[test]
+fn the_field_and_the_button_have_the_same_height_and_the_house_proportions() {
+    let css = include_str!("../../templates/notify.css");
+    let field = css_rule(css, ".fl-notify-form input[type=\"email\"],\n.fl-notify-form select");
+    let button = css_rule(css, ".fl-notify-form button[type=\"submit\"]");
+    assert_eq!(px(field, "height"), px(button, "height"), "{field}{button}");
+    assert!((36.0..=40.0).contains(&px(button, "height")), "{button}");
+    assert!(px(button, "font-size") <= 15.0, "the button text is not larger than a house button: {button}");
+    let label = css_rule(css, ".fl-notify-form label");
+    assert!((14.0..=15.0).contains(&px(label, "font-size")), "{label}");
+    let privacy = css_rule(css, ".fl-notify-form .fl-notify-privacy");
+    assert_eq!(px(privacy, "font-size"), 13.0, "{privacy}");
+}
+
+#[test]
+fn the_popover_is_a_narrow_panel_with_small_paddings_and_no_empty_band() {
+    let css = include_str!("../../templates/notify.css");
+    let pop = css_rule(css, ".fl-notify-pop");
+    assert!(pop.contains("width: min(21rem, calc(100vw - 24px))"), "{pop}");
+    assert!((12.0..=16.0).contains(&px(pop, "padding")), "{pop}");
+    let row = css_rule(css, ".fl-notify-row");
+    assert!(row.contains("gap: 8px"), "{row}");
+    let status = css_rule(css, ".fl-notify-pop .fl-notify-status:empty");
+    assert!(status.contains("min-height: 0") && status.contains("margin: 0"), "an empty status takes no room: {status}");
+}

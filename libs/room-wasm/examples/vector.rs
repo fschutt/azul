@@ -1,6 +1,6 @@
 //! Writes a set of test values for the Node benchmark (`bench.mjs`): a key bundle of suite 3, a
 //! message, and the signature set over it, in hex. The keys are throw-away. Run it as
-//! `cargo run --release -p azul-room-wasm --example vector -- <file>`.
+//! `cargo run --release -p azlin-room-wasm --example vector -- <file>`.
 
 use std::fmt::Write as _;
 

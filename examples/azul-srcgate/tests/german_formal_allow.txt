@@ -1,0 +1,29 @@
+# The allow-list of tests/german_formal_gate.rs: German texts that the gate's word matching reads
+# as informal and that are not. One line each: file | key | word | reason. The word is written as in
+# the text. A line that no hit uses fails the gate: delete it when the text changes.
+#
+# The gate does not flag a status line (it ends in an ellipsis), a plural or third-person "ihr", an
+# infinitive or a noun. What is left here is a verb form that is also a name, and a status line in the
+# short app voice ("Speichere ...", "Warte auf ...") that does not end in an ellipsis.
+
+examples/azul-drive/resources/de.ftl | azdrive-bridge-running | Gehe | the macOS Finder menu is named "Gehe zu"
+examples/azul-code/resources/de.ftl | azcode-status-saving | Speichere | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-moving-to-trash | Verschiebe | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-forget-busy | Entferne | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-restoring-from-trash | Lege | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-enc-rotating-title | Ändere | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-enc-migrating-title | Verschiebe | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-enc-unlocking-title | Entsperre | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-enc-checking-title | Prüfe | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-enc-finishing-title | Schließe | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-enc-setting-up-title | Richte | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-cash-waiting | Warte | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-add-pay-confirming | Bestätige | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-pay-notice-waiting-for-letter | Warte | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-drive/resources/de.ftl | azdrive-sync-detail-syncing | Lade | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-mail/resources/de.ftl | azmail-migrate-running | Kopiere | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-review/resources/de.ftl | azreview-rec-export-running | Erstelle | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-workspace/resources/de.ftl | azworkspace-test-mail-running | Sende | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-workspace/resources/de.ftl | azworkspace-vmp-order-sending | Sende | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-workspace/resources/de.ftl | azworkspace-move-starting | Prüfe | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
+examples/azul-workspace/resources/de.ftl | azworkspace-move-starting | lege | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis

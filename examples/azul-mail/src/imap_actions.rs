@@ -9,6 +9,8 @@
 
 use std::collections::BTreeSet;
 
+use azul_appkit::phrase::Phrase;
+
 use crate::{
     folders::{self, LocalMailbox, Role},
     send::LOCAL_UID_FLOOR,
@@ -161,9 +163,7 @@ pub fn run_with(
         ImapAction::RenameFolder { folder, name } => {
             let from = find(folder)?;
             if from.role != Role::Other {
-                return Err(SyncError::Protocol(String::from(
-                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
-                )));
+                return Err(refused("azmail-refuse-rename-built-in"));
             }
             let delimiter = hierarchy_delimiter(&listed);
             let to = server_folder_name(name, &delimiter)?;
@@ -184,9 +184,7 @@ pub fn run_with(
         ImapAction::DeleteFolder { folder } => {
             let gone = find(folder)?;
             if gone.role != Role::Other {
-                return Err(SyncError::Protocol(String::from(
-                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted",
-                )));
+                return Err(refused("azmail-refuse-delete-built-in"));
             }
             // The copy here is held before the server is asked: a clock that cannot date the hold, or
             // a disk that cannot take it, stops the delete with nothing changed on the server.
@@ -259,9 +257,7 @@ pub fn run_with(
                 } else {
                     let Some(trash) = boxes.iter().find(|mailbox| mailbox.role == Role::Trash)
                     else {
-                        return Err(SyncError::Protocol(String::from(
-                            "the server has no Trash folder; open the Trash of the server to delete for good",
-                        )));
+                        return Err(refused("azmail-refuse-no-trash"));
                     };
                     source.move_messages(&on_server, &trash.server_name)?;
                     // collapse-ok: the delete is done; the Trash shows the mail at the next sync.
@@ -277,10 +273,27 @@ pub fn run_with(
     }
 }
 
+/// A refusal of AzMail's own: the message `key` of the app's resources, said by the window.
+fn refused(key: &str) -> SyncError {
+    SyncError::Refused(Phrase::new(key))
+}
+
 /// Runs `work` and gives its answer; a panic in it is an `Err` with a plain sentence instead, so that the
 /// window always gets an answer and never waits for one that does not come. Only a build that unwinds
 /// can catch it: the shipped build aborts on a panic, as every azul app does.
 pub fn guarded(work: impl FnOnce() -> Result<u64, String>) -> Result<u64, String> {
+    catch_panic(work, || {
+        String::from("AzMail canceled this command unexpectedly. Run Send/Receive to refresh folder status.")
+    })
+}
+
+/// [`guarded`] for a command of the window: the panic's answer is the message `azmail-command-canceled`, which the
+/// window says in its language.
+pub fn guarded_action(work: impl FnOnce() -> Result<u64, SyncError>) -> Result<u64, SyncError> {
+    catch_panic(work, || refused("azmail-command-canceled"))
+}
+
+fn catch_panic<E>(work: impl FnOnce() -> Result<u64, E>, canceled: impl FnOnce() -> E) -> Result<u64, E> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
         Ok(answer) => answer,
         Err(payload) => {
@@ -290,9 +303,7 @@ pub fn guarded(work: impl FnOnce() -> Result<u64, String>) -> Result<u64, String
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_default();
             eprintln!("[azmail] a command on the server stopped unexpectedly: {detail}");
-            Err(String::from(
-                "AzMail stopped this command unexpectedly. Run Send/Receive to see where the mail stands",
-            ))
+            Err(canceled())
         }
     }
 }
@@ -618,19 +629,24 @@ pub fn server_folder_name(typed: &str, delimiter: &str) -> Result<String, SyncEr
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect();
-    let bad = |why: &str| SyncError::Protocol(format!("{why}: {typed:?}"));
+    // The name as the person typed it, quoted, ends each of the four refusals.
+    let bad = |key: &str| SyncError::Refused(Phrase::new(key).arg("name", format!("{typed:?}")));
     if parts.is_empty() {
-        return Err(bad("the folder needs a name"));
+        return Err(bad("azmail-refuse-name-empty"));
     }
     if typed.chars().any(|c| c.is_control() || matches!(c, '*' | '%')) {
-        return Err(bad("a folder name has no control character, `*` or `%`"));
+        return Err(bad("azmail-refuse-name-chars"));
     }
     if parts.iter().any(|part| part.contains(delimiter)) {
-        return Err(bad(&format!("a folder name has no `{delimiter}` in it (that writes a sub-folder)")));
+        return Err(SyncError::Refused(
+            Phrase::new("azmail-refuse-name-delimiter")
+                .arg("delimiter", delimiter)
+                .arg("name", format!("{typed:?}")),
+        ));
     }
     let joined = parts.join(delimiter);
     if joined.chars().count() > 200 {
-        return Err(bad("the folder name is longer than 200 characters"));
+        return Err(bad("azmail-refuse-name-long"));
     }
     Ok(crate::mutf7::encode(&joined))
 }

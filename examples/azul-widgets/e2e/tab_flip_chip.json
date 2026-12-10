@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_widgets_tab_flip_chip_pictures_a_pull_shows_the_next_tab_as_an_arrow_and_its_name",
-    "description": "The pictures of the hint chip of a flipping tab panel (AzWidgets, 'A vertical swipe on the panel flips to the next / previous tab'): the window is 411 x 914, no phone, flora, light. 1 the panel at rest, then three pulls up of 30 px from three heights in the panel, a picture taken while the finger is down: the chip of the next tab is a rounded label at the bottom edge of the panel with an up arrow and the tab's name (no word of a language: it said 'Next: ' in English in every window), and each lift short of the threshold springs back with no flip. The scenario cannot find the panel by itself (a touch needs window coordinates): the get_node_layout answers say where it stood, and at least one of the three pulls is inside it.",
+    "description": "The pictures of the hint chip of a flipping tab panel (AzWidgets, 'Swipe vertically on the panel to switch tabs'): the window is 411 x 914, no phone, flora, light. 1 the panel at rest, then three pulls up of 30 px from three heights in the panel, a picture taken while the finger is down: the chip of the next tab is a rounded label at the bottom edge of the panel with an up arrow and the tab's name (no word of a language: it said 'Next: ' in English in every window), and each lift short of the threshold springs back with no flip. The scenario cannot find the panel by itself (a touch needs window coordinates): the get_node_layout answers say where it stood, and at least one of the three pulls is inside it.",
     "only_on": [
       "linux",
       "windows",
@@ -39,7 +39,7 @@
       },
       {
         "op": "scroll_into_view",
-        "text": "A vertical swipe on the panel flips to the next / previous tab",
+        "text": "Swipe vertically on the panel to switch tabs",
         "block": "center",
         "behavior": "instant"
       },

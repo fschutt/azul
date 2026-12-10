@@ -24,7 +24,7 @@ use azul::{
     window::{DisplayPreset, SystemBarMode},
 };
 
-use crate::{captioned, keep, section, strs};
+use crate::{captioned, keep, section, strs, words::Words};
 
 /// The tabs every header shows.
 const TABS: [&str; 3] = ["Home", "Share", "View"];
@@ -173,7 +173,7 @@ fn leather_ribbon(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme) -> Dom {
 }
 
 /// The section's card.
-pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme) -> Dom {
+pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme, w: &Words) -> Dom {
     let panel = TabContent::create(
         Dom::create_p_with_text(PANELS[demo.active.min(PANELS.len() - 1)])
             .with_css("margin: 0px; color: system:text;"),
@@ -182,42 +182,24 @@ pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiThe
     .with_theme(theme)
     .dom();
     section(
-        "Tab looks",
+        &w.say("tab-looks-title"),
         vec![
-            captioned("Auto - the buttons on the leather", header(data, demo, TabStyle::Auto, theme)),
+            captioned(&w.say("tab-looks-caption-auto"), header(data, demo, TabStyle::Auto, theme)),
+            captioned(&w.say("tab-looks-caption-rectangular"), header(data, demo, TabStyle::Rectangular, theme)),
+            captioned(&w.say("tab-looks-caption-pills"), header(data, demo, TabStyle::Pills, theme)),
+            captioned(&w.say("tab-looks-caption-wide-pills"), wide_pills(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-panel"), panel),
+            captioned(&w.say("tab-looks-caption-leather-ribbon"), leather_ribbon(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-wide-ribbon"), wide_ribbon(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-touch-pills"), header(data, demo, TabStyle::TouchPills, theme)),
             captioned(
-                "Rectangular - square tabs",
-                header(data, demo, TabStyle::Rectangular, theme),
-            ),
-            captioned(
-                "Pills - what Auto is on a desktop",
-                header(data, demo, TabStyle::Pills, theme),
-            ),
-            captioned(
-                "Pills - twelve tabs in a 360 px box: the row scrolls",
-                wide_pills(data, demo, theme),
-            ),
-            captioned("The panel slides in from the side of the switch", panel),
-            captioned("A ribbon on the leather", leather_ribbon(data, demo, theme)),
-            captioned(
-                "A ribbon with twelve tabs in a 360 px box: its row scrolls",
-                wide_ribbon(data, demo, theme),
-            ),
-            captioned(
-                "Touch pills - three tabs fit a phone",
-                header(data, demo, TabStyle::TouchPills, theme),
-            ),
-            captioned(
-                "Touch pills - 32 px in a 48 px row: drag the row, the selected pill comes into view",
+                &w.say("tab-looks-caption-touch-row"),
                 Dom::create_div()
                     .with_css("box-sizing: border-box; width: 100%; max-width: 360px; overflow: hidden;")
                     .with_child(touch_header(data, demo, theme, None)),
             ),
-            captioned(
-                "A vertical swipe on the panel flips to the next / previous tab",
-                touch_panel(data, demo, theme),
-            ),
-            captioned("A phone to try it on", phone_row(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-swipe"), touch_panel(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-phone"), phone_row(data, demo, theme)),
         ],
     )
 }
@@ -337,11 +319,11 @@ pub(crate) fn phone_strip(
 
 /// The lines of the sheet under the ribbon.
 const SHEET_LINES: [&str; 5] = [
-    "The tab row above takes the place of the clock and the battery and slides around the camera.",
-    "Drag it sideways to reach a tab that is out of view; the selected tab comes into view by itself.",
-    "A vertical swipe on the groups, or on the page under them, flips to the next or the previous tab.",
-    "The sheet is what a word processor shows under its ribbon: a white page on the desk.",
-    "Turn the phone and the tab row finds its lanes around the camera again.",
+    "The tab bar shares the top area and routes around the camera cutout.",
+    "Drag sideways to bring hidden tabs into view; the active tab scrolls into view automatically.",
+    "Swipe vertically on the ribbon groups or below to switch tabs.",
+    "This page previews the document area shown below a ribbon.",
+    "Rotating the device adjusts the tab lanes around the camera cutout.",
 ];
 
 /// A document under the ribbon, the way AzWriter shows one: a white sheet on the desk with a title and a few

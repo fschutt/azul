@@ -17,20 +17,20 @@ azsetup-step-options = Optionen
 azsetup-step-ready = Bereit zur Installation
 azsetup-step-installing = Installation
 azsetup-step-finish = Fertig
-azsetup-sub-license = Bitte lies die Lizenzbedingungen, bevor du AzOffice installierst.
+azsetup-sub-license = Bitte die Lizenzbedingungen lesen, bevor AzOffice installiert wird.
 azsetup-sub-destination = Wohin soll AzOffice installiert werden?
 azsetup-sub-components = Welche Teile von AzOffice sollen installiert werden?
 azsetup-sub-options = Welche zusätzlichen Aufgaben soll Setup ausführen?
-azsetup-sub-ready = Setup ist bereit, AzOffice auf deinem Computer zu installieren.
-azsetup-sub-installing = Bitte warte, während Setup AzOffice installiert.
+azsetup-sub-ready = Setup ist bereit, AzOffice auf diesem Computer zu installieren.
+azsetup-sub-installing = Bitte warten, während Setup AzOffice installiert.
 
 ## The pages
 azsetup-welcome-title = Willkommen beim AzOffice-Setup-Assistenten
-azsetup-welcome-install = Damit wird AzOffice 1.0 auf deinem Computer installiert.
-azsetup-welcome-close = Es wird empfohlen, alle anderen Programme zu schließen, bevor du fortfährst.
-azsetup-welcome-next = Klicke auf Weiter, um fortzufahren, oder auf Abbrechen, um Setup zu beenden.
-azsetup-destination-intro = Setup installiert AzOffice in den folgenden Ordner. Um einen anderen Ordner zu verwenden, gib ihn ein oder klicke auf Durchsuchen.
-azsetup-components-intro = Wähle die Komponenten, die installiert werden sollen; entferne die Häkchen bei denen, die du nicht brauchst.
+azsetup-welcome-install = Damit wird AzOffice 1.0 auf diesem Computer installiert.
+azsetup-welcome-close = Es wird empfohlen, alle anderen Programme zu schließen, bevor fortgefahren wird.
+azsetup-welcome-next = Mit Weiter fortfahren oder mit Abbrechen Setup beenden.
+azsetup-destination-intro = Setup installiert AzOffice in den folgenden Ordner. Um einen anderen Ordner zu verwenden, den Pfad eingeben oder auf Durchsuchen klicken.
+azsetup-components-intro = Die Komponenten wählen, die installiert werden sollen. Bei den Komponenten, die nicht gebraucht werden, die Häkchen entfernen.
 azsetup-comp-core = AzOffice-Kern
 azsetup-comp-core-text = Die gemeinsamen Bibliotheken, die jedes Programm braucht.
 azsetup-comp-apps = Programme
@@ -46,7 +46,7 @@ azsetup-option-path-text = Damit ein Terminal azwriter, azsheets und azslides fi
 azsetup-option-just-me = Nur für mich
 azsetup-option-everyone = Für alle auf diesem Computer
 azsetup-option-everyone-text = Braucht Administratorrechte.
-azsetup-ready-intro = Setup ist bereit, AzOffice auf diesen Computer zu kopieren. Prüfe die Auswahl unten; gehe zurück, um etwas zu ändern.
+azsetup-ready-intro = Das Setup ist bereit, AzOffice auf diesem Computer zu installieren. Die Auswahl unten prüfen oder zurückgehen, um etwas zu ändern.
 azsetup-row-destination = Zielordner
 azsetup-row-components = Komponenten
 azsetup-row-tasks = Zusätzliche Aufgaben
@@ -56,20 +56,20 @@ azsetup-copying = Dateien werden kopiert …
 azsetup-log-created = { $path } angelegt
 azsetup-log-copied = { $path } kopiert
 azsetup-finish-title = Fertigstellen des AzOffice-Setup-Assistenten
-azsetup-finish-done = Setup hat AzOffice auf deinem Computer installiert.
-azsetup-finish-where = Die Programme liegen in deinem Programme-Ordner.
+azsetup-finish-done = Setup hat AzOffice auf diesem Computer installiert.
+azsetup-finish-where = Die Programme liegen im Programme-Ordner.
 azsetup-finish-launch = AzOffice jetzt starten
 azsetup-finish-settings = Die Einstellungen von AzOffice öffnen
 
 ## Exit and About
 azsetup-exit-title = Setup beenden?
-azsetup-exit-text = Setup ist nicht abgeschlossen. Wenn du jetzt beendest, wird AzOffice nicht installiert.
-azsetup-exit-later = Du kannst Setup später erneut ausführen.
+azsetup-exit-text = Setup ist nicht abgeschlossen. Bei einem Abbruch jetzt wird AzOffice nicht installiert.
+azsetup-exit-later = Setup lässt sich später erneut ausführen.
 azsetup-yes = Ja
 azsetup-no = Nein
 azsetup-about-title = Über AzOffice-Setup
 azsetup-version = Version 1.0.0
-azsetup-about-text = Eine Vorführung der Installationsseiten, des Einstellungsdialogs und der Standarddialoge von azul. Es installiert nichts.
+azsetup-about-text = Demo des Installationsassistenten, Einstellungsdialogs und der Standarddialoge von azul (installiert keine Dateien).
 azsetup-copyright = Copyright 2026 die Mitwirkenden von azul
 
 ## Shortcuts
@@ -118,12 +118,12 @@ azsetup-set-zoom = Zoom der Oberfläche
 azsetup-set-gpu = Hardwarebeschleunigung
 azsetup-set-gpu-help = Mit der Grafikkarte zeichnen.
 azsetup-set-telemetry = Nutzungsstatistiken senden
-azsetup-set-telemetry-help = AzOffice sendet nichts; dies ist eine Vorführung.
+azsetup-set-telemetry-help = Demo-Einstellung: AzOffice überträgt keine Telemetrie.
 
 ## The words of azul's wizard pages and settings dialog (their own are English)
-azsetup-license-intro = Bitte lies den folgenden Lizenzvertrag.
+azsetup-license-intro = Bitte den folgenden Lizenzvertrag lesen.
 azsetup-license-accept = Ich akzeptiere die Bedingungen des Lizenzvertrags
-azsetup-license-reason = Akzeptiere den Lizenzvertrag, um fortzufahren.
+azsetup-license-reason = Lizenzvertrag akzeptieren, um fortzufahren.
 azsetup-license-text =
     AZOFFICE-LIZENZVERTRAG
 
@@ -133,29 +133,29 @@ azsetup-license-text =
 
     DIE SOFTWARE WIRD OHNE JEDE AUSDRÜCKLICHE ODER IMPLIZIERTE GARANTIE BEREITGESTELLT, EINSCHLIESSLICH DER GARANTIE ZUR BENUTZUNG FÜR DEN VORGESEHENEN ODER EINEN BESTIMMTEN ZWECK SOWIE JEGLICHER RECHTSVERLETZUNG, JEDOCH NICHT DARAUF BESCHRÄNKT.
 
-    Dies ist eine Vorführung: AzSetup installiert nichts.
+    Hinweis: Dies ist eine Demo – AzSetup installiert keine Software.
 azsetup-destination-field = Zielordner
 azsetup-browse = Durchsuchen …
 azsetup-destination-picker = Zielordner wählen
 azsetup-space-required = Benötigter Speicherplatz:
 azsetup-space-available = Verfügbarer Speicherplatz:
-azsetup-destination-empty = Wähle einen Ordner für die Installation.
+azsetup-destination-empty = Einen Ordner für die Installation wählen.
 azsetup-destination-short = Auf dem Laufwerk ist nicht genug Platz frei.
-azsetup-components-reason = Wähle mindestens eine Komponente.
-azsetup-options-intro = Wähle die zusätzlichen Aufgaben, die Setup ausführen soll.
+azsetup-components-reason = Mindestens eine Komponente wählen.
+azsetup-options-intro = Die zusätzlichen Aufgaben wählen, die Setup ausführen soll.
 azsetup-show-details = Details anzeigen
 azsetup-hide-details = Details ausblenden
 azsetup-restore-defaults = Standardwerte wiederherstellen
 azsetup-ok = OK
 azsetup-apply = Übernehmen
 azsetup-requires-restart = Neustart nötig
-azsetup-restart-notice = Starte neu, damit einige Änderungen wirken.
+azsetup-restart-notice = Neu starten, damit einige Änderungen wirken.
 azsetup-no-match = Keine Einstellung passt zur Suche.
 azsetup-search-settings = Einstellungen durchsuchen
 azsetup-folder-picker = Ordner wählen
 azsetup-color-picker = Farbe wählen
 azsetup-no-shortcut = Keine
-azsetup-shortcut-prompt = Drücke eine Tastenkombination …
+azsetup-shortcut-prompt = Tastenkombination drücken …
 azsetup-modified = Geändert
 azsetup-apply-held = Es gibt keine Änderungen zum Übernehmen.
 azsetup-unit-minutes = Min.

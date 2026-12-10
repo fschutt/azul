@@ -23,6 +23,9 @@ static EMBEDDED: &str = include_str!("../../site_map.toml");
 /// The color sets flora.css defines as `--site-accent-<name>`.
 pub static ACCENTS: &[&str] = &["blue", "green", "pink", "red", "violet", "black"];
 
+/// The longest short label of a tab, in characters.
+pub const SHORT_MAX: usize = 10;
+
 /// Where a product stands.
 pub static STATUSES: &[&str] = &["available", "beta", "planned"];
 
@@ -43,6 +46,26 @@ pub struct SiteMap {
     /// is in none of them is a hidden demo: its pages are written and found by address only.
     #[serde(default, rename = "app_group")]
     pub app_groups: Vec<AppGroup>,
+    /// The group "Server tools": a link to the page of each server tool, in every flyover, in the
+    /// drawer and in the footer. The words and the links are the data of the tool pages
+    /// (`doc/tool_pages.toml`), so the file of the map does not hold them.
+    #[serde(skip)]
+    pub server_tools: ServerTools,
+}
+
+/// The group "Server tools" of the menus.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerTools {
+    /// The title of the group.
+    pub title: String,
+    pub links: Vec<ToolLink>,
+}
+
+/// A link of the group "Server tools": the plain name of the tool and the path of its page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolLink {
+    pub name: String,
+    pub href: String,
 }
 
 /// A group of apps in the flyover of the Workspace, the drawer and the list of apps.
@@ -66,7 +89,7 @@ pub struct GroupApp {
 /// slug of its page under `/apps`.
 ///
 /// The app that holds the suite together is one entry with `suite = true`. It has no card: it has a
-/// section of its own on the front page above the cards, the entry Workspace in The suite and its place first
+/// section of its own on the front page above the cards, the entry Workspace in the group Suite and its place first
 /// in the list of apps. Its name, address, words, picture and downloads all follow this entry.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +119,9 @@ pub struct Redirect {
 pub struct Product {
     pub id: String,
     pub name: String,
+    /// The label of the tab when the strip is too narrow for `name`: one word of at most
+    /// [`SHORT_MAX`] characters. The tab shows it, and its accessible name stays `name`.
+    pub short: String,
     /// The color set of the product, one of [`ACCENTS`].
     pub accent: String,
     /// One of [`STATUSES`].
@@ -206,6 +232,7 @@ impl SiteMap {
         let mut problems = Vec::new();
         let mut ids: BTreeSet<&str> = BTreeSet::new();
         let mut product_ids: BTreeSet<&str> = BTreeSet::new();
+        let mut shorts: BTreeSet<&str> = BTreeSet::new();
         for product in &self.products {
             let what = format!("product `{}`", product.id);
             if !product_ids.insert(&product.id) {
@@ -213,6 +240,27 @@ impl SiteMap {
             }
             if product.name.trim().is_empty() {
                 problems.push(format!("{what} needs a name"));
+            }
+            if product.short.trim().is_empty() {
+                problems.push(format!("{what} needs a short label for its tab"));
+            } else if product.short.split_whitespace().count() != 1
+                || product.short != product.short.trim()
+            {
+                problems.push(format!(
+                    "{what} has the short label `{}`; it is one word",
+                    product.short
+                ));
+            } else if product.short.chars().count() > SHORT_MAX {
+                problems.push(format!(
+                    "{what} has the short label `{}`; it has at most {SHORT_MAX} characters",
+                    product.short
+                ));
+            }
+            if !product.short.trim().is_empty() && !shorts.insert(&product.short) {
+                problems.push(format!(
+                    "{what} has the short label `{}`, which another product has",
+                    product.short
+                ));
             }
             if !ACCENTS.contains(&product.accent.as_str()) {
                 problems.push(format!(
@@ -372,7 +420,7 @@ impl SiteMap {
     }
 
     /// The paths of the public internal pages, without fragments, each once.
-    fn public_paths(&self) -> BTreeSet<String> {
+    pub fn public_paths(&self) -> BTreeSet<String> {
         let mut paths = BTreeSet::new();
         for product in &self.products {
             for page in product.pages().filter(|p| p.is_public() && !p.external) {
@@ -489,6 +537,14 @@ impl SiteMap {
                     }
                 }
                 _ => {}
+            }
+        }
+        for link in &self.server_tools.links {
+            if page_file(root, &link.href).is_none() {
+                problems.push(format!(
+                    "the server tool `{}` points to {}, but the build wrote no file for it",
+                    link.name, link.href
+                ));
             }
         }
         for redirect in &self.redirects {

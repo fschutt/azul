@@ -99,18 +99,19 @@ aztasks-settings-sounds-what = play the system's sound with a reminder
 aztasks-settings-notifications = Notifications
 aztasks-settings-notifications-name = Show reminders as notifications
 aztasks-settings-notifications-what = show a reminder as a notification of the system too
-aztasks-settings-contents = { $lists ->
+aztasks-settings-contents =
+    { $lists ->
     [one] 1 list
-   *[other] { $lists } lists
- }, { $tasks ->
+       *[other] { $lists } lists
+     }, { $tasks ->
     [one] 1 task
-   *[other] { $tasks } tasks
- } ({ $open } open), { $skipped ->
-    [one] 1 file left out
-   *[other] { $skipped } files left out
- }
+       *[other] { $tasks } tasks
+     } ({ $open } open), { $skipped ->
+    [one] 1 file skipped
+       *[other] { $skipped } files skipped
+     }
 aztasks-settings-data-folder = Data folder
-aztasks-settings-data-folder-what = One file per task: tasks/<list>/<task>.json, a list's tasks/<list>/list.json, its attachments next to the task. The same layout as the S3 bucket the files can move to.
+aztasks-settings-data-folder-what = Each task is stored as a JSON file (tasks/<list>/<task>.json) alongside its list metadata and attachments, ready to sync with an S3 bucket.
 aztasks-settings-contents-title = Contents
 aztasks-settings-import-export = Import and export
 aztasks-settings-sample = Sample
@@ -142,7 +143,7 @@ aztasks-about-notifications = Notifications: { $why }
 aztasks-about-no-notifications = Notifications: not on this system ({ $why })
 aztasks-about-built = Built on azul. MIT licensed.
 aztasks-import-dialog = Import to-dos from an iCalendar file
-aztasks-import-give-file = Give the iCalendar file to import, or Browse for it.
+aztasks-import-give-file = Enter the iCalendar file to import, or click Browse.
 aztasks-import-reading = Reading { $path }...
 aztasks-exported = { $count ->
     [one] Exported 1 to-do to { $path }.
@@ -176,11 +177,11 @@ aztasks-month-this = This month
 aztasks-planned-month = Planned month
 aztasks-more = +{ $count } more
 aztasks-board-of = { $list } board
-aztasks-board-empty-to-do = Nothing to do here.
+aztasks-board-empty-to-do = No tasks in To Do.
 aztasks-board-empty-doing = Drag a card here when you start it.
 aztasks-board-empty-done = Drag a card here when it is done.
-aztasks-board-empty-doing-phone = Nothing started. Press and hold a task, then choose Start.
-aztasks-board-empty-done-phone = Nothing completed yet.
+aztasks-board-empty-doing-phone = No tasks started. Press and hold a task, then choose Start.
+aztasks-board-empty-done-phone = No completed tasks yet.
 aztasks-board-columns = Board columns
 aztasks-month-day-count = { $day }, { $count ->
     [one] 1 task
@@ -191,12 +192,12 @@ aztasks-count-tasks = { $count ->
    *[other] { $count } tasks
  }
 aztasks-month-day-none = { $day }, no tasks
-aztasks-month-nothing-planned = Nothing planned for this day.
+aztasks-month-nothing-planned = No tasks scheduled for this day.
 aztasks-month-day-list = Tasks of the day
 aztasks-cmd-start = Start
 aztasks-back-to-todo = Back to To do
 aztasks-completed-on = Completed { $day }
-aztasks-import-no-list = There is no list to import the to-dos into: make a list first.
+aztasks-import-no-list = No list available for import; create a task list first.
 aztasks-deleted-one = Deleted "{ $title }".
 aztasks-deleted-many = Deleted { $count } tasks.
 aztasks-deleted-list = Deleted the list "{ $name }".
@@ -205,7 +206,7 @@ aztasks-cleared = { $count ->
    *[other] Cleared { $count } completed tasks.
  }
 aztasks-sample-added = Sample lists and tasks were added.
-aztasks-sample-not-added = The data folder has tasks already; --sample adds nothing.
+aztasks-sample-not-added = Tasks already exist; --sample did not add sample data.
 aztasks-notification-due = { $title } (due { $due })
 aztasks-reminder = Reminder
 aztasks-snooze = Snooze 10 min
@@ -259,17 +260,17 @@ aztasks-search-title = Search: { $query }
 aztasks-quick-add-to = Add to { $list }: "Pay rent tomorrow 9am #home !high"
 aztasks-quick-add = Add a task: "Pay rent tomorrow 9am #home !high"
 aztasks-quick-add-to-phone = Add to { $list }
-aztasks-empty-today = Nothing due today
+aztasks-empty-today = No tasks due today
 aztasks-empty-today-what = Enjoy the day, or add a task above.
-aztasks-empty-upcoming = Nothing in the next 7 days
+aztasks-empty-upcoming = No tasks due in the next 7 days
 aztasks-empty-upcoming-what = Tasks with a due date this week show here.
-aztasks-empty-scheduled = Nothing scheduled
-aztasks-empty-scheduled-what = Give a task a due date to see it here.
+aztasks-empty-scheduled = No scheduled tasks
+aztasks-empty-scheduled-what = Add a due date to a task to see it here.
 aztasks-empty-flagged = No flagged tasks
 aztasks-empty-flagged-what = Flag a task ("!" in the quick-add line) to keep it here.
 aztasks-empty-all = All done
 aztasks-empty-all-what = Every task is completed.
-aztasks-empty-completed = Nothing completed yet
+aztasks-empty-completed = No completed tasks yet
 aztasks-empty-completed-what = Completed tasks are kept here.
 aztasks-empty-list = No tasks in { $list }
 aztasks-empty-list-what = Add one above.
@@ -311,7 +312,7 @@ aztasks-remind-me = Remind me
 aztasks-reminds = Reminds { $when }
 aztasks-remove-file = Remove { $name }
 aztasks-created-on = Created { $when }
-aztasks-attach-bad-name = "{ $name }" cannot be a file name in the data folder.
+aztasks-attach-bad-name = "{ $name }" is not a valid filename.
 aztasks-attach-dialog = Attach a file
 aztasks-attach-select-first = Select a task to attach the dropped files to.
 
@@ -346,7 +347,7 @@ aztasks-layout-board-needs-list = The board shows one list: choose a list first
 aztasks-layout-month-needs-scheduled = The month shows the scheduled tasks: choose Scheduled first
 aztasks-import-tasks = Import from iCalendar...
 aztasks-export-tasks = Export as iCalendar
-aztasks-nothing-to-export = There are no tasks to export
+aztasks-nothing-to-export = No tasks to export
 aztasks-more-tasks = { $count ->
     [one] 1 more task is not shown. Narrow the list down with a search.
    *[other] { $count } more tasks are not shown. Narrow the list down with a search.
@@ -365,5 +366,5 @@ aztasks-bar-layout-word = The layout is list, board or month.
 aztasks-bar-sort-word = Sort by manual, due, priority, title or created.
 aztasks-bar-theme-word = The theme is flat or flora.
 aztasks-bar-mode-word = The mode is light, dark or system.
-aztasks-bar-unknown = This command does nothing.
+aztasks-bar-unknown = Unknown command.
 aztasks-bar-needs-task = Select a task first.

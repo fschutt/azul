@@ -86,7 +86,7 @@ fn a_call_where_no_recognizer_takes_the_sound_says_so_and_writes_nothing() {
     let mut s = call();
     show_transcript(&mut s, &names(&["Anna"]), false, true, true);
     let v = transcribe::view(&s);
-    assert_eq!(v.problem, "No recognizer on this device accepts a call's sound");
+    assert_eq!(v.problem, "No speech recognition engine available on this device");
     assert!(!v.on, "the button is off again");
     show_transcript(&mut s, &names(&[]), false, false, false);
     assert_eq!(transcribe::view(&s), transcribe::View { shown: true, ask: true, ..transcribe::View::default() });

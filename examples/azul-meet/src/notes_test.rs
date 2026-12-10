@@ -73,7 +73,7 @@ fn without_a_model_the_notes_are_key_sentences_and_say_so() {
     assert!(out.markdown.contains("## Action items\n\n- Sam: I will send the budget to finance by Monday"));
     assert!(out.markdown.contains("## Open questions\n\n- Dana: Who is going to take care of the translations for the website?"));
     assert!(out.markdown.contains("## Links from the chat\n\n- https://example.org/plan.pdf\n- https://example.org/notes\n"));
-    assert!(out.markdown.trim_end().ends_with("_Key sentences, picked without a model. Nothing was written or invented._"));
+    assert!(out.markdown.trim_end().ends_with("_Key sentences extracted without AI generation._"));
     // the chat's link was found once, with no comma and no bracket
     assert_eq!(out.markdown.matches("https://example.org/plan.pdf").count(), 1);
 }
@@ -100,7 +100,7 @@ fn a_model_that_fails_leaves_the_key_sentences_and_the_reason() {
         let out = write("Launch", TRANSCRIPT, None, Writer::Model(&mut fake), &Limits::DEFAULT, &never, &mut |_| {}).unwrap();
         assert_eq!(out.source, Source::Extractive);
         assert_eq!(out.model_error, Some(key));
-        assert!(out.markdown.contains("Key sentences, picked without a model"));
+        assert!(out.markdown.contains("Key sentences extracted without AI generation"));
         assert!(out.markdown.contains("- Dana: We will ship"));
     }
 }
@@ -118,7 +118,7 @@ fn a_transcript_without_a_line_is_empty_and_says_there_is_nothing_yet() {
     let _words = crate::l10n::in_english();
     let out = write("Launch", "not json\n\n", None, Writer::KeySentences, &Limits::DEFAULT, &never, &mut |_| {}).unwrap();
     assert!(out.empty);
-    assert!(out.markdown.contains("There is nothing to summarize yet."));
+    assert!(out.markdown.contains("No summary available yet."));
     assert_eq!(out.model_error, None);
 }
 
@@ -138,7 +138,7 @@ fn the_german_notes_have_german_headings_and_footer() {
     let out = write("Start", TRANSCRIPT, None, Writer::KeySentences, &Limits::DEFAULT, &never, &mut |_| {}).unwrap();
     assert!(out.markdown.contains("## Entscheidungen"), "{}", out.markdown);
     assert!(out.markdown.contains("## Aufgaben"));
-    assert!(out.markdown.contains("ohne Modell ausgewählt"));
+    assert!(out.markdown.contains("ohne KI-Umformulierung"));
 }
 
 #[test]

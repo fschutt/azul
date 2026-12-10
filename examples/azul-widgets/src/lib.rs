@@ -361,7 +361,7 @@ extern "C" fn on_file_drop(mut data: RefAny, info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-fn files_section(data: &RefAny, dropped: &[azul::str::String], hovering: bool) -> Dom {
+fn files_section(data: &RefAny, dropped: &[azul::str::String], hovering: bool, w: &Words) -> Dom {
     let mut zone = Dom::create_div()
         .with_css(if hovering {
             DROP_ZONE_HOVER_CSS
@@ -392,7 +392,7 @@ fn files_section(data: &RefAny, dropped: &[azul::str::String], hovering: bool) -
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 2px; margin-top: 8px;");
     if dropped.is_empty() {
-        list = list.with_child(Dom::create_span_with_text("(nothing dropped yet)").with_css(
+        list = list.with_child(Dom::create_span_with_text(w.say("files-none-yet")).with_css(
             "color: system:tertiary-text; font-size: 12px;",
         ));
     } else {
@@ -988,14 +988,14 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         )],
     );
 
-    let notifications = notifications::notifications_section(&data, &s.notifications, theme);
-    let sounds = sounds::sounds_section(&data, &s.sounds, &info, theme);
+    let notifications = notifications::notifications_section(&data, &s.notifications, theme, &w);
+    let sounds = sounds::sounds_section(&data, &s.sounds, &info, theme, &w);
     let video_card = video::card(&s.video, theme);
     let menus = menus_section(&data, s.menu_status.as_str());
     let hotkey = hotkeys::hotkey_section(&data, &s.hotkey, &info, theme);
-    let files = files_section(&data, &s.dropped, s.file_hovering);
+    let files = files_section(&data, &s.dropped, s.file_hovering, &w);
     let tabs = tabs_section(&data, &s.tabs, s.active_tab);
-    let tab_looks = tab_looks::tab_looks_section(&data, &s.tab_looks, theme);
+    let tab_looks = tab_looks::tab_looks_section(&data, &s.tab_looks, theme, &w);
     let materials = materials::materials_section(&data, &s.materials, theme);
     // `get_accessibility_preferences` declares that this `layout()` reads the user's settings: the page is
     // built again when one changes, and the readout of the section follows.
@@ -1011,12 +1011,13 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             theme,
             &format!(
                 "text scale {scale}; bold text {:?}; contrast {:?}; reduced motion {:?}; reduced \
-                 transparency {:?}; differentiate without colour {:?}",
+                 transparency {:?}; differentiate without color {:?}",
                 p.bold_text, p.contrast, p.reduced_motion, p.reduced_transparency, p.differentiate_without_color,
             ),
             // `get_locale` declares that this `layout()` depends on the language: a change of the
             // system's language builds the page again, and the Fluent keys come out in the new one.
             info.get_locale().as_str(),
+            &w,
         )
     };
     let sidebar = sidebar::sidebar_section(&data, &s.sidebar, theme);
@@ -1179,12 +1180,12 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 
     // Last on the page: every HTML input type, as widgets in a Form and as
     // raw HTML the engine turns into the same widgets.
-    let every_input = forms::every_input_section(&data, &s.form, theme);
-    let raw_inputs = forms::raw_inputs_section(&data, &s.form, theme);
+    let every_input = forms::every_input_section(&data, &s.form, theme, &w);
+    let raw_inputs = forms::raw_inputs_section(&data, &s.form, theme, &w);
     // The Outlook-style mail widgets.
     let mail = mail::mail_section(&data, &s.mail, theme, info.window_width_less_than(mail::COMPACT_WIDTH));
     // The wizard, settings and standard dialogs.
-    let dialogs = dialogs::dialogs_section(&data, &s.dialogs, theme);
+    let dialogs = dialogs::dialogs_section(&data, &s.dialogs, theme, &w);
     // The building blocks the apps share (rich text, selection, close guard, ...).
     let blocks = blocks::blocks_section(&data, &s.blocks, theme);
 

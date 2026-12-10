@@ -212,7 +212,7 @@ fn the_close_question_and_its_buttons_are_in_the_windows_language() {
     assert_eq!(german.question.as_str(), "\u{c4}nderungen an \u{201e}Bericht\u{201c} speichern?");
     assert_eq!(
         german.text.as_str(),
-        "Deine \u{c4}nderungen gehen verloren, wenn du sie nicht speicherst."
+        "Ihre \u{c4}nderungen gehen verloren, wenn Sie sie nicht speichern."
     );
     assert_eq!(german.save_label.as_str(), "Speichern");
     assert_eq!(german.discard_label.as_str(), "Nicht speichern");

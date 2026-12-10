@@ -1,4 +1,4 @@
-# AzPaint's words in German (src/l10n.rs), "du".
+# AzPaint's words in German (src/l10n.rs), formal, never "du".
 
 ## AzPaint
 
@@ -7,16 +7,16 @@ azpaint-undo = Rückgängig
 azpaint-redo = Wiederholen
 azpaint-menu-file = Datei
 azpaint-shortcut-import = Ein Bild zum Übermalen importieren
-azpaint-shortcut-export-png = PNG in den Datenordner exportieren
-azpaint-shortcut-export-svg = SVG in den Datenordner exportieren
-azpaint-about-summary = Male mit der Maus, einem Finger oder einem Stift (Druck, Neigung und Drehung): Pinsel- oder Metaball-Striche über einem importierten Bild, als PNG oder SVG in den Datenordner exportiert. Teil der Azlin-Apps, gebaut mit azul.
+azpaint-shortcut-export-png = Als PNG exportieren
+azpaint-shortcut-export-svg = Als SVG exportieren
+azpaint-about-summary = Zeichen-App für Maus, Touch und Stift (Druck, Neigung, Drehung) mit Pinsel- und Metaball-Strichen, Bildimport sowie PNG- und SVG-Export.
 azpaint-effect-metaballs = Metaballs
 azpaint-effect-brush = Pinsel
 azpaint-header = { $count ->
     [one] AzPaint  ·  { $count } Strich  ·  Effekt: { $effect }
    *[other] AzPaint  ·  { $count } Striche  ·  Effekt: { $effect }
  }
-azpaint-no-pen = Stift: keiner in der Nähe (halte den Stift über die Fläche, um Live-Werte zu sehen)
+azpaint-no-pen = Stift: keiner in der Nähe. Den Stift über die Fläche halten, um Live-Werte zu sehen.
 azpaint-import-image-menu = Bild importieren…
 azpaint-export-png = PNG exportieren
 azpaint-drawing = Zeichnung

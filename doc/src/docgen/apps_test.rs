@@ -55,7 +55,7 @@ fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
     assert_eq!(
         menu,
         vec![
-            ("The suite", vec!["Overview", "Workspace", "Apps", "FAQ"]),
+            ("Suite", vec!["Overview", "Workspace", "Apps", "FAQ"]),
             ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show", "ERP"]),
             ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
             ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
@@ -541,7 +541,7 @@ fn the_template_of_the_front_page_holds_no_hand_written_cards_and_no_coming_soon
     ] {
         assert!(!template.contains(old), "the template still has `{old}`");
     }
-    assert!(template.contains("<p>Partly - Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail and more) are in beta"));
+    assert!(template.contains("<p>Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail, and more) are in beta on the"));
     assert!(!include_str!("../../templates/flora.css").contains(".pill-soon"));
 }
 
@@ -1124,7 +1124,7 @@ fn an_app_for_phones_only_has_its_four_tiles_and_a_main_button_and_no_desktop_ti
     assert_eq!(sorted(files), RELEASE_AZCOMPANION, "the page lists what the release holds");
     let html = downloads_html("0.2.0", &phone);
     assert!(!html.contains("data-os=\"linux\"") && !html.contains("data-os=\"macos\"") && !html.contains("data-os=\"windows\""), "{html}");
-    assert!(!html.contains("docs-card-missing"), "a phone-only app is not missing a desktop build: {html}");
+    assert!(!html.contains("docs-card-unavailable"), "a phone-only app is not missing a desktop build: {html}");
     assert!(main_button_html(&phone, "").contains("app-main"), "it has a main button");
 }
 #[test]
@@ -1136,7 +1136,7 @@ fn an_app_that_ships_on_desktop_and_phones_lists_the_desktop_files_first_for_eve
     assert_eq!(companion.len(), 8);
 }
 #[test]
-fn a_build_that_fails_is_named_under_the_tiles_and_the_other_files_stay() {
+fn a_build_that_fails_is_a_grey_box_in_its_place_and_the_other_files_stay() {
     let m = manifest();
     let mail = app(&m, "AzMail");
     assert_eq!(unavailable_of(mail), [Column::Linux, Column::Windows]);
@@ -1152,9 +1152,44 @@ fn a_build_that_fails_is_named_under_the_tiles_and_the_other_files_stay() {
             "AzMail-ios-sim.app.zip",
         ]
     );
-    assert!(html.contains("<p class=\"docs-card-missing\">No file for Linux and Windows in this release.</p>"), "{html}");
-    // an app with every build has no such line
-    assert!(!downloads_html("0.2.0", app(&m, "AzCalendar")).contains("docs-card-missing"));
+    // every platform keeps its place in the one order, a box stands where a tile is missing
+    let headings: Vec<&str> = html.split("<h4>").skip(1).map(|t| t.split("</h4>").next().unwrap()).collect();
+    assert_eq!(
+        headings,
+        [
+            "Linux",
+            "macOS Apple Silicon",
+            "macOS Intel",
+            "Windows",
+            "Android arm64 APK",
+            "Android emulator APK",
+            "iOS device",
+            "iOS Simulator .app",
+        ]
+    );
+    for platform in ["Linux", "Windows"] {
+        let box_html = format!(
+            "<div class=\"docs-card docs-card-unavailable\" role=\"group\" aria-disabled=\"true\"><h4>{platform}</h4><p class=\"docs-card-file\">Not yet available</p></div>"
+        );
+        assert!(html.contains(&box_html), "{platform}: {html}");
+    }
+    assert_eq!(html.matches("docs-card docs-card-unavailable").count(), 2, "{html}");
+    // the box is no link and the script never moves it: it has no system of its own
+    assert!(!html.contains("data-os=\"linux\"") && !html.contains("data-os=\"windows\""), "{html}");
+    assert!(!html.contains("No file for"), "no sentence, no reason: {html}");
+    let first_box = html.find("docs-card-unavailable").unwrap();
+    assert!(html[..first_box].rfind("<a ").map_or(true, |a| html[a..first_box].contains("</a>")), "the box is not inside a link");
+    // an app with every build has no box
+    assert!(!downloads_html("0.2.0", app(&m, "AzCalendar")).contains("docs-card-unavailable"));
+}
+
+#[test]
+fn the_words_of_the_box_are_the_one_phrase_of_the_site() {
+    assert_eq!(crate::dllgen::demo_apps::NOT_YET_AVAILABLE, "Not yet available");
+    // the Storage Server page says it the same way: the deploy hands the phrase to the script
+    let workflow = include_str!("../../../.github/workflows/rust.yml");
+    assert!(workflow.contains("--missing-label \"Not yet available\""));
+    assert!(!workflow.contains("--missing-label \"Coming soon\""));
 }
 
 #[test]
@@ -1199,19 +1234,24 @@ fn the_tiles_of_every_page_and_the_release_page_list_the_same_files_for_every_ap
 }
 
 #[test]
-fn the_script_moves_the_tiles_and_names_the_main_button_and_never_hides_a_platform() {
+fn the_script_moves_the_tiles_and_points_the_main_button_and_never_hides_a_platform() {
     for hide in ["display", "hidden", "remove", ".style", "innerHTML", "visibility", "classList", "setAttribute", "createElement", "cloneNode"] {
         assert!(!OS_FIRST.contains(hide), "the script must not touch what shows: {hide}");
     }
     assert!(OS_FIRST.contains("insertBefore") && OS_FIRST.contains("'.app-main'"), "it moves tiles and finds the main button");
-    assert!(OS_FIRST.contains("'Download for '+"), "the button names the system of the visitor");
+    assert!(OS_FIRST.contains("m.href=f.href;"), "the button goes to the file of the visitor's system");
+    assert!(
+        !OS_FIRST.contains("textContent") && !OS_FIRST.contains("Download for"),
+        "the label of the button never names a system"
+    );
     // an unknown system leaves the list and the button as they are
     assert!(OS_FIRST.contains("if(!g||!os)return;"));
     // the list keeps its tiles: the same count of tiles with and without the script
     let m = manifest();
     let html = downloads_html("0.2.0", app(&m, "AzCalendar"));
     assert_eq!(html.matches("<a class=\"docs-card\" data-os=\"").count(), 8);
-    assert_eq!(html.matches("data-label=\"").count(), 8, "every tile has the short name of its system");
+    assert_eq!(html.matches(" data-os=\"").count(), 8, "every tile names its system family for the script");
+    assert!(!html.contains("data-label="), "no tile carries a label for the button");
 }
 
 // ---- the app of the suite ---------------------------------------------------------------------
@@ -1296,7 +1336,7 @@ fn a_map_without_an_app_of_the_suite_draws_no_section_and_no_entry() {
     assert_eq!(titles, ["Overview", "Workspace", "Apps", "FAQ"]);
     // The menu of every page has a group of that name, so the list is what has to leave it out.
     let list = index_html(&map, &manifest(), &IndexMap::new());
-    assert!(!list.contains("<h2>The suite</h2>"), "{list}");
+    assert!(!list.contains("<h2>Suite</h2>"), "{list}");
     assert!(!list.contains("Azlin Workspace"), "{list}");
 }
 
@@ -1393,7 +1433,7 @@ fn the_app_of_the_suite_is_the_workspace_entry_of_the_suite_listed_first_and_not
     let m = manifest();
     assert!(is_listed(&map, app(&m, "AzWorkspace")));
     let index = index_html(&map, &m, &IndexMap::new());
-    let suite_at = index.find("<h2>The suite</h2>").expect("the list has the suite first");
+    let suite_at = index.find("<h2>Suite</h2>").expect("the list has the suite first");
     assert!(suite_at < index.find("<h2>Workspace</h2>").unwrap(), "{index}");
     assert!(index.contains("<a href=\"/apps/workspace\">Azlin Workspace</a>"), "{index}");
     assert!(map.validate().is_empty(), "{:?}", map.validate());

@@ -75,7 +75,7 @@ azchat-replies = { $count ->
     [one] 1 reply
    *[other] { $count } replies
  }
-azchat-last-reply = last answer { $time }
+azchat-last-reply = last reply { $time }
 azchat-call-started = { $name } started a call
 azchat-join-call = Join
 azchat-reaction-chip = { $reaction }: { $count }
@@ -97,8 +97,8 @@ azchat-tool-report = Report
 azchat-delete-ask = Delete this message for everyone?
 azchat-thread-title = Thread
 azchat-thread-close = Close the thread
-azchat-thread-placeholder = Answer in the thread
-azchat-thread-no-answers = No answers yet.
+azchat-thread-placeholder = Reply in thread
+azchat-thread-no-answers = No replies yet.
 
 ## Search
 
@@ -134,9 +134,9 @@ azchat-join-link = Link
 azchat-join-note = Paste the link someone sent you.
 azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = This is not a link to a conversation.
-azchat-service-down = The meeting service does not answer. Messages are kept on this device and sent when it does.
+azchat-service-down = The meeting service is unreachable. Messages stay on this device and send once it responds.
 azchat-service-refused = The meeting service refused this conversation. Messages stay on this device.
-azchat-link-no-secret = This link has no key. Ask for the full link to take part.
+azchat-link-no-secret = This invite link is missing its key. Request the full link to join.
 azchat-no-server = No meeting service is set. The conversation stays on this device. Set one in the Azlin settings.
 azchat-joined-link = You joined the conversation.
 azchat-no-random = No random numbers are available to make a key.
@@ -169,12 +169,12 @@ azchat-report-kept = The report is saved.
 azchat-storage-title = Storage and backup
 azchat-storage-device = On this device
 azchat-storage-device-note = Your chats are kept sealed on this device. Only your devices can read them.
-azchat-storage-sample = (sample data, nothing is written)
+azchat-storage-sample = (sample data — changes are not saved)
 azchat-storage-drive = Team drive
 azchat-drive-signed-in = Your team drive is signed in.
 azchat-drive-not-signed-in = No team drive is signed in. Your chats stay on your devices and sync between them.
 azchat-storage-no-drive-note = With a team drive your chats are also backed up there, sealed, and a new device can restore them.
-azchat-backup-choose = The backup needs a key that only you hold. Start a new backup, or use the key of another device to read what it saved.
+azchat-backup-choose = Backups require your own encryption key. Start a new backup, or enter a key from another device to restore.
 azchat-backup-start-new = Start a new backup
 azchat-backup-have-key = I have a backup key
 azchat-backup-key-field = Backup key
@@ -187,8 +187,8 @@ azchat-backup-now = Back up now
 azchat-backup-restore = Restore from the drive
 azchat-backup-key-copied = The key is copied. The clipboard forgets it after a minute.
 azchat-backup-started = The backup is on. Keep the key: you need it on a new device.
-azchat-backup-key-invalid = This is not a backup key. It has 64 digits and letters from 0 to 9 and a to f.
-azchat-backup-cannot = The backup cannot run now. It needs the team drive, the key and no other run.
+azchat-backup-key-invalid = Invalid backup key. Enter 64 hexadecimal characters (0-9, a-f).
+azchat-backup-cannot = Backup cannot start right now. Ensure a team drive is signed in, a key is set, and no other backup is running.
 azchat-backup-failed = The backup failed: { $why }
 azchat-restored = Restored { $spaces } conversations and { $records } messages.
 azchat-history-unreadable = The backup key in the keyring cannot be read.
@@ -226,7 +226,7 @@ azchat-name-placeholder = The name others see
 azchat-set-notifications = Notifications
 azchat-set-backup = Back up to the team drive
 azchat-shortcut-send = Send the message
-azchat-shortcut-cancel = Close the question, the thread or the screen
+azchat-shortcut-cancel = Close prompt, thread, or screen
 azchat-shortcut-next-conversation = Next or previous conversation
 azchat-shortcut-mute = Mute the conversation
 azchat-shortcut-panes = Panes
@@ -234,15 +234,15 @@ azchat-shortcut-panes-next = Next or previous pane
 
 ## Limits and problems
 
-azchat-limit-message = A message can hold at most { $limit } bytes. The text was cut.
-azchat-limit-file = A file inside a message can be at most { $limit }. Share a bigger file through your team drive.
-azchat-limit-name = A name can hold at most { $limit } bytes. It was cut.
-azchat-limit-group-people = A group holds at most { $limit } people.
-azchat-limit-channel-people = A channel holds at most { $limit } people.
+azchat-limit-message = Messages are limited to { $limit } bytes; extra text was trimmed.
+azchat-limit-file = Message attachments are limited to { $limit }. Share larger files via your team drive.
+azchat-limit-name = Names are limited to { $limit } bytes; extra text was trimmed.
+azchat-limit-group-people = A group can have at most { $limit } people.
+azchat-limit-channel-people = A channel can have at most { $limit } people.
 azchat-limit-history = This device keeps at most { $limit } messages of one conversation.
 azchat-limit-spaces = This device lists at most { $limit } conversations.
 azchat-limit-live-rooms = This device keeps at most { $limit } conversations up to date at once. Open one to bring it up to date.
-azchat-limit-peers = This device connects directly to at most { $limit } other devices at once. The others get your messages through the meeting service.
+azchat-limit-peers = This device connects directly to at most { $limit } other devices at once. Additional peers receive messages through the meeting service.
 azchat-no-network = Direct connections are not available ({ $why }). Messages go through the meeting service.
 azchat-store-failed = The chats could not be saved: { $why }
 azchat-segments-skipped = { $count ->
@@ -254,4 +254,4 @@ azchat-identity-session = { $why } This session uses a temporary identity.
 azchat-keyring-unavailable = The key store is not available.
 azchat-keyring-unreadable = The key in the key store could not be read: { $why }
 azchat-keyring-not-kept = The key could not be saved in the key store. It is kept for this session only.
-azchat-no-device-key = No device key could be made: { $why }
+azchat-no-device-key = Could not create device key: { $why }

@@ -2343,7 +2343,7 @@ mod tests {
             ),
             "the same banner as AzDrive's: {why}"
         );
-        assert!(why.contains("AzMail sends nothing"), "{why}");
+        assert!(why.contains("Sending is disabled"), "{why}");
         let closed = azul_appkit::l10n::t_text(&sending_refused(Some(&ban), until + 1).expect("closed"));
         assert!(closed.starts_with("This drive was closed on 2026-10-12"), "{closed}");
         assert_eq!(sending_refused(None, until), None, "a drive in good standing sends");
@@ -3140,16 +3140,16 @@ mod tests {
             (
                 DropsWait::KeyChangeUnfinished,
                 "Incoming mail waits in the drive",
-                "Finish the key change in AzDrive",
+                "Finish rotating keys in AzDrive",
                 "Eingehende E-Mails warten im Laufwerk",
-                "Schließe den Schlüsselwechsel in AzDrive ab",
+                "Den Schlüsselwechsel dort abschließen",
             ),
             (
                 DropsWait::Damaged,
                 "Incoming mail cannot be filed",
-                "cannot replace it yet",
+                "not yet supported",
                 "Eingehende E-Mails können nicht einsortiert werden",
-                "können sie noch nicht ersetzen",
+                "wird noch nicht unterstützt",
             ),
         ] {
             let report = SyncReport {
@@ -4529,9 +4529,9 @@ mod tests {
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
-            said[0].starts_with("The mail removed from the drive could not be cleaned up (")
+            said[0].starts_with("Could not clean up messages removed from the drive (")
                 && said[0].contains(&why)
-                && said[0].ends_with("it stays on this computer."),
+                && said[0].ends_with("they stay on this computer."),
             "{said:?}"
         );
         let _language = azul_appkit::l10n::set_locale("de-DE");

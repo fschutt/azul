@@ -535,7 +535,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your Cloudflare account cannot pay this. Nothing was bought."
+        "text": "Your Cloudflare account cannot pay this. No purchase was made."
       },
       {
         "op": "assert_response",

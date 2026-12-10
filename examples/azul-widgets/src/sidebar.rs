@@ -71,7 +71,7 @@ pub(crate) struct SidebarDemo {
     pub(crate) selected: usize,
     /// Whether the tree's folder "assets" shows its children.
     pub(crate) assets_open: bool,
-    /// Whether the collapsible "Favourites" section shows its rows.
+    /// Whether the collapsible "Favorites" section shows its rows.
     pub(crate) favourites_open: bool,
     /// The index of the file the Preview shows.
     pub(crate) file: usize,
@@ -167,7 +167,7 @@ fn the_sidebar(data: &RefAny, demo: &SidebarDemo, theme: UiTheme) -> Sidebar {
     let drives = SidebarSection::create("Drives")
         .with_row(row("This computer", "computer", TAG_COMPUTER))
         .with_row(row("Azul Drive", "cloud", TAG_CLOUD).with_badge("cloud"));
-    let favourites = SidebarSection::create("Favourites")
+    let favourites = SidebarSection::create("Favorites")
         .with_collapsible(demo.favourites_open)
         .with_row(row("Photos", "image", TAG_PHOTOS).with_badge("2.1k"))
         .with_row(row("Documents", "description", TAG_DOCUMENTS));
@@ -227,7 +227,7 @@ fn the_sidebar(data: &RefAny, demo: &SidebarDemo, theme: UiTheme) -> Sidebar {
                 .with_state(if demo.bold { SidebarQuickState::On } else { SidebarQuickState::Off }),
         )
         .with_quick_action(
-            SidebarQuickAction::create("Font colour", "format_color_text")
+            SidebarQuickAction::create("Font color", "format_color_text")
                 .with_tag(TAG_QUICK_COLOUR)
                 .with_group("Character")
                 .with_place(SidebarToolPlace::Both)
@@ -240,7 +240,7 @@ fn the_sidebar(data: &RefAny, demo: &SidebarDemo, theme: UiTheme) -> Sidebar {
                 .with_place(SidebarToolPlace::Zone),
         )
         .with_quick_action(
-            SidebarQuickAction::create("Align centre", "format_align_center")
+            SidebarQuickAction::create("Align center", "format_align_center")
                 .with_tag(TAG_QUICK_CENTRE)
                 .with_group("Paragraph")
                 .with_place(SidebarToolPlace::Zone),

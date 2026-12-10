@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzWriter opens the big Word file and the person cancels: the first page goes, the window says 'Cancelled.' at once, and a small Word file opened right after it opens as a whole.",
+    "description": "AzWriter opens the big Word file and the person cancels: the first page goes, the window says 'Canceled.' at once, and a small Word file opened right after it opens as a whole.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -96,7 +96,7 @@
       },
       {
         "op": "assert_response",
-        "contains": "\"name\":\"Cancelled."
+        "contains": "\"name\":\"Canceled."
       },
       {
         "op": "assert_response",

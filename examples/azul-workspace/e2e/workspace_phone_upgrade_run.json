@@ -543,7 +543,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Nothing is done until you press a button."
+        "text": "No changes are applied until you start an action."
       },
       {
         "op": "assert_response",
