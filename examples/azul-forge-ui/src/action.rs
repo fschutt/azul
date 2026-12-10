@@ -14,7 +14,7 @@ use azul_appkit::pieces::clickable_as;
 
 use azul_forge::{accounts::AccountId, provider::StateFilter, secret::Secret};
 
-use crate::{add::Choice, change::PrTab, commits::Since, migrate::MigrateStep, tabs::RepoTab};
+use crate::{add::Choice, change::PrTab, commits::Since, migrate::MigrateStep, tabs::RepoTab, write_ui::WriteOp};
 
 /// A text field of the forge views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub enum Field {
     Token,
     /// The search text of the commits page.
     CommitSearch,
+    /// The comment being written on an item's page.
+    Comment,
 }
 
 /// A thing the person asked for.
@@ -125,6 +127,8 @@ pub enum Action {
     ToggleAllRepos,
     /// Several accounts fit the repository and the person picked this one (its id).
     PickAccount(AccountId),
+    /// Change the item on the page: comment, close, reopen, ready, approve, merge.
+    Write(WriteOp),
     /// Look again at what failed.
     Retry,
     /// Open the sign-in of the account the source strip names.
@@ -198,6 +202,28 @@ struct Typing {
 }
 
 impl Bound {
+    /// The data of a field that is no [`Bound::text_input`] (a text area): its callback hands the
+    /// text to [`Bound::send_typed`].
+    #[must_use]
+    pub fn typing_data(&self, field: Field) -> RefAny {
+        RefAny::new(Typing {
+            bound: self.clone(),
+            field,
+        })
+    }
+
+    /// Sends the text typed into a field made with [`Bound::typing_data`] as [`Action::Typed`].
+    pub fn send_typed(data: &mut RefAny, info: &mut CallbackInfo, text: Secret) -> Update {
+        let Some(typing) = data.downcast_ref::<Typing>() else {
+            return Update::DoNothing;
+        };
+        let mut app = typing.bound.app.clone();
+        let handler = typing.bound.handler;
+        let field = typing.field;
+        drop(typing);
+        handler(&mut app, Action::Typed(field, text), info)
+    }
+
     /// A text field that sends [`Action::Typed`] on every key press. A password field shows
     /// bullets and its text is a secret in the widget as well.
     #[must_use]

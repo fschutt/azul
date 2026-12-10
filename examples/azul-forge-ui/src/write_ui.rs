@@ -1,0 +1,230 @@
+//! What a person can do to an item from its page: write a comment, close or reopen it, mark a
+//! draft ready, approve, merge. The controls follow the host's capability flags and the sign-in:
+//! a control the host cannot do is not there (never a button that fails), and a page read with no
+//! account has none. A click is a [`WriteOp`]; [`write_then_load`] does it on a worker and brings
+//! back the page as the host has it afterwards.
+//!
+//! A write that fails is not lost: the page says why and the comment's text stays in the field.
+
+use azul::{
+    callbacks::TextAreaOnTextInputCallbackType,
+    prelude::*,
+    str::String as AzString,
+    vec::DomVec,
+    widgets::{Button, ButtonType, OnTextInputReturn, TextArea, TextAreaState},
+};
+use azul_appkit::{l10n::t, pieces};
+use azul_forge::{
+    caps::{Capabilities, Capability},
+    error::ForgeError,
+    model::{ForgeKind, ItemState, MergeMethod, ReviewState},
+    provider::Provider,
+    write::{ItemEdit, MergeRequest, NewReview, Openness},
+};
+
+use crate::{
+    action::{on_click, Action, Bound, Field},
+    code::card_css,
+    page::{load_page, PageRequest, PageView},
+    strip::Source,
+};
+
+/// One thing a person asks of an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOp {
+    /// Add the typed comment.
+    Comment,
+    Close,
+    Reopen,
+    /// A draft becomes ready for review.
+    Ready,
+    Approve,
+    Merge(MergeMethod),
+}
+
+/// Which controls the page shows. All `false` is the safe default: no account, no controls.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Offers {
+    pub comment: bool,
+    pub close_reopen: bool,
+    pub ready: bool,
+    pub approve: bool,
+    pub merge: bool,
+    pub squash: bool,
+}
+
+impl Offers {
+    /// What `forge`'s capability flags allow, for a page read through `source`. A page read with
+    /// no sign-in, from the offline copy, or through a provider that has no writes offers nothing.
+    #[must_use]
+    pub fn of(forge: ForgeKind, source: &Source, provider_writes: bool) -> Offers {
+        if !provider_writes || !matches!(source, Source::Live { .. }) {
+            return Offers::default();
+        }
+        let caps = Capabilities::preset(forge);
+        Offers {
+            comment: caps.offers(Capability::IssuesWrite),
+            close_reopen: caps.offers(Capability::IssuesWrite),
+            ready: caps.offers(Capability::ChangesDraft),
+            approve: caps.offers(Capability::Approve),
+            merge: caps.offers(Capability::MergeMethods),
+            squash: caps.offers(Capability::MergeMethods),
+        }
+    }
+
+    /// Whether any control shows.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.comment || self.close_reopen || self.ready || self.approve || self.merge || self.squash
+    }
+}
+
+/// What to do and to which page.
+#[derive(Debug, Clone)]
+pub struct WriteRequest {
+    /// The page, read again afterwards.
+    pub page: PageRequest,
+    pub op: WriteOp,
+    /// The comment's text.
+    pub text: String,
+    /// The head commit the person looked at: a merge is refused when it moved.
+    pub head: Option<String>,
+}
+
+/// Does `request.op` through the provider's writes.
+///
+/// # Errors
+///
+/// [`ForgeError::Limit`] when the connection has no writes or the text cannot be sent as it is
+/// (too long, empty); the host's error otherwise.
+pub fn perform(provider: &mut dyn Provider, request: &WriteRequest) -> Result<(), ForgeError> {
+    let repo = &request.page.repo;
+    let (kind, number) = (request.page.kind, request.page.number);
+    let Some(writer) = provider.writer() else {
+        return Err(ForgeError::Limit(String::from("this connection cannot change anything")));
+    };
+    let state = |state| ItemEdit { state: Some(state), ..ItemEdit::default() };
+    match request.op {
+        WriteOp::Comment => writer.comment(repo, kind, number, &request.text).map(|_| ()),
+        WriteOp::Close => writer.edit_item(repo, kind, number, &state(Openness::Closed)).map(|_| ()),
+        WriteOp::Reopen => writer.edit_item(repo, kind, number, &state(Openness::Open)).map(|_| ()),
+        WriteOp::Ready => writer.set_draft(repo, number, false),
+        WriteOp::Approve => writer.submit_review(
+            repo,
+            number,
+            &NewReview { verdict: ReviewState::Approved, body: String::new(), commit_sha: None, comments: Vec::new() },
+        ),
+        WriteOp::Merge(method) => writer
+            .merge(
+                repo,
+                number,
+                &MergeRequest { method, expected_head: request.head.clone(), ..MergeRequest::default() },
+            )
+            .map(|_| ()),
+    }
+}
+
+/// Does the write, then reads the page again. A failure is on the page as its error and the
+/// comment's text is kept in [`PageView::draft`]; a success empties it.
+#[must_use]
+pub fn write_then_load(provider: &mut dyn Provider, request: &WriteRequest) -> PageView {
+    let outcome = perform(provider, request);
+    let mut view = load_page(provider, &request.page);
+    match outcome {
+        Ok(()) => view.draft = String::new(),
+        Err(error) => {
+            view.draft = if request.op == WriteOp::Comment { request.text.clone() } else { String::new() };
+            view.error = Some(error);
+        }
+    }
+    view
+}
+
+/// What the typed text of the comment field does: it goes to the app's handler as a typed secret,
+/// like every other field.
+extern "C" fn on_comment(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+    let keep = OnTextInputReturn { update: Update::DoNothing, valid: azul::widgets::TextInputValid::Yes };
+    // The handler keeps the text and builds nothing: a new window would empty the field.
+    let text = azul_forge::secret::Secret::new(state.get_text().as_str().to_string());
+    let _ = Bound::send_typed(&mut data, &mut info, text);
+    keep
+}
+
+fn button(label_key: &str, kind: ButtonType, action: Action, bound: &Bound) -> Dom {
+    Button::with_type(AzString::from(t(label_key)), kind)
+        .with_on_click(bound.data_for(action), on_click)
+        .dom()
+        .with_css("margin-right: 8px;")
+}
+
+/// The comment field and the buttons of an item, under its conversation. Empty when the page
+/// offers nothing.
+#[must_use]
+pub fn write_dom(view: &PageView, bound: &Bound) -> Option<Dom> {
+    let offers = &view.offers;
+    let item = view.item.as_ref().filter(|_| offers.any())?;
+    let mut rows: Vec<Dom> = Vec::new();
+    if offers.comment {
+        let field = TextArea::create()
+            .with_text(view.draft.as_str())
+            .with_placeholder(AzString::from(t("azforge-write-comment-placeholder")))
+            .with_on_text_input(bound.typing_data(Field::Comment), on_comment as TextAreaOnTextInputCallbackType)
+            .dom()
+            .with_css("min-height: 90px; margin-bottom: 8px;");
+        rows.push(field);
+    }
+    let mut buttons: Vec<Dom> = Vec::new();
+    if offers.comment {
+        buttons.push(button("azforge-write-comment", ButtonType::Primary, Action::Write(WriteOp::Comment), bound));
+    }
+    match (item.state, item.change.as_ref()) {
+        (ItemState::Open, change) => {
+            if let Some(change) = change {
+                if change.draft && offers.ready {
+                    buttons.push(button("azforge-write-ready", ButtonType::Default, Action::Write(WriteOp::Ready), bound));
+                }
+                if !change.draft && offers.approve {
+                    buttons.push(button("azforge-write-approve", ButtonType::Default, Action::Write(WriteOp::Approve), bound));
+                }
+                if !change.draft && offers.merge {
+                    buttons.push(button(
+                        "azforge-write-merge",
+                        ButtonType::Default,
+                        Action::Write(WriteOp::Merge(MergeMethod::Merge)),
+                        bound,
+                    ));
+                }
+                if !change.draft && offers.squash {
+                    buttons.push(button(
+                        "azforge-write-squash",
+                        ButtonType::Default,
+                        Action::Write(WriteOp::Merge(MergeMethod::Squash)),
+                        bound,
+                    ));
+                }
+            }
+            if offers.close_reopen {
+                buttons.push(button("azforge-write-close", ButtonType::Default, Action::Write(WriteOp::Close), bound));
+            }
+        }
+        (ItemState::Closed, _) if offers.close_reopen => {
+            buttons.push(button("azforge-write-reopen", ButtonType::Default, Action::Write(WriteOp::Reopen), bound));
+        }
+        _ => {}
+    }
+    if !buttons.is_empty() {
+        rows.push(pieces::flex_row("align-items: center; flex-wrap: wrap;", buttons));
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(
+        Dom::create_div()
+            .with_css(format!("{} padding: 12px 16px; margin: 12px 0px;", card_css()))
+            .with_children(DomVec::from_vec(rows)),
+    )
+}
+
+#[cfg(test)]
+#[path = "write_ui_test.rs"]
+mod write_ui_test;

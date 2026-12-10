@@ -1010,6 +1010,18 @@ impl Provider for GithubProvider {
     fn rate(&self) -> RateState {
         self.session.rate().clone()
     }
+
+    fn writer(&mut self) -> Option<&mut dyn crate::write::Writer> {
+        Some(self)
+    }
+
+    fn extras(&mut self) -> Option<&mut dyn crate::extras::Extras> {
+        Some(self)
+    }
+
+    fn ssh_keys(&mut self) -> Option<&mut dyn crate::ssh_keys::SshKeys> {
+        Some(self)
+    }
 }
 
 /// The `page` parameter of a list URL (`...?per_page=1&page=412`).

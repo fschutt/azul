@@ -37,6 +37,7 @@ use crate::{
     loader::{keep, part, source_after},
     readme,
     strip::{strip_dom, Source},
+    write_ui::{write_dom, Offers},
 };
 
 /// The most pages of comments one item asks for (30 comments a page). What is left is not shown;
@@ -85,6 +86,10 @@ pub struct PageView {
     pub viewed: Vec<String>,
     pub loading: bool,
     pub error: Option<ForgeError>,
+    /// The controls that change the item; none for a page read with no sign-in.
+    pub offers: Offers,
+    /// The comment the person is writing (kept when a write failed).
+    pub draft: String,
 }
 
 /// What to ask for.
@@ -123,6 +128,8 @@ pub fn load_page(provider: &mut dyn Provider, request: &PageRequest) -> PageView
         viewed: request.viewed.clone(),
         loading: false,
         error: None,
+        offers: Offers::default(),
+        draft: String::new(),
     };
     match provider.item(&request.repo, request.kind, request.number) {
         Ok(item) => view.item = Some(item),
@@ -713,6 +720,9 @@ pub fn page_dom(view: &PageView, now_ms: i64, wide: bool, bound: &Bound) -> Dom 
             ));
         }
         _ => {}
+    }
+    if let Some(write) = write_dom(view, bound) {
+        main.push(write);
     }
     let side = fields(view, item);
     let body = if wide {
