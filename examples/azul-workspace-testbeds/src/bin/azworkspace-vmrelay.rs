@@ -636,6 +636,21 @@ fn run(options: &Options) -> Result<bool, String> {
     for line in lines.lines() {
         println!("  |   {line}");
     }
+    let (_, ones) = server.run(
+        &format!(
+            "{PRELUDE}T=$(mktemp)\n\
+             $SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' > \"$T\"\n\
+             echo '== every line of the three delivered messages'\n\
+             for Q in $(grep '(delivery.delivered)' \"$T\" | grep -o 'queueId = [0-9]*' | cut -d' ' -f3); do echo \"-- $Q\"; grep \"queueId = $Q\" \"$T\" | cut -c1-520; done\n\
+             echo '== tls.handshake'; grep '(tls.handshake)' \"$T\" | cut -c1-420 | tail -n 12\n\
+             rm -f \"$T\"\n"
+        ),
+        60,
+    );
+    println!("  | the events of the delivered messages:");
+    for line in ones.lines() {
+        println!("  |   {line}");
+    }
     let (code, counted) = server.run(&delivery_script(24), 90);
     let found = parse_delivery(&counted, &limits);
     v.show("the answer of delivery_script(24)", &counted);
