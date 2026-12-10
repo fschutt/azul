@@ -46,7 +46,7 @@ members = [
     "examples/azlin-teamlog", # Azlin team log: ops, roles, groups, the permission check (admit) and the deterministic apply (W1-S17c1)
     "examples/azlin-webauthn", # Azlin WebAuthn: passkey assertion verification (authenticator data, client data, COSE keys) (W1-S17d)
     "examples/azlin-enroll", # Azlin enroll: enrollment holds, recovery paths and escrow-opening waits (W1-S17e)
-    "examples/azlin-escrow", # Azlin escrow: threshold escrow (envelope algorithm 7): Feldman shares, DKG, resharing, partial decryption (W1-S17f)
+    "examples/azlin-escrow", # Azlin escrow: the escrow key as a split seed, sealed shares, wraps and an attested key agent, on azul-crypto (W1-S17f)
     "examples/azlin-idtoken", # Azlin idtoken: strict checking of an identity provider's ID token for the key agent (W1-S17g)
     "examples/azlin-sync", # Azlin sync: space heads, compare-and-swap, append logs and the device's head guard (W1-S16a)
     "examples/azlin-spaces", # Azlin spaces: space chains, grants and authorized key epochs (W1-S16b)
