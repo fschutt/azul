@@ -97,10 +97,7 @@ tokio = { version = "1.52", default-features = false, optional = true, features 
 # ---- feature `encryption`: client-side encryption (src/crypto/, src/encrypted.rs) ----
 # Every crate here is in Cargo.lock already (AzPasswordManager, AzMeet, azcloud-kit, zip), but for
 # azlin-compress's lepton_jpeg (examples/azlin-compress).
-# XChaCha20-Poly1305 for the recovery wrap and the key chain (src/crypto/keys.rs: the symmetric wrap
-# of a recovery code stays) and for what the tests of the headers seal by hand. Every other cipher
-# call goes through `azul-crypto`.
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"], optional = true }
+# Every cipher call goes through `azul-crypto`, the recovery wrap and the key chain too.
 # BLAKE3: the key chain and the hashes of the transfer code (src/checked.rs and its kin, which move to
 # `azul-crypto` with CRYPTO-37). Not optional: azul's tree has 1.8.7 already.
 blake3 = "1.8"
@@ -108,8 +105,7 @@ blake3 = "1.8"
 # rebuilt deflate streams for PDF, Office, ZIP, PNG, gzip), zstd / brotli / dictionaries per
 # segment, pack member records. zstd and brotli come through it.
 azlin-compress = { path = "../azlin-compress", optional = true }
-# Argon2id: the key of a recovery code (AzPasswordManager's features).
-argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"], optional = true }
+# The key of a recovery code is the password-hash role of `azul-crypto` (Argon2id).
 # The OS random source: file keys, nonces, object ids, salts.
 getrandom = { version = "0.2", optional = true }
 # Wiping keys and plaintext buffers.
@@ -175,9 +171,7 @@ sql = ["dep:sqlx", "dep:tokio"]
 sealed-stream = ["dep:azlin-drop"]
 # Client-side encryption: the AZL1 object format, the drive's keys, EncryptedDrive.
 encryption = [
-    "dep:chacha20poly1305",
     "dep:azlin-compress",
-    "dep:argon2",
     "dep:getrandom",
     "dep:zeroize",
     "dep:toml",

@@ -16,12 +16,15 @@
 //! ([`super::device::unlock_reporting`]). The gate `tests/member_wrap_gate.rs` of the source gate
 //! fails the build when a function outside the tests makes a version 1 file.
 //!
-//! The RECOVERY CODE ([`RecoveryCode`]) is 128 random bits, written as 26 Crockford base32
-//! characters. Argon2id turns it into a root key. It uses 256 MiB and 3 passes by default, and
-//! the cost and the salt are stored with the wrap. BLAKE3 `derive_key` turns the root key into the
-//! wrapping key. Other keys, like the lockdown signing key, can come from the same root under
-//! other contexts later. The wrap stays symmetric. At 128 bits it holds against a quantum
-//! computer to the strength the audit asks for (CRYPTO-14).
+//! The RECOVERY CODE ([`RecoveryCode`]) is 256 random bits, written as 52 Crockford base32
+//! symbols in groups of four. The password-hash role of `azul-crypto` (Argon2id) turns it into a
+//! root key. It uses 256 MiB and 3 passes by default, and the cost and the salt are stored with the
+//! wrap. The key-derivation role turns the root key into the wrapping key, and the AEAD role seals
+//! the drive key with it. Other keys, like the lockdown signing key, can come from the same root
+//! under other contexts later. The wrap stays symmetric. A code of 128 bits keeps about 64 bits
+//! against a quantum computer, so no new code has that length (CRYPTO-14). A classic code, 26
+//! symbols, is still read and typed back. Its wrap is key file version 1, a wrap of a new code is
+//! version 2, and [`RecoveryWrap::rotate`] says that a wrap should be replaced.
 //!
 //! The key files are small JSON documents (format `azlin-drive-key`), their binary
 //! fields in hex. They name the member by an opaque id ([`MemberKey::id`]), never by a
@@ -30,20 +33,19 @@
 use std::{collections::BTreeMap, fmt};
 
 use azul_crypto::{
+    aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
     compat::{
         open_azlin_member_wrap_v1, x25519_public_of, AzlinMemberWrapV1, AzlinMemberWrapV1Binding,
     },
     kdf::blake3_derive_key,
     kem::{kem_keygen, kem_keygen_from_seed, kem_secret_len, KemPublic, KemSecret},
     policy::Policy,
+    pwhash::{check_cost, password_hash_in, KdfCost, KdfMemory},
+    recovery_code::{code_from_text, code_to_text, CODE_BYTES, CODE_SYMBOLS},
     registry::SUITE_STRONG_1024,
     rng::OsRng,
     seal::{open as open_envelope, peek, seal_to},
     CryptoError as SuiteError, SuiteId,
-};
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    Key, KeyInit, XChaCha20Poly1305, XNonce,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -68,20 +70,27 @@ pub const INVITE_PREFIX: &str = "invite-";
 /// that replaced it ([`KeyChain`]). Not a member's file (`_` is no member id's letter), so a
 /// rotation leaves it where it is.
 pub const CHAIN_KEY_FILE: &str = ".azlin/keys/_chain.key";
-/// Bytes of a recovery code (128 random bits).
+/// Bytes of a classic recovery code (128 random bits). It is read and typed back, and no code of
+/// this length is made any more.
 pub const RECOVERY_CODE_LEN: usize = 16;
+/// Bytes of a recovery code of today (256 random bits), written as 52 symbols.
+pub const RECOVERY_CODE_STRONG_LEN: usize = CODE_BYTES;
 /// Bytes of an Argon2id salt.
 pub const SALT_LEN: usize = 16;
 
 /// BLAKE3 `derive_key` context of the id of an X25519 key (the invite's, a contact's, and a device made
 /// before suite 3).
 const MEMBER_ID_CONTEXT: &str = "Azlin 2026-10-08 member id";
-/// BLAKE3 `derive_key` context of the recovery wrap's wrapping key (from the Argon2id root).
+/// BLAKE3 `derive_key` context of the wrapping key of a classic recovery wrap (from the Argon2id root).
 pub const RECOVERY_WRAP_CONTEXT: &str = "Azlin 2026-10-08 recovery code: drive key wrapping";
+/// The same for the recovery wrap of a code of 256 bits (file version 2).
+pub const RECOVERY_WRAP_CONTEXT_STRONG: &str =
+    "Azlin 2026-12-10 recovery code of 256 bits: drive key wrapping";
 /// The first bytes of the context of a member wrap's envelope (file version 2), and of the associated data
 /// of the recovery wrap.
 const MEMBER_ENVELOPE_LABEL: &[u8] = b"Azlin member drive key v2";
 const RECOVERY_AAD_LABEL: &[u8] = b"Azlin recovery drive key v1";
+const RECOVERY_AAD_LABEL_STRONG: &[u8] = b"Azlin recovery drive key v2";
 /// BLAKE3 `derive_key` context of the key that seals an older drive key in the key chain (from
 /// the newer drive key).
 pub const CHAIN_WRAP_CONTEXT: &str = "Azlin 2026-11-04 key chain: older drive key wrapping";
@@ -109,7 +118,7 @@ const MEMBER_ID_MAX: usize = 64;
 
 /// Crockford's base32 alphabet (no I, L, O, U).
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-/// Base32 characters of a recovery code (130 bits: the code's 128 and two zero bits).
+/// Base32 characters of a classic recovery code (130 bits: the code's 128 and two zero bits).
 const RECOVERY_CODE_CHARS: usize = 26;
 
 fn damaged(why: impl Into<String>) -> CryptoError {
@@ -158,15 +167,14 @@ fn seal_drive_key(
 ) -> Result<([u8; NONCE_LEN], [u8; KEY_LEN + TAG_LEN]), CryptoError> {
     let mut nonce = [0u8; NONCE_LEN];
     random_bytes(&mut nonce)?;
-    let sealed = XChaCha20Poly1305::new(Key::from_slice(wrapping_key))
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: drive_key.as_bytes(),
-                aad,
-            },
-        )
-        .map_err(|_| damaged("the cipher refused to seal the drive key"))?;
+    let sealed = aead_seal_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        wrapping_key,
+        &nonce,
+        aad,
+        drive_key.as_bytes(),
+    )
+    .map_err(|_| damaged("the cipher refused to seal the drive key"))?;
     let sealed: [u8; KEY_LEN + TAG_LEN] = sealed
         .as_slice()
         .try_into()
@@ -183,15 +191,7 @@ fn open_drive_key(
     aad: &[u8],
     expected: &KeyId,
 ) -> Result<DriveKey, CryptoError> {
-    let plain = XChaCha20Poly1305::new(Key::from_slice(wrapping_key))
-        .decrypt(
-            XNonce::from_slice(nonce),
-            Payload {
-                msg: sealed,
-                aad,
-            },
-        )
-        .map(Zeroizing::new)
+    let plain = aead_open_with_nonce(AeadAlg::XChaCha20Poly1305, wrapping_key, nonce, aad, sealed)
         .map_err(|_| CryptoError::WrongKey)?;
     let drive_key =
         DriveKey::from_slice(&plain).ok_or_else(|| damaged("a sealed drive key is not 32 bytes"))?;
@@ -873,38 +873,87 @@ fn crockford_value(c: char) -> Option<u32> {
     }
 }
 
-/// A drive's recovery code: 128 random bits. Wiped when dropped, never printed; shown to the
-/// user once as [`RecoveryCode::to_text`] (the recovery sheet), typed back with
-/// [`RecoveryCode::parse`].
-pub struct RecoveryCode([u8; RECOVERY_CODE_LEN]);
+/// A drive's recovery code. A new code has 256 random bits and is written as 52 Crockford base32
+/// symbols in groups of four. A code of 128 bits (26 symbols) made before 2026-12 is still read
+/// and typed back, and no code of that length is made any more: [`RecoveryCode::is_classic`] says
+/// that it should be replaced. Wiped when dropped, never printed; shown to the user once as
+/// [`RecoveryCode::to_text`] (the recovery sheet), typed back with [`RecoveryCode::parse`].
+pub struct RecoveryCode {
+    bytes: [u8; RECOVERY_CODE_STRONG_LEN],
+    len: usize,
+}
 
 impl RecoveryCode {
-    /// A new code from the OS random source.
+    /// A new code of 256 bits from the OS random source.
     pub fn generate() -> Result<RecoveryCode, CryptoError> {
-        let mut code = RecoveryCode([0u8; RECOVERY_CODE_LEN]);
-        random_bytes(&mut code.0)?;
+        let mut code = RecoveryCode {
+            bytes: [0u8; RECOVERY_CODE_STRONG_LEN],
+            len: RECOVERY_CODE_STRONG_LEN,
+        };
+        random_bytes(&mut code.bytes)?;
         Ok(code)
     }
 
+    /// A classic code of 128 bits: for reading a code made before 2026-12 and for the tests of
+    /// that path. A wrap sealed to it is a classic wrap, which [`RecoveryWrap::rotate`] flags.
     #[must_use]
     pub fn from_bytes(bytes: [u8; RECOVERY_CODE_LEN]) -> RecoveryCode {
-        RecoveryCode(bytes)
+        let mut code = RecoveryCode {
+            bytes: [0u8; RECOVERY_CODE_STRONG_LEN],
+            len: RECOVERY_CODE_LEN,
+        };
+        for (slot, byte) in code.bytes.iter_mut().zip(bytes) {
+            *slot = byte;
+        }
+        code
     }
 
+    /// A code of 256 bits from its 32 bytes (the shares of a split put it back together).
     #[must_use]
-    pub fn as_bytes(&self) -> &[u8; RECOVERY_CODE_LEN] {
-        &self.0
+    pub fn from_strong_bytes(bytes: [u8; RECOVERY_CODE_STRONG_LEN]) -> RecoveryCode {
+        RecoveryCode {
+            bytes,
+            len: RECOVERY_CODE_STRONG_LEN,
+        }
     }
 
-    /// 26 Crockford base32 characters in groups of five (the last of six):
-    /// `XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX`. The last character carries the code's last three bits
-    /// and two zero bits.
+    /// The code of 16 bytes (a classic code) or 32 bytes (a code of 256 bits); `None` for any
+    /// other length.
+    #[must_use]
+    pub fn from_slice(bytes: &[u8]) -> Option<RecoveryCode> {
+        if let Ok(classic) = <[u8; RECOVERY_CODE_LEN]>::try_from(bytes) {
+            return Some(RecoveryCode::from_bytes(classic));
+        }
+        let strong = <[u8; RECOVERY_CODE_STRONG_LEN]>::try_from(bytes).ok()?;
+        Some(RecoveryCode::from_strong_bytes(strong))
+    }
+
+    /// The code's bytes: 32 for a new code, 16 for a classic one.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(&[])
+    }
+
+    /// Whether this is a classic code of 128 bits, which keeps about 64 bits against a quantum
+    /// computer. A drive whose recovery code is classic should make a new one.
+    #[must_use]
+    pub fn is_classic(&self) -> bool {
+        self.len == RECOVERY_CODE_LEN
+    }
+
+    /// A new code: 52 Crockford base32 symbols in 13 groups of four (the text of
+    /// `azul_crypto::recovery_code`). A classic code: 26 symbols in groups of five (the last of
+    /// six), `XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX`, whose last character carries the code's last three
+    /// bits and two zero bits.
     #[must_use]
     pub fn to_text(&self) -> Zeroizing<String> {
+        if let Ok(strong) = <[u8; RECOVERY_CODE_STRONG_LEN]>::try_from(self.as_bytes()) {
+            return code_to_text(&strong);
+        }
         let mut symbols = Zeroizing::new(String::with_capacity(RECOVERY_CODE_CHARS));
         let mut buffer: u32 = 0;
         let mut bits: u32 = 0;
-        for &byte in &self.0 {
+        for &byte in self.as_bytes() {
             buffer = ((buffer << 8) | u32::from(byte)) & 0xFFFF;
             bits += 8;
             while bits >= 5 {
@@ -927,12 +976,27 @@ impl RecoveryCode {
     }
 
     /// The code of its text, as a person types it back: any case, with or without dashes and
-    /// spaces, `O` for 0 and `I` / `L` for 1. `None` unless it is exactly 26 characters whose
-    /// last two bits are zero.
+    /// spaces, `O` for 0 and `I` / `L` for 1. Exactly 52 symbols give a new code, exactly 26 give a
+    /// classic code (whose last two bits must be zero); `None` for anything else.
     #[must_use]
     #[deny(clippy::indexing_slicing)]
     pub fn parse(text: &str) -> Option<RecoveryCode> {
-        let mut code = RecoveryCode([0u8; RECOVERY_CODE_LEN]);
+        let symbols = text
+            .chars()
+            .filter(|c| *c != '-' && !c.is_whitespace())
+            .take(CODE_SYMBOLS + 1)
+            .count();
+        if symbols == CODE_SYMBOLS {
+            let secret = code_from_text(text).ok()?;
+            return Some(RecoveryCode::from_strong_bytes(*secret.expose()));
+        }
+        RecoveryCode::parse_classic(text)
+    }
+
+    /// The classic code (26 symbols) of `text`.
+    #[deny(clippy::indexing_slicing)]
+    fn parse_classic(text: &str) -> Option<RecoveryCode> {
+        let mut code = RecoveryCode::from_bytes([0u8; RECOVERY_CODE_LEN]);
         let mut filled = 0;
         let mut buffer: u32 = 0;
         let mut bits: u32 = 0;
@@ -950,7 +1014,7 @@ impl RecoveryCode {
             bits += 5;
             if bits >= 8 {
                 bits -= 8;
-                *code.0.get_mut(filled)? = (buffer >> bits) as u8;
+                *code.bytes.get_mut(filled)? = (buffer >> bits) as u8;
                 filled += 1;
             }
         }
@@ -965,13 +1029,16 @@ impl RecoveryCode {
 
 impl Clone for RecoveryCode {
     fn clone(&self) -> RecoveryCode {
-        RecoveryCode(self.0)
+        RecoveryCode {
+            bytes: self.bytes,
+            len: self.len,
+        }
     }
 }
 
 impl Drop for RecoveryCode {
     fn drop(&mut self) {
-        self.0.zeroize();
+        self.bytes.zeroize();
     }
 }
 
@@ -992,7 +1059,8 @@ pub struct RecoveryKdf {
 
 impl RecoveryKdf {
     /// The cost of a new recovery wrap: 256 MiB, 3 passes, 1 lane (a second or so, once per
-    /// recovery; the code itself has 128 bits, the cost is the margin).
+    /// recovery; the code itself has 256 bits, the cost is the margin). It is the floor of a new
+    /// slot in the cost registry of `azul-crypto` (`Limits::min_new_kdf_memory_kib`).
     pub const DEFAULT_MEMORY_KIB: u32 = 256 * 1024;
     pub const DEFAULT_ITERATIONS: u32 = 3;
     pub const DEFAULT_PARALLELISM: u32 = 1;
@@ -1061,28 +1129,48 @@ impl RecoveryKdf {
         }
     }
 
-    /// The root key of `code`: Argon2id over the code's 16 bytes and the salt.
+    /// The root key of `code`: Argon2id over the code's bytes (16 or 32) and the salt, through the
+    /// password-hash role of `azul-crypto`. The cost is checked against this crate's maxima and
+    /// the caps of the policy before any memory is taken, and the memory is wiped afterwards.
     fn root(&self, code: &RecoveryCode) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
         self.check()?;
-        let params = argon2::Params::new(
-            self.memory_kib,
-            self.iterations,
-            self.parallelism,
-            Some(KEY_LEN),
-        )
-        .map_err(|e| CryptoError::Unsupported(format!("Argon2id parameters: {e}")))?;
-        let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-        let mut root = Zeroizing::new([0u8; KEY_LEN]);
-        argon
-            .hash_password_into(&code.0, &self.salt, &mut root[..])
-            .map_err(|e| CryptoError::Unsupported(format!("Argon2id: {e}")))?;
-        Ok(root)
+        let cost = KdfCost {
+            memory_kib: self.memory_kib,
+            passes: self.iterations,
+            lanes: self.parallelism,
+        };
+        let policy = Policy::strongest();
+        check_cost(&policy, &cost).map_err(kdf_error)?;
+        let mut memory = KdfMemory::try_new(&cost).map_err(kdf_error)?;
+        let root = password_hash_in(&policy, code.as_bytes(), &self.salt, &cost, &mut memory);
+        memory.zeroize();
+        let root = root.map_err(kdf_error)?;
+        Ok(Zeroizing::new(*root.expose()))
     }
 }
 
-fn recovery_aad(drive: &str, kdf: &RecoveryKdf, drive_key_id: &KeyId) -> Vec<u8> {
+/// A refusal of the password-hash role as a key file error.
+fn kdf_error(e: SuiteError) -> CryptoError {
+    match e {
+        SuiteError::CostOutOfRange { .. } => CryptoError::Unsupported(format!(
+            "an Argon2id cost out of bounds or more memory than this device can give ({e})"
+        )),
+        other => damaged(format!("the recovery key derivation ({other})")),
+    }
+}
+
+fn recovery_aad(
+    kind: RecoveryWrapKind,
+    drive: &str,
+    kdf: &RecoveryKdf,
+    drive_key_id: &KeyId,
+) -> Vec<u8> {
+    let label = match kind {
+        RecoveryWrapKind::Classic => RECOVERY_AAD_LABEL,
+        RecoveryWrapKind::Strong => RECOVERY_AAD_LABEL_STRONG,
+    };
     associated_data(
-        RECOVERY_AAD_LABEL,
+        label,
         &[
             drive.as_bytes(),
             &kdf.memory_kib.to_le_bytes(),
@@ -1094,9 +1182,20 @@ fn recovery_aad(drive: &str, kdf: &RecoveryKdf, drive_key_id: &KeyId) -> Vec<u8>
     )
 }
 
+/// Which recovery code a wrap is for. The key file says it with its version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryWrapKind {
+    /// File version 1: a code of 128 bits. It is read, and no new wrap is of this kind.
+    Classic,
+    /// File version 2: a code of 256 bits, its wrapping key derived with its own context, its
+    /// associated data with its own label.
+    Strong,
+}
+
 /// The drive key sealed to the recovery code: `.azlin/keys/recovery.key`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecoveryWrap {
+    pub kind: RecoveryWrapKind,
     pub drive_key_id: KeyId,
     pub kdf: RecoveryKdf,
     pub nonce: [u8; NONCE_LEN],
@@ -1124,24 +1223,54 @@ struct RecoveryFile {
     sealed: String,
 }
 
+impl RecoveryWrapKind {
+    /// The kind of wrap a code opens.
+    #[must_use]
+    fn of_code(code: &RecoveryCode) -> RecoveryWrapKind {
+        if code.is_classic() {
+            RecoveryWrapKind::Classic
+        } else {
+            RecoveryWrapKind::Strong
+        }
+    }
+
+    fn context(self) -> &'static str {
+        match self {
+            RecoveryWrapKind::Classic => RECOVERY_WRAP_CONTEXT,
+            RecoveryWrapKind::Strong => RECOVERY_WRAP_CONTEXT_STRONG,
+        }
+    }
+
+    fn file_version(self) -> u32 {
+        match self {
+            RecoveryWrapKind::Classic => FILE_VERSION,
+            RecoveryWrapKind::Strong => FILE_VERSION_STRONG,
+        }
+    }
+}
+
 impl RecoveryWrap {
     /// `drive_key` sealed to `code` for the drive `drive`, the code's key derived with `kdf`
-    /// (its cost and salt are bound into the wrap: a lowered cost does not open it).
+    /// (its cost and salt are bound into the wrap: a lowered cost does not open it). A code of
+    /// 256 bits gives a wrap of file version 2. The only source of a classic code is a code typed
+    /// back from before 2026-12, and a wrap of this kind is flagged by [`RecoveryWrap::rotate`].
     pub fn seal(
         drive_key: &DriveKey,
         drive: &str,
         code: &RecoveryCode,
         kdf: RecoveryKdf,
     ) -> Result<RecoveryWrap, CryptoError> {
+        let kind = RecoveryWrapKind::of_code(code);
         let root = kdf.root(code)?;
-        let wrapping_key = Zeroizing::new(blake3::derive_key(RECOVERY_WRAP_CONTEXT, &root[..]));
+        let wrapping_key = blake3_derive_key(kind.context(), &root[..]);
         let drive_key_id = drive_key.id();
         let (nonce, sealed) = seal_drive_key(
             &wrapping_key,
             drive_key,
-            &recovery_aad(drive, &kdf, &drive_key_id),
+            &recovery_aad(kind, drive, &kdf, &drive_key_id),
         )?;
         Ok(RecoveryWrap {
+            kind,
             drive_key_id,
             kdf,
             nonce,
@@ -1150,17 +1279,28 @@ impl RecoveryWrap {
     }
 
     /// The drive key, opened with the recovery code. `WrongKey` for a wrong code (or another
-    /// drive).
+    /// drive), and at once, without the Argon2id run, for a code of the other length than the
+    /// wrap's.
     pub fn open(&self, drive: &str, code: &RecoveryCode) -> Result<DriveKey, CryptoError> {
+        if RecoveryWrapKind::of_code(code) != self.kind {
+            return Err(CryptoError::WrongKey);
+        }
         let root = self.kdf.root(code)?;
-        let wrapping_key = Zeroizing::new(blake3::derive_key(RECOVERY_WRAP_CONTEXT, &root[..]));
+        let wrapping_key = blake3_derive_key(self.kind.context(), &root[..]);
         open_drive_key(
             &wrapping_key,
             &self.nonce,
             &self.sealed,
-            &recovery_aad(drive, &self.kdf, &self.drive_key_id),
+            &recovery_aad(self.kind, drive, &self.kdf, &self.drive_key_id),
             &self.drive_key_id,
         )
+    }
+
+    /// Whether the wrap is of a classic code of 128 bits, so the drive should get a new recovery
+    /// code of 256 bits and a new wrap in place of this one.
+    #[must_use]
+    pub fn rotate(&self) -> bool {
+        self.kind == RecoveryWrapKind::Classic
     }
 
     /// The key file's bytes.
@@ -1168,7 +1308,7 @@ impl RecoveryWrap {
     pub fn to_bytes(&self) -> Vec<u8> {
         let file = RecoveryFile {
             format: FORMAT.to_string(),
-            version: FILE_VERSION,
+            version: self.kind.file_version(),
             kind: KIND_RECOVERY.to_string(),
             drive_key_id: self.drive_key_id.to_hex(),
             kdf: KdfFile {
@@ -1187,12 +1327,23 @@ impl RecoveryWrap {
         bytes
     }
 
-    /// The wrap of a key file; its cost must be one this build derives with.
+    /// The wrap of a key file (version 1 or 2); its cost must be one this build derives with.
     #[deny(clippy::indexing_slicing)]
     pub fn parse(bytes: &[u8]) -> Result<RecoveryWrap, CryptoError> {
         let file: RecoveryFile =
             serde_json::from_slice(bytes).map_err(|_| damaged("not a recovery key file"))?;
-        check_file(&file.format, file.version, &file.kind, KIND_RECOVERY)?;
+        check_file_versions(
+            &file.format,
+            file.version,
+            &file.kind,
+            KIND_RECOVERY,
+            &[FILE_VERSION, FILE_VERSION_STRONG],
+        )?;
+        let kind = if file.version == FILE_VERSION_STRONG {
+            RecoveryWrapKind::Strong
+        } else {
+            RecoveryWrapKind::Classic
+        };
         if file.kdf.algorithm != ARGON2ID || file.kdf.version != ARGON2_VERSION {
             return Err(CryptoError::Unsupported(format!(
                 "the key derivation {} version {}",
@@ -1208,6 +1359,7 @@ impl RecoveryWrap {
         };
         kdf.check()?;
         Ok(RecoveryWrap {
+            kind,
             drive_key_id: KeyId::from_hex(&file.drive_key_id).ok_or_else(|| field("key id"))?,
             kdf,
             nonce: hex_array(&file.nonce).ok_or_else(|| field("nonce"))?,
@@ -1500,3 +1652,7 @@ pub fn load_recovery_wrap(bucket: &dyn Drive) -> Result<RecoveryWrap, DriveError
 #[cfg(test)]
 #[path = "keys_member_test.rs"]
 mod keys_member_test;
+
+#[cfg(test)]
+#[path = "keys_recovery_test.rs"]
+mod keys_recovery_test;
