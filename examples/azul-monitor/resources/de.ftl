@@ -1,4 +1,4 @@
-# AzMonitor's words in German (src/l10n.rs): the Windows Task Manager's terms, "Sie".
+# AzMonitor's words in German (src/l10n.rs): the Windows Task Manager's terms, formal, never "du".
 
 ## The window
 
@@ -20,7 +20,7 @@ azmonitor-col-disk = Datenträger
 azmonitor-col-status = Status
 azmonitor-col-description = Beschreibung
 azmonitor-end-process = Prozess beenden
-azmonitor-select-first = Wählen Sie zuerst einen Prozess aus
+azmonitor-select-first = Zuerst einen Prozess auswählen
 azmonitor-filter = Nach Name, Benutzer oder PID filtern
 azmonitor-filter-processes = Prozesse filtern
 azmonitor-reading-system = Das System wird gelesen…
