@@ -1446,7 +1446,7 @@ pub(crate) fn free_bytes(path: &Path) -> Cap<u64> {
     let text = path.to_string_lossy().into_owned();
     match FilePath::create(text.as_str()).disk_space().into_option() {
         Some(space) => Cap::Known(space.free),
-        None => Cap::Unknown("the system did not tell the free space of this disk"),
+        None => Cap::Unknown("could not read available disk space"),
     }
 }
 
@@ -1572,7 +1572,7 @@ pub(crate) fn run_rescue(
             return Rescue {
                 folder: folder.to_path_buf(),
                 missing: vec![format!(
-                    "(the copy's record cannot be read now: {e}; nothing was copied)"
+                    "(backup record cannot be read now: {e}; copy skipped)"
                 )],
                 ..Rescue::default()
             }

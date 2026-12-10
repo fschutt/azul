@@ -392,7 +392,7 @@ fn files_section(data: &RefAny, dropped: &[azul::str::String], hovering: bool) -
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 2px; margin-top: 8px;");
     if dropped.is_empty() {
-        list = list.with_child(Dom::create_span_with_text("(nothing dropped yet)").with_css(
+        list = list.with_child(Dom::create_span_with_text("(no files dropped yet)").with_css(
             "color: system:tertiary-text; font-size: 12px;",
         ));
     } else {

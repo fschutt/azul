@@ -143,7 +143,7 @@ impl DialogsDemo {
             find: "azul".into(),
             match_case: false,
             whole_word: false,
-            status: "Nothing reported yet.".into(),
+            status: "No dialog result yet.".into(),
         }
     }
 }

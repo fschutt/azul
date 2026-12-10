@@ -197,7 +197,7 @@ pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiThe
                 "Pills - twelve tabs in a 360 px box: the row scrolls",
                 wide_pills(data, demo, theme),
             ),
-            captioned("The panel slides in from the side of the switch", panel),
+            captioned("Panel slides in from the switch side", panel),
             captioned("A ribbon on the leather", leather_ribbon(data, demo, theme)),
             captioned(
                 "A ribbon with twelve tabs in a 360 px box: its row scrolls",
@@ -214,7 +214,7 @@ pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiThe
                     .with_child(touch_header(data, demo, theme, None)),
             ),
             captioned(
-                "A vertical swipe on the panel flips to the next / previous tab",
+                "Swipe vertically on the panel to switch tabs",
                 touch_panel(data, demo, theme),
             ),
             captioned("A phone to try it on", phone_row(data, demo, theme)),
@@ -337,11 +337,11 @@ pub(crate) fn phone_strip(
 
 /// The lines of the sheet under the ribbon.
 const SHEET_LINES: [&str; 5] = [
-    "The tab row above takes the place of the clock and the battery and slides around the camera.",
-    "Drag it sideways to reach a tab that is out of view; the selected tab comes into view by itself.",
-    "A vertical swipe on the groups, or on the page under them, flips to the next or the previous tab.",
-    "The sheet is what a word processor shows under its ribbon: a white page on the desk.",
-    "Turn the phone and the tab row finds its lanes around the camera again.",
+    "The tab bar shares the top area and routes around the camera cutout.",
+    "Drag sideways to bring hidden tabs into view; the active tab scrolls into view automatically.",
+    "Swipe vertically on the ribbon groups or below to switch tabs.",
+    "This page previews the document area shown below a ribbon.",
+    "Rotating the device adjusts the tab lanes around the camera cutout.",
 ];
 
 /// A document under the ribbon, the way AzWriter shows one: a white sheet on the desk with a title and a few

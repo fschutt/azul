@@ -37,7 +37,7 @@ pub fn sample_project(id: String) -> Project {
     let mut p = Project::create(id, String::from("Sample cut"), WIDTH, HEIGHT, FPS);
     let blue = p.add_media(MediaItem::generated(CLIPS[0].0, CLIPS[0].1.clone(), CLIPS[0].2, CLIP_WIDTH, CLIP_HEIGHT));
     let orange = p.add_media(MediaItem::generated(CLIPS[1].0, CLIPS[1].1.clone(), CLIPS[1].2, CLIP_WIDTH, CLIP_HEIGHT));
-    let bars = p.add_media(MediaItem::generated("Colour bars", Pattern::Bars, 250, WIDTH, HEIGHT));
+    let bars = p.add_media(MediaItem::generated("Color bars", Pattern::Bars, 250, WIDTH, HEIGHT));
     let title = p.add_media(MediaItem::generated(
         "Title matte",
         Pattern::Matte { rgb: [30, 30, 40] },
