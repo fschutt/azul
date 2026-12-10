@@ -18389,6 +18389,22 @@ impl LayoutWindow {
         is_node_contenteditable_inherited(&layout_result.styled_dom, node_id)
     }
 
+    /// Whether the node that holds the primary focus takes text: it, or an ancestor, is `contenteditable`. No focus is not
+    /// editable.
+    #[must_use]
+    pub fn focus_is_editable(&self) -> bool {
+        self.focus_manager
+            .get_focused_node()
+            .copied()
+            .and_then(|focus| {
+                focus
+                    .node
+                    .into_crate_internal()
+                    .map(|node| self.is_node_contenteditable_inherited_internal(focus.dom, node))
+            })
+            .unwrap_or(false)
+    }
+
     /// Whether `node_id` is `ancestor` itself or lives anywhere below it.
     ///
     /// Walks parents rather than descending, so the cost is the node's depth

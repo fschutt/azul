@@ -68,7 +68,7 @@ bash scripts/ci/e2e_job.sh "$platform" AzMeet -
 echo "=== STEP e2e_job (session call, $platform): exit $?"
 
 # 4b. the engine's own test of the keyboard that goes down with the field it was up for (dll/src/desktop/shell2/headless/tests/)
-cargo test -p azul-dll --lib --features build-dll -- a_field_that_goes_with_a_rebuild a_rebuild_that_keeps_the_field > "$out/engine-keyboard-tests.txt" 2>&1
+cargo test -p azul-dll --lib --features build-dll -- a_field_that_a_rebuild a_focus_that_a_rebuild a_rebuild_that_keeps_the_field > "$out/engine-keyboard-tests.txt" 2>&1
 echo "=== STEP engine keyboard tests: exit $?"
 grep -E "^test |^test result|panicked|^error" "$out/engine-keyboard-tests.txt" | head -12
 
