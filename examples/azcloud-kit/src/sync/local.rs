@@ -26,6 +26,7 @@ use std::{
 };
 
 use azul_appkit_config::azlin_config::is_synced;
+use azul_crypto::hash::{blake3_256, Blake3Hasher};
 use azul_storage::beneath::{self, BeneathError, FileId, Fingerprint, Kind, Stat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -39,6 +40,7 @@ use super::{
 };
 use crate::{
     error::{fail, CloudResult, Context},
+    period::hex,
     state::{read_json, write_json},
 };
 
@@ -312,9 +314,7 @@ impl LocalIndex {
 #[must_use]
 pub fn index_path(sync_dir: &Path, bucket: &str, prefix: &str, root: &Path) -> PathBuf {
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
-    let id = blake3::hash(format!("{bucket}\n{prefix}\n{}", root.display()).as_bytes())
-        .to_hex()
-        .to_string();
+    let id = hex(&blake3_256(format!("{bucket}\n{prefix}\n{}", root.display()).as_bytes()));
     sync_dir.join(format!("{}.json", &id[..16]))
 }
 
@@ -842,7 +842,7 @@ pub fn is_executable(meta: &fs::Metadata) -> bool {
 /// When it cannot be read.
 pub fn hash_file(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = Blake3Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -851,13 +851,13 @@ pub fn hash_file(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher.finalize().to_hex().to_string())
+    Ok(hex(&hasher.snapshot()))
 }
 
 /// The BLAKE3 of `bytes`, lowercase hex.
 #[must_use]
 pub fn hash_bytes(bytes: &[u8]) -> String {
-    blake3::hash(bytes).to_hex().to_string()
+    hex(&blake3_256(bytes))
 }
 
 /// `v` with every object's keys in order (whatever map serde_json is built
@@ -1605,7 +1605,7 @@ fn hash_checked(dir: &beneath::Dir, name: &str, st: &Stat) -> Result<Option<(Str
     let Some((mut file, at)) = open_checked(dir, name, st)? else {
         return Ok(None);
     };
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = Blake3Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file.read(&mut buf).map_err(|e| read_failed(&e))?;
@@ -1615,7 +1615,7 @@ fn hash_checked(dir: &beneath::Dir, name: &str, st: &Stat) -> Result<Option<(Str
         hasher.update(&buf[..n]);
     }
     still_same(&file, &at)?;
-    Ok(Some((hasher.finalize().to_hex().to_string(), at)))
+    Ok(Some((hex(&hasher.snapshot()), at)))
 }
 
 /// The `lstat` of the file of `key` under `root` now, reached without a link; `Ok(None)` when

@@ -987,7 +987,7 @@ mod in_drive {
         /// The vault of `drive`.
         #[must_use]
         pub fn new(drive: &UnlockedDrive) -> DriveVault {
-            let derived = blake3::derive_key("azlin period vault v1", drive.drive_id.as_bytes());
+            let derived = azul_crypto::kdf::blake3_derive_key("azlin period vault v1", drive.drive_id.as_bytes());
             let mut id = [0_u8; 16];
             id.copy_from_slice(&derived[..16]);
             DriveVault {

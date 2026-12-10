@@ -34,18 +34,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azul_crypto::hash::{blake3_256, hash_parts, HashAlg};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use num_bigint_dig::ModInverse;
 use rsa::{
-    pkcs1::DecodeRsaPublicKey,
-    pkcs8::DecodePublicKey,
-    pss::{Signature, VerifyingKey},
-    signature::Verifier,
-    traits::PublicKeyParts,
-    BigUint, RsaPublicKey,
+    pkcs1::DecodeRsaPublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts, BigUint,
+    RsaPublicKey,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha384};
 
 use azlin_contract::{DeadlineKind, IssueRefusal, IssueSchedule, RedeemRefusal, REMIND_BEFORE_DAYS};
 
@@ -307,20 +303,43 @@ impl Issuer {
                 self.key_id()
             ))
         };
-        let mut prepared = STANDARD
+        let randomizer = STANDARD
             .decode(token.randomizer.trim())
             .map_err(|_| refused())?;
-        if prepared.len() != RANDOMIZER_BYTES {
+        if randomizer.len() != RANDOMIZER_BYTES {
             return Err(refused());
         }
-        prepared.extend_from_slice(token.message().as_bytes());
         let signature = STANDARD
             .decode(token.signature.trim())
             .map_err(|_| refused())?;
-        let signature = Signature::try_from(signature.as_slice()).map_err(|_| refused())?;
-        VerifyingKey::<Sha384>::new(self.key.clone())
-            .verify(&prepared, &signature)
-            .map_err(|_| refused())
+        let m_hash = prepared_hash(&randomizer, &token.message());
+        if self.pss_verifies(&m_hash, &signature) {
+            Ok(())
+        } else {
+            Err(refused())
+        }
+    }
+
+    /// RSASSA-PSS-VERIFY (RFC 8017 section 8.1.2) of `signature` over the hash `m_hash`, with
+    /// SHA-384 and a salt of 48 bytes. The salt is the last 48 bytes of the unmasked data block.
+    /// The check encodes `m_hash` again with that salt: the one encoded message this hash and
+    /// salt allow. Every other layout (the trailer, the zero bits, the padding, the marker, the
+    /// hash) differs from it.
+    fn pss_verifies(&self, m_hash: &[u8], signature: &[u8]) -> bool {
+        let n = self.key.n();
+        if signature.len() != self.key.size() {
+            return false;
+        }
+        let signature = BigUint::from_bytes_be(signature);
+        if signature >= *n {
+            return false;
+        }
+        let em_bits = n.bits() - 1;
+        let em = pad(&signature.modpow(self.key.e(), n), em_bits.div_ceil(8));
+        let Some(salt) = pss_salt(&em, em_bits) else {
+            return false;
+        };
+        emsa_pss_encode(m_hash, em_bits, &salt).is_ok_and(|expected| expected == em)
     }
 }
 
@@ -607,7 +626,7 @@ impl IssueRequest {
     #[must_use]
     pub fn id(&self) -> String {
         let what = format!("{}\n{}\n{}", self.checkout_id, self.key_id, self.messages().join(","));
-        hex(blake3::hash(what.as_bytes()).as_bytes())
+        hex(&blake3_256(what.as_bytes()))
     }
 
     /// The issuer key the messages are blinded for (`<tier>/<year>`).
@@ -1382,7 +1401,7 @@ pub fn redeem_voucher_on_drive(
     drive_id: &str,
     code: &str,
 ) -> CloudResult<Result<crate::token::VoucherRedeemed, TokenError>> {
-    let named = hex(&blake3::hash(code.trim().as_bytes()).as_bytes()[..8]);
+    let named = hex(&blake3_256(code.trim().as_bytes())[..8]);
     shared.with_drive_token(drive_id, |token| {
         shared.outbox().send(
             azlin_contract::IdempotentScope::Voucher,
@@ -1447,7 +1466,7 @@ pub fn redeem_voucher_for_new_drive(
 ) -> Result<VoucherAnswer, TokenError> {
     let named = format!(
         "{} {}",
-        hex(&blake3::hash(code.trim().as_bytes()).as_bytes()[..8]),
+        hex(&blake3_256(code.trim().as_bytes())[..8]),
         tier.trim()
     );
     let call = shared
@@ -2014,14 +2033,19 @@ fn issue_for(
 
 // ==== RFC 9474 / RFC 8017 pieces ====
 
+/// SHA-384 of the parts, one after the other (the hash role of azul-crypto).
+fn sha384_parts(parts: &[&[u8]]) -> [u8; HASH_BYTES] {
+    let digest = hash_parts(HashAlg::Sha384, parts).bytes;
+    let mut hash = [0_u8; HASH_BYTES];
+    for (slot, byte) in hash.iter_mut().zip(digest.iter()) {
+        *slot = *byte;
+    }
+    hash
+}
+
 /// SHA-384 of the prepared message: the randomizer, then the message.
 fn prepared_hash(randomizer: &[u8], message: &str) -> [u8; HASH_BYTES] {
-    let mut hasher = Sha384::new();
-    hasher.update(randomizer);
-    hasher.update(message.as_bytes());
-    let mut hash = [0_u8; HASH_BYTES];
-    hash.copy_from_slice(&hasher.finalize());
-    hash
+    sha384_parts(&[randomizer, message.as_bytes()])
 }
 
 /// MGF1 with SHA-384: `len` bytes of mask from `seed`.
@@ -2029,10 +2053,8 @@ fn mgf1(seed: &[u8], len: usize) -> Vec<u8> {
     let mut mask = Vec::with_capacity(len + HASH_BYTES);
     let mut counter: u32 = 0;
     while mask.len() < len {
-        let mut hasher = Sha384::new();
-        hasher.update(seed);
-        hasher.update(counter.to_be_bytes());
-        mask.extend_from_slice(&hasher.finalize());
+        let counter_bytes = counter.to_be_bytes();
+        mask.extend_from_slice(&sha384_parts(&[seed, &counter_bytes[..]]));
         counter += 1;
     }
     mask.truncate(len);
@@ -2047,11 +2069,8 @@ fn emsa_pss_encode(m_hash: &[u8], em_bits: usize, salt: &[u8]) -> Result<Vec<u8>
             "the issuer key is too short for a period token",
         )));
     }
-    let mut hasher = Sha384::new();
-    hasher.update([0_u8; 8]);
-    hasher.update(m_hash);
-    hasher.update(salt);
-    let h = hasher.finalize();
+    let zeros = [0_u8; 8];
+    let h = sha384_parts(&[&zeros[..], m_hash, salt]);
     let db_len = em_len - HASH_BYTES - 1;
     let mut em = vec![0_u8; db_len];
     em[db_len - salt.len() - 1] = 0x01;
@@ -2063,6 +2082,24 @@ fn emsa_pss_encode(m_hash: &[u8], em_bits: usize, salt: &[u8]) -> Result<Vec<u8>
     em.extend_from_slice(&h);
     em.push(0xbc);
     Ok(em)
+}
+
+/// The salt of the encoded message `em` of `em_bits` bits: the last [`HASH_BYTES`] bytes of its
+/// data block once the mask is taken off. `None` for a message that cannot be one (a wrong
+/// length, no trailer byte).
+fn pss_salt(em: &[u8], em_bits: usize) -> Option<Vec<u8>> {
+    let em_len = em_bits.div_ceil(8);
+    if em.len() != em_len || em_len < 2 * HASH_BYTES + 2 || em.last() != Some(&0xbc) {
+        return None;
+    }
+    let db_len = em_len - HASH_BYTES - 1;
+    let (masked, rest) = em.split_at(db_len);
+    let h = rest.get(..HASH_BYTES)?;
+    let mut block = masked.to_vec();
+    for (byte, mask) in block.iter_mut().zip(mgf1(h, db_len)) {
+        *byte ^= mask;
+    }
+    block.get(db_len - HASH_BYTES..).map(<[u8]>::to_vec)
 }
 
 /// `a^-1 mod n`, when `a` and `n` are coprime.

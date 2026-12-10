@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 124] = [
+pub static ALLOWED: [Allow; 113] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -20,18 +20,7 @@ pub static ALLOWED: [Allow; 124] = [
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:rsa", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:sha2", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:x25519_dalek", 1, "CRYPTO-22: the claim seal of a paid checkout; moves to seal_to, suite 3"),
-    Allow::exactly("examples/azcloud-kit/src/period.rs", "blake3", 3, "CRYPTO-62: blind-signed period tokens and the cash codes; move to the sign and mac roles"),
-    Allow::exactly("examples/azcloud-kit/src/period.rs", "rsa", 1, "CRYPTO-62: blind-signed period tokens and the cash codes; move to the sign and mac roles"),
-    Allow::exactly("examples/azcloud-kit/src/period.rs", "sha2", 1, "CRYPTO-62: blind-signed period tokens and the cash codes; move to the sign and mac roles"),
-    Allow::exactly("examples/azcloud-kit/src/sync/consent.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azcloud-kit/src/sync/folder_remote.rs", "blake3", 4, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azcloud-kit/src/sync/folder_remote.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azcloud-kit/src/sync/local.rs", "blake3", 4, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azcloud-kit/src/sync/mod.rs", "blake3", 4, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azcloud-kit/src/sync/named.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azcloud-kit/src/sync/remote.rs", "blake3", 2, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azcloud-kit/src/sync/session.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azcloud-kit/src/vault.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
+    Allow::exactly("examples/azcloud-kit/src/period.rs", "rsa", 1, "CRYPTO-62: class D, final. RFC 9474 fixes blind RSA for the period tokens, and no post-quantum blind signature is standardised. The hashes of the check are the hash role."),
     Allow::exactly("examples/azlin-creds/Cargo.toml", "dep:blake3", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-creds/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
