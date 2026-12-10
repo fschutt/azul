@@ -287,13 +287,28 @@ pub fn serve_tls_group_only(
     cert: ServerCert,
     code: u16,
 ) -> (u16, mpsc::Receiver<Seen>, mpsc::Receiver<u16>, mpsc::Receiver<bool>) {
+    serve_tls_group_only_with(cert, code, Protocol::Http)
+}
+
+/// [`serve_tls_group_only`] for a server that drives `protocol` around the handshake (an IMAP or
+/// SMTP greeting, an SMTP STARTTLS upgrade).
+///
+/// # Panics
+///
+/// As [`serve_tls_group_only`].
+#[must_use]
+pub fn serve_tls_group_only_with(
+    cert: ServerCert,
+    code: u16,
+    protocol: Protocol,
+) -> (u16, mpsc::Receiver<Seen>, mpsc::Receiver<u16>, mpsc::Receiver<bool>) {
     let mut provider = rustls_rustcrypto::provider_hybrid();
     provider.kx_groups.retain(|group| u16::from(group.name()) == code);
     assert!(!provider.kx_groups.is_empty(), "the provider has no group {code:#06x}");
     let (code_sender, code_receiver) = mpsc::channel();
     let (flag_sender, flag_receiver) = mpsc::channel();
     let reports = Reports { groups: Some(code_sender), retries: Some(flag_sender) };
-    let (port, saw) = serve(cert, Protocol::Http, provider, reports);
+    let (port, saw) = serve(cert, protocol, provider, reports);
     (port, saw, code_receiver, flag_receiver)
 }
 
