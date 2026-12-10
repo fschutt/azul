@@ -681,7 +681,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
 /// The Android entry: the loaded library's constructor starts the app (the other phone apps do the same). An iPhone
 /// starts the binary, whose `main` calls [`start`].
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start();
 }
