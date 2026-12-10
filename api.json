@@ -10974,7 +10974,9 @@
             "sync": {
                 "doc": [
                     "The Sync SDK as a library of its own: a service, its spaces, files and synced folders, without a window.",
-                    "The functions of the module `storage` are in it with the same `Az` names as in the main library."
+                    "The functions of the module `storage` are in it with the same `Az` names as in the main library.",
+                    "It is the client library. It is not the Rust crate `azlin-sync` of the service, which keeps space heads and append logs.",
+                    "The two are told apart by their kind: the library is a cdylib and a staticlib named azlin_sync, the crate is an rlib."
                 ],
                 "library": "azlin_sync",
                 "modules": [

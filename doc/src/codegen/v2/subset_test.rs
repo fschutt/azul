@@ -34,6 +34,7 @@ fn type_names(ir: &CodegenIR) -> BTreeSet<String> {
         .chain(ir.enums.iter().map(|e| e.name.clone()))
         .chain(ir.type_aliases.iter().map(|a| a.name.clone()))
         .chain(ir.callback_typedefs.iter().map(|c| c.name.clone()))
+        .chain(ir.type_to_module.keys().cloned())
         .collect()
 }
 

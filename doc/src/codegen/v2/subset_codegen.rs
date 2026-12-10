@@ -16,11 +16,11 @@ use super::{build_ir_from_api, CodeGenerator, CodegenConfig, PythonConfig};
 use crate::api::ApiData;
 
 /// The groups of output a subset run knows, in the order they are written.
-pub const GROUPS: &[&str] = &["c", "rust", "python"];
+pub static GROUPS: &[&str] = &["c", "rust", "python"];
 
 /// The imports of `dll_api_internal.rs` that name types of the GUI crates. A subset holds none of those types (the leak guard), so the
 /// subset's file does not import them.
-const GUI_IMPORT_MARKERS: &[&str] = &["azul_layout::", "azul_core::icon::", "azul_core::prop_cache::", "azul_core::gl::"];
+static GUI_IMPORT_MARKERS: &[&str] = &["azul_layout::", "azul_core::icon::", "azul_core::prop_cache::", "azul_core::gl::"];
 
 /// What `codegen --subset` was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]

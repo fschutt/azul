@@ -44,14 +44,14 @@ use super::module_plan::{base_type_name, type_refs, ModulePlan};
 use crate::api::SubsetData;
 
 /// The modules of the GUI. A subset never reaches one of them, not even through a base type.
-pub const GUI_MODULES: &[&str] = &["window", "dom", "css", "gl", "widgets", "app"];
+pub static GUI_MODULES: &[&str] = &["window", "dom", "css", "gl", "widgets", "app"];
 
 /// The crates that define GUI types, or types of the host. A subset's closure holds only types of `azul_css`, `azul_core` and of its own
 /// engine crate.
-pub const FORBIDDEN_CRATES: &[&str] = &["azul_layout", "azul_dll"];
+pub static FORBIDDEN_CRATES: &[&str] = &["azul_layout", "azul_dll"];
 
 /// The names of a subset's library that the main library owns.
-pub const RESERVED_LIBRARIES: &[&str] = &["azul"];
+pub static RESERVED_LIBRARIES: &[&str] = &["azul"];
 
 /// Why a type is a leak.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +263,10 @@ impl<'a> Walk<'a> {
         }
         for c in &ir.callback_typedefs {
             add(&c.name, &c.module, c.external_path.as_deref(), TypeCategory::CallbackTypedef, true);
+        }
+        // a class that api.json lists with functions only (no fields, no variants) is no struct or enum of the IR, but its functions are in it
+        for (name, module) in &ir.type_to_module {
+            add(name, module, ir.type_to_external.get(name).map(String::as_str), TypeCategory::Regular, false);
         }
         let mut functions: BTreeMap<&str, Vec<&FunctionDef>> = BTreeMap::new();
         for f in &ir.functions {
