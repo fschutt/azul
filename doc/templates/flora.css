@@ -1266,11 +1266,30 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .hero .hero-subtitle { color: var(--fl-band-soft); }
 
-/* The terminal or the picture beside the title of a product page (/ci, /pages): the second column on
-   a desktop, under the words on a phone. */
-.hero .hero-terminal,
-.hero .hero-diagram { min-width: 0; order: 2; }
-.hero .hero-diagram { width: 100%; max-width: 460px; justify-self: end; }
+/* What the top band of a product page held before its picture (the terminal of /ci, the diagram of /pages, the price box of /sdk)
+   is the first block under the band. The diagram keeps the ink of the band on a panel in the color of the band. */
+.pf-hero-media { padding: 56px 0 8px; }
+.pf-hero-media .container { display: flex; justify-content: center; }
+.pf-media-terminal { width: 100%; max-width: 720px; min-width: 0; }
+.pf-media-title {
+    margin: 0 0 8px;
+    font-family: var(--font-caps);
+    font-size: 15px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.06em;
+    color: var(--fl-ink2);
+}
+.pf-media-diagram {
+    width: 100%;
+    max-width: 520px;
+    min-width: 0;
+    padding: 28px 24px;
+    background: var(--fl-band);
+    color: var(--fl-band-ink);
+    border-radius: var(--fl-r2);
+    box-shadow: var(--fl-shadow-3);
+}
 /* The hero picture of ShareDot Pages (docgen::sharedot_hero): text and lines in the ink of the band, so both themes follow. */
 .pages-hero-svg{display:block;width:100%;height:auto}
 .pages-hero-svg text{font-family:var(--font-sans,Georgia,serif);font-size:14.5px;fill:var(--fl-band-ink,#ECEEF4)}
@@ -4424,4 +4443,120 @@ html[data-tile="rauten"] .hero::before {
     background-size: 62px 62px, 140px 140px;
     background-repeat: repeat, repeat;
     opacity: 0.7;
+}
+
+/* ==========================================================================
+   THE HERO PICTURE AND THE CLOSING BAND
+
+   The picture in the top band of a product page is one image of a desktop
+   window and a phone in front of it. The corners of the windows are cut in
+   the file, so the shadow follows them: a filter, not a box. The picture is
+   the second column beside the words on a desktop and stands under them on
+   a phone.
+
+   The closing band is the top band said once more, flatter: one short line
+   and the buttons of the top band. It has no picture. It ends the page above
+   the footer, in the colour of the band.
+   ========================================================================== */
+.hero .hero-devices {
+    margin: 0;
+    min-width: 0;
+    order: 2;
+    width: 100%;
+    max-width: 640px;
+    justify-self: end;
+}
+.hero-devices-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    filter: drop-shadow(0 14px 22px rgba(0, 0, 0, 0.34)) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28));
+}
+@media (max-width: 768px) {
+    .hero .hero-devices { justify-self: center; max-width: 480px; }
+}
+
+.cta-band {
+    position: relative;
+    padding: 64px 0 68px;
+    background: var(--fl-band);
+    color: var(--fl-band-ink);
+    text-align: center;
+    border-top: 1px solid rgba(0, 0, 0, 0.5);
+}
+/* the metal rule on the top edge: the band closes the page as the other band opens it */
+.cta-band::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 2px;
+    background: var(--fl-rule-metal-bg);
+    pointer-events: none;
+}
+.cta-band .container { position: relative; z-index: 1; }
+.cta-band h2 {
+    font-family: var(--font-display);
+    font-size: 32px;
+    font-weight: 500;
+    line-height: 1.12;
+    letter-spacing: 0.01em;
+    color: var(--fl-band-ink);
+    margin: 0 0 28px;
+}
+.cta-band-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 16px;
+    margin: 0;
+}
+/* a blue stone on a blue band needs the metal edge (as in the top band) */
+.cta-band .btn-primary {
+    border-color: transparent;
+    background:
+        var(--fl-gem) padding-box,
+        var(--fl-rolled) border-box;
+}
+/* the links of the server tools: a plain row under the buttons, the same list as the footer */
+.cta-band-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: center;
+    gap: 6px 20px;
+    margin: 32px 0 0;
+    color: var(--fl-band-soft);
+}
+.cta-band-tools-label {
+    font-family: var(--font-caps);
+    font-size: 15px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.06em;
+}
+.cta-band-tools ul {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px 20px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+/* the same light link as the links of the top band */
+.cta-band-tools a,
+.cta-band-tools a:visited {
+    color: #DCCFA4;
+    text-decoration: underline;
+    text-decoration-color: rgba(220, 207, 164, 0.5);
+    text-underline-offset: 0.18em;
+}
+.cta-band-tools a:hover { color: #F2ECD6; }
+@media (max-width: 600px) {
+    .cta-band { padding: 44px 0 48px; }
+    .cta-band h2 { font-size: 22px; margin-bottom: 22px; }
+    .cta-band-actions { flex-direction: column; align-items: stretch; gap: 12px; }
+    .cta-band-actions .btn { display: block; box-sizing: border-box; width: 100%; text-align: center; }
 }

@@ -234,6 +234,17 @@ fn what_the_sync_sdk_is_stands_directly_under_the_headline_and_not_in_a_later_se
 }
 
 #[test]
+fn the_pages_of_the_sdk_and_of_the_storage_server_end_their_main_part_with_the_marker_of_the_closing_band() {
+    let map = SiteMap::embedded();
+    let pages = extend(Vec::new(), &map, &installation()).unwrap();
+    for id in [SDK_PRODUCT, SERVER_PRODUCT] {
+        let path = map.product(id).unwrap().pages().next().unwrap().path();
+        let html = &pages.iter().find(|(p, _)| p == path.trim_matches('/')).unwrap().1;
+        crate::docgen::closing_band::closing_band_test::assert_ends_with_the_marker(html, id);
+    }
+}
+
+#[test]
 fn the_page_of_the_sdk_has_the_title_the_sentences_and_the_documentation_button_in_that_order_and_no_web_link() {
     let installation = installation();
     let map = SiteMap::embedded();
@@ -250,7 +261,7 @@ fn the_page_of_the_sdk_has_the_title_the_sentences_and_the_documentation_button_
 }
 
 #[test]
-fn the_sdk_hero_shows_the_plans_of_storage_azlin_io_two_big_sizes_and_the_link_and_tape_only_in_the_note() {
+fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_first_block_under_the_hero_two_big_sizes_and_the_link_and_tape_only_in_the_note() {
     let installation = installation();
     let map = SiteMap::embedded();
     let pages = extend(Vec::new(), &map, &installation).unwrap();
@@ -263,10 +274,17 @@ fn the_sdk_hero_shows_the_plans_of_storage_azlin_io_two_big_sizes_and_the_link_a
 
     let from = html.find("<section class=\"hero\"").expect("the hero");
     let hero = &html[from..from + html[from..].find("</section>").unwrap()];
-    let box_at = hero.find("class=\"sdk-price-box\"").expect("pricing box in hero");
-    assert!(hero.find(">Documentation</a>").unwrap() < box_at, "pricing box stands in the right column after hero-content");
+    // the band has the picture of the product, and the plans are the first block under it
+    assert!(!hero.contains("sdk-price-box"), "the pricing box is not in the band: {hero}");
+    assert!(hero.contains("<!-- HERO_PICTURE sdk -->"), "{hero}");
+    let band_end = from + hero.len();
+    let block_from = html.find("<section class=\"pf-hero-media\">").expect("the first block under the band");
+    assert!(band_end < block_from, "the block comes after the band");
+    assert!(block_from < first_use_case_at(html), "and before the blocks of the page");
+    let block = &html[block_from..block_from + html[block_from..].find("</section>").unwrap()];
+    let box_at = block.find("class=\"sdk-price-box\"").expect("pricing box in the block");
 
-    let price_box = &hero[box_at..];
+    let price_box = &block[box_at..];
     assert!(price_box.contains("storage.azlin.io"), "{price_box}");
     // The ladder of the storage server, by the month only: eight plans, each size once.
     let ladder = [
@@ -310,7 +328,7 @@ fn the_sdk_hero_shows_the_plans_of_storage_azlin_io_two_big_sizes_and_the_link_a
         assert!(!lower.contains(word), "the box says nothing about `{word}`: {price_box}");
     }
     assert!(!price_box.contains("just uses"), "the box has no line about what the Sync SDK uses: {price_box}");
-    for rule in [".sdk-price-box {", ".sdk-price-grid {", ".sdk-price-off {", ".hero .sdk-price-box {"] {
+    for rule in [".sdk-price-box {", ".sdk-price-grid {", ".sdk-price-off {"] {
         assert!(CSS.contains(rule), "storage-pages.css is missing `{rule}`");
     }
 }

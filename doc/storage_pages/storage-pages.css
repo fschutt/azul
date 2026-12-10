@@ -1,11 +1,8 @@
-/* The Storage Server and Sync SDK pages: the picture or pricing card beside the title, the sample
+/* The Storage Server and Sync SDK pages: the pricing card under the title, the sample
    output of a command, and the word on a button whose file is not published yet. The buttons are
    the house's own (.btn). The blocks, the pictures and the command columns are the product page's
-   own. Colors come from the tokens of flora.css, so both themes follow. */
-
-/* The picture of AzCtl beside the title is a little wider than the hero picture of the home page, so
-   the words of the screen can be read. */
-.sp-hero-picture { max-width: 580px; }
+   own. The picture in the top band is the hero picture of flora.css. Colors come from the tokens of
+   flora.css, so both themes follow. */
 
 /* The sample output of a command stands under its rows, in the dark panel of the commands. */
 .code-panel .command-output {
@@ -33,7 +30,7 @@
     min-width: 0;
     width: 100%;
     max-width: 560px;
-    justify-self: end;
+    margin: 0 auto;
     background-color: var(--fl-sur);
     background-image: var(--fl-grain);
     color: var(--fl-ink);
@@ -127,15 +124,6 @@
 
 @media (max-width: 980px) and (min-width: 769px) {
     .sdk-price-grid { grid-template-columns: minmax(0, 1fr); }
-}
-
-@media (max-width: 768px) {
-    /* flora.css gives .hero .hero-content order: 2 on mobile; order: 3 keeps the pricing card below the headline. */
-    .hero .sdk-price-box {
-        order: 3;
-        justify-self: stretch;
-        max-width: none;
-    }
 }
 
 @media (max-width: 480px) {

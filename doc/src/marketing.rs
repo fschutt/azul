@@ -188,20 +188,7 @@ pub fn write_site(
     // Animated foam decoration for the landing hero (copied from the
     // erp-site design; that repo ships no hero video, so only the SVG).
     fs::copy(templates_dir.join("foam.svg"), root_dir.join("foam.svg"))?;
-    // Native AzWriter window (the document editor in
-    // examples/azul-writer, KDE Plasma Wayland, cropped to the window)
-    // shown above the foam blob in the marketing hero.
-    // Optional so a missing capture never breaks a deploy.
-    match fs::copy(
-        templates_dir.join("azwriter-hero.png"),
-        root_dir.join("azwriter-hero.png"),
-    ) {
-        Ok(_) => {}
-        Err(e) => eprintln!(
-            "  [WARN] azwriter-hero.png missing, hero shows foam only: {}",
-            e
-        ),
-    }
+    // The hero of the front page is a picture of the run of the screenshots (docgen/hero_devices.rs), no file of the templates.
     // Landing-only stylesheet for the /ui docs index (debug mode links
     // it externally; production inlines it — see get_landing_head_tags).
     fs::copy(
@@ -314,6 +301,8 @@ pub fn write_site(
     // has none and the pages leave the pictures out. CI sets the switch of the tool's
     // settings (`require_site_screens`), and then a missing or unfit folder fails the build.
     docgen::site_screens::publish(project_root, root_dir, settings.require_site_screens)?;
+    // The hero pictures of the products ride in the same artifact (doc/target/site-screens/heroes). They are copied to /heroes/.
+    docgen::hero_devices::publish(project_root, root_dir, settings.require_site_screens)?;
     // Properly sized fallback placeholders for scenes that have no screenshot yet.
     for (path, svg) in docgen::apps::placeholder_files() {
         let dest = root_dir.join(path);
