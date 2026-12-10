@@ -76,6 +76,9 @@ echo "=== STEP e2e_job (session call, $platform): exit $?"
 cargo test -p azul-dll --lib --features build-dll -- a_field_that_a_rebuild a_focus_that_a_rebuild a_focus_that_an_app a_rebuild_that_keeps_the_field > "$out/engine-keyboard-tests.txt" 2>&1
 echo "=== STEP engine keyboard tests: exit $?"
 grep -E "^test |^test result|panicked|^error" "$out/engine-keyboard-tests.txt" | head -12
+cargo test -p azul-layout --lib -- the_end_of_an_editing_session the_last_soft_keyboard_request > "$out/layout-keyboard-tests.txt" 2>&1
+echo "=== STEP layout keyboard tests: exit $?"
+grep -E "^test |^test result|panicked|^error" "$out/layout-keyboard-tests.txt" | head -8
 
 # 4c. the landing gates of what this branch touches (PHONE_GATE=1): the engine's clippy as the CI's lint job runs it, and the app's own
 if [ -n "${PHONE_GATE:-}" ]; then
