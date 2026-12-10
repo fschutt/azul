@@ -55,6 +55,7 @@
 //! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
 //! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
 //! | [`rep_dmarc`] | the DMARC aggregate reports: one report read from its XML, the sum by sending address, the findings |
+//! | [`rep_dmarc_server`] | the DMARC reports that the mail server has read itself: the script that asks for them and the reader of what the tool prints |
 //! | [`rep_dnsbl`] | the block lists (Spamhaus ZEN and DBL, SpamCop, Barracuda) asked by DNS with each list's test entry first, and what the return codes mean |
 //! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
 //! | [`runner_settings`] | those decisions as a signed settings document, and the check a runner makes of a job against it |
@@ -115,6 +116,7 @@ pub mod record;
 pub mod registrar;
 pub mod registrar_epik;
 pub mod rep_dmarc;
+pub mod rep_dmarc_server;
 pub mod rep_dnsbl;
 pub mod reputation;
 pub mod runner_settings;

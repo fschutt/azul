@@ -4,9 +4,9 @@
 //! passed. This module reads the XML and sums it up by sending address.
 //!
 //! What is here: the reader of one report ([`parse_report`]), the sum ([`summarise`]) and the
-//! findings ([`findings`]). What is not here: taking the reports out of the mailbox (the mail,
-//! the attachment, `gzip` or `zip`). That is the mail source of the monitoring ledger (WS-30d) and
-//! needs the real Stalwart mailbox layout.
+//! findings ([`findings`]). What is not here: taking the reports out of the server. Stalwart reads
+//! the reports itself and keeps them as objects; [`crate::rep_dmarc_server`] asks for them over SSH
+//! and gives the reports of this module.
 //!
 //! The reader is a plain scanner, not an XML parser: it follows no entity, no DOCTYPE and no
 //! include, so a report cannot make it read a file or grow. A report over [`MAX_REPORT_BYTES`] or
