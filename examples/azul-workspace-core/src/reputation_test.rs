@@ -6,10 +6,6 @@ use crate::{
     rep_dnsbl::DNSBLS,
 };
 
-fn limits() -> Limits {
-    Limits::default()
-}
-
 fn rows(state: State) -> Vec<Expected> {
     let spec = MailSpec {
         domain: "example.org".to_string(),
