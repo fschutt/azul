@@ -5417,6 +5417,33 @@ fn reference_frame_in_the_way(
         || reaches(new, values.new, &|key, built| values.new_matrix(key, built))
 }
 
+/// Whether a clip that did not move with the content cuts the pixels a blit by `hint` moves: it
+/// crosses the region, where the pixels are and where the delta puts them, and does not hold it.
+/// The blit moves the pixels of the window whatever clips them, so what the clip hid is dragged
+/// in and what it showed is dragged out of it (a box of 200 px in a clip of 100 px that moved up
+/// by 50 px: the blit moved 50 px of the page above the clip).
+fn clip_in_the_way(old: &DisplayList, new: &DisplayList, hint: &TranslateHint) -> bool {
+    let region = union_rects(hint.region_old, moved_by(hint.region_old, (-hint.delta.0, -hint.delta.1)));
+    let cuts = |clip: LogicalRect| {
+        let shared = intersect_logical_rects(clip, region);
+        let touches = shared.size.width > 0.0 && shared.size.height > 0.0;
+        let holds = clip.origin.x <= region.origin.x
+            && clip.origin.y <= region.origin.y
+            && clip.origin.x + clip.size.width >= region.origin.x + region.size.width
+            && clip.origin.y + clip.size.height >= region.origin.y + region.size.height;
+        touches && !holds
+    };
+    old.items.iter().zip(new.items.iter()).any(|(o, n)| match (o, n) {
+        (DisplayListItem::PushClip { bounds: ob, .. }, DisplayListItem::PushClip { bounds: nb, .. }) => {
+            !items_equal_translated(o, n, hint.delta) && (cuts(ob.0) || cuts(nb.0))
+        }
+        (DisplayListItem::PushClip { bounds, .. }, _) | (_, DisplayListItem::PushClip { bounds, .. }) => {
+            cuts(bounds.0)
+        }
+        _ => false,
+    })
+}
+
 /// BISECT-TEMP: `AZ_DL_DIFF_OFF=corners,thumb,glyph,dragged,frame,cap,match,hintframe` turns single branches off.
 fn bisect_off(what: &str) -> bool {
     std::env::var("AZ_DL_DIFF_OFF").is_ok_and(|v| v.split(',').any(|x| x == what))
@@ -5464,18 +5491,49 @@ const MATCH_LOOKAHEAD: usize = 256;
 /// How far ahead in the other window a flat fill looks for a fill of its colour.
 const FILL_LOOKAHEAD: usize = 16;
 
+/// What an item of a list is, where it is painted: its place in the contexts around it, and a
+/// signature that two equal items painted the same way share ([`match_the_window`]).
+struct ItemKey {
+    /// The context node of the item; `None` for one that is not matched: a push or a pop, one
+    /// that is not drawn from its own values, one inside a frame that moved.
+    context: Option<u32>,
+    /// What two items that paint the same pixels share.
+    sig: u64,
+    /// The part of the item that shows: its bounds in the window, cut to the clips around it and
+    /// to the frame (a rounded clip or a reference frame is in the context, not here).
+    region: Option<LogicalRect>,
+    /// The offset of the scroll frames the item is in.
+    scroll: (f32, f32),
+}
+
+/// A scope open in a walk of [`match_the_window`].
+#[derive(Clone, Copy)]
+struct OpenScope {
+    node: u32,
+    /// A reference frame whose matrix is not the same in both frames.
+    moved: bool,
+    is_frame: bool,
+    /// The scroll offsets of the frames open, summed.
+    scroll: (f32, f32),
+    /// The square clips open, as the window shows them, cut to one rect.
+    clip: Option<LogicalRect>,
+}
+
 /// Match the items of the changed windows of two lists, old and new, one to one and in order.
 ///
 /// The damage of a window used to be every item in it, both lists: a form that grew one field
 /// damaged all its fields, a window that shrank damaged the whole of what it still shows. A pair
-/// of items that are visually equal and are drawn in the same context (the same clips, scroll
-/// frames, stacking contexts and reference frames, whose matrices are the same in both frames)
-/// paints the same pixels in both lists. Pairs in one order in both lists compose in one order, so
-/// a pixel that no unmatched item covers is the same in both frames. What is left unmatched is
-/// damaged as before.
+/// of items that are visually equal, are drawn in the same context (the same rounded clips,
+/// stacking contexts and reference frames, whose matrices are the same in both frames) and show
+/// the same part of themselves at the same place paints the same pixels in both lists. A square
+/// clip and a scroll frame are no context: the clip only cuts the part of the item that shows, and
+/// the frame only moves it, and a scroll bar that came with the clip of a page, or a page clip
+/// that is the window in both lists, changes nothing of what is inside. Pairs in one order in
+/// both lists compose in one order, so a pixel that no unmatched item covers is the same in both
+/// frames. What is left unmatched is damaged as before.
 ///
 /// Two unmatched flat fills of one colour between the same two pairs lie in the same place in the
-/// order: only what one of them covers and the other does not changes (the page behind a window
+/// order: only what one of them shows and the other does not changes (the page behind a window
 /// that shrank is such a pair).
 ///
 /// `None` (no matching, the whole window is damaged) when a window is too long, or a list holds a
@@ -5486,6 +5544,8 @@ fn match_the_window(
     prefix: usize,
     suffix: usize,
     values: FrameValues<'_>,
+    old_offsets: &ScrollOffsetMap,
+    new_offsets: &ScrollOffsetMap,
 ) -> Option<(Vec<WindowItem>, Vec<WindowItem>)> {
     use crate::solver3::display_list::scope_of;
     use std::hash::{Hash, Hasher};
@@ -5515,124 +5575,176 @@ fn match_the_window(
         }
         _ => false,
     };
+    // The frame both lists are compared in: what lies past it is not on the screen.
+    let frame = values.frame.map(|size| LogicalRect {
+        origin: LogicalPosition { x: 0.0, y: 0.0 },
+        size,
+    });
+    let shifted = |r: LogicalRect, by: (f32, f32)| LogicalRect {
+        origin: LogicalPosition { x: r.origin.x - by.0, y: r.origin.y - by.1 },
+        size: r.size,
+    };
 
     // The contexts: a tree whose nodes are the pushes (of the old list; those of the new list that
     // are visually equal to one of them share its node), and whose path to the root is what is
     // open around an item. `children[node]` = (index of the old push, the child's node, claimed).
     let mut children: Vec<Vec<(usize, u32, bool)>> = vec![Vec::new()];
-    // The open pushes: (node, a frame whose matrix moved).
-    let mut open: Vec<(u32, bool)> = vec![(0, false)];
-    let mut moved_open = 0_usize;
-    for (at, item) in o[..prefix].iter().enumerate() {
-        match scope_of(item) {
-            Some((_, true)) => {
-                let node = children.len() as u32;
-                children.push(Vec::new());
-                let parent = open.last().map_or(0, |top| top.0);
-                children[parent as usize].push((at, node, true));
-                let moved = moved_frame(item);
-                moved_open += usize::from(moved);
-                open.push((node, moved));
-            }
-            Some((_, false)) => {
-                if open.len() > 1 {
-                    if let Some((_, true)) = open.pop() {
-                        moved_open -= 1;
-                    }
-                }
-            }
-            None => {}
-        }
-    }
 
-    // Per item of a window: its context node (None for an item that is not matched: a push or a
-    // pop, one that is not drawn from its own values, one inside a frame that moved) and a
-    // signature that two equal items share.
-    let mut walk = |items: &[DisplayListItem],
-                    window: core::ops::Range<usize>,
+    // One walk of a list from its first item to the end of its window: the keys of the items of
+    // the window. What comes before the window is walked too, for the scopes it leaves open.
+    let mut walk = |list: &DisplayList,
+                    end: usize,
+                    window_start: usize,
                     is_old: bool,
-                    mut open: Vec<(u32, bool)>,
-                    mut moved_open: usize|
-     -> Vec<(Option<u32>, u64)> {
-        let mut out = Vec::with_capacity(window.len());
-        for at in window {
-            let item = &items[at];
+                    offsets: &ScrollOffsetMap|
+     -> Vec<ItemKey> {
+        let items = &list.items;
+        let mut out = Vec::with_capacity(end - window_start);
+        let base = OpenScope {
+            node: 0,
+            moved: false,
+            is_frame: false,
+            scroll: (0.0, 0.0),
+            clip: None,
+        };
+        let mut open = vec![base];
+        let mut moved_open = 0_usize;
+        let mut frames_open = 0_usize;
+        for (at, item) in items.iter().enumerate().take(end) {
+            let top = open.last().copied().unwrap_or(base);
             let mut context = None;
-            match scope_of(item) {
-                Some((_, true)) => {
-                    let parent = open.last().map_or(0, |top| top.0);
-                    let moved = moved_frame(item);
-                    let shared = if is_old {
-                        None
-                    } else {
-                        children[parent as usize]
-                            .iter()
-                            .position(|&(old_at, _, claimed)| {
+            let mut scope = None;
+            match item {
+                // Only what shows of an item, and only where the frame puts it.
+                DisplayListItem::PushClip { bounds, border_radius } if border_radius.is_zero() => {
+                    let rect = shifted(*bounds.inner(), top.scroll);
+                    let clip = top.clip.map_or(rect, |c| intersect_logical_rects(c, rect));
+                    scope = Some(OpenScope { clip: Some(clip), ..top });
+                }
+                DisplayListItem::PushScrollFrame { scroll_id, .. } => {
+                    let by = offsets.get(scroll_id).copied().unwrap_or((0.0, 0.0));
+                    scope = Some(OpenScope {
+                        scroll: (top.scroll.0 + by.0, top.scroll.1 + by.1),
+                        ..top
+                    });
+                }
+                DisplayListItem::PushStackingContext { .. } => scope = Some(top),
+                _ => match scope_of(item) {
+                    Some((_, true)) => {
+                        let moved = moved_frame(item);
+                        let shared = if is_old {
+                            None
+                        } else {
+                            children[top.node as usize].iter().position(|&(old_at, _, claimed)| {
                                 !claimed
                                     && o[old_at].is_visually_equal(item)
                                     && moved_frame(&o[old_at]) == moved
                             })
-                    };
-                    let node = if let Some(k) = shared {
-                        children[parent as usize][k].2 = true;
-                        children[parent as usize][k].1
-                    } else {
-                        let node = children.len() as u32;
-                        children.push(Vec::new());
-                        if is_old {
-                            children[parent as usize].push((at, node, false));
-                        }
-                        node
-                    };
-                    moved_open += usize::from(moved);
-                    open.push((node, moved));
-                }
-                Some((_, false)) => {
-                    if open.len() > 1 {
-                        if let Some((_, true)) = open.pop() {
-                            moved_open -= 1;
+                        };
+                        let node = if let Some(k) = shared {
+                            children[top.node as usize][k].2 = true;
+                            children[top.node as usize][k].1
+                        } else {
+                            let node = children.len() as u32;
+                            children.push(Vec::new());
+                            if is_old {
+                                children[top.node as usize].push((at, node, false));
+                            }
+                            node
+                        };
+                        let clip = match item {
+                            DisplayListItem::PushClip { bounds, .. } => {
+                                let rect = shifted(*bounds.inner(), top.scroll);
+                                Some(top.clip.map_or(rect, |c| intersect_logical_rects(c, rect)))
+                            }
+                            _ => top.clip,
+                        };
+                        scope = Some(OpenScope {
+                            node,
+                            moved,
+                            is_frame: matches!(item, DisplayListItem::PushReferenceFrame { .. }),
+                            clip,
+                            ..top
+                        });
+                    }
+                    Some((_, false)) => {
+                        if open.len() > 1 {
+                            if let Some(closed) = open.pop() {
+                                moved_open -= usize::from(closed.moved);
+                                frames_open -= usize::from(closed.is_frame);
+                            }
                         }
                     }
-                }
-                None => {
-                    let drawn_from_itself = !matches!(
-                        item,
-                        DisplayListItem::VirtualView { .. }
-                            | DisplayListItem::VirtualViewPlaceholder { .. }
-                            | DisplayListItem::WebView { .. }
-                            | DisplayListItem::HitTestArea { .. }
-                            | DisplayListItem::TextLayout { .. }
-                    );
-                    if drawn_from_itself && moved_open == 0 {
-                        context = open.last().map(|top| top.0);
+                    None => {
+                        let drawn_from_itself = !matches!(
+                            item,
+                            DisplayListItem::VirtualView { .. }
+                                | DisplayListItem::VirtualViewPlaceholder { .. }
+                                | DisplayListItem::WebView { .. }
+                                | DisplayListItem::HitTestArea { .. }
+                                | DisplayListItem::TextLayout { .. }
+                        );
+                        if drawn_from_itself && moved_open == 0 {
+                            context = Some(top.node);
+                        }
                     }
-                }
+                },
             }
+            if let Some(scope) = scope {
+                moved_open += usize::from(scope.moved);
+                frames_open += usize::from(scope.is_frame);
+                open.push(scope);
+            }
+            if at < window_start {
+                continue;
+            }
+            // What shows of the item, and where.
+            let region = list.visual_bounds_of(at).map(|visual| {
+                let mut shown = shifted(visual, top.scroll);
+                if let Some(clip) = top.clip {
+                    shown = intersect_logical_rects(shown, clip);
+                }
+                if frames_open == 0 {
+                    if let Some(frame) = frame {
+                        shown = intersect_logical_rects(shown, frame);
+                    }
+                }
+                shown
+            });
+            let bits = |v: f32| (v + 0.0).to_bits();
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             core::mem::discriminant(item).hash(&mut hasher);
             if let Some(b) = item.bounds() {
                 for v in [b.origin.x, b.origin.y, b.size.width, b.size.height] {
-                    v.to_bits().hash(&mut hasher);
+                    bits(v).hash(&mut hasher);
                 }
             }
-            out.push((context, hasher.finish()));
+            for v in [top.scroll.0, top.scroll.1] {
+                bits(v).hash(&mut hasher);
+            }
+            if let Some(r) = region {
+                for v in [r.origin.x, r.origin.y, r.size.width, r.size.height] {
+                    bits(v).hash(&mut hasher);
+                }
+            }
+            out.push(ItemKey { context, sig: hasher.finish(), region, scroll: top.scroll });
         }
         out
     };
-    let old_keys = walk(o, prefix..o.len() - suffix, true, open.clone(), moved_open);
-    let new_keys = walk(n, prefix..n.len() - suffix, false, open, moved_open);
+    let old_keys = walk(old, o.len() - suffix, prefix, true, old_offsets);
+    let new_keys = walk(new, n.len() - suffix, prefix, false, new_offsets);
 
     // One to one and in order: each old item takes the next equal one of the new window within
     // reach (greedy, so that what is skipped over is damaged and nothing is paired twice).
     let mut partner: Vec<Option<usize>> = vec![None; wo];
     let mut taken = vec![false; wn];
     let mut cursor = 0;
-    for (i, (context, sig)) in old_keys.iter().enumerate() {
-        let Some(context) = context else { continue };
+    for (i, key) in old_keys.iter().enumerate() {
+        let Some(context) = key.context else { continue };
         let end = (cursor + MATCH_LOOKAHEAD).min(wn);
         for j in cursor..end {
-            if new_keys[j].0 == Some(*context)
-                && new_keys[j].1 == *sig
+            if new_keys[j].context == Some(context)
+                && new_keys[j].sig == key.sig
                 && o[prefix + i].is_visually_equal(&n[prefix + j])
             {
                 partner[i] = Some(j);
@@ -5651,9 +5763,7 @@ fn match_the_window(
         .map(|j| if taken[j] { WindowItem::Matched } else { WindowItem::Own })
         .collect();
     let square_fill = |item: &DisplayListItem| match item {
-        DisplayListItem::Rect { bounds, color, border_radius } if border_radius.is_zero() => {
-            Some((bounds.0, *color))
-        }
+        DisplayListItem::Rect { color, border_radius, .. } if border_radius.is_zero() => Some(*color),
         _ => None,
     };
     let (mut after_old, mut after_new) = (0, 0);
@@ -5665,19 +5775,29 @@ fn match_the_window(
     for (i_end, j_end) in boundaries {
         let mut from = after_new;
         for i in after_old..i_end {
-            let (Some(context), Some((ob, oc))) = (old_keys[i].0, square_fill(&o[prefix + i])) else {
+            let (Some(context), Some(shown_old), Some(oc)) =
+                (old_keys[i].context, old_keys[i].region, square_fill(&o[prefix + i]))
+            else {
                 continue;
             };
             let end = (from + FILL_LOOKAHEAD).min(j_end);
             for j in from..end {
-                let (Some(nb_ctx), Some((nb, nc))) = (new_keys[j].0, square_fill(&n[prefix + j])) else {
+                let (Some(new_context), Some(shown_new), Some(nc)) =
+                    (new_keys[j].context, new_keys[j].region, square_fill(&n[prefix + j]))
+                else {
                     continue;
                 };
-                if new_items[j] != WindowItem::Own || nb_ctx != context || nc != oc {
+                if new_items[j] != WindowItem::Own || new_context != context || nc != oc {
                     continue;
                 }
-                let mut pieces = rect_minus(ob, nb);
-                pieces.extend(rect_minus(nb, ob));
+                // What one shows and the other does not, in the coordinates of the old list.
+                let by = old_keys[i].scroll;
+                let mut pieces = rect_minus(shown_old, shown_new);
+                pieces.extend(rect_minus(shown_new, shown_old));
+                for piece in &mut pieces {
+                    piece.origin.x += by.0;
+                    piece.origin.y += by.1;
+                }
                 old_items[i] = WindowItem::Pieces(pieces);
                 new_items[j] = WindowItem::Matched;
                 from = j + 1;
@@ -5809,7 +5929,7 @@ fn windowed_structural_damage(
 
     // What of the windows is the same in both lists, in the same context, is not damaged.
     let refine = values.switches.dl_diff_refine;
-    let matched = if refine && !bisect_off("match") { match_the_window(old, new, prefix, suffix, values) } else { None };
+    let matched = if refine && !bisect_off("match") { match_the_window(old, new, prefix, suffix, values, old_offsets, new_offsets) } else { None };
     let (old_handling, new_handling) = match &matched {
         Some((a, b)) => (Some(a.as_slice()), Some(b.as_slice())),
         None => (None, None),
@@ -6174,11 +6294,15 @@ fn compute_display_list_damage_impl(
     // paints in the way. A frame that does is no place for the hint at all: no item is taken as
     // moved, so nothing is blitted and the diff damages the old and the new place of each change.
     let hint = hint.filter(|h| {
-        let in_the_way = reference_frame_in_the_way(old, new, h, values);
-        if in_the_way && values.switches.blit_debug {
-            eprintln!("[dldiff] a reference frame paints where the blit moves pixels: no blit");
+        let frame_in_the_way = reference_frame_in_the_way(old, new, h, values);
+        let clip_in_the_way = clip_in_the_way(old, new, h);
+        if (frame_in_the_way || clip_in_the_way) && values.switches.blit_debug {
+            eprintln!(
+                "[dldiff] {} where the blit moves pixels: no blit",
+                if frame_in_the_way { "a reference frame paints" } else { "a clip cuts" }
+            );
         }
-        !in_the_way || bisect_off("hintframe")
+        !(frame_in_the_way || clip_in_the_way) || bisect_off("hintframe")
     });
 
     let mut damage = Vec::new();

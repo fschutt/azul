@@ -596,6 +596,64 @@ mod a_changed_window_matched_item_by_item {
         assert!(touches(&damage, rect(500.0, 0.0, 10.0, 10.0)), "{damage:?}");
     }
 
+    /// A window that shrank grows a scroll bar, which comes with a clip and a scroll frame around
+    /// the page. The clip is the window and the frame is not scrolled, so the box inside them is
+    /// where it was, whole: only the bar is damaged. The clip and the frame are no context of the
+    /// box, only what shows of it and where.
+    #[test]
+    fn a_page_clip_and_a_scroll_frame_that_came_do_not_change_what_is_inside() {
+        let field = rect(0.0, 0.0, 40.0, 30.0);
+        let bar = rect(48.0, 0.0, 12.0, 40.0);
+        let old = list(vec![fill(rect(0.0, 0.0, 300.0, 200.0), WHITE), fill(field, GREEN)]);
+        let new = list(vec![
+            DisplayListItem::PushClip {
+                bounds: WindowLogicalRect(rect(0.0, 0.0, 60.0, 40.0)),
+                border_radius: BorderRadius::default(),
+            },
+            DisplayListItem::PushScrollFrame {
+                clip_bounds: WindowLogicalRect(rect(0.0, 0.0, 60.0, 40.0)),
+                content_size: LogicalSize::new(300.0, 200.0),
+                scroll_id: 7,
+            },
+            fill(rect(0.0, 0.0, 60.0, 40.0), WHITE),
+            fill(field, GREEN),
+            DisplayListItem::PopScrollFrame,
+            DisplayListItem::PopClip,
+            fill(bar, GREY),
+        ]);
+        let damage = damage_of(&old, &new, Some(LogicalSize::new(60.0, 40.0)));
+        assert!(touches(&damage, bar), "{damage:?}");
+        assert!(!touches(&damage, field), "{damage:?}");
+    }
+
+    /// A box in a scroll frame that is scrolled in the new list only is painted somewhere else. It
+    /// is damaged where it was and where it is.
+    #[test]
+    fn a_box_in_a_scroll_frame_that_scrolled_is_not_matched() {
+        let frame = |scroll_id| DisplayListItem::PushScrollFrame {
+            clip_bounds: WindowLogicalRect(rect(0.0, 0.0, 200.0, 200.0)),
+            content_size: LogicalSize::new(200.0, 400.0),
+            scroll_id,
+        };
+        let boxed = fill(rect(10.0, 100.0, 50.0, 50.0), RED);
+        let old = list(vec![frame(3), boxed.clone(), DisplayListItem::PopScrollFrame]);
+        let new = list(vec![
+            frame(3),
+            boxed,
+            DisplayListItem::PopScrollFrame,
+            fill(rect(500.0, 0.0, 10.0, 10.0), BLUE),
+        ]);
+        let at_rest = ScrollOffsetMap::new();
+        let mut scrolled = ScrollOffsetMap::new();
+        scrolled.insert(3, (0.0, 40.0));
+        let values = FrameValues::default();
+        let damage = compute_display_list_damage_live(&old, &new, &at_rest, &scrolled, None, values)
+            .expect("a bounded patch")
+            .0;
+        assert!(touches(&damage, rect(10.0, 100.0, 50.0, 50.0)), "{damage:?}");
+        assert!(touches(&damage, rect(10.0, 60.0, 50.0, 50.0)), "{damage:?}");
+    }
+
     /// Two rows that are the same in both lists but swapped are not matched in the order they
     /// stand: a pair is one to one and in order, and a swapped pair damages both. The two boxes
     /// overlap, so a pixel in both is painted by the one drawn last, which is not the same one.
@@ -710,6 +768,58 @@ mod a_box_whose_corners_changed {
         assert!(!clip(b, 0.0).is_visually_equal(&clip(b, 12.0)));
         assert!(ring(b, 0.0).is_visually_equal(&ring(b, 0.0)));
         assert!(!ring(b, 0.0).is_visually_equal(&ring(b, 12.0)));
+    }
+
+    /// A box of 200 px in a clip of 100 px moves up by 50 px: the clip stays, so the blit must
+    /// not move the page above it. The blit is not made, and the diff damages the old and the new
+    /// place of what changed.
+    #[test]
+    fn a_clip_that_stays_where_it_is_stops_the_blit_of_what_moves_under_it() {
+        let boxed = |y: f32| DisplayListItem::Rect {
+            bounds: WindowLogicalRect(rect(8.0, y, 50.0, 200.0)),
+            color: ColorU { r: 0, g: 0, b: 255, a: 255 },
+            border_radius: BorderRadius::default(),
+        };
+        let clip = clip(rect(8.0, 8.0, 200.0, 100.0), 0.0);
+        let old = list(vec![clip.clone(), boxed(8.0), DisplayListItem::PopClip]);
+        let new = list(vec![clip, boxed(-42.0), DisplayListItem::PopClip]);
+        let hint = TranslateHint { delta: (0.0, -50.0), region_old: rect(8.0, 8.0, 50.0, 200.0) };
+        let at_rest = ScrollOffsetMap::new();
+        let (damage, blit) = compute_display_list_damage_live(
+            &old,
+            &new,
+            &at_rest,
+            &at_rest,
+            Some(&hint),
+            FrameValues::default(),
+        )
+        .expect("a bounded patch");
+        assert_eq!(blit, None, "no blit under a clip that stays: {damage:?}");
+        assert!(!damage.is_empty());
+    }
+
+    /// The same move with a clip that moves with its content: the blit is made.
+    #[test]
+    fn a_clip_that_moves_with_the_content_does_not_stop_the_blit() {
+        let boxed = |y: f32| DisplayListItem::Rect {
+            bounds: WindowLogicalRect(rect(8.0, y, 50.0, 200.0)),
+            color: ColorU { r: 0, g: 0, b: 255, a: 255 },
+            border_radius: BorderRadius::default(),
+        };
+        let old = list(vec![clip(rect(8.0, 58.0, 200.0, 100.0), 0.0), boxed(58.0), DisplayListItem::PopClip]);
+        let new = list(vec![clip(rect(8.0, 8.0, 200.0, 100.0), 0.0), boxed(8.0), DisplayListItem::PopClip]);
+        let hint = TranslateHint { delta: (0.0, -50.0), region_old: rect(8.0, 58.0, 200.0, 200.0) };
+        let at_rest = ScrollOffsetMap::new();
+        let (_, blit) = compute_display_list_damage_live(
+            &old,
+            &new,
+            &at_rest,
+            &at_rest,
+            Some(&hint),
+            FrameValues::default(),
+        )
+        .expect("a bounded patch");
+        assert!(blit.is_some(), "the clip is a mover, the blit stands");
     }
 
     /// A clip that got 12 px corners: the content at its four corners is clipped in another

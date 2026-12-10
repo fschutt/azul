@@ -9694,6 +9694,13 @@ fn render_border_sides(
     let Some(rect) = logical_rect_to_az_rect(bounds, dpi_factor) else {
         return;
     };
+    // Nothing of the box shows through the clip. A clip that is no area at all is no reason to
+    // paint: `clip_box_i` below makes a box of an inverted one, a pixel wide.
+    if let Some(ref c) = clip {
+        if rect.clip(c).is_none() {
+            return;
+        }
+    }
     // A side with `border-style: none` or `hidden` paints nothing, whatever width and colour
     // the cascade left on it (`render_border` returns for them; this path ignored the styles
     // and painted such a side solid - A1-46). Its width still insets the other sides.
@@ -16668,6 +16675,26 @@ mod autotest_generated {
             [255, 255, 255, 255],
             "the middle stays clear"
         );
+    }
+
+    /// A box whose side borders lie outside the clip that was cut to a damage rect: the clip is a
+    /// box of no width. `clip_box_i` turns the inverted box of such a clip into a pixel-wide one,
+    /// and the border showed in it, past the edge of the clip it was painted under.
+    #[test]
+    fn render_border_sides_under_a_clip_of_no_width_paint_nothing() {
+        let mut p = pixmap(40, 20);
+        let before = snap(&p);
+        render_border_sides(
+            &mut p,
+            &lrect(30.0, 2.0, 4.0, 10.0),
+            [RED, RED, RED, RED],
+            [0.0, 2.0, 0.0, 0.0],
+            [BorderStyle::Solid; 4],
+            &BorderRadius::default(),
+            Some(AzRect { x: 32.0, y: 2.0, width: 0.0, height: 10.0 }),
+            1.0,
+        );
+        assert_eq!(before, p.data(), "a clip of no width shows nothing of the border");
     }
 
     #[test]
