@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[cfg(feature = "a11y")]
-use accesskit::{Action, ActionRequest, Node, NodeId as A11yNodeId, Rect, Role, Tree, TreeUpdate};
+use accesskit::{Action, ActionRequest, Node, NodeId as A11yNodeId, Rect, Role, TreeInfo, TreeUpdate};
 use azul_core::{
     dom::{
         AccessibilityAction, AccessibilityInfo, AccessibilityRole, AccessibilityState, DomId,
@@ -832,7 +832,7 @@ impl A11yRetainedTree {
                 .iter()
                 .filter_map(|id| self.nodes.get(id).map(|r| (*id, r.node())))
                 .collect(),
-            tree: Some(Tree::new(root_id)),
+            tree: Some(TreeInfo::new(root_id)),
             focus: self.focus.unwrap_or(root_id),
             tree_id: accesskit::TreeId::ROOT,
         }
@@ -1058,7 +1058,7 @@ pub struct A11yManager {
     /// The root node ID of the accessibility tree (represents the window).
     pub root_id: A11yNodeId,
     /// The current accessibility tree state.
-    pub tree: Option<Tree>,
+    pub tree: Option<TreeInfo>,
     /// The last generated tree update (for platform adapter consumption).
     pub last_tree_update: Option<TreeUpdate>,
     /// Whether the full tree has been sent to the platform adapter at least once.
@@ -1372,7 +1372,7 @@ impl A11yManager {
             if full {
                 TreeUpdate {
                     nodes: vec![(self.root_id, Node::new(Role::Window))],
-                    tree: Some(Tree::new(self.root_id)),
+                    tree: Some(TreeInfo::new(self.root_id)),
                     focus: self.root_id,
                     tree_id: accesskit::TreeId::ROOT,
                 }
@@ -5256,7 +5256,7 @@ mod retained_tree_tests {
         A11yTreeMirror::default()
             .apply(&TreeUpdate {
                 nodes: nodes.iter().map(|(id, cs)| (A11yNodeId(*id), container(cs))).collect(),
-                tree: Some(accesskit::Tree::new(A11yNodeId(0))),
+                tree: Some(accesskit::TreeInfo::new(A11yNodeId(0))),
                 focus: A11yNodeId(0),
                 tree_id: TreeId::ROOT,
             })
