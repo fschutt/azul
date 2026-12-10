@@ -1,7 +1,7 @@
 //! The cells of check 1 of the brief: every op, every signer role, every place of the subject (in scope, out
 //! of scope, the signer itself), every rank of the subject (the six roles) and the quorum met or short, as
 //! entries over the ids of one fixture team, each with the outcome the authority table v0 gives it (the data
-//! of `tests/table_data.rs`, typed from the brief's table, not from the model).
+//! of `table_data.rs`, typed from the brief's table, not from the model).
 //!
 //! The fixture team (planning/architecture.md section 7.2): six SIGNERS, one of each role, all in group 1;
 //! twelve SUBJECTS, one of each role in group 2 (inside the subtree of group 1, which is the scope of the

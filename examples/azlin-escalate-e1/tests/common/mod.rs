@@ -9,8 +9,7 @@ use std::sync::OnceLock;
 use azlin_escalate_e1::compare::{differential_plan, Failure, Outcome, Plan, Stats};
 
 pub mod cells;
-/// The authority table v0 as data (the file the brief names, `tests/table_data.rs`).
-#[path = "../table_data.rs"]
+/// The authority table v0 as data (the file the brief names, `table_data.rs`).
 pub mod table_data;
 
 /// The number of random entries after the setup of each sequence.
