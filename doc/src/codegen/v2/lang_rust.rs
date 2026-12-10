@@ -282,7 +282,7 @@ impl LanguageGenerator for RustGenerator {
                 // cargo:rustc-link-lib so it can skip it when azul-dll
                 // itself is being compiled (avoids "can't link a dylib
                 // with itself" error in workspace builds).
-                builder.line("extern \"C\" {");
+                builder.line("unsafe extern \"C\" {");
                 builder.indent();
 
                 for func in &ir.functions {
@@ -4401,7 +4401,7 @@ impl RustGenerator {
 
         if !emit_pair {
             // Gate #[no_mangle] behind the export feature flag
-            let export_attr = format!("#[cfg_attr(feature = \"{export_feature}\", no_mangle)]");
+            let export_attr = format!("#[cfg_attr(feature = \"{export_feature}\", unsafe(no_mangle))]");
             // Trait functions only exist when cabi_export is enabled
             let gate = format!("#[cfg(feature = \"{export_feature}\")]");
 
@@ -4483,7 +4483,7 @@ impl RustGenerator {
         }
         builder.line("#[allow(unused_variables)]");
         builder.line(&format!(
-            "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
+            "#[cfg_attr(feature = \"{export_feature}\", unsafe(no_mangle))]"
         ));
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}({}){} {}",
@@ -4505,7 +4505,7 @@ impl RustGenerator {
         }
         builder.line("#[allow(unused_variables)]");
         builder.line(&format!(
-            "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
+            "#[cfg_attr(feature = \"{export_feature}\", unsafe(no_mangle))]"
         ));
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}WithCtx({}){} {}",
@@ -4532,7 +4532,7 @@ impl RustGenerator {
         }
         builder.line("#[allow(unused_variables)]");
         builder.line(&format!(
-            "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
+            "#[cfg_attr(feature = \"{export_feature}\", unsafe(no_mangle))]"
         ));
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}Struct({}){} {}",
@@ -5043,7 +5043,7 @@ impl RustGenerator {
         }
         builder.line("#[allow(unused_variables)]");
         builder.line(&format!(
-            "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
+            "#[cfg_attr(feature = \"{export_feature}\", unsafe(no_mangle))]"
         ));
         let mut params: Vec<String> = Vec::with_capacity(func.args.len() + 1);
         let ret = func.return_type.as_ref().map(|r| config.apply_prefix(r));

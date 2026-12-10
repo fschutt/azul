@@ -94,7 +94,7 @@ impl LanguageGenerator for RustDynamicGenerator {
 
         // No #[link(name = "...")] — build.rs handles cargo:rustc-link-lib
         // to avoid self-linking when azul-dll is compiled in a workspace.
-        builder.line("extern \"C\" {");
+        builder.line("unsafe extern \"C\" {");
         builder.indent();
 
         for func in &ir.functions {

@@ -261,7 +261,7 @@ pub fn rust_items(ir: &CodegenIR, config: &CodegenConfig) -> String {
             b.line("/// its first call into the library and aborts unless it equals the");
             b.line("/// `AZ_ABI_HASH` the binding was generated with.");
             b.line(&format!(
-                "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
+                "#[cfg_attr(feature = \"{export_feature}\", unsafe(no_mangle))]"
             ));
             b.line("pub extern \"C\" fn AzAbi_getHash() -> u64 {");
             b.indent();
@@ -272,7 +272,7 @@ pub fn rust_items(ir: &CodegenIR, config: &CodegenConfig) -> String {
         }
         CAbiFunctionMode::ExternalBindings { .. } => {
             rust_const(&mut b, hash);
-            b.line("extern \"C\" {");
+            b.line("unsafe extern \"C\" {");
             b.indent();
             b.line("/// The ABI hash of the libazul this process loaded.");
             b.line("pub fn AzAbi_getHash() -> u64;");
@@ -557,7 +557,7 @@ mod tests {
         }
         let dll = CodeGenerator::generate(ir, &CodegenConfig::dll_internal()).unwrap();
         assert!(
-            dll.contains("no_mangle)]\npub extern \"C\" fn AzAbi_getHash() -> u64 {"),
+            dll.contains("unsafe(no_mangle))]\npub extern \"C\" fn AzAbi_getHash() -> u64 {"),
             "libazul must export AzAbi_getHash"
         );
     }
