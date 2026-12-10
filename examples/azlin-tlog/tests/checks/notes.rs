@@ -1,9 +1,9 @@
 //! T1-T7: signed notes and checkpoints.
 
 use azlin_tlog::{
-    sign_checkpoint, Checkpoint, CheckpointError, Cosigner, Hash, KeyHash, NameError, Note,
-    NoteError, NoteSig, NoteSigner, NumberError, Origin, SigKind, TreeSize, Verifier,
-    MAX_EXTENSIONS, MAX_EXTENSION_BYTES, MAX_SIGNATURES, MAX_TEXT_BYTES,
+    max_sig_payload, sign_checkpoint, Checkpoint, CheckpointError, Cosigner, Hash, KeyHash,
+    NameError, Note, NoteError, NoteSig, NoteSigner, NumberError, Origin, SigKind, TreeSize,
+    Verifier, MAX_EXTENSIONS, MAX_EXTENSION_BYTES, MAX_SIGNATURES, MAX_TEXT_BYTES,
 };
 use azul_crypto::compat::sha256;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -169,7 +169,7 @@ fn t2_note_parse_is_strict() {
                 GOLDEN_TEXT,
                 &[sig_line(
                     LOG_KEY_NAME,
-                    &STANDARD.encode(vec![1u8; 4 + 4097]),
+                    &STANDARD.encode(vec![1u8; 4 + max_sig_payload() + 1]),
                 )],
             ),
             NoteError::TooLarge,

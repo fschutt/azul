@@ -16,11 +16,14 @@
 //! T9): the log's type `0x01` and a witness's type `0x04` are two different keys even for one public key.
 //!
 //! Four types are built. `0x01` (Ed25519) and `0x04` (timestamped cosignature) stay readable and writable.
+//!
 //! The strong types ([`SigKind::StrongLog`], [`SigKind::StrongCosignature`]) carry a signature set of
-//! `azul-crypto` (CRYPTO-38): suite 3 signs with Ed25519 and ML-DSA-87 together, and a note verifies only
-//! when both verify. The payload of a strong signature is the binary signature set, and its length is the
-//! one `azul_crypto::sig::sigset_len` gives for the suite. Every size limit of a note follows the largest
-//! signature set of the registry ([`max_sig_payload`]), so a new suite changes the limits and no constant.
+//! `azul-crypto` (CRYPTO-38). Suite 3 signs with Ed25519 and ML-DSA-87 together. A signature verifies only
+//! when both verify. The payload is the binary signature set. Its length is the one
+//! `azul_crypto::sig::sigset_len` gives for the suite.
+//!
+//! Every size limit of a note follows the largest signature set of the registry ([`max_sig_payload`]). A
+//! new suite changes the limits. No constant has to change.
 //!
 //! Seam: the first callers are `policy::Policy::check` (nodes' check 8, S45-INT-2) and
 //! `witness::Witness::add_checkpoint` (the operator's cosignature round, S45-INT-1). A key that holds a
@@ -809,10 +812,6 @@ impl Known {
             hash: verifier.key_hash(),
             key,
         })
-    }
-
-    pub(crate) fn verifier(&self) -> &Verifier {
-        &self.verifier
     }
 
     pub(crate) fn name(&self) -> &KeyName {

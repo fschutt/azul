@@ -18,8 +18,8 @@ fn hash(n: u8) -> TokenHash {
 
 #[test]
 fn s9a_29_the_limits_are_the_documented_ones() {
-    assert_eq!(SEALED_BLOB_MAX.get(), 512);
-    assert_eq!(SIGNED_BYTES_MAX.get(), 8 * 1024);
+    assert_eq!(SEALED_BLOB_MAX.get(), 64 * 1024);
+    assert_eq!(SIGNED_BYTES_MAX.get(), 64 * 1024);
     assert_eq!(SMALL_TEXT_MAX.get(), 64);
     assert_eq!(FEATURES_MAX, 32);
     assert_eq!(REGIONS_MAX, 64);
@@ -33,15 +33,15 @@ fn s9a_29_a_sealed_blob_refuses_empty_and_oversize_and_never_truncates() {
         Err(BoundError::Empty { what: "SealedBlob" })
     );
     assert!(SealedBlob::new(vec![1]).is_ok());
-    let at_limit = SealedBlob::new(vec![9; 512]).expect("512 bytes");
-    assert_eq!(at_limit.len(), 512);
+    let at_limit = SealedBlob::new(vec![9; 64 * 1024]).expect("64 KiB");
+    assert_eq!(at_limit.len(), 64 * 1024);
     assert!(!at_limit.is_empty());
     assert_eq!(
-        SealedBlob::new(vec![9; 513]),
+        SealedBlob::new(vec![9; 64 * 1024 + 1]),
         Err(BoundError::TooLong {
             what: "SealedBlob",
-            len: 513,
-            max: 512
+            len: 64 * 1024 + 1,
+            max: 64 * 1024
         })
     );
     assert!(SealedBlob::from_slice(&[0u8; 100_000]).is_err());
@@ -59,14 +59,14 @@ fn s9a_29_a_signed_structure_refuses_empty_and_oversize() {
             what: "SignedBytes"
         })
     );
-    let at_limit = SignedBytes::new(vec![3; 8 * 1024]).expect("8 KiB");
-    assert_eq!(at_limit.len(), 8 * 1024);
+    let at_limit = SignedBytes::new(vec![3; 64 * 1024]).expect("64 KiB");
+    assert_eq!(at_limit.len(), 64 * 1024);
     assert_eq!(
-        SignedBytes::new(vec![3; 8 * 1024 + 1]),
+        SignedBytes::new(vec![3; 64 * 1024 + 1]),
         Err(BoundError::TooLong {
             what: "SignedBytes",
-            len: 8 * 1024 + 1,
-            max: 8 * 1024
+            len: 64 * 1024 + 1,
+            max: 64 * 1024
         })
     );
     assert!(SignedBytes::from_slice(&[0u8; 1 << 20]).is_err());
@@ -311,16 +311,22 @@ fn s9a_29_client_versions_order_and_parse_strictly() {
 /// of the limit: a constructor either refuses or holds exactly what it was given.
 #[test]
 fn s9a_29_a_value_that_is_made_holds_exactly_what_it_was_given() {
+    const LIMIT: usize = 64 * 1024;
     let mut rng = Rng::new(29);
-    for _ in 0..2_000 {
-        let len = rng.below(700) as usize;
+    for round in 0..600 {
+        // half of the lengths are small, half sit within 350 of the limit
+        let len = if round % 2 == 0 {
+            rng.below(700) as usize
+        } else {
+            LIMIT - 350 + rng.below(700) as usize
+        };
         let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
         match SealedBlob::new(bytes.clone()) {
             Ok(blob) => {
-                assert!((1..=512).contains(&len));
+                assert!((1..=LIMIT).contains(&len));
                 assert_eq!(blob.as_bytes(), bytes.as_slice());
             }
-            Err(_) => assert!(len == 0 || len > 512),
+            Err(_) => assert!(len == 0 || len > LIMIT),
         }
     }
 }

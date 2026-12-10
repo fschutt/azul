@@ -63,6 +63,24 @@ pub enum BoundError {
         /// Which type refused.
         what: &'static str,
     },
+    /// A key bundle that is not the size of its suite. The size comes from the suite, so a bundle
+    /// of another suite has another size.
+    #[error("{what}: {len} bytes, the suite's bundle is {expected}")]
+    WrongSize {
+        /// Which type refused.
+        what: &'static str,
+        /// The length offered.
+        len: usize,
+        /// The length the suite gives.
+        expected: usize,
+    },
+    /// A key bundle of a suite that has no such keys, with a key that is not valid, or two bundles
+    /// of different suites. Nothing of the bytes is named.
+    #[error("{what}: not a usable key bundle")]
+    BadKey {
+        /// Which type refused.
+        what: &'static str,
+    },
 }
 
 /// Why a key proof does not hold (planning/architecture.md section 2.4 "refresh: device key or
@@ -80,6 +98,13 @@ pub enum ProofError {
     /// The signature bytes are not 64 bytes long.
     #[error("a signature is 64 bytes")]
     SignatureLength,
+    /// The bytes of a signature set are not the length the suite gives, or the suite has no
+    /// signature.
+    #[error("a signature set has the length of its suite")]
+    SetLength,
+    /// The proof could not be made: the policy refuses the suite, or the random source failed.
+    #[error("the key proof could not be made")]
+    Sign,
 }
 
 /// Why a text is not a client version `major.minor.patch`.

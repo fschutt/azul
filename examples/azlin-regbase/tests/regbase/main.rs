@@ -7,8 +7,11 @@
 
 mod anchors;
 mod bytes;
+mod columns;
 mod common;
 mod enums;
 mod ids;
 mod proof;
+mod strong_proof;
+mod suites;
 mod time;

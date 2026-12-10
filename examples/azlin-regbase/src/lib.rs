@@ -13,10 +13,11 @@
 //! | [`ids`] | `FamilyId`, `CredentialNonce`, `TokenHash`, `VoterId`, `MetaGroupId`, `MetaGroupEpoch`, `LogIndex`, `KeyEpoch`, `Generation`; the ids of azlin-keys re-exported |
 //! | [`time`] | `LeaderTime` (the leader's stamp), `LeaderClock`, `DayStart` ("Times are day starts", D37) |
 //! | [`bytes`] | `SealedBlob`, `SignedBytes`, `SmallText`, `Features`, `RegionSet`, `UsedHashes`, `ClientVersion`: bounded, refusing, never truncating |
+//! | [`columns`] | `KemPub`, `SigPub`, `KeyColumns`: the key columns under a suite, sized by the suite |
 //! | [`enums`] | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch` (from azlin-seams), `EntitlementState`, `RefusalWord` |
 //! | [`anchors`] | `KeyWindow`, `AnchorSet`: the keys a verifier trusts, replicated state |
 //! | [`sign`] | `signing_input` (azlin-keys' rule, re-exported), `PublicKey32`, `Signature64`, the three proof domains |
-//! | [`proof`] | `Challenge`, `KeyProof`, `ProofPurpose`, `proof_message`, `verify_key_proof`: "device key or token" |
+//! | [`proof`] | `Challenge`, `KeyProof`, `StrongKeyProof`, `ProofPurpose`, `proof_message`, `verify_key_proof`, `verify_strong_key_proof`: "device key or token" |
 //! | [`error`] | the typed refusals |
 //!
 //! One vocabulary (COMMON-W1R R3): the ids of accounts, members, devices, spaces and user groups
@@ -42,6 +43,7 @@
 
 pub mod anchors;
 pub mod bytes;
+pub mod columns;
 pub mod enums;
 pub mod error;
 pub mod ids;
@@ -54,6 +56,7 @@ pub use bytes::{
     ClientVersion, Features, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText, UsedHashes,
     FEATURES_MAX, REGIONS_MAX, SEALED_BLOB_MAX, SIGNED_BYTES_MAX, SMALL_TEXT_MAX, USED_HASHES_KEPT,
 };
+pub use columns::{KemPub, KeyColumns, SigPub};
 pub use enums::{
     AccountKind, AccountRole, EntitlementState, MemberKind, PolicyEpoch, RefusalWord, UnknownWord,
 };
@@ -63,7 +66,8 @@ pub use ids::{
     MemberId, MetaGroupEpoch, MetaGroupId, SpaceId, TokenHash, UserGroupId, VoterId,
 };
 pub use proof::{
-    proof_message, sign_key_proof, verify_key_proof, Challenge, KeyProof, ProofPurpose,
+    proof_message, sign_key_proof, sign_strong_key_proof, verify_key_proof,
+    verify_strong_key_proof, Challenge, KeyProof, ProofPurpose, StrongKeyProof,
 };
 pub use sign::{signing_input, Domain, PublicKey32, Signature64};
 pub use time::{DayStart, LeaderClock, LeaderTime};

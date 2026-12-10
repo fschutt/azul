@@ -277,6 +277,36 @@ pub fn suite_of(envelope: &[u8]) -> Result<(SuiteId, KeyId), CryptoError> {
     Ok((header.suite, header.key_id))
 }
 
+/// The bytes of an envelope that `seal_to` makes under `suite` for `data_len` bytes of data: the
+/// header, one ephemeral key or ciphertext per KEM component, the nonce, the length word and the
+/// ciphertext with its tag. 1,733 bytes more than the data for suite 3, 23,365 more for suite 4.
+/// A caller that caps a sealed field takes the number from here, never from a constant of its
+/// own.
+///
+/// # Errors
+///
+/// `UnknownSuite`, `Unsupported` (a suite without a KEM, or one this build cannot run).
+pub fn sealed_len(suite: SuiteId, data_len: usize) -> Result<usize, CryptoError> {
+    let s = sealing_suite(suite)?;
+    let mut total = HEADER_BYTES + NONCE_BYTES + 4 + TAG_BYTES + data_len;
+    for component in s.kem {
+        total += comp_info(component.alg).ok_or(CryptoError::UnknownAlg(component.alg.0))?.ct_len;
+    }
+    Ok(total)
+}
+
+/// The most that any sealing suite adds to its data ([`sealed_len`] with no data): the suite for
+/// roots, 23,365 bytes today. A suite that is added to the registry changes it, so a cap that
+/// follows this number follows the registry.
+#[must_use]
+pub fn sealed_overhead_max() -> usize {
+    registry::suites().iter().filter_map(|s| sealed_len(s.id, 0).ok()).max().unwrap_or(0)
+}
+
 #[cfg(test)]
 #[path = "seal_test.rs"]
 mod seal_test;
+
+#[cfg(test)]
+#[path = "seal_len_test.rs"]
+mod seal_len_test;

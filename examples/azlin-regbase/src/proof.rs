@@ -14,13 +14,27 @@
 //! never give equal preimages. Verification is `verify_strict` (azlin-keys): a non-canonical
 //! signature or a small-order key is refused like any other bad proof.
 //!
+//! A device that has the strong keys of a suite (CRYPTO-40, the `sig_pub` column of
+//! [`crate::columns`]) proves with a signature SET instead: [`StrongKeyProof`], made by
+//! [`sign_strong_key_proof`] and checked by [`verify_strong_key_proof`]. Every component of the
+//! suite signs (Ed25519 and ML-DSA-87 for suite 3) and every one must verify. The set signs the
+//! same body under the same domain text, and `azul-crypto` builds the preimage of a set from its
+//! format number, suite, domain, components and message, so a set is never a proof of the 64-byte
+//! kind and the other way round. The 64-byte proof stays for the rows written before the strong
+//! lane.
+//!
 //! `subject` is the 16 bytes of the id the purpose is about: the DEVICE id for
 //! [`ProofPurpose::Refresh`] and [`ProofPurpose::EnrollFinish`], the MEMBER id of the app principal
 //! for [`ProofPurpose::AppRefresh`].
 
+use core::fmt;
+
 use azlin_keys::sign::{sign_preimage, verify_preimage};
 use azlin_keys::{Entropy, EntropyError, SignKeypair};
+use azul_crypto::sig::{self, sigset_len, SigSet, SigningKeys, Verdict};
+use azul_crypto::{Policy, Rng, SuiteId};
 
+use crate::columns::SigPub;
 use crate::error::ProofError;
 use crate::ids::AccountId;
 use crate::sign::{
@@ -175,4 +189,127 @@ pub fn sign_key_proof(
         challenge: *challenge,
         signature: sign_preimage(&message, key),
     }
+}
+
+/// A strong key proof as it arrives: the challenge it answers and the binary signature set over
+/// the proof body. The set has exactly the length its suite gives (4,765 bytes for suite 3).
+/// `Debug` prints the challenge and the length of the set.
+///
+/// Caller: S9b (`DeviceProof::Key` of a device with strong keys), S9c (`EnrollFinish`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct StrongKeyProof {
+    /// The challenge the signature set answers.
+    pub challenge: Challenge,
+    signature: Vec<u8>,
+}
+
+impl StrongKeyProof {
+    /// A proof from a challenge and the bytes of a signature set under `suite`: exactly the length
+    /// `azul_crypto::sig::sigset_len` gives, else [`ProofError::SetLength`] (a truncated or padded
+    /// set never reaches the verifier).
+    pub fn from_parts(
+        challenge: Challenge,
+        suite: SuiteId,
+        signature: &[u8],
+    ) -> Result<StrongKeyProof, ProofError> {
+        if !sigset_len(suite).is_ok_and(|len| len == signature.len()) {
+            return Err(ProofError::SetLength);
+        }
+        Ok(StrongKeyProof {
+            challenge,
+            signature: signature.to_vec(),
+        })
+    }
+
+    /// The bytes of the signature set.
+    pub fn signature(&self) -> &[u8] {
+        &self.signature
+    }
+}
+
+impl fmt::Debug for StrongKeyProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "StrongKeyProof({:?}, len {})",
+            self.challenge,
+            self.signature.len()
+        )
+    }
+}
+
+/// The body a strong proof signs: `account || subject || challenge`. The domain is the purpose's
+/// ([`ProofPurpose::domain`]) and the set binds it.
+fn strong_body(account: &AccountId, subject: &[u8; 16], challenge: &Challenge) -> Vec<u8> {
+    [
+        account.as_bytes().as_slice(),
+        subject.as_slice(),
+        challenge.as_bytes().as_slice(),
+    ]
+    .concat()
+}
+
+/// Whether `proof` is a valid signature set by `public` over exactly this purpose, account,
+/// subject and the proof's own challenge. Every component of the suite must verify. A proof for
+/// another purpose, account, subject or challenge, a changed set, a set of another suite, a set
+/// with a record more or less and another key are all [`ProofError::Bad`]; nothing panics on any
+/// input.
+///
+/// Pure, as [`verify_key_proof`]: whether the challenge is fresh and `public` is the registered
+/// key is the caller's.
+///
+/// Implements planning/architecture.md section 2.4 ("refresh: device key or token") and CRYPTO-40.
+///
+/// Caller: S9b (`apply_refresh` with `DeviceProof::Key`, app principals), S9c (`EnrollFinish`).
+pub fn verify_strong_key_proof(
+    purpose: ProofPurpose,
+    account: &AccountId,
+    subject: &[u8; 16],
+    public: &SigPub,
+    proof: &StrongKeyProof,
+) -> Result<(), ProofError> {
+    if !sigset_len(public.suite()).is_ok_and(|len| len == proof.signature.len()) {
+        return Err(ProofError::Bad);
+    }
+    let keys = public.to_verify_keys().map_err(|_| ProofError::Bad)?;
+    let policy = Policy::strongest();
+    let set = SigSet::from_bytes(&proof.signature, &policy.limits).map_err(|_| ProofError::Bad)?;
+    if set.suite != public.suite() {
+        return Err(ProofError::Bad);
+    }
+    let body = strong_body(account, subject, &proof.challenge);
+    match sig::verify(&policy, &keys, purpose.domain().as_str(), &body, &set) {
+        Verdict::Verified(_) => Ok(()),
+        Verdict::Unverified(_) => Err(ProofError::Bad),
+    }
+}
+
+/// The strong proof a device makes: the signature set of its keys over the proof body for
+/// `challenge`. The random source is the caller's (ML-DSA signs with fresh randomness); on a
+/// failure of the source, or when the policy refuses the suite, there is no proof
+/// ([`ProofError::Sign`]).
+///
+/// Seam: S9h (azlin-session signs the node's challenge with the device keys) and the tests of S9b
+/// and S9c.
+pub fn sign_strong_key_proof(
+    purpose: ProofPurpose,
+    account: &AccountId,
+    subject: &[u8; 16],
+    challenge: &Challenge,
+    keys: &SigningKeys,
+    rng: &mut dyn Rng,
+) -> Result<StrongKeyProof, ProofError> {
+    let body = strong_body(account, subject, challenge);
+    let set = sig::sign(
+        &Policy::strongest(),
+        keys,
+        purpose.domain().as_str(),
+        &body,
+        rng,
+    )
+    .map_err(|_| ProofError::Sign)?;
+    Ok(StrongKeyProof {
+        challenge: *challenge,
+        signature: set.to_bytes(),
+    })
 }

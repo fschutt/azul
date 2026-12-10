@@ -226,12 +226,16 @@ fn s4_a_set_with_a_component_less_or_more_or_under_another_suite_is_refused() {
         with_payload(&note, one.to_bytes()).verify(std::slice::from_ref(&verifier)),
         bad
     );
-    // a record more: the verifier ignores it, but a relay may not add bytes to a signature
+    // a record more: the limit of a line, which is the longest set of the registry, refuses it
     let mut more = set.clone();
     more.records.push(set.records[0].clone());
     assert_eq!(
-        with_payload(&note, more.to_bytes()).verify(std::slice::from_ref(&verifier)),
-        bad
+        NoteSig::new(
+            kname(LOG_KEY_NAME),
+            note.sigs()[0].key_hash(),
+            more.to_bytes()
+        ),
+        Err(NoteError::TooLarge)
     );
     // the same records under the header of another suite: never read under the suite of the key
     for suite in [SUITE_CLASSIC, SUITE_ROOT_1024] {
@@ -426,10 +430,9 @@ fn s7_a_strong_log_and_strong_witnesses_make_a_witnessed_checkpoint() {
     let cosigned = note.with_sig(a.clone()).unwrap().with_sig(b).unwrap();
     let bundle = log.bundle(LeafIndex(0), &cosigned).unwrap();
     let text = bundle.to_text().unwrap();
-    assert!(
-        text.len() > 64 * 1024,
-        "a bundle with three strong signatures is larger than 64 KiB"
-    );
+    // three strong signature lines: more than three sets of 4,765 bytes, and within the limit of a bundle
+    assert!(text.len() > 3 * 4765, "{}", text.len());
+    assert!(text.len() <= max_bundle_bytes());
     assert_eq!(ProofBundle::parse(text.as_bytes()), Ok(bundle.clone()));
     let policy = Policy::new(log_vkey.clone(), witnesses.clone(), 2, Span::from_secs(300)).unwrap();
     let logged = verify_bundle(&bundle, &policy, t(2_000), &expect(&r)).unwrap();

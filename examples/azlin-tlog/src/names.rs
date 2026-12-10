@@ -130,18 +130,23 @@ impl fmt::Display for Origin {
 }
 
 /// The signature types of this crate, as the byte of the key hash names them (C2SP `signed-note`, signature
-/// types): the log signs with [`SigKind::Ed25519`] or [`SigKind::StrongLog`], a witness cosigns with
+/// types). The log signs with [`SigKind::Ed25519`] or [`SigKind::StrongLog`]. A witness cosigns with
 /// [`SigKind::Cosignature`] or [`SigKind::StrongCosignature`].
 ///
-/// The types `0x01` and `0x04` stay readable and writable: a log and its witnesses that exist today keep
-/// working. The two strong types are new and carry a signature set of `azul-crypto` (suite 3 today: Ed25519
-/// and ML-DSA-87 together, both must verify). C2SP has no byte for them, so they use the byte `0xFF` that
-/// `signed-note` reserves for "signature types without an identifier byte assigned", followed by a longer
-/// identifier "unlikely to collide": `azlin.io/signed-note/suite-<n>/log` or
-/// `azlin.io/signed-note/suite-<n>/cosignature`, and a zero byte. The suite number is in the identifier, so
-/// a key of one suite is never a key of another, and the sizes of the key and of the signature come from
-/// the suite and from no constant of this crate. The post-quantum type `0x06` of the current C2SP texts
-/// (ML-DSA-44 alone) is not built: it is a single weaker component (drift row X-DELTA-W1S45C-10).
+/// The types `0x01` and `0x04` stay readable and writable. A log and witnesses that exist today keep
+/// working.
+///
+/// The two strong types are new. They carry a signature set of `azul-crypto`. Suite 3 signs with Ed25519
+/// and ML-DSA-87 together, and both must verify. C2SP has no byte for them. They use the byte `0xFF`, which
+/// `signed-note` reserves for "signature types without an identifier byte assigned". A longer identifier
+/// "unlikely to collide" follows the byte: `azlin.io/signed-note/suite-<n>/log` or
+/// `azlin.io/signed-note/suite-<n>/cosignature`, then a zero byte.
+///
+/// The suite number is in the identifier, so a key of one suite is never a key of another. The sizes of the
+/// key and of the signature come from the suite and from no constant of this crate.
+///
+/// The post-quantum type `0x06` of the current C2SP texts is not built. It is ML-DSA-44 alone, one weaker
+/// component (drift row X-DELTA-W1S45C-10).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum SigKind {
     /// Type `0x01`: an Ed25519 signature over the note text (the log's own signature).
