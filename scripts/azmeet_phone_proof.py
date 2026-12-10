@@ -158,6 +158,10 @@ class Device:
         """What a person does with the phone mid-call: another app for a few seconds, then back. False when this device cannot."""
         return False
 
+    def keyboard_shown(self):
+        """Whether the on-screen keyboard is up (True / False), None when this device cannot say."""
+        return None
+
     def stop(self):
         pass
 
@@ -271,6 +275,16 @@ class AndroidPhone(Device):
             return parse_ps_time(out[-1]), int(out[-2])
         except (IndexError, ValueError, TypeError):
             return None
+
+    def keyboard_shown(self):
+        """`dumpsys input_method`: `mInputShown` (or `mIsInputViewShown`); the dump goes to `phone-ime.txt` for the run that cannot read it."""
+        text = self.sh("dumpsys input_method", timeout=60)
+        with open(os.path.join(self.out, "phone-ime.txt"), "a", encoding="utf-8") as f:
+            f.write("---- %s ----\n%s\n" % (time.strftime("%H:%M:%S"), "\n".join(l for l in text.splitlines() if re.search(r"Shown|Visible|ShowRequested|ImeWindowVis|mCurFocusedWindow|mFocusedWindow", l))[:6000]))
+        found = re.findall(r"\b(mInputShown|mIsInputViewShown)=(true|false)", text)
+        if not found:
+            return None
+        return any(value == "true" for _key, value in found)
 
     def background_and_back(self):
         self.sh("input keyevent KEYCODE_HOME")
@@ -593,8 +607,9 @@ def steps(args, logs, out, worker, service, relay, procs, device):
     deadline = proof.deadline_in(args.timeout * 2)
     watch = DeviceWatch(device)
     ports = [int(worker.rsplit(":", 1)[1])] + ([relay.port] if relay else [])
-    relay_flags = (relay.url,) if relay else ("off",)
+    relay_flags = ((relay.url, "--relay-only") if args.peers_relay_only else (relay.url,)) if relay else ("off",)
     device.prepare(ports)
+    before_relay = relay.metrics() if relay else None
 
     # 1. the phone starts: a fresh install, no meetings service set
     device.launch()
@@ -635,7 +650,6 @@ def steps(args, logs, out, worker, service, relay, procs, device):
     except Failure:
         ok = False
     check("phone: the meetings service at %s answers (Settings > Meetings)" % worker, ok, [t for t in phone.app.texts() if "server" in t.lower()][:3])
-    before_relay = relay.metrics() if relay else None
     relay_url = relay.url if relay else args.phone_relay_url
     if relay_url:
         phone.choose_custom_relay(deadline, procs)
@@ -673,7 +687,21 @@ def steps(args, logs, out, worker, service, relay, procs, device):
     m.until("Ada and Ben seeing the phone", lambda: proof.seen_all(ada, ["Ben", PHONE]) and proof.seen_all(ben, ["Ada", PHONE]), deadline, procs, interval=0.5)
     check("phone: the three are in one room", ra.get("room") == seen.get("room") == rb.get("room") and bool(seen.get("room")), seen.get("room"))
     check("phone: it sees exactly the two peers", len(phone.report().get("peers", [])) == 2, [p["name"] for p in phone.report().get("peers", [])])
+    first_pictures = None
+    try:
+        m.until("the phone's first pictures of Ada and Ben", lambda: pictures_of(phone, "Ada") > 3 and pictures_of(phone, "Ben") > 3,
+                proof.deadline_in(args.first_pictures_limit * 3), procs, interval=0.5)
+        first_pictures = round(time.time() - joined_at, 2)
+    except Failure:
+        pass
+    metric("phone.first_pictures_seconds_after_join_now", first_pictures)
+    check("phone: the first pictures of Ada and Ben arrive within %d s of Join now" % args.first_pictures_limit,
+          first_pictures is not None and first_pictures <= args.first_pictures_limit, "%s s" % first_pictures)
     phone.picture("call")
+    shown = device.keyboard_shown()
+    metric("phone.keyboard_shown_in_the_call", shown)
+    if shown is not None:
+        check("phone: the keyboard is down in the call (the Join field it was up for is gone)", shown is False, "keyboard shown: %s" % shown)
     for peer in (ada, ben):
         peer.app.screenshot(os.path.join(out, "peer-%s-call.png" % peer.name.lower()))
 
@@ -682,6 +710,10 @@ def steps(args, logs, out, worker, service, relay, procs, device):
     if relay:
         check("phone: the call goes through the local relay (the relay accepted the three endpoints)",
               relay.relayed(before_relay)[2] >= 3, "%d client connections" % relay.relayed(before_relay)[2])
+    if relay and args.peers_relay_only:
+        paths = re.findall(r"AZMEET_PATH (\S+) (\S+)", device.log_text())
+        metric("phone.paths", paths)
+        check("phone: no path of the phone is a direct one (the peers bind no UDP socket)", not any(kind == "direct" for _who, kind in paths), paths[-6:])
     metric("call.rates", RESULTS_DETAIL.get("call"))
     delays = {}
     for source in ("Ada", "Ben"):
@@ -741,16 +773,24 @@ def steps(args, logs, out, worker, service, relay, procs, device):
 
     # 8. the phone goes to another app for a few seconds and comes back
     if device.background_and_back():
-        time.sleep(4)
+        returned = time.time()
+        before = {who: pictures_of(phone, who) for who in ("Ada", "Ben")}
         ok = True
         try:
             m.until("the phone in the call after its app came back", lambda: phone.report().get("in_call") and proof.seen_all(phone, ["Ada", "Ben"]), proof.deadline_in(60), procs, interval=1.0)
         except Failure:
             ok = False
         check("phone: after another app and back it is still in the call with both peers", ok, "")
-        before = pictures_of(phone, "Ada")
-        time.sleep(6)
-        check("phone: pictures of Ada arrive again after the app came back", pictures_of(phone, "Ada") - before >= 8, "%d pictures in 6 s" % (pictures_of(phone, "Ada") - before))
+        resumed = None
+        try:
+            m.until("pictures of Ada and Ben after the app came back", lambda: all(pictures_of(phone, who) - before[who] >= 8 for who in ("Ada", "Ben")),
+                    proof.deadline_in(args.resume_limit * 3), procs, interval=0.5)
+            resumed = round(time.time() - returned, 2)
+        except Failure:
+            pass
+        metric("phone.pictures_resume_seconds_after_the_app_came_back", resumed)
+        check("phone: pictures of Ada and Ben flow again within %d s of the app's return" % args.resume_limit,
+              resumed is not None and resumed <= args.resume_limit, "%s s" % resumed)
         phone.picture("back-in-front")
 
     # 9. leave and join again
@@ -812,6 +852,9 @@ def main():
     parser.add_argument("--min-fps", type=float, default=8.0)
     parser.add_argument("--max-delay-ms", type=int, default=600)
     parser.add_argument("--phone-sends-video", action="store_true", help="the phone has a camera whose pictures the peers must decode")
+    parser.add_argument("--peers-relay-only", action="store_true", help="Ada and Ben bind no UDP socket (--relay-only): every packet of the phone goes through the relay. The Android emulator's user-mode network carries a direct path badly (run 48526878968: the direct path moved no data for 20 s, twice)")
+    parser.add_argument("--first-pictures-limit", type=int, default=20, help="seconds from Join now to the first pictures of both peers")
+    parser.add_argument("--resume-limit", type=int, default=15, help="seconds from the app's return to pictures flowing again")
     parser.add_argument("--width", type=int, default=1100)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--cap-mb", type=int, default=1000)

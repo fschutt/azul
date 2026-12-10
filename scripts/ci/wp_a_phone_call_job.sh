@@ -57,10 +57,20 @@ grep -E "^test result|FAILED|panicked|^error" "$out/azmeet-connection-tests.txt"
 export AZ_E2E_LIB=mobile-e2e-iroh
 export AZ_QA_SESSION=call
 export AZ_QA_CALL_BIN="$bin"
-export AZ_QA_CALL_ARGS="${PHONE_CALL_ARGS:-}"
+# The emulator's user-mode network carries a direct path badly (run 48526878968: Ada's counters on the direct path to the phone stood at
+# sent 99 / received 0 for 20 s, then again for 10 s after the app came back), so on Android the peers take the relay only. The direct path of a
+# phone is proven on the iOS Simulator (the host's own network) and by the Pixel 8 steps (a real network).
+default_args=""
+[ "$platform" = android ] && default_args="--peers-relay-only"
+export AZ_QA_CALL_ARGS="${PHONE_CALL_ARGS:-$default_args}"
 export AZ_EMU_CORES="${AZ_EMU_CORES:-2}"
 bash scripts/ci/e2e_job.sh "$platform" AzMeet -
 echo "=== STEP e2e_job (session call, $platform): exit $?"
+
+# 4b. the engine's own test of the keyboard that goes down with the field it was up for (dll/src/desktop/shell2/headless/tests/)
+cargo test -p azul-dll --lib --features build-dll -- a_field_that_goes_with_a_rebuild a_rebuild_that_keeps_the_field > "$out/engine-keyboard-tests.txt" 2>&1
+echo "=== STEP engine keyboard tests: exit $?"
+grep -E "^test |^test result|panicked|^error" "$out/engine-keyboard-tests.txt" | head -12
 
 # 5. for a phone in the hand: the desktop side as one archive, and the arm64 QA app
 if [ -n "${PHONE_PACK:-}" ]; then

@@ -1660,6 +1660,15 @@ pub fn regenerate_layout(
         }
     }
 
+    // A text field that held the focus went with the rebuild (a page that replaces the one the
+    // field was on, as a meeting's page replaces the start page whose Join field was typed into):
+    // the keyboard that was up for it has nothing left to type into. The focus-driven path takes it
+    // down only when the focus MOVES (`CursorBlinkTimerAction::Stop`), not when the node is gone.
+    // A node of the new page that asks for the focus raises it again after this (last writer wins).
+    if lost_primary_focus && layout_window.text_edit_manager.blink.is_blink_timer_active() {
+        layout_window.text_edit_manager.request_soft_keyboard(false);
+    }
+
     // If a popup loses its focused node on rebuild, focus the first `autofocus` node in its new
     // content before applying runtime states so keyboard navigation is not stranded.
     if lost_primary_focus && super::transient::mailbox_of(current_window_state).is_some() {

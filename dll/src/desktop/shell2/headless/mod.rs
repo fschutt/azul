@@ -12633,6 +12633,10 @@ mod tests {
     // (`tests/autofocus.rs`).
     mod autofocus;
 
+    // The keyboard that was up for a text field goes down when a rebuild removes the field
+    // (`tests/a_field_that_goes_with_a_rebuild_takes_the_keyboard_with_it.rs`).
+    mod a_field_that_goes_with_a_rebuild_takes_the_keyboard_with_it;
+
     // A click that rebuilds the page lays it out once (`tests/click_cost.rs`).
     mod click_cost;
 

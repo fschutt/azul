@@ -69,6 +69,7 @@ class Devices(unittest.TestCase):
         self.assertFalse(device.device_picture("/nowhere/x.png"))
         self.assertFalse(device.background_and_back())
         self.assertIsNone(device.use())
+        self.assertIsNone(device.keyboard_shown())
 
     def test_an_android_phone_shares_no_clock_with_the_runner_and_a_simulator_does(self):
         self.assertFalse(phone.AndroidPhone.shares_clock)
