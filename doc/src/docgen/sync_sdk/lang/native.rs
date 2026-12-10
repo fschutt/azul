@@ -1100,6 +1100,10 @@ fn f_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usize)
             Stmt::Do { .. } => {}
             Stmt::Each { item, elem, body, .. } => {
                 out.push(("i".to_string(), "integer".to_string()));
+                out.push((
+                    "view(:)".to_string(),
+                    format!("type(Az{elem}), pointer"),
+                ));
                 out.push((item.clone(), f_type(elem)));
                 f_decls(body, out, counter);
             }
@@ -1130,9 +1134,12 @@ fn f_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize) {
             }
             Stmt::Do { call } => c.line(&format!("call {}", f_call(call))),
             Stmt::Each { item, list, body, .. } => {
-                c.line(&format!("do i = 0, azul_vec_len({list}%raw) - 1"));
+                c.line(&format!(
+                    "call c_f_pointer({list}%raw%ptr, view, [int({list}%raw%len_)])"
+                ));
+                c.line("do i = 1, size(view)");
                 c.indent();
-                c.line(&format!("{item}%raw = azul_vec_get({list}%raw, i)"));
+                c.line(&format!("{item}%raw = view(i)"));
                 f_steps(c, body, counter);
                 c.dedent();
                 c.line("end do");
