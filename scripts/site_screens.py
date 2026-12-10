@@ -1225,7 +1225,7 @@ HERO_JITTER = 0.012         # how far a product moves the two, as a share of the
 HERO_RADIUS_DESKTOP = 10    # the corners, in pixels of the canvas (the page shows the picture at half its size: 5 px as on the app pages)
 HERO_RADIUS_PHONE = 30
 HERO_BORDER = 2
-HERO_QUALITY_START = 84
+HERO_QUALITY_START = 92
 HERO_QUALITY_FLOOR = 34
 HERO_MANIFEST = "heroes.json"
 # The folder of the hero pictures inside the tree of the pictures of the apps. No app has this slug.
