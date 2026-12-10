@@ -41,7 +41,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 name = "azworkspace_testbeds"
 path = "src/lib.rs"
 
-# The three programs have no test of their own (the tests are those of the library): without `test = false`, `cargo test` builds an
+# The four programs have no test of their own (the tests are those of the library): without `test = false`, `cargo test` builds an
 # empty harness for each, and the zero-test guard of the testbeds job refuses a harness that runs nothing.
 [[bin]]
 name = "azworkspace-sim"
@@ -56,4 +56,9 @@ test = false
 [[bin]]
 name = "azworkspace-vmupgrade"
 path = "src/bin/azworkspace-vmupgrade.rs"
+test = false
+
+[[bin]]
+name = "azworkspace-vmrelay"
+path = "src/bin/azworkspace-vmrelay.rs"
 test = false
