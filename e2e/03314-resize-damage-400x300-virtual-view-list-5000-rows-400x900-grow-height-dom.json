@@ -2,7 +2,7 @@
   "_source_hash": "aebaafe6fc91808c",
   "_source": "[resize/damage] window starts at 400x300 with a virtual-view list with 5000 virtual rows and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_grow_height_bounded_patch_virtual_view_list_aebaafe6",
-  "description": "Window starts at 400x300 with a virtual-view list of 5000 rows, is resized to 400x900 (height only); assert the resize spends at least one layout pass and one DOM regeneration and that the repaint is a bounded patch, not a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Window starts at 400x300 with a virtual-view list of 5000 rows, is resized to 400x900 (height only); assert the resize spends at least one layout pass and one DOM regeneration and that the repaint is a bounded patch, not a whole-window redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -77,6 +77,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.9
     }
-  ],
-  "expect": "fail"
+  ]
 }

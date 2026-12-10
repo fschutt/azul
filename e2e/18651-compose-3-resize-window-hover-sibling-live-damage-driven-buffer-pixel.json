@@ -2,7 +2,7 @@
   "_source_hash": "41d077c8357df5cd",
   "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "compose_resize_drag_select_hover_pixel_identity_text_sibling_41d077c8",
-  "description": "Resize the window, press and drag to start a text selection, then hover a sibling node while the drag is live, asserting at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Resize the window, press and drag to start a text selection, then hover a sibling node while the drag is live, asserting at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -118,6 +118,5 @@
       "vs": "pre_hover",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

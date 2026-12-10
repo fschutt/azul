@@ -1591,6 +1591,27 @@ mod a_changed_window_told_apart_by_what_is_painted {
         assert!(touches(&damage, rect(20.0, 28.0, 80.0, 12.0)), "{damage:?}");
     }
 
+    /// A box that ends at the left edge of the page and is as wide as the page is far to the left
+    /// has a union with the place beside it whose width is the width of the box: a sum of
+    /// single-precision numbers puts the right edge of the union at the origin, left of the place
+    /// that is asked about.
+    #[test]
+    fn a_box_far_to_the_left_does_not_cut_off_the_place_beside_it() {
+        let page = fill(rect(0.0, 0.0, 400.0, 300.0), WHITE);
+        let hit_area = DisplayListItem::HitTestArea {
+            bounds: WindowLogicalRect(rect(20.0, 28.0, 80.0, 16.0)),
+            tag: (4, 1026),
+        };
+        let far = fill(rect(-9.223_372e15, 28.0, 9.223_372e15, 12.0), RED);
+        let old = list(vec![page.clone(), run(20.0), hit_area]);
+        let new = list(vec![page, far]);
+        let frame = Some(LogicalSize { width: 400.0, height: 300.0 });
+        let damage = damage_of(&old, &new, frame);
+        assert!(touches(&damage, rect(20.0, 28.0, 80.0, 12.0)), "{damage:?}");
+        let damage = damage_of(&new, &old, frame);
+        assert!(touches(&damage, rect(20.0, 28.0, 80.0, 12.0)), "{damage:?}");
+    }
+
     /// A fill that lets what is under it show does: the page is another colour there.
     #[test]
     fn a_translucent_fill_put_under_an_item_is_damaged_where_it_lies() {

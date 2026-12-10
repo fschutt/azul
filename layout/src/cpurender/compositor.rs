@@ -2052,12 +2052,6 @@ fn scroll_shift_region_impl(
     if px_dx == 0 && px_dy == 0 {
         return Vec::new();
     }
-    // BISECT-TEMP: what a scroll frame moves (AZ_SCROLL_DEBUG=1).
-    if std::env::var_os("AZ_SCROLL_DEBUG").is_some() {
-        eprintln!(
-            "[scroll] shift clip={clip_bounds:?} delta={delta:?} new_offset={new_offset:?} px=({px_dx},{px_dy}) dpi={dpi_factor}"
-        );
-    }
 
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
@@ -5556,16 +5550,8 @@ fn clip_in_the_way(old: &DisplayList, new: &DisplayList, hint: &TranslateHint) -
     })
 }
 
-/// BISECT-TEMP: `AZ_DL_DIFF_OFF=corners,thumb,glyph,dragged,frame,cap,match,hintframe` turns single branches off.
-fn bisect_off(what: &str) -> bool {
-    std::env::var("AZ_DL_DIFF_OFF").is_ok_and(|v| v.split(',').any(|x| x == what))
-}
-
 /// Cuts the damage to the frame it is for, before it is merged ([`FrameValues::frame`]).
 fn cut_to_the_frame(damage: &mut Vec<LogicalRect>, values: FrameValues<'_>) {
-    if bisect_off("frame") {
-        return;
-    }
     if let Some(frame) = values.frame {
         clip_damage_to_frame(damage, frame.width, frame.height);
     }
@@ -6199,9 +6185,20 @@ fn pixel_model_damage(
     if candidates.len() > PIXEL_MODEL_MAX_CANDIDATES {
         return None;
     }
-    let bbox = candidates.iter().copied().reduce(union_rects)?;
-    let (bx0, by0) = (bbox.origin.x, bbox.origin.y);
-    let (bx1, by1) = (bx0 + bbox.size.width, by0 + bbox.size.height);
+    // The edges of the box around the candidates are the extreme edges of the candidates: the box
+    // of a union that holds a candidate far away has an edge a single-precision sum cannot tell
+    // from the origin, and cuts off the candidates that lie near.
+    let mut bounds: Option<(f32, f32, f32, f32)> = None;
+    for candidate in candidates {
+        let edges = (
+            candidate.origin.x,
+            candidate.origin.y,
+            candidate.origin.x + candidate.size.width,
+            candidate.origin.y + candidate.size.height,
+        );
+        bounds = Some(bounds.map_or(edges, |b| (b.0.min(edges.0), b.1.min(edges.1), b.2.max(edges.2), b.3.max(edges.3))));
+    }
+    let (bx0, by0, bx1, by1) = bounds?;
     if !(bx0.is_finite() && by0.is_finite() && bx1.is_finite() && by1.is_finite()) {
         return None;
     }
@@ -6584,7 +6581,7 @@ fn windowed_structural_damage(
 
     // What of the windows is the same in both lists, in the same context, is not damaged.
     let refine = values.switches.dl_diff_refine;
-    let matched = if refine && !bisect_off("match") { match_the_window(old, new, prefix, suffix, values, old_offsets, new_offsets) } else { None };
+    let matched = if refine { match_the_window(old, new, prefix, suffix, values, old_offsets, new_offsets) } else { None };
     let (old_handling, new_handling) = match &matched {
         Some((a, b, _)) => (Some(a.as_slice()), Some(b.as_slice())),
         None => (None, None),
@@ -6821,7 +6818,7 @@ fn windowed_structural_damage(
     }
     // What the items of the windows damage by their bounds, told apart by what is painted there.
     if let (true, Some((_, _, partner))) = (
-        refine && !bisect_off("cells") && damage.len() <= PIXEL_MODEL_MAX_CANDIDATES,
+        refine && damage.len() <= PIXEL_MODEL_MAX_CANDIDATES,
         &matched,
     ) {
         let (wo, wn) = (o.len() - suffix - prefix, n.len() - suffix - prefix);
@@ -7010,7 +7007,7 @@ fn compute_display_list_damage_impl(
                 if frame_in_the_way { "a reference frame paints" } else { "a clip cuts" }
             );
         }
-        !(frame_in_the_way || clip_in_the_way) || bisect_off("hintframe")
+        !(frame_in_the_way || clip_in_the_way)
     });
 
     // Fills that swapped their paint order (a `z-index`): damaged where the pairs that swapped overlap.
@@ -7095,8 +7092,7 @@ fn compute_display_list_damage_impl(
                     && ok == nk
                     && live_old.m == live_new.m
                     && ob.inner().origin == nb.inner().origin
-                    && is_a_translation(&live_old.m)
-                    && !bisect_off("boxframe");
+                    && is_a_translation(&live_old.m);
                 if only_the_box_grew {
                     continue;
                 }
@@ -7255,7 +7251,7 @@ fn compute_display_list_damage_impl(
                 let ob = old.visual_bounds_of(idx)?;
                 let inside = intersect_logical_rects(ob, h.region_old);
                 let touches = inside.size.width > 0.0 && inside.size.height > 0.0;
-                (touches && !bisect_off("dragged") && !items_equal_translated(old_item, new_item, h.delta)).then_some((ob, h.delta))
+                (touches && !items_equal_translated(old_item, new_item, h.delta)).then_some((ob, h.delta))
             });
             let dragged = dragged_to.is_some();
             // Items that never RASTERIZE must never produce PAINT damage.
@@ -7518,7 +7514,6 @@ fn compute_display_list_damage_impl(
                     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
                     if oc == nc
                         && obr != nbr
-                        && !bisect_off("corners")
                         && !blitted
                         && near(ob.0.origin.x, nb.0.origin.x)
                         && near(ob.0.origin.y, nb.0.origin.y)
@@ -7673,7 +7668,7 @@ fn compute_display_list_damage_impl(
             // A scrollbar that differs in its thumb alone (it grew, shrank or moved with the
             // content): the thumb where it was and where it is. The track and the buttons are
             // the same pixels, and the repaint of the thumb's rect draws the bar under it.
-            if refine && !dragged && !bisect_off("thumb") {
+            if refine && !dragged {
                 if let (
                     DisplayListItem::ScrollBarStyled { info: old_info },
                     DisplayListItem::ScrollBarStyled { info: new_info },
@@ -7691,7 +7686,7 @@ fn compute_display_list_damage_impl(
             // cut to the run's clip, so the pixels that changed lie in what the two boxes do not
             // share, with the fringe of the filter. The `line_box` is for pagination and is never
             // painted.
-            if refine && !dragged && shadows.is_empty() && acc_old == acc_new && !bisect_off("clip") {
+            if refine && !dragged && shadows.is_empty() && acc_old == acc_new {
                 if let (
                     DisplayListItem::Text {
                         glyphs: old_glyphs,
@@ -7741,7 +7736,7 @@ fn compute_display_list_damage_impl(
             // letter typed or deleted, a word replaced): the glyphs in between, where they were
             // and where they are, across the height of the run, and room on each side for the
             // ink that hangs past an advance and for the fringe of the neighbours.
-            if refine && !dragged && shadows.is_empty() && !bisect_off("glyph") {
+            if refine && !dragged && shadows.is_empty() {
                 if let (
                     DisplayListItem::Text {
                         glyphs: old_glyphs,
@@ -8456,7 +8451,6 @@ pub fn coalesce_damage_rects(rects: &mut Vec<LogicalRect>) {
         gather_damage_into_grid(rects);
     }
     let area = |r: &LogicalRect| (r.size.width.max(0.0) * r.size.height.max(0.0)).max(0.0);
-    let waste_cap = if bisect_off("cap") { f32::INFINITY } else { MAX_COALESCE_WASTE };
     let mut changed = true;
     while changed {
         changed = false;
@@ -8470,7 +8464,7 @@ pub fn coalesce_damage_rects(rects: &mut Vec<LogicalRect>) {
                     let both = intersect_logical_rects(rects[i], rects[j]);
                     let covered = area_i + area_j - area(&both);
                     let added = area(&union) - covered;
-                    if added <= (0.5 * area_i.min(area_j) + 64.0).min(waste_cap) {
+                    if added <= (0.5 * area_i.min(area_j) + 64.0).min(MAX_COALESCE_WASTE) {
                         rects[i] = union;
                         rects.swap_remove(j);
                         changed = true;

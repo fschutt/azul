@@ -2,7 +2,7 @@
   "_source_hash": "5a024d4e5f532721",
   "_source": "[edge/css-override] mount a div#root (400 x 300) holding a div#t with the text \"hello\" and a child div#c (50 x 50), snapshot_frame, then set_node_css_override `text-indent` to `1e+10` on #t with `may_refuse` on that step; assert the engine neither panics nor lays out anything non-finite: wait_frame renders, get_node_rect on #t and on #c answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable) and assert_damage_sound holds against a snapshot taken before the change",
   "name": "css_override_text_indent_huge_finite_rect_div_nested_5a024d4e",
-  "description": "Mount #root (400x300) with #t holding \"hello\" and a 50x50 child #c, override text-indent to 1e+10 on #t (may be refused), and assert no panic, finite bounded rects for #t and #c, a settled window, and sound damage against the pre-change snapshot. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Mount #root (400x300) with #t holding \"hello\" and a 50x50 child #c, override text-indent to 1e+10 on #t (may be refused), and assert no panic, finite bounded rects for #t and #c, a settled window, and sound damage against the pre-change snapshot.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -157,6 +157,5 @@
       "op": "assert_idle_stable",
       "vs": "after"
     }
-  ],
-  "expect": "fail"
+  ]
 }
