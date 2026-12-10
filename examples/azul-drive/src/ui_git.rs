@@ -23,7 +23,7 @@
 //! window, and what must outlive the dialog (the command's run and its timer) starts from
 //! the dialog's close event, which runs in the app's window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration as StdDuration;
 
 use azul::{
@@ -43,6 +43,12 @@ use azul::{
     },
 };
 use azul_appkit::l10n::{label, t, t_args, Arg, Text};
+use azul_forge::{
+    cli::ProcessSpawner,
+    error::ForgeError,
+    local::{checkout_change, Checkout, Local},
+    model::ForgeKind,
+};
 
 use crate::{
     git_repo::{
@@ -177,6 +183,8 @@ enum GitJob {
     Probe { dir: PathBuf },
     Branches { serial: u64, dir: PathBuf },
     Plan { serial: u64, dir: PathBuf, branch: String },
+    /// Fetch the head of a pull request of the repository's host and switch to it.
+    Checkout { dir: PathBuf, forge: ForgeKind, number: u64 },
 }
 
 /// What a job found.
@@ -199,6 +207,11 @@ enum GitDone {
         serial: u64,
         branch: String,
         result: Result<SwitchPlan, String>,
+    },
+    CheckedOut {
+        number: u64,
+        /// Boxed: the other answers are small.
+        result: Box<Result<Checkout, ForgeError>>,
     },
 }
 
@@ -267,6 +280,10 @@ extern "C" fn git_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
             result: git_repo::plan_switch(&dir, &branch, &limits),
             branch,
         },
+        GitJob::Checkout { dir, forge, number } => GitDone::CheckedOut {
+            number,
+            result: Box::new(checkout_pull(&dir, forge, number)),
+        },
     };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_git_done,
@@ -329,12 +346,47 @@ extern "C" fn on_git_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                 planned(&mut info, &handle, s, branch, result);
             }
         }
+        GitDone::CheckedOut { number, result } => {
+            crate::forge_place::checked_out(s, number, *result);
+            // The branch is another one now: the chip looks again.
+            request_probe(&mut info, &handle, s);
+        }
     }
     if s.git.switcher.open {
         Update::RefreshDomAllWindows
     } else {
         Update::RefreshDom
     }
+}
+
+/// Starts the check-out of pull request `number` in the open folder, on a worker thread. `false` when no folder is open.
+pub(crate) fn request_checkout(
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    s: &DriveState,
+    number: u64,
+    forge: ForgeKind,
+) -> bool {
+    let Some(dir) = s.git.dir.clone() else {
+        return false;
+    };
+    spawn(info, app, GitJob::Checkout { dir, forge, number });
+    true
+}
+
+/// The check-out itself: the head of the pull request is fetched from the remote the folder's repository has, by its
+/// name, and the folder switches to a branch that follows it. A work tree with changes is refused, nothing is forced.
+pub(crate) fn checkout_pull(dir: &Path, forge: ForgeKind, number: u64) -> Result<Checkout, ForgeError> {
+    let Some((remote, _)) = azul_forge::origin::remote_of(dir) else {
+        return Err(ForgeError::Limit(String::from("this repository has no remote")));
+    };
+    let spawner = ProcessSpawner::default();
+    let local = Local {
+        spawner: &spawner,
+        dir,
+        program: "git",
+    };
+    checkout_change(&local, &remote, forge, number)
 }
 
 /// For scripts, when it changed: `AZDRIVE_GIT none | unreadable | <branch> dirty=<0|1|?>

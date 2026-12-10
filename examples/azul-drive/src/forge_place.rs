@@ -36,13 +36,16 @@ use azul_forge::{
     accounts::{index_path, GrantStore, IndexFile},
     cli::{ProcessSpawner, Spawner},
     connect::RealDoors,
+    error::ForgeError,
     gitconfig::{ConfigFile, ConfigStore},
+    local::Checkout,
     origin::{self, Web},
     remote_url,
 };
 use azul_forge_ui::{
     accounts_page::{accounts_page_dom, AccountsEnv, AccountsPage, MigrateTarget},
     action::{Action as ForgeAction, Bound},
+    errors::error_text,
     mapping::RepoRow,
     place::{Done, ForgeEnv, Job, Place as ForgePlace, Screen, Step},
     place_view::place_dom,
@@ -271,7 +274,10 @@ fn open_place(s: &DriveState) -> Result<(Option<PathBuf>, ForgePlace), Why> {
         .and_then(|url| remote_url::parse(url).ok())
         .ok_or(Why::NotAForge)?;
     let root = s.git.info().and_then(|info| info.work_dir.clone());
-    Ok((root, ForgePlace::new(remote)))
+    let mut place = ForgePlace::new(remote);
+    // The folder is here: a pull request has a Check out button.
+    place.set_local(root.is_some());
+    Ok((root, place))
 }
 
 /// Whether the folder in view has a remote the page can show: the button next to the git chip.
@@ -516,11 +522,39 @@ fn outward(s: &mut DriveState, info: &mut CallbackInfo, app: &RefAny, action: Fo
         ForgeAction::OpenRelease(tag) => open_web(s, &origin::web_url(&host, &path, Web::Release(&tag))),
         ForgeAction::OpenReleases => open_web(s, &origin::web_url(&host, &path, Web::Releases)),
         ForgeAction::NewItem => open_web(s, &origin::web_url(&host, &path, Web::NewIssue)),
+        ForgeAction::Checkout(number) => {
+            let forge = s.forge.place.as_ref().and_then(|place| place.forge);
+            let started = forge.is_some_and(|forge| ui_git::request_checkout(info, app, s, number, forge));
+            let text = if started {
+                Text::from(Phrase::new("azdrive-forge-checking-out").arg("number", number.to_string()))
+            } else {
+                Text::key("azdrive-forge-checkout-no-folder")
+            };
+            ui_command_bar::say(s, text);
+            true
+        }
         // A key press in a field goes to the views straight (see `act`).
         ForgeAction::Typed(..) => false,
         // The account steps: sign in, add, sign out, the Git page, the migration.
         other => enter_accounts(s, info, app, other),
     }
+}
+
+/// What the check-out of a pull request did: the notice names the branch, or says why not.
+pub(crate) fn checked_out(s: &mut DriveState, number: u64, result: Result<Checkout, ForgeError>) {
+    let text = match result {
+        Ok(done) => Text::from(
+            Phrase::new("azdrive-forge-checked-out")
+                .arg("number", number.to_string())
+                .arg("branch", done.branch),
+        ),
+        Err(error) => Text::from(
+            Phrase::new("azdrive-forge-checkout-failed")
+                .arg("number", number.to_string())
+                .arg("why", error_text(&error)),
+        ),
+    };
+    ui_command_bar::say(s, text);
 }
 
 /// `address` in the browser; the notice says which, or why not.
