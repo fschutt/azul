@@ -61,6 +61,7 @@ mod ws_fakes;
 mod ws_frame;
 mod ws_group_sheets;
 mod ws_groups;
+mod ws_groups_file;
 mod ws_groups_ui;
 mod ws_graphs;
 mod ws_jobs;

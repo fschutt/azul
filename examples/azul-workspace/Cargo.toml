@@ -60,6 +60,8 @@ azul-storage = { path = "../azul-storage", features = ["testing"] }
 # The unit tests run a manager whose config spells the update choice (a fake engine proves
 # nothing); a build for users takes its root key from its constants alone.
 azul-appkit = { path = "../azul-appkit", features = ["azul", "test-hooks"] }
+# The test that changes a signed groups file by hand reads and writes its base64 document.
+base64 = "0.22"
 
 [lib]
 name = "azworkspace"

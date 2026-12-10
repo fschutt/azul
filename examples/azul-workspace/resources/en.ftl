@@ -3022,3 +3022,30 @@ azworkspace-move-busy-verify = Asking the new name servers
 azworkspace-move-busy-save = Saving the move
 azworkspace-move-busy-look = Looking at the registry
 azworkspace-move-busy-key = Checking the key
+
+## The groups file (ws_groups_file.rs, groups_settings)
+azworkspace-groups-file-title = Groups file
+azworkspace-groups-file-lead = The groups, the people in them and their roles, as one signed file in the folder of your drive. Write it to keep a copy or to bring the groups to another computer. Read it to see what a file holds before it replaces the groups here.
+azworkspace-groups-file-write = Write the groups file
+azworkspace-groups-file-read = Read the groups file
+azworkspace-groups-file-key-note = The file is signed with the key of this workspace, the one that also signs the settings of the runners. Nothing secret is in it.
+azworkspace-groups-file-written = Wrote { $groups } groups and { $members } memberships, version { $rev }.
+azworkspace-groups-file-imported = The groups were replaced: { $groups } groups and { $members } memberships.
+azworkspace-groups-file-imported-repaired = The groups were replaced: { $groups } groups and { $members } memberships. { $repairs ->
+    [one] One thing was
+   *[other] { $repairs } things were
+} repaired on the way.
+azworkspace-groups-file-missing = There is no groups file in { $folder }.
+azworkspace-groups-key-missing = The folder { $folder } has a groups file, but not the public key that checks it.
+azworkspace-groups-sheet-import = Groups file
+azworkspace-groups-import-title = Replace the groups?
+azworkspace-groups-import-lead = The file holds { $groups } groups and { $members } memberships, version { $rev }.
+azworkspace-groups-import-key-own = The signature is checked with the key of this computer.
+azworkspace-groups-import-key-other = The signature is checked with the key from the folder, not with a key of this computer. Anyone who can write to the folder could have put it there. Replace the groups only if this is the key of your workspace:
+azworkspace-groups-import-warning = This replaces the { $groups } groups and { $members } memberships here with the ones of the file. People of the file who are not in this workspace are left out.
+azworkspace-groups-import-not-newer = The file has version { $file } of the groups. Here it is version { $here }. Only a newer file can replace the groups.
+azworkspace-groups-import-old = The file is not newer than the groups here.
+azworkspace-groups-import-go = Replace the groups
+azworkspace-groups-import-nothing = No file was read.
+azworkspace-busy-groups-write = Signing and writing the groups
+azworkspace-busy-groups-read = Reading the groups file

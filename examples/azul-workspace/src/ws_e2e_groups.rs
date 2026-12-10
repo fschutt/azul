@@ -7,6 +7,7 @@ use azworkspace_core::{
     admin_model::{Role, Workspace},
     groups::{day_of, GroupKind},
     groups_ops::sample_with_groups,
+    groups_settings::{GroupsDoc, GroupsFile, GROUPS_FMT},
 };
 
 use crate::{
@@ -18,7 +19,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 21] = [
+const SCENES: [&str; 23] = [
     "people",
     "people-role-ask",
     "people-empty",
@@ -40,6 +41,8 @@ const SCENES: [&str; 21] = [
     "groups-guests-up",
     "groups-guests-stay",
     "groups-guests-limited",
+    "groups-file",
+    "sheet-groups-import",
 ];
 
 /// Whether `name` is one of them.
@@ -140,6 +143,21 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.groups_ui.actor = Some(address(ws, "clara"));
             let docs = group(ws, "Docs team");
             show_group(ws, docs);
+        }
+        "groups-file" => {
+            // the card of the groups file, with the folder of the drive given
+            start(ws, 1);
+            ws.workspace.drive.folder = "/home/anna/AzDrive/team".to_string();
+        }
+        "sheet-groups-import" => {
+            // a file of another computer that is newer than the groups here: the key came from the folder
+            start(ws, 1);
+            ws.workspace.drive.folder = "/home/anna/AzDrive/team".to_string();
+            let mut groups = ws.workspace.groups.clone();
+            groups.rev += 2;
+            let file = GroupsFile { doc: GroupsDoc { fmt_ver: GROUPS_FMT, groups }, key_id: "3fa9c1d27b84e05a6c1f9d3b72e40a58".to_string(), own_key: false };
+            ws.groups_ui.file = Some(file);
+            ws.sheet = Sheet::Groups(GroupSheet::Import);
         }
         "groups-pilot" => {
             // an old project with nobody in it: the one group of the sample that can be deleted

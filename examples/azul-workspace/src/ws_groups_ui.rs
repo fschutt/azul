@@ -451,6 +451,43 @@ fn guests_card(ws: &Ws, app: &RefAny) -> Dom {
     card("workspace-guests", rows)
 }
 
+// ---- the groups file ----
+
+/// The card of the groups file: write the groups into the folder of the drive, or read the file
+/// that is there and see what it holds before anything is replaced. Everybody sees it; an admin or
+/// an owner of the workspace may press the buttons, and the others are told so.
+fn file_card(ws: &Ws, app: &RefAny) -> Dom {
+    let may = crate::ws_groups_file::may(ws);
+    let folder = ws.publish_folder();
+    let mut rows = vec![heading(&t("azworkspace-groups-file-title")), plain(&t("azworkspace-groups-file-lead")).with_id("workspace-groups-file-lead")];
+    match &folder {
+        Some(folder) => rows.push(muted(&t_args("azworkspace-publish-folder", &[("folder", Arg::from(folder.display().to_string().as_str()))])).with_id("workspace-groups-file-folder")),
+        None => rows.push(muted(&t("azworkspace-publish-no-folder")).with_id("workspace-groups-file-no-folder")),
+    }
+    let reason = if ws.running > 0 {
+        "azworkspace-busy"
+    } else if !may {
+        "azworkspace-groups-not-allowed"
+    } else {
+        "azworkspace-publish-needs-folder"
+    };
+    let on = ws.running == 0 && may && folder.is_some();
+    let file_act = crate::ws_groups_file::act;
+    let mut buttons = vec![
+        gbutton(app, "azworkspace-groups-file-write", "workspace-groups-file-write", file_act(crate::ws_groups_file::FileAct::Write), on, reason),
+        gbutton(app, "azworkspace-groups-file-read", "workspace-groups-file-read", file_act(crate::ws_groups_file::FileAct::Read), on, reason),
+    ];
+    if folder.is_none() {
+        buttons.push(gbutton(app, "azworkspace-publish-give-folder", "workspace-groups-file-give-folder", file_act(crate::ws_groups_file::FileAct::Folder), ws.may_change_drive(), "azworkspace-drive-not-allowed"));
+    }
+    rows.push(controls(buttons));
+    if !may {
+        rows.push(muted(&t("azworkspace-groups-not-allowed")).with_id("workspace-groups-file-not-allowed"));
+    }
+    rows.push(muted(&t("azworkspace-groups-file-key-note")).with_id("workspace-groups-file-key-note"));
+    card("workspace-groups-file", rows)
+}
+
 // ---- the page ----
 
 /// The Groups tab.
@@ -464,6 +501,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
         children.push(muted(&t("azworkspace-groups-none-yet")));
     }
     children.push(guests_card(ws, app));
+    children.push(file_card(ws, app));
     let tree = tree(ws, app, open.as_deref());
     if ws.phone {
         children.push(tree);

@@ -1,0 +1,217 @@
+[
+  {
+    "name": "azworkspace_phone_groups_file",
+    "description": "The groups file on the phone's layout (Pixel 8, 412 x 915, flora). The Groups tab has a card with the folder of the drive, a button to write the groups into it and one to read them back, and a line about the key. A file of another computer that is newer opens one sheet: what it holds, the key from the folder with its id to compare, a red warning that the groups here are replaced, and the red button.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "groups-file"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-groups"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-groups-file"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-groups-file-lead"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-groups-file-folder"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-groups-file-write"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-groups-file-read"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-groups-file-key-note"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Groups file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Write the groups file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Read the groups file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "groups"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Groups tab: the card of the groups file with its folder and two buttons"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-groups-import"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-import-lead"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-import-key-other"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-import-key-id"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-import-warning"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-import-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Replace the groups?"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Replace the groups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "groups-import"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Replace the groups: what the file holds, the key from the folder to compare, the warning and the red button"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

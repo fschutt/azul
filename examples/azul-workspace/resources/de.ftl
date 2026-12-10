@@ -3022,3 +3022,30 @@ azworkspace-buy-limits-unreadable = Die Datei mit deinen Grenzen lässt sich nic
 azworkspace-buy-limits-write = Die Grenzen lassen sich nicht speichern. Es bleibt bei den alten.
 azworkspace-buy-limit-shape = Eine Grenze ist eine Zahl, zum Beispiel 50 oder 49.90.
 azworkspace-buy-busy-limits = Azlin speichert die Grenzen.
+
+## Die Gruppendatei (ws_groups_file.rs, groups_settings)
+azworkspace-groups-file-title = Gruppendatei
+azworkspace-groups-file-lead = Die Gruppen, die Personen darin und ihre Rollen als eine signierte Datei im Ordner Ihres Laufwerks. Schreiben Sie sie, um eine Kopie zu behalten oder die Gruppen auf einen anderen Computer zu bringen. Lesen Sie sie, um zu sehen, was eine Datei enthält, bevor sie die Gruppen hier ersetzt.
+azworkspace-groups-file-write = Gruppendatei schreiben
+azworkspace-groups-file-read = Gruppendatei lesen
+azworkspace-groups-file-key-note = Die Datei wird mit dem Schlüssel dieses Arbeitsbereichs signiert, demselben, der auch die Einstellungen der Runner signiert. Es steht nichts Geheimes darin.
+azworkspace-groups-file-written = { $groups } Gruppen und { $members } Mitgliedschaften geschrieben, Version { $rev }.
+azworkspace-groups-file-imported = Die Gruppen wurden ersetzt: { $groups } Gruppen und { $members } Mitgliedschaften.
+azworkspace-groups-file-imported-repaired = Die Gruppen wurden ersetzt: { $groups } Gruppen und { $members } Mitgliedschaften. { $repairs ->
+    [one] Eine Sache wurde
+   *[other] { $repairs } Sachen wurden
+} dabei repariert.
+azworkspace-groups-file-missing = Im Ordner { $folder } liegt keine Gruppendatei.
+azworkspace-groups-key-missing = Im Ordner { $folder } liegt eine Gruppendatei, aber nicht der öffentliche Schlüssel, der sie prüft.
+azworkspace-groups-sheet-import = Gruppendatei
+azworkspace-groups-import-title = Gruppen ersetzen?
+azworkspace-groups-import-lead = Die Datei enthält { $groups } Gruppen und { $members } Mitgliedschaften, Version { $rev }.
+azworkspace-groups-import-key-own = Die Signatur wird mit dem Schlüssel dieses Computers geprüft.
+azworkspace-groups-import-key-other = Die Signatur wird mit dem Schlüssel aus dem Ordner geprüft, nicht mit einem Schlüssel dieses Computers. Jeder, der in den Ordner schreiben darf, könnte ihn dorthin gelegt haben. Ersetzen Sie die Gruppen nur, wenn das der Schlüssel Ihres Arbeitsbereichs ist:
+azworkspace-groups-import-warning = Das ersetzt die { $groups } Gruppen und { $members } Mitgliedschaften hier durch die der Datei. Personen aus der Datei, die nicht in diesem Arbeitsbereich sind, bleiben draußen.
+azworkspace-groups-import-not-newer = Die Datei hat Version { $file } der Gruppen. Hier ist es Version { $here }. Nur eine neuere Datei kann die Gruppen ersetzen.
+azworkspace-groups-import-old = Die Datei ist nicht neuer als die Gruppen hier.
+azworkspace-groups-import-go = Gruppen ersetzen
+azworkspace-groups-import-nothing = Es wurde keine Datei gelesen.
+azworkspace-busy-groups-write = Die Gruppen werden signiert und geschrieben
+azworkspace-busy-groups-read = Die Gruppendatei wird gelesen

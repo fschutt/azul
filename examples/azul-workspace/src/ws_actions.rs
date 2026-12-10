@@ -109,6 +109,8 @@ pub(crate) enum Act {
     Drive(crate::ws_drive::DriveAct),
     /// A button of the card that publishes the settings of the runners.
     Publish(crate::ws_publish::PublishAct),
+    /// A button of the groups file: the card of the Groups tab and the sheet of an import.
+    GroupsFile(crate::ws_groups_file::FileAct),
     /// A button of "Get a server".
     Vm(crate::ws_vm_picker::VmAct),
     /// A button of the upgrade of the mail server.
@@ -558,6 +560,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Mail(act) => crate::ws_mail_work::reduce(ws, act, &mut out),
         Act::Drive(act) => crate::ws_drive::reduce(ws, act, &mut out),
         Act::Publish(act) => crate::ws_publish::reduce(ws, act, &mut out),
+        Act::GroupsFile(act) => crate::ws_groups_file::reduce(ws, act, &mut out),
         Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
         Act::Runners(act) => crate::ws_runners::reduce(ws, act, &mut out),
         Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),

@@ -1015,3 +1015,17 @@ The Domains section on a desktop window (1280 x 800, flora), with three domains.
 The Domains section on the phone's layout (Pixel 8, 412 x 915, flora), with three domains. The registry gives their dates: one runs out in about 40 days, one in about 9 days, one has run out. The registry is a simulator of the testbeds. Nothing is asked of a real one.
 
 1. Three domains of the workspace. The registry gives their dates. A yellow line shows 40 days before a name runs out. A red line shows 9 days before. A red line shows a name that ran out.
+
+## workspace_desktop_groups_file
+
+The groups file on a desktop window (1280 x 800, flora). The Groups tab has a card with the folder of the drive, a button to write the groups into it and one to read them back, and a line about the key. A file of another computer that is newer opens one sheet: what it holds, the key from the folder with its id to compare, a red warning that the groups here are replaced, and the red button. Nothing is written to a real folder: the pictures are made from invented data.
+
+1. The card on the Groups tab: the folder of the drive, Write the groups, Read the groups, and one line about the key
+2. The sheet of a file that is newer: what it holds, the id of the key from the folder to compare, the red warning that the groups here are replaced, the red button and Cancel
+
+## workspace_phone_groups_file
+
+The groups file on the phone's layout (Pixel 8, 412 x 915, flora). The Groups tab has a card with the folder of the drive, a button to write the groups into it and one to read them back, and a line about the key. A file of another computer that is newer opens one sheet: what it holds, the key from the folder with its id to compare, a red warning that the groups here are replaced, and the red button. Nothing is written to a real folder: the pictures are made from invented data.
+
+1. The card on the Groups tab: the folder of the drive, Write the groups, Read the groups, and one line about the key
+2. The sheet of a file that is newer: what it holds, the id of the key from the folder to compare, the red warning that the groups here are replaced, the red button and Cancel

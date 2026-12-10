@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 235] = [
+pub(crate) static SCENES: [&str; 237] = [
     "overview",
     "servers",
     "server-detail",
@@ -139,6 +139,8 @@ pub(crate) static SCENES: [&str; 235] = [
     "groups-guests-up",
     "groups-guests-stay",
     "groups-guests-limited",
+    "groups-file",
+    "sheet-groups-import",
     "runners",
     "runners-empty",
     "runners-limited",

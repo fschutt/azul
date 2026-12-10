@@ -118,6 +118,8 @@ pub(crate) enum WsJob {
     Drive(Box<crate::ws_drive::Job>),
     /// The signing and writing of the settings of the runners.
     Publish(Box<crate::ws_publish::Job>),
+    /// The signing and writing of the groups file, or the reading of it.
+    GroupsFile(Box<crate::ws_groups_file::Job>),
     /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
     Vm(Box<crate::ws_vm_jobs::Job>),
     /// Work of the upgrade of the mail server: the look at the server, the steps.
@@ -165,6 +167,7 @@ impl WsJob {
             WsJob::Mail(_) => "mail",
             WsJob::Drive(_) => "drive",
             WsJob::Publish(_) => "publish",
+            WsJob::GroupsFile(_) => "groups-file",
             WsJob::Vm(_) => "vm",
             WsJob::Upgrade(_) => "upgrade",
             WsJob::Move(_) => "move",
@@ -235,6 +238,8 @@ pub(crate) enum WsResult {
     Drive(Box<crate::ws_drive::Answer>),
     /// What the publish of the settings of the runners wrote.
     Publish(Box<crate::ws_publish::Answer>),
+    /// What the groups file work wrote or read.
+    GroupsFile(Box<crate::ws_groups_file::Answer>),
     /// What the work of "Get a server" found.
     Vm(Box<crate::ws_vm_jobs::Answer>),
     /// What the work of the upgrade found, or a step of it that began or ended.
@@ -650,6 +655,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits))),
         WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, limits, emit))),
         WsJob::Publish(job) => WsResult::Publish(Box::new(crate::ws_publish::run(*job))),
+        WsJob::GroupsFile(job) => WsResult::GroupsFile(Box::new(crate::ws_groups_file::run(*job))),
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
         WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, &mut |answer| emit(WsResult::Upgrade(Box::new(answer)))))),
         WsJob::Move(job) => WsResult::Move(Box::new(crate::ws_move_dns::run(*job, limits))),
@@ -913,6 +919,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Mail(answer) => crate::ws_mail_work::apply(ws, *answer),
         WsResult::Drive(answer) => crate::ws_drive::apply(ws, *answer),
         WsResult::Publish(answer) => crate::ws_publish::apply(ws, *answer),
+        WsResult::GroupsFile(answer) => crate::ws_groups_file::apply(ws, *answer),
         WsResult::Vm(answer) => crate::ws_vm_picker::apply(ws, *answer),
         WsResult::Upgrade(answer) => crate::ws_upgrade::apply(ws, *answer),
         WsResult::Move(answer) => crate::ws_move_dns::apply(ws, *answer),

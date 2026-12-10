@@ -41,6 +41,7 @@ pub(crate) fn name(sheet: &GroupSheet) -> &'static str {
         GroupSheet::Rules { edit: true, .. } => "group-rules-edit",
         GroupSheet::Offboard { .. } => "offboard",
         GroupSheet::Delete { .. } => "group-delete",
+        GroupSheet::Import => "groups-import",
     }
 }
 
@@ -58,6 +59,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &GroupSheet) -> (&'static str,
         GroupSheet::Rules { group, edit } => ("azworkspace-groups-sheet-rules", rules(ws, app, group, *edit)),
         GroupSheet::Offboard { address } => ("azworkspace-groups-sheet-offboard", offboard(ws, app, address)),
         GroupSheet::Delete { group } => ("azworkspace-groups-sheet-delete", delete(ws, app, group)),
+        GroupSheet::Import => ("azworkspace-groups-sheet-import", import(ws, app)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -428,6 +430,48 @@ fn delete(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
     rows.push(pieces::block("font-size: 13px; font-weight: bold; padding: 8px 12px; border-radius: 6px; background: rgba(208, 58, 58, 0.18); color: #a02020;", pieces::text(t("azworkspace-groups-delete-warning"))).with_id("workspace-group-delete-warning"));
     let back = button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", act(PeopleAct::Back(Some(id.to_string()))));
     rows.push(controls(vec![back, danger(app, "azworkspace-groups-delete-go", "workspace-group-delete-go", act(PeopleAct::DeleteGroup(id.to_string())))]));
+    rows
+}
+
+/// What a groups file that was read holds, who signed it, and the button that replaces the groups
+/// here by its ones. The button is off when the file is not newer than the groups here.
+fn import(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let cancel = button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", crate::ws_groups_file::act(crate::ws_groups_file::FileAct::Cancel));
+    let Some(file) = ws.groups_ui.file.as_ref() else {
+        return vec![heading(&t("azworkspace-groups-import-title")), muted(&t("azworkspace-groups-import-nothing")), controls(vec![cancel])];
+    };
+    let there = &file.doc.groups;
+    let here = &ws.workspace.groups;
+    let mut rows = vec![
+        heading(&t("azworkspace-groups-import-title")),
+        plain(&t_args(
+            "azworkspace-groups-import-lead",
+            &[("groups", Arg::from(there.groups.len())), ("members", Arg::from(there.memberships.len())), ("rev", Arg::from(there.rev))],
+        ))
+        .with_id("workspace-import-lead"),
+    ];
+    if file.own_key {
+        rows.push(muted(&t("azworkspace-groups-import-key-own")).with_id("workspace-import-key-own"));
+    } else {
+        rows.push(plain(&t("azworkspace-groups-import-key-other")).with_id("workspace-import-key-other"));
+    }
+    rows.push(ws_look::code(&file.key_id).with_id("workspace-import-key-id"));
+    rows.extend(said(ws));
+    let newer = crate::ws_groups_file::is_newer(ws, file);
+    if newer {
+        rows.push(
+            pieces::block(
+                "font-size: 13px; font-weight: bold; padding: 8px 12px; border-radius: 6px; background: rgba(208, 58, 58, 0.18); color: #a02020;",
+                pieces::text(t_args("azworkspace-groups-import-warning", &[("groups", Arg::from(here.groups.len())), ("members", Arg::from(here.memberships.len()))])),
+            )
+            .with_id("workspace-import-warning"),
+        );
+    } else {
+        rows.push(muted(&t_args("azworkspace-groups-import-not-newer", &[("file", Arg::from(there.rev)), ("here", Arg::from(here.rev))])).with_id("workspace-import-not-newer"));
+    }
+    let go_act = crate::ws_groups_file::act(crate::ws_groups_file::FileAct::Import);
+    let go = if newer { danger(app, "azworkspace-groups-import-go", "workspace-import-go", go_act) } else { ws_look::idle_button(app, "azworkspace-groups-import-go", "workspace-import-go", go_act, "azworkspace-groups-import-old") };
+    rows.push(controls(vec![cancel, go]));
     rows
 }
 

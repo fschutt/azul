@@ -40,6 +40,8 @@ pub(crate) enum GroupSheet {
     Offboard { address: String },
     /// The question before an empty group is deleted for good.
     Delete { group: String },
+    /// What a groups file holds and who signed it, before it replaces the groups here.
+    Import,
 }
 
 /// One value of one rule, as a button of the rules sheet offers it.
@@ -126,6 +128,8 @@ pub(crate) struct GroupsUi {
     pub(crate) today: Option<u32>,
     /// Who acts: `None` is the first owner.
     pub(crate) actor: Option<String>,
+    /// The groups file that was read and waits in the import sheet.
+    pub(crate) file: Option<azworkspace_core::groups_settings::GroupsFile>,
 }
 
 impl Ws {
