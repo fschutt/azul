@@ -37,7 +37,7 @@ pub(crate) struct Pieces {
 
 impl Pieces {
     /// The length of the stream.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "crypto"))]
     pub(crate) fn len(&self) -> usize {
         self.len
     }

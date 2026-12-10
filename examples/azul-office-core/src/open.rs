@@ -358,10 +358,21 @@ fn open_protected_workbook(bytes: &[u8], limits: &Limits, password: Option<&str>
     }
 }
 
+/// The most bytes the description of a protection (the `EncryptionInfo` stream) may have. A real one is one or two kilobytes. Its reader
+/// (quick-xml 0.38, in office-crypto) compares each attribute of a start tag with all the ones before it and keeps a binding for every
+/// namespace declaration, so the time and the memory it takes grow with the size of the tag (RUSTSEC-2026-0194 and RUSTSEC-2026-0195,
+/// no fixed version of office-crypto yet): the cap bounds both for a file that is not what it says.
+#[cfg(feature = "crypto")]
+const MAX_ENCRYPTION_INFO_BYTES: usize = 32 * 1024;
+
 #[cfg(feature = "crypto")]
 fn decrypt(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Opened, Refusal> {
     if !directory_is_named(bytes) {
         return Err(Refusal::Unreadable("the list of its parts is damaged".to_string()));
+    }
+    let description = crate::cfb_map::find(bytes, "EncryptionInfo").ok().flatten();
+    if description.is_some_and(|stream| stream.len() > MAX_ENCRYPTION_INFO_BYTES) {
+        return Err(Refusal::Unreadable("the description of its protection is too large".to_string()));
     }
     let tries: Vec<&str> = match password {
         Some(given) => vec![given],

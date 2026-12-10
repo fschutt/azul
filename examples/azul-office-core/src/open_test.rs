@@ -215,6 +215,19 @@ fn a_directory_entry_without_a_name_is_a_refusal_before_the_decryption_can_abort
     assert_eq!(refusal(&nameless), Refusal::Unreadable("the list of its parts is damaged".to_string()));
 }
 
+#[cfg(feature = "crypto")]
+#[test]
+fn a_description_of_the_protection_larger_than_any_real_one_is_refused_before_its_xml_is_read() {
+    const NONE: u32 = 0xFFFF_FFFF;
+    // 33,000 bytes in 65 sectors, where a real description has one or two kilobytes (its reader's time and memory grow with the size of a tag)
+    let chains = [(2, 65), (70, 8)];
+    let big = compound(
+        &[("Root Entry", 5, NONE, NONE, 1, 0xFFFF_FFFE, 0), ("EncryptionInfo", 2, NONE, 2, NONE, 2, 33_000), ("EncryptedPackage", 2, NONE, NONE, NONE, 70, 4096)],
+        &chains,
+    );
+    assert_eq!(refusal(&big), Refusal::Unreadable("the description of its protection is too large".to_string()));
+}
+
 /// An OpenDocument spreadsheet of one table with one cell; `closed` says whether the table's end tag is there.
 #[cfg(feature = "calamine")]
 fn ods_of(closed: bool) -> Vec<u8> {

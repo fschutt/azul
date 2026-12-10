@@ -58,6 +58,22 @@ ignore = [
     # do not reach it). sqlx-sqlite 0.8.6 pins libsqlite3-sys ^0.30.1, so the fix (>= 0.39.0) needs
     # sqlx 0.9, a major-version move of the OpenDAL SQL services that feature is built on. ──
     { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.30.1 bundles SQLite before 3.54.0, which can return uninitialised page-cache memory for a database file whose -wal file has another page size. Only a process that opens such a pair written by a less trusted party is exposed: here that is the example apps' DatabaseDrive (examples/azul-storage, feature `sql`) on files the user points it at. Fix: libsqlite3-sys >= 0.39.0, i.e. sqlx 0.9." },
+    # ── Old spreadsheets. calamine 0.38.0 is the reader of .xls, .xlsb and .ods for AzSheets (azul-office-core, feature
+    # `calamine`; azul-dll and azul-layout do not reach it). Its advisory (2026-12-09) has a fixed release, 0.39.0, but the
+    # supply-chain policy lets a new version in only after 14 days (supply-chain/config.toml), so the bump waits until 2026-12-13
+    # and the corpus of office files has to run again with it. Meanwhile the app opens only a file the person chose; a panic is a
+    # refusal where the build unwinds (a shipped build aborts the one window) and `biff_dims` refuses the claim of the records
+    # that name the most memory before the reader reserves it. Trigger: 2026-12-13, bump `=0.38.0` to the fixed version in
+    # examples/azul-office-core/Cargo.toml, drop this line and the exemption of 0.38.0. ──
+    { id = "RUSTSEC-2026-0628", reason = "calamine 0.38.0: crafted .xls/.xlsb/.ods files panic the reader or drive an unbounded allocation. AzSheets opens only a file the person chose (no upload service); a panic is a refusal where the build unwinds and aborts one window in a shipped build; biff_dims refuses the largest memory claim of an .xls before the reader reserves it. Fix: calamine >= 0.39.0, adopted after the 14-day cooldown of supply-chain/config.toml (2026-12-13) and a rerun of the office-file corpus." },
+    # ── office-crypto 0.4.0 (password-protected .docx/.xlsx/.pptx of AzWriter, AzSheets, AzShow) takes derivative (unmaintained) and
+    # quick-xml 0.38.4 (two advisories on very large start tags) and has no release that moves off either. The quick-xml reader
+    # runs on one input: the EncryptionInfo stream of a file the person chose, and azul-office-core refuses a stream larger than 32 KiB
+    # (a real one has one or two kilobytes) before it is read, which bounds the time and the memory of both. Trigger: a release of
+    # office-crypto on a patched quick-xml; until then the cap stays (open_test.rs holds it). ──
+    { id = "RUSTSEC-2024-0388", reason = "derivative 2.2.0 unmaintained (no vulnerability; alternatives derive_more, derive-where, educe). A build-time derive macro, pulled by office-crypto 0.4.0 and gpu-video-azul. No safe upgrade exists; the macro has no runtime or security effect." },
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38.4: the duplicate-attribute check of one start tag is quadratic in its attribute count. Reached only through office-crypto, whose one XML input is the EncryptionInfo stream of a file the person chose; azul-office-core refuses a stream over 32 KiB before it is read, so a tag stays small. Fix: quick-xml >= the patched release, which needs a new office-crypto." },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38.4: NsReader keeps a binding for every namespace declaration of a start tag without a bound. Same path and same cap as RUSTSEC-2026-0194 (office-crypto's EncryptionInfo stream, at most 32 KiB). Fix: quick-xml >= the patched release, which needs a new office-crypto." },
 ]
 
 [licenses]
