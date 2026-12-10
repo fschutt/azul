@@ -10218,13 +10218,14 @@ fn damage_rects_summary(damage: &azul_layout::window::FrameDamage) -> String {
                 if i > 0 {
                     text.push_str(", ");
                 }
-                text.push_str(&format!(
+                let _ = write!(
+                    text,
                     "({:.1}, {:.1}, {:.1}, {:.1})",
                     r.origin.x, r.origin.y, r.size.width, r.size.height
-                ));
+                );
             }
             if rects.len() > 12 {
-                text.push_str(&format!(", ... {} more", rects.len() - 12));
+                let _ = write!(text, ", ... {} more", rects.len() - 12);
             }
             text.push(']');
             text
