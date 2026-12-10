@@ -721,8 +721,8 @@ fn every_refusal() -> Vec<DeviceRefusal> {
 }
 
 /// The statuses of the plan's table of section 2.5, with their names.
-fn plan_status_names(plan: &str) -> Vec<String> {
-    let sec = section(plan, "### 2.5 ");
+fn plan_status_names(tables: &str) -> Vec<String> {
+    let sec = table_block(tables, "### 2.5 table: the status codes");
     table_rows(&sec, "| Status | Class |")
         .iter()
         .flat_map(|row| backticked_words(&row[0]))
@@ -734,7 +734,7 @@ fn plan_status_names(plan: &str) -> Vec<String> {
 /// reason word; the words the brief lists are there with the codes the brief gives.
 #[test]
 fn s9c_24_refusals_are_named_in_2_5() {
-    let plan_names = plan().map(|plan| plan_status_names(&plan));
+    let plan_names = tables().map(|tables| plan_status_names(&tables));
     let mut seen: std::collections::BTreeMap<&'static str, &DeviceRefusal> =
         std::collections::BTreeMap::new();
     let refusals = every_refusal();

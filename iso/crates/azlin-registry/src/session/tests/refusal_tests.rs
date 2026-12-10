@@ -9,7 +9,7 @@ use azlin_regbase::{ClientVersion, RefusalWord};
 use crate::apply::{refusal_defects, Class, Code, Refusal};
 use crate::session::RefreshRefusal;
 
-use super::support::{day, plan, stamp};
+use super::support::{day, stamp, table_block, tables};
 
 /// Every variant (the two shapes of `DevicePending` both).
 fn every_variant() -> Vec<RefreshRefusal> {
@@ -117,10 +117,10 @@ fn s9b_20_every_code_is_a_row_of_section_2_5() {
     assert_eq!(Code::Locked.class(), Some(Class::Fatal));
     assert_eq!(Code::ClientTooOld.class(), Some(Class::Fatal));
 
-    let Some(plan) = plan() else { return };
+    let Some(tables) = tables() else { return };
     let mut rows: Vec<String> = Vec::new();
     let mut in_table = false;
-    for line in plan.lines() {
+    for line in &table_block(&tables, "### 2.5 table: the status codes") {
         if line.starts_with("| Status | Class | The client |") {
             in_table = true;
             continue;

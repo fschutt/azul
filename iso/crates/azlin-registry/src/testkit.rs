@@ -20,7 +20,7 @@ use azlin_regbase::{
     AccountId, AccountKind, AccountRole, AnchorSet, ClientVersion, CredentialNonce, DayStart,
     DeviceId, FamilyId, Features, Generation, GroupId, KeyEpoch, KeyWindow, LeaderTime, LogIndex,
     MemberId, MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, PublicKey32, RegionId,
-    RegionSet, SealedBlob, SignedBytes, SmallText, TokenHash, UsedHashes, VoterId,
+    RegionSet, SealedBlob, SignedBytes, SmallText, TokenHash, UsedHashes, UserGroupId, VoterId,
 };
 use azlin_seams::ByteCount;
 
@@ -33,12 +33,13 @@ use crate::policy::{
 };
 use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
-    EnrolledBy, FamilyRow, Holds, KeyEpochRow, KeyFailure, KeyKind, KeyState, LogAction, LogActor,
-    LogLine, MemberRow, MemberState, PqPublic, RevocationRow, RevocationSubject, RevokeReason,
-    VoterSet,
+    EnrolledBy, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow,
+    KeyFailure, KeyKind, KeyState, LogAction, LogActor, LogLine, MemberRow, MemberState, PqPublic,
+    RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 use crate::store::{
-    Change, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead, RegistryStore,
+    Change, GroupMemberKey, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead,
+    RegistryStore,
 };
 
 // ---- Vary: one-field mutations -------------------------------------------------------------------

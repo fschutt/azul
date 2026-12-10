@@ -2,6 +2,7 @@
 //! and app keys, the plan reader (COMMON-W1R R7) and the SCENARIOS every cross-cutting check runs
 //! over (determinism, failed reads, day-start rows, events).
 
+use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
 
@@ -378,29 +379,54 @@ impl Entropy for FailsAfter {
 
 // ---- the plan reader (COMMON-W1R R7) ---------------------------------------------------------------------
 
-/// The text of `planning/architecture.md`: the file `AZLIN_PLAN_MD` names, else the copy beside this
-/// repository's `iso/`; when it is absent the check prints `SKIPPED: plan not present` and passes,
-/// unless `AZLIN_PLAN_MD` is set (then an absent plan is a failure).
-pub fn plan() -> Option<String> {
-    let (path, named) = match std::env::var("AZLIN_PLAN_MD") {
+/// The text of `planning/tables.md`: every table of the plan. The clean edition of 2026-11-21 moved the
+/// tables out of `architecture.md`, which keeps the text. The file `AZLIN_TABLES_MD` names, else the copy
+/// beside this repository's `iso/`. When it is absent the check prints `SKIPPED: tables not present` and
+/// passes, unless `AZLIN_TABLES_MD` is set: then an absent file is a failure.
+pub fn tables() -> Option<String> {
+    let (path, named) = match std::env::var("AZLIN_TABLES_MD") {
         Ok(path) => (PathBuf::from(path), true),
-        Err(std::env::VarError::NotPresent) => (
+        Err(VarError::NotPresent) => (
             PathBuf::from(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../../planning/architecture.md"
+                "/../../../planning/tables.md"
             )),
             false,
         ),
-        Err(error) => panic!("AZLIN_PLAN_MD is not readable: {error}"),
+        Err(error) => panic!("AZLIN_TABLES_MD is not readable: {error}"),
     };
     match fs::read_to_string(&path) {
         Ok(text) => Some(text),
         Err(error) => {
-            assert!(!named, "AZLIN_PLAN_MD names {}: {error}", path.display());
-            println!("SKIPPED: plan not present ({})", path.display());
+            assert!(!named, "AZLIN_TABLES_MD names {}: {error}", path.display());
+            println!("SKIPPED: tables not present ({})", path.display());
             None
         }
     }
+}
+
+/// The lines of the table block of `tables.md` whose heading starts with `heading` (`### 2.5 table: the
+/// status codes`), up to the next heading of any level (a line inside a code fence is no heading).
+pub fn table_block(tables: &str, heading: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    let mut fence = false;
+    for line in tables.lines() {
+        if line.starts_with("```") {
+            fence = !fence;
+        }
+        if !fence && line.starts_with('#') {
+            if inside {
+                break;
+            }
+            inside = line.starts_with(heading);
+        }
+        if inside {
+            out.push(line.to_string());
+        }
+    }
+    assert!(!out.is_empty(), "no table block {heading:?} in tables.md");
+    out
 }
 
 // ---- the scenarios ----------------------------------------------------------------------------------------

@@ -12,7 +12,9 @@ use crate::columns::REGISTRY_COLUMNS;
 use crate::events::EventKind;
 use crate::policy::PolicyCore;
 
-use super::support::{backticked_words, cells, plan, section, table_rows, without_parentheses};
+use super::support::{
+    backticked_words, cells, plan, section, table_block, table_rows, tables, without_parentheses,
+};
 
 /// The columns the code has and the plan's tables of section 5.3 do not list, each with its drift
 /// register row (`delta/W1S9A.tsv`): D-1 (the richer `reg_family`), D-3 (columns and tables the plan
@@ -55,19 +57,15 @@ const ADDITIONS: &[(&str, &str, &str)] = &[
 /// The columns of the plan's tables of section 5.3: the first-column names of the tables of
 /// `reg_account` and `reg_device`, and the names of the paragraphs of `reg_member`, `reg_family`,
 /// `reg_revocation`, `reg_group`, `reg_group_member` and `reg_group_policy`.
-fn plan_columns(plan: &str) -> BTreeSet<(String, String)> {
+fn plan_columns(plan: &str, tables: &str) -> BTreeSet<(String, String)> {
     let sec = section(plan, "### 5.3 ");
     let mut out = BTreeSet::new();
 
-    for (table, anchor) in [
-        ("reg_account", "**`reg_account`**"),
-        ("reg_device", "**`reg_device`**"),
+    for (table, heading) in [
+        ("reg_account", "### 5.3 table: `reg_account` columns"),
+        ("reg_device", "### 5.3 table: `reg_device` columns"),
     ] {
-        let start = sec
-            .iter()
-            .position(|line| line.starts_with(anchor))
-            .unwrap_or_else(|| panic!("no {anchor} in 5.3"));
-        for row in table_rows(&sec[start..], "| Column |") {
+        for row in table_rows(&table_block(tables, heading), "| Column |") {
             for name in backticked_words(&row[0]) {
                 out.insert((table.to_string(), name));
             }
@@ -105,8 +103,12 @@ fn plan_columns(plan: &str) -> BTreeSet<(String, String)> {
             out.insert((table.to_string(), name));
         }
         // and the comma-separated items that are one plain word (the plan writes `subject`
-        // without backticks)
-        for item in text.split(',') {
+        // without backticks). Not in a bulleted list: there a plain word is a value ("pending,
+        // invited, active" of `state`), and every column is backticked
+        let bulleted = sec[start..]
+            .get(1)
+            .is_some_and(|line| line.starts_with("- "));
+        for item in text.split(',').filter(|_| !bulleted) {
             let word = item.trim().trim_matches('`').trim_end_matches('.');
             if !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
                 out.insert((table.to_string(), word.to_string()));
@@ -122,8 +124,10 @@ fn plan_columns(plan: &str) -> BTreeSet<(String, String)> {
 /// lists the three tables of the user groups: 65 columns before them, 81 with them.
 #[test]
 fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
-    let Some(plan) = plan() else { return };
-    let doc = plan_columns(&plan);
+    let (Some(plan), Some(tables)) = (plan(), tables()) else {
+        return;
+    };
+    let doc = plan_columns(&plan, &tables);
     // the plan's tables, as the parser reads them (a change of the parser is a change of the test)
     for expected in [
         ("reg_account", "account_id"),
@@ -183,8 +187,8 @@ fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
 }
 
 /// The words of the status table of section 2.5 with their classes (`None` for `ok`).
-fn plan_statuses(plan: &str) -> Vec<(String, Option<String>)> {
-    let sec = section(plan, "### 2.5 ");
+fn plan_statuses(tables: &str) -> Vec<(String, Option<String>)> {
+    let sec = table_block(tables, "### 2.5 table: the status codes");
     let mut out = Vec::new();
     for row in table_rows(&sec, "| Status | Class |") {
         let class = match row[1].as_str() {
@@ -230,8 +234,8 @@ fn s9a_12_every_refusal_maps_to_a_native_status() {
             )
         })
         .collect();
-    if let Some(plan) = plan() {
-        let from_plan = plan_statuses(&plan);
+    if let Some(tables) = tables() {
+        let from_plan = plan_statuses(&tables);
         assert_eq!(
             from_plan.len(),
             16,
@@ -267,8 +271,8 @@ fn s9a_12_every_refusal_maps_to_a_native_status() {
 /// same words.
 #[test]
 fn s9a_13_event_kinds_are_the_5_13_table() {
-    let Some(plan) = plan() else { return };
-    let sec = section(&plan, "### 5.13 ");
+    let Some(tables) = tables() else { return };
+    let sec = table_block(&tables, "### 5.13 table: events and their payloads");
     let rows = table_rows(&sec, "| Event | Payload |");
     let from_plan: Vec<String> = rows
         .iter()
@@ -396,8 +400,8 @@ fn s9a_policy_core_has_exactly_the_registry_fields() {
     ];
     let names: Vec<&str> = fields.iter().map(|(field, _, _)| *field).collect();
     assert_eq!(PolicyCore::FIELDS, names.as_slice());
-    let Some(plan) = plan() else { return };
-    let sec = section(&plan, "### 5.10 ");
+    let Some(tables) = tables() else { return };
+    let sec = table_block(&tables, "### 5.10 table: account policy fields");
     let rows = table_rows(&sec, "| Field |");
     let in_plan: BTreeSet<String> = rows
         .iter()
