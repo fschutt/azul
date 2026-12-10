@@ -2160,8 +2160,12 @@ fn extract_trait_impl_methods_from_items(items: &[Item]) -> BTreeMap<String, Vec
             }
         }
 
-        // Recursively handle inline modules
+        // Recursively handle inline modules. A wasm32-only stub module mirrors the real impls
+        // under the same names and must not shadow them (see `is_wasm32_only`).
         if let Item::Mod(m) = item {
+            if is_wasm32_only(&m.attrs) {
+                continue;
+            }
             if let Some((_, nested_items)) = &m.content {
                 let nested_methods = extract_trait_impl_methods_from_items(nested_items);
                 for (type_name, methods) in nested_methods {
@@ -3857,8 +3861,12 @@ fn extract_custom_impls_from_items(items: &[Item]) -> BTreeMap<String, Vec<Strin
             }
         }
 
-        // Recursively handle inline modules
+        // Recursively handle inline modules. A wasm32-only stub module mirrors the real impls
+        // under the same names and must not shadow them (see `is_wasm32_only`).
         if let Item::Mod(m) = item {
+            if is_wasm32_only(&m.attrs) {
+                continue;
+            }
             if let Some((_, nested_items)) = &m.content {
                 let nested_impls = extract_custom_impls_from_items(nested_items);
                 for (type_name, traits) in nested_impls {
@@ -4079,8 +4087,12 @@ fn extract_inherent_methods_from_items(items: &[Item]) -> BTreeMap<String, Vec<M
             }
         }
 
-        // Recursively handle inline modules
+        // Recursively handle inline modules. A wasm32-only stub module mirrors the real impls
+        // under the same names and must not shadow them (see `is_wasm32_only`).
         if let Item::Mod(m) = item {
+            if is_wasm32_only(&m.attrs) {
+                continue;
+            }
             if let Some((_, nested_items)) = &m.content {
                 let nested_methods = extract_inherent_methods_from_items(nested_items);
                 for (type_name, methods) in nested_methods {
@@ -6032,3 +6044,7 @@ mod type_index_paths_test;
 #[cfg(test)]
 #[path = "type_index_crate_dirs_test.rs"]
 mod type_index_crate_dirs_test;
+
+#[cfg(test)]
+#[path = "type_index_stub_module_test.rs"]
+mod type_index_stub_module_test;
