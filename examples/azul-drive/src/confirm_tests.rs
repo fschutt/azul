@@ -114,7 +114,7 @@ fn the_asking_has_a_pace_and_only_a_plan_is_asked() {
     assert!(!ask_due(&waits, now));
     waits.asked_at = Some(now - ASK_WAITING_SECS);
     assert!(ask_due(&waits, now));
-    assert!(ASK_WAITING_SECS < ASK_IDLE_SECS);
+    const { assert!(ASK_WAITING_SECS < ASK_IDLE_SECS) };
     // a clock that went backwards asks again at once instead of waiting for the future
     waits.asked_at = Some(now + 10 * DAY);
     assert!(ask_due(&waits, now));
