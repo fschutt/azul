@@ -24,6 +24,7 @@ pub mod widgets;
 pub use site_urls::{absolute_url, site_relative};
 pub mod storage_pages;
 pub mod sync_sdk;
+pub mod tool_pages;
 use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};

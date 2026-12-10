@@ -222,12 +222,14 @@ pub fn sdk_page_full(
     ))
 }
 
-/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download AzCtl`
-/// with browser OS auto-detection and `ISO Releases`) and, beside them, a picture of AzCtl.
+/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download AzCtl`,
+/// which leads to the page of the tool, and `ISO Releases`) and, beside them, a picture of AzCtl.
 fn server_hero_html(product: &Product, content: &server::Content, releases_path: &str) -> String {
+    let tool_path = super::tool_pages::path_of(&product.id).unwrap_or_default();
     let buttons = downloads::server_hero_buttons_html(
         &content.downloads,
         &content.download,
+        &tool_path,
         "ISO Releases",
         releases_path,
     );

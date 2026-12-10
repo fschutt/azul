@@ -6848,10 +6848,11 @@ jobs:
             "website/ui/release/${AZUL_VERSION}.html" \
             "$REL/index.html"
 
-      # The Storage Server page (/storage) has two download buttons, the ISO and AzCtl, and its docs page (/storage/docs)
-      # lists every file of the release in a table. A job of a private repository builds the files and publishes them as the
+      # The page of the tool AzCtl (/storage/ctl) has a box for each system, and the docs page of the Storage Server
+      # (/storage/docs) lists every file of the release in a table. The Storage Server page (/storage) has a button that
+      # leads to the page of the tool. A job of a private repository builds the files and publishes them as the
       # assets of one release of a public repository (doc/storage_pages/storage_server.toml names them; the pages list them
-      # in storage-downloads.json). What is not published yet is a disabled button on the page and the words "Not yet available"
+      # in storage-downloads.json). What is not published yet is a grey box on the page of the tool and the words "Not yet available"
       # in the table, never a dead link. A release that does not exist yet is the same as an empty one.
       - name: Mark the Storage Server downloads that are not published yet
         env:
@@ -6879,6 +6880,7 @@ jobs:
             --release-dir website \
             --release-assets /tmp/storage-asset-names.txt \
             website/storage.html website/storage/index.html \
+            website/storage/ctl.html website/storage/ctl/index.html \
             website/storage/docs.html website/storage/docs/index.html
 
       # The install steps and the guides name a download by URL. After the trim, a Pages URL needs its file

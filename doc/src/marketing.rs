@@ -277,6 +277,11 @@ pub fn write_site(
     for (path, html) in product_pages {
         write_page(root_dir, &path, &html, &mut written)?;
     }
+    // The pages of the tools (AzPageProxy, AzCI, AzCtl, the program of AzDrive for servers): the
+    // layout of an app page, unlisted, found by the button of their product only.
+    for (path, html) in docgen::tool_pages::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
+        write_page(root_dir, &path, &html, &mut written)?;
+    }
     docgen::storage_pages::write_assets(project_root, root_dir)?;
     // The apps of the demo list: /apps and a page, a releases page and a
     // docs page for each app. The screenshots come from the screenshot

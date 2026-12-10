@@ -24,8 +24,8 @@ hero_terminal = [
 ]
 
 [[page.button]]
-label = "Download AzDrive"
-href = "/apps/drive"
+label = "Download AzCI"
+href = "/ci/ctl"
 
 [[page.feature]]
 name = "Run sequential scripts in parallel"
@@ -116,6 +116,12 @@ terminal = [
   "success (exit 0) in 34.8s",
 ]
 
+# The block that says how AzCI and AzDrive belong together. A picture of it goes in its `image` key (a
+# `src`, an `alt`, a `width` and a `height`): the block stands in two columns once it has one.
+[[page.feature]]
+name = "Integrated with AzDrive"
+text = "AzCI is integrated with AzDrive: the logs and files of a run are kept in your drive, encrypted, and your team opens them there."
+
 # The content of this page is written elsewhere. Until it lands, it shows the title.
 [[page]]
 product = "storage"
@@ -132,6 +138,10 @@ intro = "Add encrypted backup and multi-device file sync to your own app or serv
 product = "pages"
 intro = "Copy a website, documentation folder, or small team app into AzDrive to put it online. Share it via an encrypted link or serve it over HTTPS on your own domain."
 hero_diagram = "sharedot_mesh"
+
+[[page.button]]
+label = "Download AzPageProxy"
+href = "/pages/proxy"
 
 [[page.feature]]
 name = "Publish from a folder and roll back instantly"

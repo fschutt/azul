@@ -400,7 +400,7 @@ impl SiteMap {
     }
 
     /// The paths of the public internal pages, without fragments, each once.
-    fn public_paths(&self) -> BTreeSet<String> {
+    pub fn public_paths(&self) -> BTreeSet<String> {
         let mut paths = BTreeSet::new();
         for product in &self.products {
             for page in product.pages().filter(|p| p.is_public() && !p.external) {

@@ -7,8 +7,6 @@ fn file(name: &str, file: &str) -> File {
         name: name.into(),
         file: file.into(),
         about: format!("About {file}."),
-        os: String::new(),
-        os_label: String::new(),
     }
 }
 
@@ -56,46 +54,58 @@ fn the_content_file_has_azctl_first_and_iso_second() {
 }
 
 #[test]
-fn the_button_of_azctl_lists_desktop_and_android_builds_with_os_detection() {
+fn the_download_of_azctl_lists_a_file_for_every_system_and_the_page_has_no_system_script() {
     let content = Content::parse(CONTENT).unwrap();
     let azctl = content.download.iter().find(|d| d.label == "Download AzCtl").unwrap();
     assert_eq!(azctl.files[0].file, "AzCtl-linux-x86_64.tar.gz");
-    assert!(azctl.files.iter().any(|f| f.file == "AzCtl-macos-arm64.tar.gz" && f.os == "macos"));
-    assert!(azctl.files.iter().any(|f| f.file == "AzCtl-windows-x86_64.zip" && f.os == "windows"));
-    assert!(azctl.files.iter().any(|f| f.file == "AzCtl-android-arm64.apk" && f.os == "android"));
+    for file in [
+        "AzCtl-macos-arm64.tar.gz",
+        "AzCtl-macos-x86_64.tar.gz",
+        "AzCtl-windows-x86_64.zip",
+        "AzCtl-android-arm64.apk",
+    ] {
+        assert!(azctl.files.iter().any(|f| f.file == file), "{file}");
+    }
+    // the platform choice is on the page of the tool: this page has no script that picks a system
     let html = page(&content);
-    assert!(html.contains("\"android\":"), "OS auto-detection covers Android: {html}");
-    assert!(html.contains("\"macos\":"), "OS auto-detection covers macOS: {html}");
-    assert!(html.contains("\"windows\":"), "OS auto-detection covers Windows: {html}");
-    assert!(html.contains("\"linux\":"), "OS auto-detection covers Linux: {html}");
+    assert!(!html.contains("navigator."), "no system detection in the hero: {html}");
+    assert!(!html.contains("textContent"), "{html}");
 }
 
 #[test]
-fn the_page_links_azctl_primary_and_iso_releases_secondary() {
+fn the_page_links_no_file_of_the_release_the_button_leads_to_the_tool_page() {
     let content = Content::parse(CONTENT).unwrap();
     let s = content.downloads.as_ref().unwrap();
     let html = page(&content);
-    let links = release_links(&html, &s.repo);
-    assert_eq!(links, vec![url(s, &content.download[0].files[0].file)]);
+    assert!(release_links(&html, &s.repo).is_empty(), "the files are listed on /storage/ctl");
     assert!(!s.tag.chars().any(|c| c.is_ascii_digit()), "{}", s.tag);
 }
 
 #[test]
-fn the_hero_has_download_azctl_primary_and_iso_releases_secondary_and_no_docs_button() {
+fn the_hero_has_download_azctl_primary_to_the_tool_page_and_iso_releases_secondary_and_no_docs_button() {
     let content = Content::parse(CONTENT).unwrap();
-    let s = content.downloads.as_ref().unwrap();
     let html = page(&content);
     let from = html.find("<div class=\"app-actions sp-dl\"").unwrap();
     let row = &html[from..from + html[from..].find("</div>").unwrap()];
     assert_eq!(row.matches("class=\"btn btn-primary\"").count(), 1, "one accent stone");
     assert_eq!(row.matches("class=\"btn btn-secondary\"").count(), 1, "one secondary button (ISO Releases)");
-    assert!(row.contains(&format!("href=\"{}\"", url(s, &content.download[0].files[0].file))), "{row}");
-    assert!(row.contains(">Download AzCtl</a>"), "{row}");
+    assert!(row.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download AzCtl</a>"), "{row}");
+    assert!(!row.contains(" for "), "the label names no system: {row}");
     assert!(row.contains("<a class=\"btn btn-secondary\" href=\"/storage/releases\">ISO Releases</a>"), "{row}");
     assert!(!row.contains("Documentation"), "Documentation moved to /storage/releases: {row}");
     assert!(!html.contains("Other downloads"));
     assert!(!html.contains("SHA-256"), "the checksums are on the releases/docs page");
     assert!(!html.contains("sp-dl-more"));
+}
+
+#[test]
+fn one_function_builds_the_address_of_a_file_of_a_release() {
+    assert_eq!(
+        release_asset_url("owner/files", "storage-latest", "AzCtl-linux-x86_64.tar.gz"),
+        "https://github.com/owner/files/releases/download/storage-latest/AzCtl-linux-x86_64.tar.gz"
+    );
+    let s = settings();
+    assert_eq!(url(&s, "a.zip"), release_asset_url(&s.repo, &s.tag, "a.zip"));
 }
 
 #[test]

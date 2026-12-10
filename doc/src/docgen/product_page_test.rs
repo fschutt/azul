@@ -215,15 +215,41 @@ fn a_feature_is_one_or_two_short_sentences() {
     assert!(broken(&long).iter().any(|p| p.contains("40 words")));
 }
 
-/// WASM CI deploys through AzDrive, so its page has a button to the page of that app.
+/// The main button of WASM CI is its command line tool. AzDrive is one sentence and one block further
+/// down the page, never the main action.
 #[test]
-fn the_ci_page_leads_to_the_azdrive_page() {
+fn the_ci_page_leads_to_the_page_of_the_azci_tool_and_azdrive_is_a_block_further_down() {
     let written = pages(&map());
     let (_, html) = written.iter().find(|(p, _)| p == "ci").expect("the page of WASM CI");
     assert!(
-        html.contains("<a class=\"btn btn-primary\" href=\"/apps/drive\">Download AzDrive</a>"),
+        html.contains("<a class=\"btn btn-primary\" href=\"/ci/ctl\">Download AzCI</a>"),
         "{html}"
     );
+    assert!(
+        !html.contains("Download AzDrive") && !html.contains("href=\"/apps/drive\""),
+        "AzDrive is no button of this page"
+    );
+    let hero = hero_of(html);
+    let top = html.find(hero).expect("the hero") + hero.len();
+    let block = html.find("Integrated with AzDrive").expect("the block that says how AzCI and AzDrive belong together");
+    assert!(top < block, "the block is below the top of the page");
+    assert_eq!(html.matches("AzCI is integrated with AzDrive").count(), 1, "one sentence says it");
+}
+
+/// The label of a button names the program, never a system: the choice of the system is on the page
+/// of the tool.
+#[test]
+fn no_button_of_a_product_page_names_a_system() {
+    for data in embedded() {
+        for button in &data.buttons {
+            assert!(
+                !button.label.contains(" for ") && button.label.starts_with("Download "),
+                "{}: `{}` is `Download <name>`",
+                data.product,
+                button.label
+            );
+        }
+    }
 }
 
 // ---- ShareDot Pages: a public product, planned like WASM CI --------------------------------------

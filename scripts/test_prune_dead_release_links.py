@@ -136,7 +136,7 @@ class PruneTest(Harness):
 
 
 # The Storage Server page: its buttons link a release of another repository under a stable tag, and a file
-# that is not published says "Coming soon" (rust.yml, "Mark the Storage Server downloads ..."). The two
+# that is not published says "Not yet available" (rust.yml, "Mark the Storage Server downloads ..."). The two
 # anchors are the text docgen's downloads_test.rs holds the button function to.
 STORAGE_REPO = "owner/files"
 STORAGE_TAG = "storage-latest"
@@ -150,7 +150,7 @@ STORAGE_MORE = f'<a href="{STORAGE_URL}/SHA256SUMS">SHA-256 checksums</a>'
 
 class StorageDownloadsTest(Harness):
     def storage(self, html, assets=()):
-        return self.run_prune(html, assets=assets, extra=["--missing-label", "Coming soon"],
+        return self.run_prune(html, assets=assets, extra=["--missing-label", "Not yet available"],
                               version=STORAGE_TAG, repo=STORAGE_REPO)
 
     def test_a_published_button_is_kept(self):
@@ -158,29 +158,40 @@ class StorageDownloadsTest(Harness):
         out, _ = self.storage(html, assets=["StorageServer-x86_64.iso", "SHA256SUMS"])
         self.assertEqual(out, html)
 
-    def test_a_missing_primary_button_is_a_disabled_button_that_says_coming_soon(self):
+    def test_a_missing_primary_button_is_a_disabled_button_that_says_not_yet_available(self):
         out, log = self.storage(STORAGE_PRIMARY, assets=["SHA256SUMS"])
         self.assertEqual(out, "<span class='btn btn-primary is-disabled' role='link' aria-disabled='true'>"
-                              "Download ISO<small class='btn-note'>Coming soon</small></span>")
+                              "Download ISO<small class='btn-note'>Not yet available</small></span>")
         self.assertNotIn("href", out)
-        self.assertIn("Coming soon", log)
+        self.assertIn("Not yet available", log)
 
     def test_a_missing_secondary_button_keeps_its_stone(self):
         out, _ = self.storage(STORAGE_SECONDARY, assets=[])
         self.assertTrue(out.startswith("<span class='btn btn-secondary is-disabled'"), out)
 
-    def test_a_missing_plain_link_says_coming_soon_not_not_available(self):
+    def test_a_missing_plain_link_says_not_yet_available_not_not_available(self):
         out, _ = self.storage(STORAGE_MORE, assets=[])
-        self.assertEqual(out, "<span class='release-link-missing is-missing'>SHA-256 checksums &mdash; Coming soon</span>")
+        self.assertEqual(out, "<span class='release-link-missing is-missing'>SHA-256 checksums &mdash; Not yet available</span>")
 
     def test_an_empty_release_disables_every_button_and_is_not_an_error(self):
         out, _ = self.storage(f"{STORAGE_PRIMARY} {STORAGE_SECONDARY} {STORAGE_MORE}", assets=[])
         self.assertNotIn("href", out)
-        self.assertEqual(out.count("Coming soon"), 3)
+        self.assertEqual(out.count("Not yet available"), 3)
 
     def test_without_the_flag_a_button_is_the_old_span(self):
         out, _ = self.run_prune(STORAGE_PRIMARY, assets=[], version=STORAGE_TAG, repo=STORAGE_REPO)
         self.assertEqual(out, "<span class='release-link-missing is-missing'>Download ISO &mdash; not available</span>")
+
+    def test_a_missing_tile_of_a_tool_page_becomes_the_grey_box_under_its_heading(self):
+        tile = (f"<a class=\"docs-card\" data-os=\"linux\" href=\"{STORAGE_URL}/AzCtl-linux-x86_64.tar.gz\">"
+                "<h4>Linux x86-64</h4><p class=\"docs-card-file\">AzCtl-linux-x86_64.tar.gz</p></a>")
+        out, _ = self.storage(tile, assets=[])
+        self.assertEqual(out, "<div class=\"docs-card docs-card-unavailable\" role=\"group\" aria-disabled=\"true\">"
+                              "<h4>Linux x86-64</h4><p class=\"docs-card-file\">Not yet available</p></div>")
+        self.assertNotIn("href", out)
+        self.assertNotIn("data-os", out)
+        kept, _ = self.storage(tile, assets=["AzCtl-linux-x86_64.tar.gz"])
+        self.assertEqual(kept, tile)
 
     def test_a_link_of_another_release_is_left_alone(self):
         html = f'<a class="btn" href="https://github.com/owner/files/releases/download/other/x.iso">x</a>'
