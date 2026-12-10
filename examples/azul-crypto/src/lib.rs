@@ -32,6 +32,7 @@ pub mod aead;
 pub mod compat;
 pub mod ct;
 pub mod error;
+mod es256;
 mod frodo;
 pub mod hash;
 pub mod header;

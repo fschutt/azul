@@ -1843,6 +1843,7 @@ dependencies = [
  "hmac 0.12.1",
  "ml-dsa",
  "ml-kem",
+ "p256",
  "p384",
  "rand_core 0.10.1",
  "rsa 0.10.0",
