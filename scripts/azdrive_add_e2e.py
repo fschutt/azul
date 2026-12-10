@@ -353,7 +353,7 @@ def check_period_tokens(stack, drives_file, keyring_file, checkout, drive_id, re
         kept = azlin_vault.read_vault(path, drive_id, lambda: keyring_entries(keyring_file))
     except (OSError, ValueError) as e:
         raise Failure("AzDrive keeps no period tokens of %s at %s: %s" % (drive_id, path, e))
-    if head != azlin_vault.MAGIC:
+    if not azlin_vault.is_sealed(head):
         raise Failure("the period tokens of %s are not sealed: %s starts with %r" % (drive_id, path, head))
     if os.name == "posix" and os.stat(path).st_mode & 0o077:
         raise Failure("the period tokens file is readable by others: %o" % os.stat(path).st_mode)
