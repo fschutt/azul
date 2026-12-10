@@ -1473,7 +1473,7 @@ mod tests {
         ];
         assert_eq!(
             plan_shares(&people).unwrap(),
-            vec![Some(ada), Some(grace), None],
+            vec![Some(ada.clone()), Some(grace), None],
             "Linus's share is printed"
         );
         let unnamed = [person("Ada", ""), person(" ", ""), person("Linus", "")];
