@@ -648,3 +648,7 @@ pub fn read_share(text: &str, request: &MemberKey) -> Result<CodeShare, CryptoEr
 #[cfg(test)]
 #[path = "contacts_box_test.rs"]
 mod contacts_box_test;
+
+#[cfg(test)]
+#[path = "contacts_strong_test.rs"]
+mod contacts_strong_test;
