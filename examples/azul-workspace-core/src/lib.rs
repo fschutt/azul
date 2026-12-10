@@ -190,6 +190,8 @@ mod ssh_keys_tests;
 #[cfg(test)]
 mod ssh_tests;
 #[cfg(test)]
+mod stalwart_apply_tests;
+#[cfg(test)]
 mod stalwart_check_tests;
 #[cfg(test)]
 mod signer_client_tests;

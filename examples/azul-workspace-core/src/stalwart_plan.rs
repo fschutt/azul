@@ -1104,10 +1104,21 @@ pub fn acme_plan(spec: &Spec, existing: Option<&str>, contact: &str) -> String {
     text
 }
 
-/// The script that applies a plan to the running server (the plan is on the script's own lines).
+/// The line after a plan that changes settings. Saving an object only stores it. The routes, the
+/// strategies and the TLS strategies of the outgoing mail are compiled into the running server, and
+/// `ReloadSettings` builds them again without a restart. Found on a real server (Stalwart 1.2.4,
+/// `azworkspace-vmrelay`): without this line the mail kept leaving by the MX records after the relay was
+/// switched on, and by the relay after it was switched off. When the reload finds an error in the
+/// settings it changes nothing, and the tool exits with an error. The tool wants an input for every
+/// object, so the action gets an empty JSON object (`cli create Action/ReloadSettings` alone says
+/// `no input provided`).
+const RELOAD_SETTINGS: &str = "cli create Action/ReloadSettings --json '{}'\n";
+
+/// The script that applies a plan to the running server (the plan is on the script's own lines), and
+/// then reloads the settings so that the running server uses the plan.
 #[must_use]
 pub fn apply_script(plan: &str) -> Option<String> {
-    mailbox_script(plan)
+    build_mailbox_script(plan, "", RELOAD_SETTINGS)
 }
 
 /// The script that starts the service again (it stops first, so a stuck one is replaced).
