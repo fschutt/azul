@@ -136,6 +136,7 @@ pub mod ssh_keys;
 pub mod ssh_russh;
 pub mod stalwart_flow;
 pub mod stalwart_plan;
+mod stalwart_postmaster;
 pub mod stalwart_ssh;
 pub mod timing;
 pub mod test_mail;

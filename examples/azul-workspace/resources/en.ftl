@@ -461,6 +461,7 @@ azworkspace-drift-checksum = The file { $what } was changed after it was install
 azworkspace-drift-listener = The mail server has no listener "{ $what }" any more.
 azworkspace-drift-domain = The domain { $what } is not on the mail server any more.
 azworkspace-drift-dkim = The mail server has no DKIM keys.
+azworkspace-drift-account = The mail server has no address { $what }@. Reports about your mail bounce.
 azworkspace-drift-drive = The link to the drive is different: { $what }.
 azworkspace-drift-rules = The sync rules are different: { $what }.
 azworkspace-drift-credentials = The drive's credentials need attention: { $what }.

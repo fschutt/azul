@@ -77,8 +77,8 @@ use azworkspace_core::{
     reputation::{delivery_script, parse_delivery},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
     ssh_keys::generate_and_store,
-    stalwart_plan::{apply_script, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
-    stalwart_ssh::{check_host, create_mailbox, install, Event},
+    stalwart_plan::{apply_script, triple_for, CheckState, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
+    stalwart_ssh::{apply_step, check_host, check_step, create_mailbox, install, Event},
 };
 use azworkspace_testbeds::{
     smtp_relay_sim::{Event as Seen, Rcpt, SmtpRelaySim},
@@ -794,6 +794,50 @@ fn run(options: &Options) -> Result<bool, String> {
             v.say(other.is_some_and(|row| row.count == 3), format!("the row of the second report is there ({other:?})"));
         }
         None => v.say(false, "the domain of the test makes a script"),
+    }
+
+    // ---- 7. a server that was set up before the group postmaster ----
+    println!("--- 7. the Configure step looks at the group postmaster and puts it back");
+    let host = check_host(&ssh, &target, &limits).map_err(|w| format!("host check: {w}"))?;
+    let triple = triple_for(&host.report.arch).map_err(|w| format!("triple: {w}"))?;
+    let look = |what: &str| check_step(&ssh, &target, &spec, StepId::Configure, triple, &limits).map_err(|w| format!("{what}: {w}"));
+    match look("look with the group") {
+        Ok(report) => v.say(report.state == Some(CheckState::Unchanged) && report.drift.is_empty(), format!("a server with the group is looked at as done ({:?}, drift {:?})", report.state, report.drift)),
+        Err(e) => v.say(false, e),
+    }
+    let (_, accounts) = server.cli("cli query Account --json --fields name 2>&1 | head -c 1500\n", 60);
+    v.show("the accounts as the tool prints them", &accounts);
+    v.say(accounts.contains("\"postmaster\""), "the group postmaster is among the accounts");
+    // an old server: the group is taken away
+    let take = "ID=$(cli query Account --json --fields name 2>/dev/null | tr '{}' '\\n\\n' | grep '\"name\": *\"postmaster\"' | sed -n 's/.*\"id\": *\"\\([a-z0-9]*\\)\".*/\\1/p' | head -n 1)\n\
+                echo \"GROUP-ID=$ID\"\n\
+                [ -n \"$ID\" ] && cli delete Account --ids \"$ID\" 2>&1 | head -c 400\n";
+    let (_, taken_away) = server.cli(take, 60);
+    v.show("the group is taken away", &taken_away);
+    let refused = server.send_dmarc_report(&options.domain, "198.51.100.25", 1);
+    v.show("a report to the address without the group", &refused);
+    v.say(refused.contains("SENT=no"), "without the group the server refuses the mail of a report (the finding of case 6)");
+    match look("look without the group") {
+        Ok(report) => {
+            v.say(report.state == Some(CheckState::Drift), format!("the look of the old server says drift ({:?})", report.state));
+            v.say(report.drift.iter().any(|d| d == "account:postmaster"), format!("the drift names the group ({:?})", report.drift));
+        }
+        Err(e) => v.say(false, e),
+    }
+    match apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits) {
+        Ok(state) => v.say(state == StepState::Changed, format!("the apply of the step makes the group ({state:?})")),
+        Err(w) => v.say(false, format!("the apply of the step failed: {w}")),
+    }
+    match look("look after the repair") {
+        Ok(report) => v.say(report.state == Some(CheckState::Unchanged) && report.drift.is_empty(), format!("the look after the repair says done ({:?}, drift {:?})", report.state, report.drift)),
+        Err(e) => v.say(false, e),
+    }
+    let accepted = server.send_dmarc_report(&options.domain, "198.51.100.26", 2);
+    v.show("a report to the repaired address", &accepted);
+    v.say(accepted.contains("SENT=yes"), "after the repair the server takes the mail of a report again");
+    match apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits) {
+        Ok(state) => v.say(state == StepState::Unchanged, format!("a second apply changes nothing ({state:?})")),
+        Err(w) => v.say(false, format!("the second apply failed: {w}")),
     }
     server.clear_queue();
     Ok(v.ok)

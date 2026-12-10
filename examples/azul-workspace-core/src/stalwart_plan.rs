@@ -562,10 +562,10 @@ if [ "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" = activ
     done
     if ! cli query Domain --json --fields name 2>/dev/null | grep -q "\"$DOMAIN\""; then echo "AZ-DRIFT=domain:$DOMAIN"; DRIFT=$((DRIFT + 1)); fi
     if [ -z "$(cli query DkimSignature --json --fields selector 2>/dev/null || true)" ]; then echo 'AZ-DRIFT=dkim:none'; DRIFT=$((DRIFT + 1)); fi
-    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
+@@POSTMASTER_LOOK@@    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
     exit 0
   fi
-  echo 'AZ-STATE=unchanged'
+@@POSTMASTER_REPAIR@@  echo 'AZ-STATE=unchanged'
   exit 0
 fi
 if [ "${MODE:-apply}" = check ]; then
@@ -734,10 +734,7 @@ pub fn config_plan(spec: &Spec, with_certificate: bool) -> String {
     // The address the DMARC line of the app names for the reports (`rua=mailto:postmaster@...`) has to
     // take mail, or every report bounces. A group has an address and no password, and the server
     // watches `postmaster@*` by default and reads the reports that come in there.
-    lines.push(serde_json::json!({
-        "@type": "upsert", "object": "Account", "matchOn": ["name"],
-        "value": { "grp-postmaster": { "@type": "Group", "name": POSTMASTER, "domainId": "#dom" } },
-    }));
+    lines.push(crate::stalwart_postmaster::group_line("#dom"));
     let mut text = String::new();
     for line in lines {
         text.push_str(&line.to_string());
@@ -845,6 +842,8 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
                 ("CLI", CLI_FUNCTION),
                 ("DOMAIN", &sh_quote(&spec.domain)),
                 ("LISTENER_NAMES", &listener_names()),
+                ("POSTMASTER_LOOK", &crate::stalwart_postmaster::look()),
+                ("POSTMASTER_REPAIR", &crate::stalwart_postmaster::repair()),
                 ("RECOVERY", RECOVERY_SESSION),
                 ("PLAN_WITH_CERTIFICATE", &plan_with),
                 ("PLAN_WITHOUT_CERTIFICATE", &plan_without),
@@ -942,6 +941,7 @@ pub fn drift_word(code: &str) -> Words {
         "listener" => "azworkspace-drift-listener",
         "domain" => "azworkspace-drift-domain",
         "dkim" => "azworkspace-drift-dkim",
+        "account" => "azworkspace-drift-account",
         "drive" => "azworkspace-drift-drive",
         "rules" => "azworkspace-drift-rules",
         "credentials" => "azworkspace-drift-credentials",
