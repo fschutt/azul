@@ -75,6 +75,14 @@ fn the_copy_in_api_json_has_no_problems() {
 }
 
 #[test]
+fn azdrive_has_the_section_live_preview_in_eight_layouts_and_nothing_names_it_the_old_way() {
+    let copy = the_real_copy();
+    let titles: Vec<&str> = copy["AzDrive"].sections.iter().map(|s| s.title.as_str()).collect();
+    assert!(titles.contains(&"Live Preview in eight layouts"), "{titles:?}");
+    assert!(!API_JSON.contains("Eight layouts and live preview"), "the old headline is gone from api.json");
+}
+
+#[test]
 fn an_app_that_is_pending_has_no_copy_yet() {
     let copy = the_real_copy();
     let manifest = manifest();
