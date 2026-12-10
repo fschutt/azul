@@ -2,7 +2,7 @@
   "_source_hash": "9c26b1ae7d29210c",
   "_source": "[css/paint-only] mount a virtual-view list with 5000 virtual rows and change its border-radius from 0px to 12px via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
   "name": "border_radius_override_pixel_identity_virtual_view_list_9c26b1ae",
-  "description": "Mount a virtual-view list with 5000 rows, change its border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Mount a virtual-view list with 5000 rows, change its border-radius from 0px to 12px via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -73,6 +73,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "49d4eb624ddab4ad",
   "_source": "[compose/3] in one timeline, resize the window, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "compose_resize_smooth_scroll_into_view_pixel_identity_list_49d4eb62",
-  "description": "In one timeline, resize the window, start a smooth scroll_into_view towards an off-screen node, let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "In one timeline, resize the window, start a smooth scroll_into_view towards an off-screen node, let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -145,6 +145,5 @@
       "vs": "s1",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

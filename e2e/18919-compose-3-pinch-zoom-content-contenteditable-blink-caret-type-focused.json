@@ -2,7 +2,7 @@
   "_source_hash": "8620fbe4e84e8c19",
   "_source": "[compose/3] in one timeline, pinch-zoom the content, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "pinch_focus_caret_type_pixel_identity_contenteditable_8620fbe4",
-  "description": "In one timeline, pinch-zoom the content, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "In one timeline, pinch-zoom the content, then focus a contenteditable node and blink the caret, then type a character into the focused node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -112,6 +112,5 @@
       "vs": "after_focus",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

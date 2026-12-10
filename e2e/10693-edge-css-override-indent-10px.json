@@ -2,7 +2,7 @@
   "_source_hash": "c5e48138912e12ac",
   "_source": "[edge/css-override] mount a div#root (400 x 300) holding a div#t with the text \"hello\" and a child div#c (50 x 50), snapshot_frame, then set_node_css_override `text-indent` to `-1e+10px` on #t with `may_refuse` on that step; assert the engine neither panics nor lays out anything non-finite: wait_frame renders, get_node_rect on #t and on #c answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable) and assert_damage_sound holds against a snapshot taken before the change",
   "name": "css_override_hostile_text_indent_stays_finite_root_with_text_child_c5e48138",
-  "description": "Mount a 400x300 div#root with div#t (text hello) holding a 50x50 div#c, override text-indent to -1e+10px on #t (may refuse), and assert nothing panics, rects stay finite and bounded, the window settles and damage is sound. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a 400x300 div#root with div#t (text hello) holding a 50x50 div#c, override text-indent to -1e+10px on #t (may refuse), and assert nothing panics, rects stay finite and bounded, the window settles and damage is sound.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -167,6 +167,5 @@
       "op": "assert_damage_sound",
       "vs": "before"
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -117,3 +117,37 @@ fn a_move_that_only_framed_boxes_make_has_no_summary() {
     );
     assert_eq!(plain.map(|s| s.dominant_delta), Some(at(200.0, 0.0)));
 }
+
+/// A static box that lies across a mover is repainted where the mover blits and nowhere else: a
+/// banner as wide as the page, under a box that slides 40 px down, is no exception over its whole
+/// width, only over the part the blit drags and the part it leaves.
+#[test]
+fn a_static_box_across_a_mover_is_an_exception_inside_the_blit_only() {
+    // 0 = page, 1 = a box that slides 40 px down, 2 = a banner across the page that stays.
+    let prev = [at(0.0, 0.0), at(10.0, 10.0), at(0.0, 20.0)];
+    let new = [at(0.0, 0.0), at(10.0, 50.0), at(0.0, 20.0)];
+    let sizes = [size(400.0, 300.0), size(50.0, 40.0), size(400.0, 20.0)];
+    let summary = compute_patch_move_summary(
+        &prev,
+        &new,
+        &sizes,
+        &sizes,
+        &BTreeSet::new(),
+        &[None, Some(0), Some(0)],
+        &[true; 3],
+        &[false; 3],
+        &[false; 3],
+        false,
+    )
+    .expect("a move");
+    assert_eq!(summary.dominant_delta, at(0.0, 40.0));
+    assert_eq!(
+        summary.exceptions,
+        vec![
+            // the banner inside the blit's old and new place (10..60 x 10..90)
+            LogicalRect::new(at(10.0, 20.0), LogicalSize::new(50.0, 20.0)),
+            // what of it the blit dragged along, where it lands
+            LogicalRect::new(at(10.0, 60.0), LogicalSize::new(50.0, 20.0)),
+        ]
+    );
+}

@@ -378,6 +378,58 @@ mod a_layout_move_and_reference_frames {
         assert!(moved.is_some(), "the item was moved by the blit");
         assert!(damage.is_empty(), "{damage:?}");
     }
+
+    /// A header that sticks (a frame that moves by a translation) grows with its window: the box
+    /// of the frame is wider and the key, the origin and the matrix are the old ones. The frame
+    /// paints what it held where it did, and the items inside it say what changed: the grown
+    /// part of the bar. The whole frame is not repainted.
+    #[test]
+    fn a_frame_that_only_grew_its_box_is_not_damaged_whole() {
+        let sticky = |width: f32| {
+            list(vec![
+                fill(rect(0.0, 0.0, 1200.0, 300.0), WHITE),
+                frame(rect(0.0, 0.0, width, 40.0), turned_by(0.0, 0.0, 12.0)),
+                fill(rect(0.0, 0.0, width, 40.0), YELLOW),
+                DisplayListItem::PopReferenceFrame,
+            ])
+        };
+        let at_rest = ScrollOffsetMap::new();
+        let (damage, _) = compute_display_list_damage_translated(
+            &sticky(400.0),
+            &sticky(1200.0),
+            &at_rest,
+            &at_rest,
+            None,
+        )
+        .expect("a bounded patch");
+        // What the bar gained: 400 .. 1200, 12 px down by the matrix.
+        assert!(covered(&damage, (800.0, 20.0 + 12.0)), "{damage:?}");
+        assert!(!covered(&damage, (100.0, 20.0 + 12.0)), "{damage:?}");
+    }
+
+    /// A frame whose matrix is another is damaged whole, however its box changed.
+    #[test]
+    fn a_frame_that_moved_is_damaged_where_it_was_and_where_it_is() {
+        let page = |ty: f32, width: f32| {
+            list(vec![
+                fill(rect(0.0, 0.0, 1200.0, 300.0), WHITE),
+                frame(rect(0.0, 0.0, width, 40.0), turned_by(0.0, 0.0, ty)),
+                fill(rect(0.0, 0.0, width, 40.0), YELLOW),
+                DisplayListItem::PopReferenceFrame,
+            ])
+        };
+        let at_rest = ScrollOffsetMap::new();
+        let (damage, _) = compute_display_list_damage_translated(
+            &page(0.0, 400.0),
+            &page(50.0, 1200.0),
+            &at_rest,
+            &at_rest,
+            None,
+        )
+        .expect("a bounded patch");
+        assert!(covered(&damage, (100.0, 20.0)), "{damage:?}");
+        assert!(covered(&damage, (100.0, 70.0)), "{damage:?}");
+    }
 }
 
 // ============================== the damage of a window that resized ====================
@@ -626,10 +678,13 @@ mod a_changed_window_matched_item_by_item {
         assert!(!touches(&damage, field), "{damage:?}");
     }
 
-    /// A box in a scroll frame that is scrolled in the new list only is painted somewhere else. It
-    /// is damaged where it was and where it is.
+    /// A box in a scroll frame that is scrolled in the new list only is painted somewhere else,
+    /// and the equal prefix of the two lists would say it is where it was. A frame at rest is in
+    /// no map, so the frame is in one map only: it is a frame both lists have moved. The box is
+    /// damaged where it was and where it is, not left where it was, and the frame is no part of
+    /// the equal prefix.
     #[test]
-    fn a_box_in_a_scroll_frame_that_scrolled_is_not_matched() {
+    fn a_scroll_frame_that_left_its_rest_while_the_list_changed_damages_its_items() {
         let frame = |scroll_id| DisplayListItem::PushScrollFrame {
             clip_bounds: WindowLogicalRect(rect(0.0, 0.0, 200.0, 200.0)),
             content_size: LogicalSize::new(200.0, 400.0),
@@ -652,6 +707,63 @@ mod a_changed_window_matched_item_by_item {
             .0;
         assert!(touches(&damage, rect(10.0, 100.0, 50.0, 50.0)), "{damage:?}");
         assert!(touches(&damage, rect(10.0, 60.0, 50.0, 50.0)), "{damage:?}");
+        // Scrolled back to its rest: the same two places.
+        let damage = compute_display_list_damage_live(&old, &new, &scrolled, &at_rest, None, values)
+            .expect("a bounded patch")
+            .0;
+        assert!(touches(&damage, rect(10.0, 100.0, 50.0, 50.0)), "{damage:?}");
+        assert!(touches(&damage, rect(10.0, 60.0, 50.0, 50.0)), "{damage:?}");
+        // A frame that stays where it is, at rest or not, leaves its box alone.
+        let damage = compute_display_list_damage_live(&old, &new, &scrolled, &scrolled, None, values)
+            .expect("a bounded patch")
+            .0;
+        assert!(!touches(&damage, rect(10.0, 60.0, 50.0, 50.0)), "{damage:?}");
+        assert!(touches(&damage, rect(500.0, 0.0, 10.0, 10.0)), "{damage:?}");
+    }
+
+    /// A box that a clip hides at rest and scrolling brings into view is damaged where it shows,
+    /// and not where it was, which the clip cut away.
+    #[test]
+    fn a_box_scrolled_into_its_clip_is_damaged_by_what_shows() {
+        let clip = DisplayListItem::PushClip {
+            bounds: WindowLogicalRect(rect(0.0, 0.0, 200.0, 100.0)),
+            border_radius: BorderRadius::default(),
+        };
+        let frame = DisplayListItem::PushScrollFrame {
+            clip_bounds: WindowLogicalRect(rect(0.0, 0.0, 200.0, 100.0)),
+            content_size: LogicalSize::new(200.0, 400.0),
+            scroll_id: 3,
+        };
+        let boxed = fill(rect(10.0, 150.0, 50.0, 50.0), RED);
+        let items = |extra: bool| {
+            let mut items = vec![
+                clip.clone(),
+                frame.clone(),
+                boxed.clone(),
+                DisplayListItem::PopScrollFrame,
+                DisplayListItem::PopClip,
+            ];
+            if extra {
+                items.push(fill(rect(500.0, 0.0, 10.0, 10.0), BLUE));
+            }
+            items
+        };
+        let (old, new) = (list(items(false)), list(items(true)));
+        let at_rest = ScrollOffsetMap::new();
+        let mut scrolled = ScrollOffsetMap::new();
+        scrolled.insert(3, (0.0, 100.0));
+        let damage = compute_display_list_damage_live(
+            &old,
+            &new,
+            &at_rest,
+            &scrolled,
+            None,
+            FrameValues::default(),
+        )
+        .expect("a bounded patch")
+        .0;
+        assert!(touches(&damage, rect(10.0, 50.0, 50.0, 50.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(10.0, 150.0, 50.0, 50.0)), "{damage:?}");
     }
 
     /// Two rows that are the same in both lists but swapped are not matched in the order they
@@ -987,5 +1099,173 @@ mod a_run_of_text_with_some_glyphs_changed {
         let damage = damage_of(old, new);
         assert!(covers(&damage, rect(68.0, 28.0, 16.0, 12.0)), "{damage:?}");
         assert!(!touches(&damage, rect(20.0, 28.0, 16.0, 12.0)), "{damage:?}");
+    }
+
+    /// The same run under another clip.
+    fn run_under(clip: LogicalRect, x: f32, ids: &[u32]) -> DisplayListItem {
+        let DisplayListItem::Text { glyphs, font_hash, font_size_px, color, line_box, source_node_index, .. } =
+            run(x, ids)
+        else {
+            unreachable!("run is a text run");
+        };
+        DisplayListItem::Text {
+            glyphs,
+            font_hash,
+            font_size_px,
+            color,
+            clip_rect: clip.into(),
+            line_box,
+            source_node_index,
+        }
+    }
+
+    /// A box that grew with its window changes the clip of its runs and leaves their ink where it
+    /// was: no pixel of a run that the old and the new clip both let through is another.
+    #[test]
+    fn a_run_whose_clip_grew_past_its_ink_is_not_damaged() {
+        let old = run_under(rect(0.0, 0.0, 200.0, 100.0), 20.0, &[1, 2, 3]);
+        let new = run_under(rect(0.0, 0.0, 600.0, 100.0), 20.0, &[1, 2, 3]);
+        let damage = damage_of(old, new);
+        assert!(damage.is_empty(), "{damage:?}");
+    }
+
+    /// A clip that now cuts the ink of a run damages what the two clips do not share, and no
+    /// more: the part of the run that both show is not repainted.
+    #[test]
+    fn a_run_whose_clip_now_cuts_its_ink_is_damaged_where_it_is_cut() {
+        let old = run_under(rect(0.0, 0.0, 400.0, 100.0), 20.0, &[1, 2, 3, 4, 5]);
+        let new = run_under(rect(0.0, 0.0, 60.0, 100.0), 20.0, &[1, 2, 3, 4, 5]);
+        let damage = damage_of(old, new);
+        assert!(touches(&damage, rect(70.0, 28.0, 20.0, 12.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(20.0, 28.0, 20.0, 12.0)), "{damage:?}");
+    }
+
+    /// The clip of the run and its glyphs changed together: that is no clip-only change, and the
+    /// run is damaged as a run whose glyphs changed.
+    #[test]
+    fn a_run_whose_glyphs_changed_with_its_clip_is_still_damaged() {
+        let old = run_under(rect(0.0, 0.0, 200.0, 100.0), 20.0, &[1, 2, 3]);
+        let new = run_under(rect(0.0, 0.0, 600.0, 100.0), 20.0, &[1, 2, 9]);
+        let damage = damage_of(old, new);
+        assert!(touches(&damage, rect(52.0, 28.0, 16.0, 12.0)), "{damage:?}");
+    }
+}
+
+mod a_scrollbar_whose_thumb_changed {
+    use azul_core::{
+        dom::{DomId, NodeId, ScrollbarOrientation},
+        hit_test::ScrollbarHitId,
+        transform::ComputedTransform3D,
+    };
+    use azul_css::props::{basic::color::ColorU, style::scrollbar::ScrollbarVisibilityMode};
+
+    use super::*;
+    use crate::solver3::display_list::{
+        BorderRadius, DisplayList, DisplayListItem, ScrollbarDrawInfo, WindowLogicalRect,
+    };
+
+    fn rgb(r: u8, g: u8, b: u8) -> ColorU {
+        ColorU { r, g, b, a: 255 }
+    }
+
+    fn round(radius: f32) -> BorderRadius {
+        BorderRadius { top_left: radius, top_right: radius, bottom_left: radius, bottom_right: radius }
+    }
+
+    /// A vertical bar down the right edge of a 200 px box, its thumb `thumb` and `radius` round.
+    fn bar(thumb: LogicalRect, radius: f32) -> DisplayListItem {
+        let track = rect(180.0, 0.0, 12.0, 200.0);
+        DisplayListItem::ScrollBarStyled {
+            info: Box::new(ScrollbarDrawInfo {
+                bounds: WindowLogicalRect(track),
+                orientation: ScrollbarOrientation::Vertical,
+                track_bounds: WindowLogicalRect(track),
+                track_color: rgb(235, 235, 235),
+                thumb_bounds: WindowLogicalRect(thumb),
+                thumb_color: rgb(60, 60, 60),
+                thumb_border_radius: round(radius),
+                button_decrement_bounds: None,
+                button_increment_bounds: None,
+                button_color: rgb(200, 200, 200),
+                opacity_key: None,
+                thumb_transform_key: None,
+                thumb_initial_transform: ComputedTransform3D::IDENTITY,
+                hit_id: Some(ScrollbarHitId::VerticalThumb(DomId::ROOT_ID, NodeId::new(1))),
+                clip_to_container_border: false,
+                container_border_radius: BorderRadius::default(),
+                visibility: ScrollbarVisibilityMode::Always,
+            }),
+        }
+    }
+
+    fn list_with(thumb: LogicalRect, radius: f32) -> DisplayList {
+        let page = DisplayListItem::Rect {
+            bounds: WindowLogicalRect(rect(0.0, 0.0, 200.0, 200.0)),
+            color: rgb(255, 255, 255),
+            border_radius: BorderRadius::default(),
+        };
+        DisplayList { items: vec![page, bar(thumb, radius)], ..Default::default() }
+    }
+
+    fn damage_of(old: &DisplayList, new: &DisplayList) -> Vec<LogicalRect> {
+        let at_rest = ScrollOffsetMap::new();
+        compute_display_list_damage_live(old, new, &at_rest, &at_rest, None, FrameValues::default())
+            .expect("a bounded patch")
+            .0
+    }
+
+    fn touches(damage: &[LogicalRect], r: LogicalRect) -> bool {
+        damage.iter().any(|d| {
+            d.origin.x < r.origin.x + r.size.width
+                && r.origin.x < d.origin.x + d.size.width
+                && d.origin.y < r.origin.y + r.size.height
+                && r.origin.y < d.origin.y + d.size.height
+        })
+    }
+
+    /// A thumb that grew at its lower end changes the pixels of that end, not the 30 px it shared
+    /// with the old thumb and not the track around it.
+    #[test]
+    fn a_thumb_that_grew_is_damaged_at_the_end_it_grew() {
+        let old = list_with(rect(180.0, 30.0, 12.0, 30.0), 0.0);
+        let new = list_with(rect(180.0, 30.0, 12.0, 50.0), 0.0);
+        let damage = damage_of(&old, &new);
+        assert!(touches(&damage, rect(180.0, 60.0, 12.0, 20.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(180.0, 30.0, 12.0, 10.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(180.0, 100.0, 12.0, 60.0)), "{damage:?}");
+    }
+
+    /// The corners of a round thumb reach past the end that moved by their radius.
+    #[test]
+    fn the_corners_of_a_round_thumb_are_damaged_with_the_end_that_moved() {
+        let old = list_with(rect(180.0, 30.0, 12.0, 30.0), 6.0);
+        let new = list_with(rect(180.0, 30.0, 12.0, 50.0), 6.0);
+        let damage = damage_of(&old, &new);
+        assert!(touches(&damage, rect(180.0, 52.0, 12.0, 8.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(180.0, 30.0, 12.0, 10.0)), "{damage:?}");
+    }
+
+    /// A thumb that moved down is damaged where it was and where it is: the strip it left and the
+    /// strip it covers now, not the track between them that both thumbs share.
+    #[test]
+    fn a_thumb_that_moved_is_damaged_where_it_was_and_where_it_is() {
+        let old = list_with(rect(180.0, 20.0, 12.0, 60.0), 0.0);
+        let new = list_with(rect(180.0, 40.0, 12.0, 60.0), 0.0);
+        let damage = damage_of(&old, &new);
+        assert!(touches(&damage, rect(180.0, 20.0, 12.0, 10.0)), "{damage:?}");
+        assert!(touches(&damage, rect(180.0, 90.0, 12.0, 10.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(180.0, 50.0, 12.0, 20.0)), "{damage:?}");
+    }
+
+    /// A thumb of another colour is no thumb-only change of its place: the whole bar is damaged.
+    #[test]
+    fn a_thumb_of_another_colour_is_damaged_with_the_whole_bar() {
+        let old = list_with(rect(180.0, 30.0, 12.0, 30.0), 0.0);
+        let mut new = list_with(rect(180.0, 30.0, 12.0, 30.0), 0.0);
+        if let DisplayListItem::ScrollBarStyled { info } = &mut new.items[1] {
+            info.thumb_color = rgb(200, 0, 0);
+        }
+        let damage = damage_of(&old, &new);
+        assert!(touches(&damage, rect(180.0, 30.0, 12.0, 30.0)), "{damage:?}");
     }
 }

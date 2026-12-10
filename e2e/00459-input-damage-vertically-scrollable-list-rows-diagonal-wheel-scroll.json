@@ -2,7 +2,7 @@
   "_source_hash": "f68f50600353f3d9",
   "_source": "[input/damage] mount a vertically scrollable list of 40 rows and deliver a diagonal wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
   "name": "wheel_diagonal_scroll_damage_sound_tight_list_40_rows_f68f5060",
-  "description": "Mount a vertically scrollable list of 40 rows, deliver a diagonal wheel scroll, and assert the repaint is sound (covers every changed pixel), pixel-identical to a full repaint, and a bounded patch rather than a full-window redraw. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a vertically scrollable list of 40 rows, deliver a diagonal wheel scroll, and assert the repaint is sound (covers every changed pixel), pixel-identical to a full repaint, and a bounded patch rather than a full-window redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -128,6 +128,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

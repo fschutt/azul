@@ -2,7 +2,7 @@
   "_source_hash": "d312a9b03c581dce",
   "_source": "[css/layout] mount a clipped overflow:hidden box with content larger than itself and change its align-items from stretch to center via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "align_items_override_repaints_soundly_clipped_flex_row_d312a9b0",
-  "description": "Mount a clipped overflow:hidden flex box whose content is larger than itself, change align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and no stale region is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a clipped overflow:hidden flex box whose content is larger than itself, change align-items from stretch to center via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and no stale region is left on screen.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -67,6 +67,5 @@
       "vs": "before",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

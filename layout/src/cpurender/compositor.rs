@@ -1255,6 +1255,20 @@ impl CompositorState {
                 layer.pixbuf.fill(0, 0, 0, 0);
             }
 
+            // A layer is blended into the pixels below at its composite when its opacity or
+            // one of a layer around it is under 1.
+            let blended = {
+                let mut at = Some(*layer_id);
+                let mut blended = false;
+                while let Some(id) = at {
+                    if self.layers.get(&id).is_some_and(|l| l.opacity < 1.0) {
+                        blended = true;
+                        break;
+                    }
+                    at = parent_of.get(&id).copied();
+                }
+                blended
+            };
             // Seed = layer origin (for pixbuf-local placement) + scroll offset.
             let offset_x = layer_bounds.origin.x + soff.0;
             let offset_y = layer_bounds.origin.y + soff.1;
@@ -1272,6 +1286,7 @@ impl CompositorState {
                     font_manager,
                     glyph_cache,
                     render_state,
+                    blended,
                 )?;
             }
         }
@@ -4548,11 +4563,17 @@ fn render_display_list_range(
     font_manager: &FontManager<FontRef>,
     glyph_cache: &mut GlyphCache,
     render_state: &CpuRenderState,
+    // The layer is blended into the pixels below when it is composited (an opacity under 1, in
+    // it or in a layer around it): text in it is grayscale, as in the group of a flat walk.
+    blended: bool,
 ) -> Result<(), String> {
     let mut transform_stack = vec![TransAffine::new()];
     let mut clip_stack: Vec<Option<AzRect>> = vec![None];
     let mut real_clip_stack: Vec<Option<AzRect>> = vec![None];
     let mut mask_stack: Vec<MaskEntry> = Vec::new();
+    if blended {
+        mask_stack.push(MaskEntry::BlendedLayer);
+    }
     let mut surfaces: Vec<AzulPixmap> = Vec::new();
     // Apply the layer origin offset: content is translated by -(offset_x,offset_y)
     // so it's rendered RELATIVE to this layer's pixbuf origin (which is then
@@ -5813,8 +5834,101 @@ fn match_the_window(
         eprintln!(
             "[dldiff] window old {wo} new {wn}: {matched} matched, {paired} fills paired"
         );
+        if wo.max(wn) <= 60 {
+            let text = |items: &[DisplayListItem], handled: &[WindowItem]| {
+                items
+                    .iter()
+                    .zip(handled)
+                    .map(|(item, how)| {
+                        let how = match how {
+                            WindowItem::Matched => "same",
+                            WindowItem::Own => "OWN ",
+                            WindowItem::Pieces(_) => "pcs ",
+                        };
+                        let item = format!("{item:?}").chars().take(170).collect::<String>();
+                        format!("{how} {item}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n    ")
+            };
+            eprintln!(
+                "[dldiff]   old window:\n    {}",
+                text(&o[prefix..prefix + wo], &old_items)
+            );
+            eprintln!(
+                "[dldiff]   new window:\n    {}",
+                text(&n[prefix..prefix + wn], &new_items)
+            );
+        }
     }
     Some((old_items, new_items))
+}
+
+/// Opens a clip of `bounds` (as the items around it are placed, under the scroll offset `acc`):
+/// as the window shows it, cut to the clips already open.
+fn push_clip(open: &mut Vec<LogicalRect>, bounds: LogicalRect, acc: (f32, f32)) {
+    let shown = LogicalRect {
+        origin: LogicalPosition { x: bounds.origin.x - acc.0, y: bounds.origin.y - acc.1 },
+        size: bounds.size,
+    };
+    let cut = open.last().map_or(shown, |top| intersect_logical_rects(shown, *top));
+    open.push(cut);
+}
+
+/// The scroll frames both lists push that stand at another offset in the new list. A frame at
+/// rest is in no map, so a frame that scrolled away from its rest (or back) is in one map only:
+/// the offset of a frame a map does not hold is `(0, 0)`.
+fn scroll_frames_of_both_lists_that_moved(
+    old: &DisplayList,
+    new: &DisplayList,
+    old_offsets: &ScrollOffsetMap,
+    new_offsets: &ScrollOffsetMap,
+) -> Vec<LocalScrollId> {
+    fn at(map: &ScrollOffsetMap, id: &LocalScrollId) -> (f32, f32) {
+        map.get(id).copied().unwrap_or((0.0, 0.0))
+    }
+    fn pushes(list: &DisplayList, id: &LocalScrollId) -> bool {
+        list.items.iter().any(|item| {
+            matches!(item, DisplayListItem::PushScrollFrame { scroll_id, .. } if scroll_id == id)
+        })
+    }
+    let mut moved: Vec<LocalScrollId> = old_offsets
+        .keys()
+        .chain(new_offsets.keys())
+        .filter(|id| at(old_offsets, id) != at(new_offsets, id))
+        .filter(|id| pushes(old, id) && pushes(new, id))
+        .copied()
+        .collect();
+    moved.sort_unstable();
+    moved.dedup();
+    moved
+}
+
+/// Where the items of the scroll frames `moved` stand in `items`: the first push of one, and the
+/// number of items after the pop of the one that closes last. Everything between them is painted
+/// elsewhere than the equal items of the other list say, and is never part of an equal prefix or
+/// suffix.
+fn span_of_scroll_frames(items: &[DisplayListItem], moved: &[LocalScrollId]) -> (usize, usize) {
+    let mut open: Vec<bool> = Vec::new();
+    let (mut first, mut last_pop) = (items.len(), None);
+    for (at, item) in items.iter().enumerate() {
+        match item {
+            DisplayListItem::PushScrollFrame { scroll_id, .. } => {
+                let is_moved = moved.contains(scroll_id);
+                if is_moved {
+                    first = first.min(at);
+                }
+                open.push(is_moved);
+            }
+            DisplayListItem::PopScrollFrame => {
+                if open.pop() == Some(true) {
+                    last_pop = Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    (first, last_pop.map_or(0, |at| items.len() - 1 - at))
 }
 
 /// [`compute_display_list_damage`] + the translate hint. Returns
@@ -5828,13 +5942,12 @@ fn match_the_window(
 /// that touches everything degrades to a full-window rect, which is what the
 /// bail produced anyway.
 ///
-/// `None` (keep the full repaint) when a scroll frame of both frames moved
-/// between them - a scrolled frame moves items the equality scan would
-/// misjudge. A frame only one of the lists has (a scroll box that came or
-/// went with the change) is no such frame: its items are in that list's
-/// changed window and are damaged at its own offset. Comparing the whole
-/// maps sent every rebuild that added or dropped a scroll box (a ribbon
-/// tab's content, a popover) to a full repaint.
+/// A scroll frame of both lists that moved between them is no part of the equal prefix or
+/// suffix, since a frame that moved paints its items elsewhere though they are equal: its items
+/// are in the changed window and are damaged where they were and where they are. A frame only
+/// one of the lists has (a scroll box that came or went with the change) is in that list's
+/// changed window and is damaged at its own offset. Comparing the whole maps sent every rebuild
+/// that added or dropped a scroll box (a ribbon tab's content, a popover) to a full repaint.
 fn windowed_structural_damage(
     old: &DisplayList,
     new: &DisplayList,
@@ -5842,13 +5955,6 @@ fn windowed_structural_damage(
     new_offsets: &ScrollOffsetMap,
     values: FrameValues<'_>,
 ) -> Option<Vec<LogicalRect>> {
-    let a_shared_frame_moved = old_offsets
-        .iter()
-        .any(|(id, offset)| new_offsets.get(id).is_some_and(|now| now != offset));
-    if a_shared_frame_moved {
-        return diff_bailed(values, "a scroll frame both lists have moved (the windowed fallback)");
-    }
-
     let o = &old.items;
     let n = &new.items;
     let min_len = o.len().min(n.len());
@@ -5863,6 +5969,16 @@ fn windowed_structural_damage(
     {
         suffix += 1;
     }
+    // A frame both lists push that stands elsewhere now paints its equal items elsewhere: they
+    // are in the changed window, damaged where they were and where they are, and no frame that
+    // moved is open at the edge of the prefix or of the suffix.
+    let moved = scroll_frames_of_both_lists_that_moved(old, new, old_offsets, new_offsets);
+    if !moved.is_empty() {
+        let (first_old, after_old) = span_of_scroll_frames(o, &moved);
+        let (first_new, after_new) = span_of_scroll_frames(n, &moved);
+        prefix = prefix.min(first_old).min(first_new);
+        suffix = suffix.min(after_old).min(after_new);
+    }
 
     // The accumulated scroll offset at the prefix boundary (offsets are equal
     // between the frames, so one walk over the new list serves both).
@@ -5876,6 +5992,8 @@ fn windowed_structural_damage(
     // changed window under a shadow pushed in the equal prefix paints its halo that far past
     // its ink.
     let mut open_shadows: Vec<f32> = Vec::new();
+    // The clips open at the prefix boundary, each cut to the ones around it, as the window shows them.
+    let mut open_clips: Vec<LogicalRect> = Vec::new();
     for item in &n[..prefix] {
         match item {
             DisplayListItem::PushTextShadow { shadow } => {
@@ -5883,6 +6001,12 @@ fn windowed_structural_damage(
             }
             DisplayListItem::PopTextShadow => {
                 open_shadows.pop();
+            }
+            DisplayListItem::PushClip { bounds, .. } => {
+                push_clip(&mut open_clips, *bounds.inner(), *stack.last().unwrap_or(&(0.0, 0.0)));
+            }
+            DisplayListItem::PopClip => {
+                open_clips.pop();
             }
             DisplayListItem::PushScrollFrame { scroll_id, .. } => {
                 let (ax, ay) = *stack.last().unwrap_or(&(0.0, 0.0));
@@ -5970,9 +6094,16 @@ fn windowed_structural_damage(
         // The shadows of the prefix that are still open (a push inside a window was ruled
         // out above; a pop inside it closes one of the prefix's).
         let mut shadows = open_shadows.clone();
+        let mut clips = open_clips.clone();
         for at in window {
             let item = &all[at];
             match item {
+                DisplayListItem::PushClip { bounds, .. } => {
+                    push_clip(&mut clips, *bounds.inner(), *stack.last().unwrap_or(&(0.0, 0.0)));
+                }
+                DisplayListItem::PopClip => {
+                    clips.pop();
+                }
                 DisplayListItem::PushReferenceFrame {
                     transform_key,
                     bounds,
@@ -6104,6 +6235,16 @@ fn windowed_structural_damage(
                 visual.origin.y -= pad;
                 visual.size.width += 2.0 * pad;
                 visual.size.height += 2.0 * pad;
+            }
+            // Under the clips that are open, as the rasteriser paints it: an item scrolled out of
+            // its box, or cut by it, is damaged by what shows.
+            if frames.frames.is_empty() {
+                if let Some(clip) = clips.last() {
+                    visual = intersect_logical_rects(visual, *clip);
+                    if visual.size.width <= 0.0 || visual.size.height <= 0.0 {
+                        continue;
+                    }
+                }
             }
             match frames.map(visual) {
                 Some(painted) => damage.push(painted),
@@ -6369,8 +6510,22 @@ fn compute_display_list_damage_impl(
                     x: b.x - acc.0,
                     y: b.y - acc.1,
                 };
-                frames_old.push(at(ob.inner().origin, acc_old), values.old_matrix(ok.id, *ot));
-                frames_new.push(at(nb.inner().origin, acc_new), values.new_matrix(nk.id, *nt));
+                let (live_old, live_new) = (values.old_matrix(ok.id, *ot), values.new_matrix(nk.id, *nt));
+                frames_old.push(at(ob.inner().origin, acc_old), live_old);
+                frames_new.push(at(nb.inner().origin, acc_new), live_new);
+                // A frame that moves its content by a translation (or not at all) and kept its
+                // origin, its key and its matrix paints its content where it did. The size of
+                // its box is of no use to the paint then: a sticky header whose box grew with
+                // the window changes where its own items changed, not as a whole.
+                let only_the_box_grew = refine
+                    && ok == nk
+                    && live_old.m == live_new.m
+                    && ob.inner().origin == nb.inner().origin
+                    && is_a_translation(&live_old.m)
+                    && !bisect_off("boxframe");
+                if only_the_box_grew {
+                    continue;
+                }
                 if !old_item.is_visually_equal(new_item) {
                     // A transform that changed moves the frame's whole
                     // content: damaged where it was and where it is.
@@ -6962,13 +7117,10 @@ fn compute_display_list_damage_impl(
                             let t = info.thumb_bounds.inner();
                             LogicalRect {
                                 origin: LogicalPosition {
-                                    x: t.origin.x + matrix.m[3][0] - acc.0 - 1.0,
-                                    y: t.origin.y + matrix.m[3][1] - acc.1 - 1.0,
+                                    x: t.origin.x + matrix.m[3][0] - acc.0,
+                                    y: t.origin.y + matrix.m[3][1] - acc.1,
                                 },
-                                size: LogicalSize {
-                                    width: t.size.width + 2.0,
-                                    height: t.size.height + 2.0,
-                                },
+                                size: t.size,
                             }
                         };
                         let old_matrix = old_info.thumb_transform_key.map_or(
@@ -6979,8 +7131,81 @@ fn compute_display_list_damage_impl(
                             new_info.thumb_initial_transform,
                             |key| values.new_matrix(key.id, new_info.thumb_initial_transform),
                         );
-                        damage.push(painted(old_info, old_matrix, acc_old));
-                        damage.push(painted(new_info, new_matrix, acc_new));
+                        // What the two thumbs do not share, with the corner arcs and the
+                        // fringe of the edge that moved: a thumb that grew or shrank by a few
+                        // pixels changes its end, not the length of it.
+                        let (was, is) = (
+                            painted(old_info, old_matrix, acc_old),
+                            painted(new_info, new_matrix, acc_new),
+                        );
+                        let radii = radii_of(&new_info.thumb_border_radius);
+                        let reach = radii.iter().fold(0.0f32, |most, r| most.max(r.0).max(r.1)) + 2.0;
+                        let mut pieces = rect_minus(was, is);
+                        pieces.extend(rect_minus(is, was));
+                        for piece in pieces {
+                            damage.push(LogicalRect {
+                                origin: LogicalPosition {
+                                    x: piece.origin.x - reach,
+                                    y: piece.origin.y - reach,
+                                },
+                                size: LogicalSize {
+                                    width: piece.size.width + 2.0 * reach,
+                                    height: piece.size.height + 2.0 * reach,
+                                },
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
+            // A run whose glyphs, font and colour are the old ones and whose clip is another (the
+            // box it is painted under grew or shrank, a window that was resized): it paints the
+            // same pixels wherever both clips let its ink through. `visual_bounds_of` is the ink
+            // cut to the run's clip, so the pixels that changed lie in what the two boxes do not
+            // share, with the fringe of the filter. The `line_box` is for pagination and is never
+            // painted.
+            if refine && !dragged && shadows.is_empty() && acc_old == acc_new && !bisect_off("clip") {
+                if let (
+                    DisplayListItem::Text {
+                        glyphs: old_glyphs,
+                        font_hash: old_font,
+                        font_size_px: old_size,
+                        color: old_color,
+                        ..
+                    },
+                    DisplayListItem::Text {
+                        glyphs: new_glyphs,
+                        font_hash: new_font,
+                        font_size_px: new_size,
+                        color: new_color,
+                        ..
+                    },
+                ) = (old_item, new_item)
+                {
+                    let same_ink = old_font == new_font
+                        && old_size.to_bits() == new_size.to_bits()
+                        && old_color == new_color
+                        && old_glyphs.len() == new_glyphs.len()
+                        && old_glyphs.iter().zip(new_glyphs.iter()).all(|(a, b)| {
+                            a.index == b.index && a.point.x == b.point.x && a.point.y == b.point.y
+                        });
+                    if let (true, Some(was), Some(is)) =
+                        (same_ink, old.visual_bounds_of(idx), new.visual_bounds_of(idx))
+                    {
+                        let mut pieces = rect_minus(was, is);
+                        pieces.extend(rect_minus(is, was));
+                        for piece in pieces {
+                            damage.push(LogicalRect {
+                                origin: LogicalPosition {
+                                    x: piece.origin.x - acc_new.0 - 2.0,
+                                    y: piece.origin.y - acc_new.1 - 2.0,
+                                },
+                                size: LogicalSize {
+                                    width: piece.size.width + 4.0,
+                                    height: piece.size.height + 4.0,
+                                },
+                            });
+                        }
                         continue;
                     }
                 }
@@ -7137,6 +7362,18 @@ fn compute_display_list_damage_impl(
     cut_to_the_frame(&mut damage, values);
     coalesce_damage_rects(&mut damage);
     Some((damage, moved_union))
+}
+
+/// Is `m` a move in the plane and nothing else: the identity, or only a translation?
+#[allow(clippy::float_cmp)] // the matrix of a frame is compared with the identity it is built from
+fn is_a_translation(m: &[[f32; 4]; 4]) -> bool {
+    const REST: [[f32; 4]; 4] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    (0..4).all(|r| (0..4).all(|c| (r == 3 && c < 3) || m[r][c] == REST[r][c]))
 }
 
 /// The corner radii of a rounded box as `(across, down)` per corner: top left, top right, bottom
@@ -13061,6 +13298,7 @@ mod autotest_generated {
             &test_font_manager(),
             &mut gc,
             &st,
+            false,
         );
         assert!(
             r.is_ok(),
@@ -13098,6 +13336,7 @@ mod autotest_generated {
             &test_font_manager(),
             &mut gc,
             &st,
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -13945,6 +14184,7 @@ mod audit_a1_tests {
             &fm,
             &mut gc,
             &CpuRenderState::new(ScrollOffsetMap::new()),
+            false,
         )
         .unwrap();
         let red_at = |k: u32| pm.data()[((5 * 60 + 10 * k + 5) * 4) as usize];

@@ -2,7 +2,7 @@
   "_source_hash": "5746e08c80716607",
   "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then switch a tab so a whole subtree is replaced, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "compose_click_select_all_tab_swap_incremental_paragraph_tabs_5746e08c",
-  "description": "Click into a contenteditable paragraph to focus it, select all with ctrl+a, then switch a tab by replacing the whole panel subtree, and assert every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Click into a contenteditable paragraph to focus it, select all with ctrl+a, then switch a tab by replacing the whole panel subtree, and assert every repaint is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -171,6 +171,5 @@
       "kind": "rects",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

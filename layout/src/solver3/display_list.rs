@@ -6789,7 +6789,35 @@ pub fn compute_patch_move_summary(
                 acc = Some(union(acc, r));
             }
             if let Some(r) = acc {
-                exceptions.push(r);
+                if is_static {
+                    // A box that stays where it is changes where a blit drags its pixels
+                    // only: a page-wide background under a box that slid was repainted whole.
+                    // Each mover blits inside the box that holds it where it was and where it
+                    // is; nothing of the static box outside those is touched.
+                    for m in &mover_rects_old {
+                        let blit = union(
+                            Some(*m),
+                            LogicalRect {
+                                origin: LogicalPosition {
+                                    x: m.origin.x + dominant.x,
+                                    y: m.origin.y + dominant.y,
+                                },
+                                size: m.size,
+                            },
+                        );
+                        let (x0, y0) = (r.origin.x.max(blit.origin.x), r.origin.y.max(blit.origin.y));
+                        let x1 = (r.origin.x + r.size.width).min(blit.origin.x + blit.size.width);
+                        let y1 = (r.origin.y + r.size.height).min(blit.origin.y + blit.size.height);
+                        if x1 > x0 && y1 > y0 {
+                            exceptions.push(LogicalRect {
+                                origin: LogicalPosition { x: x0, y: y0 },
+                                size: LogicalSize { width: x1 - x0, height: y1 - y0 },
+                            });
+                        }
+                    }
+                } else {
+                    exceptions.push(r);
+                }
                 // What of the node's old pixels lies in a mover's old rect is dragged by the
                 // blit, to that overlap moved by the delta: a translucent mover shows what is
                 // painted under it, a static box beside it (z-index 1 under a box of z-index 2

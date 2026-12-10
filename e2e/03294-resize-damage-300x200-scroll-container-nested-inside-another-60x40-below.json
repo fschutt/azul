@@ -2,7 +2,7 @@
   "_source_hash": "d23c7014788289d8",
   "_source": "[resize/damage] window starts at 300x200 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_shrink_bounded_patch_nested_scrollers_d23c7014",
-  "description": "Mount a 300x200 window with a 40-row scroll container nested in another 40-row scroll container, shrink it to 60x40, and assert the resize spends a layout pass and a DOM regeneration while the repaint stays a bounded patch rather than a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Mount a 300x200 window with a 40-row scroll container nested in another 40-row scroll container, shrink it to 60x40, and assert the resize spends a layout pass and a DOM regeneration while the repaint stays a bounded patch rather than a full redraw.",
   "setup": {
     "window_width": 300,
     "window_height": 200,
@@ -76,6 +76,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

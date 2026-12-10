@@ -2,7 +2,7 @@
   "_source_hash": "066455dcc6a03e32",
   "_source": "[css/paint-only] mount a box with a CSS transform applied and change its border-color from red to blue on the node's existing 2px border via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
   "name": "border_color_override_pixel_identity_transformed_box_066455dc",
-  "description": "Mount a transformed box with a 2px red border, override its border-color to blue via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Mount a transformed box with a 2px red border, override its border-color to blue via set_node_css_override, and assert the damage-driven render is pixel-identical to a full repaint of the same frame.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -78,6 +78,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

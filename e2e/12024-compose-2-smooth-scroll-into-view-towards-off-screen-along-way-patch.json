@@ -2,7 +2,7 @@
   "_source_hash": "fa63a0c5c361904d",
   "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "scroll_into_view_then_select_all_stays_incremental_scroller_editor_fa63a0c5",
-  "description": "Start a smooth scroll_into_view towards an off-screen node, click into an editable text node to focus it, select all with ctrl+a, and assert every repaint along the way is an incremental patch, never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, click into an editable text node to focus it, select all with ctrl+a, and assert every repaint along the way is an incremental patch, never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -141,6 +141,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }
