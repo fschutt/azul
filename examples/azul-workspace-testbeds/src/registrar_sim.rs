@@ -513,3 +513,7 @@ fn registration(s: &mut State, name: &str) -> HttpReply {
 #[cfg(test)]
 #[path = "registrar_sim_test.rs"]
 mod registrar_sim_test;
+
+#[cfg(test)]
+#[path = "registrar_poll_test.rs"]
+mod registrar_poll_test;

@@ -1077,6 +1077,20 @@ impl<'a> Registrar<'a> {
         Followed::TimedOut(Words::new("azworkspace-reg-poll-timeout").arg("name", name))
     }
 
+    /// One look of the polling, for a caller that has its own timer: asks the status once, writes
+    /// what it means into the journal, and answers `Some` when the polling can stop (a result, a
+    /// state that needs the user) and `None` while Cloudflare still works on it. It sends only a
+    /// `GET`. It never sleeps and never registers.
+    ///
+    /// # Errors
+    ///
+    /// Cloudflare cannot be reached, or the answer is not one. The caller counts these and stops
+    /// after three in a row, as [`Registrar::follow`] does.
+    pub fn poll_once(&self, name: &str, journal: &Journal<'_>, now: i64) -> Outcome<Option<Followed>> {
+        let state = self.status(name)?;
+        Ok(self.settle(name, &state, journal, now))
+    }
+
     /// Writes what a state means into the journal; `Some` when the polling can stop.
     fn settle(&self, name: &str, state: &RegState, journal: &Journal<'_>, now: i64) -> Option<Followed> {
         settle_state(name, state, journal, now)
