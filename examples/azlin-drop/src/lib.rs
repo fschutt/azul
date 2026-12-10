@@ -34,7 +34,9 @@ pub mod secretfile;
 pub mod stream;
 pub mod suite;
 
-pub use entropy::{Entropy, EntropyError, OsEntropy, Seeded};
+pub use entropy::{Entropy, EntropyError, Seeded};
+#[cfg(feature = "os-rng")]
+pub use entropy::OsEntropy;
 pub use error::DropError;
 pub use handover::{Ack, DropPublicRecord, ErrNote};
 pub use header::Header;
