@@ -202,6 +202,8 @@ mod stalwart_plan_tests;
 #[cfg(test)]
 mod stalwart_ssh_tests;
 #[cfg(test)]
+mod stalwart_unit_tests;
+#[cfg(test)]
 mod test_mail_tests;
 #[cfg(test)]
 mod upgrade_tests;

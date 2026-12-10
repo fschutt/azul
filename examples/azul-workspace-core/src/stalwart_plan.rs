@@ -531,6 +531,7 @@ ProtectSystem=full
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65536
+LogsDirectory=stalwart
 
 [Install]
 WantedBy=multi-user.target
