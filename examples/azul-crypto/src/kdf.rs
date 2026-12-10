@@ -5,9 +5,11 @@
 //! * [`mac`]: HMAC-SHA-512 (new formats). [`mac_sha256`] is for protocols that mandate SHA-256.
 //! * [`blake3_derive_key`] and [`blake3_keyed`]: the BLAKE3 KDF and keyed mode of the stored formats
 //!   that exist today (suite 1). Reading them stays; new formats use [`kdf`].
+//! * [`Blake3Derive`] and [`Blake3Stream`]: the same two modes as streams, for the formats that feed
+//!   the hasher field by field or read more than 32 bytes. The bytes are the ones the crate gives.
 
 use hmac::{Hmac, Mac};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CryptoError;
 
@@ -85,6 +87,77 @@ pub fn blake3_keyed(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
     *blake3::keyed_hash(key, data).as_bytes()
 }
 
+/// BLAKE3 `derive_key` as an incremental hasher. A stored format of today feeds it field by field
+/// (the state hash of a space chain, the key of an Azlin envelope of suite 1). `finish` gives the
+/// 32 bytes, `finish_into` as many as the caller asks for. The state is wiped when the value drops.
+pub struct Blake3Derive(blake3::Hasher);
+
+impl Blake3Derive {
+    /// A hasher for `context`. The context is the domain: two contexts never give the same key.
+    #[must_use]
+    pub fn new(context: &str) -> Blake3Derive {
+        Blake3Derive(blake3::Hasher::new_derive_key(context))
+    }
+
+    /// Feeds `data`.
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    /// The first 32 bytes of the output.
+    #[must_use]
+    pub fn finish(&self) -> Zeroizing<[u8; 32]> {
+        let mut hash = self.0.finalize();
+        let out = Zeroizing::new(*hash.as_bytes());
+        hash.zeroize();
+        out
+    }
+
+    /// Fills `out` from the extendable output. The first 32 bytes are those of [`Blake3Derive::finish`].
+    pub fn finish_into(&self, out: &mut [u8]) {
+        let mut reader = self.0.finalize_xof();
+        reader.fill(out);
+        reader.zeroize();
+    }
+}
+
+impl Drop for Blake3Derive {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+/// The extendable output of the BLAKE3 keyed hash of a label, read in pieces: the same bytes
+/// however the reads are cut. For a seeded stream of bytes that tests replay, never for a key.
+pub struct Blake3Stream(blake3::OutputReader);
+
+impl Blake3Stream {
+    /// The stream of `label` under the 32-byte `key`.
+    #[must_use]
+    pub fn keyed(key: &[u8; 32], label: &[u8]) -> Blake3Stream {
+        let mut hasher = blake3::Hasher::new_keyed(key);
+        hasher.update(label);
+        let reader = hasher.finalize_xof();
+        hasher.zeroize();
+        Blake3Stream(reader)
+    }
+
+    /// Fills `out` with the next bytes of the stream.
+    pub fn fill(&mut self, out: &mut [u8]) {
+        self.0.fill(out);
+    }
+}
+
+impl Drop for Blake3Stream {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 #[cfg(test)]
 #[path = "kdf_test.rs"]
 mod kdf_test;
+
+#[cfg(test)]
+#[path = "kdf_blake3_test.rs"]
+mod kdf_blake3_test;
