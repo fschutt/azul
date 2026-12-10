@@ -1212,10 +1212,10 @@ jobs:
       # The mail server's side of the team drive: the sealed drop (azlin-drop) and the program next to
       # Stalwart (azlin-deliver) and the program that uploads the sealed files (azdrive-cli). Plain
       # Rust, no libazul, no network: a JMAP stand-in and a bucket stand-in answer on loopback ports.
-      - name: Run azlin-drop, azlin-drop-wasm, azlin-deliver and azdrive-cli tests
+      - name: Run azlin-drop, azlin-drop-wasm, azul-room-wasm, azlin-deliver and azdrive-cli tests
         run: |
           set -o pipefail
-          cargo test -p azlin-drop -p azlin-drop-wasm -p azlin-deliver -p azdrive-cli --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
+          cargo test -p azlin-drop -p azlin-drop-wasm -p azul-room-wasm -p azlin-deliver -p azdrive-cli --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-deliver-tests.txt
 
       # The Email Worker seals a hybrid drive's mail with the Rust code of azlin-drop, built as a
@@ -1236,6 +1236,19 @@ jobs:
           # `ℹ pass 27` to a terminal and `# pass 27` (TAP) to a pipe, and a grep that finds neither must not fail the step.
           (cd examples/azlin-mail-worker && npm test) 2>&1 | tee azlin-mail-worker-tests.txt
           grep -E '^(ℹ|#) (pass|fail)' azlin-mail-worker-tests.txt || true
+
+      # The room Worker's signature module (examples/azul-room-wasm, CRYPTO-43b): it checks a signature
+      # set of suite 3 in WebAssembly. This builds it as its build script does, makes the vector with
+      # the Rust code, and checks under Node that the module imports nothing and gives the verdicts
+      # the vector says (the bench script throws on a wrong one).
+      - name: Build the room Worker's signature module and check it under Node
+        run: |
+          set -o pipefail
+          mkdir -p target/room-wasm
+          sh examples/azul-room-wasm/build-wasm.sh target/room-wasm/azul_room.wasm
+          cargo run --locked --release -p azul-room-wasm --example vector -- target/room-wasm/vector.txt
+          node examples/azul-room-wasm/bench.mjs target/room-wasm/azul_room.wasm target/room-wasm/vector.txt 2>&1 | tee azul-room-wasm-bench.txt
+          grep -q 'imports: \[\]' azul-room-wasm-bench.txt
 
       # The Azlin engine's own crates: the wire codec, the chains, the content store, the
       # credentials, the keys, the links, the policy, the team log, the transparency log and the

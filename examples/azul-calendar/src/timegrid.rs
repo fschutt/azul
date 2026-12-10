@@ -1044,15 +1044,15 @@ fn save_draft(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
     } else {
         d.title.trim().to_string()
     };
-    let meeting = if d.add_meet {
-        Some(
-            d.link
-                .get_or_insert_with(|| crate::new_meeting(&server))
-                .clone(),
-        )
-    } else {
-        None
-    };
+    if d.add_meet && d.link.is_none() {
+        d.link = crate::new_meeting(&server);
+        if d.link.is_none() {
+            d.error = azul_appkit::l10n::t("azcalendar-no-random-bytes");
+            eprintln!("[azcalendar] cannot save: {}", d.error);
+            return Update::RefreshDom;
+        }
+    }
+    let meeting = if d.add_meet { d.link.clone() } else { None };
     let made =
         Event::create(&d.id, &title, d.date, d.start, d.end, meeting.clone()).and_then(|mut e| {
             e.calendar = calendar;

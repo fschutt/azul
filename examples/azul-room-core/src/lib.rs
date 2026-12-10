@@ -47,3 +47,7 @@ pub mod rooms;
 pub const WORDS_EN: &str = include_str!("../resources/en.ftl");
 /// The words this crate's notices use, in German.
 pub const WORDS_DE: &str = include_str!("../resources/de.ftl");
+
+#[cfg(test)]
+#[path = "secret_length_test.rs"]
+mod secret_length_test;
