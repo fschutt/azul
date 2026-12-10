@@ -84,6 +84,24 @@ impl Words {
             .to_string()
     }
 
+    /// [`Words::say`] with the texts the message names (`{ $status }`): a state the page reports in its own words, or the
+    /// names of the fields that failed.
+    pub(crate) fn say_texts(&self, key: &str, texts: &[(&str, &str)]) -> String {
+        let args = FmtArgVec::from_vec(
+            texts
+                .iter()
+                .map(|(name, value)| FmtArg {
+                    key: AzString::from(*name),
+                    value: FmtValue::Str(AzString::from(*value)),
+                })
+                .collect(),
+        );
+        self.localizer
+            .translate(self.locale.as_str(), key, args)
+            .as_str()
+            .to_string()
+    }
+
     /// The messages `keys` as the words of a control that takes a list of them: the choices of a segmented control, a radio
     /// group, a drop-down, the crumbs of a path, the steps of a stepper.
     pub(crate) fn strs(&self, keys: &[&str]) -> Vec<AzString> {

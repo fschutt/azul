@@ -1085,7 +1085,16 @@ pub(crate) fn azlin_action_done(
 
 /// An IMAP account's action is done (`crate::run_imap_action`): the folders and the list as the
 /// files are now, and a line in the status bar.
-pub(crate) fn imap_action_done(s: &mut MailApp, action: crate::ImapAction, result: Result<u64, String>) -> Update {
+pub(crate) fn imap_action_done(
+    s: &mut MailApp,
+    action: crate::ImapAction,
+    result: Result<u64, crate::sync::SyncError>,
+) -> Update {
+    imap_action_said(s, action, result.map_err(|e| crate::sync_error_text(&e)))
+}
+
+/// [`imap_action_done`] with the reason of a failure already said in the window's language.
+fn imap_action_said(s: &mut MailApp, action: crate::ImapAction, result: Result<u64, String>) -> Update {
     match (action, result) {
         (crate::ImapAction::CreateFolder { .. }, result) => {
             s.reload_folders();
@@ -1159,7 +1168,7 @@ pub(crate) fn imap_action_done(s: &mut MailApp, action: crate::ImapAction, resul
         }
         // The messages that were moved say so like any move; a word on spam that moves nothing says only if it failed.
         (crate::ImapAction::Judge { folder, uids, to: Some(to), .. }, result) => {
-            return imap_action_done(s, crate::ImapAction::Move { from: folder, uids, to }, result);
+            return imap_action_said(s, crate::ImapAction::Move { from: folder, uids, to }, result);
         }
         (crate::ImapAction::Judge { to: None, .. } | crate::ImapAction::SetKeywords { .. }, result) => {
             if let Err(e) = result {

@@ -37,7 +37,7 @@ use azul::{
     widgets::*,
 };
 
-use crate::{captioned, section, strs, Showcase};
+use crate::{captioned, section, strs, words::Words, Showcase};
 
 /// The radio group's options (`type=radio`).
 const PLANS: &[&str] = &["Free", "Team", "Enterprise"];
@@ -176,6 +176,38 @@ struct SubmittedLine {
     text: String,
 }
 
+/// The line under a form's output: what the last submit or reset came to.
+#[derive(Clone)]
+enum Verdict {
+    /// Nothing was submitted yet.
+    NotSubmitted,
+    /// The submit handed over `count` values, all valid.
+    Passed { count: usize },
+    /// The submit handed over `count` values, of which the fields `invalid` failed their constraints.
+    Failed { count: usize, invalid: Vec<String> },
+    /// A line of the demo itself (the plain button, a reset), in the words of the demo.
+    Said(String),
+}
+
+impl Verdict {
+    /// The line in the language of the pass.
+    fn said(&self, w: &Words) -> String {
+        match self {
+            Self::NotSubmitted => w.say("forms-not-submitted"),
+            Self::Passed { count } => w.say_texts("forms-submitted-passed", &[("count", &count.to_string())]),
+            Self::Failed { count, invalid } => w.say_texts(
+                "forms-submitted-failed",
+                &[
+                    ("count", &count.to_string()),
+                    ("failed", &invalid.len().to_string()),
+                    ("names", &invalid.join(", ")),
+                ],
+            ),
+            Self::Said(line) => line.clone(),
+        }
+    }
+}
+
 /// The state of both form sections. Lives in `Showcase::form`.
 #[derive(Clone)]
 pub(crate) struct FormDemo {
@@ -183,10 +215,10 @@ pub(crate) struct FormDemo {
     /// What the last submit handed over, one line per entry.
     submitted: Vec<SubmittedLine>,
     /// One line on the last submit or reset.
-    verdict: String,
+    verdict: Verdict,
     /// The same two for the raw form.
     raw_submitted: Vec<SubmittedLine>,
-    raw_verdict: String,
+    raw_verdict: Verdict,
     /// The picture on the image submit button (`<input type=image>`), made
     /// once: a new image on every rebuild would be a new texture every frame.
     send_icon: OptionImageRef,
@@ -197,9 +229,9 @@ impl FormDemo {
         Self {
             values: FormValues::initial(),
             submitted: Vec::new(),
-            verdict: "Not submitted yet.".to_string(),
+            verdict: Verdict::NotSubmitted,
             raw_submitted: Vec::new(),
-            raw_verdict: "Not submitted yet.".to_string(),
+            raw_verdict: Verdict::NotSubmitted,
             send_icon: send_icon(),
         }
     }
@@ -297,7 +329,7 @@ fn output(title: &str, lines: &[SubmittedLine], verdict: &str) -> Dom {
 /// dash and the entry's name), and one line on it. A password is submitted
 /// in the clear (as in HTML); the page shows one bullet per character
 /// instead.
-fn describe(form_data: &FormData, id_prefix: &str) -> (Vec<SubmittedLine>, String) {
+fn describe(form_data: &FormData, id_prefix: &str) -> (Vec<SubmittedLine>, Verdict) {
     let lines: Vec<SubmittedLine> = form_data
         .entries
         .as_slice()
@@ -320,25 +352,17 @@ fn describe(form_data: &FormData, id_prefix: &str) -> (Vec<SubmittedLine>, Strin
             }
         })
         .collect();
-    let invalid: Vec<&str> = form_data
+    let invalid: Vec<String> = form_data
         .invalid
         .as_slice()
         .iter()
-        .map(|name| name.as_str())
+        .map(|name| name.as_str().to_string())
         .collect();
+    let count = form_data.entries.len();
     let verdict = if form_data.is_valid() {
-        format!(
-            "Submitted {} value(s); all passed validation.",
-            form_data.entries.len()
-        )
+        Verdict::Passed { count }
     } else {
-        format!(
-            "Submitted {} value(s); {} failed validation ({}) and appear marked invalid. Unlike a \
-             browser, azul hands values over and lets the app decide.",
-            form_data.entries.len(),
-            invalid.len(),
-            invalid.join(", ")
-        )
+        Verdict::Failed { count, invalid }
     };
     (lines, verdict)
 }
@@ -363,7 +387,7 @@ fn hex(c: ColorU) -> String {
 // ---------------------------------------------------------------------------
 
 /// `theme` is the page's widget theme (the toolbar's Flat / Flora).
-pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme) -> Dom {
+pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme, w: &Words) -> Dom {
     let v = &demo.values;
 
     let text_fields = column(vec![
@@ -712,7 +736,7 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                  field when you submit; the reset button puts every field back.",
             ),
             form,
-            output("Submitted FormData", &demo.submitted, &demo.verdict),
+            output("Submitted FormData", &demo.submitted, &demo.verdict.said(w)),
         ],
     )
 }
@@ -877,7 +901,7 @@ fn xml_controls() -> Dom {
 
 /// `theme` is the page's widget theme; it reaches the Form and the page
 /// around the raw controls, not the controls themselves (see the note).
-pub(crate) fn raw_inputs_section(data: &RefAny, demo: &FormDemo, theme: UiTheme) -> Dom {
+pub(crate) fn raw_inputs_section(data: &RefAny, demo: &FormDemo, theme: UiTheme, w: &Words) -> Dom {
     let form = Form::create(vec![Dom::create_div()
         .with_css(COLUMNS_CSS)
         .with_child(half("Built in Rust (Dom::create_input)", rust_controls()))
@@ -900,7 +924,7 @@ pub(crate) fn raw_inputs_section(data: &RefAny, demo: &FormDemo, theme: UiTheme)
                  theme input yet, so these are always built flat.",
             ),
             form,
-            output("Submitted FormData", &demo.raw_submitted, &demo.raw_verdict),
+            output("Submitted FormData", &demo.raw_submitted, &demo.raw_verdict.said(w)),
         ],
     )
 }
@@ -1042,7 +1066,7 @@ extern "C" fn on_food(mut data: RefAny, _: CallbackInfo, choice: usize) -> Updat
 fn set_verdict(data: &mut RefAny, verdict: &str) -> Update {
     match data.downcast_mut::<Showcase>() {
         Some(mut s) => {
-            s.form.verdict = verdict.to_string();
+            s.form.verdict = Verdict::Said(verdict.to_string());
             s.interactions += 1;
             Update::RefreshDom
         }
@@ -1098,7 +1122,7 @@ extern "C" fn on_form_reset(
             s.form.values = FormValues::initial();
             s.form.submitted = Vec::new();
             s.form.verdict =
-                "Reset: every field is back at the value the page started with.".to_string();
+                Verdict::Said("Reset: every field is back at the value the page started with.".to_string());
             s.interactions += 1;
             Update::RefreshDom
         }
@@ -1127,7 +1151,7 @@ extern "C" fn on_raw_reset(mut data: RefAny, mut info: CallbackInfo, _initial: F
         Some(mut s) => {
             s.form.raw_submitted = Vec::new();
             s.form.raw_verdict =
-                "Reset: every raw control is back at its HTML default.".to_string();
+                Verdict::Said("Reset: every raw control is back at its HTML default.".to_string());
             s.interactions += 1;
             Update::RefreshDom
         }

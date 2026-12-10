@@ -24,7 +24,7 @@ use azul::{
     window::{DisplayPreset, SystemBarMode},
 };
 
-use crate::{captioned, keep, section, strs};
+use crate::{captioned, keep, section, strs, words::Words};
 
 /// The tabs every header shows.
 const TABS: [&str; 3] = ["Home", "Share", "View"];
@@ -173,7 +173,7 @@ fn leather_ribbon(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme) -> Dom {
 }
 
 /// The section's card.
-pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme) -> Dom {
+pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme, w: &Words) -> Dom {
     let panel = TabContent::create(
         Dom::create_p_with_text(PANELS[demo.active.min(PANELS.len() - 1)])
             .with_css("margin: 0px; color: system:text;"),
@@ -182,42 +182,24 @@ pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiThe
     .with_theme(theme)
     .dom();
     section(
-        "Tab looks",
+        &w.say("tab-looks-title"),
         vec![
-            captioned("Auto - the buttons on the leather", header(data, demo, TabStyle::Auto, theme)),
+            captioned(&w.say("tab-looks-caption-auto"), header(data, demo, TabStyle::Auto, theme)),
+            captioned(&w.say("tab-looks-caption-rectangular"), header(data, demo, TabStyle::Rectangular, theme)),
+            captioned(&w.say("tab-looks-caption-pills"), header(data, demo, TabStyle::Pills, theme)),
+            captioned(&w.say("tab-looks-caption-wide-pills"), wide_pills(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-panel"), panel),
+            captioned(&w.say("tab-looks-caption-leather-ribbon"), leather_ribbon(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-wide-ribbon"), wide_ribbon(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-touch-pills"), header(data, demo, TabStyle::TouchPills, theme)),
             captioned(
-                "Rectangular - square tabs",
-                header(data, demo, TabStyle::Rectangular, theme),
-            ),
-            captioned(
-                "Pills - what Auto is on a desktop",
-                header(data, demo, TabStyle::Pills, theme),
-            ),
-            captioned(
-                "Pills - twelve tabs in a 360 px box: the row scrolls",
-                wide_pills(data, demo, theme),
-            ),
-            captioned("Panel slides in from the switch side", panel),
-            captioned("A ribbon on the leather", leather_ribbon(data, demo, theme)),
-            captioned(
-                "A ribbon with twelve tabs in a 360 px box: its row scrolls",
-                wide_ribbon(data, demo, theme),
-            ),
-            captioned(
-                "Touch pills - three tabs fit a phone",
-                header(data, demo, TabStyle::TouchPills, theme),
-            ),
-            captioned(
-                "Touch pills - 32 px in a 48 px row: drag the row, the selected pill comes into view",
+                &w.say("tab-looks-caption-touch-row"),
                 Dom::create_div()
                     .with_css("box-sizing: border-box; width: 100%; max-width: 360px; overflow: hidden;")
                     .with_child(touch_header(data, demo, theme, None)),
             ),
-            captioned(
-                "Swipe vertically on the panel to switch tabs",
-                touch_panel(data, demo, theme),
-            ),
-            captioned("A phone to try it on", phone_row(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-swipe"), touch_panel(data, demo, theme)),
+            captioned(&w.say("tab-looks-caption-phone"), phone_row(data, demo, theme)),
         ],
     )
 }

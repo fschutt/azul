@@ -2046,7 +2046,7 @@ mod tests {
             .contains("not a recovery code of this drive"));
         assert!(pick_signer(Some(&state), "nonsense", "d_1")
             .unwrap_err()
-            .contains("not a recovery code"));
+            .contains("Invalid recovery code"));
         assert!(pick_signer(None, &typed, "d_1").is_err());
     }
 

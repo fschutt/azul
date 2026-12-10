@@ -5102,7 +5102,7 @@ mod tests {
         let lower = typed.to_lowercase();
         assert!(current_code(Some(&known), "d_1", &lower).is_ok(), "as people type it");
         let refused = current_code(Some(&known), "d_1", &old.to_text()).unwrap_err();
-        assert!(refused.contains("not this drive's current recovery code"), "{refused}");
+        assert!(refused.contains("not the current recovery code"), "{refused}");
         assert!(
             current_code(Some(&known), "d_2", &typed).is_err(),
             "the same code is another drive's key"
@@ -9310,8 +9310,8 @@ mod tests {
     fn x_delta_keys5_1_the_red_sentence_is_in_both_languages_and_does_not_blame_the_paper() {
         let _words = crate::l10n::in_english();
         for (locale, key_words, advice) in [
-            ("en-US", "another drive key", "join the drive again"),
-            ("de-DE", "anderen Laufwerksschlüssel", "tritt dem Laufwerk"),
+            ("en-US", "a different drive key", "Rejoin from a computer"),
+            ("de-DE", "anderen Laufwerksschlüssel", "erneut beitreten"),
         ] {
             let _language = azul_appkit::l10n::set_locale(locale);
             let said = t("azdrive-drill-wrap-of-another-key");

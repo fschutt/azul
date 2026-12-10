@@ -9,6 +9,8 @@
 
 use std::collections::BTreeSet;
 
+use azul_appkit::phrase::Phrase;
+
 use crate::{
     azlin_sync,
     folders::{safe_segment, Role},
@@ -28,8 +30,9 @@ fn storage(e: std::io::Error) -> SyncError {
     SyncError::Storage(e.to_string())
 }
 
-fn refuse(why: &str) -> SyncError {
-    SyncError::Protocol(why.to_string())
+/// A refusal of AzMail's own: the message `key` of the app's resources, said by the window.
+fn refuse(key: &str) -> SyncError {
+    SyncError::Refused(Phrase::new(key))
 }
 
 /// Makes the folder `key` when it is not there: an empty index, then its state (the state never names what the
@@ -68,7 +71,7 @@ pub fn ensure_folders(store: &MailStore) -> Result<(), SyncError> {
 fn new_key(store: &MailStore, typed: &str, except: Option<&str>) -> Result<(String, String), SyncError> {
     let display = typed.trim();
     if display.is_empty() {
-        return Err(refuse("a folder needs a name"));
+        return Err(refuse("azmail-refuse-folder-needs-name"));
     }
     let flat = display.replace('/', ".");
     let taken: BTreeSet<String> = store
@@ -83,18 +86,18 @@ fn new_key(store: &MailStore, typed: &str, except: Option<&str>) -> Result<(Stri
     {
         let key = role.key().unwrap_or_default().to_string();
         if taken.contains(&key) {
-            return Err(refuse("a folder of this name is there already"));
+            return Err(refuse("azmail-refuse-folder-taken"));
         }
         return Ok((key, role.label().unwrap_or_default().to_string()));
     }
     if RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(&flat))
         || ["all mail", "flagged"].iter().any(|name| name.eq_ignore_ascii_case(&flat))
     {
-        return Err(refuse("this name is reserved for a built-in mail folder"));
+        return Err(refuse("azmail-refuse-name-reserved"));
     }
     let key = safe_segment(&flat);
     if taken.contains(&key.to_lowercase()) || RESERVED.contains(&key.to_lowercase().as_str()) {
-        return Err(refuse("a folder of this name is there already"));
+        return Err(refuse("azmail-refuse-folder-taken"));
     }
     Ok((key, display.to_string()))
 }
@@ -217,9 +220,7 @@ pub fn run(store: &MailStore, action: &ImapAction, now: i64) -> Result<u64, Sync
         }
         ImapAction::RenameFolder { folder, name } => {
             if Role::of_key(folder) != Role::Other {
-                return Err(refuse(
-                    "built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
-                ));
+                return Err(refuse("azmail-refuse-rename-built-in"));
             }
             let (key, display) = new_key(store, name, Some(folder.as_str()))?;
             // A change of case alone keeps the key: on a file system that ignores case a move onto itself
@@ -260,9 +261,7 @@ pub fn run(store: &MailStore, action: &ImapAction, now: i64) -> Result<u64, Sync
         }
         ImapAction::DeleteFolder { folder } => {
             if Role::of_key(folder) != Role::Other {
-                return Err(refuse(
-                    "built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted",
-                ));
+                return Err(refuse("azmail-refuse-delete-built-in"));
             }
             // The mail is held before the folder is gone: a clock that cannot date the hold stops the delete.
             let at = Clocks::of(store, None)

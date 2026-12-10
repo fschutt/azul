@@ -463,9 +463,9 @@ impl Problem {
             ProblemKind::UnknownBackend { word } => format!(
                 "{field}: \"{word}\" is not a backend: use claude-print, anthropic-api, gemini-cli, gemini-api or mock"
             ),
-            ProblemKind::NotANumber { word } => format!("{field}: \"{word}\" is no number"),
+            ProblemKind::NotANumber { word } => format!("{field}: “{word}” is not a number"),
             ProblemKind::NotAChoice { word, choices } => {
-                format!("{field}: \"{word}\" is not one of the choices ({choices})")
+                format!("{field}: “{word}” must be one of: {choices}")
             }
             ProblemKind::OutOfRange { value, min, max, used } => {
                 format!("{field}: {value} is outside {min} to {max}, using {used}")
@@ -477,10 +477,10 @@ impl Problem {
                 "{field}: this looks like a key itself: never put a key in the settings; keep it in an environment variable or the keychain and write its name here"
             ),
             ProblemKind::ArgForbidden { arg } => {
-                format!("{field}: {arg} is not allowed here (it would widen what the agent may do)")
+                format!("{field}: {arg} is not allowed because it would widen agent permissions")
             }
             ProblemKind::ModelRequired => format!("{field}: name a model"),
-            ProblemKind::UrlInvalid { text } => format!("{field}: {text} is no http:// or https:// address"),
+            ProblemKind::UrlInvalid { text } => format!("{field}: {text} is not a valid http:// or https:// URL"),
             ProblemKind::UnknownField { word } => format!("{field}: no such setting ({word})"),
         }
     }

@@ -40,7 +40,7 @@ use azcloud_kit::{
 use azul::{
     callbacks::ButtonOnClickCallbackType, file::FilePath, prelude::*, str::String as AzString,
 };
-use azul_appkit::l10n::{label, t_phrase, Phrase};
+use azul_appkit::l10n::{self, label, t_phrase, Arg, Phrase, Text};
 use azul_storage::{beneath, cap::{Cap, Posture}, ctl::Quiet, durable::{self, Expect}, key::System, names::{Policy, Purpose}, transfer, Drive, DriveError, LocalDrive, ObjectInfo};
 use azul_storage_azul::{azul_transport::AzulTransport};
 use serde::{Deserialize, Serialize};
@@ -371,6 +371,9 @@ pub(crate) fn rescue_phrase(r: &Rescue) -> Option<Phrase> {
                 .arg("copied", r.copied as u64)
                 .arg("total", r.total as u64),
         );
+    }
+    if let Some(problem) = &r.problem {
+        return Some(problem.phrase(&folder));
     }
     if !r.missing.is_empty() {
         let names: Vec<&str> = r.missing.iter().take(3).map(String::as_str).collect();
@@ -786,9 +789,66 @@ pub(crate) struct Rescue {
     /// What the last run went on without (a check whose probe could not answer: the disk's free
     /// space): the report says what was not checked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
+    pub notes: Vec<RescueNote>,
+    /// Why the copy could not begin or go on (the record of what it wrote cannot be read now, the drive
+    /// cannot be listed): `missing` stays the list of files not copied yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<RescueProblem>,
     #[serde(skip)]
     pub running: bool,
+}
+
+/// What the last run went on without: a word of AzDrive's resources and what it needs, kept in the record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum RescueNote {
+    /// The words of a record an earlier build kept: said as they are.
+    Plain(String),
+    /// The disk could not say how much room it has, and the copy began without the look at its room. The reason
+    /// is a key of the resources, or the system's own words.
+    RoomUnknown { room_unknown: String },
+    /// Files were in the folder with no record that this copy wrote them: kept as they are.
+    Unrecorded { unrecorded: u64 },
+}
+
+impl RescueNote {
+    /// The note in words the window says.
+    pub(crate) fn text(&self) -> Text {
+        match self {
+            RescueNote::Plain(words) => Text::plain(words.clone()),
+            RescueNote::RoomUnknown { room_unknown } => {
+                let why = if l10n::is_key(room_unknown) {
+                    Arg::word(room_unknown, room_unknown)
+                } else {
+                    Arg::from(room_unknown.as_str())
+                };
+                Phrase::new("azdrive-archive-rescue-note-room-unknown").arg("why", why).into()
+            }
+            RescueNote::Unrecorded { unrecorded } => {
+                Phrase::new("azdrive-archive-rescue-note-unrecorded").arg("count", *unrecorded).into()
+            }
+        }
+    }
+}
+
+/// Why a copy could not begin or go on, with the system's own words for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum RescueProblem {
+    /// The record of what the copy wrote cannot be read now: nothing is copied and nothing is written.
+    RecordUnreadable(String),
+    /// The list of the drive's files cannot be read.
+    ListUnreadable(String),
+}
+
+impl RescueProblem {
+    /// What the bar says of it.
+    pub(crate) fn phrase(&self, folder: &str) -> Phrase {
+        let (key, why) = match self {
+            RescueProblem::RecordUnreadable(why) => ("azdrive-archive-rescue-problem-record", why),
+            RescueProblem::ListUnreadable(why) => ("azdrive-archive-rescue-problem-list", why),
+        };
+        Phrase::new(key).arg("folder", folder).arg("why", why.as_str())
+    }
 }
 
 impl Rescue {
@@ -797,6 +857,7 @@ impl Rescue {
     pub(crate) fn cut_off(&self) -> bool {
         self.no_space.is_none()
             && self.missing.is_empty()
+            && self.problem.is_none()
             && (self.at == 0 || self.copied < self.total)
     }
 }
@@ -1306,6 +1367,7 @@ pub(crate) fn rescue_due(last: Option<&Rescue>, now: u64) -> bool {
     last.is_none_or(|r| {
         !r.running
             && (!r.missing.is_empty()
+                || r.problem.is_some()
                 || r.no_space.is_some()
                 || r.cut_off()
                 || now >= r.at.saturating_add(DAY))
@@ -1330,7 +1392,7 @@ pub(crate) fn rescue_done(s: &mut DriveState, azlin_id: &str, report: Rescue) {
         "AZDRIVE_RESCUE {azlin_id} {} {} {}",
         report.copied,
         report.total,
-        report.missing.len()
+        report.missing.len() + usize::from(report.problem.is_some())
     );
     if slot_of(s, azlin_id).is_none() {
         s.rescues.remove(azlin_id);
@@ -1446,7 +1508,7 @@ pub(crate) fn free_bytes(path: &Path) -> Cap<u64> {
     let text = path.to_string_lossy().into_owned();
     match FilePath::create(text.as_str()).disk_space().into_option() {
         Some(space) => Cap::Known(space.free),
-        None => Cap::Unknown("could not read available disk space"),
+        None => Cap::Unknown("azdrive-archive-rescue-why-disk-space"),
     }
 }
 
@@ -1571,9 +1633,7 @@ pub(crate) fn run_rescue(
         Err(e) => {
             return Rescue {
                 folder: folder.to_path_buf(),
-                missing: vec![format!(
-                    "(backup record cannot be read now: {e}; copy skipped)"
-                )],
+                problem: Some(RescueProblem::RecordUnreadable(e.to_string())),
                 ..Rescue::default()
             }
         }
@@ -1588,7 +1648,7 @@ pub(crate) fn run_rescue(
     let objects = match azul_storage::ops::list_all(source, "") {
         Ok(objects) => objects,
         Err(e) => {
-            report.missing.push(format!("(the drive's list: {e})"));
+            report.problem = Some(RescueProblem::ListUnreadable(e.to_string()));
             return keep_report(report, state);
         }
     };
@@ -1637,8 +1697,8 @@ pub(crate) fn run_rescue(
                 return keep_report(report, state);
             }
         }
-        (Cap::Unknown(why), Posture::Degrade(note)) => {
-            report.notes.push(format!("{note} ({why})"));
+        (Cap::Unknown(why), Posture::Degrade(_)) => {
+            report.notes.push(RescueNote::RoomUnknown { room_unknown: why.to_string() });
         }
         (Cap::Unknown(_), Posture::FailClosed) => {
             report.missing = files
@@ -1758,10 +1818,7 @@ pub(crate) fn run_rescue(
         }
     }
     if unrecorded > 0 {
-        report.notes.push(format!(
-            "{unrecorded} files were in the folder with no record that this copy wrote them: they are \
-             kept as they are, and a change on the drive does not reach them"
-        ));
+        report.notes.push(RescueNote::Unrecorded { unrecorded: unrecorded as u64 });
     }
     keep_report(report, state)
 }

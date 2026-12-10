@@ -2427,7 +2427,7 @@ pub(crate) fn send_local_outbox(s: &mut MailApp, info: &mut CallbackInfo, app: R
 }
 
 /// Why Send/Receive stopped, in the window's language (the server's own words as they are).
-fn sync_error_text(e: &SyncError) -> String {
+pub(crate) fn sync_error_text(e: &SyncError) -> String {
     let said = |key: &str, detail: &str| t_args(key, &[("detail", Arg::from(detail))]);
     match e {
         SyncError::Connect(detail) => said("azmail-sync-connect", detail),
@@ -2435,6 +2435,7 @@ fn sync_error_text(e: &SyncError) -> String {
         SyncError::Protocol(detail) => said("azmail-sync-protocol", detail),
         SyncError::Storage(detail) => said("azmail-sync-storage", detail),
         SyncError::Stopped => t("azmail-sync-stopped"),
+        SyncError::Refused(phrase) => azul_appkit::l10n::t_phrase(phrase),
     }
 }
 
@@ -2690,11 +2691,11 @@ impl ImapContext {
 
 /// Runs `action` on the account's server, then in the local copy. Blocking: on an azul Thread.
 /// `Ok`: how many messages moved, went or were marked.
-fn run_imap_action(context: &ImapContext, action: &ImapAction) -> Result<u64, String> {
-    imap_actions::guarded(|| run_imap_action_unguarded(context, action))
+fn run_imap_action(context: &ImapContext, action: &ImapAction) -> Result<u64, SyncError> {
+    imap_actions::guarded_action(|| run_imap_action_unguarded(context, action))
 }
 
-fn run_imap_action_unguarded(context: &ImapContext, action: &ImapAction) -> Result<u64, String> {
+fn run_imap_action_unguarded(context: &ImapContext, action: &ImapAction) -> Result<u64, SyncError> {
     let store = MailStore::new(context.store_root.clone());
     let now = now_unix();
     let options = SyncOptions {
@@ -2714,7 +2715,6 @@ fn run_imap_action_unguarded(context: &ImapContext, action: &ImapAction) -> Resu
             &context.tls_memory,
         )
     })
-    .map_err(|e| e.to_string())
 }
 
 /// Runs `action` on the server of the IMAP account shown; `false` (and a line in the status bar)
@@ -2864,7 +2864,7 @@ pub(crate) enum IoDone {
     /// An IMAP account's action, and how it went.
     Imap {
         action: ImapAction,
-        result: Result<u64, String>,
+        result: Result<u64, SyncError>,
     },
     /// The wizard's new drive (its session), or why there is none.
     /// The new drive's session, and its recovery code when it was encrypted as it was made.

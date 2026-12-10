@@ -125,15 +125,14 @@ const BAN_WORDS: [(&str, &str, &str); 5] = [
         "azlin-ban-banner",
         "Due to { $reason }, your account has been banned, but you have { $hours ->\n        \
          [one] 1 hour\n       *[other] { $hours } hours\n    } to migrate your files.",
-        "Wegen { $reason } wurde dein Konto gesperrt, aber du hast noch { $hours ->\n        \
-         [one] 1 Stunde\n       *[other] { $hours } Stunden\n    }, um deine Dateien zu \
+        "Konto gesperrt wegen { $reason }. Noch { $hours ->\n        \
+         [one] 1 Stunde\n       *[other] { $hours } Stunden\n    } Zeit, um die Dateien zu \
          übertragen.",
     ),
     (
         "azlin-ban-banner-no-end",
         "Due to { $reason }, your account has been banned: copy your files to this computer now.",
-        "Wegen { $reason } wurde dein Konto gesperrt: Kopiere deine Dateien jetzt auf diesen \
-         Computer.",
+        "Konto gesperrt wegen { $reason }: Die Dateien jetzt auf diesen Computer kopieren.",
     ),
     (
         "azlin-ban-closed",

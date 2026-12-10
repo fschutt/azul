@@ -149,8 +149,8 @@ impl Notice {
                 format!("The payment could not be moved to the browser: {why}")
             }
             Notice::WaitingForLetter => String::from(
-                "Waiting for your letter: postal cash takes a while, AzDrive checks once a day. \
-                 Nothing else tells you - look here again in a few days.",
+                "Waiting for postal cash. AzDrive checks once per day with no separate \
+                 notification; check back in a few days.",
             ),
             Notice::IdentityIncomplete(fields) => format!(
                 "This payment method needs your {} first. They are sent once with the order \

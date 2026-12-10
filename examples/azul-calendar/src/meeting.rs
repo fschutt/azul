@@ -673,11 +673,11 @@ mod tests {
                 Some(500),
                 "{\"error\":\"internal\",\"message\":\"The database is down.\"}"
             ),
-            "The meeting server answered 500: The database is down."
+            "The meeting server returned 500: The database is down."
         );
         assert_eq!(
             mint_failure(SERVER, Some(502), "<html>Bad gateway</html>"),
-            "The meeting server answered 502."
+            "The meeting server returned 502."
         );
     }
 

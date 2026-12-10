@@ -780,7 +780,7 @@ impl AgentError {
                 format!("The key {} could not be read: {}", arg("reference"), arg("why"))
             }
             Self::Timeout { .. } => format!("Timeout after {} s", arg("secs")),
-            Self::Cancelled => "Cancelled".to_string(),
+            Self::Cancelled => "Canceled".to_string(),
             Self::Busy { .. } => format!(
                 "{} agents are working already (at most {} at once): wait for one to finish",
                 arg("running"),
