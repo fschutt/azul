@@ -35,9 +35,10 @@ pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// The most signature lines of a note (C2SP `signed-note`: "MUST accept at least up to 16 signatures").
 pub const MAX_SIGNATURES: usize = 16;
 
-/// The longest signature payload in bytes (the bytes after the 4-byte key hash): room for the post-quantum
-/// cosignatures of the current C2SP texts (about 2.4 kB), which this crate carries but does not verify.
-pub const MAX_SIG_PAYLOAD: usize = 4096;
+/// The longest signature payload in bytes (the bytes after the 4-byte key hash): room for an ML-DSA-87
+/// signature of 4,627 bytes, the longest signature of suite 3, with a margin. This crate carries the
+/// post-quantum cosignatures of the C2SP texts but does not verify them.
+pub const MAX_SIG_PAYLOAD: usize = 8192;
 
 /// The longest signature line: the em dash and its space (4 bytes), a name, a space, base64 of the key hash
 /// and the longest payload, the newline.

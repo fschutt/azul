@@ -219,7 +219,7 @@ fn every_part_of_an_entry_has_a_limit() {
         Err(Refusal::Invalid(Invalid::Limit(_)))
     ));
     let mut long_sig = kit.entry_by(1, &[], notes());
-    long_sig.sig = vec![0; 4097];
+    long_sig.sig = vec![0; 8193];
     assert!(matches!(
         kit.verdict(&long_sig),
         Err(Refusal::Invalid(Invalid::Limit(_)))

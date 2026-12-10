@@ -146,4 +146,5 @@ mod tests {
     mod matrix_tests;
     mod replay_tests;
     mod sealed_tests;
+    mod strong_tests;
 }

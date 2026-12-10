@@ -12,8 +12,8 @@
 use azlin_seams::{ChainSeq, DeviceId, MemberId, Stamp};
 
 /// The public keys of a member or a device: Ed25519 to sign, X25519 for key exchange and, where the
-/// account uses the hybrid envelope, the ML-KEM-768 encapsulation key (planning/architecture.md
-/// section 5.3 `sign_pub`, `kx_pub`, `pq_pub`).
+/// account uses the hybrid envelope, the ML-KEM encapsulation key (planning/architecture.md section 5.3
+/// `sign_pub`, `kx_pub`, `pq_pub`). A key of suite 3 adds the whole signing bundle in `strong`.
 ///
 /// Implements planning/architecture.md section 5.3 (`reg_member` and `reg_device` key columns).
 ///
@@ -25,13 +25,20 @@ pub struct PublicKeys {
     pub sign: [u8; 32],
     /// The X25519 public key (`kx_pub`).
     pub kx: [u8; 32],
-    /// The ML-KEM-768 encapsulation key, when the account uses the hybrid envelope (`pq_pub`).
+    /// The KEM public key, when the account uses the hybrid envelope (`pq_pub`): the ML-KEM-768 key of
+    /// 1,184 bytes, or the `kem_pub` bundle of suite 3 of 1,665 bytes.
     pub pq: Option<Vec<u8>>,
+    /// The signing bundle of suite 3 (`VerifyKeys::to_bytes`, [`PublicKeys::STRONG_LEN`] bytes): the
+    /// Ed25519 key `sign`, then the ML-DSA-87 key. A key that has it signs its entries with a signature
+    /// set of suite 3 and with nothing else: a classic signature of such a key is refused, so a
+    /// signature cannot be downgraded.
+    pub strong: Option<Vec<u8>>,
 }
 
 impl PublicKeys {
-    /// The longest `pq_pub` an entry may carry: an ML-KEM-768 encapsulation key is 1,184 bytes, and the
-    /// bound leaves room for the next parameter set (est.).
+    /// The longest `pq_pub` an entry may carry: an ML-KEM-768 encapsulation key is 1,184 bytes, the
+    /// `kem_pub` bundle of suite 3 is 1,665 bytes, and the bound leaves room for the next parameter set
+    /// (est.).
     ///
     /// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up
     /// front) and section 5.3 (`pq_pub`).
@@ -39,13 +46,25 @@ impl PublicKeys {
     /// Caller: `admit.rs` (`check_keys`: a longer key is `Invalid(Args)`), `invite.rs` (`check_join`).
     pub const PQ_MAX_LEN: usize = 2048;
 
+    /// The exact length of the signing bundle of suite 3: the Ed25519 key of 32 bytes and the ML-DSA-87
+    /// key of 2,592 bytes (`azul_crypto::sig::sig_public_len` says the same; a test holds them equal).
+    ///
+    /// Implements planning/architecture.md section 1.4 rule 4 and section 5.3 (`sign_pub`).
+    ///
+    /// Caller: `admit.rs` (`check_keys`: another length is `Invalid(Args)`), `invite.rs` (`check_join`).
+    pub const STRONG_LEN: usize = 2624;
     /// Keys with an Ed25519 and an X25519 key and no post-quantum key.
     ///
     /// Implements planning/architecture.md section 5.3 (`reg_device` key columns).
     ///
     /// Caller: the glue that decodes a wire entry; the tests.
     pub const fn classic(sign: [u8; 32], kx: [u8; 32]) -> PublicKeys {
-        PublicKeys { sign, kx, pq: None }
+        PublicKeys {
+            sign,
+            kx,
+            pq: None,
+            strong: None,
+        }
     }
 }
 

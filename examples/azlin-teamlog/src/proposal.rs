@@ -47,13 +47,15 @@ pub const COSIGS_MAX: usize = 16;
 /// Caller: `verify::verify_signatures`.
 pub const ASSERTIONS_MAX: usize = 16;
 
-/// The longest signature an entry may carry, in bytes: Ed25519 is 64, ML-DSA-65 is 3,309, and the
-/// bound leaves room for neither to grow (est.).
+/// The longest signature an entry may carry, in bytes. A classic signature is 64 bytes. A signature set
+/// of suite 3 is about 4,765 bytes: the Ed25519 signature and the ML-DSA-87 signature of 4,627 bytes,
+/// each with its record header, and the set header. The bound of 8,192 bytes leaves room for the set to
+/// grow by a header or a component.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 and section 5.9 (`sig`, `pq_sig`).
 ///
 /// Caller: `verify::verify_signatures`.
-pub const SIG_MAX_LEN: usize = 4096;
+pub const SIG_MAX_LEN: usize = 8192;
 
 /// The largest preimage of an entry: "a few hundred bytes each in CBOR" (planning/architecture.md
 /// section 5.9), and an app op carries up to `APP_BODY_MAX`; the bound is a few times that (est.).
