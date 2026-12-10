@@ -10,8 +10,9 @@
 # repository. A job of the private repository builds them and puts them into the public repository `repo`, as the
 # assets of the release `tag` (its .github/workflows/storage-publish.yml). The names of the files are the ones that
 # job writes. A file that is not published yet shows as a disabled button that says "Not yet available" (the deploy of the
-# site, scripts/prune_dead_release_links.py). The first file of a download is what its button downloads. The `name`
-# of a file is the words of its link, and `about` says what it is, on the docs page.
+# site, scripts/prune_dead_release_links.py). The button `Download AzCtl` leads to the page of the tool (/storage/ctl,
+# doc/tool_pages.toml), which lists these files, one for each system. The `name` of a file is the words of its link, and
+# `about` says what it is, on the docs page.
 [downloads]
 repo = "fschutt/azlin-storage-downloads"
 tag = "storage-latest"
@@ -20,11 +21,11 @@ checksums = { name = "SHA-256 checksums", file = "SHA256SUMS", about = "The SHA-
 [[download]]
 label = "Download AzCtl"
 files = [
-    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz", about = "AzCtl, the operator app, for Linux on x86-64.", os = "linux", os_label = "Linux" },
-    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz", about = "AzCtl for macOS on Apple silicon.", os = "macos", os_label = "macOS" },
-    { name = "AzCtl for macOS, Intel", file = "AzCtl-macos-x86_64.tar.gz", about = "AzCtl for macOS on Intel.", os = "macos", os_label = "macOS" },
-    { name = "AzCtl for Windows, x86-64", file = "AzCtl-windows-x86_64.zip", about = "AzCtl for Windows on x86-64.", os = "windows", os_label = "Windows" },
-    { name = "AzCtl for Android, arm64", file = "AzCtl-android-arm64.apk", about = "AzCtl for Android phones.", os = "android", os_label = "Android" },
+    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz", about = "AzCtl, the operator app, for Linux on x86-64." },
+    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz", about = "AzCtl for macOS on Apple silicon." },
+    { name = "AzCtl for macOS, Intel", file = "AzCtl-macos-x86_64.tar.gz", about = "AzCtl for macOS on Intel." },
+    { name = "AzCtl for Windows, x86-64", file = "AzCtl-windows-x86_64.zip", about = "AzCtl for Windows on x86-64." },
+    { name = "AzCtl for Android, arm64", file = "AzCtl-android-arm64.apk", about = "AzCtl for Android phones." },
 ]
 
 [[download]]

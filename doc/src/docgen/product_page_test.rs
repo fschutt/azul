@@ -74,7 +74,12 @@ fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
         "agent cluster offload and opt-in confidential WASM compute are covered"
     );
     for f in &data.features {
-        assert!(is_pair(f) && !f.terminal.is_empty(), "{}: every /ci block is a 2-column terminal section", f.name);
+        // every block is a terminal section, but the one that says how AzCI and AzDrive belong together
+        assert!(
+            is_pair(f) && !f.terminal.is_empty() || f.name == "Integrated with AzDrive" && f.terminal.is_empty(),
+            "{}: every /ci block is a 2-column terminal section",
+            f.name
+        );
         let flag = f
             .flag
             .as_ref()
@@ -213,15 +218,41 @@ fn a_feature_is_one_or_two_short_sentences() {
     assert!(broken(&long).iter().any(|p| p.contains("40 words")));
 }
 
-/// WASM CI deploys through AzDrive, so its page has a button to the page of that app.
+/// The main button of WASM CI is its command line tool. AzDrive is one sentence and one block further
+/// down the page, never the main action.
 #[test]
-fn the_ci_page_leads_to_the_azdrive_page() {
+fn the_ci_page_leads_to_the_page_of_the_azci_tool_and_azdrive_is_a_block_further_down() {
     let written = pages(&map());
     let (_, html) = written.iter().find(|(p, _)| p == "ci").expect("the page of WASM CI");
     assert!(
-        html.contains("<a class=\"btn btn-primary\" href=\"/apps/drive\">Download AzDrive</a>"),
+        html.contains("<a class=\"btn btn-primary\" href=\"/ci/ctl\">Download AzCI</a>"),
         "{html}"
     );
+    let hero = hero_of(html);
+    assert!(
+        !hero.contains("Download AzDrive") && !hero.contains("href=\"/apps/drive\""),
+        "AzDrive is no button of this page"
+    );
+    let top = html.find(hero).expect("the hero") + hero.len();
+    let block = html.find("Integrated with AzDrive").expect("the block that says how AzCI and AzDrive belong together");
+    assert!(top < block, "the block is below the top of the page");
+    assert_eq!(html.matches("AzCI is integrated with AzDrive").count(), 1, "one sentence says it");
+}
+
+/// The label of a button names the program, never a system: the choice of the system is on the page
+/// of the tool.
+#[test]
+fn no_button_of_a_product_page_names_a_system() {
+    for data in embedded() {
+        for button in &data.buttons {
+            assert!(
+                !button.label.contains(" for ") && button.label.starts_with("Download "),
+                "{}: `{}` is `Download <name>`",
+                data.product,
+                button.label
+            );
+        }
+    }
 }
 
 // ---- ShareDot Pages: a public product, planned like WASM CI --------------------------------------
@@ -699,7 +730,10 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
     let data = data_of("ci");
     let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
     assert!(sessions.len() >= 4, "pipeline, nodes, queue, plan/watch and tools are shown");
-    assert_eq!(sessions.len(), data.features.len(), "every /ci block has a terminal session");
+    // every block shows a session, except the block that says how AzCI and AzDrive belong together
+    assert_eq!(sessions.len() + 1, data.features.len(), "every /ci block has a terminal session but one");
+    let plain: Vec<&str> = data.features.iter().filter(|f| f.terminal.is_empty()).map(|f| f.name.as_str()).collect();
+    assert_eq!(plain, ["Integrated with AzDrive"]);
     let html = written("ci");
     for f in &sessions {
         assert!(f.terminal[0].starts_with("$ "), "{}", f.name);
@@ -826,7 +860,8 @@ fn the_session_of_the_hero_and_of_every_feature_of_wasm_ci_has_a_panel_for_each_
     assert_eq!(hero.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal), "{hero}");
     let features: usize = data.features.iter().map(|f| commands(&f.terminal)).sum();
     assert_eq!(html.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal) + features);
-    assert_eq!(html.matches("<div class=\"term-stack\">").count(), 1 + data.features.len());
+    let with_session = data.features.iter().filter(|f| !f.terminal.is_empty()).count();
+    assert_eq!(html.matches("<div class=\"term-stack\">").count(), 1 + with_session);
 }
 
 #[test]
