@@ -33,9 +33,9 @@ fn target(dir: &TempDir, host: &str) -> Target {
 }
 
 #[test]
-fn this_build_knows_the_sntrup_exchange_and_never_the_none_exchange() {
+fn this_build_knows_the_mlkem_and_sntrup_exchanges_and_never_the_none_exchange() {
     let known = supported_kex();
-    for name in ["sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"] {
+    for name in ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"] {
         assert!(known.iter().any(|k| k == name), "{name} is not in {known:?}");
     }
     assert!(!known.iter().any(|k| k == "none"), "{known:?}");
@@ -45,7 +45,7 @@ fn this_build_knows_the_sntrup_exchange_and_never_the_none_exchange() {
 fn the_exchanges_offered_come_from_the_policy_and_only_strong_ones_without_a_rule() {
     let (key, _, _) = made_key();
     let ssh = RusshSsh::new(&key, None, NOW).unwrap();
-    assert_eq!(ssh.kex.names.first().map(String::as_str), Some("sntrup761x25519-sha512"));
+    assert_eq!(ssh.kex.names.first().map(String::as_str), Some("mlkem768x25519-sha256"));
     assert!(!ssh.kex.names.is_empty() && ssh.kex.names.iter().all(|n| is_strong(n)), "{:?}", ssh.kex);
     assert!(!ssh.kex.then_default);
 }

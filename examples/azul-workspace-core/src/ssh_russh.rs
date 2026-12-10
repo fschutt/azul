@@ -10,9 +10,8 @@
 //!   holds it. The transport signs in with Ed25519 keys (the keys the app makes). A key of another
 //!   type, or one with a passphrase, is `azworkspace-ssh-key-unusable`.
 //! - The key exchange is the post-quantum rule of [`choose_kex`]: the client offers the strong
-//!   exchanges this build has first (sntrup761x25519-sha512, and ML-KEM 768 with X25519 once the
-//!   `kex-mlkem` feature of russh is on), and a server that offers none of them is refused with a
-//!   diagnostic that names what it offers. A [`PeerRule`] of the server adds exchanges, as it does
+//!   exchanges this build has first (ML-KEM 768 with X25519, then sntrup761x25519-sha512), and a
+//!   server that offers none of them is refused with a diagnostic that names what it offers. A [`PeerRule`] of the server adds exchanges, as it does
 //!   for OpenSSH. The OpenSSH extensions that protect the key exchange itself (strict key exchange)
 //!   stay in the list. [`Output::kex`] says which exchange the connection used.
 //! - The host key is checked against the workspace's own `known_hosts` BEFORE the client signs in:

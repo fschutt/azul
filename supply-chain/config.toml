@@ -1738,10 +1738,6 @@ version = "1.10.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.hybrid-array]]
-version = "0.2.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.hybrid-array]]
 version = "0.4.14"
 criteria = "safe-to-deploy"
 
@@ -2099,8 +2095,9 @@ criteria = "safe-to-deploy"
 notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.kem]]
-version = "0.3.0-pre.0"
+version = "0.3.0"
 criteria = "safe-to-deploy"
+notes = "RustCrypto trait crate under ml-kem 0.3.4 (the stable line); not read"
 
 [[exemptions.lazy-regex]]
 version = "3.6.1"
@@ -2353,15 +2350,16 @@ criteria = "safe-to-deploy"
 notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.ml-kem]]
-version = "0.2.3"
+version = "0.3.4"
 criteria = "safe-to-deploy"
+notes = "ML-KEM of azul-crypto, of the TLS fork and of russh; 40 days old (past the 14-day floor); not read"
 
 [[exemptions.mmapio]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.module-lattice]]
-version = "0.2.6"
+version = "0.2.4"
 criteria = "safe-to-deploy"
 notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
@@ -3731,6 +3729,11 @@ criteria = "safe-to-deploy"
 version = "0.11.0"
 criteria = "safe-to-deploy"
 notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
+[[exemptions.sha3]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under ml-kem 0.3.4 and russh kex-mlkem; not read"
 
 [[exemptions.shake]]
 version = "0.1.0"

@@ -36,10 +36,9 @@ zeroize = "1"
 
 # The pure-Rust SSH client for the phones (they have no `ssh` program): `ssh_russh`. Off by default:
 # a computer uses its own OpenSSH. russh needs one crypto backend; `ring` is already in the tree (rustls)
-# and builds on the phones, `aws-lc-rs` needs cmake. The key exchange is sntrup761x25519-sha512.
-# `kex-mlkem` (ML-KEM 768 with X25519) needs ml-kem 0.3, and this workspace holds ml-kem 0.2.3
-# (azul-crypto, azlin-keys: the pin `kem =0.3.0-pre.0`); it is switched on when they move.
-russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-sntrup"], optional = true }
+# and builds on the phones, `aws-lc-rs` needs cmake. The key exchanges are mlkem768x25519-sha256
+# (`kex-mlkem`, on ml-kem 0.3 like the rest of the workspace) and sntrup761x25519-sha512.
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-mlkem", "kex-sntrup"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"], optional = true }
 
 [features]

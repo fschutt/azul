@@ -44,12 +44,11 @@ x25519-dalek = { version = "2.0.1", default-features = false, features = ["stati
 p384 = { version = "0.14", default-features = false, features = ["alloc", "arithmetic", "ecdh"] }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
 # Post-quantum: ML-KEM (FIPS 203), ML-DSA (FIPS 204), SLH-DSA (FIPS 205). RustCrypto, pure Rust.
-# ml-kem stays on the 0.2 line while azlin-keys does: 0.2.3 pins `kem =0.3.0-pre.0`, which a 0.3 release
-# cannot share a workspace with. `deterministic` gives the encapsulation and the key generation from
-# fixed bytes that the seam and the known-answer tests need.
-ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"] }
-# FrodoKEM-1344-SHAKE, the third KEM of suite 4: RustCrypto/KEMs `frodo-kem`. It has no `kem` trait
-# crate behind it (frodo-kem-rs needs kem 0.3, which ml-kem 0.2 cannot share a workspace with).
+# ml-kem 0.3.4 on the stable `kem` 0.3.0 (the newest release past the 14-day publish-age floor). The
+# encapsulation and the key generation from fixed bytes that the seam and the known-answer tests need
+# are `encapsulate_deterministic` and `DecapsulationKey::from_seed`; neither needs a feature.
+ml-kem = { version = "0.3.4", default-features = false, features = ["alloc", "zeroize"] }
+# FrodoKEM-1344-SHAKE, the third KEM of suite 4: RustCrypto/KEMs `frodo-kem`.
 frodo-kem = { version = "0.1", default-features = false, features = ["frodo1344shake"] }
 rand_core = { version = "0.10", default-features = false }
 ml-dsa = { version = "0.1", features = ["zeroize"] }
