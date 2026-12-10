@@ -1032,7 +1032,7 @@ fn generate_vec_structure(type_name: &str, element_type: &str, external_path: &s
     ClassPatch {
         external: Some(external_path.to_string()),
         doc: Some(vec![format!(
-            "Wrapper over a Rust-allocated `Vec<{}>",
+            "Wrapper over a Rust-allocated `Vec<{}>`",
             element_type
         )]),
         custom_destructor: Some(true),

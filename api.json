@@ -195654,7 +195654,7 @@
                 "classes": {
                     "ListViewRowVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<ListViewRow>"
+                            "Wrapper over a Rust-allocated `Vec<ListViewRow>`"
                         ],
                         "external": "azul_layout::widgets::list_view::ListViewRowVec",
                         "custom_impls": [
@@ -195856,7 +195856,7 @@
                     },
                     "StyleFilterVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StyleFilter>"
+                            "Wrapper over a Rust-allocated `Vec<StyleFilter>`"
                         ],
                         "external": "azul_css::props::style::filter::StyleFilterVec",
                         "custom_impls": [
@@ -196063,7 +196063,7 @@
                     },
                     "AccessibilityStateVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<AccessibilityState>"
+                            "Wrapper over a Rust-allocated `Vec<AccessibilityState>`"
                         ],
                         "external": "azul_core::a11y::AccessibilityStateVec",
                         "custom_impls": [
@@ -196270,7 +196270,7 @@
                     },
                     "MenuItemVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<MenuItem>"
+                            "Wrapper over a Rust-allocated `Vec<MenuItem>`"
                         ],
                         "external": "azul_core::menu::MenuItemVec",
                         "custom_impls": [
@@ -196477,7 +196477,7 @@
                     },
                     "StyleFontFamilyVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StyleFontFamily>"
+                            "Wrapper over a Rust-allocated `Vec<StyleFontFamily>`"
                         ],
                         "external": "azul_css::props::basic::font::StyleFontFamilyVec",
                         "custom_impls": [
@@ -196684,7 +196684,7 @@
                     },
                     "DomVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<Dom>"
+                            "Wrapper over a Rust-allocated `Vec<Dom>`"
                         ],
                         "external": "azul_core::dom::DomVec",
                         "custom_impls": [
@@ -196891,7 +196891,7 @@
                     },
                     "IdOrClassVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<IdOrClass>"
+                            "Wrapper over a Rust-allocated `Vec<IdOrClass>`"
                         ],
                         "external": "azul_core::dom::IdOrClassVec",
                         "custom_impls": [
@@ -197508,7 +197508,7 @@
                     },
                     "StyleBackgroundContentVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StyleBackgroundContent>"
+                            "Wrapper over a Rust-allocated `Vec<StyleBackgroundContent>`"
                         ],
                         "external": "azul_css::props::style::background::StyleBackgroundContentVec",
                         "custom_impls": [
@@ -197715,7 +197715,7 @@
                     },
                     "StyleBackgroundPositionVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StyleBackgroundPosition>"
+                            "Wrapper over a Rust-allocated `Vec<StyleBackgroundPosition>`"
                         ],
                         "external": "azul_css::props::style::background::StyleBackgroundPositionVec",
                         "custom_impls": [
@@ -197922,7 +197922,7 @@
                     },
                     "StyleBackgroundRepeatVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StyleBackgroundRepeat>"
+                            "Wrapper over a Rust-allocated `Vec<StyleBackgroundRepeat>`"
                         ],
                         "external": "azul_css::props::style::background::StyleBackgroundRepeatVec",
                         "custom_impls": [
@@ -198129,7 +198129,7 @@
                     },
                     "StyleBackgroundSizeVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StyleBackgroundSize>"
+                            "Wrapper over a Rust-allocated `Vec<StyleBackgroundSize>`"
                         ],
                         "external": "azul_css::props::style::background::StyleBackgroundSizeVec",
                         "custom_impls": [
@@ -198336,7 +198336,7 @@
                     },
                     "StyleTransformVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StyleTransform>"
+                            "Wrapper over a Rust-allocated `Vec<StyleTransform>`"
                         ],
                         "external": "azul_css::props::style::transform::StyleTransformVec",
                         "custom_impls": [
@@ -198543,7 +198543,7 @@
                     },
                     "SvgVertexVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<SvgVertex>"
+                            "Wrapper over a Rust-allocated `Vec<SvgVertex>`"
                         ],
                         "external": "azul_core::svg::SvgVertexVec",
                         "custom_impls": [
@@ -198747,7 +198747,7 @@
                     },
                     "VideoFrameVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<VideoFrame>"
+                            "Wrapper over a Rust-allocated `Vec<VideoFrame>`"
                         ],
                         "external": "azul_core::video::VideoFrameVec",
                         "custom_impls": [
@@ -198950,7 +198950,7 @@
                     },
                     "U32Vec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<u32>"
+                            "Wrapper over a Rust-allocated `Vec<u32>`"
                         ],
                         "external": "azul_css::corety::U32Vec",
                         "custom_impls": [
@@ -199199,7 +199199,7 @@
                     },
                     "VirtualKeyCodeVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<VirtualKeyCode>"
+                            "Wrapper over a Rust-allocated `Vec<VirtualKeyCode>`"
                         ],
                         "external": "azul_core::window::VirtualKeyCodeVec",
                         "custom_impls": [
@@ -199406,7 +199406,7 @@
                     },
                     "CascadeInfoVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<CascadeInfo>"
+                            "Wrapper over a Rust-allocated `Vec<CascadeInfo>`"
                         ],
                         "external": "azul_core::style::CascadeInfoVec",
                         "custom_impls": [
@@ -199610,7 +199610,7 @@
                     },
                     "CssDeclarationVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<CssDeclaration>"
+                            "Wrapper over a Rust-allocated `Vec<CssDeclaration>`"
                         ],
                         "external": "azul_css::css::CssDeclarationVec",
                         "custom_impls": [
@@ -199817,7 +199817,7 @@
                     },
                     "CssPathSelectorVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<CssPathSelector>"
+                            "Wrapper over a Rust-allocated `Vec<CssPathSelector>`"
                         ],
                         "external": "azul_css::css::CssPathSelectorVec",
                         "custom_impls": [
@@ -200024,7 +200024,7 @@
                     },
                     "CssVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<Css>"
+                            "Wrapper over a Rust-allocated `Vec<Css>`"
                         ],
                         "external": "azul_css::css::CssVec",
                         "custom_impls": [
@@ -200228,7 +200228,7 @@
                     },
                     "CssRuleBlockVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<CssRuleBlock>"
+                            "Wrapper over a Rust-allocated `Vec<CssRuleBlock>`"
                         ],
                         "external": "azul_css::css::CssRuleBlockVec",
                         "custom_impls": [
@@ -200432,7 +200432,7 @@
                     },
                     "U16Vec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<u16>"
+                            "Wrapper over a Rust-allocated `Vec<u16>`"
                         ],
                         "external": "azul_css::corety::U16Vec",
                         "custom_impls": [
@@ -200639,7 +200639,7 @@
                     },
                     "F32Vec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<f32>"
+                            "Wrapper over a Rust-allocated `Vec<f32>`"
                         ],
                         "external": "azul_css::corety::F32Vec",
                         "custom_impls": [
@@ -200843,7 +200843,7 @@
                     },
                     "U8Vec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<u8>"
+                            "Wrapper over a Rust-allocated `Vec<u8>`"
                         ],
                         "external": "azul_css::corety::U8Vec",
                         "custom_impls": [
@@ -201125,7 +201125,7 @@
                     },
                     "GLuintVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<GLuint>"
+                            "Wrapper over a Rust-allocated `Vec<GLuint>`"
                         ],
                         "external": "azul_core::gl::GLuintVec",
                         "custom_impls": [
@@ -201332,7 +201332,7 @@
                     },
                     "GLintVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<GLint>"
+                            "Wrapper over a Rust-allocated `Vec<GLint>`"
                         ],
                         "external": "azul_core::gl::GLintVec",
                         "custom_impls": [
@@ -201539,7 +201539,7 @@
                     },
                     "StringVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<String>"
+                            "Wrapper over a Rust-allocated `Vec<String>`"
                         ],
                         "external": "azul_css::corety::StringVec",
                         "custom_impls": [
@@ -201954,7 +201954,7 @@
                     },
                     "StringPairVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StringPair>"
+                            "Wrapper over a Rust-allocated `Vec<StringPair>`"
                         ],
                         "external": "azul_core::window::StringPairVec",
                         "custom_impls": [
@@ -202161,7 +202161,7 @@
                     },
                     "NormalizedLinearColorStopVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<NormalizedLinearColorStop>"
+                            "Wrapper over a Rust-allocated `Vec<NormalizedLinearColorStop>`"
                         ],
                         "external": "azul_css::props::style::background::NormalizedLinearColorStopVec",
                         "custom_impls": [
@@ -202368,7 +202368,7 @@
                     },
                     "NormalizedRadialColorStopVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<NormalizedRadialColorStop>"
+                            "Wrapper over a Rust-allocated `Vec<NormalizedRadialColorStop>`"
                         ],
                         "external": "azul_css::props::style::background::NormalizedRadialColorStopVec",
                         "custom_impls": [
@@ -202575,7 +202575,7 @@
                     },
                     "NodeHierarchyItemVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<NodeHierarchyItem>"
+                            "Wrapper over a Rust-allocated `Vec<NodeHierarchyItem>`"
                         ],
                         "external": "azul_core::styled_dom::NodeHierarchyItemVec",
                         "custom_impls": [
@@ -202779,7 +202779,7 @@
                     },
                     "TagIdToNodeIdMappingVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<TagIdToNodeIdMapping>"
+                            "Wrapper over a Rust-allocated `Vec<TagIdToNodeIdMapping>`"
                         ],
                         "external": "azul_core::styled_dom::TagIdToNodeIdMappingVec",
                         "custom_impls": [
@@ -202983,7 +202983,7 @@
                     },
                     "ParentWithNodeDepthVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<ParentWithNodeDepth>"
+                            "Wrapper over a Rust-allocated `Vec<ParentWithNodeDepth>`"
                         ],
                         "external": "azul_core::styled_dom::ParentWithNodeDepthVec",
                         "custom_impls": [
@@ -203187,7 +203187,7 @@
                     },
                     "NodeDataVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<NodeData>"
+                            "Wrapper over a Rust-allocated `Vec<NodeData>`"
                         ],
                         "external": "azul_core::dom::NodeDataVec",
                         "custom_impls": [
@@ -203601,7 +203601,7 @@
                     },
                     "CoreCallbackDataVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<CoreCallbackData>"
+                            "Wrapper over a Rust-allocated `Vec<CoreCallbackData>`"
                         ],
                         "external": "azul_core::callbacks::CoreCallbackDataVec",
                         "custom_impls": [
@@ -203808,7 +203808,7 @@
                     },
                     "AccessibilityActionVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<AccessibilityAction>"
+                            "Wrapper over a Rust-allocated `Vec<AccessibilityAction>`"
                         ],
                         "external": "azul_core::a11y::AccessibilityActionVec",
                         "custom_impls": [
@@ -204015,7 +204015,7 @@
                     },
                     "XmlNodeChildVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<XmlNodeChild>"
+                            "Wrapper over a Rust-allocated `Vec<XmlNodeChild>`"
                         ],
                         "external": "azul_core::xml::XmlNodeChildVec",
                         "custom_impls": [
@@ -204222,7 +204222,7 @@
                     },
                     "GridTrackSizingVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<GridTrackSizing>"
+                            "Wrapper over a Rust-allocated `Vec<GridTrackSizing>`"
                         ],
                         "external": "azul_css::props::layout::grid::GridTrackSizingVec",
                         "custom_impls": [
@@ -219039,7 +219039,7 @@
                     },
                     "KeyframeStopVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<KeyframeStop>"
+                            "Wrapper over a Rust-allocated `Vec<KeyframeStop>`"
                         ],
                         "external": "azul_css::css::KeyframeStopVec",
                         "custom_impls": [
@@ -219256,7 +219256,7 @@
                     },
                     "KeyframesVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<Keyframes>"
+                            "Wrapper over a Rust-allocated `Vec<Keyframes>`"
                         ],
                         "external": "azul_css::css::KeyframesVec",
                         "custom_impls": [
@@ -219473,7 +219473,7 @@
                     },
                     "StyleAnimationVec": {
                         "doc": [
-                            "Wrapper over a Rust-allocated `Vec<StyleAnimation>"
+                            "Wrapper over a Rust-allocated `Vec<StyleAnimation>`"
                         ],
                         "external": "azul_css::props::basic::animation::StyleAnimationVec",
                         "custom_impls": [
@@ -262279,8 +262279,7 @@
                     },
                     "GlobalHotkeysCallback": {
                         "doc": [
-                            "Wrapper around `GlobalHotkeysCallbackType` (see `AppConfig::",
-                            "with_global_hotkeys_callback`)."
+                            "Wrapper around `GlobalHotkeysCallbackType` (see `AppConfig::with_global_hotkeys_callback`)."
                         ],
                         "external": "azul_core::global_hotkey::GlobalHotkeysCallback",
                         "custom_impls": [

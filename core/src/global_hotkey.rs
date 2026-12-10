@@ -513,8 +513,7 @@ pub fn take_recorded_global_hotkeys() -> RecordedGlobalHotkeys {
 /// * Registration context (`GlobalHotkeysCallbackInfo`) used to declare active shortcuts via `add_global_hotkey`.
 pub type GlobalHotkeysCallbackType = extern "C" fn(RefAny, GlobalHotkeysCallbackInfo);
 
-/// Wrapper around `GlobalHotkeysCallbackType` (see `AppConfig::
-/// with_global_hotkeys_callback`).
+/// Wrapper around `GlobalHotkeysCallbackType` (see `AppConfig::with_global_hotkeys_callback`).
 #[repr(C)]
 pub struct GlobalHotkeysCallback {
     /// C function pointer invoked with the updated derived hotkey bindings during hotkey sync.

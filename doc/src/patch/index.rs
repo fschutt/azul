@@ -1531,7 +1531,7 @@ fn extract_types_from_file(parsed_file: &ParsedFile) -> Result<Vec<ParsedTypeInf
                         fields,
                         repr: Some("C".to_string()),
                         doc: Some(vec![format!(
-                            "Wrapper over a Rust-allocated `Vec<{}>",
+                            "Wrapper over a Rust-allocated `Vec<{}>`",
                             gen_type.element_type
                         )]),
                         generic_params: Vec::new(),
