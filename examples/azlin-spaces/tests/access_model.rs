@@ -543,4 +543,4 @@ fn the_state_hash_covers_every_part_of_the_state() {
     }
 }
 
-type Hash = azlin_seams::Hash32;
+type Hash = azlin_seams::Digest;
