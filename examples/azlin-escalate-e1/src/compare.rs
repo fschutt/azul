@@ -633,7 +633,7 @@ impl Rig {
                 prev: raw.prev,
                 at: raw.at,
                 epoch: raw.epoch,
-                signer: raw.signer.clone(),
+                signer: raw.signer,
                 op: raw.op.clone(),
             },
         );

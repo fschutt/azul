@@ -42,11 +42,8 @@ pub fn step_rng(seed: u64, salt: u32) -> Rng {
 ///
 /// Caller: every drawing module of the harness.
 pub fn below(rng: &mut Rng, n: u64) -> u64 {
-    match rng.below(n) {
-        Some(value) => value,
-        // n == 0: the range is empty, the draw is the index of the only sensible choice.
-        None => 0,
-    }
+    // n == 0: the range is empty, the draw is the index of the only sensible choice.
+    rng.below(n).unwrap_or_default()
 }
 
 /// A number in `lo..=hi` (both included); `lo` when the range is empty or reversed.

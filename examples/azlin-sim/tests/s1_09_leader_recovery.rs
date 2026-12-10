@@ -10,11 +10,11 @@ use azlin_sim::draw::below;
 use azlin_sim::{small_world, DiskFault, Profile, Scenario, SigChoice, Steps, Verdict};
 
 fn schedule(seed: u64, lying: bool) -> Vec<azlin_sim::Step> {
-    let mut rng = Rng::new(0x5_1_09 + seed);
+    let mut rng = Rng::new(0x5109 + seed);
     let mut steps = Steps::with_salt(seed as u32);
     for _ in 0..50 {
         match below(&mut rng, 14) {
-            0 | 1 | 2 => {
+            0..=2 => {
                 steps = steps.append(
                     below(&mut rng, 2) as u8,
                     below(&mut rng, 2) as u8,
@@ -41,7 +41,7 @@ fn run(profile_lying: bool) -> (u64, u64) {
     let mut alarms = 0;
     for seed in 0..300u64 {
         let config = small_world().with_profile(Profile::Calm);
-        let Ok(scenario) = Scenario::new(0x5_1_09 + seed, config) else {
+        let Ok(scenario) = Scenario::new(0x5109 + seed, config) else {
             panic!("the small world must validate");
         };
         let outcome = scenario.replay(&schedule(seed, profile_lying));
