@@ -197,9 +197,9 @@ impl FormDemo {
         Self {
             values: FormValues::initial(),
             submitted: Vec::new(),
-            verdict: "Nothing submitted yet.".to_string(),
+            verdict: "Not submitted yet.".to_string(),
             raw_submitted: Vec::new(),
-            raw_verdict: "Nothing submitted yet.".to_string(),
+            raw_verdict: "Not submitted yet.".to_string(),
             send_icon: send_icon(),
         }
     }
@@ -328,14 +328,13 @@ fn describe(form_data: &FormData, id_prefix: &str) -> (Vec<SubmittedLine>, Strin
         .collect();
     let verdict = if form_data.is_valid() {
         format!(
-            "Submitted {} value(s), every one passing its constraints.",
+            "Submitted {} value(s); all passed validation.",
             form_data.entries.len()
         )
     } else {
         format!(
-            "Submitted {} value(s), but {} fail their constraints ({}) and are now drawn as \
-             invalid. A browser would refuse to send the form - azul hands it over and lets \
-             the app decide.",
+            "Submitted {} value(s); {} failed validation ({}) and appear marked invalid. Unlike a \
+             browser, azul hands values over and lets the app decide.",
             form_data.entries.len(),
             invalid.len(),
             invalid.join(", ")
@@ -445,7 +444,7 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
         ),
         field(
             "Postcode",
-            "type=text, pattern [0-9]{5} - type a letter for the invalid look",
+            "type=text, pattern [0-9]{5} — type a letter to preview invalid styling",
             TextInput::create()
                 .with_text(v.postcode.clone())
                 .with_placeholder("12345")
@@ -635,14 +634,14 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
             ),
         ),
         field(
-            "Favourite food",
+            "Favorite food",
             "<select> with two <optgroup>s",
             named(
                 DropDown::create(strs(&[]))
                     .with_optgroup("Fruit", strs(FRUIT))
                     .with_optgroup("Vegetables", strs(VEGETABLES))
                     .with_selected(v.food)
-                    .with_accessibility_name("Favourite food")
+                    .with_accessibility_name("Favorite food")
                     .with_on_choice_change(data.clone(), on_food)
                     .with_theme(theme)
                     .dom(),

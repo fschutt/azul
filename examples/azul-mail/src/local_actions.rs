@@ -90,7 +90,7 @@ fn new_key(store: &MailStore, typed: &str, except: Option<&str>) -> Result<(Stri
     if RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(&flat))
         || ["all mail", "flagged"].iter().any(|name| name.eq_ignore_ascii_case(&flat))
     {
-        return Err(refuse("this name is one of a folder that has a task"));
+        return Err(refuse("this name is reserved for a built-in mail folder"));
     }
     let key = safe_segment(&flat);
     if taken.contains(&key.to_lowercase()) || RESERVED.contains(&key.to_lowercase().as_str()) {
@@ -218,7 +218,7 @@ pub fn run(store: &MailStore, action: &ImapAction, now: i64) -> Result<u64, Sync
         ImapAction::RenameFolder { folder, name } => {
             if Role::of_key(folder) != Role::Other {
                 return Err(refuse(
-                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
+                    "built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
                 ));
             }
             let (key, display) = new_key(store, name, Some(folder.as_str()))?;
@@ -261,7 +261,7 @@ pub fn run(store: &MailStore, action: &ImapAction, now: i64) -> Result<u64, Sync
         ImapAction::DeleteFolder { folder } => {
             if Role::of_key(folder) != Role::Other {
                 return Err(refuse(
-                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted",
+                    "built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted",
                 ));
             }
             // The mail is held before the folder is gone: a clock that cannot date the hold stops the delete.

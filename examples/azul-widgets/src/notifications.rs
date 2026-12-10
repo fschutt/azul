@@ -59,7 +59,7 @@ impl NotificationsDemo {
         };
         Self {
             capability,
-            last_event: "Nothing posted yet.".to_string(),
+            last_event: "No notifications sent yet.".to_string(),
         }
     }
 }
@@ -118,7 +118,7 @@ extern "C" fn on_post(mut data: RefAny, mut info: CallbackInfo) -> Update {
     );
     set_last_event(
         &mut data,
-        "Posted - click it, press its button or dismiss it.".to_string(),
+        "Notification sent — click it, press its button, or dismiss it.".to_string(),
     )
 }
 
@@ -126,7 +126,7 @@ extern "C" fn on_withdraw(mut data: RefAny, mut info: CallbackInfo) -> Update {
     info.withdraw_notification(DEMO_NOTIFICATION);
     set_last_event(
         &mut data,
-        "Withdrawn - a withdrawn notification reports nothing more.".to_string(),
+        "Notification withdrawn.".to_string(),
     )
 }
 

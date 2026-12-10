@@ -66,7 +66,7 @@ fn what_this_window_reads() -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; min-height: 18px;")
         .with_child(
-            Dom::create_span_with_text("Nothing is switched on: the page is as it was written.").with_css(
+            Dom::create_span_with_text("All settings are at their defaults.").with_css(
                 "font-size: 13px; color: system:secondary-text; margin-bottom: 2px; \
                  @media (min-text-scale: 1.01) { display: none; } \
                  @media (prefers-bold-text: bold) { display: none; } \
@@ -81,10 +81,10 @@ fn what_this_window_reads() -> Dom {
         .with_child(read_by("min-text-scale: 2", "Text size: 2.0 or more"))
         .with_child(read_by("prefers-bold-text: bold", "Bold text"))
         .with_child(read_by("prefers-contrast: more", "Increased contrast"))
-        .with_child(read_by("forced-colors: active", "A contrast theme (forced colours)"))
+        .with_child(read_by("forced-colors: active", "High contrast theme (forced colors)"))
         .with_child(read_by("prefers-reduced-motion: reduce", "Reduced motion"))
         .with_child(read_by("prefers-reduced-transparency: reduce", "Reduced transparency"))
-        .with_child(read_by("differentiate-without-color: active", "Differentiate without colour"))
+        .with_child(read_by("differentiate-without-color: active", "Differentiate without color"))
         .with_child(read_by("screen-reader: active", "A screen reader is running"))
 }
 
@@ -230,12 +230,12 @@ pub(crate) fn display_settings_section(
                 Dom::create_span_with_text(readout)
                     .with_css("font-size: 12px; color: system:secondary-text;"),
             ),
-            captioned("What this window reads", what_this_window_reads()),
-            captioned("Text: the system's text size", text_samples()),
-            captioned("A frosted surface: the transparency effects", frosted_panel()),
-            captioned("Edges, rings and rules: the contrast", controls(data, demo, theme)),
-            captioned("Status that does not rely on colour: differentiate without colour", status_chips()),
-            captioned("Words: the system's language", language_block(locale)),
+            captioned("Active system accessibility settings", what_this_window_reads()),
+            captioned("System text scaling", text_samples()),
+            captioned("Transparency effects", frosted_panel()),
+            captioned("High-contrast borders and controls", controls(data, demo, theme)),
+            captioned("Color-independent indicators (differentiate without color)", status_chips()),
+            captioned("System language", language_block(locale)),
         ],
     )
 }

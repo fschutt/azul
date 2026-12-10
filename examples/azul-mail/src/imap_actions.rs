@@ -162,7 +162,7 @@ pub fn run_with(
             let from = find(folder)?;
             if from.role != Role::Other {
                 return Err(SyncError::Protocol(String::from(
-                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
+                    "built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed",
                 )));
             }
             let delimiter = hierarchy_delimiter(&listed);
@@ -185,7 +185,7 @@ pub fn run_with(
             let gone = find(folder)?;
             if gone.role != Role::Other {
                 return Err(SyncError::Protocol(String::from(
-                    "a folder that has a task (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted",
+                    "built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted",
                 )));
             }
             // The copy here is held before the server is asked: a clock that cannot date the hold, or
@@ -260,7 +260,7 @@ pub fn run_with(
                     let Some(trash) = boxes.iter().find(|mailbox| mailbox.role == Role::Trash)
                     else {
                         return Err(SyncError::Protocol(String::from(
-                            "the server has no Trash folder; open the Trash of the server to delete for good",
+                            "the server has no Trash folder; delete messages from Trash on the server permanently",
                         )));
                     };
                     source.move_messages(&on_server, &trash.server_name)?;
@@ -291,7 +291,7 @@ pub fn guarded(work: impl FnOnce() -> Result<u64, String>) -> Result<u64, String
                 .unwrap_or_default();
             eprintln!("[azmail] a command on the server stopped unexpectedly: {detail}");
             Err(String::from(
-                "AzMail stopped this command unexpectedly. Run Send/Receive to see where the mail stands",
+                "AzMail canceled this command unexpectedly. Run Send/Receive to refresh folder status.",
             ))
         }
     }
@@ -623,10 +623,10 @@ pub fn server_folder_name(typed: &str, delimiter: &str) -> Result<String, SyncEr
         return Err(bad("the folder needs a name"));
     }
     if typed.chars().any(|c| c.is_control() || matches!(c, '*' | '%')) {
-        return Err(bad("a folder name has no control character, `*` or `%`"));
+        return Err(bad("folder names cannot contain control characters, `*`, or `%`"));
     }
     if parts.iter().any(|part| part.contains(delimiter)) {
-        return Err(bad(&format!("a folder name has no `{delimiter}` in it (that writes a sub-folder)")));
+        return Err(bad(&format!("folder names cannot contain `{delimiter}` (use `{delimiter}` only between subfolders)")));
     }
     let joined = parts.join(delimiter);
     if joined.chars().count() > 200 {

@@ -215,7 +215,7 @@ pub fn sample_vault(now: u64) -> Vault {
         ("Bike lock", "4 digits: 0000 (sample)"),
         ("Alarm code", "Front door panel: 0000 (sample)"),
         (
-            "Software licence",
+            "Software license",
             "Photo editor (example)\nKey: AAAA-BBBB-CCCC-DDDD (sample)",
         ),
         ("Gym locker", "Locker 12, code 0000 (sample)"),

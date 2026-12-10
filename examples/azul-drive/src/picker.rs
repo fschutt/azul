@@ -136,7 +136,7 @@ pub fn parse_request(line: &str) -> Result<PickRequest, String> {
         serde_json::from_str(line.trim()).map_err(|e| format!("not a picker request: {e}"))?;
     if request.v != PROTOCOL {
         return Err(format!(
-            "protocol {} is not spoken here (this AzDrive speaks {PROTOCOL})",
+            "unsupported protocol version {} (expected {PROTOCOL})",
             request.v
         ));
     }

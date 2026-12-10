@@ -227,7 +227,7 @@ fn the_sidebar(data: &RefAny, demo: &SidebarDemo, theme: UiTheme) -> Sidebar {
                 .with_state(if demo.bold { SidebarQuickState::On } else { SidebarQuickState::Off }),
         )
         .with_quick_action(
-            SidebarQuickAction::create("Font colour", "format_color_text")
+            SidebarQuickAction::create("Font color", "format_color_text")
                 .with_tag(TAG_QUICK_COLOUR)
                 .with_group("Character")
                 .with_place(SidebarToolPlace::Both)

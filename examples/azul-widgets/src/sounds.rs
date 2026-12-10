@@ -224,7 +224,7 @@ pub(crate) fn sounds_section(
     };
     let mut log = Dom::create_div().with_css("display: flex; flex-direction: column;");
     if state.log.is_empty() {
-        log.add_child(note("Nothing asked for yet."));
+        log.add_child(note("No sound played yet."));
     }
     for line in state.log.iter().rev().take(LOG_LINES).rev() {
         log.add_child(note(line));
@@ -235,7 +235,7 @@ pub(crate) fn sounds_section(
         vec![
             captioned("This device", note(&device_line(info))),
             captioned(
-                "System sounds: one per meaning, the route it takes on this device",
+                "System sounds and playback route on this device",
                 sounds,
             ),
             captioned(
@@ -250,7 +250,7 @@ pub(crate) fn sounds_section(
                 ),
             ),
             captioned(
-                "Haptic patterns: the actuator of this device",
+                "Haptic patterns",
                 haptics,
             ),
             captioned(
@@ -258,7 +258,7 @@ pub(crate) fn sounds_section(
                 Dom::create_span_with_text(last).with_css("color: system:text;"),
             ),
             captioned(
-                "What the window recorded of the earlier requests (route, why it did not play, outcome)",
+                "Recent sound requests (route, result, and any errors)",
                 log,
             ),
         ],

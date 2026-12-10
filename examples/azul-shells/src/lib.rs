@@ -56,7 +56,7 @@ use azul_appkit::{
 pub const SPEC: AppSpec = AppSpec {
     name: "AzShells",
     binary: "AzShells",
-    summary: "the eleven app shells of azul, with placeholder content",
+    summary: "Gallery of azul's 11 app shells",
     screens: &["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "Settings"],
     files_help: "",
 };
@@ -65,8 +65,7 @@ pub const SPEC: AppSpec = AppSpec {
 pub const ABOUT: AboutInfo = AboutInfo {
     name: "AzShells",
     version: env!("CARGO_PKG_VERSION"),
-    summary: "A gallery of azul's eleven app shells (S1 to S11) and the settings layout, \
-              with placeholder content and the real chrome.",
+    summary: "Gallery of azul's eleven app shells (S1 to S11) and settings layout with sample content.",
     license: "MIT",
     app_folder: "shells",
 };
