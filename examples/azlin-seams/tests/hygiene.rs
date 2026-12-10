@@ -200,7 +200,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         declared, on_disk,
         "lib.rs declares exactly the files of src/"
     );
-    let expected: BTreeSet<String> = ["bytes", "hash", "mutants", "sim", "verify", "vocab"]
+    let expected: BTreeSet<String> = ["bytes", "hash", "mixed", "mutants", "sim", "verify", "vocab"]
         .iter()
         .map(|s| s.to_string())
         .collect();
