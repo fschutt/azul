@@ -21,12 +21,10 @@ zeroize = { version = "1.8", features = ["alloc"] }
 getrandom = { version = "0.2", optional = true }
 
 [dev-dependencies]
-# Test oracles only: the tests check the bytes of the stored formats against the primitive crates, which are the
-# independent implementations. No code of this crate uses them.
-blake3 = "1.8"
-x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+# One test oracle is left: sign.rs checks the small-order and no-point cases against ed25519-dalek as the independent
+# control (its permissive `verify` accepts the forged signatures, which shows the vectors are real attacks). Nothing of
+# this crate's code uses it. The other primitives are checked by the known-answer tests of azul-crypto.
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
-ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"] }
 
 [features]
 default = ["os-rng"]

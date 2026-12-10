@@ -94,15 +94,15 @@ fn c10_crate_hygiene() {
             "{forbidden} is not a dependency of this crate"
         );
     }
-    // The dev-dependencies are the test oracles: the primitive crates the tests check the bytes against.
+    // The one dev-dependency is the test oracle of sign.rs: the independent control of the small-order and no-point cases.
     let dev: BTreeSet<String> = section_keys(&manifest, "[dev-dependencies]")
         .into_iter()
         .collect();
-    let expected_dev: BTreeSet<String> = ["blake3", "x25519-dalek", "ed25519-dalek", "ml-kem"]
+    let expected_dev: BTreeSet<String> = ["ed25519-dalek"]
         .iter()
         .map(|s| s.to_string())
         .collect();
-    assert_eq!(dev, expected_dev, "the dev-dependencies are the test oracles");
+    assert_eq!(dev, expected_dev, "the one dev-dependency is the test oracle");
     // No build-dependencies, no build script.
     assert!(
         section_keys(&manifest, "[build-dependencies]").is_empty(),

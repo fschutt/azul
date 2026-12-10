@@ -94,7 +94,7 @@ fn c5_derive_known_answers_pinned() {
 fn c5_the_pinned_answers_are_blake3_derive_key_and_nothing_else() {
     let key = Secret::<32>::from_bytes(kat_key());
     for ctx in CONTEXTS {
-        let direct = blake3::derive_key(ctx.as_str(), &kat_key());
+        let direct = *azul_crypto::kdf::blake3_derive_key(ctx.as_str(), &kat_key());
         assert_eq!(
             derive(ctx, &key).expose(),
             &direct,
@@ -114,7 +114,7 @@ fn c5_the_pinned_answers_are_blake3_derive_key_and_nothing_else() {
         );
     }
     // The pinned file agrees with that definition independently of this crate's own code: read
-    // it back and compare each `derive` row with blake3 called directly. (Not while the file is
+    // it back and compare each `derive` row with the `blake3_derive_key` role called directly. (Not while the file is
     // being written by the other test of this binary.)
     if std::env::var_os("UPDATE_VECTORS").is_some() {
         return;
@@ -125,7 +125,7 @@ fn c5_the_pinned_answers_are_blake3_derive_key_and_nothing_else() {
         .filter(|r| r.kind == "derive")
     {
         let key = common::from_hex(&row.hex);
-        let want = blake3::derive_key(&row.context, &key);
+        let want = *azul_crypto::kdf::blake3_derive_key(&row.context, &key);
         assert_eq!(to_hex(&want), row.expect, "row {}", row.name);
     }
 }

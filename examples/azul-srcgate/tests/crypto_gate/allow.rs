@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 169] = [
+pub static ALLOWED: [Allow; 165] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -75,10 +75,7 @@ pub static ALLOWED: [Allow; 169] = [
     Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:p256", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:rsa", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:sha2", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-keys/Cargo.toml", "dep:blake3", 1, "CRYPTO-30: a test oracle. This is a dev-dependency: the tests check the stored bytes against the primitive crate, and no shipped code names it. It stays, as a test cannot check a primitive against itself"),
-    Allow::exactly("examples/azlin-keys/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-30: a test oracle. This is a dev-dependency: the tests check the stored bytes against the primitive crate, and no shipped code names it. It stays, as a test cannot check a primitive against itself"),
-    Allow::exactly("examples/azlin-keys/Cargo.toml", "dep:ml_kem", 1, "CRYPTO-30: a test oracle. This is a dev-dependency: the tests check the stored bytes against the primitive crate, and no shipped code names it. It stays, as a test cannot check a primitive against itself"),
-    Allow::exactly("examples/azlin-keys/Cargo.toml", "dep:x25519_dalek", 1, "CRYPTO-30: a test oracle. This is a dev-dependency: the tests check the stored bytes against the primitive crate, and no shipped code names it. It stays, as a test cannot check a primitive against itself"),
+    Allow::exactly("examples/azlin-keys/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-30: a test oracle, a dev-dependency that no shipped code names. The tests of sign.rs use it as the independent control for what the role cannot show with fixed bytes: the small-order encodings are weak keys, its permissive verify accepts the forged signatures (so the vectors are real attacks), and y = 2 is not a point. A known-answer byte string cannot make that crate answer those three questions"),
     Allow::exactly("examples/azlin-linkkit/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-linkpass/Cargo.toml", "dep:argon2", 1, "CRYPTO-26: link passwords; move to the pwhash role"),
     Allow::exactly("examples/azlin-linkpass/Cargo.toml", "dep:blake3", 1, "CRYPTO-26: link passwords; move to the pwhash role"),
@@ -93,7 +90,6 @@ pub static ALLOWED: [Allow; 169] = [
     Allow::exactly("examples/azlin-seams/src/hash.rs", "blake3", 2, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-seams/src/verify.rs", "blake3", 3, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-seams/src/verify.rs", "ed25519_dalek", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-spaces/Cargo.toml", "dep:blake3", 1, "CRYPTO-34: a test oracle. This is a dev-dependency: the capability hash is checked against the BLAKE3 crate, and no shipped code names it. It stays, as a test cannot check a primitive against itself"),
     Allow::exactly("examples/azlin-sync/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-teamlog/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-teamlog/Cargo.toml", "dep:chacha20poly1305", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
