@@ -100,6 +100,7 @@ pub mod offline;
 pub mod ops;
 pub mod provider;
 pub mod records;
+pub mod remap;
 pub mod remote_url;
 pub mod secret;
 pub mod signin;
