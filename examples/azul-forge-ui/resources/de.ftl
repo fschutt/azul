@@ -48,10 +48,10 @@ azforge-strip-live = Live von { $host } als { $login }. Aktualisiert { $when }.
 azforge-strip-live-cli = Live von { $host } über die Kommandozeile als { $login }. Aktualisiert { $when }.
 azforge-strip-quota = Noch { $left } von { $limit } Anfragen.
 azforge-strip-public = Öffentliche Ansicht von { $host }.
-azforge-strip-sign-in-for-more = Melde dich an für mehr.
+azforge-strip-sign-in-for-more = Melden Sie sich an für mehr.
 azforge-strip-offline = Offline-Kopie aus diesem Repository (refs/azlin). Zuletzt von { $host } am { $date } übernommen.
 azforge-strip-offline-never = Offline-Kopie aus diesem Repository (refs/azlin). Noch nie von { $host } übernommen.
-azforge-strip-attention = Die Anmeldung von { $login } bei { $host } braucht deine Aufmerksamkeit.
+azforge-strip-attention = Die Anmeldung von { $login } bei { $host } braucht Ihre Aufmerksamkeit.
 azforge-strip-limited = Das Anfragelimit von { $host } ist erreicht.
 azforge-strip-limited-reset =
     { $minutes ->
@@ -62,24 +62,24 @@ azforge-strip-unreachable = { $host } ist nicht erreichbar.
 azforge-strip-unreachable-since = { $host } ist nicht erreichbar. Gezeigt wird, was { $when } geladen wurde.
 
 ## Was schiefging
-azforge-error-transport = Der Server ist nicht erreichbar. Prüfe die Netzwerkverbindung.
-azforge-error-unauthorized = Die Anmeldung wurde abgelehnt. Melde dich neu an.
-azforge-error-sso-required = Die Organisation muss diese Anmeldung zuerst freigeben. Öffne die Einstellungen der Organisation.
-azforge-error-rate-limited = Das Anfragelimit ist erreicht. Versuche es später noch einmal.
+azforge-error-transport = Der Server ist nicht erreichbar. Prüfen Sie die Netzwerkverbindung.
+azforge-error-unauthorized = Die Anmeldung wurde abgelehnt. Melden Sie sich neu an.
+azforge-error-sso-required = Die Organisation muss diese Anmeldung zuerst freigeben. Öffnen Sie die Einstellungen der Organisation.
+azforge-error-rate-limited = Das Anfragelimit ist erreicht. Versuchen Sie es später noch einmal.
 azforge-error-forbidden = Für diese Aktion fehlt dieser Anmeldung eine Berechtigung.
 azforge-error-not-found = Nicht gefunden, oder für dieses Konto nicht sichtbar.
-azforge-error-status = Der Server meldete einen Fehler. Versuche es später noch einmal.
+azforge-error-status = Der Server meldete einen Fehler. Versuchen Sie es später noch einmal.
 azforge-error-parse = Der Server hat eine Antwort geschickt, die nicht gelesen werden konnte.
 azforge-error-limit = Limit erreicht; ein Teil der Daten wurde ausgelassen.
 azforge-error-door-unavailable = Das Kommandozeilenprogramm konnte nicht gestartet werden.
 azforge-error-door-not-installed = Das Kommandozeilenprogramm ist nicht installiert.
-azforge-error-door-too-old = Das Kommandozeilenprogramm ist zu alt. Aktualisiere es.
-azforge-error-door-not-signed-in = Das Kommandozeilenprogramm ist nicht angemeldet. Melde dich dort zuerst an.
+azforge-error-door-too-old = Das Kommandozeilenprogramm ist zu alt. Aktualisieren Sie es.
+azforge-error-door-not-signed-in = Das Kommandozeilenprogramm ist nicht angemeldet. Melden Sie sich dort zuerst an.
 azforge-error-door-wrong-account = Das Kommandozeilenprogramm ist mit einem anderen Konto angemeldet.
-azforge-error-door-login-rejected = Die Anmeldung des Kommandozeilenprogramms wurde abgelehnt. Melde dich dort neu an.
-azforge-error-door-wanted-input = Das Kommandozeilenprogramm erwartet eine Eingabe. Führe es einmal direkt im Terminal aus.
+azforge-error-door-login-rejected = Die Anmeldung des Kommandozeilenprogramms wurde abgelehnt. Melden Sie sich dort neu an.
+azforge-error-door-wanted-input = Das Kommandozeilenprogramm erwartet eine Eingabe. Führen Sie es einmal direkt im Terminal aus.
 azforge-error-door-failed = Das Kommandozeilenprogramm ist fehlgeschlagen.
-azforge-error-keyring = Die Anmeldung ließ sich nicht aus dem Schlüsselbund lesen. Entsperre ihn und versuche es erneut.
+azforge-error-keyring = Die Anmeldung ließ sich nicht aus dem Schlüsselbund lesen. Entsperren Sie ihn und versuchen Sie es erneut.
 azforge-error-store = Die Kontodatei konnte nicht gelesen oder geschrieben werden.
 azforge-error-cancelled = Abgebrochen.
 
@@ -221,24 +221,24 @@ azforge-merge-checks-ok-sub =
 azforge-merge-draft = Dies ist ein Entwurf
 azforge-merge-draft-sub = Zum Zusammenführen muss er zur Prüfung freigegeben werden.
 azforge-merge-conflicts = Dieser Zweig hat Konflikte mit { $base }
-azforge-merge-conflicts-sub = Löse sie vor dem Zusammenführen.
+azforge-merge-conflicts-sub = Lösen Sie sie vor dem Zusammenführen.
 azforge-merge-behind = Dieser Zweig ist hinter { $base } zurück
-azforge-merge-behind-sub = Aktualisiere ihn vor dem Zusammenführen.
+azforge-merge-behind-sub = Aktualisieren Sie ihn vor dem Zusammenführen.
 azforge-merge-unknown = Der Stand der Zusammenführung ist noch nicht bekannt
-azforge-merge-unknown-sub = Schau gleich noch einmal nach.
+azforge-merge-unknown-sub = Schauen Sie gleich noch einmal nach.
 azforge-merge-clean = Dieser Zweig hat keine Konflikte mit { $base }
 azforge-merge-clean-sub = Das Zusammenführen geht automatisch.
 
 ## Der Abschnitt Konten
 azforge-acct-title = Konten
-azforge-acct-intro = Melde dich an den Orten an, an denen dein Code liegt. Deine Apps teilen sich diese Konten. Tokens liegen im Schlüsselbund des Systems, nie in einer Datei.
-azforge-acct-none = Noch kein Konto. Füge eines hinzu, um private Repositories zu sehen und zu schreiben.
+azforge-acct-intro = Melden Sie sich an den Orten an, an denen Ihr Code liegt. Ihre Apps teilen sich diese Konten. Tokens liegen im Schlüsselbund des Systems, nie in einer Datei.
+azforge-acct-none = Noch kein Konto. Fügen Sie eines hinzu, um private Repositories zu sehen und zu schreiben.
 azforge-acct-add = Konto hinzufügen
 azforge-acct-sign-out = Abmelden
 azforge-acct-sign-in-again = Erneut anmelden
 azforge-acct-how-browser = Anmeldung im Browser
 azforge-acct-how-device = Anmeldung mit einem Gerätecode
-azforge-acct-how-token = Token, den du eingefügt hast
+azforge-acct-how-token = Token, den Sie eingefügt haben
 azforge-acct-how-gh = Mit der gh-CLI angemeldet. Hier wird kein Token gespeichert.
 azforge-acct-how-glab = Mit der glab-CLI angemeldet. Hier wird kein Token gespeichert.
 azforge-acct-works = Funktioniert
@@ -249,7 +249,7 @@ azforge-acct-expires =
        *[other] Läuft in { $count } Tagen ab
     }
 azforge-acct-expired = Der Token ist abgelaufen
-azforge-acct-rejected = Abgelehnt: melde dich erneut an
+azforge-acct-rejected = Abgelehnt: Melden Sie sich erneut an
 azforge-acct-signed-out = Abgemeldet
 azforge-acct-desktop-only = Nur am Desktop angemeldet
 azforge-acct-orgs = Organisationen: { $names }
@@ -275,7 +275,7 @@ azforge-acct-helper-what = git push, git pull und go get privater Module nutzen 
 azforge-acct-helper-phone = Nur am Desktop. Dieses Gerät hat kein git-Programm, und die CLIs gh und glab gibt es hier nicht.
 azforge-acct-helper-all = Eingerichtet für { $hosts }.
 azforge-acct-helper-none = Noch nicht eingerichtet für { $hosts }.
-azforge-acct-helper-no-accounts = Noch kein Konto. Füge eines hinzu, dann kannst du git für seinen Server einrichten.
+azforge-acct-helper-no-accounts = Noch kein Konto. Fügen Sie eines hinzu, dann können Sie git für seinen Server einrichten.
 azforge-acct-helper-some = Eingerichtet für { $set }. Noch nicht für { $missing }.
 azforge-acct-helper-set-up = Für alle Server einrichten
 
@@ -292,14 +292,14 @@ azforge-add-gitlab-self-sub = Ein Firmenserver
 azforge-add-found = Gefunden: { $tool } ist als { $login } angemeldet ({ $host })
 azforge-add-found-sub = Azlin fragt { $tool }, wenn es den Token braucht. Es wird keine Kopie gespeichert.
 azforge-add-use = Verwenden
-azforge-add-browser-later = Die Anmeldung im Browser ist noch nicht eingerichtet. Nimm vorerst einen Token.
+azforge-add-browser-later = Die Anmeldung im Browser ist noch nicht eingerichtet. Nehmen Sie vorerst einen Token.
 azforge-add-host = Server
 azforge-add-host-hint = git.firma.example
 azforge-add-token = Token
 azforge-add-token-hint = Token hier einfügen
 azforge-add-keyring = Der Token liegt im Schlüsselbund des Systems. Er wird nie in eine Datei geschrieben.
-azforge-add-what-github = Gib dem Token Lesezugriff auf die Repositories, Issues, Pull-Requests und Actions, die du sehen willst. Schreibzugriff nur, um zu kommentieren oder zusammenzuführen.
-azforge-add-what-gitlab = Gib dem Token die Berechtigungen read_api und read_repository. Füge write_repository nur hinzu, wenn du pushen möchtest.
+azforge-add-what-github = Geben Sie dem Token Lesezugriff auf die Repositories, Issues, Pull-Requests und Actions, die Sie sehen wollen. Schreibzugriff nur, um zu kommentieren oder zusammenzuführen.
+azforge-add-what-gitlab = Geben Sie dem Token die Berechtigungen read_api und read_repository. Fügen Sie write_repository nur hinzu, wenn Sie pushen möchten.
 azforge-add-submit = Konto hinzufügen
 azforge-add-cancel = Abbrechen
 azforge-add-close = Fertig
@@ -308,7 +308,7 @@ azforge-add-done = Angemeldet
 azforge-add-done-sub = { $host }. Funktioniert. Der Token liegt im Schlüsselbund des Systems.
 azforge-add-orgs-found = Gefundene Organisationen
 azforge-add-groups-found = Gefundene Gruppen
-azforge-add-clones-title = Deine Repositories auf diesem Computer
+azforge-add-clones-title = Ihre Repositories auf diesem Computer
 azforge-add-clones = { $matched } von { $total } Klonen passten über ihre Remote-URL zu diesem Konto.
 azforge-preview-options = Optionen
 
@@ -321,7 +321,7 @@ azforge-run-subline = { $name } - { $actor }, { $when }
 azforge-run-passed = Bestanden
 azforge-run-failed = Fehlgeschlagen
 azforge-run-timed-out = Zeit überschritten
-azforge-run-action-required = Braucht dich
+azforge-run-action-required = Braucht Sie
 azforge-run-queued = Wartet
 azforge-run-running = Läuft
 azforge-run-skipped = Übersprungen
@@ -415,7 +415,7 @@ azforge-commit-summary =
        *[other] { $del } Löschungen
     }
 azforge-migrate-title = { $repo } ins Repository holen
-azforge-migrate-intro = Azlin kopiert, was die Plattform außerhalb von Git aufbewahrt: Issues, Pull-Requests, Kommentare, Reviews und Labels. Es schreibt sie als Refs in dieses Repository. Du kannst sie offline lesen, und sie wandern mit dem Repository zu jedem Host.
+azforge-migrate-intro = Azlin kopiert, was die Plattform außerhalb von Git aufbewahrt: Issues, Pull-Requests, Kommentare, Reviews und Labels. Es schreibt sie als Refs in dieses Repository. Sie können sie offline lesen, und sie wandern mit dem Repository zu jedem Host.
 azforge-migrate-step-source = Quelle
 azforge-migrate-step-check = Prüfen
 azforge-migrate-step-copy = Kopieren
@@ -473,7 +473,7 @@ azforge-migrate-copy-stopped = Die Kopie hat angehalten
 azforge-migrate-copy-counts = { $items } Einträge gelesen, { $created } neue Datensätze.
 azforge-migrate-copy-written = { $files } Dateien geschrieben, { $people } Personen gespeichert.
 azforge-migrate-copy-saved = Gespeichert { $when }.
-azforge-migrate-copy-goes-on = Starte die Kopie erneut, um dort weiterzumachen, wo sie angehalten hat.
+azforge-migrate-copy-goes-on = Starten Sie die Kopie erneut, um dort weiterzumachen, wo sie angehalten hat.
 azforge-migrate-failed =
     { $count ->
         [one] 1 Eintrag konnte nicht kopiert werden
@@ -482,13 +482,13 @@ azforge-migrate-failed =
 azforge-migrate-failed-more = ... und { $count } weitere.
 azforge-migrate-again = Erneut kopieren
 azforge-migrate-cutover-go = Umziehen
-azforge-migrate-store-failed = Die Daten konnten nicht ins Repository geschrieben werden. Die abgerufenen Daten bleiben erhalten; versuche es erneut.
+azforge-migrate-store-failed = Die Daten konnten nicht ins Repository geschrieben werden. Die abgerufenen Daten bleiben erhalten; versuchen Sie es erneut.
 azforge-migrate-cut-title = Nach der Kopie
 azforge-migrate-cut-lists = Die Repository-Ansicht und Listen lesen direkt aus den Refs des Klons, wie in der Quellenleiste angezeigt:
-azforge-migrate-cut-push = Schiebe die Refs zu jedem Remote mit: git push origin 'refs/azlin/*:refs/azlin/*'
-azforge-migrate-cut-keep = Du kannst erneut synchronisieren, solange du die Plattform nutzt; der übrige Git-Verlauf bleibt unberührt.
+azforge-migrate-cut-push = Schieben Sie die Refs zu jedem Remote mit: git push origin 'refs/azlin/*:refs/azlin/*'
+azforge-migrate-cut-keep = Sie können erneut synchronisieren, solange Sie die Plattform nutzen; der übrige Git-Verlauf bleibt unberührt.
 azforge-map-title = Git: welches Konto für welches Repository
-azforge-map-summary = { $total } Repositories in deinen Arbeitsordnern gefunden: { $matched } nach Organisation zugeordnet, { $pinned } von dir festgelegt.
+azforge-map-summary = { $total } Repositories in Ihren Arbeitsordnern gefunden: { $matched } nach Organisation zugeordnet, { $pinned } von Ihnen festgelegt.
 azforge-map-needs =
     { $count ->
         [0] Alle Repositories automatisch zugeordnet.
@@ -501,7 +501,7 @@ azforge-map-col-account = Konto
 azforge-map-col-decided = Entschieden durch
 azforge-map-choose = Auswählen...
 azforge-map-no-account = Kein Konto
-azforge-map-why-pin = deine Regel
+azforge-map-why-pin = Ihre Regel
 azforge-map-why-probe = hat schon funktioniert
 azforge-map-why-organisation = Organisation
 azforge-map-why-personal = eigenes Repository
@@ -512,29 +512,29 @@ azforge-map-why-choose =
         [one] 1 Konto kann es sehen
        *[other] { $count } Konten können es sehen
     }
-azforge-map-why-none = füge ein Konto für diesen Host hinzu
+azforge-map-why-none = fügen Sie ein Konto für diesen Host hinzu
 azforge-map-show-others =
     { $count ->
         [one] Das andere Repository zeigen
        *[other] Die anderen { $count } Repositories zeigen
     }
 azforge-map-show-fewer = Weniger Repositories zeigen
-azforge-map-rules = Deine Regeln
-azforge-map-rules-none = Du hast keine Regeln gemacht. Eine Regel entsteht, wenn du für einen Eigentümer ein Konto auswählst.
+azforge-map-rules = Ihre Regeln
+azforge-map-rules-none = Sie haben keine Regeln gemacht. Eine Regel entsteht, wenn Sie für einen Eigentümer ein Konto auswählen.
 azforge-map-uses = nutzt
 azforge-map-remove = Entfernen
 azforge-map-how = So wählt Azlin ein Konto
-azforge-map-step-pin = Eine Regel von dir
+azforge-map-step-pin = Eine Regel von Ihnen
 azforge-map-step-pin-body = github.com/acme/* nutzt immer ein Konto.
 azforge-map-step-probe = Ein Konto, das schon funktioniert hat
 azforge-map-step-probe-body = Einmal probiert, gemerkt. Ein 404 bei einem privaten Repository heißt „falsches Konto“, nicht „weg“.
 azforge-map-step-org = Die Organisation
 azforge-map-step-org-body = Das Konto, dessen Organisationen oder Gruppen den Eigentümer enthalten.
 azforge-map-step-default = Der Standard des Hosts
-azforge-map-step-default-body = Das einzige Konto auf dem Host oder das, das du markiert hast.
+azforge-map-step-default-body = Das einzige Konto auf dem Host oder das, das Sie markiert haben.
 azforge-map-terminal = Git im Terminal stellt dieselbe Frage, mit dem Pfad der URL.
 azforge-place-ask-title = Mit welchem Konto soll dieses Repository geöffnet werden?
-azforge-place-ask-body = Mehrere deiner Konten passen zu { $repo }. Wähle eines. Auf der Git-Seite kannst du daraus eine Regel machen.
+azforge-place-ask-body = Mehrere Ihrer Konten passen zu { $repo }. Wählen Sie eines. Auf der Git-Seite können Sie daraus eine Regel machen.
 azforge-place-ask-use = { $login } verwenden
 azforge-ap-git = Git
-azforge-ap-migrate-none = Öffne zuerst ein Repository. Von dort werden seine Issues und Pull Requests übernommen.
+azforge-ap-migrate-none = Öffnen Sie zuerst ein Repository. Von dort werden seine Issues und Pull Requests übernommen.

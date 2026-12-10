@@ -1,4 +1,4 @@
-# AzPasswordManager's words in German (src/l10n.rs): the terms of password managers and Windows, "du".
+# AzPasswordManager's words in German (src/l10n.rs): the terms of password managers and Windows, "Sie".
 
 ## The window
 
@@ -7,16 +7,16 @@ azpasswordmanager-category-security = Sicherheit
 azpasswordmanager-category-vault = Tresor
 azpasswordmanager-items = Einträge
 azpasswordmanager-close-question = Den Eintrag speichern?
-azpasswordmanager-close-text = Deine Änderungen am Eintrag gehen verloren, wenn du sie nicht speicherst.
+azpasswordmanager-close-text = Ihre Änderungen am Eintrag gehen verloren, wenn Sie sie nicht speichern.
 azpasswordmanager-close-discard = Nicht speichern
 azpasswordmanager-save = Speichern
 azpasswordmanager-close = Schließen
 
 ## Unlock and a new vault
 
-azpasswordmanager-unlock-looking = Deine Tresore werden gesucht
+azpasswordmanager-unlock-looking = Ihre Tresore werden gesucht
 azpasswordmanager-unlock-none = Noch kein Tresor
-azpasswordmanager-unlock-none-detail = Dein Tresor speichert Einträge in einer verschlüsselten Datei auf diesem Gerät.
+azpasswordmanager-unlock-none-detail = Ihr Tresor speichert Einträge in einer verschlüsselten Datei auf diesem Gerät.
 azpasswordmanager-create-vault-action = Tresor anlegen
 azpasswordmanager-unlock-title = „{ $name }“ entsperren
 azpasswordmanager-vault = Tresor
@@ -24,22 +24,22 @@ azpasswordmanager-password = Passwort
 azpasswordmanager-master-password = Master-Passwort
 azpasswordmanager-wait-seconds = { $seconds } s warten
 azpasswordmanager-unlock = Entsperren
-azpasswordmanager-wait-for-answer = Warte auf die Antwort
+azpasswordmanager-wait-for-answer = Warten Sie auf die Antwort
 azpasswordmanager-unlock-keyring = Mit dem Schlüsselbund entsperren
 azpasswordmanager-use-biometrics = Biometrie verwenden
 azpasswordmanager-sample-hint = Das ist der Beispieltresor: Sein Master-Passwort ist „{ $password }“.
 azpasswordmanager-new-vault = Neuer Tresor
-azpasswordmanager-type-master-password = Gib das Master-Passwort ein.
+azpasswordmanager-type-master-password = Geben Sie das Master-Passwort ein.
 azpasswordmanager-unlocking = Wird entsperrt…
 azpasswordmanager-wrong-password = Falsches Passwort.
-azpasswordmanager-wrong-password-wait = Falsches Passwort. Warte { $seconds } s bis zum nächsten Versuch.
+azpasswordmanager-wrong-password-wait = Falsches Passwort. Warten Sie { $seconds } s bis zum nächsten Versuch.
 azpasswordmanager-wrong-password-left =
     { $count ->
         [one] Falsches Passwort. Noch 1 Versuch vor einer Wartezeit von { $seconds } s.
        *[other] Falsches Passwort. Noch { $count } Versuche vor einer Wartezeit von { $seconds } s.
     }
 azpasswordmanager-create-title = Ein neuer Tresor
-azpasswordmanager-create-note = Lokal in einer verschlüsselten Datei gespeichert. Niemand – nicht einmal AzPasswordManager – kann sie ohne dein Master-Passwort öffnen; bewahre es daher sicher notiert auf.
+azpasswordmanager-create-note = Lokal in einer verschlüsselten Datei gespeichert. Niemand – nicht einmal AzPasswordManager – kann sie ohne Ihr Master-Passwort öffnen; bewahren Sie es daher sicher notiert auf.
 azpasswordmanager-name = Name
 azpasswordmanager-create-name-placeholder = Privat
 azpasswordmanager-again = Wiederholen
@@ -48,7 +48,7 @@ azpasswordmanager-create-vault = Tresor anlegen
 azpasswordmanager-create-crypto-note = Aus dem Master-Passwort wird der Schlüssel mit Argon2id abgeleitet (64 MiB, 3 Durchläufe); der Tresor wird mit XChaCha20-Poly1305 versiegelt.
 azpasswordmanager-making-vault = Der Tresor wird angelegt…
 azpasswordmanager-making-sample = Der Beispieltresor wird angelegt…
-azpasswordmanager-create-needs-name = Gib dem Tresor einen Namen.
+azpasswordmanager-create-needs-name = Geben Sie dem Tresor einen Namen.
 azpasswordmanager-password-too-short = Das Master-Passwort braucht mindestens 8 Zeichen.
 azpasswordmanager-passwords-differ = Die beiden Passwörter stimmen nicht überein.
 
@@ -66,7 +66,7 @@ azpasswordmanager-scope-favourites = Favoriten
 azpasswordmanager-scope-codes = Einmalcodes
 azpasswordmanager-search = Alle Einträge durchsuchen
 azpasswordmanager-empty-vault = Ein leerer Tresor
-azpasswordmanager-empty-vault-detail = Füge eine Anmeldung hinzu oder importiere den Export eines Browsers oder eines Passwort-Managers.
+azpasswordmanager-empty-vault-detail = Fügen Sie eine Anmeldung hinzu oder importieren Sie den Export eines Browsers oder eines Passwort-Managers.
 azpasswordmanager-nothing-here = Keine Einträge
 azpasswordmanager-nothing-in-view = Kein Eintrag in dieser Ansicht.
 azpasswordmanager-no-match = Kein Eintrag passt zu „{ $query }“.
@@ -143,7 +143,7 @@ azpasswordmanager-count-ssh-key =
 ## An item
 
 azpasswordmanager-no-item = Kein Eintrag ausgewählt
-azpasswordmanager-no-item-detail = Wähle einen Eintrag in der Liste aus oder füge einen neuen hinzu.
+azpasswordmanager-no-item-detail = Wählen Sie einen Eintrag in der Liste aus oder fügen Sie einen neuen hinzu.
 azpasswordmanager-copy = Kopieren
 azpasswordmanager-hide = Verbergen
 azpasswordmanager-show = Anzeigen
@@ -204,10 +204,10 @@ azpasswordmanager-add-field = Feld hinzufügen
 azpasswordmanager-add-tag = Tag hinzufügen (Eingabe)
 azpasswordmanager-notes = Notizen
 azpasswordmanager-favourite = Favorit
-azpasswordmanager-discard-ask = Deine Änderungen verwerfen?
+azpasswordmanager-discard-ask = Ihre Änderungen verwerfen?
 azpasswordmanager-discard = Verwerfen
 azpasswordmanager-keep-editing = Weiter bearbeiten
-azpasswordmanager-item-needs-title = Gib dem Eintrag einen Titel.
+azpasswordmanager-item-needs-title = Geben Sie dem Eintrag einen Titel.
 azpasswordmanager-totp-field = Das Feld für den Einmalcode: { $problem }
 azpasswordmanager-nothing-edited = Es wird kein Eintrag bearbeitet.
 azpasswordmanager-totp-empty = Das Feld für den Einmalcode ist leer.
@@ -247,7 +247,7 @@ azpasswordmanager-copied-generated = Das erzeugte Passwort wurde kopiert
 ## Import
 
 azpasswordmanager-import-title = Passwörter importieren
-azpasswordmanager-import-help = Ein CSV-Export von Chrome, Edge, Firefox, Safari, Bitwarden, 1Password, KeePassXC oder LastPass oder der unverschlüsselte JSON-Export von Bitwarden. Lösche die Exportdatei danach, weil sie deine Passwörter im Klartext enthält.
+azpasswordmanager-import-help = Ein CSV-Export von Chrome, Edge, Firefox, Safari, Bitwarden, 1Password, KeePassXC oder LastPass oder der unverschlüsselte JSON-Export von Bitwarden. Löschen Sie die Exportdatei danach, weil sie Ihre Passwörter im Klartext enthält.
 azpasswordmanager-file = Datei
 azpasswordmanager-export-path = Der Pfad des Exports
 azpasswordmanager-choose = Auswählen…
@@ -268,7 +268,7 @@ azpasswordmanager-import-run =
         [one] 1 Eintrag importieren
        *[other] { $count } Einträge importieren
     }
-azpasswordmanager-type-export-path = Gib den Pfad des Exports ein oder wähle die Datei aus.
+azpasswordmanager-type-export-path = Geben Sie den Pfad des Exports ein oder wählen Sie die Datei aus.
 azpasswordmanager-imported =
     { $count ->
         [one] 1 Eintrag importiert
@@ -287,10 +287,10 @@ azpasswordmanager-import-no-column = Keine passenden Spalten gefunden. Die Datei
 azpasswordmanager-import-row-empty = Zeile { $row }: leerer Eintrag übersprungen
 azpasswordmanager-import-not-json = Das ist keine JSON-Datei (Zeile { $line }, Spalte { $column }).
 azpasswordmanager-import-not-bitwarden = Diese JSON-Datei ist kein Bitwarden-Export.
-azpasswordmanager-import-encrypted = Das ist ein verschlüsselter Bitwarden-Export. Exportiere den Tresor noch einmal als „JSON“ (unverschlüsselt), importiere diese Datei und lösche sie danach.
+azpasswordmanager-import-encrypted = Das ist ein verschlüsselter Bitwarden-Export. Exportieren Sie den Tresor noch einmal als „JSON“ (unverschlüsselt), importieren Sie diese Datei und löschen Sie sie danach.
 azpasswordmanager-import-no-items = Diese JSON-Datei enthält kein „items“-Feld und ist kein gültiger Bitwarden-Export.
 azpasswordmanager-import-unknown-type = Eintrag { $item }: unbekannter Eintragstyp
-azpasswordmanager-import-not-utf8 = Die Datei ist kein UTF-8-Text: Speichere sie als UTF-8-CSV oder als JSON.
+azpasswordmanager-import-not-utf8 = Die Datei ist kein UTF-8-Text: Speichern Sie sie als UTF-8-CSV oder als JSON.
 
 ## The audit
 
@@ -317,7 +317,7 @@ azpasswordmanager-clear-clipboard-after = Zwischenablage leeren nach
 azpasswordmanager-device-unlock = Geräteentsperrung
 azpasswordmanager-device-unlock-switch = Diesen Tresor auf diesem Gerät ohne das Passwort entsperren
 azpasswordmanager-device-unlock-note = Bewahrt den Schlüssel dieses Tresors im Schlüsselbund des Systems auf, hinter Biometrie, wo das System sie hat (Touch ID, Windows Hello, fprintd), sodass dieses Gerät den Tresor ohne das Master-Passwort entsperrt.
-azpasswordmanager-device-unlock-locked = Entsperre einen Tresor, damit dieses Gerät ihn biometrisch entsperren kann.
+azpasswordmanager-device-unlock-locked = Entsperren Sie einen Tresor, damit dieses Gerät ihn biometrisch entsperren kann.
 azpasswordmanager-privacy-note = AzPasswordManager stellt keine Netzwerkanfragen: keine Prüfung auf Datenlecks, keine Website-Symbole. Ein kopiertes Geheimnis wird aus der Zwischenablage gelöscht, wenn der Countdown abläuft, auch wenn seitdem etwas anderes kopiert wurde (azul kann die Zwischenablage außerhalb des Einfügens nicht lesen).
 azpasswordmanager-key-derivation = Schlüsselableitung
 azpasswordmanager-kdf-value =
@@ -329,9 +329,9 @@ azpasswordmanager-new-password = Neues Passwort
 azpasswordmanager-new-master-password = Neues Master-Passwort
 azpasswordmanager-change-password = Master-Passwort ändern
 azpasswordmanager-change-note = Der Tresorschlüssel bleibt derselbe: Ein Gerät, das den Tresor biometrisch entsperrt, tut das weiterhin. Die Datei vor jedem Speichern wird in keys/backups/ aufbewahrt.
-azpasswordmanager-change-locked = Entsperre einen Tresor, um seine Datei zu sehen und sein Master-Passwort zu ändern.
+azpasswordmanager-change-locked = Entsperren Sie einen Tresor, um seine Datei zu sehen und sein Master-Passwort zu ändern.
 azpasswordmanager-import-note = Import: CSV-Exporte von Chrome, Edge, Firefox, Safari, Bitwarden, 1Password, KeePassXC und LastPass sowie der unverschlüsselte JSON-Export von Bitwarden („Importieren“ in der Symbolleiste). OpenPGP-Schlüssel folgen später.
-azpasswordmanager-wait-for-save = Warte, bis das laufende Speichern fertig ist, und versuche es dann noch einmal.
+azpasswordmanager-wait-for-save = Warten Sie, bis das laufende Speichern fertig ist, und versuchen Sie es dann noch einmal.
 azpasswordmanager-changing-password = Das Master-Passwort wird geändert…
 azpasswordmanager-never = Nie
 azpasswordmanager-seconds =
@@ -376,7 +376,7 @@ azpasswordmanager-not-vaults =
     }
 azpasswordmanager-password-changed = Das Master-Passwort ist geändert.
 azpasswordmanager-written-to = Geschrieben nach { $path }
-azpasswordmanager-key-stale = Der auf diesem Gerät aufbewahrte Schlüssel öffnet diesen Tresor nicht mehr. Entsperre ihn mit dem Master-Passwort.
+azpasswordmanager-key-stale = Der auf diesem Gerät aufbewahrte Schlüssel öffnet diesen Tresor nicht mehr. Entsperren Sie ihn mit dem Master-Passwort.
 azpasswordmanager-not-saved = Nicht gespeichert: { $why }
 azpasswordmanager-password-not-changed = Das Passwort wurde nicht geändert: { $why }
 azpasswordmanager-create-failed = Der Tresor konnte nicht angelegt werden: { $why }
@@ -386,12 +386,12 @@ azpasswordmanager-saving-then-locking = Wird gespeichert, dann gesperrt…
 azpasswordmanager-copied = { $label } kopiert
 azpasswordmanager-copied-clears = { $label } kopiert; die Zwischenablage wird in { $seconds } s geleert
 azpasswordmanager-clipboard-cleared = Die Zwischenablage ist geleert.
-azpasswordmanager-keyring-busy = Der Schlüsselbund des Systems antwortet noch; versuche es gleich noch einmal.
+azpasswordmanager-keyring-busy = Der Schlüsselbund des Systems antwortet noch; versuchen Sie es gleich noch einmal.
 azpasswordmanager-biometric-reason = Den Tresor „{ $name }“ entsperren
 azpasswordmanager-biometric-store-reason = Das Entsperren dieses Tresors mit diesem Gerät einschalten
 azpasswordmanager-use-password = Das Passwort verwenden
-azpasswordmanager-waiting-keyring = Warte auf den Schlüsselbund des Systems…
-azpasswordmanager-no-device-key = Auf diesem Gerät ist noch kein Schlüssel für diesen Tresor gespeichert. Entsperre ihn mit dem Master-Passwort und aktiviere die Geräteentsperrung in den Einstellungen.
+azpasswordmanager-waiting-keyring = Warten auf den Schlüsselbund des Systems…
+azpasswordmanager-no-device-key = Auf diesem Gerät ist noch kein Schlüssel für diesen Tresor gespeichert. Entsperren Sie ihn mit dem Master-Passwort und aktivieren Sie die Geräteentsperrung in den Einstellungen.
 azpasswordmanager-keyring-not-found = kein Schlüssel für diesen Tresor im Schlüsselbund
 azpasswordmanager-keyring-denied = die Abfrage wurde abgebrochen oder abgelehnt
 azpasswordmanager-keyring-unavailable = es ist kein Schlüsselbund des Systems verfügbar
@@ -399,12 +399,12 @@ azpasswordmanager-keyring-error = der Schlüsselbund hat einen Fehler gemeldet
 azpasswordmanager-device-unlock-keyring-on = Dieses Gerät entsperrt den Tresor jetzt mit dem Schlüsselbund des Systems.
 azpasswordmanager-device-unlock-biometric-on = Dieses Gerät entsperrt den Tresor jetzt biometrisch.
 azpasswordmanager-device-unlock-not-on = Die Geräteentsperrung ist nicht eingeschaltet: { $why }.
-azpasswordmanager-keyring-not-a-key = Der Eintrag im Schlüsselbund ist kein Tresorschlüssel. Entsperre mit dem Master-Passwort.
-azpasswordmanager-device-key-gone = Dieses Gerät bewahrt den Schlüssel dieses Tresors nicht mehr auf. Entsperre ihn mit dem Master-Passwort.
+azpasswordmanager-keyring-not-a-key = Der Eintrag im Schlüsselbund ist kein Tresorschlüssel. Entsperren Sie mit dem Master-Passwort.
+azpasswordmanager-device-key-gone = Dieses Gerät bewahrt den Schlüssel dieses Tresors nicht mehr auf. Entsperren Sie ihn mit dem Master-Passwort.
 azpasswordmanager-device-unlock-failed = Die Geräteentsperrung hat nicht geklappt: { $why }.
 azpasswordmanager-device-unlock-off = Dieses Gerät entsperrt den Tresor nicht mehr ohne sein Passwort.
-azpasswordmanager-biometric-cancelled = Abgebrochen: Entsperre mit dem Master-Passwort.
-azpasswordmanager-biometric-failed = Die biometrische Prüfung ist fehlgeschlagen: Entsperre mit dem Master-Passwort.
+azpasswordmanager-biometric-cancelled = Abgebrochen: Entsperren Sie mit dem Master-Passwort.
+azpasswordmanager-biometric-failed = Die biometrische Prüfung ist fehlgeschlagen: Entsperren Sie mit dem Master-Passwort.
 azpasswordmanager-saving-before-closing = Wird vor dem Schließen gespeichert…
-azpasswordmanager-vault-upgraded = Der Tresor nutzt jetzt eine verschlüsselte Datenbankdatei. Die vorherige Datei bleibt mit der Endung .bak daneben liegen, bis du sie löschst.
+azpasswordmanager-vault-upgraded = Der Tresor nutzt jetzt eine verschlüsselte Datenbankdatei. Die vorherige Datei bleibt mit der Endung .bak daneben liegen, bis Sie sie löschen.
 azpasswordmanager-merged-copy = Änderungen eines anderen Geräts wurden in diesen Tresor übernommen.
