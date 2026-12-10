@@ -43,6 +43,8 @@ mod db_tests;
 #[cfg(test)]
 mod export_tests;
 #[cfg(test)]
+mod golden_gen_tests;
+#[cfg(test)]
 mod file_tests;
 #[cfg(test)]
 mod hostile_tests;
