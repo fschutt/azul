@@ -36,13 +36,7 @@
     "files": {}
   },
   "azul-storage": {
-    "total": {
-      "expect": 2
-    },
-    "files": {
-      "meta/seal.rs": {
-        "expect": 2
-      }
-    }
+    "total": {},
+    "files": {}
   }
 }
