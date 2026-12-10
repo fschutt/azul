@@ -16,6 +16,7 @@ members = [
     "examples/azul-chat", # AzChat: the team chat of the Azlin apps (channels, direct messages, groups; sealed rooms over the meeting service; backup into the team drive)
     "examples/azul-chat-core", # azul-chat-core: AzChat's model without azul types (the fold of a conversation, the sealed store, the drive backup, the directory seam); plain Rust
     "examples/azul-room-core", # azul-room-core: the sealed rooms AzMeet and AzChat share (identity, room keys, the room state machine, the peer records), plain Rust
+    "examples/azul-room-wasm", # azul-room-wasm: the signature half of the AzMeet room Worker as a wasm32 module (suite 3 signature sets: Ed25519 and ML-DSA-87); imports nothing, draws no random bytes
     "examples/azul-calendar", # AzCalendar test app: week view, event files, mints AzMeet links
     "examples/azul-calendar-core", # azul-calendar-core: AzCalendar's events without azul types (event files, calendars, iCalendar), shared with the Azlin Bridge's CalDAV
     "examples/azul-office-core", # azul-office-core: the file formats of AzWriter, AzSheets and AzShow without azul types (OOXML package limits, the report of what is not kept, Word documents read and written)
