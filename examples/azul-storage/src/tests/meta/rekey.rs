@@ -13,14 +13,19 @@ use crate::{
 
 const DRIVE: &str = "d_rekey";
 
-/// The key id an object of the repository is sealed with (the drive key's sealer writes
-/// `"AZM1" | key id | ...`; a pack starts with its first sealed chunk).
+/// The key id an object of the repository is sealed with. The drive key's sealer writes the AZX
+/// header (`"AZX" | kind 4 | version | suite | key id | ...`, the id at 7..23). An object of the
+/// form before it starts `"AZM1" | key id | ...`. A pack starts with its first sealed chunk.
 fn sealed_by(bytes: &[u8]) -> Option<[u8; 16]> {
-    if bytes.len() < 20 || &bytes[..4] != b"AZM1" {
+    let at = if bytes.starts_with(b"AZX\x04") && bytes.len() >= 23 {
+        7
+    } else if bytes.starts_with(b"AZM1") && bytes.len() >= 20 {
+        4
+    } else {
         return None;
-    }
+    };
     let mut id = [0u8; 16];
-    id.copy_from_slice(&bytes[4..20]);
+    id.copy_from_slice(&bytes[at..at + 16]);
     Some(id)
 }
 

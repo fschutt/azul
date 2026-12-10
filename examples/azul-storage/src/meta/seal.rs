@@ -227,18 +227,25 @@ impl Sealer for TestSealer {
 ///   repository names", drive key)`; the drive key itself seals and hashes nothing.
 /// - **Nonce:** 24 bytes from the OS random source for every [`Sealer::seal`] (192 bits:
 ///   random nonces never meet in practice), stored in the object.
-/// - **Associated data:** `"AZM1 sealed metadata v1" || key id || context`: the object's bucket
-///   key (the context) and the drive key's id are bound to the ciphertext.
-/// - **Object:** `"AZM1" | key id (16) | nonce (24) | ciphertext | tag (16)`. An object sealed
-///   under another drive key (one from before a rotation) is refused by its key id before
-///   anything is decrypted. During a rotation's window, [`KeyWindow`] opens the objects of
-///   the key before it as well.
+/// - **Associated data:** `"AZM1 sealed metadata v2" || the 24 header bytes || context`: the
+///   object's bucket key (the context) and the header, which holds the drive key's id, are bound
+///   to the ciphertext.
+/// - **Object:** the 24-byte AZX header (kind Pack, suite 3, the drive key's id), the nonce (24)
+///   and the ciphertext with its tag (16). An object sealed under another drive key (one from
+///   before a rotation) is refused by its key id before anything is decrypted. During a rotation's
+///   window, [`KeyWindow`] opens the objects of the key before it as well.
+/// - **The form before the header** (read, never written): `"AZM1" | key id (16) | nonce (24) |
+///   ciphertext | tag (16)`, with the associated data `"AZM1 sealed metadata v1" || key id ||
+///   context`. The new form is 4 bytes longer.
 /// - **Names:** `BLAKE3 keyed_hash(names, data)`.
 #[cfg(feature = "encryption")]
 mod drive_key {
     use azul_crypto::{
         aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
+        header::{Header as AzxHeader, Kind as AzxKind, HEADER_BYTES as AZX_LEN},
         kdf::blake3_keyed,
+        registry::SUITE_STRONG_1024,
+        KeyId as AzxKeyId,
     };
 
     use super::{SealError, Sealer};
@@ -246,10 +253,20 @@ mod drive_key {
 
     const SEAL_CONTEXT: &str = "Azlin 2026-10-10 drive key: metadata repository sealing";
     const NAME_CONTEXT: &str = "Azlin 2026-10-10 drive key: metadata repository names";
+    /// What an object of the old form starts with.
     const MAGIC: &[u8; 4] = b"AZM1";
+    /// What an object of the new form starts with: `AZX` and the kind Pack.
+    const AXZ_START: &[u8; 4] = b"AZX\x04";
+    /// The format version in the AZX header.
+    const AXZ_VERSION: u8 = 1;
     const AAD_LABEL: &[u8] = b"AZM1 sealed metadata v1";
-    /// Magic, key id, nonce.
+    const AXZ_AAD_LABEL: &[u8] = b"AZM1 sealed metadata v2";
+    /// Old form: magic, key id, nonce.
     const HEAD: usize = 4 + KEY_ID_LEN + NONCE_LEN;
+    /// New form: the AZX header, the nonce.
+    const AXZ_HEAD: usize = AZX_LEN + NONCE_LEN;
+    /// Where the key id sits in the AZX header.
+    const AXZ_KEY_ID_AT: usize = 7;
 
     fn aad(key_id: &[u8], context: &[u8]) -> Vec<u8> {
         let mut aad = Vec::with_capacity(AAD_LABEL.len() + key_id.len() + context.len());
@@ -259,38 +276,120 @@ mod drive_key {
         aad
     }
 
+    /// The associated data of an object with the AZX header.
+    fn axz_aad(header: &[u8], context: &[u8]) -> Vec<u8> {
+        let mut aad = Vec::with_capacity(AXZ_AAD_LABEL.len() + header.len() + context.len());
+        aad.extend_from_slice(AXZ_AAD_LABEL);
+        aad.extend_from_slice(header);
+        aad.extend_from_slice(context);
+        aad
+    }
+
+    /// The id of the drive key that sealed `sealed`, of either form. `None` for bytes that are
+    /// neither.
+    fn sealed_key_id(sealed: &[u8]) -> Option<&[u8]> {
+        if sealed.starts_with(AXZ_START) {
+            sealed.get(AXZ_KEY_ID_AT..AXZ_KEY_ID_AT + KEY_ID_LEN)
+        } else if sealed.starts_with(MAGIC) {
+            sealed.get(4..4 + KEY_ID_LEN)
+        } else {
+            None
+        }
+    }
+
+    /// `plaintext` sealed for `context` under `key` with the nonce given. The caller never gives
+    /// one nonce twice under a key. [`Sealer::seal`] draws it at random. The tests that pin bytes
+    /// give it.
+    pub(crate) fn seal_with_nonce(
+        key: &DriveKey,
+        context: &[u8],
+        plaintext: &[u8],
+        nonce: &[u8; NONCE_LEN],
+    ) -> Result<Vec<u8>, SealError> {
+        let header = AzxHeader::new(AzxKind::Pack, AXZ_VERSION, SUITE_STRONG_1024, AzxKeyId(key.id().0)).to_bytes();
+        let sealing = key.derive(SEAL_CONTEXT);
+        let sealed = aead_seal_with_nonce(
+            AeadAlg::XChaCha20Poly1305,
+            &sealing[..],
+            nonce,
+            &axz_aad(&header, context),
+            plaintext,
+        )
+        .map_err(|_| SealError::new("the cipher refused to seal"))?;
+        let mut out = Vec::with_capacity(AXZ_HEAD + sealed.len());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(nonce);
+        out.extend_from_slice(&sealed);
+        Ok(out)
+    }
+
+    /// An object of the old form, for the tests of the reader. No program writes it.
+    #[cfg(test)]
+    pub(crate) fn seal_legacy(
+        key: &DriveKey,
+        context: &[u8],
+        plaintext: &[u8],
+        nonce: &[u8; NONCE_LEN],
+    ) -> Result<Vec<u8>, SealError> {
+        let id = key.id();
+        let sealing = key.derive(SEAL_CONTEXT);
+        let sealed = aead_seal_with_nonce(
+            AeadAlg::XChaCha20Poly1305,
+            &sealing[..],
+            nonce,
+            &aad(&id.0, context),
+            plaintext,
+        )
+        .map_err(|_| SealError::new("the cipher refused to seal"))?;
+        let mut out = Vec::with_capacity(HEAD + sealed.len());
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&id.0);
+        out.extend_from_slice(nonce);
+        out.extend_from_slice(&sealed);
+        Ok(out)
+    }
+
     impl Sealer for DriveKey {
         fn seal(&self, context: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, SealError> {
             let mut nonce = [0u8; NONCE_LEN];
             random_bytes(&mut nonce)
                 .map_err(|_| SealError::new("the system gave no random bytes"))?;
-            let id = self.id();
-            let key = self.derive(SEAL_CONTEXT);
-            let sealed = aead_seal_with_nonce(
-                AeadAlg::XChaCha20Poly1305,
-                &key[..],
-                &nonce,
-                &aad(&id.0, context),
-                plaintext,
-            )
-            .map_err(|_| SealError::new("the cipher refused to seal"))?;
-            let mut out = Vec::with_capacity(HEAD + sealed.len());
-            out.extend_from_slice(MAGIC);
-            out.extend_from_slice(&id.0);
-            out.extend_from_slice(&nonce);
-            out.extend_from_slice(&sealed);
-            Ok(out)
+            seal_with_nonce(self, context, plaintext, &nonce)
         }
 
         fn open(&self, context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, SealError> {
+            let id = self.id();
+            let key = self.derive(SEAL_CONTEXT);
+            if sealed.starts_with(AXZ_START) {
+                if sealed.len() < AXZ_HEAD + TAG_LEN {
+                    return Err(SealError::new("not a sealed metadata object"));
+                }
+                let (header, rest) = sealed.split_at(AZX_LEN);
+                let parsed = AzxHeader::from_bytes(header)
+                    .map_err(|e| SealError::new(format!("the header of a sealed metadata object: {e}")))?;
+                parsed
+                    .accepted(AzxKind::Pack, AXZ_VERSION, &[SUITE_STRONG_1024])
+                    .map_err(|e| SealError::new(format!("sealed metadata object: {e}")))?;
+                if parsed.key_id.0 != id.0 {
+                    return Err(SealError::of_another_key("sealed under another drive key"));
+                }
+                let (nonce, ciphertext) = rest.split_at(NONCE_LEN);
+                return aead_open_with_nonce(
+                    AeadAlg::XChaCha20Poly1305,
+                    &key[..],
+                    nonce,
+                    &axz_aad(header, context),
+                    ciphertext,
+                )
+                .map(|plain| plain.to_vec())
+                .map_err(|_| SealError::new("the object does not authenticate in this place"));
+            }
             if sealed.len() < HEAD + TAG_LEN || &sealed[..4] != MAGIC {
                 return Err(SealError::new("not a sealed metadata object"));
             }
-            let id = self.id();
             if sealed[4..4 + KEY_ID_LEN] != id.0 {
                 return Err(SealError::of_another_key("sealed under another drive key"));
             }
-            let key = self.derive(SEAL_CONTEXT);
             aead_open_with_nonce(
                 AeadAlg::XChaCha20Poly1305,
                 &key[..],
@@ -333,7 +432,7 @@ mod drive_key {
         }
 
         fn open(&self, context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, SealError> {
-            let sealed_by = sealed.get(4..4 + KEY_ID_LEN);
+            let sealed_by = sealed_key_id(sealed);
             match &self.previous {
                 Some(previous) if sealed_by == Some(&previous.id().0[..]) => {
                     previous.open(context, sealed)
@@ -350,3 +449,9 @@ mod drive_key {
 
 #[cfg(feature = "encryption")]
 pub use drive_key::KeyWindow;
+#[cfg(all(feature = "encryption", test))]
+pub(crate) use drive_key::{seal_legacy, seal_with_nonce};
+
+#[cfg(all(feature = "encryption", test))]
+#[path = "seal_axz_test.rs"]
+mod seal_axz_test;
