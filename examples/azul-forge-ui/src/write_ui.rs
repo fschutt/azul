@@ -17,7 +17,7 @@ use azul_appkit::{l10n::t, pieces};
 use azul_forge::{
     caps::{Capabilities, Capability},
     error::ForgeError,
-    model::{CheckState, ForgeKind, ItemState, MergeMethod, ReviewState},
+    model::{CheckState, ForgeKind, ItemKind, ItemState, MergeMethod, ReviewState},
     provider::Provider,
     write::{ItemEdit, MergeRequest, NewReview, Openness, Rerun},
 };
@@ -43,6 +43,31 @@ pub enum WriteOp {
     /// A review that asks for changes; the typed text is its reason.
     RequestChanges,
     Merge(MergeMethod),
+    /// Add the named label (the typed name) to the item.
+    AddLabel,
+    /// Take the named label off the item.
+    RemoveLabel,
+    /// Assign the named person (a login) to the item.
+    AddAssignee,
+    /// Take the named person off the item.
+    RemoveAssignee,
+    /// Ask the named person (a login) to review a pull request.
+    RequestReviewer,
+}
+
+impl WriteOp {
+    /// Whether the text of the operation is the name typed into the fields' box, not the comment.
+    #[must_use]
+    pub fn is_named(self) -> bool {
+        matches!(
+            self,
+            WriteOp::AddLabel
+                | WriteOp::RemoveLabel
+                | WriteOp::AddAssignee
+                | WriteOp::RemoveAssignee
+                | WriteOp::RequestReviewer
+        )
+    }
 }
 
 /// Which controls the page shows. All `false` is the safe default: no account, no controls.
@@ -58,6 +83,12 @@ pub struct Offers {
     pub squash: bool,
     /// Every job of a finished run again (GitHub).
     pub rerun_all: bool,
+    /// Labels can be added and taken off by name.
+    pub edit_labels: bool,
+    /// People can be assigned and unassigned by login.
+    pub edit_assignees: bool,
+    /// People can be asked for a review by login.
+    pub request_reviewers: bool,
     /// A new issue can be written from the list.
     pub create_issue: bool,
     /// A new pull request can be written from the list.
@@ -87,6 +118,9 @@ impl Offers {
             squash: caps.offers(Capability::MergeMethods),
             // GitLab can only retry what failed; it has no "all jobs again".
             rerun_all: caps.offers(Capability::RunsRerun) && forge == ForgeKind::Github,
+            edit_labels: caps.offers(Capability::Labels),
+            edit_assignees: caps.offers(Capability::IssuesWrite),
+            request_reviewers: caps.offers(Capability::RequestReviewers),
             create_issue: caps.offers(Capability::IssuesWrite),
             create_change: caps.offers(Capability::ChangesCreate),
             rerun_failed: caps.offers(Capability::RunsRerun),
@@ -110,6 +144,12 @@ impl Offers {
     #[must_use]
     pub fn any_run(&self) -> bool {
         self.rerun_all || self.rerun_failed || self.cancel
+    }
+
+    /// Whether the fields' box (labels, assignees, reviewers) shows for an item of `kind`.
+    #[must_use]
+    pub fn any_edit(&self, kind: ItemKind) -> bool {
+        self.edit_labels || self.edit_assignees || (self.request_reviewers && kind == ItemKind::Change)
     }
 }
 
@@ -216,10 +256,18 @@ pub struct WriteRequest {
 pub fn perform(provider: &mut dyn Provider, request: &WriteRequest) -> Result<(), ForgeError> {
     let repo = &request.page.repo;
     let (kind, number) = (request.page.kind, request.page.number);
+    // A label or an assignee is added to the list the host has now, not to the one the page showed.
+    let current = match request.op {
+        WriteOp::AddLabel | WriteOp::RemoveLabel | WriteOp::AddAssignee | WriteOp::RemoveAssignee => {
+            Some(provider.item(repo, kind, number)?)
+        }
+        _ => None,
+    };
     let Some(writer) = provider.writer() else {
         return Err(ForgeError::Limit(String::from("this connection cannot change anything")));
     };
     let state = |state| ItemEdit { state: Some(state), ..ItemEdit::default() };
+    let name = request.text.trim().to_string();
     match request.op {
         WriteOp::Comment => writer.comment(repo, kind, number, &request.text).map(|_| ()),
         WriteOp::Close => writer.edit_item(repo, kind, number, &state(Openness::Closed)).map(|_| ()),
@@ -240,6 +288,39 @@ pub fn perform(provider: &mut dyn Provider, request: &WriteRequest) -> Result<()
                 comments: Vec::new(),
             },
         ),
+        WriteOp::AddLabel | WriteOp::RemoveLabel => {
+            let mut labels: Vec<String> = current
+                .as_ref()
+                .map(|item| item.labels.iter().map(|l| l.name.clone()).collect())
+                .unwrap_or_default();
+            if request.op == WriteOp::AddLabel {
+                if !labels.contains(&name) {
+                    labels.push(name);
+                }
+            } else {
+                labels.retain(|have| *have != name);
+            }
+            writer
+                .edit_item(repo, kind, number, &ItemEdit { labels: Some(labels), ..ItemEdit::default() })
+                .map(|_| ())
+        }
+        WriteOp::AddAssignee | WriteOp::RemoveAssignee => {
+            let mut people: Vec<String> = current
+                .as_ref()
+                .map(|item| item.assignees.iter().map(|u| u.login.clone()).collect())
+                .unwrap_or_default();
+            if request.op == WriteOp::AddAssignee {
+                if !people.contains(&name) {
+                    people.push(name);
+                }
+            } else {
+                people.retain(|have| *have != name);
+            }
+            writer
+                .edit_item(repo, kind, number, &ItemEdit { assignees: Some(people), ..ItemEdit::default() })
+                .map(|_| ())
+        }
+        WriteOp::RequestReviewer => writer.request_reviewers(repo, number, &[name]),
         WriteOp::Merge(method) => writer
             .merge(
                 repo,
@@ -257,14 +338,15 @@ pub fn write_then_load(provider: &mut dyn Provider, request: &WriteRequest) -> P
     let outcome = perform(provider, request);
     let mut view = load_page(provider, &request.page);
     match outcome {
-        Ok(()) => view.draft = String::new(),
+        Ok(()) => {
+            view.draft = String::new();
+            view.name = String::new();
+        }
         Err(error) => {
             // The text a person wrote stays where it was typed.
-            view.draft = if matches!(request.op, WriteOp::Comment | WriteOp::RequestChanges) {
-                request.text.clone()
-            } else {
-                String::new()
-            };
+            let comment = matches!(request.op, WriteOp::Comment | WriteOp::RequestChanges);
+            view.draft = if comment { request.text.clone() } else { String::new() };
+            view.name = if request.op.is_named() { request.text.clone() } else { String::new() };
             view.error = Some(error);
         }
     }
@@ -281,7 +363,7 @@ pub(crate) extern "C" fn on_comment(mut data: RefAny, mut info: CallbackInfo, st
     keep
 }
 
-fn button(label_key: &str, kind: ButtonType, action: Action, bound: &Bound) -> Dom {
+pub(crate) fn button(label_key: &str, kind: ButtonType, action: Action, bound: &Bound) -> Dom {
     Button::with_type(AzString::from(t(label_key)), kind)
         .with_on_click(bound.data_for(action), on_click)
         .dom()
@@ -362,6 +444,36 @@ pub fn write_dom(view: &PageView, bound: &Bound) -> Option<Dom> {
             .with_css(format!("{} padding: 12px 16px; margin: 12px 0px;", card_css()))
             .with_children(DomVec::from_vec(rows)),
     )
+}
+
+/// The box under the fields of an item: one name or login, and what to do with it (a label, an
+/// assignee, a reviewer). A button the host's flags do not allow is not there.
+#[must_use]
+pub fn edit_dom(view: &PageView, bound: &Bound) -> Option<Dom> {
+    let offers = &view.offers;
+    view.item.as_ref().filter(|_| offers.any_edit(view.kind))?;
+    let mut buttons: Vec<Dom> = Vec::new();
+    if offers.edit_labels {
+        buttons.push(button("azforge-edit-add-label", ButtonType::Default, Action::Write(WriteOp::AddLabel), bound));
+        buttons.push(button("azforge-edit-remove-label", ButtonType::Default, Action::Write(WriteOp::RemoveLabel), bound));
+    }
+    if offers.edit_assignees {
+        buttons.push(button("azforge-edit-assign", ButtonType::Default, Action::Write(WriteOp::AddAssignee), bound));
+        buttons.push(button("azforge-edit-unassign", ButtonType::Default, Action::Write(WriteOp::RemoveAssignee), bound));
+    }
+    if offers.request_reviewers && view.kind == ItemKind::Change {
+        buttons.push(button("azforge-edit-review", ButtonType::Default, Action::Write(WriteOp::RequestReviewer), bound));
+    }
+    Some(pieces::column(
+        "margin-top: 18px;",
+        vec![
+            pieces::text(t("azforge-edit-heading")).with_css("font-weight: bold; font-size: 13px; display: block;"),
+            bound
+                .text_input_with(Field::Name, false, &t("azforge-edit-hint"), &view.name)
+                .with_css("margin-top: 6px;"),
+            pieces::flex_row("flex-wrap: wrap; margin-top: 8px;", buttons),
+        ],
+    ))
 }
 
 #[cfg(test)]

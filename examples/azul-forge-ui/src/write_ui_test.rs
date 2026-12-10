@@ -291,3 +291,105 @@ fn a_review_that_asks_for_changes_is_sent_with_the_typed_reason_and_kept_when_re
     assert!(view.error.is_some());
     assert_eq!(view.draft, "Please split this", "the reason stays in the field");
 }
+
+fn item_with(number: u64, labels: &str, assignees: &str) -> String {
+    format!(
+        r#"{{"number": {number}, "title": "Crash", "state": "open", "created_at": "2026-12-09T12:00:00Z",
+           "updated_at": "2026-12-09T12:00:00Z", "body": "", "user": {{"login": "ada", "id": 1}},
+           "labels": {labels}, "assignees": {assignees}}}"#
+    )
+}
+
+#[test]
+fn a_label_is_added_to_the_list_the_host_has_now_and_taken_off_by_name() {
+    let (mut p, api) = provider();
+    push(&api, 200, &item_with(12, r#"[{"name": "bug", "color": "d73a4a"}]"#, "[]"));
+    // The change, the item read back, then the page: its item and its conversation.
+    push(&api, 200, &item(12));
+    push(&api, 200, &item(12));
+    push(&api, 200, &item(12));
+    push(&api, 200, "[]");
+    let view = write_then_load(&mut p, &request(ItemKind::Issue, 12, WriteOp::AddLabel, " ui "));
+    assert!(view.error.is_none(), "{:?}", view.error);
+    assert_eq!(view.name, "", "a success empties the box");
+    let first = api.requests();
+    assert!(matches!(first[0].method, ApiMethod::Get), "the labels are read before they are changed");
+    assert_eq!(first[0].path, "repos/acme/payments-api/issues/12");
+    assert!(matches!(first[1].method, ApiMethod::Patch));
+    assert_eq!(body_text(&first[1]), r#"{"labels":["bug","ui"]}"#);
+
+    let (mut p, api) = provider();
+    push(&api, 200, &item_with(12, r#"[{"name": "bug"}, {"name": "ui"}]"#, "[]"));
+    push(&api, 200, &item(12));
+    push(&api, 200, &item(12));
+    push(&api, 200, "[]");
+    let _ = write_then_load(&mut p, &request(ItemKind::Issue, 12, WriteOp::RemoveLabel, "bug"));
+    assert_eq!(body_text(&api.requests()[1]), r#"{"labels":["ui"]}"#);
+}
+
+#[test]
+fn a_person_is_assigned_and_unassigned_by_login() {
+    let (mut p, api) = provider();
+    push(&api, 200, &item_with(12, "[]", r#"[{"login": "ada", "id": 1}]"#));
+    push(&api, 200, &item(12));
+    push(&api, 200, &item(12));
+    push(&api, 200, "[]");
+    let _ = write_then_load(&mut p, &request(ItemKind::Issue, 12, WriteOp::AddAssignee, "mia-k"));
+    assert_eq!(body_text(&api.requests()[1]), r#"{"assignees":["ada","mia-k"]}"#);
+
+    let (mut p, api) = provider();
+    push(&api, 200, &item_with(12, "[]", r#"[{"login": "ada", "id": 1}, {"login": "mia-k", "id": 2}]"#));
+    push(&api, 200, &item(12));
+    push(&api, 200, &item(12));
+    push(&api, 200, "[]");
+    let _ = write_then_load(&mut p, &request(ItemKind::Issue, 12, WriteOp::RemoveAssignee, "ada"));
+    assert_eq!(body_text(&api.requests()[1]), r#"{"assignees":["mia-k"]}"#);
+}
+
+#[test]
+fn a_reviewer_is_asked_for_and_a_refused_name_stays_in_the_box() {
+    let (mut p, api) = provider();
+    push(&api, 201, r#"{"number": 7}"#);
+    let _ = write_then_load(&mut p, &request(ItemKind::Change, 7, WriteOp::RequestReviewer, "ada"));
+    let first = &api.requests()[0];
+    assert_eq!(first.path, "repos/acme/payments-api/pulls/7/requested_reviewers");
+    assert_eq!(body_text(first), r#"{"reviewers":["ada"]}"#);
+
+    let (mut p, api) = provider();
+    push(&api, 422, r#"{"message": "Review cannot be requested from pull request author."}"#);
+    push(&api, 200, &item(7));
+    push(&api, 200, "[]");
+    let view = write_then_load(&mut p, &request(ItemKind::Change, 7, WriteOp::RequestReviewer, "ada"));
+    assert!(view.error.is_some());
+    assert_eq!(view.name, "ada");
+    assert_eq!(view.draft, "");
+}
+
+#[test]
+fn the_fields_box_follows_the_hosts_flags_and_the_kind_of_item() {
+    let github = Offers::of(ForgeKind::Github, &live(), true);
+    assert!(github.edit_labels && github.edit_assignees && github.request_reviewers && github.create_issue);
+    assert!(github.any_edit(ItemKind::Issue) && github.any_edit(ItemKind::Change));
+    let only_reviews = Offers { request_reviewers: true, ..Offers::default() };
+    assert!(only_reviews.any_edit(ItemKind::Change));
+    assert!(!only_reviews.any_edit(ItemKind::Issue), "an issue has no reviewers");
+    assert!(!Offers::default().any_edit(ItemKind::Change));
+    let public = Source::Public { host: String::from("github.com"), quota: None };
+    assert!(!Offers::of(ForgeKind::Github, &public, true).any_edit(ItemKind::Change));
+}
+
+#[test]
+fn which_operations_take_the_typed_name() {
+    for op in [
+        WriteOp::AddLabel,
+        WriteOp::RemoveLabel,
+        WriteOp::AddAssignee,
+        WriteOp::RemoveAssignee,
+        WriteOp::RequestReviewer,
+    ] {
+        assert!(op.is_named(), "{op:?}");
+    }
+    for op in [WriteOp::Comment, WriteOp::Close, WriteOp::Approve, WriteOp::Merge(MergeMethod::Merge)] {
+        assert!(!op.is_named(), "{op:?}");
+    }
+}

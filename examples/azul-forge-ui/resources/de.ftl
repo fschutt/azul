@@ -568,3 +568,12 @@ azforge-compose-draft-off = Als Entwurf: nein
 azforge-compose-draft-on = Als Entwurf: ja
 azforge-compose-cancel = Abbrechen
 azforge-compose-busy = Wird erstellt ...
+
+## Das Feld unter den Eigenschaften eines Eintrags (Labels, Zuständige, Reviewer)
+azforge-edit-heading = Eigenschaften ändern
+azforge-edit-hint = Name des Labels oder Login
+azforge-edit-add-label = Label hinzufügen
+azforge-edit-remove-label = Label entfernen
+azforge-edit-assign = Zuweisen
+azforge-edit-unassign = Zuweisung entfernen
+azforge-edit-review = Review anfordern
