@@ -2052,6 +2052,12 @@ fn scroll_shift_region_impl(
     if px_dx == 0 && px_dy == 0 {
         return Vec::new();
     }
+    // BISECT-TEMP: what a scroll frame moves (AZ_SCROLL_DEBUG=1).
+    if std::env::var_os("AZ_SCROLL_DEBUG").is_some() {
+        eprintln!(
+            "[scroll] shift clip={clip_bounds:?} delta={delta:?} new_offset={new_offset:?} px=({px_dx},{px_dy}) dpi={dpi_factor}"
+        );
+    }
 
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
@@ -3044,10 +3050,49 @@ fn gpu_value_damage_of(
                             new_opacities.get(&k.id).copied(),
                         )
                 });
-                if thumb_moved || faded {
-                    // The whole bar bounds cover the thumb's old AND new
-                    // position — precise and cheap.
+                if faded {
+                    // Every colour of the bar fades: the whole bar, which covers the thumb's
+                    // old AND new position.
                     both(&mut out, moved_by(info.bounds.0, scrolled), &frames_old, &frames_new);
+                } else if thumb_moved {
+                    // The thumb alone moved: the track and the buttons are the pixels they
+                    // were. What the two thumbs do not share is repainted (the bar is drawn
+                    // under it there), with the corner arcs and the fringe of the edge.
+                    let painted = |transforms: &HashMap<usize, azul_core::transform::ComputedTransform3D>| {
+                        let matrix = info
+                            .thumb_transform_key
+                            .and_then(|key| transforms.get(&key.id))
+                            .copied()
+                            .unwrap_or(info.thumb_initial_transform);
+                        let t = *info.thumb_bounds.inner();
+                        LogicalRect {
+                            origin: LogicalPosition {
+                                x: t.origin.x + matrix.m[3][0],
+                                y: t.origin.y + matrix.m[3][1],
+                            },
+                            size: t.size,
+                        }
+                    };
+                    let (was, is) = (painted(old_transforms), painted(new_transforms));
+                    let reach = radii_of(&info.thumb_border_radius)
+                        .iter()
+                        .fold(0.0f32, |most, r| most.max(r.0).max(r.1))
+                        + 2.0;
+                    let mut pieces = rect_minus(was, is);
+                    pieces.extend(rect_minus(is, was));
+                    for piece in pieces {
+                        let piece = LogicalRect {
+                            origin: LogicalPosition {
+                                x: piece.origin.x - reach,
+                                y: piece.origin.y - reach,
+                            },
+                            size: LogicalSize {
+                                width: piece.size.width + 2.0 * reach,
+                                height: piece.size.height + 2.0 * reach,
+                            },
+                        };
+                        both(&mut out, moved_by(piece, scrolled), &frames_old, &frames_new);
+                    }
                 }
             }
             DisplayListItem::PushOpacity {
@@ -13276,8 +13321,9 @@ mod autotest_generated {
         );
     }
 
-    /// The fallback maps the changed window through the scroll stack, and
-    /// keeps the full-repaint bail when the offsets themselves changed.
+    /// The fallback maps the changed window through the scroll stack, and a frame whose offset
+    /// changed with the structure is in the changed window: its items are damaged where they were
+    /// and where they are, no full repaint.
     #[test]
     fn windowed_damage_respects_scroll_offsets() {
         let red = ColorU {
@@ -13308,10 +13354,12 @@ mod autotest_generated {
 
         let mut moved = ScrollOffsetMap::new();
         moved.insert(1, (0.0, 40.0));
-        assert!(
-            compute_display_list_damage(&old, &new, &off, &moved).is_none(),
-            "a structural change WHILE the offsets changed keeps the full-repaint bail"
-        );
+        let damage = compute_display_list_damage(&old, &new, &off, &moved)
+            .expect("a structural change while the offsets changed is damaged item by item");
+        let at = |y: f32| damage.iter().any(|r| r.origin.y <= y && y <= r.origin.y + r.size.height);
+        assert!(at(15.0), "the first bar where it was (100 - 90): {damage:?}");
+        assert!(at(65.0), "the first bar where it is (100 - 40): {damage:?}");
+        assert!(at(77.0), "the bar that was added (112 - 40): {damage:?}");
     }
 
     // ===================== nested scroll-frame compositing ===================

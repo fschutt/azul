@@ -2,7 +2,7 @@
   "_source_hash": "dd3859248892a3ef",
   "_source": "[resize/damage] window starts at 400x300 with a sticky header above a scrolling body and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_width_grow_bounded_damage_sticky_header_scroll_body_dd385924",
-  "description": "Mount a sticky header above a scrolling body at 400x300, grow only the width to 1200x300 via a resize event, assert at least one layout pass and one DOM regeneration happen and that the repaint damage is a bounded patch rather than a full-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Mount a sticky header above a scrolling body at 400x300, grow only the width to 1200x300 via a resize event, assert at least one layout pass and one DOM regeneration happen and that the repaint damage is a bounded patch rather than a full-window redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -88,6 +88,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.7
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -1155,6 +1155,7 @@ mod a_scrollbar_whose_thumb_changed {
     use azul_core::{
         dom::{DomId, NodeId, ScrollbarOrientation},
         hit_test::ScrollbarHitId,
+        resources::TransformKey,
         transform::ComputedTransform3D,
     };
     use azul_css::props::{basic::color::ColorU, style::scrollbar::ScrollbarVisibilityMode};
@@ -1262,6 +1263,32 @@ mod a_scrollbar_whose_thumb_changed {
             DisplayListItem::ScrollBarStyled { info } => *info,
             other => panic!("a bar: {other:?}"),
         }
+    }
+
+    /// A thumb that a GPU transform value moved (a wheel scroll, a drag of the thumb) is damaged
+    /// where it was and where it is: not the whole bar, whose track is the pixels it was.
+    #[test]
+    fn a_thumb_moved_by_its_value_is_damaged_where_it_was_and_where_it_is() {
+        let mut item = bar(rect(180.0, 20.0, 12.0, 60.0), 0.0);
+        if let DisplayListItem::ScrollBarStyled { info } = &mut item {
+            info.thumb_transform_key = Some(TransformKey { id: 7 });
+        }
+        let list = DisplayList { items: vec![item], ..Default::default() };
+        let down = |dy: f32| {
+            let mut matrix = ComputedTransform3D::IDENTITY;
+            matrix.m[3][1] = dy;
+            matrix
+        };
+        let old: HashMap<usize, ComputedTransform3D> = HashMap::from([(7, down(0.0))]);
+        let new: HashMap<usize, ComputedTransform3D> = HashMap::from([(7, down(20.0))]);
+        let none = HashMap::new();
+        let damage = gpu_value_damage(&list, &old, &none, &new, &none, &ScrollOffsetMap::new());
+        assert!(!damage.needs_full);
+        // The thumb stood at 20..80 and stands at 40..100.
+        assert!(touches(&damage.rects, rect(180.0, 20.0, 12.0, 10.0)), "{:?}", damage.rects);
+        assert!(touches(&damage.rects, rect(180.0, 90.0, 12.0, 10.0)), "{:?}", damage.rects);
+        assert!(!touches(&damage.rects, rect(180.0, 60.0, 12.0, 10.0)), "both thumbs: {:?}", damage.rects);
+        assert!(!touches(&damage.rects, rect(180.0, 150.0, 12.0, 40.0)), "track: {:?}", damage.rects);
     }
 
     /// A fade that moves the opacity by less than a step of the 8-bit alpha paints the pixels it

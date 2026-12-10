@@ -1265,6 +1265,14 @@ impl ScrollManager {
                 .or_else(handed_over),
             _ => handed_over(),
         };
+        // BISECT-TEMP: which box a wheel input goes to (AZ_SCROLL_DEBUG=1).
+        if std::env::var_os("AZ_SCROLL_DEBUG").is_some() {
+            eprintln!(
+                "[scroll] {source:?} continues={continues} chain={:?} scrollable={:?} -> {target:?}",
+                latch.chain,
+                latch.chain.iter().map(|&(d, n)| self.is_node_scrollable(d, n)).collect::<Vec<_>>()
+            );
+        }
         if let Some(latch) = self.gesture_latch.as_mut() {
             if target.is_some() {
                 latch.target = target;
