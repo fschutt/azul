@@ -328,6 +328,31 @@ mod tests {
         assert!(format!("{broken:?}").contains("trusted root 0"), "{broken:?}");
     }
 
+    /// The agent keeps one TLS configuration and the group each host took: a host that knows
+    /// `X25519MLKEM768` only is sent a `HelloRetryRequest` by the first request, and the next
+    /// requests (each with its own key, so none comes from the cache) start with that group.
+    #[test]
+    fn a_second_request_starts_with_the_group_the_first_one_ended_with() {
+        use azul_core::tls_testing::{serve_tls_group_only, TestCa};
+        const X25519_MLKEM768: u16 = 0x11EC;
+        let ca = TestCa::new("azul test root memory");
+        let (port, _seen, group, retried) =
+            serve_tls_group_only(ca.server_for_loopback(), X25519_MLKEM768);
+        let url = format!("https://127.0.0.1:{port}/route");
+        let fetcher = Fetcher::new(AGENT, Duration::ZERO, Arc::new(ResponseCache::in_memory(8)))
+            .trusting(&[ca.cert_pem.clone()]);
+        for round in 0..3 {
+            let key = format!("memory-{round}");
+            let answer = fetcher
+                .fetch(&get(&url, &[]), &key, 60, &mut || false)
+                .expect("the host answers")
+                .expect("not stopped");
+            assert_eq!(answer.body, "ok");
+            assert_eq!(group.recv().expect("group"), X25519_MLKEM768, "round {round}");
+            assert_eq!(retried.recv().expect("retry"), round == 0, "round {round}");
+        }
+    }
+
     #[test]
     fn a_fresh_answer_is_given_from_the_cache_without_a_request() {
         let server = Server::start(|_| (200, vec![], "{\"n\":1}".to_string()));

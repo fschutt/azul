@@ -73,10 +73,16 @@ impl Default for UreqPinger {
 impl UreqPinger {
     #[must_use]
     pub fn new() -> UreqPinger {
+        UreqPinger::with_root_certs(ureq::tls::RootCerts::WebPki)
+    }
+
+    /// A pinger that trusts `roots` (a test's throw-away root, or the Mozilla roots).
+    #[must_use]
+    pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqPinger {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
-            .root_certs(ureq::tls::RootCerts::WebPki)
+            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
+            .root_certs(roots)
             .build();
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
@@ -84,9 +90,13 @@ impl UreqPinger {
             .max_redirects(0)
             .timeout_global(Some(TIMEOUT))
             .build();
-        UreqPinger {
-            agent: ureq::Agent::new_with_config(config),
-        }
+        // One TLS configuration for the agent, and the group each host took.
+        let agent = ureq::Agent::with_parts(
+            config,
+            rustls_rustcrypto::ureq_connector::connector(crate::transport::TLS_MEMORY_HOSTS),
+            ureq::unversioned::resolver::DefaultResolver::default(),
+        );
+        UreqPinger { agent }
     }
 }
 
