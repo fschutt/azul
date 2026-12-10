@@ -439,7 +439,10 @@ impl ZipFile {
 
         // Set archive comment
         if !config.comment.is_empty() {
-            writer.set_comment(config.comment.clone());
+            // zip 9 answers a comment the archive format cannot hold (over 65535 bytes) with an error.
+            writer
+                .set_comment(config.comment.clone())
+                .map_err(|e| ZipWriteError::IoError(e.to_string()))?;
         }
 
         let compression = match config.compression_method {

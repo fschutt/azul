@@ -54,14 +54,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "compiles bundled libaegis C with cc; on wasm32 links a prebuilt static lib shipped in the crate"
-reviewed = ["0.9.15:dc8628ecad50deff381612634ab72829846cff83cfe7aef47aa0712b0034b44b"]
+reviewed = ["0.9.22:61ebb28ab55933fa0d624fe5c0123c752ac0583e7c75a1242b83c0f5bc180bc5"]
 
 [crate."aes"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.8.4:1c1ba70c19aed36470ee2c2a4f21637737e6afe73f363349349b444c99d0467c", "0.9.3:c941426454920f24902baa5e471f096a181133a8e24cb7804ccfb549530cbf0c"]
+reviewed = ["0.8.4:1c1ba70c19aed36470ee2c2a4f21637737e6afe73f363349349b444c99d0467c", "0.9.4:b3782a7be66fa29da34f65189e4257b2df1b827f9218b42aede0e4ed2cfdb05e"]
 
 [crate."aho-corasick"]  # build-dependency
 allow = true
@@ -89,7 +89,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.21:20115ebd0952f395364aa8f6ab236d3469d688f6cf8e3b4b0e17ef1a2b0c102a", "0.3.1:7b6405fcb90412693fe6bf7035e137cdf695fd5ee9ddc5abee5e95f042037ecc", "0.4.0:798338741fae821c2ea79be1a7172d6dd76e4aa2836016fc70c6f2065775a5bb"]
+reviewed = ["0.2.22:17c54f2c86ae2c82a314e895186738e835b3ac6f33ba67f4ad4f486c9fa4a285", "0.4.0:798338741fae821c2ea79be1a7172d6dd76e4aa2836016fc70c6f2065775a5bb"]
 
 [crate."alsa-sys"]  # build-script
 allow = true
@@ -110,7 +110,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc version and trial-compiles src/nightly.rs in OUT_DIR to detect unstable Error APIs"
-reviewed = ["1.0.104:f9c1c73d31cfb9e0cde53cbd412e382191a6f789cf609a9f1226ced0ce466903"]
+reviewed = ["1.0.105:f9c1c73d31cfb9e0cde53cbd412e382191a6f789cf609a9f1226ced0ce466903"]
 
 [crate."aristo-macros"]  # proc-macro
 allow = true
@@ -138,7 +138,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro rewriting async fns to box the recursive future"
-reviewed = ["1.1.1:de0745e78869c1c39d5a4c2c3208f3ebe32c41d09ffa38fe3538227580c6b46c"]
+reviewed = ["1.2.0:b4d4b97d0eaaf0f5330bd293be07ed13449c62a3c7acaff0589dd369f5dd53a0"]
 
 [crate."async-trait"]  # proc-macro
 allow = true
@@ -173,7 +173,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.21.7:2109ba5488a56d6081f10cc21541a3af3b9b2b69ea56ef584b5470bc9ea321e5", "0.22.1:0e7a298ec20e330e7116817be73d15d6bc08cb81e7c1c24b20f5e350961a828f", "0.23.1:e75fd75f5a4f7f00088fda4bb1cd642c6610e3f101121cd2c5f8c1b7e93bf77b"]
+reviewed = ["0.22.1:0e7a298ec20e330e7116817be73d15d6bc08cb81e7c1c24b20f5e350961a828f", "0.23.1:e75fd75f5a4f7f00088fda4bb1cd642c6610e3f101121cd2c5f8c1b7e93bf77b"]
 
 [crate."base64ct"]  # build-dependency
 allow = true
@@ -187,7 +187,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "writes DEFAULT_PRECISION/rounding-mode consts into OUT_DIR from RUST_BIGDECIMAL_* env plus autocfg rustc-version probes"
-reviewed = ["0.4.10:ec243e782247fb58dc7fe9c04cec9913aa3998478e8900ca6a30d37662e0d392"]
+reviewed = ["0.4.11:ec243e782247fb58dc7fe9c04cec9913aa3998478e8900ca6a30d37662e0d392"]
 
 [crate."bincode"]  # build-dependency
 allow = true
@@ -222,7 +222,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.3.2:1706f2776186948decb0be83392e285aeac9908f6aa203a5882dde5a6d374626", "2.13.1:9fa8d59551a45043d25683862db0ad9c7df1fb04ad6d8d7e6aaa240422e60826"]
+reviewed = ["1.3.2:1706f2776186948decb0be83392e285aeac9908f6aa203a5882dde5a6d374626", "2.13.2:aca24b633230e9f798e9f0b2898ff97a58641d1c0b764e87c8de89b6abeb177b"]
 
 [crate."blake3"]  # build-script
 allow = true
@@ -250,7 +250,21 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc-macro for bon's builder derives (tantivy); pure syn/quote expansion, include_str of its README only, no file, env, process or network use"
-reviewed = ["3.10.1:507f43d4d38b40a3006ffc5b5895f2c13725b473f963ee6c47cadb1d828773c7"]
+reviewed = ["3.10.3:300823c9d1f418ca5f51211f017b04e62c7ecdd07f83147c07a7a45e3ca05d9e"]
+
+[crate."borsh"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs defines one cfg alias (hash_collections) with cfg_aliases from the enabled features; it reads nothing else and runs nothing"
+reviewed = ["1.8.1:d1acb5bd25ed9a984e726d24f90c4c56d848ab0caf91248d171ed502118e20d5"]
+
+[crate."borsh-derive"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derive macro: expands the BorshSerialize, BorshDeserialize and BorshSchema derives with syn and quote; its own code does no file, network or process access"
+reviewed = ["1.8.1:6b08a94dd9ca1be67c0ee29c89a4a0364b185408b02db35e38bb07f34c32717d"]
 
 [crate."branches"]  # build-script
 allow = true
@@ -273,12 +287,19 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["5.0.3:db0f36ebd02bd0578b8d2a87e5e7362eff58618f04bff887afa8bb109bac5d0a"]
 
+[crate."bstr"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["1.14.0:fbe284fd010d74248162bb30cf902a9584fa70c6770d323497a23be1cedb2210"]
+
 [crate."bumpalo"]  # build-dependency
 allow = true
 risk = "medium"
 review = "audited"
 reason = "arena allocator library; no build-time code of its own, linked into wasm-bindgen's proc macro"
-reviewed = ["3.20.3:c9dfe51f2e5dc99772e5eba8a933070b0ae6f011fc14a85e3789fd2856296486"]
+reviewed = ["3.20.4:1deea2530dd50dd90f1a17cf353be5d4edd0ad14abc8f5acbca0e2666b785aa8"]
 
 [crate."bytecount"]  # build-dependency
 allow = true
@@ -292,21 +313,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro deriving Pod/Zeroable/NoUninit with compile-time layout checks"
-reviewed = ["1.12.0:9273c1acd9f61470729c7d19c92f30ad95e2b814d61009932bc480acf16642bc"]
-
-[crate."byteorder"]  # build-dependency
-allow = true
-risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.5.0:ace140a6fee0b1412d7f0581ff4397ae84e7ebf6193123ede7b2399b32fff88d"]
+reviewed = ["1.12.1:c89d796e64b9175913ed92a3a9d9ab2439e435f5811797ae70ada71858af5fa7"]
 
 [crate."bytes"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.12.1:ea100d612d0e9ebfded633627d9707d2bdc3c8ee56189b115f22468b0c0cd987"]
+reviewed = ["1.12.2:7516bc4b0ececbdfc78ed2f2c4465c5994e4c91d4e3532ddf52d70feb71fca5b"]
 
 [crate."bzip2"]  # build-dependency
 allow = true
@@ -320,7 +334,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc --version/channel to cfg-gate std Path APIs by stabilisation version"
-reviewed = ["1.2.5:19ff4656f02373eac69b34dee9e0f24a7e4a53992e98d7b78740c158c1aea01c"]
+reviewed = ["1.2.6:19ff4656f02373eac69b34dee9e0f24a7e4a53992e98d7b78740c158c1aea01c"]
 
 [crate."cargo-platform"]  # build-dependency
 allow = true
@@ -338,10 +352,10 @@ reviewed = ["0.14.2:1911ce3565c0569395231587b5214839ab152d501c2b483f20b156df63cc
 
 [crate."cc"]  # build-dependency
 allow = true
-risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.4.4:704d10d774cba67b79b8d3b4d64ed91a83475b0e2f17cab658389c41aec1dc32"]
+risk = "high"
+review = "audited"
+reason = "compiler driver used by build scripts; since 1.11 it copies the whole process environment once (vars_os) for its own lookups and passes it to the C compiler and archiver it runs; it sends it nowhere else"
+reviewed = ["1.11.3:c1d33ff8c2a98841527d017199f2671d3c6a8b546a66c65edcff4f72e26c2d77"]
 
 [crate."cexpr"]  # build-dependency
 allow = true
@@ -355,7 +369,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.1.10:fd14f1d5e38bd4754f7b149883e073f3a1fba474282973147fad3816fb0034ac", "1.0.4:55122a2041aba50a8f61481f29833a4c0fa52d2866e419663cc8da1507549376"]
+reviewed = ["0.1.10:fd14f1d5e38bd4754f7b149883e073f3a1fba474282973147fad3816fb0034ac", "1.0.5:08447e7ec066e47b6cb0f254f467e6fb84c239454413a8f15b19de31a8de38d6"]
 
 [crate."cfg_aliases"]  # build-dependency
 allow = true
@@ -390,7 +404,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "derive macro building clap Command from types + doc comments; reads CARGO_PKG_* only"
-reviewed = ["4.6.4:a2a66777df14c2c65009010aabd5e47b0bf07ce457aa1b12a6447359bcff3fcb"]
+reviewed = ["4.6.9:78af7f77c331970fd8d5eda8e1e337cde3c1cb4abb5f964e20d8b73511056594"]
 
 [crate."cmov"]  # build-dependency
 allow = true
@@ -398,13 +412,6 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.5.4:7c69073c97fd260afd77d3db2da0381086a59330c8287280bafb450c38eeff63"]
-
-[crate."cobs"]  # build-dependency
-allow = true
-risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.3.0:4b59ebd6238aaf47980b0885da19e71b99ca6ecc34e91729939859c94b0a1c3b"]
 
 [crate."comrak"]  # build-script
 allow = true
@@ -418,28 +425,28 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.10.2:488f4b18931979cf9f41a5398323e4eebfdbcb666d23bbbde76e9569217a3e91", "0.9.6:bed38111a0a71878e13b059c921a81d970c8b85f3361294f568c1eb5155420ee"]
+reviewed = ["0.10.3:b029bf685c3697f115232f7f21c3aefa0909c113b8ee715d625b163bebb30b80", "0.9.6:bed38111a0a71878e13b059c921a81d970c8b85f3361294f568c1eb5155420ee"]
 
 [crate."const-random-macro"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc-macro only: const_random!() expands to a literal from OS entropy (getrandom, or the CONST_RANDOM_SEED compile-time env) hashed with the call-site span via SHAKE-256; no fs, net or subprocess; the output differs per build by design"
-reviewed = ["0.1.16:d2824d0cdbe4d3bdfdb8d5d7d3e7db61fe9443e3b79a26ca48b3858402364027"]
+reviewed = ["0.1.18:9bd256b48a245f65c6e9db010eb5beb68d9074ecc62106b37750d91dabc145af"]
 
-[crate."constant_time_eq"]  # build-dependency
+[crate."constant_time_eq"]  # build-dependency/build-script
 allow = true
 risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.4.2:bf3fd05d8f011a528b2b401eec27349a6f0d497769a86f1c592dcacc83a0fe57"]
+review = "audited"
+reason = "from 0.6 build.rs sets inline_asm_is_stable from CARGO_CFG_TARGET_ARCH and the rustc version (rustversion), and a test cfg from COUNT_INSTRUCTIONS_TEST; it runs nothing"
+reviewed = ["0.4.2:bf3fd05d8f011a528b2b401eec27349a6f0d497769a86f1c592dcacc83a0fe57", "0.6.2:288fc1e2177b527103b1b8e3f2c7e521c09d51a5ff23db752719cec4a88c6a8b"]
 
 [crate."cookie"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc channel via version_check to gate nightly doc_cfg; emits one cfg"
-reviewed = ["0.18.2:d4176ce04b0194104075b50384a9d19c3142b0bf00a9f0bb641137c3ebe3729e"]
+reviewed = ["0.18.3:d4176ce04b0194104075b50384a9d19c3142b0bf00a9f0bb641137c3ebe3729e"]
 
 [crate."cookie_store"]  # build-dependency
 allow = true
@@ -502,14 +509,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "generates the CRC-32C software and GF(2) hardware lookup tables into OUT_DIR; emits the armsimd cfg on rustc >= 1.80"
-reviewed = ["0.6.8:b0bcfd5f2feb669276aefab0fdd259839e2b4e9cde4f69efeee17c0f7d58796b"]
+reviewed = ["0.6.9:b0bcfd5f2feb669276aefab0fdd259839e2b4e9cde4f69efeee17c0f7d58796b"]
 
 [crate."crc32fast"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "runs rustc --version to enable stable ARM CRC32 intrinsics cfg on 1.80+"
-reviewed = ["1.5.1:fcf2c2fc19f120808849109b865131a2527f4411607053e72d26b4a117ec697a"]
+reviewed = ["1.5.6:fcf2c2fc19f120808849109b865131a2527f4411607053e72d26b4a117ec697a"]
 
 [crate."critical-section"]  # build-dependency
 allow = true
@@ -523,21 +530,21 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs reads CARGO_CFG_SANITIZE and emits one rustc-cfg"
-reviewed = ["0.8.7:412521f2bced5099782c95f4a42c1d8b3229b8dae4977021901a8d38cb2d4df1"]
+reviewed = ["0.8.8:22fb6a7bdeeb44096304890ee18be49087686588b62d1f64f2c7f041cdaa6827"]
 
 [crate."crossbeam-epoch"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "reads CARGO_CFG_SANITIZE to emit one cfg, since cfg(sanitize) is unstable"
-reviewed = ["0.9.20:412521f2bced5099782c95f4a42c1d8b3229b8dae4977021901a8d38cb2d4df1"]
+reviewed = ["0.9.21:22fb6a7bdeeb44096304890ee18be49087686588b62d1f64f2c7f041cdaa6827"]
 
 [crate."crossbeam-utils"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "build script classifying TARGET against a checked-in no-atomics list; emits cfg only"
-reviewed = ["0.8.22:2cb723dc144a4d4108838aad931101cac73dc24394835f8cc483ffb65a369390"]
+reviewed = ["0.8.23:10a0eb259aadcf4c82ba4be2c0763ec5355ece9aafe64ac737bc66f861e9e95a"]
 
 [crate."crunchy"]  # build-script
 allow = true
@@ -553,19 +560,12 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.1.7:45d820c33deb44a0a8a9fa797a0d87f6078aaf925ec713e89df99e8159f5d893", "0.2.2:f434b62148cbb069d50fc866b7914079541830159dc7dbb5e37cba9c08b8ecdd"]
 
-[crate."ctor"]  # proc-macro
-allow = true
-risk = "low"
-review = "audited"
-reason = "proc macro emitting .init_array/__mod_init_func/.CRT$XCU glue for pre-main constructors"
-reviewed = ["0.2.9:083faed807b7a040b974fdbb966ef805db199e77d387ff9e0e72880ac62fa93a"]
-
 [crate."ctutils"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.4.6:1d0f5fe2460f4728fcaef0e06ad9049e02518eceb8f4f163c643722d5249f9ac"]
+reviewed = ["0.4.9:fc1bbb65d75cbea6451c71542a38b6763ca27d3d0458f562e26e800cf23642aa"]
 
 [crate."curve25519-dalek"]  # build-script
 allow = true
@@ -614,28 +614,35 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "copies its own defmt.x.in linker script into OUT_DIR (minus the default panic handler under avoid-default-panic), adds OUT_DIR to the link search path, sets no_cas on targets without atomic compare-and-swap"
-reviewed = ["1.1.1:974ef1d8245ca6b299737bed54a7a7243eff5adf4074ec110a16d4a6fe61205e"]
+reviewed = ["1.2.0:974ef1d8245ca6b299737bed54a7a7243eff5adf4074ec110a16d4a6fe61205e"]
 
 [crate."defmt-macros"]  # build-script+proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs only emits rerun-if-env-changed=DEFMT_LOG; the proc macros read CARGO_PKG_NAME, CARGO_CRATE_NAME and DEFMT_LOG (the log filter); no fs, net or subprocess"
-reviewed = ["1.1.1:92cae574075d7c70216e982eac8a6739768eb778914b38aedd7fe1ae6570dc62"]
+reviewed = ["1.2.0:92cae574075d7c70216e982eac8a6739768eb778914b38aedd7fe1ae6570dc62"]
+
+[crate."delegate"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "attribute macro: expands #[delegate] method forwarding with syn and quote; no file, network or process access"
+reviewed = ["0.13.5:476475e7812ef6e222fef5f3698dcdf9283dc3751c053cad69f3c569d4324dce"]
 
 [crate."der"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.7.10:59e52c6da3147bd6282f80ee019e5e1bcff55c667602d1c0132d4ba4452c9fd5", "0.8.1:5b46e545fd3dbabf43b2a4a17f99e8c698259a7662f31b6f8bdef094a74fcf8f"]
+reviewed = ["0.7.10:59e52c6da3147bd6282f80ee019e5e1bcff55c667602d1c0132d4ba4452c9fd5", "0.8.3:e73aed4b95b83e206b6dbf938d65e2f1e56652650f0fec797ccb87bc4994cf4f"]
 
 [crate."deranged"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.5.8:cefd8f8d6575dc99ba42c3ea6694a6b02de97416cd249fab5ba208f59bd6ef9c"]
+reviewed = ["0.5.9:c8386a89be98605b9d197b3eff6bc0f7a0d4f1d8046b53969c7c2cfa1786af11"]
 
 [crate."derivative"]  # proc-macro
 allow = true
@@ -643,13 +650,6 @@ risk = "low"
 review = "audited"
 reason = "derive macro for Clone/Debug/Default/Hash/Eq/Ord with per-field options; pure syn/quote codegen"
 reviewed = ["2.2.0:614a5969250e364456e6135d9a8196e4f89cecaf2cff2631d3616121c9dec45a"]
-
-[crate."derive_arbitrary"]  # proc-macro
-allow = true
-risk = "low"
-review = "audited"
-reason = "proc macro deriving Arbitrary for fuzzing"
-reviewed = ["1.4.2:c234445616a7cf85eeb782fd943e14858a24290f270697bbb0e6390bf5c223f7"]
 
 [crate."derive_more-impl"]  # proc-macro
 allow = true
@@ -691,14 +691,14 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.18.0:4c83318a8a97f211c00d700bdd7f30a8dd523b5854f904eb4a4ee5a51bc7dc84"]
+reviewed = ["1.19.0:57d234dba30a911e1a5467545902322be92268e9b1f652f41b8ca53e738b40e4"]
 
-[crate."embedded-io"]  # build-dependency
+[crate."encoding_rs"]  # build-script
 allow = true
 risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.4.0:71429ea48e40ad0f6b25f15e14ef52ef3bd8ba9f19aaf0dc8a933ac760e02d10", "0.6.1:a7910ca9834a996774f4dfee20b7792cd1e677fe0f7f054957271f2b7fcb3a38"]
+review = "audited"
+reason = "build.rs sets one check-cfg and one cfg (slow_mm_packus_epi16) from the rustc version through rustversion; it reads nothing else"
+reviewed = ["0.8.44:173b17455fe3e5808f48d4f6c122073eb67c3853478bd45637fde6048cd8c860"]
 
 [crate."entities"]  # build-dependency
 allow = true
@@ -712,7 +712,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro generating associated const/fn tables for enum variants; pure source"
-reviewed = ["1.4.1:d1cbadb2b7b64738ec7e31f2cde2cedd5785de3082acbcad56e710b4f080fce5"]
+reviewed = ["1.4.2:cc85eaeaa09b0748e2ba72524ed0611061317bdad1eed8ca9b8c2aa584ad0c2d"]
+
+[crate."enum_dispatch"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "attribute macro: expands #[enum_dispatch] with syn and quote; no file, network or process access"
+reviewed = ["0.3.13:9f8106a0333ca54e3d7bed2aab9f0e90d2a8e8bec63b47935d95a1dd0e6be11d"]
 
 [crate."enumflags2_derive"]  # proc-macro
 allow = true
@@ -726,21 +733,21 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.0.2:999961608505042b65b0e2d9cc71b1174b19c6b25e613d65d7244a3e609cefa9"]
+reviewed = ["1.0.3:4eda3d324eacb50358d66783bdc29517591a24a95e90e0495d4fce208da085e6"]
 
 [crate."erased-serde"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc version to cfg out the #[diagnostic] namespace on pre-1.78 compilers"
-reviewed = ["0.4.10:292c3342e28cabc995bd2690497d66d24e2232ed5ce440ff41315f67f8d2e59e"]
+reviewed = ["0.4.11:292c3342e28cabc995bd2690497d66d24e2232ed5ce440ff41315f67f8d2e59e"]
 
 [crate."errno"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.3.14:62f4276dd829044a60153de844be6c688037934befc7e617f2dd7da8b9530710"]
+reviewed = ["0.3.15:1f13151998ec1b77a0a3ac0d7f3c3b15de5f8d38f7631eab3daf62f32b3eb390"]
 
 [crate."error-chain"]  # build-script
 allow = true
@@ -777,13 +784,6 @@ review = "audited"
 reason = "proc macro expanding #[php_class]/#[php_function] into PHP extension glue"
 reviewed = ["0.11.14:d3963faf480a138a81e67af71997d959f1daf28ffe41171cbbb237321c12ddf9"]
 
-[crate."faster-hex"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "build.rs is one autocfg probe (emit_path_cfg core::error::Error -> has_core_error): it compiles a test snippet with rustc into OUT_DIR; no fs, env, net or other process"
-reviewed = ["0.10.1:8fa387ed0df905366c03d6082a57d34b454234c4f121ef6d9a4c1cf87dcd3a38"]
-
 [crate."fastrand"]  # build-dependency
 allow = true
 risk = "low"
@@ -791,19 +791,26 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["2.5.0:d2056180940ba003afbdbb50e56b809f1add1226bf398a6bc06e3aa3eed8412f"]
 
+[crate."filetime"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs runs $RUSTC --version once and sets the cfg rust_199 from the minor version; it reads nothing else"
+reviewed = ["0.2.30:45d39bb0272e056f8aafca17e5e18d79da962faae07faefe50c2aacf0b55e447"]
+
 [crate."find-msvc-tools"]  # build-dependency
 allow = true
 risk = "high"
 review = "audited"
 reason = "locates MSVC/SDK via vcvars env, HKLM (read-only), VS COM/vswhere; runs cl.exe to probe arch"
-reviewed = ["0.1.11:9dd55212c5e09f4cd67b068c34c380c5b8ff7198673e9f1e5c88d13d0aaacc65"]
+reviewed = ["0.1.15:4105605761da14f8d888bc76b841c9d7032ac56d9f526bbb440d08cccdaf3ffe"]
 
 [crate."flate2"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.1.10:ea5be871f4f50309457a16ab9dc12c91d0258cd9bff3a6a5256c9cc57edeebb2"]
+reviewed = ["1.1.11:484bf5e5fd3440a69be20beb7884c07f121203b5ae49a11e84a083f26968a421"]
 
 [crate."foldhash"]  # build-dependency
 allow = true
@@ -901,7 +908,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "emits the nightly cfg via rustversion; cc-compiles the bundled ppc64le context-switch .S only on powerpc64"
-reviewed = ["0.8.9:abb91802cb404cd1de46270f4b278856419dbc84d510b48ffa09d59b13a39c5b"]
+reviewed = ["0.8.12:abb91802cb404cd1de46270f4b278856419dbc84d510b48ffa09d59b13a39c5b"]
 
 [crate."generic-array"]  # build-script
 allow = true
@@ -931,12 +938,33 @@ review = "audited"
 reason = "git_version! for lepton_jpeg: runs `git -C $CARGO_MANIFEST_DIR describe --abbrev=40 --always --dirty=M` with fallback '0' (no shell). lepton_jpeg parses the result as a u32, which a 40-digit hash never is, so nothing of it reaches the Lepton header. git_submodule_versions! (git submodule foreach through a shell) is not used by anything in the tree (read 0.3.9)"
 reviewed = ["0.3.9:0195e991d2ee1851c1290b16cdf98d03b0ff8e8081073282fa38aa0f7468b6d0"]
 
+[crate."gix-encoding"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs reads src/tables/*.bin and writes them zlib-compressed into OUT_DIR; no network, no process, no environment beyond OUT_DIR"
+reviewed = ["0.1.0:97ec4dae669a9b8a04d7d6605c4a102fa94a7344b034e0f2bc56f701c13fab0f"]
+
+[crate."gix-error"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["0.5.3:a9c9af1f764b25b821762766084fdab5e32501544d683a62de7b47b4fc76e15a"]
+
 [crate."gix-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "gitoxide's momo (monomorphization helper) and bisync attribute macros: syn/quote rewriting of the annotated item only; no fs, env, net or subprocess"
-reviewed = ["0.2.0:d59804ac360570245c225aa41ba9ea5a5910e5e0631e0f57e0c3c18ba6f3eaf4"]
+reviewed = ["0.2.2:2db91df63cd8933e0c2dffa2e70f4b24c836aa2018163769b7c3693c5fe8b1c9"]
+
+[crate."gix-zlib"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["0.4.1:da7c6edd77bb93997973e78357e22b21f0772e3fb97e2c674734e75bce226c05"]
 
 [crate."glob"]  # build-dependency
 allow = true
@@ -952,19 +980,12 @@ review = "audited"
 reason = "sets the vulkan cfg alias; optional naga WGSL->SPIR-V shader compile into OUT_DIR"
 reviewed = ["0.4.0:1ff5b3a30ec5b19273d7bbcbb4fe378a6c17aeeeca58e7fb7686063700e73bab"]
 
-[crate."hash32"]  # build-dependency
-allow = true
-risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.1.1:ca619df1914c576e7bd22f4637de80979f02ee7af78a0ef2e3f0d49cb685909f", "0.2.1:192750ec2e424a0cb4de0a28e9da33887477bcbb0692b1fe291cd3aa8f4bd14a", "0.3.1:59060f2402b62c8e5c89311183e01ddd7c6f72c806e2618dd8338e17e9638875"]
-
 [crate."hashbrown"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.14.5:fef4323a22f167c41bd1f88fb5dcb954fcd64e63e1ffb60241e43f66bd5179fd", "0.15.5:9af8501c442a5ce4fabd65f2aea99f4852b2942cbf945e84727703e70a2aac54", "0.16.1:ee89f1aef4cc5b0ad1620afef1cd3ded5646b1031534b4ef7ebd583a83e1e8b8", "0.17.1:b60a2bf087e2aefc66f9873a8976bd6f45b2d92403712076186af63463290e76"]
+reviewed = ["0.14.5:fef4323a22f167c41bd1f88fb5dcb954fcd64e63e1ffb60241e43f66bd5179fd", "0.15.5:9af8501c442a5ce4fabd65f2aea99f4852b2942cbf945e84727703e70a2aac54", "0.16.1:ee89f1aef4cc5b0ad1620afef1cd3ded5646b1031534b4ef7ebd583a83e1e8b8", "0.17.2:efe5f36a87a94b78036e990acd9df89fde2e5baf2edcd14ea8f6c0381c085190"]
 
 [crate."hashify"]  # proc-macro
 allow = true
@@ -1013,7 +1034,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.3:b387b468676a7d18f41d6532ad57187e152f7dc02d5b5223e0db0ceb17af49cd", "0.4.14:7b398169aefcebb5f803c5e65f27fa13d893253bdd677e4fabea61af1daa3cc6"]
+reviewed = ["0.4.15:2b79dd2515784467c9574672da7d0d10b2458330f5cd4da52dad9608bbf5c1a4"]
 
 [crate."hyphenation"]  # build-script
 allow = true
@@ -1041,133 +1062,133 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "sets cfg(icu4x_custom_data) when ICU4X_DATA_DIR is set so lib.rs includes external instead of bundled data"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_casemap_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets the icu4x_custom_data cfg when ICU4X_DATA_DIR points at a replacement data tree"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_collator_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "turns ICU4X_DATA_DIR presence into the icu4x_custom_data cfg; no file or process I/O"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_collections"]  # build-dependency
 allow = true
 risk = "medium"
 review = "audited"
 reason = "codepoint-trie/inversion-list containers baked into data by ICU4X build scripts; no IO"
-reviewed = ["2.3.0:e1143fab6a8fb00c83019000b9f17d6973796085fcd6b5e160c0a20ccff8f841"]
+reviewed = ["2.4.0:fcff927a882ba6b45579c5235c6b254a4a630737e87b015731a9876318f9e089"]
 
 [crate."icu_datetime_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets the icu4x_custom_data cfg when ICU4X_DATA_DIR points at a custom baked-data directory"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_decimal_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets cfg(icu4x_custom_data) when ICU4X_DATA_DIR points at a custom baked data dir"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_experimental_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets icu4x_custom_data cfg when ICU4X_DATA_DIR overrides the bundled CLDR data"
-reviewed = ["0.6.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["0.7.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_list_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets icu4x_custom_data cfg from ICU4X_DATA_DIR, which redirects the include! of the data module"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_locale_core"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.3.0:8294542bc6793118ce55f6925077d7f79e8a9d337bc80d645551bceb29022af1"]
+reviewed = ["2.4.0:c59ac319cbedb28d64191de58e201fc1c405379183603d698e0d9b692be42b17"]
 
 [crate."icu_locale_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets cfg(icu4x_custom_data) when ICU4X_DATA_DIR is set so lib.rs includes external instead of bundled data"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_locale_fallback_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets the icu4x_custom_data cfg when the builder sets ICU4X_DATA_DIR, redirecting lib.rs include! to custom baked data; unset by default"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_normalizer"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.3.0:b0f8d9b97c4c0391508c8a625669ae1174b7d51574e4cae5b5e197eb69e44f67"]
+reviewed = ["2.4.0:b97c9897e23060dc7b81fc57d8bcecb4d33f9db5aa26169612fa27bccb72c923"]
 
 [crate."icu_normalizer_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets the icu4x_custom_data cfg when ICU4X_DATA_DIR points at a replacement data tree"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_plurals_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "turns ICU4X_DATA_DIR presence into the icu4x_custom_data cfg; no file or process I/O"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_properties"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.3.0:8cac2782144589326ff61786ec96d611aa94eab40f2ebb9a7b52916bf46f470c"]
+reviewed = ["2.4.0:acf792b8252b69ef7625f8eb73ecb4b8b7cf6ca347eae6260af28364ce8da951"]
 
 [crate."icu_properties_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets the icu4x_custom_data cfg when ICU4X_DATA_DIR points at a custom baked-data directory"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_provider"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.3.1:9a3deadd20e4f92e11aaa90cf1effd506b6c690450cc56fd1859bf55c054efee"]
+reviewed = ["2.4.0:8b4058b3d133088e87183a60401e0f83e296579cf4523dff75476841d08e279f"]
 
 [crate."icu_segmenter_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets cfg(icu4x_custom_data) when ICU4X_DATA_DIR points at a custom baked data dir"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_time_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "sets icu4x_custom_data cfg when ICU4X_DATA_DIR overrides the bundled tz data"
-reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
+reviewed = ["2.4.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."idna"]  # build-dependency
 allow = true
@@ -1188,14 +1209,14 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.14.1:31d03497c0d051fd9e7d091f2455ad1039c2380311af371a14736a41e28a2165"]
+reviewed = ["2.14.2:f79786f0d6f1695be503b17387c90a27c963648875067d9f01b15410258bb919"]
 
 [crate."indoc"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "unindents multi-line string literals at macro expansion; no build script (build = false)"
-reviewed = ["2.0.7:43bacfdb470d5cc4921a2b86ca3967aae8773c7b61ff064a27bdd111cfe4f0eb"]
+reviewed = ["2.0.8:3cbccb42a631c1f1353915fdd5e052a22f801af7dca467a9cf8f985b026c4d50"]
 
 [crate."inotify-sys"]  # build-script
 allow = true
@@ -1209,7 +1230,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.1.4:d98857de0cff6d6001346ba80bb2b0475f84d4f6926d635e773dc3be31cabbef", "0.2.2:04fd8dc70ff8de6633fd8985b757b67c7e0dd5ad528c3d25b8242b32e04b9cd8"]
+reviewed = ["0.1.4:d98857de0cff6d6001346ba80bb2b0475f84d4f6926d635e773dc3be31cabbef", "0.2.6:41ae8eceaea4081650444b783df509b3bd714218722e48ce0b555f0b1bed4fce"]
 
 [crate."ipconfig"]  # build-script
 allow = true
@@ -1223,14 +1244,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "cfg_aliases only: wasm_browser and with_crypto_provider cfgs"
-reviewed = ["1.2.0:2639b4ef83b1829a220c7c5417219727b3c0b415f160542c8f44e4d78533d3cd"]
+reviewed = ["1.5.0:2639b4ef83b1829a220c7c5417219727b3c0b415f160542c8f44e4d78533d3cd"]
 
 [crate."iroh-dns"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "cfg_aliases only: wasm_browser and with_crypto_provider cfgs"
-reviewed = ["1.3.0:f9d0df102f398c4d0dd3d8d103b541d3638e66866e0a8813c1e4f26fddab52cd"]
+reviewed = ["1.6.0:f9d0df102f398c4d0dd3d8d103b541d3638e66866e0a8813c1e4f26fddab52cd"]
 
 [crate."iroh-metrics-derive"]  # proc-macro
 allow = true
@@ -1244,7 +1265,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "cfg_aliases only: wasm_browser and with_crypto_provider cfgs"
-reviewed = ["1.2.0:2639b4ef83b1829a220c7c5417219727b3c0b415f160542c8f44e4d78533d3cd"]
+reviewed = ["1.6.0:2639b4ef83b1829a220c7c5417219727b3c0b415f160542c8f44e4d78533d3cd"]
 
 [crate."ironcalc"]  # build-script
 allow = true
@@ -1272,7 +1293,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.0.18:245abc33413c619c3db1ec517b845c9d9851aafbae984649d01c8a2974c26015"]
+reviewed = ["1.0.19:649c813044666425ed666970e6aaf360a14819f069c7b4f7d974db0efb763cea"]
 
 [crate."jetscii"]  # build-script
 allow = true
@@ -1286,7 +1307,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc-macro only: tz::include!(path) reads the TZif file the caller names (e.g. /usr/share/zoneinfo/...), tz::get!(id) the bundled jiff-tzdb, quoted into a static TimeZone; no env, net or subprocess"
-reviewed = ["0.2.37:147b68f71a078e9534c5f95704ff3f612a6e84bacfbf7ed73fc22c56f4f44956"]
+reviewed = ["0.2.46:147b68f71a078e9534c5f95704ff3f612a6e84bacfbf7ed73fc22c56f4f44956", "1.0.3:b8ffe3abbcd6764667330e92b6b3dc3a3744aecb963de9b1ff6aced3537c3b9d"]
 
 [crate."jni"]  # build-script
 allow = true
@@ -1328,21 +1349,21 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.3.104:64a6e8f19c2116d12b6e0f8ca6f3ba74be2db174669ab2f20eacb51db8b0143a"]
+reviewed = ["0.3.107:3485e2959791c0582ccb9d51f101d6bf8fa2121f01e2f5fa813fb7e031007c64"]
 
 [crate."lazy-regex-proc_macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc-macro only (its library is a root-level mod.rs): regex!, lazy_regex!, regex_captures! and friends check the pattern literal with the regex crate and emit a lazily built static; no fs, env, net or subprocess"
-reviewed = ["3.6.1:8bb8d5a302ee8abb783ffe04bfd6360045886b7dd668af2a517830daf3e154b2"]
+reviewed = ["3.6.2:7df5e1e0e6aa9ab18e966b53cf32c76cb20cee1ec034aeea1c429d636c10bb61"]
 
 [crate."lazy_static"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.5.0:fc492e2151b7fd57b60ce7caedd99117a008926184e4ea02094a6d2af9e7e142"]
+reviewed = ["1.5.1:e1c9f9dc77c225d8935bc007234960026a87e4c299369efd7a0ea266598e1736"]
 
 [crate."lazycell"]  # build-dependency
 allow = true
@@ -1356,14 +1377,14 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.5:5cf76bbd0dc07ed409bffda02910f8e7d41fa575df39359f02f743a91f407874"]
+reviewed = ["0.2.7:42c7a4fea66a1c8c344f5838fc8494c06a791e0b2fc274a18c60301777209695"]
 
 [crate."libc"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc/emcc/freebsd versions and target env to emit platform cfg flags"
-reviewed = ["0.2.189:320edc4fcd461cc73dd6500b13e96493f8c4d44dbd5a26fda58fea05ffc8933f"]
+reviewed = ["0.2.191:a94a89ede0aae5629e485a50b38a47ef80a6d1c6c4bad3c756e899f0dae8cb97"]
 
 [crate."libloading"]  # build-dependency
 allow = true
@@ -1398,14 +1419,21 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "writes a patch-version-suffixed __private module re-export into OUT_DIR so linkme-impl generated paths resolve across coexisting versions"
-reviewed = ["0.3.37:e2e99d82d7029bd5ef9e7ac193c7c80a4fc6def1b962be6e406a4490cdbc61ea"]
+reviewed = ["0.3.38:e2e99d82d7029bd5ef9e7ac193c7c80a4fc6def1b962be6e406a4490cdbc61ea"]
 
 [crate."linkme-impl"]  # build-script+proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "runs $RUSTC --version to gate the no_unsafe_attributes/no_unsafe_extern_blocks cfgs below rustc 1.82; proc-macro is dtolnay link-section slice codegen"
-reviewed = ["0.3.37:97ff5c144b8221932112ef94b48d0d2879ec55438db68054ffbe89c68ebdbc70"]
+reviewed = ["0.3.38:bcef1b623ebb8998d2dbb116c86efe78c30d5e1e3b7e510da2fa5f1c62c252c1"]
+
+[crate."linktime-proc-macro"]  # proc-macro
+allow = true
+risk = "medium"
+review = "audited"
+reason = "proc macros for linktime: expand ctor and dtor style attributes with syn and quote; the only environment access is current_dir, to make a span file path relative for a hash"
+reviewed = ["0.2.3:401cc6ae50f1e249c63a9155847054c6fa4c8b5daad1ed2ca6779f949cb6712c"]
 
 [crate."linux-raw-sys"]  # build-dependency
 allow = true
@@ -1426,21 +1454,21 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.0.0:4742840eddc9b3fc92486b9fa7692e22b9146e35199ab9decceef978fea01711"]
+reviewed = ["1.1.0:c6afb1520459cc46bc7880bbcd9afc2e46ac567bb00b41729649ccbf8f741a03"]
 
 [crate."lock_api"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.4.14:6a35c11a42e92151c497cc385fc32376fa622fc7fbb9002766d7e2bf8c5b372e"]
+reviewed = ["0.4.14:6a35c11a42e92151c497cc385fc32376fa622fc7fbb9002766d7e2bf8c5b372e", "0.5.0:78882250b37b2859bcbf7d68b1d85c84f8b09382785b27879b3f57043ec547cf"]
 
 [crate."log"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.4.34:ed3e196012c970ede4580216c8dfe4dbeb8bf581454cdf5b720b19e038ecb13e"]
+reviewed = ["0.4.35:3d30ecef78817e2fea28a04d1f32d73d8db028aa459bc18ac64b09e994910282"]
 
 [crate."lzma-rust2"]  # build-dependency
 allow = true
@@ -1498,26 +1526,33 @@ review = "audited"
 reason = "proc macro of multiversion (which the OpenEXR decoder of azul-layout's exr feature uses for CPU feature dispatch): its sources were read, it parses the attribute and the function with syn and writes the dispatching functions with quote, and touches no file, process, network or environment"
 reviewed = ["0.8.1:edbecf88e9df1313d4fbbcc5d83f78c2cfcdd4e6ec0b6238080f2a2e73627c31"]
 
+[crate."multiversion_no_op"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "attribute macro that returns its input unchanged; no file, network or process access"
+reviewed = ["1.0.0:e44d0a58abfb9f7da3f243e1202a32f256143053093cd73a3baa60ca8015d0fb"]
+
 [crate."mvt-reader"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs compiles vector_tile.proto via prost-build, only under the protoc features (off here)"
-reviewed = ["2.4.0:111196b0bdb7935ce33c996f1d0bf4701783c98e145676d5421b8133c9d21159"]
+reviewed = ["2.5.0:111196b0bdb7935ce33c996f1d0bf4701783c98e145676d5421b8133c9d21159"]
 
 [crate."n0-dns-resolver"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "reads its own CARGO_FEATURE_* vars and emits transport/crypto-provider cfgs"
-reviewed = ["0.1.0:05c2c558e2477bedb2734c4b5b0622cf4003bb3e9d25b9e6fa2b586f7affa702"]
+reviewed = ["0.1.2:832299fc54d10db1e1888d927febc43ff6dd1b40716b09b867857ac9d35ac308"]
 
 [crate."n0-error-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro deriving stack-error enums; pure source"
-reviewed = ["1.0.0:6dac5dc535651d265c6b9d57c5dc991ebda4e1b960082cc80007f7e5c659245b"]
+reviewed = ["1.0.3:19d2e0f709411048e20983e902c7aa8987f09e34c42a8dee70b12e2857e01d6c"]
 
 [crate."n0-future"]  # build-script
 allow = true
@@ -1545,21 +1580,21 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "links the SystemConfiguration framework on macOS/iOS; nothing else"
-reviewed = ["0.45.0:d7f6466c93eb70358c49a16d68a88fec70072dc123d02ecde589b7d3755e01b4", "0.46.2:d7f6466c93eb70358c49a16d68a88fec70072dc123d02ecde589b7d3755e01b4"]
+reviewed = ["0.47.0:8ec454bcbddafe770c992a45826c8f7a6ec7c46becaea3a6bddc3d3472e1c0f3"]
 
 [crate."netwatch"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "cfg_aliases only: wasm_browser, posix_minimal, netdev and bsd cfgs"
-reviewed = ["0.19.3:1a72fe58a155171b221a3c614e65ba46701d29c913f2a595320764ea9a7f6cf7"]
+reviewed = ["0.20.2:1a72fe58a155171b221a3c614e65ba46701d29c913f2a595320764ea9a7f6cf7"]
 
 [crate."nix"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "build script declaring cfg aliases (bsd, apple_targets, ...) via cfg_aliases; emits cfg only"
-reviewed = ["0.31.3:9f9debe95cce58beef3537972c14fdef017522dc3a1f4d38cc905c0340f68e7a"]
+reviewed = ["0.31.4:9f9debe95cce58beef3537972c14fdef017522dc3a1f4d38cc905c0340f68e7a"]
 
 [crate."nokhwa-bindings-macos"]  # build-script
 allow = true
@@ -1580,14 +1615,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "cfg_aliases only: wasm_browser cfg"
-reviewed = ["1.3.0:84adb829fa789e5f746626f7ad072207289ec32addd9027e1ab666929fb91966"]
+reviewed = ["1.7.0:84adb829fa789e5f746626f7ad072207289ec32addd9027e1ab666929fb91966"]
 
 [crate."noq-udp"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "cfg_aliases only: apple/bsd/solarish, apple datapath, wasm_browser and posix_minimal cfgs"
-reviewed = ["1.3.0:61c63ceb15b8995c022f09d53e0502141bb160fedfa7bdf59522f58e1122815c"]
+reviewed = ["1.7.0:61c63ceb15b8995c022f09d53e0502141bb160fedfa7bdf59522f58e1122815c"]
 
 [crate."ntapi"]  # build-script
 allow = true
@@ -1643,7 +1678,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "0.6 build.rs emits target_abi_macabi/target_simulator cfgs because MSRV lacks cfg(target_abi); 0.5 has none"
-reviewed = ["0.6.4:46be90f0f35eb1ed8c457d2020e0157169facd5e4d3e52820a7cada5e3cb1000"]
+reviewed = ["0.6.5:46be90f0f35eb1ed8c457d2020e0157169facd5e4d3e52820a7cada5e3cb1000"]
 
 [crate."objc_exception"]  # build-script
 allow = true
@@ -1651,13 +1686,6 @@ risk = "low"
 review = "audited"
 reason = "cc compiles the in-crate 21-line extern/exception.m ObjC @throw/@catch shim"
 reviewed = ["0.1.2:c2ed8fbac5714364f63f00c8b3015fca5d00eef10afa4ca5d830a30111cd11d8"]
-
-[crate."object"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "probes rustc version to emit cfg(core_error) for the pre-1.81 MSRV shim"
-reviewed = ["0.37.3:be83a61f70adf9a2d2d935d053f511460dbe5087c5b5746415fb82e1cdfb5136"]
 
 [crate."oboe-sys"]  # build-script
 allow = true
@@ -1678,7 +1706,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "translates openssl-sys DEP_OPENSSL_* metadata into version cfgs; no fs, net or subprocess"
-reviewed = ["0.10.81:557cf702326255f1688e0c7edf3a8e13d0abe45fd9c9cb0d46e494864ef922c6"]
+reviewed = ["0.10.82:8730b02b3a1728af16f3c20deaf9b58abdb2d8d9dc41d432c3295d53cb14fa12"]
 
 [crate."openssl-macros"]  # proc-macro
 allow = true
@@ -1692,14 +1720,14 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.1:0cef813c0b51c38003024fb1931e4d66d6023d23e14f20d99afa2f6423ee110a"]
+reviewed = ["0.2.2:e2f7568d61c747eebb33c317d220ac716c0fc55e21e090924dd9f41f8af12523"]
 
 [crate."openssl-sys"]  # build-script
 allow = true
 risk = "high"
 review = "audited"
 reason = "probes system OpenSSL via pkg-config/vcpkg/brew and cc header expansion to emit version cfgs + link flags"
-reviewed = ["0.9.117:d5fc4f8a9deef3c1e23b925a0b4d71b11419f89b63e4b7a95ec34145558f94c0"]
+reviewed = ["0.9.118:8346446f68728d1f74d005262b9c6bc7774b6843ed270bcac34490c1adbfb5bb"]
 
 [crate."ouroboros_macro"]  # proc-macro
 allow = true
@@ -1748,7 +1776,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc channel via rustc_version to gate nightly-only SIMD intrinsics"
-reviewed = ["0.5.6:bf85f91f87a5d6efff7aebcc92e052a85508093dc882b0507ef058a291484989"]
+reviewed = ["0.5.7:bf85f91f87a5d6efff7aebcc92e052a85508093dc882b0507ef058a291484989"]
 
 [crate."pbkdf2"]  # build-dependency
 allow = true
@@ -1790,14 +1818,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "computes a perfect hash over literal keys at expansion; emits a static phf::Map, no IO"
-reviewed = ["0.13.1:8d8c1484b2d859638f756fc48b036194686066893468853e9f46280efc5e67a2"]
+reviewed = ["0.14.0:7e58cc450d790b11875a37ee027a2eac9e0e0da0ab354a56afc83e37cde42105"]
 
 [crate."pin-project-internal"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro behind pin-project's #[pin_project]; pure source"
-reviewed = ["1.1.13:7bc75415d85fe9fc90381116e444cd1e50bd5f388fca6312a8b62811854ea19a"]
+reviewed = ["1.2.0:c483dd429edc11c7df74059edf82ce4b46f57b25500ca431fce8a17ef99e9e24"]
 
 [crate."pin-project-lite"]  # build-dependency
 allow = true
@@ -1834,19 +1862,12 @@ review = "audited"
 reason = "runs $RUSTC -vV (through RUSTC_WRAPPER when set) to emit rustc-version cfgs, plus a cfg for the thread sanitizer; no file writes"
 reviewed = ["0.2.8:c90b480a36cb38b1046af2a169c971dc2f2313b651ed6f94f2708ae573806d8b"]
 
-[crate."postcard"]  # build-dependency
-allow = true
-risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.1.3:f12236f974459d60f07afec9f4eb1bbcbfb6b35548c418beff6a7aa24a212a38"]
-
 [crate."postcard-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro deriving postcard's MaxSize/Schema; pure source"
-reviewed = ["0.2.2:abeacbb1e907fa97f8b888816ee38817c56f099017699c337e81321aa6e6d2df"]
+reviewed = ["0.2.3:e5f4bcacafbb01162378e6edd3998bb72c86941f6eb21de7585d77bd79cbecfa"]
 
 [crate."potential_utf"]  # build-dependency
 allow = true
@@ -1860,14 +1881,14 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.0:d97c8b79cab78b6ffb1bd7dd0edd14dabfcb236dfc79f019f499bef93eebaffa"]
+reviewed = ["0.2.1:60d4831b642038a7766e3266a51864d1bee8e991232e51f6f4419f34073d9afc"]
 
 [crate."ppmd-rust"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.4.0:071ae3609fe88e00c0ff3f7735fa0d9af87cfb3e5ab212cdaba088b54f261b8a"]
+reviewed = ["1.5.2:ca6eba00c1865882c261ac918e7b85b5a95d88988e5a8cafb6f81400b228a2c3"]
 
 [crate."prettyplease"]  # build-script
 allow = true
@@ -1895,7 +1916,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc-macro deriving Message/Enumeration/Oneof encode-decode bodies; pure syn/quote"
-reviewed = ["0.13.5:f7a38aedc1617799f2a6485e7e4bba97f9e1d111d752fb5c6e52e3a1f78af3ac", "0.14.4:d2fcd32cd4f8b19d38af5a7f90cbb0b95eb5b25630214d71a683b65f7de95c1c"]
+reviewed = ["0.14.6:84898babc4fcc2b901070169c560e9d7487deaa278e397f4fdc08152945925c3"]
 
 [crate."pulldown-cmark"]  # build-script
 allow = true
@@ -1979,21 +2000,21 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.13.1:22c198c17aed86089c8b0584f44a3d1a6bcdab0f9027355332d0434e0ceba0e9"]
+reviewed = ["1.13.2:4f92a10a9085cdbf5490368509bfec52d5f8205b6e57edee17365f57a22b6f1d"]
 
 [crate."regex-automata"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.4.18:10721d34334c62b09c668c74d9ddb7d6477122a9387b328336da47fc0714461f"]
+reviewed = ["0.4.19:6318bcc905525add0bf4011b381292079064ce5670ecfaf27f2a6a2221b82182"]
 
 [crate."regex-syntax"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.8.11:7d8c94c5cd90da02c5e4dcf198cceea649fb1aece4ff0d33d5e7f5658e97b83b"]
+reviewed = ["0.8.12:a7c385ff48d7b0d6d3391051123d185bc655ceda0bda274fd09a1b806c5eb83d"]
 
 [crate."ring"]  # build-script
 allow = true
@@ -2028,7 +2049,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc for feature/asm support and maps target cfgs to backend selection cfgs"
-reviewed = ["0.38.44:1de00dd64f9463fbb7fe65f3fb5a3436fd911573abb779cd948a2c05b0782b36", "1.1.4:5d1c498232b38e5311f3274a77814cab9080a42489383df9d87324e795d4b205"]
+reviewed = ["0.38.44:1de00dd64f9463fbb7fe65f3fb5a3436fd911573abb779cd948a2c05b0782b36", "1.1.6:974e6be7580d01170645953137be35a60d445c4f605859b5de2be2663742a2bb"]
 
 [crate."rustls"]  # build-script
 allow = true
@@ -2042,14 +2063,14 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.15.1:03549bf0c1e2ac1edd9c05fd6b692a7fceac697cfc3bef6728fbb4e56856ed6a"]
+reviewed = ["1.16.0:46986f75d0a5aa227e0abf25e592debe35cbc3750213c4b0d118860c6c7665e6"]
 
 [crate."rustls-webpki"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.103.16:b64fcb649b06924cc515bffef4d46e8b86e7f9dc4d4c49b454228794d4c54953"]
+reviewed = ["0.103.17:3c1fd73ec917191e4c13383b3f9cbbc28faa7cbcfc92d66caa5abe77ab62d466"]
 
 [crate."rustversion"]  # build-script+proc-macro
 allow = true
@@ -2070,7 +2091,7 @@ allow = true
 risk = "high"
 review = "audited"
 reason = "no build-time code; #![cfg(windows)] TLS lib - the CI env reads live only in cfg(test) fixtures"
-reviewed = ["0.1.29:ada8ac6b72bbe367f25aa003d94d1cfcc9a37a9eb24ea2c6d7dfeabe395e79c7"]
+reviewed = ["0.1.30:279f505fc95ad257b2d848b48e02b4513cd4081ed14037c7c7c1023fb00a9326"]
 
 [crate."scopeguard"]  # build-dependency
 allow = true
@@ -2112,21 +2133,21 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc version for cfgs and writes a version-suffixed __private module into OUT_DIR"
-reviewed = ["1.0.229:f0efb827301cc5a938c876ceb44d12adf7d24fb9acc2e8edd47899e48cda7cfd"]
+reviewed = ["1.0.228:1e9bd8c600c35acad25f25efcc67da81f9359efcad0c05ea5861d385663f9857"]
 
 [crate."serde_core"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "probes rustc version for cfgs and writes a version-suffixed private.rs into OUT_DIR"
-reviewed = ["1.0.229:37d392af7c209fd418d83e399513aa1ecdcf29f6e6c63a76160df1145fb0c195"]
+reviewed = ["1.0.228:832a69942dd42410d5e0cfb7776d76c57cac090409093c9539ca27eb682917e2"]
 
 [crate."serde_derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro deriving Serialize/Deserialize; pure source, no precompiled binary in this version"
-reviewed = ["1.0.229:2cf914245209ad1ba415d9f28e7dca5a877f8f521a1e55e345bebf828bc0c429"]
+reviewed = ["1.0.228:ecbc1eff129d431cb54b9b120d0bd7cbf675283ea4236f5c7c4a4cf543585aec"]
 
 [crate."serde_json"]  # build-script
 allow = true
@@ -2154,7 +2175,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.10.9:7dc0a75ea88c30493fc936c7d189bf4c0542123e28241a78015b2c40b5b67e0d", "0.11.0:52222e4f56dc12ffac89a7823b7a0d86b6f0e8d31a8af74a44cff10b20979b24"]
+reviewed = ["0.10.9:7dc0a75ea88c30493fc936c7d189bf4c0542123e28241a78015b2c40b5b67e0d", "0.11.1:bbe4753919a5a454dd18eadc1686226348c233eaca7339a81acefa3562ff4b4e"]
 
 [crate."shlex"]  # build-dependency
 allow = true
@@ -2168,7 +2189,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs is empty unless extended-siginfo-raw, which compiles its own src/low_level/extract.c (siginfo field accessors) with cc on non-Windows targets"
-reviewed = ["0.4.4:2b2326ba220ab3a1e2438156584834b81574975b1cd9c521c8cf6a977c4b1a61"]
+reviewed = ["0.4.6:2b2326ba220ab3a1e2438156584834b81574975b1cd9c521c8cf6a977c4b1a61"]
 
 [crate."simd-adler32"]  # build-dependency
 allow = true
@@ -2210,14 +2231,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.15.2:79a7a4ee75a4aea82f723b4143ac28ecbd9dd162f302718db4d9f68fa5ea9710"]
-
-[crate."socks"]  # build-dependency
-allow = true
-risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.3.4:1a92fba076e8db702f845f162522877041e4bcf40098764100aa7ebc33596e55"]
+reviewed = ["1.16.6:2aa7e077d6af064ba348c6a37a3da359deedc940124c91402fb1113bd8e3f3b6"]
 
 [crate."spin"]  # build-dependency
 allow = true
@@ -2259,14 +2273,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "runs rustc --version to emit back-compat cfgs for older compilers"
-reviewed = ["1.0.109:b46c8b60b3087ce87dcf923fd0f282690b868740eb20e5a11663581bdc1ea550", "2.0.119:9b3c41ebfc9c758a8bc04e96fc927980d0aaa5940722189a62201ab7ea9ebb9e", "3.0.4:4d5fbf5400dc8ff65c6ba856461a8661a98dec46775c04210aa55359388f2b39"]
+reviewed = ["1.0.109:b46c8b60b3087ce87dcf923fd0f282690b868740eb20e5a11663581bdc1ea550", "2.0.119:9b3c41ebfc9c758a8bc04e96fc927980d0aaa5940722189a62201ab7ea9ebb9e", "3.0.10:f7c18f1c4d9b7fa609806c260f2506dc3a95e10ee690f4125d048e526c079f22"]
 
 [crate."synstructure"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.13.2:2f134b3776d71a98a833e55adfd7f01210e134733f6a3c7a79fd3283c51f300c"]
+reviewed = ["0.14.0:4ca48ba19162f803f77fbb4a49a214487d03fb834d09a8e628620ced6f7ceb81"]
 
 [crate."system-configuration-sys"]  # build-script
 allow = true
@@ -2287,7 +2301,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "writes OUT_DIR/host.rs from TARGET and probes rustc --version for a feature cfg"
-reviewed = ["0.13.5:2a332ba3bc3b2753cc66270eac89cecc343f9b1406c88b0efe5f7a01a86be52c"]
+reviewed = ["0.13.6:63aac0337df295218357d97b5df1b20c8a06cd7e945aaf53489bbf229b2185b6"]
 
 [crate."tempfile"]  # build-dependency
 allow = true
@@ -2301,14 +2315,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "trial-compiles build/probe.rs for error_generic_member_access and writes private.rs into OUT_DIR"
-reviewed = ["1.0.69:b98e56a3134b92e0e7142ff26899b12a8fbe2bb1569a8bc5922eed6caccaaf7b", "2.0.20:b090ec9bde078d53271fd8933accdf4bba90686cc6d83ffb05f8bd43de529d1f"]
+reviewed = ["1.0.69:b98e56a3134b92e0e7142ff26899b12a8fbe2bb1569a8bc5922eed6caccaaf7b", "2.0.21:b090ec9bde078d53271fd8933accdf4bba90686cc6d83ffb05f8bd43de529d1f"]
 
 [crate."thiserror-impl"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro deriving std::error::Error impls from #[error(...)] attributes"
-reviewed = ["1.0.69:12f0d2137a3f01246dcf5f2e59d0a00446e086abc55aa966d274e2ee3880060d", "2.0.20:d4055aeb5704310d346634db61691c59087e48242cd9344cceb50a52fb40fcd5"]
+reviewed = ["1.0.69:12f0d2137a3f01246dcf5f2e59d0a00446e086abc55aa966d274e2ee3880060d", "2.0.21:12937cfbf7dfa561211bc5d486360840a9e18055b45ce3269a4a74f6fe16f8dc"]
 
 [crate."tikv-jemalloc-sys"]  # build-script
 allow = true
@@ -2350,7 +2364,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.8.4:80dd56e3a82f3432809b7ae78d281239e14dd802144b8fdabb4ec722566ff439"]
+reviewed = ["0.8.5:4d055783a63a3c2dabc3b23ca6a499084151eef040b675b7ab8f6f509dd44a44"]
 
 [crate."tokio-macros"]  # proc-macro
 allow = true
@@ -2406,7 +2420,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.12.3:a0ff970def6f71587797070bf170f0e8f8883d70cc176283ba566f1dd3fdd9b2", "0.13.0:f1c3ccf5c7d1030e0cb88e7e1f007f4083bd69e31d8e23fd7f6b4ecdfe8af5b2"]
+reviewed = ["0.12.4:3ae5e0372a9b9e14a1befa0615dd59c16ce1f18367c6d22490bf236512017965", "0.13.0:f1c3ccf5c7d1030e0cb88e7e1f007f4083bd69e31d8e23fd7f6b4ecdfe8af5b2"]
 
 [crate."typeid"]  # build-script
 allow = true
@@ -2448,7 +2462,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.9.0:937d1fadc74a3e23bd621f615e51eee29ebabc88962f50248fa9b86feb6d6da0"]
+reviewed = ["2.10.0:4eca2fbe93bd4f39bc38036febdf8093c31b046eb0a75b0e06e9f3d654d0c2bd"]
 
 [crate."unicode-canonical-combining-class"]  # build-script
 allow = true
@@ -2469,7 +2483,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.0.24:3d9db1747dc2354120a2af1195c01d42197e175db652213944669456aba25947"]
+reviewed = ["1.0.27:9dde1f99898b29e7f5e55dcb80c1161025fef85e62ce9cbd103fa41957b7756c"]
 
 [crate."unicode-joining-type"]  # build-script
 allow = true
@@ -2490,14 +2504,14 @@ allow = true
 risk = "high"
 review = "audited"
 reason = "HTTP/TLS client; ext-php-rs build-deps it on Windows to download the PHP devel pack"
-reviewed = ["3.4.0:9d074198025a63fe8f6f5802f6206035b966323c4082819e1524bc5ef30b0dc2"]
+reviewed = ["3.5.2:702745076b6bd99ea7ad106a41a733fe282c8a780acf689eaada9fe18ca86b58"]
 
 [crate."ureq-proto"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.6.1:9aaba7ddb9e599bd40e3f84dc10bab00b55ac638e9968a804ecfa3e8dfc98ca1"]
+reviewed = ["0.7.1:e17663cb8f107ade63b452908f6345aa620499b78a2c75f00efb363e062f9d36"]
 
 [crate."url"]  # build-dependency
 allow = true
@@ -2511,7 +2525,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.0.5:1f7b4e56c9fb7762787fdc4864309441eca21c36189b51e853d306011bd34ae4"]
+reviewed = ["1.1.0:28d5b7ea8de893e7e2d716cd5fe60f5998b1cbb86adba5e842d6dd9073ce864b"]
 
 [crate."utf8-zero"]  # build-dependency
 allow = true
@@ -2525,7 +2539,14 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.0.4:84bab6268c02df4f1ce638711558288fa3175f9fdc176443bb188f62aea3ac9f"]
+reviewed = ["1.1.0:59009f7415fdff6e644e0e9c4c57a3fa4452bc673e444663fd36d4e268be3200"]
+
+[crate."utf_types"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["1.0.0:df5924e92aa945edd3a342314cb33d6389c42a6e978c4b139fe22bb5be18bc5d"]
 
 [crate."v4l2-sys-mit"]  # build-script
 allow = true
@@ -2567,7 +2588,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.5.0:8fa6756c27690ba1829bf674d7ee968d388e3d24d2a331a0e8b82a76510f93fc"]
+reviewed = ["2.5.1:549eeb9e2c1a3f6297c38ec5f1b43ad9b10a2c6929785348535b5ab85a2864cf"]
 
 [crate."wasi"]  # build-dependency
 allow = true
@@ -2581,28 +2602,28 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs probes rustc version + CARGO_CFG_TARGET_* to emit cfgs and one emscripten link arg"
-reviewed = ["0.2.127:ba6f6a198a62faca1676036674d8c374c8dd4bcbc12b6f4e0d380c4d5a37052d"]
+reviewed = ["0.2.130:6b10d86c8fa74a1ed3649a7b8bafd04412d73ad7d7f362a73c558e960862dd7d"]
 
 [crate."wasm-bindgen-macro"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "encodes the Rust<->JS binding descriptor into a custom section; reads JS files named by the user"
-reviewed = ["0.2.127:2c7039ca9acbe77d9f91adc80af0d062c77d23a3535b525edbc792a2686953e0"]
+reviewed = ["0.2.130:f70200bd67eb5153ad34e806b9ee8b69b675a2db1fb4e09a597f25f027db2a5f"]
 
 [crate."wasm-bindgen-macro-support"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.127:9bb56a8383911d0a7c51d6eb44e3ba5738845c03041edab9ee0b014f8f762752"]
+reviewed = ["0.2.130:a5affe592b3d274b25d2c1ee375328c502113d04721d05f0c61cf0fe947ec13c"]
 
 [crate."wasm-bindgen-shared"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "hashes src/lib.rs for a schema version and records git rev-parse HEAD as WBG_VERSION"
-reviewed = ["0.2.127:9c15199b20ae3c1f9ec80dbe9e33cd879b1c83c43577c3804d7297141a4fd2a9"]
+reviewed = ["0.2.130:6ad7e16e46cbb21c4a509582da0c3870fd8704b07a17a5c309561a82c157d88b"]
 
 [crate."web-time"]  # build-dependency
 allow = true
@@ -2616,14 +2637,14 @@ allow = true
 risk = "medium"
 review = "audited"
 reason = "no build-time code; a generated const of 120 Mozilla root certificates as DER bytes"
-reviewed = ["1.0.10:5bbef20f249591fef2a5c11215e2397716a2021564099400d3915b7ce9a2289c"]
+reviewed = ["1.0.12:4b0c2c94a84b7833ddd6f354c824e049e9408f0122b4b9e42eed57870c11a271"]
 
 [crate."webpki-roots"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.26.11:57ac6e5f264b9b499df7548ed37cbd221792dc5607224ca4cf55e84227e4d41d", "1.0.10:62e51a217ee6a7a793076027ae5c9945707c0063c813fef3d65ad375fc568ddf"]
+reviewed = ["0.26.11:57ac6e5f264b9b499df7548ed37cbd221792dc5607224ca4cf55e84227e4d41d", "1.0.12:093c14e0dba4319f83555d50cfcc3c6d36701bd0bcac49f149234c11bd4973bb"]
 
 [crate."which"]  # build-dependency
 allow = true
@@ -2665,21 +2686,21 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc-macro generating COM vtable/IUnknown impls; the rustfmt spawn is cfg(test) only"
-reviewed = ["0.60.2:24e77dbdebc3b9a04d21bc93d6ddbc34c993e64790ffa2b2288fe3fb67f71c6c"]
+reviewed = ["0.100.0:f1f7036f3a3ee8fd56a684a8c904a54c7c2da8a26867f7c7935654291d3cacdb", "0.60.2:24e77dbdebc3b9a04d21bc93d6ddbc34c993e64790ffa2b2288fe3fb67f71c6c"]
 
 [crate."windows-interface"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "expands #[interface(GUID)] into the COM vtable, IUnknown impl and method wrappers"
-reviewed = ["0.59.3:b6132b5fad5db85a14925344201bc1487ceb80ae67558fd12092fd5c5c7746f6"]
+reviewed = ["0.100.0:9d83881ba5247b3728dff909fd08a96560aea15706ca0c8f140b85d9e6da0c7e", "0.59.3:b6132b5fad5db85a14925344201bc1487ceb80ae67558fd12092fd5c5c7746f6"]
 
 [crate."windows-link"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.1:c27b5f6118c4cbd002b55d1a56aa414524ce02171fb2f727f6e666cc6a3a3e69"]
+reviewed = ["0.100.0:f760a4026eb0e3f621fd88d2c664dcdadb3636573f7e8d20d3e5070e8bb28703", "0.2.1:c27b5f6118c4cbd002b55d1a56aa414524ce02171fb2f727f6e666cc6a3a3e69"]
 
 [crate."windows-sys"]  # build-dependency
 allow = true
@@ -2791,14 +2812,14 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.8.3:5b2e6bfeb4f0f91e856b64d101e2f3e97cdbe8db33bfa48108f3a15d9dd1d790"]
+reviewed = ["0.8.4:d9934e289dc75b735f01b1d4b9f4c9404c4f3a24bcee5b8c0356053f009e9a4b"]
 
 [crate."yoke-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "derives ICU4X's Yokeable impl by lifetime-folding the type with syn; pure token rewriting"
-reviewed = ["0.8.2:c6441bd36a14d4aba58d7aa45c1deafcb9bce56e50a9a0a5f717e4e766b442d9"]
+reviewed = ["0.8.4:51848004352012323da6fe04aa4f234579404f426f4f1d23366e285e1f7fddef"]
 
 [crate."zbus-lockstep-macros"]  # proc-macro
 allow = true
@@ -2819,14 +2840,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "reads own Cargo.toml MSRV table and rustc --version to emit version-gate cfgs"
-reviewed = ["0.8.56:a7990e58562a334ca5b8f49ccc269e03eaf95c8c133a02033342921d3f6e707b"]
+reviewed = ["0.8.66:f84435a7f482dd80ba4b1f0b872fd99d3f43c4ae223018714131217d18ff0e97"]
 
 [crate."zerocopy-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro deriving FromBytes/IntoBytes etc. with layout soundness checks"
-reviewed = ["0.8.56:1ba30d38818cf467891aee89801474e2ab547569e1b96f440f2bbc2758da42bc"]
+reviewed = ["0.8.66:4e03c9c8fcdc52081766e19e8624a008338c472c78face3da03445ed5ae2dc6c"]
 
 [crate."zerofrom"]  # build-dependency
 allow = true
@@ -2840,14 +2861,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "derive macro generating zero-copy ZeroFrom impls with lifetime substitution"
-reviewed = ["0.1.7:c1c3bf62be293a5c18cfbd18277b0b1fe07f496d26252da4a608cf11ebfd5fd4"]
+reviewed = ["0.1.8:24ff481fba39c48924f175a9d400d99d367d2f502f11253b38899d46afaedaf2"]
 
 [crate."zeroize"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["1.9.0:2b00431cccfc7e5702dcab196627f1f0a9e0864413b49b14d52858874ffdaf59"]
+reviewed = ["1.9.2:bdfa2951442d4c3b0d35caf5fd2336edccf91c737ce89981a3c25a421baa4c3c"]
 
 [crate."zeroize_derive"]  # proc-macro
 allow = true
@@ -2868,28 +2889,28 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.11.8:fccd16c62053782d22faa48f2637754d5742e84fedad2ab6b7948aa1469d10ad"]
+reviewed = ["0.11.9:84768b755515017fbd439fef8105166cc34bf12db6a30e915668162c7acd7cbc"]
 
 [crate."zerovec-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "derives ICU4X ULE/VarULE zero-copy layout impls and companion packed types via syn"
-reviewed = ["0.11.6:c166c041bac0af6852eea4f7a0665ae22035fe6d071b2d7557ab215d632a97f4"]
+reviewed = ["0.11.7:2f001172d90ada4e69326691cb8daf53917b48a1d9d583b84349b09f868a30dc"]
 
-[crate."zip"]  # build-dependency/build-script
+[crate."zip"]  # build-dependency
 allow = true
 risk = "high"
 review = "audited"
 reason = "build.rs only warns on the deflate-miniz feature; extraction is zip-slip guarded (used by ext-php-rs on Windows); 9.1.3 has no build.rs at all (the runtime dependency of ironcalc, azul-doc and azul-office-core, scanned by name)"
-reviewed = ["2.4.2:8af6cb53df7b829c83dee16d0d63dd604e0303529e4ea00eb935d2788beabb8f", "8.6.0:701aa86c6f603494759a69f6df7a5c9e03987d61665addf9b926282387b8a3b8", "9.1.3:bdf206c18016862442540f0c673770f12f3e011f44f7de7b291a8dc93fb8dd35"]
+reviewed = ["8.6.0:701aa86c6f603494759a69f6df7a5c9e03987d61665addf9b926282387b8a3b8", "9.8.2:68225308cec6f19a17b8b60361082ac9404c8ad06c20e015d266a7985713ae60"]
 
 [crate."zlib-rs"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.6.7:349e0132af8d6aaa5d253780ca46de7765b0c30a94f15ff0f5be96d5678a7a4a"]
+reviewed = ["0.6.9:0dfdd51ee6d5ff2ca957e5f1718b290869dd5df8c79aa249e65965dc34bac1e4"]
 
 [crate."zmij"]  # build-script
 allow = true
@@ -2903,32 +2924,32 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.8.3:cf0931db4c7dc9e20c6ab63d44155948de5c49d596263f3a959e927e2e7f39b2"]
+reviewed = ["0.8.4:b748c956617d2d9fe6b85636756ca5e2af935af2a9b0013925e842debc123f23"]
 
 [crate."zstd"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.13.3:d6354027262844abf2d4d8861dc7602704e61292785cea99bacb3bbee872de65", "0.14.3:ddbe30cff234dbc17a714fbd53c63023b2e36718b48b786a9971eb4496273aa0"]
+reviewed = ["0.13.6:d3acb030088827a94cdbf53726bab0e7466670f4d1135f1f0a710388ed060261", "0.14.5:c6a5c9ac6eea7e009e67f93c7ca6216b2a1557a9de816966c777e673f6603cee"]
 
 [crate."zstd-safe"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "reads CARGO_CFG_TARGET_ARCH/OS to force the std feature on wasm32 and hermit"
-reviewed = ["7.2.4:6abc9c177d23c3895fe14e4d9bdbd9c43c84faa52eac5185353e2795d3d79331", "8.2.0:6abc9c177d23c3895fe14e4d9bdbd9c43c84faa52eac5185353e2795d3d79331"]
+reviewed = ["7.4.2:6abc9c177d23c3895fe14e4d9bdbd9c43c84faa52eac5185353e2795d3d79331", "8.4.0:55580d57bfbb7c55c0927467baf725290560890fa4cd6abd64d5d8cd02cdb817"]
 
 [crate."zstd-sys"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "compiles the vendored zstd C sources with cc (the asm file on x86_64 only); optional pkg-config probe, bindgen and cmake backend; reads ZSTD_SYS_USE_PKG_CONFIG, ZSTD_SYS_NO_HIDE_SYMBOLS and CARGO_CFG_*"
-reviewed = ["2.1.2+zstd.1.5.7:dcc14b3b93362d856cc77a70c6d4118361469069b2b72db6c1d3e06320188cc0"]
+reviewed = ["2.2.0+zstd.1.6.0:a94df8f244bd8b46e1cf616a836734b8cf03e12aa4c35be552d34ef5e0b115cf"]
 
 [crate."zvariant_derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro deriving D-Bus Type/Value; resolves the zvariant crate name via proc-macro-crate"
-reviewed = ["5.15.0:974484a6d7d03c26065fbc716eedb12c04c7f38479aafd1ab316b2f6c0300ede"]
+reviewed = ["5.15.1:974484a6d7d03c26065fbc716eedb12c04c7f38479aafd1ab316b2f6c0300ede"]
