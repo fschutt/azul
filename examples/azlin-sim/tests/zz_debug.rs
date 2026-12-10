@@ -271,3 +271,80 @@ fn zz_replay_file() {
         Verdict::Green => eprintln!("DBG file {path} green"),
     }
 }
+
+#[test]
+fn zz_cov_fast() {
+    use azlin_sim::sched::JobKind;
+    use azlin_sim::{crash_cases, run_directed, run_seeds, Coverage, FaultKind, MemSeeds, RunOptions, Scenario, DIRECTED, DIRECTED_SEED};
+    let opts = RunOptions::fast();
+    let mut store = MemSeeds::new();
+    let report = run_seeds(&opts, &mut store);
+    let seed_cov = report.coverage.clone();
+    println!("COV steps {} skipped {}", seed_cov.steps, seed_cov.skipped);
+    for (kind, n) in &seed_cov.skips {
+        println!("COV skip {:?} {}", kind, n);
+    }
+    let mut all = seed_cov.clone();
+    for d in DIRECTED {
+        if let Some(o) = run_directed(d) {
+            all.merge(&o.coverage);
+        }
+    }
+    for case in crash_cases() {
+        let Ok(s) = Scenario::new(DIRECTED_SEED, azlin_sim::small_world()) else { continue };
+        let o = s.replay(&case.steps);
+        all.merge(&o.coverage);
+    }
+    for kind in FaultKind::ALL {
+        println!("COV fault {} {}", kind.name(), all.fault(kind));
+    }
+    for kind in JobKind::ALL {
+        for phase in 1..=kind.phases() {
+            let c = all.crash_points.get(&(kind, phase)).copied().unwrap_or(0);
+            println!("COV crash {} after {} {}", kind.handler().name, phase, c);
+        }
+    }
+    for kind in azlin_sim::AttackKind::ALL {
+        let t = all.attacks.get(&kind).copied().unwrap_or_default();
+        println!("COV attack {} attempted {} met {}", kind.name(), t.attempted, t.met);
+    }
+    let _: Coverage = all;
+}
+
+mod common;
+
+#[test]
+fn zz_plants() {
+    use azlin_sim::{shrink, Verdict};
+    for plant in common::planted().iter().filter(|p| p.variants == 1).take(12) {
+        match plant.run() {
+            None => println!("PLANT {} NEVER RED\n{}", plant.invariant.name(), plant.diagnose().lines().take(40).collect::<Vec<_>>().join("\n")),
+            Some((_, scenario, outcome)) => {
+                let Verdict::Red(failure) = &outcome.verdict else { continue };
+                let steps = shrink(&scenario, outcome.steps.clone(), failure);
+                println!("PLANT {} shrunk to {}", plant.invariant.name(), steps.len());
+                if steps.len() > 10 {
+                    for s in &steps {
+                        println!("PLANT   {}", s.to_line());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn zz_x06() {
+    use azlin_sim::{Config, Defect, Stage, Steps, Verdict, AttackKind};
+    let config = Config::standard(0, Stage::S1).with_steps(1);
+    let scenario = Scenario::new(0, config).expect("cfg").with_defect(Defect::DeviceAdmitsUnchecked);
+    let steps = Steps::new().append(0, 0, 1).append(1, 0, 2).quiesce().attack(AttackKind::WrongChainEntry, 0, 0).tick(3).quiesce().build();
+    let outcome = scenario.replay(&steps);
+    match &outcome.verdict {
+        Verdict::Green => println!("X06 green"),
+        Verdict::Red(f) => println!("X06 red {} {}", f.invariant.name(), f.message),
+    }
+    for line in outcome.trace_tail.iter().take(60) {
+        println!("X06 {line}");
+    }
+}
