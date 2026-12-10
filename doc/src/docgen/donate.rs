@@ -89,9 +89,8 @@ pub fn generate_donation_page(yaml_str: &str) -> anyhow::Result<String> {
           <p>Choose one of the options below to support the project:</p>
           <div class="docs-card-grid">
 {donation_cards}          </div>
-          <p>Thank you for considering supporting Azul! Every contribution helps the
-          project grow.</p>
-          <p>If you have any questions about donations, please reach out via
+          <p>Thank you for supporting Azul. Every contribution helps fund ongoing development.</p>
+          <p>If you have questions about donations, open an issue on
           <a href="https://github.com/fschutt/azul/issues">GitHub</a>.</p>
         </div>
       </div>

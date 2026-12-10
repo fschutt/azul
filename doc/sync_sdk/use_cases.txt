@@ -54,8 +54,8 @@ say "waiting: " status.pending " files"
 end
 
 usecase estimate-sync
-title See what a sync would do first
-text Plan a sync and read the totals before any file moves.
+title Preview what a sync will transfer
+text Plan a sync and read the file and byte counts before transferring anything.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("notes")
 let plan = space.estimate("/home/user/Notes", "notes", SyncMode.TwoWay)
@@ -77,8 +77,8 @@ folder.resolve("todo.txt", SyncResolution.KeepBoth)
 end
 
 usecase sync-problems
-title Show why a file did not sync
-text Read the problems of a sync, each with its path and a short detail.
+title Show why a file failed to sync
+text Read sync errors with the affected file path and reason.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("notes")
 let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
@@ -139,8 +139,8 @@ say "saved " saved.local_path ", " saved.bytes " bytes"
 end
 
 usecase file-info
-title Check a file without downloading it
-text Read the size of a stored file and leave its bytes where they are.
+title Check file size without downloading
+text Check the size of a stored file without downloading its contents.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("videos")
 let info = space.head("launch/intro.mp4")
@@ -149,7 +149,7 @@ end
 
 usecase read-range
 title Stream slices of large files
-text Download only the exact byte range your app needs from huge archives, videos, or datasets.
+text Read a byte range from large archives, videos, or datasets without downloading the whole file.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("datasets")
 let part = space.read_range("images.tar", 0, 1048576)
@@ -157,8 +157,8 @@ say "read " part.size " bytes"
 end
 
 usecase list-files
-title Browse stored files by folder prefix
-text Query all files under a path prefix with their names and sizes to power file browsers or reports.
+title List files by folder prefix
+text List stored files under a path prefix with their names and sizes.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("invoices")
 let items = space.list("2026/")
@@ -177,8 +177,8 @@ space.rename("drafts/plan.md", "final/plan.md")
 end
 
 usecase delete-folder
-title Remove a folder in one call
-text Delete a folder and the files in it with a single call.
+title Delete a folder in one call
+text Remove a folder and all files inside it in a single call.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("scratch")
 let gone = space.delete_folder("tmp/")
@@ -186,8 +186,8 @@ say "removed " gone.removed " files"
 end
 
 usecase restore-file
-title Recover any file from version history
-text Restore a deleted or overwritten document to its exact state at any earlier point in time.
+title Recover a file from version history
+text Restore a deleted or overwritten file to its state at an earlier point in time.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("documents")
 let restored = space.restore_as_of("reports/q3.pdf", 1796371200)
@@ -195,8 +195,8 @@ say "restored " restored.path ", " restored.size " bytes"
 end
 
 usecase share-link
-title Generate read-only download links
-text Create a shareable link that lets recipients download one specific file without exposing anything else.
+title Create read-only download links
+text Create a link to share one file for download without exposing anything else in the space.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("photos")
 let link = space.create_link("trip/beach.jpg", StorageLinkAccess.ReadOnly)
@@ -204,16 +204,16 @@ say "share this link: " link.url
 end
 
 usecase customer-space
-title Isolate storage per customer or tenant
-text Give each customer a separate space and limit an app's access to that space alone.
+title Isolate storage per customer
+text Give each customer a separate space and restrict an app's access to that space alone.
 let client = SyncClient.connect(service, demo_login)
 let space = client.create_space("customer-4711")
 space.grant("app-billing", StorageSpaceRole.Writer)
 end
 
 usecase service-logs
-title Stream service audit logs
-text Append application events to an ordered log that stays durable across restarts and machines.
+title Append service audit logs
+text Write application events to an ordered log that stays durable across restarts and machines.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("service-logs")
 let journal = space.open_log("web")

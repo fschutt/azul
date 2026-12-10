@@ -2,9 +2,9 @@
 
 ## Overview
 
-Use the Sync SDK for backups, for sync between devices, and for files and logs that leave a server.
+Use the Sync SDK to add encrypted backup, multi-device file sync, and ordered logs to your apps and servers.
 
-The library has a C interface and bindings for many languages. It is small and links no window or graphics code.
+It provides a small C library and bindings for many languages, with no window or graphics dependencies.
 
 Here is what you can build:
 
@@ -23,7 +23,7 @@ Here is what you can build:
 
 ## Login and storage
 
-The SDK signs in with the same account as AzDrive and the azlin command line. A login is a profile, device keys and a recovery code.
+The SDK uses the same account as AzDrive and the azlin command line. A login consists of a profile, device keys, and a recovery code.
 
 - The profile names the cluster and the account.
 - Device keys sit in the system keychain.
@@ -32,13 +32,13 @@ The SDK signs in with the same account as AzDrive and the azlin command line. A 
 
 Buy storage from Azlin or run your own cluster. The SDK and the login work the same with both, and only the profile differs.
 
-The examples connect to storage.azlin.io with a login that is already set up. The login ID shown in them is made up.
+The examples below connect to storage.azlin.io with a sample login configured in advance. The login ID shown in them is fictional.
 
 ## Encryption and keys
 
-The library encrypts every file on the machine. It has no call that uploads plain bytes, and the servers store only encrypted data.
+The library encrypts every file locally before upload. There is no unencrypted upload call, so servers store only encrypted data.
 
-Keys are made on the devices of the members of a space. Azlin's servers store only encrypted pieces and cannot open them.
+Keys are generated on the devices of space members. Azlin servers store only encrypted chunks and cannot decrypt your files.
 
 One call replaces a leaked login. It makes a new device key, revokes the old device and changes the keys of the spaces it could read. Data that was already downloaded stays downloaded.
 
@@ -58,51 +58,51 @@ Each space has its own keys, members, groups and roles. Audit, retention and off
 
 ## Sync and versions
 
-A new version of a file uploads only the chunks that changed, and other devices fetch only what they miss.
+Only modified chunks are uploaded when a file changes, and other devices download only what they are missing.
 
-- A large file is cut into chunks.
-- A change in the middle touches only the chunks around it.
+- Large files are split into chunks.
+- Edits in the middle update only the affected chunks.
 - Small files are packed together.
-- Equal chunks in one space are stored once.
-- Uploads run in parallel and resume after a stop.
+- Identical chunks in the same space are stored only once.
+- Uploads run in parallel and resume after interruption.
 
 Your app gets an event when a local file changes and when a change arrives from another device. Your app picks the spaces it wants events for.
 
-Sync works both ways. When two devices change the same file, the saved version keeps its name, and the other becomes a copy named with the device and the date.
+Sync works both ways. When two devices modify the same file offline, the saved version keeps its filename and the other becomes a conflict copy named with the device name and date.
 
-- A conflict never overwrites a file.
-- An edit beats a delete, and time never decides.
-- A first sync of two non-empty sides deletes nothing.
+- Conflicts never overwrite a file.
+- Edits take precedence over deletes regardless of clock time.
+- The first sync between two non-empty folders merges files without deleting anything.
 
-Every change is kept as a version, and how far back you can go depends on the plan. Bring back a file, or a whole space, as it was at an earlier time.
+Every change is saved in version history, with retention determined by your plan. Restore a single file or a whole space to any earlier state.
 
 ## Sharing
 
-A link opens one file, a selection or a folder. Its key sits after the # sign, so no server sees it, and Azlin never holds it.
+A link shares a file, selection, or folder. Its decryption key sits after the `#` fragment in the URL, so servers never see or store it.
 
-- Who may open it: anyone, signed-in users, members or named people.
-- A password, an end date, or a limit on opens and downloads.
-- Download or preview only, where the app can hold to it.
-- Changing the key of the link stops the old address at once.
-- Each option shows who enforces it: the keys, the server or the app.
+- Who can open it: anyone, signed-in users, space members, or named people.
+- Optional password, expiration date, or open and download limits.
+- Download-only or preview-only modes where supported by the viewing app.
+- Rotating the link key revokes the previous address immediately.
+- Each option shows what enforces it: encryption keys, the server, or the viewing app.
 
 ## API
 
-The tables list the calls of the SDK. A call that can fail returns a `SyncError`. Its `kind` says what went wrong, and its `message` says it in a sentence.
+The tables list every call in the SDK. Calls that can fail return a `SyncError`, where `kind` identifies the error category and `message` explains it in plain language.
 
-A call that a drive does not offer returns a `SyncError` of the kind `Unsupported`.
+Calls unsupported by a drive return a `SyncError` of kind `Unsupported`.
 
-A type that ends in `?` may be missing. `strings` is a list of strings. `bytes` is a block of bytes. A time is a whole number of seconds since 1 January 1970.
+A type ending in `?` is optional. `strings` is a list of strings. `bytes` is a byte buffer. Timestamps are whole Unix seconds since 1970-01-01.
 
 <!-- insert:api -->
 
 ## How you pay
 
-Credits are bought ahead and never billed afterward.
+Credits are prepaid and never billed after use.
 
-- Plans are the same fixed sizes as in AzDrive.
-- An account holds a balance of credits.
-- Buy by card, other methods, or prepaid cash by post.
-- An optional auto top-up buys credits each period.
-- At zero: a grace period, then read-only, then archive.
-- Nothing is deleted without notice.
+- Plans use the same fixed storage sizes as AzDrive.
+- Your account holds a prepaid credit balance.
+- Pay by card, other online methods, or prepaid cash by post.
+- Optional automatic top-ups add credits at each billing interval.
+- Accounts at zero balance enter a grace period, then read-only mode, then archive storage.
+- Files are never deleted without prior notice.
