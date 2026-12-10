@@ -1,4 +1,4 @@
-//! The E2E commands' stand-in remote, driven by azcloud-kit's real folder sync: two devices
+//! The E2E commands' stand-in remote, driven by azlin-cloud-kit's real folder sync: two devices
 //! converge through it, its conditional writes are atomic, and a fault cuts off only the device
 //! it is armed for.
 

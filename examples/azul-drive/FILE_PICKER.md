@@ -71,7 +71,7 @@ provider for the upload (the transfer queue, with its conflict question) and res
 uploaded object's `CloudFileRef`. With the native fallback `commit_save` is a no-op that answers
 the path that was written.
 
-How the app opens a `CloudFileRef` later: through `azul-storage` (the same drives file and OS
+How the app opens a `CloudFileRef` later: through `azlin-storage` (the same drives file and OS
 keyring AzDrive and AzMail use: `DrivesFile::load`, `Credentials::from_keyring_secret`,
 `Drive::get`), or, without keys (another user, a sandboxed build), through `link`.
 
@@ -224,7 +224,7 @@ read-only copy or beside it is its user's work: no sweep takes it, and the next 
 file puts it aside (`name (edited).ext`) instead of writing over it (X-DELTA-SYNC2-4). A later phase may offer
 "keep in sync" (AzDrive watches the copy while it runs and uploads a change, OneDrive's "always
 keep on this device"); until then a cloud-aware app saves back with `pick(Save)` +
-`commit_save`, or through `azul-storage`.
+`commit_save`, or through `azlin-storage`.
 
 ## 6. The azcloud integration
 

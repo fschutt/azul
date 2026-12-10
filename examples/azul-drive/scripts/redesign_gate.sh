@@ -7,8 +7,8 @@
 # Steps (AZDRIVE_ONLY names them; none named = all of them, in this order):
 #   autofix     api.json through azul-doc as scripts/ci/sidebar_gate.sh does it (`SIDEBAR_ONLY=autofix`): only while the committed
 #               api.json lacks the types of the work (the SidebarRow's glyph and drop fields, the family of widgets)
-#   check       codegen of the bindings from the api.json as it stands, then `cargo check -p AzDrive --all-targets` (no library is linked)
-#   clippy      `cargo clippy -p AzDrive --all-targets --no-deps -- -D warnings`, the apps' lint gate (scripts/ci/sheet_gate.sh `apps_clippy`);
+#   check       codegen of the bindings from the api.json as it stands, then `cargo check -p azlin-drive --all-targets` (no library is linked)
+#   clippy      `cargo clippy -p azlin-drive --all-targets --no-deps -- -D warnings`, the apps' lint gate (scripts/ci/sheet_gate.sh `apps_clippy`);
 #               lint_summary.py prints the findings of AzDrive's own files (the count per lint first)
 #   clippy_fix  (only when named) `cargo clippy --fix` over AzDrive: the patch of what clippy fixes by itself, azdrive-clippy-fix.patch
 #   build       the desktop QA build of AzDrive (scripts/ci/desktop_e2e_build.sh linux AzDrive): the shipped libazul with the debug
@@ -94,7 +94,7 @@ bindings() {
 }
 check() {
   bindings
-  AZ_LINK_PATH="$STUBDIR" cargo check -p AzDrive --all-targets --message-format json > azdrive-check.json 2> azdrive-check.txt
+  AZ_LINK_PATH="$STUBDIR" cargo check -p azlin-drive --all-targets --message-format json > azdrive-check.json 2> azdrive-check.txt
   local code=$?
   echo "AZDRIVE check exit $code"
   grep -E '^error' azdrive-check.txt | sort -u | head -100
@@ -107,7 +107,7 @@ run check check
 # the apps' lint gate: -D warnings, --no-deps (the path dependencies of the app are not AzDrive's to lint), every target
 clippy() {
   bindings
-  AZ_LINK_PATH="$STUBDIR" cargo clippy -p AzDrive --all-targets --no-deps --message-format json -- -D warnings > azdrive-clippy.json 2> azdrive-clippy.txt
+  AZ_LINK_PATH="$STUBDIR" cargo clippy -p azlin-drive --all-targets --no-deps --message-format json -- -D warnings > azdrive-clippy.json 2> azdrive-clippy.txt
   local code=$?
   echo "AZDRIVE clippy exit $code"
   grep -E '^error' azdrive-clippy.txt | sort -u | head -20
@@ -119,7 +119,7 @@ run clippy clippy
 # the lint fixes clippy can apply by itself, as a patch to apply on the Mac (only when named: it edits the checkout)
 clippy_fix() {
   bindings
-  AZ_LINK_PATH="$STUBDIR" cargo clippy --fix --allow-dirty --allow-no-vcs -p AzDrive --all-targets --no-deps \
+  AZ_LINK_PATH="$STUBDIR" cargo clippy --fix --allow-dirty --allow-no-vcs -p azlin-drive --all-targets --no-deps \
     > azdrive-clippy-fix.txt 2>&1
   local code=$?
   git diff -- examples/azul-drive > azdrive-clippy-fix.patch
@@ -152,7 +152,7 @@ tests() {
   fi
   # shellcheck disable=SC2086
   AZ_LINK_PATH="$LIBDIR" \
-    cargo test -p AzDrive --lib --no-fail-fast -- ${AZDRIVE_TEST_FILTER:-} 2>&1 | tee azdrive-tests.txt | grep -v -E '^test .* \.\.\. ok$' | tail -150
+    cargo test -p azlin-drive --lib --no-fail-fast -- ${AZDRIVE_TEST_FILTER:-} 2>&1 | tee azdrive-tests.txt | grep -v -E '^test .* \.\.\. ok$' | tail -150
   return "${PIPESTATUS[0]}"
 }
 run tests tests

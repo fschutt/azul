@@ -367,7 +367,7 @@ fn the_files_of_the_other_languages_are_what_the_printers_print() {
 fn the_rust_example_is_the_program_that_runs_against_the_kit() {
     let example = sdk::real_examples().remove(0);
     let rust = example.programs.iter().find(|(lang, _)| lang.as_str() == "rust").map(|(_, p)| p.as_str()).unwrap();
-    assert!(rust.contains("cargo run -p azcloud-kit --example sync-folder"), "it says how to run it");
+    assert!(rust.contains("cargo run -p azlin-cloud-kit --example sync-folder"), "it says how to run it");
     assert!(rust.contains("fn main() -> Result<(), SyncError>"));
     // the calls of the use case, in its order
     let mut from = 0;

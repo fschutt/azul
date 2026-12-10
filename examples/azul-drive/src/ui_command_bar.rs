@@ -13,7 +13,7 @@
 //! - The window's commands (`/options`, `/new window`, `/about`, `/add drive`, `/exit`), the items' commands and the git shortcuts
 //!   (`/status`, `/log`, `/git`, `/switch`), `/clear` and `/terminal`. The kit adds `/help` and `/shortcuts`.
 //!
-//! A shell line runs on a PTY through azul-termkit, the plumbing of AzTerm and AzCode. Programs colour and behave as in a terminal.
+//! A shell line runs on a PTY through azlin-termkit, the plumbing of AzTerm and AzCode. Programs colour and behave as in a terminal.
 //! The output streams into a small pane above the line. It is azul's TerminalView: colours, selection, copy, and keys when the pane is
 //! clicked, for a program that asks something. Ctrl+C or Stop interrupts. A second Stop ends the program.
 //! The arrow keys bring back earlier lines. They are kept per profile in the data tree (`drive/command-history.txt`).

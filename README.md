@@ -37,6 +37,6 @@ cargo build -r -p azul-dll --features build-dll                         # libazu
 # an app (examples/azul-*): one `cargo build` per app, the package name is the app name
 mkdir -p target/azul-lib && cp target/release/libazul.dylib target/azul-lib/   # .so / .dll elsewhere
 export AZ_LINK_PATH=$PWD/target/azul-lib                                       # a folder of its own, not target/release
-cargo build -r -p AzWriter                                                     # or AzMail, AzMaps, AzCalendar, ...
+cargo build -r -p azlin-writer                                                     # or AzMail, AzMaps, AzCalendar, ...
 ./target/release/AzWriter
 ```

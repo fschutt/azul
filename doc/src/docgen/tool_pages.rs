@@ -16,7 +16,7 @@
 //!
 //! | Tool | Release | Files |
 //! |---|---|---|
-//! | azdrive | `server-tools-<version>` of this repository, listed in `examples/azlin-deliver/server-binaries.json` | `azdrive-x86_64-unknown-linux-musl`, `azdrive-aarch64-unknown-linux-musl` |
+//! | azdrive | `server-tools-<version>` of this repository, listed in `libs/deliver/server-binaries.json` | `azdrive-x86_64-unknown-linux-musl`, `azdrive-aarch64-unknown-linux-musl` |
 //! | AzCtl | `storage-latest` of the public downloads repository of the Storage Server | the files of `Download AzCtl` in `doc/storage_pages/storage_server.toml` |
 //! | AzCI, AzPageProxy | none | none yet |
 
@@ -36,7 +36,7 @@ use super::{
 static EMBEDDED: &str = include_str!("../../tool_pages.toml");
 
 /// The list of the files of the server tools release: the one the AzWorkspace app pins.
-static SERVER_BINARIES: &str = include_str!("../../../examples/azlin-deliver/server-binaries.json");
+static SERVER_BINARIES: &str = include_str!("../../../libs/deliver/server-binaries.json");
 
 /// The repository whose release `server-tools-<version>` holds the server tools.
 pub static SERVER_TOOLS_REPO: &str = "fschutt/azul";

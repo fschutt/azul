@@ -1,6 +1,6 @@
 //! Options > Drives' "Use with other programs": the Azlin Bridge's WebDAV address for Finder,
 //! Explorer and the Linux file managers, and its mail and calendar addresses, read from the
-//! bridge's own settings file (azcloud-kit's `bridge`), each with a Copy button. Copy password
+//! bridge's own settings file (azlin-cloud-kit's `bridge`), each with a Copy button. Copy password
 //! reads the bridge's password - its secrets file, or the system keyring through AzDrive's keyring
 //! queue ([`crate::keyring`]) - straight into the clipboard, never onto the screen.
 
@@ -83,7 +83,7 @@ fn row_of(app: &RefAny, row: &Row) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 2px 0px;")
         .with_child(
-            // The kit's words by their ids (azcloud-kit's bridge resource).
+            // The kit's words by their ids (azlin-cloud-kit's bridge resource).
             Dom::create_span_with_text(label(row.label_id))
                 .with_css("width: 220px; flex-shrink: 0; font-size: 13px;"),
         )

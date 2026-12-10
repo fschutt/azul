@@ -1,5 +1,5 @@
 //! Where AzMeet's identity seed lives (CRYPTO.md section 3). The file side and the `Source` are
-//! the shared `azul-room-core` ones (the same code AzChat uses); AzMeet adds the name of its
+//! the shared `azlin-room-core` ones (the same code AzChat uses); AzMeet adds the name of its
 //! keyring entry and the words that describe a `Source` (keys of AzMeet's resources,
 //! `azul_appkit::l10n`).
 

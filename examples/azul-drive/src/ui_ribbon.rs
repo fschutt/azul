@@ -163,7 +163,7 @@ pub(crate) fn active_index(place: &Place, searching: bool, chosen: RibbonTabKind
 
 // ==== The controls ====
 
-/// Every ribbon button runs an [`Action`] through `on_action` (azul-appkit's ribbon builder).
+/// Every ribbon button runs an [`Action`] through `on_action` (azlin-appkit's ribbon builder).
 impl RibbonCommand for Action {
     fn click_data(self, app: &RefAny) -> RefAny {
         action_ref(app, self)

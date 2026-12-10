@@ -245,7 +245,7 @@ cargo test --release -p azul-dll --lib --features build-dll loadbalancer
 cargo test --release -p azul-dll --lib --features build-dll                           # full suite (headless damage tests)
 
 # AzMeet (after the api.json changes + a rebuilt libazul in target/azul-lib)
-AZ_LINK_PATH=$PWD/target/azul-lib cargo test --release -p AzMeet --lib
+AZ_LINK_PATH=$PWD/target/azul-lib cargo test --release -p azlin-meet --lib
 
 # CPU, before and after (build AzMeet + libazul with the debug server first)
 node examples/azul-meet/scripts/two-clients.mjs --cpu                        # headless, test pattern
