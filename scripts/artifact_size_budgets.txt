@@ -48,6 +48,15 @@
 # The same build on macos-15 and windows-2022 gives libazul.dylib 56,269,856 (was 58,959,424) and
 # azul.dll 63,342,080 (was 67,864,064). The host rows for Linux, macOS and Windows are 1.15x of these.
 #
+# 2026-12-10 (the Sync SDK; remote run 48527602196, ubuntu-22.04, prod-release, dist, stripped):
+# libazul.so is 80,470,472 bytes with the `storage` feature and 77,817,880 without it. The SDK costs
+# 2,652,592 bytes, 3.4 percent. The plan allowed 6 MB. Its four crates build at opt-level "s"
+# (Cargo.toml, [profile.prod-release.package]). Hashing, compression and crypto stay at 3.
+# The Pages gate counts gzip -1: each copy of libazul.so grows by 1,095,565 bytes there (34,811,089
+# against 33,715,524). The row for libazul.so below stays at 88,600,000. The library uses 90.8 percent of it.
+# The stripped `azsync` binary, the engine without the DLL, is 12,285,688 bytes (16,080,304 with symbols).
+# It is not shipped.
+#
 # RAISING A BUDGET IS A DELIBERATE, REVIEWABLE COMMIT. That is the point: the
 # size change shows up in the diff with a reason next to it, instead of
 # silently in a release artifact.

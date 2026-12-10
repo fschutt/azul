@@ -458,6 +458,14 @@ hyper-rustls = { opt-level = "s" }
 rustls-platform-verifier = { opt-level = "s" }
 noq-udp = { opt-level = "s" }
 
+# The Sync SDK (`storage`): the facade and the storage engine. A call waits for the disk or the
+# network, and no frame runs through this code. Hashing, compression and crypto stay at 3: they
+# set the speed of a transfer.
+azul-storage-sdk = { opt-level = "s" }
+azul-storage = { opt-level = "s" }
+azcloud-kit = { opt-level = "s" }
+azlin-contract = { opt-level = "s" }
+
 # CI's `build_pyext` job: the Python extension that goes into the release zip.
 # prod-release's single codegen unit plus thin LTO compiled the half-million-line
 # generated binding for 137 minutes on the 3-core macOS runner (run 47245789631);
