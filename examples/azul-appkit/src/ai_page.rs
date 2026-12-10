@@ -97,7 +97,8 @@ fn system_free_ram_mb() -> Option<u64> {
     if let Some(mb) = free_ram_from_var(std::env::var(FREE_RAM_VAR).ok().as_deref()) {
         return Some(mb);
     }
-    let mut system = sysinfo::System::new();
+    // sysinfo 0.40: a system that cannot be read says so, and the answer is then none.
+    let mut system = sysinfo::System::new().ok()?;
     system.refresh_memory();
     let free = system.available_memory() / (1024 * 1024);
     (free > 0).then_some(free)
