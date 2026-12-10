@@ -7,8 +7,8 @@
 //! ([`Limits::min_new_kdf_memory_kib`]); an old slot below it still opens and is flagged by
 //! [`KdfCost::below_floor`].
 
-use argon2::{Algorithm, Argon2, Params, ParamsBuilder, Version};
-use zeroize::Zeroizing;
+use argon2::{Algorithm, Argon2, Block, Params, ParamsBuilder, Version};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CryptoError;
 use crate::limits::Limits;
@@ -69,7 +69,13 @@ pub fn password_cost_for(policy: &Policy, device: DeviceMemory) -> Result<KdfCos
     Ok(KdfCost { memory_kib, passes: COST_PHONE.passes, lanes: COST_PHONE.lanes })
 }
 
-fn check_cost(policy: &Policy, cost: &KdfCost) -> Result<(), CryptoError> {
+/// Checks `cost` against the caps of the policy: lanes, passes and memory. A caller that takes
+/// [`KdfMemory`] itself runs this first, so that no memory is taken for a cost over the caps.
+///
+/// # Errors
+///
+/// `CostOutOfRange` for the first value that is out of range.
+pub fn check_cost(policy: &Policy, cost: &KdfCost) -> Result<(), CryptoError> {
     let l = &policy.limits;
     let check = |what: &'static str, value: u32, min: u32, max: u32| {
         if value < min || value > max {
@@ -83,14 +89,61 @@ fn check_cost(policy: &Policy, cost: &KdfCost) -> Result<(), CryptoError> {
     check("kdf-memory-kib", cost.memory_kib, 8 * cost.lanes.max(1), l.max_kdf_memory_kib)
 }
 
+/// The working memory of one Argon2id run: `memory_kib` KiB of blocks, taken fallibly. A device
+/// that cannot give it gets an error and not an abort. The caller wipes it with `zeroize` when the
+/// derivation is done (the memory has seen the password). One value serves several runs of a
+/// cost that is not larger.
+pub struct KdfMemory {
+    blocks: Vec<Block>,
+}
+
+impl KdfMemory {
+    /// Takes the memory `cost` asks for.
+    ///
+    /// # Errors
+    ///
+    /// `CostOutOfRange` (`kdf-memory-unavailable`, max 0) when the memory cannot be taken,
+    /// `Malformed("kdf-cost")` for a cost Argon2 refuses.
+    pub fn try_new(cost: &KdfCost) -> Result<KdfMemory, CryptoError> {
+        let mut memory = KdfMemory { blocks: Vec::new() };
+        memory.ensure(cost, &argon_params(cost, &[])?)?;
+        Ok(memory)
+    }
+
+    /// Makes sure there are as many blocks as `params` need.
+    fn ensure(&mut self, cost: &KdfCost, params: &Params) -> Result<(), CryptoError> {
+        let wanted = params.block_count();
+        if self.blocks.len() >= wanted {
+            return Ok(());
+        }
+        let unavailable = || CryptoError::CostOutOfRange { what: "kdf-memory-unavailable", value: u64::from(cost.memory_kib), min: 0, max: 0 };
+        self.blocks.try_reserve_exact(wanted - self.blocks.len()).map_err(|_| unavailable())?;
+        self.blocks.resize(wanted, Block::default());
+        Ok(())
+    }
+}
+
+impl Zeroize for KdfMemory {
+    fn zeroize(&mut self) {
+        self.blocks.zeroize();
+    }
+}
+
+impl Drop for KdfMemory {
+    fn drop(&mut self) {
+        self.blocks.zeroize();
+    }
+}
+
 /// Derives a 32-byte key from a password and a stored salt under the slot's cost. The cost is
 /// checked against the policy's caps (a damaged or hostile slot cannot ask for 100 GiB), not
 /// against the new-slot floor: old slots still open.
 ///
 /// # Errors
 ///
-/// `CostOutOfRange` for a cost outside the caps, `Malformed("kdf-salt")` for a salt under 8 bytes
-/// or over 1 KiB, `TooLarge` for a password over 4 KiB.
+/// `CostOutOfRange` for a cost outside the caps or memory that this device cannot give,
+/// `Malformed("kdf-salt")` for a salt under 8 bytes or over 1 KiB, `TooLarge` for a password over
+/// 4 KiB.
 pub fn password_hash(policy: &Policy, password: &[u8], salt: &[u8], cost: &KdfCost) -> Result<Secret<32>, CryptoError> {
     check_cost(policy, cost)?;
     crate::limits::cap("password", password.len(), 4096)?;
@@ -98,29 +151,66 @@ pub fn password_hash(policy: &Policy, password: &[u8], salt: &[u8], cost: &KdfCo
     Ok(Secret::new(*out))
 }
 
-/// Argon2id with the optional secret and associated data (RFC 9106). Only tests and the password
-/// hash use it.
-pub(crate) fn argon2id(password: &[u8], salt: &[u8], secret: &[u8], data: &[u8], cost: &KdfCost) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
-    if salt.len() < 8 || salt.len() > 1024 {
-        return Err(CryptoError::Malformed("kdf-salt"));
-    }
+/// As [`password_hash`], with the working memory in the caller's hands. The caller takes it with
+/// [`KdfMemory::try_new`] (fallibly, once the cost is known to be within its limits) and wipes it
+/// with `zeroize` afterwards. The checks run before any memory is touched, in the order of
+/// [`password_hash`].
+///
+/// # Errors
+///
+/// As [`password_hash`].
+pub fn password_hash_in(policy: &Policy, password: &[u8], salt: &[u8], cost: &KdfCost, memory: &mut KdfMemory) -> Result<Secret<32>, CryptoError> {
+    check_cost(policy, cost)?;
+    crate::limits::cap("password", password.len(), 4096)?;
+    let out = argon2id_in(password, salt, &[], &[], cost, memory)?;
+    Ok(Secret::new(*out))
+}
+
+fn argon_params(cost: &KdfCost, data: &[u8]) -> Result<Params, CryptoError> {
     let mut builder = ParamsBuilder::new();
     builder.m_cost(cost.memory_kib).t_cost(cost.passes).p_cost(cost.lanes).output_len(32);
     if !data.is_empty() {
         let data = argon2::AssociatedData::new(data).map_err(|_| CryptoError::Malformed("kdf-data"))?;
         builder.data(data);
     }
-    let params: Params = builder.build().map_err(|_| CryptoError::Malformed("kdf-cost"))?;
+    builder.build().map_err(|_| CryptoError::Malformed("kdf-cost"))
+}
+
+/// Argon2id with the optional secret and associated data (RFC 9106). Only tests and the password
+/// hash use it. It takes its own memory and wipes it.
+pub(crate) fn argon2id(password: &[u8], salt: &[u8], secret: &[u8], data: &[u8], cost: &KdfCost) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    check_salt(salt)?;
+    let mut memory = KdfMemory::try_new(cost)?;
+    let outcome = argon2id_in(password, salt, secret, data, cost, &mut memory);
+    memory.zeroize();
+    outcome
+}
+
+fn check_salt(salt: &[u8]) -> Result<(), CryptoError> {
+    if salt.len() < 8 || salt.len() > 1024 {
+        return Err(CryptoError::Malformed("kdf-salt"));
+    }
+    Ok(())
+}
+
+fn argon2id_in(password: &[u8], salt: &[u8], secret: &[u8], data: &[u8], cost: &KdfCost, memory: &mut KdfMemory) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    check_salt(salt)?;
+    let params = argon_params(cost, data)?;
+    memory.ensure(cost, &params)?;
     let argon = if secret.is_empty() {
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
     } else {
         Argon2::new_with_secret(secret, Algorithm::Argon2id, Version::V0x13, params).map_err(|_| CryptoError::Malformed("kdf-secret"))?
     };
     let mut out = Zeroizing::new([0u8; 32]);
-    argon.hash_password_into(password, salt, &mut *out).map_err(|_| CryptoError::Malformed("kdf-input"))?;
+    argon.hash_password_into_with_memory(password, salt, &mut *out, &mut memory.blocks).map_err(|_| CryptoError::Malformed("kdf-input"))?;
     Ok(out)
 }
 
 #[cfg(test)]
 #[path = "pwhash_test.rs"]
 mod pwhash_test;
+
+#[cfg(test)]
+#[path = "pwhash_memory_test.rs"]
+mod pwhash_memory_test;

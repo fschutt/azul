@@ -20,7 +20,7 @@ pub const MAX_REASON_BYTES: usize = 400;
 pub const MAX_NAME_BYTES: usize = 253;
 
 /// The exception for one peer: a weaker suite (or protocol name) is allowed, and why. It is shown
-/// next to the peer ("weaker encryption allowed for <peer>: <reason>"), written to the log on
+/// next to the peer ("weaker encryption allowed for `<peer>`: `<reason>`"), written to the log on
 /// every use, and ends at `expires_at`. It is never a silent fallback: without a rule the
 /// connection stays refused.
 #[derive(Debug, Clone, PartialEq, Eq)]

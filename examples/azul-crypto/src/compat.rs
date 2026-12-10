@@ -283,6 +283,96 @@ pub fn legacy_seal_azlin_member_wrap_v1(
     Ok(AzlinMemberWrapV1 { ephemeral, nonce, sealed })
 }
 
+// ---- the Azlin envelope of suite 1 and 2 (azlin-keys, envelope v2, algorithms 1 and 2) ------------------
+
+/// The X25519 shared secret of `secret` and `public` (RFC 7748), or `None` when it is the all-zero
+/// secret that a public key of low order gives. Such a secret keys nothing, so a caller refuses it.
+/// For the formats that fix the curve: the Azlin envelope of algorithm 1 and 2, written until the
+/// strong envelope of `azlin-keys` replaced them.
+#[must_use]
+pub fn x25519_dh(secret: &[u8; 32], public: &[u8; 32]) -> Option<Zeroizing<[u8; 32]>> {
+    let shared = x25519_dalek::StaticSecret::from(*secret).diffie_hellman(&x25519_dalek::PublicKey::from(*public));
+    if shared.was_contributory() {
+        Some(Zeroizing::new(*shared.as_bytes()))
+    } else {
+        None
+    }
+}
+
+/// The bytes of an ML-KEM-768 encapsulation key.
+pub const MLKEM768_PUBLIC_BYTES: usize = 1184;
+
+/// The bytes of an ML-KEM-768 ciphertext.
+pub const MLKEM768_CIPHERTEXT_BYTES: usize = 1088;
+
+/// The bytes of the seed `d || z` of an ML-KEM-768 decapsulation key.
+pub const MLKEM768_SEED_BYTES: usize = 64;
+
+/// A source that serves one fixed message once. ML-KEM encapsulation of the Azlin envelope of
+/// algorithm 2 takes its 32-byte message from the caller's entropy seam, so the bytes replay.
+struct OneMessage<'a> {
+    message: &'a [u8; 32],
+    used: bool,
+}
+
+impl Rng for OneMessage<'_> {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), crate::error::RngError> {
+        if self.used || out.len() != 32 {
+            return Err(crate::error::RngError);
+        }
+        out.copy_from_slice(self.message);
+        self.used = true;
+        Ok(())
+    }
+}
+
+/// The ML-KEM-768 encapsulation key of the seed `d || z`: 1,184 bytes. The Azlin envelope of
+/// algorithm 2 (X25519 and ML-KEM-768, suite 2) is the one format that still holds such a key.
+///
+/// # Errors
+///
+/// `BadKey` for a seed of another length.
+pub fn mlkem768_public_of_seed(seed: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    crate::kem::comp_public(crate::ids::ML_KEM_768, seed)
+}
+
+/// Checks an ML-KEM-768 encapsulation key: exactly 1,184 bytes, and the canonical encoding (FIPS 203
+/// section 7.2). A key that is none is refused here and never reaches an encapsulation.
+///
+/// # Errors
+///
+/// `BadKey`.
+pub fn mlkem768_check_public(public: &[u8]) -> Result<(), CryptoError> {
+    crate::kem::check_public(crate::ids::ML_KEM_768, public)
+}
+
+/// Encapsulates the 32-byte `message` to `public`: the ciphertext (1,088 bytes) and the shared secret.
+/// The message must be 32 uniformly random bytes that are used once. The caller draws them from its
+/// own seam. A message that is derived or reused breaks the KEM.
+///
+/// # Errors
+///
+/// `BadKey` for a key that is not valid.
+pub fn mlkem768_encapsulate(public: &[u8], message: &[u8; 32]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), CryptoError> {
+    let mut source = OneMessage { message, used: false };
+    let (ciphertext, secret) = crate::kem::comp_encaps(crate::ids::ML_KEM_768, public, &mut source)?;
+    let array: [u8; 32] = secret.as_slice().try_into().map_err(|_| CryptoError::Malformed("kem-shared-secret-length"))?;
+    Ok((ciphertext, Zeroizing::new(array)))
+}
+
+/// The shared secret of `ciphertext` under the decapsulation key of `seed`. ML-KEM rejects
+/// implicitly: a damaged ciphertext of the right length gives a pseudorandom secret, so the AEAD
+/// that follows is the one that fails.
+///
+/// # Errors
+///
+/// `Malformed` for a ciphertext of another length, `BadKey` for a seed of another length.
+pub fn mlkem768_decapsulate(seed: &[u8], ciphertext: &[u8]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let secret = crate::kem::comp_decaps(crate::ids::ML_KEM_768, seed, ciphertext)?;
+    let array: [u8; 32] = secret.as_slice().try_into().map_err(|_| CryptoError::Malformed("kem-shared-secret-length"))?;
+    Ok(Zeroizing::new(array))
+}
+
 /// The OpenSSH key-exchange names with a post-quantum part, strongest first, and the
 /// compatibility suite that names each in a [`crate::policy::PeerRule`] and in the log. OpenSSH
 /// 8.5 to 9.8 gave the sntrup exchange the name with `@openssh.com`. There is no ML-KEM-1024
@@ -315,3 +405,7 @@ mod compat_ed25519_hkdf_test;
 #[cfg(test)]
 #[path = "compat_ovh_test.rs"]
 mod compat_ovh_test;
+
+#[cfg(test)]
+#[path = "compat_azlin_keys_test.rs"]
+mod compat_azlin_keys_test;
