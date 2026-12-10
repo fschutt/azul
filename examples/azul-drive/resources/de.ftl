@@ -1597,14 +1597,14 @@ azdrive-usage-nearly-full = „{ $name }“: Das Laufwerk ist fast voll ({ $abou
        *[no] { $used } von { $quota } belegt, nach der Komprimierung gezählt
     }): Speicherplatz freigeben{ $bigger ->
         [none] .
-       *[other] oder auf { $bigger } umstellen (Verlängern, dann die Stufe wählen).
+       *[other] { " " }oder auf { $bigger } umstellen (Verlängern, dann die Stufe wählen).
     }
 azdrive-usage-full = „{ $name }“: Das Laufwerk ist voll ({ $about ->
         [yes] etwa { $used } von { $quota } belegt, nach der Komprimierung gezählt, auf diesem Computer geschätzt
        *[no] { $used } von { $quota } belegt, nach der Komprimierung gezählt
     }): Neue Dateien werden abgelehnt, bis Speicherplatz frei wird{ $bigger ->
         [none] .
-       *[other] oder das Laufwerk auf { $bigger } umgestellt ist (Verlängern, dann die Stufe wählen).
+       *[other] { " " }oder das Laufwerk auf { $bigger } umgestellt ist (Verlängern, dann die Stufe wählen).
     }
 
 ## Cash by post
