@@ -1299,6 +1299,7 @@ azdrive-devices-not-counted = The other devices were not counted: { $why }
 
 azdrive-contacts-no-name = Person { $n } has no name.
 azdrive-contacts-bad-key = That is not a contact key for { $name }: their AzDrive shows one starting with azlin-contact: (Options > Drives > Be someone's trusted contact).
+azdrive-contacts-old-key = That contact key is from an older AzDrive and cannot be used any more. Ask { $name } to update AzDrive and to send a new contact key.
 azdrive-contacts-key-twice = { $name } has the contact key of someone above.
 azdrive-contacts-two-shares = Two shares give the code back: paste the replies of two contacts (or type their printed shares).
 azdrive-contacts-shares-no-code = These two shares do not give a code back: one is mistyped, or of a code made before the last one.
@@ -1353,6 +1354,7 @@ azdrive-contacts-rebuilt-title = Your recovery code is back
 azdrive-contacts-check-code-first = This computer does not know the drive's recovery key yet: check the code once first (Options > Drives > Test).
 azdrive-contacts-no-share-held = This computer holds no share for anyone (Take a share first).
 azdrive-contacts-not-a-request = That is not a request (azlin-recover:...).
+azdrive-contacts-old-request = That request is from an older AzDrive. Ask the person who recovers to update AzDrive and to send a new request.
 azdrive-contacts-not-a-share = That is not a sealed share (azlin-share:...).
 azdrive-contacts-err-not-a-share = not a sealed share
 azdrive-contacts-err-other-key = it is sealed to a key this computer does not have
