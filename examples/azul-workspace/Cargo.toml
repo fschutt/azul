@@ -45,7 +45,7 @@ azul-workspace-testbeds = { path = "../azul-workspace-testbeds" }
 
 # The Android entry (`azul_android_init` in src/lib.rs): the library is loaded by the activity and its constructor starts the app.
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [features]
 default = []

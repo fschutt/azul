@@ -69,7 +69,7 @@ pub fn phone_root() -> Root {
 /// Android has no `main`: the system loads the library and calls into libazul, which reads the window options this puts
 /// aside (it must run before that, which is what a load-time constructor is for).
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start();
 }

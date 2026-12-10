@@ -2912,7 +2912,7 @@ mod engine_feature_tests {
 }
 
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start();
 }

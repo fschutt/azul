@@ -4304,7 +4304,7 @@ pub fn start(args: Args) {
 
 /// The Android entry: the activity loads the library, which starts the app (a phone has no command line).
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     if let Ok(args) = Args::parse(std::iter::empty::<String>()) {
         start(args);
