@@ -35,3 +35,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "azworkspace-signer"
 path = "src/main.rs"
+# The program has no test of its own (the tests are those of the library): without this, `cargo test` builds an empty harness for it,
+# and the zero-test guard of the testbeds job refuses a harness that runs nothing.
+test = false
