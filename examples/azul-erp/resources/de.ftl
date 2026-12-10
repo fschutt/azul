@@ -5,7 +5,7 @@
 
 azerp-about-summary = Anlagenverwaltung für Anlagevermögen, Abschreibungen, Kategorien, Standorte, Wartungsprotokolle, Ausleihe/Rückgabe, CSV-Import/-Export und Berichte.
 azerp-close-question = Das geöffnete Formular speichern?
-azerp-close-text = Ihre Änderungen gehen verloren, wenn Sie sie nicht speichern.
+azerp-close-text = Ungespeicherte Änderungen gehen verloren.
 azerp-close-discard = Nicht speichern
 azerp-save = Speichern
 azerp-back = Zurück
@@ -31,7 +31,7 @@ azerp-not-built = „{ $name }“ ist noch nicht gebaut.
 azerp-tab-table-missing = Die Tabelle dieser Registerkarte fehlt.
 azerp-table-no-records = Diese Tabelle liest keine Datensätze.
 azerp-nothing-recorded-asset = Für diese Anlage ist noch nichts erfasst.
-azerp-add-first = Fügen Sie den ersten mit der Schaltfläche unten hinzu.
+azerp-add-first = Den ersten mit der Schaltfläche unten hinzufügen.
 azerp-nothing-recorded = Noch nichts erfasst.
 azerp-none-yet = { $title }: noch keine
 azerp-date-placeholder = JJJJ-MM-TT
@@ -77,8 +77,8 @@ azerp-group-depreciation = Abschreibung
 azerp-group-panes = Bereiche
 azerp-open = Öffnen
 azerp-select-first = Datensatz wählen
-azerp-select-first-why = Wählen Sie zuerst einen Datensatz in der Tabelle.
-azerp-select-asset-why = Wählen Sie zuerst eine Anlage im Anlagenverzeichnis.
+azerp-select-first-why = Zuerst einen Datensatz in der Tabelle wählen.
+azerp-select-asset-why = Zuerst eine Anlage im Anlagenverzeichnis wählen.
 azerp-cmd-open-reports = Berichte
 azerp-cmd-export-register = CSV exportieren
 azerp-cmd-run = Abschreibungslauf
@@ -87,7 +87,7 @@ azerp-cmd-preview = Vorschau
 azerp-cmd-navigation-pane = Navigation
 azerp-preview = Vorschau
 azerp-preview-nothing = Kein Datensatz gewählt
-azerp-preview-nothing-detail = Wählen Sie eine Zeile der Tabelle, um den Datensatz hier zu sehen.
+azerp-preview-nothing-detail = Eine Zeile der Tabelle wählen, um den Datensatz hier zu sehen.
 azerp-preview-properties = Eigenschaften
 azerp-schedule-line = { $year }: { $depreciation } abgeschrieben, { $closing } übrig
 azerp-more-lines = ... und { $count } weitere
@@ -106,7 +106,7 @@ azerp-banner-service-due = Wartung fällig am { $when }
 azerp-banner-service-detail = Diese Anlage wird alle { $every } Monate gewartet; die nächste Wartung ist { $when }.
 azerp-no-screen-detail = Die Ansicht { $view } ist vom Typ { $kind }; AzERP unterstützt bisher Tabellen, Datensatzseiten, Formulare, Berichte, Assistenten und CSV-Import.
 azerp-load-sample = Beispieldaten laden
-azerp-empty-first = Legen Sie den ersten Datensatz an, importieren Sie eine CSV-Datei oder laden Sie Beispieldaten, um sich umzusehen.
+azerp-empty-first = Den ersten Datensatz anlegen, eine CSV-Datei importieren oder Beispieldaten laden, um sich umzusehen.
 
 ## The records' words
 
@@ -256,7 +256,7 @@ azerp-saved = Gespeichert.
 azerp-number-taken = { $number } ist schon die Nummer von { $name }.
 azerp-saved-asset = { $number } { $name } gespeichert.
 azerp-maintenance-logged = Wartung von { $number } erfasst.
-azerp-checked-out-already = { $number } ist schon ausgeliehen; nehmen Sie es zuerst zurück.
+azerp-checked-out-already = { $number } ist schon ausgeliehen; zuerst zurücknehmen.
 azerp-disposed-no-checkout = Eine abgegangene Anlage kann nicht ausgeliehen werden.
 azerp-checked-out-to = { $number } ist an { $custodian } ausgeliehen.
 azerp-disposed-of = { $number } ist abgegangen.
