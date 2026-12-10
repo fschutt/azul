@@ -49,6 +49,10 @@ pub const TERMINAL_CHARS_MAX: usize = 100;
 /// The most buttons under the title of a page.
 pub const BUTTONS_MAX: usize = 3;
 
+/// The most words of a headline: the line in the band of a page that stands in place of the product
+/// name.
+pub const HEADLINE_WORDS_MAX: usize = 8;
+
 /// One feature of a product.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,6 +151,10 @@ pub fn embedded() -> Vec<PageData> {
 
 /// Reads and checks the data of the pages against the site map.
 pub fn parse(text: &str) -> Result<Vec<PageData>, Vec<String>> {
+    let refused = refused_keys(text);
+    if !refused.is_empty() {
+        return Err(refused);
+    }
     let content: Content = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
     let problems = validate(&content.pages, &SiteMap::embedded());
     if problems.is_empty() {
@@ -154,6 +162,114 @@ pub fn parse(text: &str) -> Result<Vec<PageData>, Vec<String>> {
     } else {
         Err(problems)
     }
+}
+
+/// The keys that the data of the pages does not have: `headline` of a page (the headlines have a file
+/// of their own). It is refused with a message that says what to do, and not as an unknown key.
+fn refused_keys(text: &str) -> Vec<String> {
+    let Ok(value) = toml::from_str::<toml::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let pages = value.get("page").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+    for page in &pages {
+        let product = page.get("product").and_then(|p| p.as_str()).unwrap_or("?");
+        if page.get("headline").is_some() {
+            out.push(format!(
+                "the page of `{product}` has a `headline` key. The headlines are in doc/page_headlines.toml. \
+                 Remove the line."
+            ));
+        }
+    }
+    out
+}
+
+/// The headlines of the pages: one line for each product, in the band at the top in place of the
+/// product name. The file is `doc/page_headlines.toml`, apart from the texts of the pages, so a new
+/// version of those texts does not take the headlines with it.
+static HEADLINES: &str = include_str!("../../page_headlines.toml");
+
+/// One headline of the data file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Headline {
+    /// The id of the product in the site map.
+    pub product: String,
+    /// One line of at most [`HEADLINE_WORDS_MAX`] words. A full stop or a question mark in it is
+    /// fine.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeadlineContent {
+    #[serde(default, rename = "headline")]
+    headlines: Vec<Headline>,
+}
+
+/// The headlines of the data file (in live mode, the file of the checkout). A test keeps it valid.
+pub fn headlines() -> Vec<Headline> {
+    parse_headlines(&crate::live_templates::data("page_headlines.toml", HEADLINES)).unwrap_or_else(|problems| {
+        panic!(
+            "doc/page_headlines.toml is not valid:\n  {}",
+            problems.join("\n  ")
+        )
+    })
+}
+
+/// The headline of the page of a product, if it has one. A page without one shows the name of the
+/// product in the band at the top.
+pub fn headline_of(product: &str) -> Option<String> {
+    headlines().into_iter().find(|h| h.product == product).map(|h| h.text)
+}
+
+/// Reads and checks the headlines against the site map.
+pub fn parse_headlines(text: &str) -> Result<Vec<Headline>, Vec<String>> {
+    let content: HeadlineContent = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
+    let problems = validate_headlines(&content.headlines, &SiteMap::embedded());
+    if problems.is_empty() {
+        Ok(content.headlines)
+    } else {
+        Err(problems)
+    }
+}
+
+/// What can be wrong with the headlines: a product that the site map does not have, a product
+/// listed twice, a line that is empty, longer than [`HEADLINE_WORDS_MAX`] words or on more than one
+/// line.
+pub fn validate_headlines(headlines: &[Headline], map: &SiteMap) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for h in headlines {
+        let what = format!("the headline of `{}`", h.product);
+        if map.product(&h.product).is_none() {
+            problems.push(format!("{what} names a product the site map does not have"));
+        }
+        if seen.contains(&h.product.as_str()) {
+            problems.push(format!("{what} is listed twice"));
+        }
+        seen.push(&h.product);
+        if let Some(problem) = headline_problem(&h.text) {
+            problems.push(format!("{what}: {problem}"));
+        }
+    }
+    problems
+}
+
+/// What is wrong with a headline, if anything: it is one line of one to [`HEADLINE_WORDS_MAX`] words.
+pub fn headline_problem(headline: &str) -> Option<String> {
+    let words = headline.split_whitespace().count();
+    if words == 0 || words > HEADLINE_WORDS_MAX || headline.contains('\n') {
+        Some(format!("the headline is one line of one to {HEADLINE_WORDS_MAX} words"))
+    } else {
+        None
+    }
+}
+
+/// The title in the band at the top of a page: the headline when there is one, otherwise the name of
+/// the product.
+pub fn heading_of<'a>(name: &'a str, headline: Option<&'a str>) -> &'a str {
+    headline.map(str::trim).filter(|h| !h.is_empty()).unwrap_or(name)
 }
 
 /// What can be wrong with the data of the pages.
@@ -674,10 +790,13 @@ pub fn page_html_with_hero(
         hero_title,
         hero_terminal,
         None,
+        None,
     )
 }
 
-/// [`page_html_with_hero`] with an optional named hero architecture diagram.
+/// [`page_html_with_hero`] with an optional named hero architecture diagram and an optional
+/// headline, which is the title in the band in place of the name of the product.
+#[allow(clippy::too_many_arguments)]
 pub fn page_html_with_hero_media(
     product: &Product,
     intro: Option<&str>,
@@ -686,6 +805,7 @@ pub fn page_html_with_hero_media(
     hero_title: Option<&str>,
     hero_terminal: &[String],
     hero_diagram: Option<&str>,
+    headline: Option<&str>,
 ) -> String {
     let blocks = feature_sections_html(features, "Features");
     let media = if !hero_terminal.is_empty() {
@@ -700,7 +820,7 @@ pub fn page_html_with_hero_media(
     };
     let main = format!(
         "{}{blocks}{script}",
-        top_html_with_media(&product.name, intro, &buttons_html(buttons), "", &media)
+        top_html_with_media(heading_of(&product.name, headline), intro, &buttons_html(buttons), "", &media)
     );
     shell(
         &format!("{} - Azlin", product.name),
@@ -807,6 +927,7 @@ pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
                 data.hero_title.as_deref(),
                 &data.hero_terminal,
                 data.hero_diagram.as_deref(),
+                headline_of(&data.product).as_deref(),
             ),
         ));
     }

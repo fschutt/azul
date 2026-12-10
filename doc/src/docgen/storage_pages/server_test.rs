@@ -199,7 +199,8 @@ fn the_page_is_short_and_says_the_status_only_in_the_beta_bar() {
 fn the_page_is_a_hero_and_one_section_for_each_block_with_no_heading_above_them() {
     let content = Content::parse(&content_text()).unwrap();
     let html = real_page();
-    assert!(html.contains("<h1 id=\"hero-heading\">Storage Server</h1>"));
+    assert!(html.contains("<h1 id=\"hero-heading\">Run your own datacenter. Or rent ours.</h1>"));
+    assert!(html.contains("<title>Storage Server - Azlin</title>"), "the page title keeps the name of the product");
     assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", content.hero.text)));
     let hero = content.picture(&content.hero.picture).unwrap();
     assert!(html.contains(&format!(

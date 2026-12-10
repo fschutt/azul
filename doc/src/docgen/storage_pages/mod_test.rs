@@ -429,3 +429,20 @@ fn the_two_pages_replace_or_join_the_pages_and_the_storage_page_has_no_showcase_
     assert!(get("sdk/docs").unwrap().contains("pd-toc"));
     assert_eq!(out.len(), 6);
 }
+
+/// The title in the band of /sdk is its headline. The page title keeps the name of the product, and a
+/// page built without a headline (the helper of the tests) shows the name.
+#[test]
+fn the_title_in_the_band_of_the_sdk_page_is_its_headline_and_the_page_title_keeps_the_name() {
+    let map = SiteMap::embedded();
+    let pages = extend(Vec::new(), &map, &installation()).unwrap();
+    let sdk = &pages.iter().find(|(p, _)| p == "sdk").unwrap().1;
+    assert!(sdk.contains("<h1 id=\"hero-heading\">Cheap storage, in this economy?</h1>"), "{sdk}");
+    assert_eq!(sdk.matches("<h1 ").count(), 1);
+    assert!(sdk.contains("<title>Sync SDK - Azlin</title>"), "the name stays in the page title");
+    let product = map.product(SDK_PRODUCT).unwrap();
+    let plain = sdk_page(product, &sync_sdk::embedded().unwrap(), &installation(), &[]).unwrap();
+    assert!(plain.contains("<h1 id=\"hero-heading\">Sync SDK</h1>"), "no headline given: the name");
+    let docs = &pages.iter().find(|(p, _)| p == "sdk/docs").unwrap().1;
+    assert!(!docs.contains("Cheap storage, in this economy?"), "the docs page keeps its own title");
+}

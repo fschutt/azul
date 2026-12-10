@@ -133,7 +133,7 @@ pub fn sdk_page_with(
     features: &[Feature],
     examples: &[Example],
 ) -> Result<String, String> {
-    sdk_page_full(product, snippets, installation, None, features, examples)
+    sdk_page_full(product, snippets, installation, None, None, features, examples)
 }
 
 /// The right-column hero box on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
@@ -177,11 +177,13 @@ pub fn sdk_pricing_box_html() -> String {
     )
 }
 
-/// [`sdk_page_with`] with the intro of the page: what the Sync SDK is, directly under the title.
+/// [`sdk_page_with`] with the headline of the page (the title in the band in place of the product
+/// name) and its intro: what the Sync SDK is, directly under the title.
 pub fn sdk_page_full(
     product: &Product,
     snippets: &Snippets,
     installation: &Installation,
+    headline: Option<&str>,
     intro: Option<&str>,
     features: &[Feature],
     examples: &[Example],
@@ -201,7 +203,7 @@ pub fn sdk_page_full(
     let main = format!(
         "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n",
         hero = product_page::top_html_with_media(
-            &product.name,
+            product_page::heading_of(&product.name, headline),
             intro,
             &docs_button,
             "",
@@ -248,7 +250,7 @@ fn server_hero_html(product: &Product, content: &server::Content, releases_path:
         })
         .unwrap_or_default();
     product_page::top_html_with_media(
-        &product.name,
+        product_page::heading_of(&product.name, product_page::headline_of(&product.id).as_deref()),
         Some(&content.hero.text),
         &buttons,
         "",
@@ -295,6 +297,7 @@ pub fn extend(
     let content = server::Content::parse(&server::content_text())?;
     let sdk_data = product_page::embedded().into_iter().find(|page| page.product == SDK_PRODUCT);
     let about: Vec<Feature> = sdk_data.as_ref().map(|page| page.features.clone()).unwrap_or_default();
+    let headline: Option<String> = product_page::headline_of(SDK_PRODUCT);
     let intro: Option<String> = sdk_data.and_then(|page| page.intro);
     let mut mine: Vec<(String, String)> = Vec::new();
     for (id, page) in [
@@ -309,7 +312,15 @@ pub fn extend(
             .next()
             .ok_or_else(|| format!("the product `{id}` has no page"))?;
         let html = match page {
-            None => sdk_page_full(product, &snippets, installation, intro.as_deref(), &about, &sdk::real_examples())?,
+            None => sdk_page_full(
+                product,
+                &snippets,
+                installation,
+                headline.as_deref(),
+                intro.as_deref(),
+                &about,
+                &sdk::real_examples(),
+            )?,
             Some(content) => server_page(
                 product,
                 content,

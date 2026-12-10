@@ -18,6 +18,7 @@ fn page(product: &str) -> String {
         data.hero_title.as_deref(),
         &data.hero_terminal,
         data.hero_diagram.as_deref(),
+        headline_of(product).as_deref(),
     )
 }
 
@@ -103,7 +104,7 @@ fn a_page_has_a_title_its_intro_under_it_and_the_features_and_nothing_else() {
     let html = page("ci");
     let data = data_of("ci");
     assert_eq!(html.matches("<h1 ").count(), 1);
-    assert!(html.contains("<h1 id=\"hero-heading\">WASM CI</h1>"));
+    assert!(html.contains("<h1 id=\"hero-heading\">Run your own CI, on your own devices</h1>"));
     assert_eq!(html.matches("hero-subtitle").count(), 1, "the intro is the one subtitle");
     for extra in [
         "hero-badge",
@@ -124,7 +125,7 @@ fn a_page_has_a_title_its_intro_under_it_and_the_features_and_nothing_else() {
 #[test]
 fn a_page_without_features_shows_the_title_only() {
     let html = page("storage");
-    assert!(html.contains("<h1 id=\"hero-heading\">Storage Server</h1>"));
+    assert!(html.contains("<h1 id=\"hero-heading\">Run your own datacenter. Or rent ours.</h1>"));
     assert!(!html.contains("pf-section"));
 }
 
@@ -284,7 +285,8 @@ fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_no_plann
     let map = crate::docgen::site_map::SiteMap::embedded();
     let written = pages(&map);
     let (_, html) = written.iter().find(|(p, _)| p == "pages").expect("the page is written");
-    assert!(html.contains("<h1 id=\"hero-heading\">ShareDot Pages</h1>"));
+    assert!(html.contains("<h1 id=\"hero-heading\">Discover the true meaning of serverless</h1>"));
+    assert!(html.contains("<title>ShareDot Pages - Azlin</title>"), "the title keeps the name of the product");
     assert!(html.contains("data-accent=\"black\""));
     // The beta bar of WASM CI: the words, and the button of the sign-up with the id of the product.
     assert!(html.contains("<span>Product still in Beta:</span>"), "{html}");
@@ -365,6 +367,13 @@ fn a_page_names_a_product_of_the_site_map() {
 fn a_status_must_be_known() {
     let odd = "[[page.feature]]\nname = \"A\"\ntext = \"One.\"\nstatus = \"soon\"\n";
     assert!(broken(odd).iter().any(|p| p.contains("status `soon`")));
+}
+
+#[test]
+fn a_headline_key_in_a_page_is_refused_because_the_headlines_have_a_file() {
+    let problems = broken("headline = \"Run it\"\n");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("doc/page_headlines.toml"), "{problems:?}");
 }
 
 #[test]
@@ -890,6 +899,80 @@ fn every_diagram_of_every_page_has_an_alt_text_and_its_words_on_the_page() {
         }
     }
     assert!(seen >= 2);
+}
+
+// ---- the headline of a page --------------------------------------------------------------------
+
+#[test]
+fn the_headlines_of_the_four_product_pages_are_valid_and_in_a_file_of_their_own() {
+    let problems = parse_headlines(HEADLINES).err().unwrap_or_default();
+    assert!(problems.is_empty(), "doc/page_headlines.toml: {problems:#?}");
+    let all = headlines();
+    let by: Vec<(&str, &str)> = all.iter().map(|h| (h.product.as_str(), h.text.as_str())).collect();
+    assert_eq!(
+        by,
+        [
+            ("ci", "Run your own CI, on your own devices"),
+            ("pages", "Discover the true meaning of serverless"),
+            ("storage", "Run your own datacenter. Or rent ours."),
+            ("sdk", "Cheap storage, in this economy?"),
+        ]
+    );
+    assert_eq!(headline_of("sdk").as_deref(), Some("Cheap storage, in this economy?"));
+    assert_eq!(headline_of("workspace"), None, "a product without a line shows its name");
+    // The texts of the pages do not carry them, so a new version of those files keeps them.
+    assert!(!EMBEDDED.contains("Run your own CI") && !EMBEDDED.contains("true meaning of serverless"));
+}
+
+#[test]
+fn a_headline_is_one_line_of_one_to_eight_words_and_a_full_stop_or_a_question_mark_is_fine() {
+    for ok in [
+        "Run your own datacenter. Or rent ours.",
+        "Cheap storage, in this economy?",
+        "one two three four five six seven eight",
+        "Run!",
+    ] {
+        assert_eq!(headline_problem(ok), None, "{ok}");
+    }
+    for bad in ["", "   ", "one two three four five six seven eight nine", "two\nlines"] {
+        assert!(headline_problem(bad).is_some(), "`{bad}`");
+    }
+}
+
+#[test]
+fn the_headlines_are_checked_against_the_site_map_and_for_their_keys() {
+    let broken = |text: &str| parse_headlines(text).err().unwrap_or_default();
+    assert!(broken("[[headline]]\nproduct = \"nope\"\ntext = \"A line\"\n").iter().any(|p| p.contains("site map does not have")));
+    assert!(broken("[[headline]]\nproduct = \"ci\"\ntext = \"A\"\n[[headline]]\nproduct = \"ci\"\ntext = \"B\"\n")
+        .iter()
+        .any(|p| p.contains("listed twice")));
+    assert!(broken("[[headline]]\nproduct = \"ci\"\ntext = \"\"\n").iter().any(|p| p.contains("one to 8 words")));
+    assert!(broken("[[headline]]\nproduct = \"ci\"\ntext = \"a b c d e f g h i\"\n").iter().any(|p| p.contains("one to 8 words")));
+    assert!(broken("[[headline]]\nproduct = \"ci\"\ntext = \"A\"\nextra = 1\n").iter().any(|p| p.contains("not readable")));
+    assert!(broken("[[headline]]\nproduct = \"ci\"\ntext = \"Fine\"\n").is_empty());
+}
+
+/// The title in the band is the headline. The name of the product stays in the `<title>` and in the
+/// strip of the navigation, and a page that has no headline shows its name as it always did.
+#[test]
+fn the_title_in_the_band_is_the_headline_and_the_page_title_keeps_the_name_of_the_product() {
+    for (product, headline, name) in [
+        ("ci", "Run your own CI, on your own devices", "WASM CI"),
+        ("pages", "Discover the true meaning of serverless", "ShareDot Pages"),
+    ] {
+        let html = written(product);
+        assert!(html.contains(&format!("<h1 id=\"hero-heading\">{headline}</h1>")), "{product}");
+        assert_eq!(html.matches("<h1 ").count(), 1, "{product}");
+        assert!(html.contains(&format!("<title>{name} - Azlin</title>")), "{product}");
+        let hero = hero_of(&html);
+        assert!(!hero.contains(&format!(">{name}<")), "the name is not the title of the band: {hero}");
+        assert!(html[..html.find("<main").unwrap()].contains(name), "the strip of the navigation names the product");
+    }
+    let map = map();
+    let plain = page_html(map.product("ci").unwrap(), &[]);
+    assert!(plain.contains("<h1 id=\"hero-heading\">WASM CI</h1>"), "no headline given: the name");
+    let blank = page_html_with_hero_media(map.product("ci").unwrap(), None, &[], &[], None, &[], None, Some("  "));
+    assert!(blank.contains("<h1 id=\"hero-heading\">WASM CI</h1>"), "a blank headline is no headline");
 }
 
 // ---- the top of a page: one order for every product of the suite --------------------------------

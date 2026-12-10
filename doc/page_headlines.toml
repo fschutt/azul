@@ -1,0 +1,22 @@
+# The headline of a product page: one line of at most 8 words, in the band at the top in place of the
+# product name. The name stays in the navigation, the breadcrumb, the page title and the address
+# cards. A product without a line here shows its name in the band.
+#
+# This file is apart from the texts of the pages (product_pages.toml, storage_pages/storage_server.toml),
+# so a new version of those texts does not take the headlines with it.
+
+[[headline]]
+product = "ci"
+text = "Run your own CI, on your own devices"
+
+[[headline]]
+product = "pages"
+text = "Discover the true meaning of serverless"
+
+[[headline]]
+product = "storage"
+text = "Run your own datacenter. Or rent ours."
+
+[[headline]]
+product = "sdk"
+text = "Cheap storage, in this economy?"
