@@ -29,7 +29,7 @@ sha3 = "0.10"
 sha1 = { version = "0.10", default-features = false }
 hkdf = "0.12"
 hmac = "0.12"
-blake3 = "1.8"
+blake3 = { version = "1.8", features = ["zeroize"] }
 # AEAD: XChaCha20-Poly1305 (default) and AES-256-GCM.
 chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }

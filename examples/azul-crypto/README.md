@@ -68,6 +68,19 @@ which the meeting service checks as access control (Cloudflare WebCrypto has no 
 the AzMeet identity and invite keys of version 1. The `X25519*` types open a version 1 room key.
 New formats use `kdf`, `sig` and `seal_to`.
 
+`compat` also holds the pieces of the Azlin envelope of version 2, algorithm 1 and 2, which the
+reader of old files needs: `x25519_dh` (refuses a result of all zero bytes), and the ML-KEM-768
+functions `mlkem768_public_of_seed`, `mlkem768_check_public`, `mlkem768_encapsulate` (the caller
+draws the 32-byte message, as the format fixes it) and `mlkem768_decapsulate`.
+
+`kdf::Blake3Derive` is the incremental form of `blake3_derive_key` (the key of several parts, or
+more than 32 bytes of output). `kdf::Blake3Stream` is a keyed stream of bytes, the same whichever
+way the reads are cut. Both wipe their state on drop.
+
+`pwhash::KdfMemory` is the working memory of one Argon2id run, taken fallibly (a device that cannot
+give it gets an error and not an abort) and wiped by the caller. `pwhash::password_hash_in` uses
+it. The bytes are those of `password_hash`.
+
 Suite 5 is byte-compatible with what `azlin-drop` 0.1 wrote first. Its labels and its layout are
 the specification of the mail-to-drive lane. A second implementation of that specification
 (written out step by step with the crates directly) is a test in `src/seal_test.rs`.
@@ -132,6 +145,10 @@ Licences: Apache-2.0 OR MIT for the RustCrypto crates; BSD-3-Clause for the dale
   `src/compat_ed25519_hkdf_test.rs`. HKDF-SHA-256: RFC 5869, test case 1. X25519: RFC 7748
   section 6.1. The same file checks that the strict verifier refuses a key of small order and a
   malleable signature.
+* X25519 as the Azlin envelope uses it: RFC 7748 section 6.1 in both directions, and the refusal of
+  a point of small order (`src/compat_azlin_keys_test.rs`). ML-KEM-768: NIST ACVP-Server FIPS 203
+  (key generation and encapsulation with a given message), same file.
+* BLAKE3 streams: against the `blake3` crate as the independent check (`src/kdf_blake3_test.rs`).
 
 Signing with ML-DSA and SLH-DSA is hedged (32 fresh random bytes), so the signing output has no
 fixed answer. Those are tested by verification, by size and by round trip.
