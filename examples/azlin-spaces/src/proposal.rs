@@ -55,13 +55,14 @@ pub const ENTRY_HASH_DOMAIN: &str = "azlin-spaces-entry-v1";
 /// Caller: `verify_entry`.
 pub const COSIGS_MAX: usize = 16;
 
-/// The longest signature an entry may carry, in bytes: Ed25519 is 64, ML-DSA-65 is 3,309, and the bound
-/// leaves room for neither to grow (est.).
+/// The longest signature an entry may carry, in bytes: 8 KiB. Ed25519 is 64 and ML-DSA-65 is 3,309. The
+/// ML-DSA-87 signature of the strong suite is 4,627, so the bound of 4 KiB that stood here refused it.
+/// A signature set of the root suite (with SLH-DSA, 29,792) is far above this and is no entry signature.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 and section 5.9 (`sig`, `pq_sig`).
 ///
 /// Caller: `verify_entry`.
-pub const SIG_MAX_LEN: usize = 4096;
+pub const SIG_MAX_LEN: usize = 8192;
 
 /// The largest preimage of an entry: a space-chain entry is "a few hundred bytes each in CBOR" (section
 /// 5.9); the bound is a few dozen times that (est.).
