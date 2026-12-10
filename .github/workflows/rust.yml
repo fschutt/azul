@@ -1495,7 +1495,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzChat --no-fail-fast 2>&1 | tee azul-chat-tests.txt
+          cargo test -p AzChat --lib --no-fail-fast 2>&1 | tee azul-chat-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-chat-tests.txt
 
       - name: Run azul-appkit-config tests
@@ -1511,10 +1511,13 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-appkit-config-trust-tests.txt
 
       - name: Run azul-storage-azul tests
+        # The adapters are its default feature and link the libazul of this job.
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          # Its tests are those of the in-memory keyring. That build links no libazul (the adapters are the default feature).
-          cargo test -p azul-storage-azul --no-default-features --features memory-keyring --no-fail-fast 2>&1 | tee azul-storage-azul-tests.txt
+          # Its tests are those of the in-memory keyring (`memory-keyring`: the keyring of the tests, a map of the process).
+          cargo test -p azul-storage-azul --lib --features memory-keyring --no-fail-fast 2>&1 | tee azul-storage-azul-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-storage-azul-tests.txt
 
       - name: Run azul-workspace-core tests
