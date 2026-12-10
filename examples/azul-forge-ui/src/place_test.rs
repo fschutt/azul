@@ -462,3 +462,66 @@ fn the_runs_offer_their_buttons_only_to_a_signed_in_page_and_a_refused_one_says_
     assert!(!place.actions.runs.is_empty(), "the runs are read again");
     assert!(!place.actions.loading);
 }
+
+#[test]
+fn the_new_item_button_opens_the_form_for_a_signed_in_page_and_the_website_for_the_rest() {
+    // No sign-in: the host's own form, as before.
+    let doors = Doors::new();
+    let anon_env = env("compose-anon", &doors);
+    let mut place = opened_place(&anon_env);
+    let step = place.act(Action::Tab(RepoTab::Issues), &anon_env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(!place.offers.create_issue, "{:?}", place.offers);
+    let step = place.act(Action::NewItem, &anon_env, NOW);
+    assert_eq!(step.outward, Some(Action::NewItem));
+    assert!(place.compose.is_none());
+
+    // Signed in: the form opens on the screen of its kind and keeps what is typed.
+    let doors = Doors::new();
+    let env = env("compose-in", &doors);
+    add(&env, "mia-k", Some("tok-live"));
+    let mut place = opened_place(&env);
+    let step = place.act(Action::Tab(RepoTab::Issues), &env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(place.offers.create_issue && place.offers.create_change, "{:?}", place.offers);
+    let step = place.act(Action::NewItem, &env, NOW);
+    assert!(step.redraw && step.outward.is_none() && step.job.is_none());
+    assert_eq!(place.compose.as_ref().map(|form| form.kind), Some(ItemKind::Issue));
+    let step = place.act(Action::SubmitCompose, &env, NOW);
+    assert!(step.job.is_none(), "no title, nothing sent");
+    let _ = place.act(Action::Typed(Field::NewTitle, Secret::new("Crash on start")), &env, NOW);
+    let step = place.act(Action::Typed(Field::NewBody, Secret::new("It crashes.")), &env, NOW);
+    assert!(!step.redraw && step.job.is_none() && step.outward.is_none());
+
+    let step = place.act(Action::SubmitCompose, &env, NOW);
+    assert!(step.redraw && step.job.is_some());
+    assert!(place.compose.as_ref().is_some_and(|form| form.busy));
+    assert!(place.act(Action::SubmitCompose, &env, NOW).job.is_none(), "one at a time");
+    assert!(settle(&mut place, step));
+    // The stand-in forge takes no writes: the form stays as typed and says why.
+    let form = place.compose.as_ref().expect("the form stays");
+    assert!(form.error.is_some() && !form.busy, "{:?}", form.error);
+    assert_eq!((form.title.as_str(), form.body.as_str()), ("Crash on start", "It crashes."));
+
+    let step = place.act(Action::CancelCompose, &env, NOW);
+    assert!(step.redraw);
+    assert!(place.compose.is_none());
+}
+
+#[test]
+fn a_pull_request_form_starts_on_the_default_branch_and_toggles_its_draft() {
+    let doors = Doors::new();
+    let env = env("compose-change", &doors);
+    add(&env, "mia-k", Some("tok-live"));
+    let mut place = opened_place(&env);
+    let step = place.act(Action::Tab(RepoTab::Pulls), &env, NOW);
+    assert!(settle(&mut place, step));
+    let step = place.act(Action::NewItem, &env, NOW);
+    assert!(step.redraw);
+    let form = place.compose.as_ref().expect("form");
+    assert_eq!(form.kind, ItemKind::Change);
+    assert_eq!(form.base, place.code.repo.default_branch);
+    assert!(!form.draft);
+    let _ = place.act(Action::ToggleComposeDraft, &env, NOW);
+    assert!(place.compose.as_ref().is_some_and(|form| form.draft));
+}

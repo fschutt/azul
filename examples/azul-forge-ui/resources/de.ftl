@@ -550,3 +550,21 @@ azforge-write-squash = Squash und zusammenführen
 azforge-run-rerun = Alle Jobs erneut ausführen
 azforge-run-rerun-failed = Fehlgeschlagene Jobs erneut ausführen
 azforge-run-cancel = Lauf abbrechen
+
+## Das Formular für ein neues Issue oder einen neuen Pull-Request
+azforge-compose-heading-issue = Neues Issue
+azforge-compose-heading-change = Neuer Pull-Request
+azforge-compose-title = Titel
+azforge-compose-title-hint = Eine kurze Zusammenfassung
+azforge-compose-head = Branch mit den Änderungen
+azforge-compose-head-hint = Zum Beispiel mein-feature
+azforge-compose-base = Branch, in den er geht
+azforge-compose-base-hint = Zum Beispiel main
+azforge-compose-body = Beschreibung
+azforge-compose-body-hint = Was und warum (Markdown)
+azforge-compose-create-issue = Issue erstellen
+azforge-compose-create-change = Pull-Request erstellen
+azforge-compose-draft-off = Als Entwurf: nein
+azforge-compose-draft-on = Als Entwurf: ja
+azforge-compose-cancel = Abbrechen
+azforge-compose-busy = Wird erstellt ...
