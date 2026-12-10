@@ -234,6 +234,25 @@ pub fn scopes_for(forge: ForgeKind, write: bool) -> &'static str {
     }
 }
 
+/// Which kind of GitHub client the configured id belongs to. An OAuth App asks for scopes at
+/// sign-in; a GitHub App has no scopes: what it may do is what its installations were given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClientKind {
+    #[default]
+    OAuthApp,
+    GithubApp,
+}
+
+/// The scopes to ask for with a client of `kind`. A GitHub App sends none (an empty text, which
+/// [`device_start`] leaves out of the request); every other client asks as [`scopes_for`] says.
+#[must_use]
+pub fn scopes_for_client(forge: ForgeKind, write: bool, kind: ClientKind) -> &'static str {
+    match (forge, kind) {
+        (ForgeKind::Github, ClientKind::GithubApp) => "",
+        _ => scopes_for(forge, write),
+    }
+}
+
 /// What a token endpoint handed out. `Debug` hides the tokens.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Tokens {
