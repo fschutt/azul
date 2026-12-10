@@ -14,6 +14,8 @@
 //!   shared keyring, refreshed under the entry's lock.
 //! - [`signin`]: adding an account that needs no registration: a pasted token (checked first,
 //!   stored only when it works) or the user's own `gh` / `glab` login (no token read).
+//! - [`oauth`]: the device flow and the browser sign-in with PKCE, dormant until a client id is
+//!   configured, and the refresh of an OAuth grant.
 //! - [`credential`] and [`gitconfig`]: git's credential protocol answered from the accounts, and the
 //!   config lines that make git ask the helper (shown first, written only after a click).
 //! - [`remote_url`] and [`mapping`]: what a git remote names, and which account serves it (one
@@ -91,6 +93,7 @@ pub mod mapping;
 pub mod migrate;
 pub mod model;
 pub mod numbers;
+pub mod oauth;
 pub mod offline;
 pub mod ops;
 pub mod provider;
