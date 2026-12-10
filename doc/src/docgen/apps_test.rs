@@ -11,10 +11,9 @@ fn app<'a>(m: &'a Manifest, package: &str) -> &'a App {
 }
 
 /// The apps of the demo list that are in no group of the site map: the hidden demos.
-const HIDDEN: [&str; 14] = [
+const HIDDEN: [&str; 13] = [
     "AzWidgets",
     "AzPaint",
-    "AzChat",
     "AzCalculator",
     "AzClock",
     "AzDashboard",
@@ -56,7 +55,7 @@ fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
         menu,
         vec![
             ("Suite", vec!["Overview", "Workspace", "Apps", "FAQ"]),
-            ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show"]),
+            ("Workspace", vec!["Drive", "Mail", "Meet", "Chat", "Writer", "Sheets", "Show"]),
             ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
             ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
             ("Personal", vec!["Maps", "News", "Player", "Reader"]),
@@ -97,6 +96,7 @@ fn the_names_of_the_menu_map_to_these_apps() {
     want("ReviewCompanion", "companion");
     want("PasswordManager", "passwordmanager");
     want("Drive", "drive");
+    want("Chat", "chat");
     assert!(!pages.iter().any(|(name, _)| name == "ERP"), "ERP is a hidden demo and has no entry in the menu: {pages:?}");
 }
 

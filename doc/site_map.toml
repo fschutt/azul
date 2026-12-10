@@ -245,6 +245,10 @@ package = "AzMeet"
 name = "Meet"
 
 [[app_group.app]]
+package = "AzChat"
+name = "Chat"
+
+[[app_group.app]]
 package = "AzWriter"
 name = "Writer"
 
