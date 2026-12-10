@@ -129,12 +129,23 @@ fn crypto_words(error: &azul_crypto::CryptoError) -> Words {
 /// The policy refuses to write under the suite of the keys, or the document is over its cap, or
 /// the random source failed (`azworkspace-runners-sign-failed`, with the code of the reason).
 pub fn sign_settings(ws: &Workspace, policy: &Policy, keys: &SigningKeys, rng: &mut dyn Rng) -> Outcome<SignedSettings> {
-    let bytes = doc_bytes(&settings_doc(ws));
+    sign_document(&doc_bytes(&settings_doc(ws)), SETTINGS_FMT, SETTINGS_DOMAIN, policy, keys, rng)
+}
+
+/// Signs `bytes` under `domain` and returns the file: the bytes as base64 and the signature set.
+/// The one place that makes a [`SignedSettings`]. The settings of the runners and the groups use it,
+/// each with a domain of its own.
+///
+/// # Errors
+///
+/// The document is over its cap (`azworkspace-runners-settings-too-big`), the policy refuses to
+/// write under the suite of the keys, or the random source failed (`azworkspace-runners-sign-failed`).
+pub(crate) fn sign_document(bytes: &[u8], fmt_ver: u8, domain: &str, policy: &Policy, keys: &SigningKeys, rng: &mut dyn Rng) -> Outcome<SignedSettings> {
     if bytes.len() > MAX_SETTINGS_BYTES {
         return Err(Words::new("azworkspace-runners-settings-too-big").arg("max", MAX_SETTINGS_BYTES));
     }
-    let set = sig::sign(policy, keys, SETTINGS_DOMAIN, &bytes, rng).map_err(|e| crypto_words(&e))?;
-    Ok(SignedSettings { header: Header::plain(Kind::File, SETTINGS_FMT), document: STANDARD.encode(&bytes), signatures: vec![STANDARD.encode(set.to_bytes())] })
+    let set = sig::sign(policy, keys, domain, bytes, rng).map_err(|e| crypto_words(&e))?;
+    Ok(SignedSettings { header: Header::plain(Kind::File, fmt_ver), document: STANDARD.encode(bytes), signatures: vec![STANDARD.encode(set.to_bytes())] })
 }
 
 /// A second signature beside the first: a stronger suite later, the first stays.
@@ -174,6 +185,22 @@ fn reason_code(reason: Reason) -> &'static str {
 /// The file is not what it says (`azworkspace-runners-settings-bad`), too big, of a newer layout
 /// (`-settings-too-new`), or no signature set verifies (`-settings-unverified`, with the reason).
 pub fn open_settings(signed: &SignedSettings, policy: &Policy, directory: &dyn KeyDirectory) -> Outcome<SettingsDoc> {
+    let bytes = open_document(signed, SETTINGS_DOMAIN, policy, directory)?;
+    let doc: SettingsDoc = serde_json::from_slice(&bytes).map_err(|_| Words::new("azworkspace-runners-settings-bad"))?;
+    if doc.fmt_ver == 0 || doc.fmt_ver > SETTINGS_FMT {
+        return Err(Words::new("azworkspace-runners-settings-too-new").arg("version", doc.fmt_ver).arg("newest", SETTINGS_FMT));
+    }
+    Ok(doc)
+}
+
+/// The bytes of a signed file whose signature set verifies under `domain`, and only those. The one
+/// place that reads a [`SignedSettings`]: the signature is checked before the document is parsed.
+///
+/// # Errors
+///
+/// The file is not what it says (`azworkspace-runners-settings-bad`), too big
+/// (`-settings-too-big`), or no signature set verifies (`-settings-unverified`, with the reason).
+pub(crate) fn open_document(signed: &SignedSettings, domain: &str, policy: &Policy, directory: &dyn KeyDirectory) -> Outcome<Vec<u8>> {
     let bad = || Words::new("azworkspace-runners-settings-bad");
     if signed.header.kind()? != Kind::File {
         return Err(bad());
@@ -187,15 +214,10 @@ pub fn open_settings(signed: &SignedSettings, policy: &Policy, directory: &dyn K
         let raw = STANDARD.decode(text).map_err(|_| bad())?;
         sets.push(SigSet::from_bytes(&raw, &policy.limits).map_err(|_| bad())?);
     }
-    match sig::verify_any(policy, directory, SETTINGS_DOMAIN, &bytes, &sets) {
-        Verdict::Verified(_) => {}
-        Verdict::Unverified(failure) => return Err(Words::new("azworkspace-runners-settings-unverified").arg("why", reason_code(failure.reason))),
+    match sig::verify_any(policy, directory, domain, &bytes, &sets) {
+        Verdict::Verified(_) => Ok(bytes),
+        Verdict::Unverified(failure) => Err(Words::new("azworkspace-runners-settings-unverified").arg("why", reason_code(failure.reason))),
     }
-    let doc: SettingsDoc = serde_json::from_slice(&bytes).map_err(|_| bad())?;
-    if doc.fmt_ver == 0 || doc.fmt_ver > SETTINGS_FMT {
-        return Err(Words::new("azworkspace-runners-settings-too-new").arg("version", doc.fmt_ver).arg("newest", SETTINGS_FMT));
-    }
-    Ok(doc)
 }
 
 /// What a job is.

@@ -50,6 +50,7 @@
 //! | [`registrar_epik`] | Epik as a registrar: the same rules (one confirmation, one call, the journal, the caps, the receipt); Epik charges the balance the user put there, and the app asks it first |
 //! | [`groups`] | groups and subgroups, who is in them, roles per group, the permission table of groups |
 //! | [`groups_ops`] | the commands that change groups: make, move, archive, add and remove people, offboard |
+//! | [`groups_settings`] | the groups as a signed file in the folder of the drive: written by one computer, read and checked by another, imported by an admin after a look at the key |
 //! | [`group_policy`] | the rules a group may make stricter, and what holds for a group in the end |
 //! | [`groups_directory`] | the people and groups as the company directory the other apps read |
 //! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
@@ -90,6 +91,7 @@ pub mod group_policy;
 pub mod groups;
 pub mod groups_directory;
 pub mod groups_ops;
+pub mod groups_settings;
 pub mod key_store;
 pub mod limits;
 pub mod move_dns;

@@ -164,6 +164,17 @@ fn keys_of_text(text: &Secret) -> Outcome<SigningKeys> {
     SigningKeys::from_bytes(SuiteId(suite), &seeds).map_err(|e| key_failed(e.code()))
 }
 
+/// The signing key of the workspace when the key store has one, and `None` when it has not (no key
+/// is made).
+///
+/// # Errors
+///
+/// `azworkspace-key-store-failed` when the store cannot be asked; `azworkspace-runners-sign-failed`
+/// with the reason `key-bad` when what the store holds under the name is not a key.
+pub fn stored_signing_keys(store: &dyn KeyStore) -> Outcome<Option<SigningKeys>> {
+    store.get(SIGNING_KEY_NAME)?.map(|found| keys_of_text(&found)).transpose()
+}
+
 /// The signing key of the workspace: the one in the key store, or, the first time, a new one that
 /// is put there. The second value is true when the key was made now.
 ///
@@ -173,8 +184,8 @@ fn keys_of_text(text: &Secret) -> Outcome<SigningKeys> {
 /// the reason `key-bad` when what the store holds under the name is not a key, or with the code of
 /// the crypto error when no key can be made.
 pub fn signing_keys(store: &dyn KeyStore, rng: &mut dyn Rng) -> Outcome<(SigningKeys, bool)> {
-    if let Some(found) = store.get(SIGNING_KEY_NAME)? {
-        return Ok((keys_of_text(&found)?, false));
+    if let Some(keys) = stored_signing_keys(store)? {
+        return Ok((keys, false));
     }
     let (_public, keys) = sig::sig_keygen(sig::default_suite(false), rng).map_err(|e| key_failed(e.code()))?;
     store.put(SIGNING_KEY_NAME, &keys_text(&keys))?;
@@ -182,7 +193,7 @@ pub fn signing_keys(store: &dyn KeyStore, rng: &mut dyn Rng) -> Outcome<(Signing
 }
 
 /// Writes `bytes` to `path` through a file of the same folder, so that a runner never reads half a file.
-fn write_whole(path: &Path, bytes: &[u8]) -> Outcome<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Outcome<()> {
     let folder = path.parent().unwrap_or(Path::new("."));
     let failed = |why: &std::io::Error| Words::new("azworkspace-runners-publish-failed").arg("folder", folder.display()).arg("why", why.kind().to_string());
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
