@@ -340,10 +340,14 @@ pub fn styleFragment() C.AzCssPropertyWithConditionsVec {
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleWidth(C.AzColumnRuleWidth{ .inner = C.AzPixelValue_px(1.0) })),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleStyle(C.AzColumnRuleStyle{ .inner = C.AzBorderStyle_Solid })),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleColor(C.AzColumnRuleColor{ .inner = C.AzColorU{ .r = 204, .g = 204, .b = 204, .a = 255 } })),
+        C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineWidth(C.AzOutlineWidth{ .inner = C.AzPixelValue_px(2.0) })),
+        C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineStyle(C.AzOutlineStyle{ .inner = C.AzBorderStyle_Dashed })),
+        C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineColor(C.AzOutlineColor{ .inner = C.AzColorU{ .r = 51, .g = 102, .b = 153, .a = 255 } })),
+        C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineOffset(C.AzOutlineOffset{ .inner = C.AzPixelValue_px(3.0) })),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_flowInto(C.AzFlowInto_named(C.AzString_copyFromBytes("article", 0, 7)))),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_flowFrom(C.AzFlowFrom_named(C.AzString_copyFromBytes("article", 0, 7)))),
         C.AzCssPropertyWithConditions_simple(C.AzCssProperty_regionFragment(C.AzRegionFragment_Break)),
-    }, 16);
+    }, 20);
 }
 
 // CSS: .flow-content

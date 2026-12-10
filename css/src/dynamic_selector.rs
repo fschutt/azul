@@ -1091,6 +1091,7 @@ impl_resolve_system_colors_for_color_newtype!(
     crate::props::style::border::StyleBorderBottomColor,
     crate::props::style::border::StyleBorderLeftColor,
     crate::props::layout::column::ColumnRuleColor,
+    crate::props::style::outline::OutlineColor,
 );
 
 /// `box-shadow`, `text-shadow` and `drop-shadow()`.
@@ -1250,6 +1251,7 @@ impl ResolveSystemColors for CssProperty {
             Self::BorderBottomColor(v) => Self::BorderBottomColor(v.resolve_system_colors(r)),
             Self::BorderLeftColor(v) => Self::BorderLeftColor(v.resolve_system_colors(r)),
             Self::ColumnRuleColor(v) => Self::ColumnRuleColor(v.resolve_system_colors(r)),
+            Self::OutlineColor(v) => Self::OutlineColor(v.resolve_system_colors(r)),
             Self::ScrollbarColor(v) => Self::ScrollbarColor(v.resolve_system_colors(r)),
             Self::BackgroundContent(v) => Self::BackgroundContent(v.resolve_system_colors(r)),
             Self::BackgroundColor(v) => Self::BackgroundColor(v.resolve_system_colors(r)),

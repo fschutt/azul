@@ -5018,6 +5018,26 @@ struct DisplayListBuilder {
     /// `PopOpacity` widens its push to what the group painted
     /// ([`group_paint_bounds`]).
     open_opacity_groups: Vec<usize>,
+    /// The outlines painted in the boxes' own decorations of the stacking context being built,
+    /// held back to its end ([`DeferredOutline`]).
+    deferred_outlines: Vec<DeferredOutline>,
+    /// The layout box whose decorations are painted now, when its outline waits for the end of
+    /// its stacking context; `None` paints the outline where the decorations are.
+    defer_outline_of: Option<usize>,
+}
+
+/// An outline waiting for the end of the stacking context its box is painted in: CSS 2.2
+/// Appendix E paints the outlines of a context last, over everything the context holds, the
+/// boxes that come after the one they belong to included.
+#[derive(Debug, Clone)]
+struct DeferredOutline {
+    /// The layout box the outline belongs to: it is painted in the clips and scroll frames
+    /// the box is.
+    node_index: usize,
+    dom_id: Option<NodeId>,
+    border_box: LogicalRect,
+    radius: StyleBorderRadius,
+    outline: super::getters::OutlineInfo,
 }
 
 impl DisplayListBuilder {
@@ -5049,6 +5069,8 @@ impl DisplayListBuilder {
             color_bindings: Vec::new(),
             carets: Vec::new(),
             open_opacity_groups: Vec::new(),
+            deferred_outlines: Vec::new(),
+            defer_outline_of: None,
         }
     }
 
@@ -5854,6 +5876,77 @@ impl DisplayListBuilder {
         width > 0.0 && style.is_some_and(|s| !matches!(s, BorderStyle::None | BorderStyle::Hidden))
     }
 
+    /// An outline (CSS UI 4 s4): a ring drawn outside the border box `border_box`,
+    /// `outline.offset` away from the border edge and `outline.width` thick, in every line
+    /// style a border has. It takes no room, so it is a plain `Border` item around the border
+    /// box grown by the offset and the width, with the box's corner radii grown by the same
+    /// distance (a square corner stays square). A radius given in percent stays one when it is
+    /// half or more, the shape of a pill or a circle, and is resolved against the box's width
+    /// otherwise.
+    pub(crate) fn push_outline(
+        &mut self,
+        border_box: LogicalRect,
+        radius: StyleBorderRadius,
+        outline: &super::getters::OutlineInfo,
+    ) {
+        let reach = outline.offset + outline.width;
+        let outer = LogicalRect::new(
+            LogicalPosition::new(border_box.origin.x - reach, border_box.origin.y - reach),
+            LogicalSize::new(
+                reach.mul_add(2.0, border_box.size.width),
+                reach.mul_add(2.0, border_box.size.height),
+            ),
+        );
+        if outer.size.width <= 0.0 || outer.size.height <= 0.0 {
+            return;
+        }
+        let grown = |corner: PixelValue| -> PixelValue {
+            let px = if corner.metric == azul_css::props::basic::SizeMetric::Percent {
+                if corner.number.get() >= 50.0 {
+                    return corner;
+                }
+                corner.number.get() / 100.0 * border_box.size.width
+            } else {
+                corner.to_pixels_internal(0.0, 0.0, 0.0)
+            };
+            if px > 0.0 {
+                PixelValue::px((px + reach).max(0.0))
+            } else {
+                PixelValue::zero()
+            }
+        };
+        let width = PixelValue::px(outline.width);
+        let style = outline.style;
+        let color = outline.color;
+        self.push_border(
+            outer,
+            StyleBorderWidths {
+                top: Some(CssPropertyValue::Exact(LayoutBorderTopWidth { inner: width })),
+                right: Some(CssPropertyValue::Exact(LayoutBorderRightWidth { inner: width })),
+                bottom: Some(CssPropertyValue::Exact(LayoutBorderBottomWidth { inner: width })),
+                left: Some(CssPropertyValue::Exact(LayoutBorderLeftWidth { inner: width })),
+            },
+            StyleBorderColors {
+                top: Some(CssPropertyValue::Exact(StyleBorderTopColor { inner: color })),
+                right: Some(CssPropertyValue::Exact(StyleBorderRightColor { inner: color })),
+                bottom: Some(CssPropertyValue::Exact(StyleBorderBottomColor { inner: color })),
+                left: Some(CssPropertyValue::Exact(StyleBorderLeftColor { inner: color })),
+            },
+            StyleBorderStyles {
+                top: Some(CssPropertyValue::Exact(StyleBorderTopStyle { inner: style })),
+                right: Some(CssPropertyValue::Exact(StyleBorderRightStyle { inner: style })),
+                bottom: Some(CssPropertyValue::Exact(StyleBorderBottomStyle { inner: style })),
+                left: Some(CssPropertyValue::Exact(StyleBorderLeftStyle { inner: style })),
+            },
+            StyleBorderRadius {
+                top_left: grown(radius.top_left),
+                top_right: grown(radius.top_right),
+                bottom_left: grown(radius.bottom_left),
+                bottom_right: grown(radius.bottom_right),
+            },
+        );
+    }
+
     pub(crate) fn push_stacking_context(&mut self, z_index: i32, bounds: LogicalRect) {
         self.push_item(DisplayListItem::PushStackingContext {
             z_index,
@@ -6257,6 +6350,12 @@ struct DisplayListGenerator<'a, 'b, T: ParsedFontTrait> {
     /// what an overlay holds follows the overlay. The root context paints them after everything
     /// else of the window.
     top_layer: Vec<StackingContext>,
+    /// The place in [`Self::open_clips`] of the barrier of the stacking context being painted:
+    /// a box is painted in a context's own frames when no barrier is open after it.
+    context_barrier: Option<usize>,
+    /// Whether the document declares an outline that can paint. A list that holds outlines is
+    /// built whole: the runs of the list before and the patch of one box carry no outline.
+    document_has_outline: bool,
 }
 
 /// What the region being painted holds of a box (see
@@ -6963,6 +7062,13 @@ where
         id_namespace: IdNamespace,
         dom_id: DomId,
     ) -> Self {
+        let document_has_outline = ctx
+            .styled_dom
+            .css_property_cache
+            .ptr
+            .compact_cache
+            .as_ref()
+            .is_none_or(|cc| cc.dom_declared(azul_css::compact_cache::DOM_HAS_OUTLINE));
         Self {
             ctx,
             scroll_offsets,
@@ -6981,6 +7087,8 @@ where
             glyph_boxes: core::cell::RefCell::new(HashMap::new()),
             box_chains: BTreeMap::new(),
             top_layer: Vec::new(),
+            context_barrier: None,
+            document_has_outline,
         }
     }
 
@@ -7290,6 +7398,15 @@ where
         node_index: usize,
         phase: EmitPhase,
     ) -> bool {
+        // An outline waits for the end of its stacking context, outside the run of its box: the
+        // run of the list before holds none. A box that has one is painted again, which holds
+        // it for the end of the context.
+        if self.document_has_outline
+            && phase == EmitPhase::BgBorder
+            && self.paints_an_outline(node_index)
+        {
+            return false;
+        }
         let Some(patch) = self.patch.as_mut() else {
             return false;
         };
@@ -8293,6 +8410,8 @@ where
         // everything it paints: no box painted inside can be taken out of
         // it (`enter_scroll_chain`).
         self.open_clips.push(OpenClip::Barrier);
+        let outer_context_barrier = self.context_barrier.replace(self.open_clips.len() - 1);
+        let outlines_from = builder.deferred_outlines.len();
 
         // Check if this node has a GPU-accelerated transform (CSS transform or drag).
         // If so, wrap in a reference frame so WebRender can animate it on the GPU.
@@ -8581,6 +8700,14 @@ where
             self.paint_child_context(builder, child)?;
         }
 
+        // The outlines of the boxes of this context, over all it painted (CSS 2.2 E.2 step 10):
+        // those of the boxes inside, each in the clips and scroll frames of its box, here
+        // inside the clips of this box; its own comes after they are closed.
+        let outlines: Vec<DeferredOutline> = builder.deferred_outlines.split_off(outlines_from);
+        for held in outlines.iter().filter(|held| held.node_index != context.node_index) {
+            self.paint_deferred_outline(builder, held);
+        }
+
         // After painting the node and all its descendants, pop what it pushed,
         // in the reverse order of the pushes: its clips and scroll frames
         // first (they were opened last, inside its opacity, filter and
@@ -8617,6 +8744,10 @@ where
                 }
                 self.maybe_push_webview(builder, dom_id, context.node_index);
             }
+        }
+
+        for held in outlines.iter().filter(|held| held.node_index == context.node_index) {
+            self.paint_deferred_outline(builder, held);
         }
 
         // Pop image mask clip (before filter/opacity since it was pushed after them)
@@ -8660,6 +8791,7 @@ where
 
         // This context's barrier (pushed before its reference frame).
         self.open_clips.pop();
+        self.context_barrier = outer_context_barrier;
         self.painting_region = outer_region;
 
         Ok(())
@@ -10163,6 +10295,79 @@ where
             border_info.styles,
             style_border_radius,
         );
+        self.paint_outline(builder, dom_id, node_state, border_box, style_border_radius);
+    }
+
+    /// Paints the outline of the box `dom_id` (CSS UI 4 s4) around its border box, if it has
+    /// one ([`DisplayListBuilder::push_outline`]).
+    fn paint_outline(
+        &self,
+        builder: &mut DisplayListBuilder,
+        dom_id: NodeId,
+        node_state: &azul_core::styled_dom::StyledNodeState,
+        border_box: LogicalRect,
+        radius: StyleBorderRadius,
+    ) {
+        let viewport = azul_css::props::basic::PhysicalSize::new(
+            self.ctx.viewport_size.width,
+            self.ctx.viewport_size.height,
+        );
+        if let Some(outline) =
+            super::getters::get_outline_info(self.ctx.styled_dom, dom_id, node_state, viewport)
+        {
+            match builder.defer_outline_of {
+                // Over everything of the stacking context, at its end (CSS 2.2 E.2 step 10).
+                Some(node_index) => builder.deferred_outlines.push(DeferredOutline {
+                    node_index,
+                    dom_id: Some(dom_id),
+                    border_box,
+                    radius,
+                    outline,
+                }),
+                // A box painted by its parent's lines (an inline box) paints it in its line.
+                None => builder.push_outline(border_box, radius, &outline),
+            }
+        }
+    }
+
+    /// Whether the box of `node_index` has an outline now (CSS UI 4 s4): one that paints.
+    fn paints_an_outline(&self, node_index: usize) -> bool {
+        let Some(dom_id) = self
+            .positioned_tree
+            .tree
+            .get(LayoutNodeId::new(node_index))
+            .and_then(|node| node.dom_node_id)
+        else {
+            return false;
+        };
+        let viewport = azul_css::props::basic::PhysicalSize::new(
+            self.ctx.viewport_size.width,
+            self.ctx.viewport_size.height,
+        );
+        super::getters::get_outline_info(
+            self.ctx.styled_dom,
+            dom_id,
+            &self.get_styled_node_state(dom_id),
+            viewport,
+        )
+        .is_some()
+    }
+
+    /// Whether the outline of the box painted now waits for the end of its stacking context:
+    /// when the walk is in that context's own frames, with no barrier (a frame, a mask) of an
+    /// in-flow box open around the box, which the end of the context could not enter again.
+    fn can_defer_outline(&self) -> bool {
+        self.context_barrier.is_some_and(|barrier| {
+            self.open_clips.iter().rposition(|open| *open == OpenClip::Barrier) == Some(barrier)
+        })
+    }
+
+    /// Paints a held outline in the clips and scroll frames of its box.
+    fn paint_deferred_outline(&mut self, builder: &mut DisplayListBuilder, held: &DeferredOutline) {
+        let detour = self.enter_scroll_chain(builder, held.node_index);
+        builder.set_current_node(held.dom_id);
+        builder.push_outline(held.border_box, held.radius, &held.outline);
+        self.leave_scroll_chain(builder, detour);
     }
 
     fn paint_node_background_and_border(
@@ -10175,7 +10380,9 @@ where
             return Ok(());
         }
         builder.set_current_layout(Some((node_index, EmitPhase::BgBorder)));
+        builder.defer_outline_of = self.can_defer_outline().then_some(node_index);
         let result = self.paint_node_background_and_border_inner(builder, node_index);
+        builder.defer_outline_of = None;
         builder.set_current_layout(None);
         result
     }
@@ -12750,6 +12957,19 @@ where
                 border.as_ref(),
                 &self.ctx.resolved_content(),
             );
+            // The ring of the span's fragment on this line, around its border box.
+            if let Some(outline) = &paint.outline {
+                builder.push_outline(
+                    rect,
+                    StyleBorderRadius {
+                        top_left: PixelValue::zero(),
+                        top_right: PixelValue::zero(),
+                        bottom_left: PixelValue::zero(),
+                        bottom_right: PixelValue::zero(),
+                    },
+                    outline,
+                );
+            }
         }
     }
 

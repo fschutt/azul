@@ -277,7 +277,7 @@ End Function
 
 ' CSS: .fragment
 Function StyleFragment() As AzCssPropertyWithConditionsVec
-    Dim t1(0 To 15) As AzCssPropertyWithConditions
+    Dim t1(0 To 19) As AzCssPropertyWithConditions
     t1(0) = AzCssPropertyWithConditions_simple(AzCssProperty_breakBefore(AzPageBreak_Page))
     t1(1) = AzCssPropertyWithConditions_simple(AzCssProperty_breakAfter(AzPageBreak_Avoid))
     t1(2) = AzCssPropertyWithConditions_simple(AzCssProperty_breakInside(AzBreakInside_Avoid))
@@ -291,10 +291,14 @@ Function StyleFragment() As AzCssPropertyWithConditionsVec
     t1(10) = AzCssPropertyWithConditions_simple(AzCssProperty_columnRuleWidth(Type<AzColumnRuleWidth>(AzPixelValue_px(1.0))))
     t1(11) = AzCssPropertyWithConditions_simple(AzCssProperty_columnRuleStyle(Type<AzColumnRuleStyle>(AzBorderStyle_Solid)))
     t1(12) = AzCssPropertyWithConditions_simple(AzCssProperty_columnRuleColor(Type<AzColumnRuleColor>(Type<AzColorU>(204, 204, 204, 255))))
-    t1(13) = AzCssPropertyWithConditions_simple(AzCssProperty_flowInto(AzFlowInto_named(CssStr("article"))))
-    t1(14) = AzCssPropertyWithConditions_simple(AzCssProperty_flowFrom(AzFlowFrom_named(CssStr("article"))))
-    t1(15) = AzCssPropertyWithConditions_simple(AzCssProperty_regionFragment(AzRegionFragment_Break))
-    Return AzCssPropertyWithConditionsVec_copyFromPtr(@t1(0), 16)
+    t1(13) = AzCssPropertyWithConditions_simple(AzCssProperty_outlineWidth(Type<AzOutlineWidth>(AzPixelValue_px(2.0))))
+    t1(14) = AzCssPropertyWithConditions_simple(AzCssProperty_outlineStyle(Type<AzOutlineStyle>(AzBorderStyle_Dashed)))
+    t1(15) = AzCssPropertyWithConditions_simple(AzCssProperty_outlineColor(Type<AzOutlineColor>(Type<AzColorU>(51, 102, 153, 255))))
+    t1(16) = AzCssPropertyWithConditions_simple(AzCssProperty_outlineOffset(Type<AzOutlineOffset>(AzPixelValue_px(3.0))))
+    t1(17) = AzCssPropertyWithConditions_simple(AzCssProperty_flowInto(AzFlowInto_named(CssStr("article"))))
+    t1(18) = AzCssPropertyWithConditions_simple(AzCssProperty_flowFrom(AzFlowFrom_named(CssStr("article"))))
+    t1(19) = AzCssPropertyWithConditions_simple(AzCssProperty_regionFragment(AzRegionFragment_Break))
+    Return AzCssPropertyWithConditionsVec_copyFromPtr(@t1(0), 20)
 End Function
 
 ' CSS: .flow-content

@@ -237,6 +237,10 @@ pub const FAMILIES: &str = r#"
     column-rule-width: 1px;
     column-rule-style: solid;
     column-rule-color: #cccccc;
+    outline-width: 2px;
+    outline-style: dashed;
+    outline-color: #336699;
+    outline-offset: 3px;
     flow-into: article;
     flow-from: article;
     region-fragment: break;

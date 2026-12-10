@@ -48,6 +48,7 @@ use azul_css::{
             BoxDecorationBreakValue, BreakInsideValue, CaretAnimationDurationValue,
             CaretColorValue, CaretWidthValue, ClipPathValue, ColumnCountValue, ColumnFillValue,
             ColumnRuleColorValue, ColumnRuleStyleValue, ColumnRuleWidthValue, ColumnSpanValue,
+            OutlineColorValue, OutlineOffsetValue, OutlineStyleValue, OutlineWidthValue,
             ColumnWidthValue, ContentValue, CounterIncrementValue, CounterResetValue, CounterSetValue,
             CssProperty, StyleBackgroundOriginVecValue, StyleQuotesValue,
             CssPropertyType, FlowFromValue, FlowIntoValue, RegionFragmentValue,
@@ -332,6 +333,10 @@ macro_rules! match_property_value {
             CssProperty::ColumnRuleStyle($value) => $expr,
             CssProperty::ColumnRuleWidth($value) => $expr,
             CssProperty::ColumnRuleColor($value) => $expr,
+            CssProperty::OutlineWidth($value) => $expr,
+            CssProperty::OutlineStyle($value) => $expr,
+            CssProperty::OutlineColor($value) => $expr,
+            CssProperty::OutlineOffset($value) => $expr,
             CssProperty::FlowInto($value) => $expr,
             CssProperty::FlowFrom($value) => $expr,
             CssProperty::WrapThrough($value) => $expr,
@@ -4708,6 +4713,14 @@ impl CssPropertyCache {
         ColumnRuleColor,
         as_column_rule_color
     );
+
+    impl_get_prop!(get_outline_width, OutlineWidthValue, OutlineWidth, as_outline_width);
+
+    impl_get_prop!(get_outline_style, OutlineStyleValue, OutlineStyle, as_outline_style);
+
+    impl_get_prop!(get_outline_color, OutlineColorValue, OutlineColor, as_outline_color);
+
+    impl_get_prop!(get_outline_offset, OutlineOffsetValue, OutlineOffset, as_outline_offset);
 
     impl_get_prop!(get_flow_into, FlowIntoValue, FlowInto, as_flow_into);
 

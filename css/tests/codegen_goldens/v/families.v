@@ -308,7 +308,7 @@ fn style_effects() azul.AzCssPropertyWithConditionsVec {
 
 // CSS: .fragment
 fn style_fragment() azul.AzCssPropertyWithConditionsVec {
-	mut t1 := [16]azul.AzCssPropertyWithConditions{}
+	mut t1 := [20]azul.AzCssPropertyWithConditions{}
 	t1[0] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_breakBefore(azul.AzPageBreak.Page))
 	t1[1] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_breakAfter(azul.AzPageBreak.Avoid))
 	t1[2] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_breakInside(azul.AzBreakInside.Avoid))
@@ -322,10 +322,14 @@ fn style_fragment() azul.AzCssPropertyWithConditionsVec {
 	t1[10] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleWidth(azul.AzColumnRuleWidth{ inner: C.AzPixelValue_px(1.0) }))
 	t1[11] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleStyle(azul.AzColumnRuleStyle{ inner: azul.AzBorderStyle.Solid }))
 	t1[12] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_columnRuleColor(azul.AzColumnRuleColor{ inner: azul.AzColorU{ r: 204, g: 204, b: 204, a: 255 } }))
-	t1[13] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_flowInto(C.AzFlowInto_named(azul.az_str('article'))))
-	t1[14] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_flowFrom(C.AzFlowFrom_named(azul.az_str('article'))))
-	t1[15] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_regionFragment(azul.AzRegionFragment.Break))
-	return C.AzCssPropertyWithConditionsVec_copyFromPtr(unsafe { &t1[0] }, 16)
+	t1[13] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineWidth(azul.AzOutlineWidth{ inner: C.AzPixelValue_px(2.0) }))
+	t1[14] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineStyle(azul.AzOutlineStyle{ inner: azul.AzBorderStyle.Dashed }))
+	t1[15] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineColor(azul.AzOutlineColor{ inner: azul.AzColorU{ r: 51, g: 102, b: 153, a: 255 } }))
+	t1[16] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_outlineOffset(azul.AzOutlineOffset{ inner: C.AzPixelValue_px(3.0) }))
+	t1[17] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_flowInto(C.AzFlowInto_named(azul.az_str('article'))))
+	t1[18] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_flowFrom(C.AzFlowFrom_named(azul.az_str('article'))))
+	t1[19] = C.AzCssPropertyWithConditions_simple(C.AzCssProperty_regionFragment(azul.AzRegionFragment.Break))
+	return C.AzCssPropertyWithConditionsVec_copyFromPtr(unsafe { &t1[0] }, 20)
 }
 
 // CSS: .flow-content

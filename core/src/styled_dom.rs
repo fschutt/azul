@@ -23,6 +23,7 @@ use azul_css::{
             CaretColorValue, ColumnCountValue, ColumnFillValue, ColumnRuleColorValue,
             ColumnRuleStyleValue, ColumnRuleWidthValue, ColumnSpanValue, ColumnWidthValue,
             ContentValue, CounterIncrementValue, CounterResetValue, CssProperty, CssPropertyType,
+            OutlineColorValue, OutlineOffsetValue, OutlineStyleValue, OutlineWidthValue,
             FlowFromValue, FlowIntoValue, RegionFragmentValue, WrapFlowValue, WrapThroughValue,
             LayoutAlignContentValue,
             LayoutAlignItemsValue,

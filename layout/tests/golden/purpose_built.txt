@@ -1774,7 +1774,8 @@ n14 p13 d14 Inline @0,182 -x- ic=52.8125/52.8125
   dl28 HitTestArea 0,90.203125 8x16
   dl29 PopFilter
   dl30 PopStackingContext
-  dl31 PopStackingContext
+  dl31 Border -2,124 44x20
+  dl32 PopStackingContext
 === percentages and auto heights
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x600 ov=800x600 bl=1173 ic=40/73.609375

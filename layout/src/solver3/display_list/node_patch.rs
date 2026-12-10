@@ -138,6 +138,11 @@ fn plan_one<T: ParsedFontTrait + Sync + 'static>(
         }
         at = around.parent;
     }
+    // A box with an outline is built with its list: a build holds the ring back to the end of
+    // the box's stacking context, outside this run, which a run painted alone cannot know.
+    if generator.document_has_outline && generator.paints_an_outline(index) {
+        return None;
+    }
     // An SVG shape takes its border as a stroke, painted outside this run.
     let state = generator.get_styled_node_state(node);
     let border_info = get_border_info(styled_dom, node, &state);

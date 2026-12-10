@@ -288,6 +288,10 @@ styleFragment = sequence
     (CssPropertyWithConditions.simple (T.CssProperty_ColumnRuleWidth (T.ColumnRuleWidthValue_Exact (T.ColumnRuleWidth (T.PixelValue T.SizeMetric_Px (T.FloatValue 1000)))))),
     (CssPropertyWithConditions.simple (T.CssProperty_ColumnRuleStyle (T.ColumnRuleStyleValue_Exact (T.ColumnRuleStyle T.BorderStyle_Solid)))),
     (CssPropertyWithConditions.simple (T.CssProperty_ColumnRuleColor (T.ColumnRuleColorValue_Exact (T.ColumnRuleColor (T.ColorU 204 204 204 255))))),
+    (CssPropertyWithConditions.simple (T.CssProperty_OutlineWidth (T.OutlineWidthValue_Exact (T.OutlineWidth (T.PixelValue T.SizeMetric_Px (T.FloatValue 2000)))))),
+    (CssPropertyWithConditions.simple (T.CssProperty_OutlineStyle (T.OutlineStyleValue_Exact (T.OutlineStyle T.BorderStyle_Dashed)))),
+    (CssPropertyWithConditions.simple (T.CssProperty_OutlineColor (T.OutlineColorValue_Exact (T.OutlineColor (T.ColorU 51 102 153 255))))),
+    (CssPropertyWithConditions.simple (T.CssProperty_OutlineOffset (T.OutlineOffsetValue_Exact (T.OutlineOffset (T.PixelValue T.SizeMetric_Px (T.FloatValue 3000)))))),
     (CssPropertyWithConditions.simple (T.CssProperty_RegionFragment (T.RegionFragmentValue_Exact T.RegionFragment_Break)))
   ]
 

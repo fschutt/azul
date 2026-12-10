@@ -354,6 +354,10 @@ fun styleFragment(): AzCssPropertyWithConditionsVec.ByValue {
         AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_columnRuleWidth(AzColumnRuleWidth.ByValue().apply { inner = AzulNativeCss.AzPixelValue_px(1.0f) })),
         AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_columnRuleStyle(AzColumnRuleStyle.ByValue().apply { inner = BorderStyle.Solid.value })),
         AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_columnRuleColor(AzColumnRuleColor.ByValue().apply { inner = AzColorU.ByValue().apply { r = 204.toByte(); g = 204.toByte(); b = 204.toByte(); a = 255.toByte() } })),
+        AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_outlineWidth(AzOutlineWidth.ByValue().apply { inner = AzulNativeCss.AzPixelValue_px(2.0f) })),
+        AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_outlineStyle(AzOutlineStyle.ByValue().apply { inner = BorderStyle.Dashed.value })),
+        AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_outlineColor(AzOutlineColor.ByValue().apply { inner = AzColorU.ByValue().apply { r = 51.toByte(); g = 102.toByte(); b = 153.toByte(); a = 255.toByte() } })),
+        AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_outlineOffset(AzOutlineOffset.ByValue().apply { inner = AzulNativeCss.AzPixelValue_px(3.0f) })),
         AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_flowInto(AzulNativeCss.AzFlowInto_named(azStr("article")))),
         AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_flowFrom(AzulNativeCss.AzFlowFrom_named(azStr("article")))),
         AzulNativeCss.AzCssPropertyWithConditions_simple(AzulNativeCss.AzCssProperty_regionFragment(RegionFragment.Break.value))

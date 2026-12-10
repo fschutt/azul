@@ -332,10 +332,14 @@ func StyleFragment() azul.AzCssPropertyWithConditionsVec {
 		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_columnRuleWidth(azul.AzColumnRuleWidth{Inner: azul.AzPixelValue_px(1.0)})),
 		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_columnRuleStyle(azul.AzColumnRuleStyle{Inner: azul.BorderStyle_Solid})),
 		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_columnRuleColor(azul.AzColumnRuleColor{Inner: azul.AzColorU{R: 204, G: 204, B: 204, A: 255}})),
+		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_outlineWidth(azul.AzOutlineWidth{Inner: azul.AzPixelValue_px(2.0)})),
+		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_outlineStyle(azul.AzOutlineStyle{Inner: azul.BorderStyle_Dashed})),
+		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_outlineColor(azul.AzOutlineColor{Inner: azul.AzColorU{R: 51, G: 102, B: 153, A: 255}})),
+		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_outlineOffset(azul.AzOutlineOffset{Inner: azul.AzPixelValue_px(3.0)})),
 		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_flowInto(azul.AzFlowInto_Named(azul.Str("article").Raw()))),
 		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_flowFrom(azul.AzFlowFrom_Named(azul.Str("article").Raw()))),
 		azul.AzCssPropertyWithConditions_simple(azul.AzCssProperty_regionFragment(azul.RegionFragment_Break)),
-	}[0], 16)
+	}[0], 20)
 }
 
 // CSS: .flow-content

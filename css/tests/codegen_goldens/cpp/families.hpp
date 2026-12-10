@@ -375,11 +375,15 @@ inline AzCssPropertyWithConditionsVec style_fragment() {
             AzCssPropertyWithConditions_simple(AzCssProperty_columnRuleWidth(AzColumnRuleWidth{ AzPixelValue_px(1.0f) })),
             AzCssPropertyWithConditions_simple(AzCssProperty_columnRuleStyle(AzColumnRuleStyle{ AzBorderStyle_Solid })),
             AzCssPropertyWithConditions_simple(AzCssProperty_columnRuleColor(AzColumnRuleColor{ AzColorU{ 204, 204, 204, 255 } })),
+            AzCssPropertyWithConditions_simple(AzCssProperty_outlineWidth(AzOutlineWidth{ AzPixelValue_px(2.0f) })),
+            AzCssPropertyWithConditions_simple(AzCssProperty_outlineStyle(AzOutlineStyle{ AzBorderStyle_Dashed })),
+            AzCssPropertyWithConditions_simple(AzCssProperty_outlineColor(AzOutlineColor{ AzColorU{ 51, 102, 153, 255 } })),
+            AzCssPropertyWithConditions_simple(AzCssProperty_outlineOffset(AzOutlineOffset{ AzPixelValue_px(3.0f) })),
             AzCssPropertyWithConditions_simple(AzCssProperty_flowInto(AzFlowInto_named(AzString_copyFromBytes(reinterpret_cast<const uint8_t*>("article"), 0, 7)))),
             AzCssPropertyWithConditions_simple(AzCssProperty_flowFrom(AzFlowFrom_named(AzString_copyFromBytes(reinterpret_cast<const uint8_t*>("article"), 0, 7)))),
             AzCssPropertyWithConditions_simple(AzCssProperty_regionFragment(AzRegionFragment_Break)),
         }.data(),
-        16
+        20
     );
 }
 

@@ -390,6 +390,8 @@ mod an_svg_image_is_drawn_where_its_attributes_put_it;
 mod a_mask_clip_on_a_half_pixel;
 #[path = "a_padded_table_cell_stays_in_its_row.rs"]
 mod a_padded_table_cell_stays_in_its_row;
+#[path = "outline_in_the_display_list.rs"]
+mod outline_in_the_display_list;
 #[path = "pagination_dom_breaks.rs"]
 mod pagination_dom_breaks;
 #[path = "pagination_fits_its_card.rs"]

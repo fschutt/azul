@@ -63107,6 +63107,30 @@
                                     "doc": [
                                         "`font-synthesis-position`: whether sub- and superscripts may be synthesized."
                                     ]
+                                },
+                                "OutlineWidth": {
+                                    "type": "OutlineWidthValue",
+                                    "doc": [
+                                        "CSS `outline-width` property."
+                                    ]
+                                },
+                                "OutlineStyle": {
+                                    "type": "OutlineStyleValue",
+                                    "doc": [
+                                        "CSS `outline-style` property."
+                                    ]
+                                },
+                                "OutlineColor": {
+                                    "type": "OutlineColorValue",
+                                    "doc": [
+                                        "CSS `outline-color` property."
+                                    ]
+                                },
+                                "OutlineOffset": {
+                                    "type": "OutlineOffsetValue",
+                                    "doc": [
+                                        "CSS `outline-offset` property."
+                                    ]
                                 }
                             }
                         ],
@@ -64583,6 +64607,50 @@
                                     }
                                 ],
                                 "fn_body": "azul_css::props::property::CssProperty::wrap_through(input)"
+                            },
+                            "outline_width": {
+                                "doc": [
+                                    "Constructs an explicit `CssProperty` declaration for CSS `outline_width`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "input": "OutlineWidth"
+                                    }
+                                ],
+                                "fn_body": "azul_css::props::property::CssProperty::outline_width(input)"
+                            },
+                            "outline_style": {
+                                "doc": [
+                                    "Constructs an explicit `CssProperty` declaration for CSS `outline_style`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "input": "OutlineStyle"
+                                    }
+                                ],
+                                "fn_body": "azul_css::props::property::CssProperty::outline_style(input)"
+                            },
+                            "outline_color": {
+                                "doc": [
+                                    "Constructs an explicit `CssProperty` declaration for CSS `outline_color`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "input": "OutlineColor"
+                                    }
+                                ],
+                                "fn_body": "azul_css::props::property::CssProperty::outline_color(input)"
+                            },
+                            "outline_offset": {
+                                "doc": [
+                                    "Constructs an explicit `CssProperty` declaration for CSS `outline_offset`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "input": "OutlineOffset"
+                                    }
+                                ],
+                                "fn_body": "azul_css::props::property::CssProperty::outline_offset(input)"
                             }
                         },
                         "functions": {
@@ -79133,6 +79201,26 @@
                                     "doc": [
                                         "CSS `font-synthesis-position` property."
                                     ]
+                                },
+                                "OutlineWidth": {
+                                    "doc": [
+                                        "CSS `outline-width` property."
+                                    ]
+                                },
+                                "OutlineStyle": {
+                                    "doc": [
+                                        "CSS `outline-style` property."
+                                    ]
+                                },
+                                "OutlineColor": {
+                                    "doc": [
+                                        "CSS `outline-color` property."
+                                    ]
+                                },
+                                "OutlineOffset": {
+                                    "doc": [
+                                        "CSS `outline-offset` property."
+                                    ]
                                 }
                             }
                         ],
@@ -83821,6 +83909,12 @@
                                 "TextDecoration": {
                                     "doc": [
                                         "`text-decoration` shorthand setting `text-decoration-line` (`CssPropertyType::TextDecoration`), `-style`, `-color`, and `-thickness`, resetting omitted longhands to their initial values."
+                                    ]
+                                },
+                                "Outline": {
+                                    "doc": [
+                                        "CSS `outline` shorthand: sets `outline-width`, `outline-style` and `outline-color` (not",
+                                        "`outline-offset`). The colour is the initial `currentcolor` when none is given."
                                     ]
                                 }
                             }
@@ -93700,6 +93794,276 @@
                             }
                         ],
                         "repr": "C"
+                    },
+                    "OutlineWidth": {
+                        "doc": [
+                            "CSS `outline-width` property: the thickness of the ring drawn around a box.",
+                            "",
+                            "Defaults to `medium` (3px)."
+                        ],
+                        "external": "azul_css::props::style::outline::OutlineWidth",
+                        "custom_impls": [
+                            "Default"
+                        ],
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "inner": {
+                                    "type": "PixelValue",
+                                    "doc": [
+                                        "Wrapped inner value for `OutlineWidth`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "OutlineWidthParseErrorOwned": {
+                        "doc": [
+                            "Owned parse error returned when parsing a CSS `outline width` value fails."
+                        ],
+                        "external": "azul_css::props::style::outline::parser::OutlineWidthParseErrorOwned",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Pixel": {
+                                    "type": "CssPixelValueParseErrorOwned",
+                                    "doc": [
+                                        "Parse error `pixel` while parsing `outline width`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OutlineWidthValue": {
+                        "doc": [
+                            "Type alias for `CssPropertyValue<OutlineWidth>`"
+                        ],
+                        "external": "azul_css::props::property::OutlineWidthValue",
+                        "type_alias": {
+                            "target": "CssPropertyValue",
+                            "generic_args": [
+                                "OutlineWidth"
+                            ]
+                        }
+                    },
+                    "OutlineStyle": {
+                        "doc": [
+                            "CSS `outline-style` property: the line style of the ring drawn around a box.",
+                            "",
+                            "Uses `BorderStyle` values (e.g. `none`, `solid`, `dotted`). `auto` is drawn as `solid`."
+                        ],
+                        "external": "azul_css::props::style::outline::OutlineStyle",
+                        "custom_impls": [
+                            "Default"
+                        ],
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "inner": {
+                                    "type": "BorderStyle",
+                                    "doc": [
+                                        "Wrapped inner value for `OutlineStyle`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "OutlineStyleParseErrorOwned": {
+                        "doc": [
+                            "Owned parse error returned when parsing a CSS `outline style` value fails."
+                        ],
+                        "external": "azul_css::props::style::outline::parser::OutlineStyleParseErrorOwned",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Style": {
+                                    "type": "CssBorderStyleParseErrorOwned",
+                                    "doc": [
+                                        "Parse error `style` while parsing `outline style`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OutlineStyleValue": {
+                        "doc": [
+                            "Type alias for `CssPropertyValue<OutlineStyle>`"
+                        ],
+                        "external": "azul_css::props::property::OutlineStyleValue",
+                        "type_alias": {
+                            "target": "CssPropertyValue",
+                            "generic_args": [
+                                "OutlineStyle"
+                            ]
+                        }
+                    },
+                    "OutlineColor": {
+                        "doc": [
+                            "CSS `outline-color` property: the colour of the ring drawn around a box.",
+                            "",
+                            "The initial value is `currentcolor`, which the property does not hold: a box with no",
+                            "`outline-color` (or the value `currentcolor`, which the parser keeps as `initial`) draws its",
+                            "outline in its text colour. The default of this type is only the value an `Exact` one starts",
+                            "from."
+                        ],
+                        "external": "azul_css::props::style::outline::OutlineColor",
+                        "custom_impls": [
+                            "Default"
+                        ],
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "inner": {
+                                    "type": "ColorU",
+                                    "doc": [
+                                        "Wrapped inner value for `OutlineColor`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "OutlineColorParseErrorOwned": {
+                        "doc": [
+                            "Owned parse error returned when parsing a CSS `outline color` value fails."
+                        ],
+                        "external": "azul_css::props::style::outline::parser::OutlineColorParseErrorOwned",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Color": {
+                                    "type": "CssColorParseErrorOwned",
+                                    "doc": [
+                                        "Parse error `color` while parsing `outline color`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OutlineColorValue": {
+                        "doc": [
+                            "Type alias for `CssPropertyValue<OutlineColor>`"
+                        ],
+                        "external": "azul_css::props::property::OutlineColorValue",
+                        "type_alias": {
+                            "target": "CssPropertyValue",
+                            "generic_args": [
+                                "OutlineColor"
+                            ]
+                        }
+                    },
+                    "OutlineOffset": {
+                        "doc": [
+                            "CSS `outline-offset` property: the gap between the border edge of a box and its outline.",
+                            "",
+                            "Defaults to `0`. A negative offset draws the outline inside the border edge."
+                        ],
+                        "external": "azul_css::props::style::outline::OutlineOffset",
+                        "custom_impls": [
+                            "Default"
+                        ],
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "inner": {
+                                    "type": "PixelValue",
+                                    "doc": [
+                                        "Wrapped inner value for `OutlineOffset`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "OutlineOffsetParseErrorOwned": {
+                        "doc": [
+                            "Owned parse error returned when parsing a CSS `outline offset` value fails."
+                        ],
+                        "external": "azul_css::props::style::outline::parser::OutlineOffsetParseErrorOwned",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Pixel": {
+                                    "type": "CssPixelValueParseErrorOwned",
+                                    "doc": [
+                                        "Parse error `pixel` while parsing `outline offset`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OutlineOffsetValue": {
+                        "doc": [
+                            "Type alias for `CssPropertyValue<OutlineOffset>`"
+                        ],
+                        "external": "azul_css::props::property::OutlineOffsetValue",
+                        "type_alias": {
+                            "target": "CssPropertyValue",
+                            "generic_args": [
+                                "OutlineOffset"
+                            ]
+                        }
                     }
                 }
             },
@@ -258935,6 +259299,18 @@
                                 "StringSet": {},
                                 "Zoom": {
                                     "type": "ZoomParseErrorOwned"
+                                },
+                                "OutlineWidth": {
+                                    "type": "OutlineWidthParseErrorOwned"
+                                },
+                                "OutlineStyle": {
+                                    "type": "OutlineStyleParseErrorOwned"
+                                },
+                                "OutlineColor": {
+                                    "type": "OutlineColorParseErrorOwned"
+                                },
+                                "OutlineOffset": {
+                                    "type": "OutlineOffsetParseErrorOwned"
                                 }
                             }
                         ],

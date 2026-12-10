@@ -380,10 +380,14 @@ let style_fragment () =
     (azCssPropertyWithConditions_simple (azCssProperty_columnRuleWidth (az_struct az_column_rule_width [ (fun v -> Ctypes.setf v az_column_rule_width_field_inner (azPixelValue_px 1.0)) ])));
     (azCssPropertyWithConditions_simple (azCssProperty_columnRuleStyle (az_struct az_column_rule_style [ (fun v -> Ctypes.setf v az_column_rule_style_field_inner (BorderStyle.to_int BorderStyle.Solid)) ])));
     (azCssPropertyWithConditions_simple (azCssProperty_columnRuleColor (az_struct az_column_rule_color [ (fun v -> Ctypes.setf v az_column_rule_color_field_inner (az_struct az_color_u [ (fun v -> Ctypes.setf v az_color_u_field_r (Unsigned.UInt8.of_int 204)); (fun v -> Ctypes.setf v az_color_u_field_g (Unsigned.UInt8.of_int 204)); (fun v -> Ctypes.setf v az_color_u_field_b (Unsigned.UInt8.of_int 204)); (fun v -> Ctypes.setf v az_color_u_field_a (Unsigned.UInt8.of_int 255)) ])) ])));
+    (azCssPropertyWithConditions_simple (azCssProperty_outlineWidth (az_struct az_outline_width [ (fun v -> Ctypes.setf v az_outline_width_field_inner (azPixelValue_px 2.0)) ])));
+    (azCssPropertyWithConditions_simple (azCssProperty_outlineStyle (az_struct az_outline_style [ (fun v -> Ctypes.setf v az_outline_style_field_inner (BorderStyle.to_int BorderStyle.Dashed)) ])));
+    (azCssPropertyWithConditions_simple (azCssProperty_outlineColor (az_struct az_outline_color [ (fun v -> Ctypes.setf v az_outline_color_field_inner (az_struct az_color_u [ (fun v -> Ctypes.setf v az_color_u_field_r (Unsigned.UInt8.of_int 51)); (fun v -> Ctypes.setf v az_color_u_field_g (Unsigned.UInt8.of_int 102)); (fun v -> Ctypes.setf v az_color_u_field_b (Unsigned.UInt8.of_int 153)); (fun v -> Ctypes.setf v az_color_u_field_a (Unsigned.UInt8.of_int 255)) ])) ])));
+    (azCssPropertyWithConditions_simple (azCssProperty_outlineOffset (az_struct az_outline_offset [ (fun v -> Ctypes.setf v az_outline_offset_field_inner (azPixelValue_px 3.0)) ])));
     (azCssPropertyWithConditions_simple (azCssProperty_flowInto (azFlowInto_named (azul_az_string "article"))));
     (azCssPropertyWithConditions_simple (azCssProperty_flowFrom (azFlowFrom_named (azul_az_string "article"))));
     (azCssPropertyWithConditions_simple (azCssProperty_regionFragment (RegionFragment.to_int RegionFragment.Break)))
-  ])) (Unsigned.Size_t.of_int 16))
+  ])) (Unsigned.Size_t.of_int 20))
 
 (* CSS: .flow-content *)
 let style_flow_content () =
