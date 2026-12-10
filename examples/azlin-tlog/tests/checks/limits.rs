@@ -2,13 +2,13 @@
 
 use azlin_merkle::MAX_LEAVES;
 use azlin_tlog::{
-    sign_checkpoint, AddRequest, Alarm, BundleError, Checkpoint, CheckpointError, Cosigner, Hash,
-    KeyName, LeafIndex, LogKey, MemoryKey, Monitor, NameError, Note, NoteError, NoteSig, Origin,
-    Policy, PolicyError, ProofBundle, RecordError, ReleaseRecord, RequestError, SigKind, Span,
-    TreeSize, Verifier, Witness, WitnessError, MAX_BUNDLE_BYTES, MAX_EXTENSIONS,
-    MAX_EXTENSION_BYTES, MAX_INDEX_RECORDS, MAX_NAME_BYTES, MAX_NOTE_BYTES, MAX_ORIGINS,
-    MAX_PROOF_LINES, MAX_RECORD_BYTES, MAX_REQUEST_BYTES, MAX_SIGNATURES, MAX_SIG_PAYLOAD,
-    MAX_TEXT_BYTES, MAX_WITNESSES,
+    max_bundle_bytes, max_note_bytes, max_request_bytes, max_sig_payload, sign_checkpoint,
+    AddRequest, Alarm, BundleError, Checkpoint, CheckpointError, Cosigner, Hash, KeyName,
+    LeafIndex, LogKey, MemoryKey, Monitor, NameError, Note, NoteError, NoteSig, Origin, Policy,
+    PolicyError, ProofBundle, RecordError, ReleaseRecord, RequestError, SigKind, Span, TreeSize,
+    Verifier, Witness, WitnessError, MAX_EXTENSIONS, MAX_EXTENSION_BYTES, MAX_INDEX_RECORDS,
+    MAX_NAME_BYTES, MAX_ORIGINS, MAX_PROOF_LINES, MAX_RECORD_BYTES, MAX_SIGNATURES, MAX_TEXT_BYTES,
+    MAX_WITNESSES,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 
@@ -72,7 +72,7 @@ fn t34_no_secret_in_debug() {
     weak.public = {
         let mut identity = [0u8; 32];
         identity[0] = 1;
-        identity
+        identity.to_vec()
     };
     let e = note.verify(&[weak]).unwrap_err();
     push("NoteError::BadKey", format!("{e} | {e:?}"));
@@ -171,7 +171,7 @@ fn many_sigs(n: usize) -> Vec<NoteSig> {
 
 #[test]
 fn t35_limits() {
-    // a note: the text at most 16 KiB, at most 16 signatures, a signature of at most 8192 bytes
+    // a note: the text at most 16 KiB, at most 16 signatures, a signature payload of at most `max_sig_payload()` bytes
     assert!(Note::new(text_of(MAX_TEXT_BYTES), vec![one_sig()]).is_ok());
     assert_eq!(
         Note::new(text_of(MAX_TEXT_BYTES + 1), vec![one_sig()]),
@@ -210,19 +210,19 @@ fn t35_limits() {
     assert!(NoteSig::new(
         kname("a"),
         azlin_tlog::KeyHash::from_bytes([0; 4]),
-        vec![1; MAX_SIG_PAYLOAD]
+        vec![1; max_sig_payload()]
     )
     .is_ok());
     assert_eq!(
         NoteSig::new(
             kname("a"),
             azlin_tlog::KeyHash::from_bytes([0; 4]),
-            vec![1; MAX_SIG_PAYLOAD + 1]
+            vec![1; max_sig_payload() + 1]
         ),
         Err(NoteError::TooLarge)
     );
     assert_eq!(
-        Note::parse(&vec![b'a'; MAX_NOTE_BYTES + 1]),
+        Note::parse(&vec![b'a'; max_note_bytes() + 1]),
         Err(NoteError::TooLarge)
     );
 
@@ -275,11 +275,11 @@ fn t35_limits() {
         Err(RecordError::TooLarge)
     );
     assert_eq!(
-        ProofBundle::parse(&vec![b'a'; MAX_BUNDLE_BYTES]),
+        ProofBundle::parse(&vec![b'a'; max_bundle_bytes()]),
         Err(BundleError::NoFinalNewline)
     );
     assert_eq!(
-        ProofBundle::parse(&vec![b'a'; MAX_BUNDLE_BYTES + 1]),
+        ProofBundle::parse(&vec![b'a'; max_bundle_bytes() + 1]),
         Err(BundleError::TooLarge)
     );
     let mut bundle = {
@@ -335,11 +335,11 @@ fn t35_limits() {
         Some(RequestError::TooMany)
     );
     assert_eq!(
-        AddRequest::parse(&vec![b'a'; MAX_REQUEST_BYTES + 1]),
+        AddRequest::parse(&vec![b'a'; max_request_bytes() + 1]),
         Err(RequestError::TooLarge)
     );
     assert_ne!(
-        AddRequest::parse(&vec![b'a'; MAX_REQUEST_BYTES]),
+        AddRequest::parse(&vec![b'a'; max_request_bytes()]),
         Err(RequestError::TooLarge)
     );
 

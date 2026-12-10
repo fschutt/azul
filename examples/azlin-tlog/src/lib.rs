@@ -7,8 +7,9 @@
 //!
 //! A pure, strict library, used by the OPERATOR side (append a release, sign a checkpoint, collect witness
 //! cosignatures, make the proof bundle that travels with the release) and by every VERIFIER (a node's check
-//! 8, AzWorkspace, the apps' updater, the browser page). No I/O, no clock, no randomness: every time is a
-//! parameter ([`UnixTime`]), Ed25519 signatures are deterministic, and the stores are traits
+//! 8, AzWorkspace, the apps' updater, the browser page). No I/O, no clock, no random source of its own:
+//! every time is a parameter ([`UnixTime`]), Ed25519 signatures are deterministic, the strong signer takes
+//! the caller's random source (ML-DSA signs with fresh randomness), and the stores are traits
 //! (architecture 1.4 rules 1 and 3). The Merkle tree is [`azlin_merkle`]'s. The formats are those of the
 //! C2SP texts `signed-note`, `tlog-checkpoint`, `tlog-cosignature` and `tlog-witness` as published today (the
 //! lane read them; where they differ from the brief the spec won: the drift register
@@ -109,8 +110,8 @@ pub use azlin_merkle::{
 };
 
 pub use bundle::{
-    verify_bundle, BundleError, BundleLine, Expect, ExpectField, Logged, ProofBundle,
-    BUNDLE_HEADER, MAX_BUNDLE_BYTES,
+    max_bundle_bytes, verify_bundle, BundleError, BundleLine, Expect, ExpectField, Logged,
+    ProofBundle, BUNDLE_HEADER,
 };
 pub use checkpoint::{
     sign_checkpoint, Checkpoint, CheckpointError, MAX_EXTENSIONS, MAX_EXTENSION_BYTES,
@@ -121,8 +122,8 @@ pub use log::{Log, LogError, MemRecords, RecordStore};
 pub use monitor::{Alarm, Monitor, Observed, MAX_INDEX_RECORDS};
 pub use names::{KeyHash, KeyName, NameError, Origin, SigKind, DEFAULT_ORIGIN, MAX_NAME_BYTES};
 pub use note::{
-    MemoryKey, Note, NoteError, NoteSig, NoteSigner, SignError, Verified, Verifier, MAX_NOTE_BYTES,
-    MAX_SIGNATURES, MAX_SIG_PAYLOAD, MAX_TEXT_BYTES,
+    max_note_bytes, max_sig_payload, MemoryKey, Note, NoteError, NoteSig, NoteSigner, SignError,
+    StrongKey, Verified, Verifier, MAX_SIGNATURES, MAX_TEXT_BYTES,
 };
 pub use policy::{LogKey, Policy, PolicyError, Witnessed, MAX_WITNESSES};
 pub use record::{
@@ -131,6 +132,6 @@ pub use record::{
 };
 pub use time::{Span, UnixTime};
 pub use witness::{
-    AddRequest, RequestError, Witness, WitnessError, WitnessRefusal, MAX_ORIGINS, MAX_PROOF_LINES,
-    MAX_REQUEST_BYTES,
+    max_request_bytes, AddRequest, RequestError, Witness, WitnessError, WitnessRefusal,
+    MAX_ORIGINS, MAX_PROOF_LINES,
 };

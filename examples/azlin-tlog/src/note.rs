@@ -15,6 +15,16 @@
 //! a note with no signature of a known key is rejected. The signature type is part of the key hash (T3,
 //! T9): the log's type `0x01` and a witness's type `0x04` are two different keys even for one public key.
 //!
+//! Four types are built. `0x01` (Ed25519) and `0x04` (timestamped cosignature) stay readable and writable.
+//!
+//! The strong types ([`SigKind::StrongLog`], [`SigKind::StrongCosignature`]) carry a signature set of
+//! `azul-crypto` (CRYPTO-38). Suite 3 signs with Ed25519 and ML-DSA-87 together. A signature verifies only
+//! when both verify. The payload is the binary signature set. Its length is the one
+//! `azul_crypto::sig::sigset_len` gives for the suite.
+//!
+//! Every size limit of a note follows the largest signature set of the registry ([`max_sig_payload`]). A
+//! new suite changes the limits. No constant has to change.
+//!
 //! Seam: the first callers are `policy::Policy::check` (nodes' check 8, S45-INT-2) and
 //! `witness::Witness::add_checkpoint` (the operator's cosignature round, S45-INT-1). A key that holds a
 //! secret is a [`NoteSigner`]: [`MemoryKey`] here, the Keychain-backed signer of AzCtl (Touch ID) in
@@ -22,7 +32,16 @@
 
 use std::fmt;
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use std::cell::RefCell;
+
+use azul_crypto::compat::{
+    ed25519_from_seed, ed25519_public_check, ed25519_verify_strict, Ed25519Pair, Ed25519Public,
+};
+use azul_crypto::ids::ED25519;
+use azul_crypto::sig::{
+    self, sig_keygen, sigset_len, sigset_len_max, SigSet, SigningKeys, VerifyKeys,
+};
+use azul_crypto::{registry, CryptoError, Policy, Rng, SuiteId};
 
 use crate::codec::{b64_decode, b64_encode, hex_decode, hex_encode};
 use crate::cosign::cosignature_message;
@@ -35,17 +54,50 @@ pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// The most signature lines of a note (C2SP `signed-note`: "MUST accept at least up to 16 signatures").
 pub const MAX_SIGNATURES: usize = 16;
 
-/// The longest signature payload in bytes (the bytes after the 4-byte key hash): room for an ML-DSA-87
-/// signature of 4,627 bytes, the longest signature of suite 3, with a margin. This crate carries the
-/// post-quantum cosignatures of the C2SP texts but does not verify them.
-pub const MAX_SIG_PAYLOAD: usize = 8192;
+/// The domain of the signature set of a strong log signature.
+pub(crate) const LOG_DOMAIN: &str = "azlin-tlog-note-log-v1";
+
+/// The domain of the signature set of a strong cosignature.
+pub(crate) const COSIGNATURE_DOMAIN: &str = "azlin-tlog-note-cosignature-v1";
+
+/// The bytes of the time in front of the signature of a cosignature.
+const TIME_BYTES: usize = 8;
+
+/// The longest signature payload in bytes (the bytes after the 4-byte key hash): the time of a cosignature
+/// and the longest signature set that an ordinary record may carry (4,765 bytes for suite 3). The number
+/// comes from the registry of `azul-crypto`, never from a constant of this crate.
+pub fn max_sig_payload() -> usize {
+    // A classic cosignature is 8 + 64 bytes: the floor keeps it in even if the registry were empty.
+    TIME_BYTES + sigset_len_max().max(64)
+}
 
 /// The longest signature line: the em dash and its space (4 bytes), a name, a space, base64 of the key hash
 /// and the longest payload, the newline.
-const MAX_SIG_LINE: usize = 4 + MAX_NAME_BYTES + 1 + (4 + MAX_SIG_PAYLOAD).div_ceil(3) * 4 + 1;
+fn max_sig_line() -> usize {
+    4 + MAX_NAME_BYTES + 1 + (4 + max_sig_payload()).div_ceil(3) * 4 + 1
+}
 
 /// The longest note in bytes: the text, the blank line and [`MAX_SIGNATURES`] signature lines.
-pub const MAX_NOTE_BYTES: usize = MAX_TEXT_BYTES + 1 + MAX_SIGNATURES * MAX_SIG_LINE;
+pub fn max_note_bytes() -> usize {
+    MAX_TEXT_BYTES + 1 + MAX_SIGNATURES * max_sig_line()
+}
+
+/// The longest public key a verifier key may carry: the largest key bundle of a suite that may sign a note,
+/// and never less than the 32 bytes of an Ed25519 key.
+fn max_public_len() -> usize {
+    registry::suites()
+        .iter()
+        .map(|suite| suite.id)
+        .filter(|id| SigKind::StrongLog(*id).suite_usable())
+        .filter_map(|id| sig::sig_public_len(id).ok())
+        .fold(32, usize::max)
+}
+
+/// The longest verifier key text: a name, the two plus signs, the hex key hash, and the base64 of the type
+/// byte, its identifier (at most 64 bytes) and the longest public key.
+fn max_vkey_bytes() -> usize {
+    MAX_NAME_BYTES + 2 + 8 + (1 + 64 + max_public_len()).div_ceil(3) * 4
+}
 
 /// The dash and the space that start a signature line.
 const DASH: &str = "\u{2014} ";
@@ -76,8 +128,8 @@ impl std::error::Error for SignError {}
 /// Why a note was refused, did not verify, or could not be made. Never a string.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum NoteError {
-    /// The text is longer than [`MAX_TEXT_BYTES`], a signature payload longer than [`MAX_SIG_PAYLOAD`], or
-    /// the note longer than [`MAX_NOTE_BYTES`].
+    /// The text is longer than [`MAX_TEXT_BYTES`], a signature payload longer than [`max_sig_payload`], the
+    /// note longer than [`max_note_bytes`], or a verifier key text too long.
     TooLarge,
     /// More than [`MAX_SIGNATURES`] signature lines.
     TooMany,
@@ -112,7 +164,8 @@ pub enum NoteError {
     },
     /// No signature of a known key is present.
     NoKnownSignature,
-    /// A configured public key is not a usable Ed25519 key (not on the curve, or of small order).
+    /// A configured public key is not usable: an Ed25519 key that is not on the curve or is of small order, a
+    /// strong key of the wrong size, or a suite that may not sign a note.
     BadKey,
     /// A verifier key text is malformed.
     BadVkey,
@@ -167,7 +220,8 @@ impl std::error::Error for NoteError {
 }
 
 /// One signature line of a note: the key's name, its 4-byte key hash and the signature bytes (an Ed25519
-/// signature of 64 bytes for type `0x01`, a time and a signature of 72 bytes for type `0x04`).
+/// signature of 64 bytes for type `0x01`, a time and a signature of 72 bytes for type `0x04`, a signature
+/// set for a strong log type, a time and a signature set for a strong cosignature).
 ///
 /// Seam: made by [`NoteSigner`]s and [`Cosigner`](crate::Cosigner)s; first callers outside the crate are
 /// S45-INT-1 (AzCtl's cosignature round).
@@ -180,12 +234,12 @@ pub struct NoteSig {
 
 impl NoteSig {
     /// A signature line from its parts; the payload (the bytes after the key hash) is 1 to
-    /// [`MAX_SIG_PAYLOAD`] bytes.
+    /// [`max_sig_payload`] bytes.
     pub fn new(name: KeyName, hash: KeyHash, payload: Vec<u8>) -> Result<NoteSig, NoteError> {
         if payload.is_empty() {
             return Err(NoteError::ShortPayload);
         }
-        if payload.len() > MAX_SIG_PAYLOAD {
+        if payload.len() > max_sig_payload() {
             return Err(NoteError::TooLarge);
         }
         Ok(NoteSig {
@@ -195,8 +249,8 @@ impl NoteSig {
         })
     }
 
-    /// A signature line whose payload is known to be in bounds (a signature this crate just made: 64 or 72
-    /// bytes).
+    /// A signature line whose payload is known to be in bounds (an Ed25519 signature this crate just made: 64
+    /// or 72 bytes).
     pub(crate) fn raw(name: KeyName, hash: KeyHash, payload: Vec<u8>) -> NoteSig {
         NoteSig {
             name,
@@ -303,7 +357,7 @@ impl Note {
 
     /// Parses a note strictly (see the module documentation); `parse(to_bytes(n)) == n`.
     pub fn parse(bytes: &[u8]) -> Result<Note, NoteError> {
-        if bytes.len() > MAX_NOTE_BYTES {
+        if bytes.len() > max_note_bytes() {
             return Err(NoteError::TooLarge);
         }
         let all = std::str::from_utf8(bytes).map_err(|_| NoteError::NotUtf8)?;
@@ -341,7 +395,7 @@ impl Note {
     /// ignored; a signature whose key name and key hash match a known key MUST verify, else the whole note
     /// is refused ([`NoteError::BadSignature`]); with no signature of a known key the note is refused
     /// ([`NoteError::NoKnownSignature`]). Returns one [`Verified`] per known key that signed, in the order
-    /// of `known`. A key of kind [`SigKind::Cosignature`] verifies the signed time as well.
+    /// of `known`. A key of a cosignature kind verifies the signed time as well.
     ///
     /// Seam: first caller is S45-INT-1 (AzCtl checks its own note before it publishes).
     pub fn verify(&self, known: &[Verifier]) -> Result<Vec<Verified>, NoteError> {
@@ -383,7 +437,7 @@ fn parse_signature_line(line: &str) -> Result<NoteSig, NoteError> {
     let (name, encoded) = rest.rsplit_once(' ').ok_or(NoteError::MissingSpace)?;
     let name = KeyName::new(name).map_err(NoteError::BadName)?;
     // Bound the decode before it runs: 4 bytes of key hash and the longest payload.
-    if encoded.len() > (4 + MAX_SIG_PAYLOAD).div_ceil(3) * 4 {
+    if encoded.len() > (4 + max_sig_payload()).div_ceil(3) * 4 {
         return Err(NoteError::TooLarge);
     }
     let raw = b64_decode(encoded).ok_or(NoteError::BadBase64)?;
@@ -392,20 +446,22 @@ fn parse_signature_line(line: &str) -> Result<NoteSig, NoteError> {
     NoteSig::new(name, KeyHash::from_bytes(hash), payload.to_vec())
 }
 
-/// What a verifier key checks: a name, a signature type and the 32-byte Ed25519 public key (a "vkey" of C2SP
-/// `signed-note`). It is data, compiled into every verifier through the signed updater chain (drift row
-/// X-DELTA-W1S45C-4); [`Policy::new`](crate::Policy::new) and [`Witness::new`](crate::Witness::new) check
-/// that the key is usable.
+/// What a verifier key checks: a name, a signature type and the public key (a "vkey" of C2SP `signed-note`).
+/// The key is 32 bytes for the classic types and the key bundle of the suite for a strong type
+/// (`azul_crypto::sig::VerifyKeys::to_bytes`: 2,624 bytes for suite 3). It is data, compiled into every
+/// verifier through the signed updater chain (drift row X-DELTA-W1S45C-4); [`Policy::new`](crate::Policy::new)
+/// and [`Witness::new`](crate::Witness::new) check that the key is usable.
 ///
 /// Seam: first callers are the policy data of S45-INT-2 and S45-INT-3.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Verifier {
     /// The key's name.
     pub name: KeyName,
-    /// The signature type: [`SigKind::Ed25519`] for the log, [`SigKind::Cosignature`] for a witness.
+    /// The signature type: [`SigKind::Ed25519`] or [`SigKind::StrongLog`] for the log, [`SigKind::Cosignature`]
+    /// or [`SigKind::StrongCosignature`] for a witness.
     pub kind: SigKind,
-    /// The Ed25519 public key.
-    pub public: [u8; 32],
+    /// The public key: an Ed25519 key, or the key bundle of the suite of a strong type.
+    pub public: Vec<u8>,
 }
 
 impl Verifier {
@@ -414,24 +470,26 @@ impl Verifier {
         KeyHash::of(&self.name, self.kind, &self.public)
     }
 
-    /// The verifier key text of C2SP `signed-note`: `<name>+<hex key hash>+<base64(type || public key)>`.
-    /// Seam: first callers are the policy data of S45-INT-2 and S45-INT-3 (one vkey line per key).
+    /// The verifier key text of C2SP `signed-note`: `<name>+<hex key hash>+<base64(type || public key)>`. A
+    /// strong type has its identifier between the type byte and the key. Seam: first callers are the policy
+    /// data of S45-INT-2 and S45-INT-3 (one vkey line per key).
     pub fn vkey(&self) -> String {
-        let mut material = Vec::with_capacity(33);
-        material.push(self.kind.type_byte());
-        material.extend_from_slice(&self.public);
         format!(
             "{}+{}+{}",
             self.name,
             hex_encode(self.key_hash().as_bytes()),
-            b64_encode(&material)
+            b64_encode(&self.kind.key_material(&self.public))
         )
     }
 
     /// Reads a verifier key text; the hex key hash in the text must be the one computed from the name, the
-    /// type and the key, and the type must be `0x01` or `0x04`. Seam: first callers are the policy data of
-    /// S45-INT-2 and S45-INT-3.
+    /// type and the key; the type must be `0x01`, `0x04` or a strong type with its identifier; and the key
+    /// must have the size of the type (32 bytes, or the key bundle of the suite). Seam: first callers are the
+    /// policy data of S45-INT-2 and S45-INT-3.
     pub fn from_vkey(text: &str) -> Result<Verifier, NoteError> {
+        if text.len() > max_vkey_bytes() {
+            return Err(NoteError::TooLarge);
+        }
         let mut parts = text.splitn(3, '+');
         let (Some(name), Some(id), Some(material)) = (parts.next(), parts.next(), parts.next())
         else {
@@ -440,10 +498,15 @@ impl Verifier {
         let name = KeyName::new(name).map_err(NoteError::BadName)?;
         let id: [u8; 4] = hex_decode(id).ok_or(NoteError::BadVkey)?;
         let material = b64_decode(material).ok_or(NoteError::BadVkey)?;
-        let (kind, public) = material.split_first().ok_or(NoteError::BadVkey)?;
-        let kind = SigKind::from_type_byte(*kind).ok_or(NoteError::BadVkey)?;
-        let public: [u8; 32] = public.try_into().map_err(|_| NoteError::BadVkey)?;
-        let verifier = Verifier { name, kind, public };
+        let (kind, public) = SigKind::from_key_material(&material).ok_or(NoteError::BadVkey)?;
+        if !kind.public_len_ok(public.len()) {
+            return Err(NoteError::BadVkey);
+        }
+        let verifier = Verifier {
+            name,
+            kind,
+            public: public.to_vec(),
+        };
         if verifier.key_hash() != KeyHash::from_bytes(id) {
             return Err(NoteError::BadVkey);
         }
@@ -462,30 +525,33 @@ pub struct Verified {
     pub time: Option<UnixTime>,
 }
 
-/// A key that signs a note's text with an Ed25519 signature (type `0x01`): the log's key. The caller that
-/// holds the key in the Keychain implements this trait (S45-INT-1); [`MemoryKey`] is the one that holds a
-/// seed in memory.
+/// A key that signs a note's text: the log's key, with an Ed25519 signature (type `0x01`) or with a signature
+/// set (a strong log type). The caller that holds the key in the Keychain implements this trait (S45-INT-1);
+/// [`MemoryKey`] is the one that holds an Ed25519 seed in memory and [`StrongKey`] the one that holds the
+/// signing keys of a suite.
 ///
 /// Seam: first caller is `checkpoint::sign_checkpoint`, for AzCtl's release flow (S45-INT-1).
 pub trait NoteSigner {
     /// The key's name (the log's origin is recommended: C2SP `tlog-checkpoint`).
     fn name(&self) -> &KeyName;
-    /// The key hash of this key for type `0x01`.
+    /// The key hash of this key for its own type.
     fn key_hash(&self) -> KeyHash;
-    /// The Ed25519 signature over `text` (RFC 8032: deterministic, no randomness).
-    fn sign_text(&self, text: &[u8]) -> Result<[u8; 64], SignError>;
+    /// The signature payload over `text`: the 64 bytes of an Ed25519 signature (RFC 8032: deterministic, no
+    /// randomness), or the binary signature set of a strong type.
+    fn sign_text(&self, text: &[u8]) -> Result<Vec<u8>, SignError>;
 }
 
 /// A signing key held in memory, made from a 32-byte seed: for tests and for tools that hold a key of their
 /// own. It implements [`NoteSigner`] (type `0x01`) and [`Cosigner`](crate::Cosigner) (type `0x04`); one
-/// seed under one name has two key hashes (T9). The seed lives in the Ed25519 key, which wipes itself on
-/// drop; `Debug` prints the name and nothing secret; the type is not `Clone`, has no `Default` and no `From`
-/// (planning/architecture.md section 1.4: secrets only in witness types).
+/// seed under one name has two key hashes (T9). The seed lives in the Ed25519 key pair of `azul-crypto`,
+/// which wipes it on drop; `Debug` prints the name and nothing secret; the type is not `Clone`, has no
+/// `Default` and no `From` (planning/architecture.md section 1.4: secrets only in witness types). The strong
+/// types are [`StrongKey`]'s.
 ///
 /// Seam: first non-test callers are the tools of S45-INT-1; AzCtl's own signer is Keychain-backed.
 pub struct MemoryKey {
     name: KeyName,
-    key: SigningKey,
+    pair: Ed25519Pair,
 }
 
 impl MemoryKey {
@@ -493,7 +559,7 @@ impl MemoryKey {
     pub fn from_seed(name: KeyName, seed: [u8; 32]) -> MemoryKey {
         MemoryKey {
             name,
-            key: SigningKey::from_bytes(&seed),
+            pair: ed25519_from_seed(&seed),
         }
     }
 
@@ -504,26 +570,26 @@ impl MemoryKey {
 
     /// The Ed25519 public key.
     pub fn public(&self) -> [u8; 32] {
-        self.key.verifying_key().to_bytes()
+        self.pair.public()
     }
 
-    /// The key hash under the signature type `kind`.
+    /// The key hash under the signature type `kind` (`0x01` or `0x04`).
     pub fn hash_for(&self, kind: SigKind) -> KeyHash {
         KeyHash::of(&self.name, kind, &self.public())
     }
 
-    /// What verifies this key's signatures of type `kind`.
+    /// What verifies this key's signatures of type `kind` (`0x01` or `0x04`).
     pub fn verifier(&self, kind: SigKind) -> Verifier {
         Verifier {
             name: self.name.clone(),
             kind,
-            public: self.public(),
+            public: self.public().to_vec(),
         }
     }
 
     /// The raw Ed25519 signature over `message`.
     pub(crate) fn sign_bytes(&self, message: &[u8]) -> [u8; 64] {
-        self.key.sign(message).to_bytes()
+        self.pair.sign(message)
     }
 }
 
@@ -544,8 +610,153 @@ impl NoteSigner for MemoryKey {
         self.hash_for(SigKind::Ed25519)
     }
 
-    fn sign_text(&self, text: &[u8]) -> Result<[u8; 64], SignError> {
-        Ok(self.sign_bytes(text))
+    fn sign_text(&self, text: &[u8]) -> Result<Vec<u8>, SignError> {
+        Ok(self.sign_bytes(text).to_vec())
+    }
+}
+
+/// What a failed signature of `azul-crypto` means for a signer: no randomness is a signer that cannot be
+/// reached, everything else (a suite the policy refuses, a cap) is a refusal.
+fn sign_error(error: &CryptoError) -> SignError {
+    match error {
+        CryptoError::Rng => SignError::Unavailable,
+        _ => SignError::Refused,
+    }
+}
+
+/// A signing key of a suite held in memory: the log's key (strong type) and a witness's key (strong
+/// cosignature type) in one, like [`MemoryKey`] for the classic types. Suite 3 signs with Ed25519 and
+/// ML-DSA-87 together. ML-DSA signs with fresh randomness, so the key owns the caller's random source:
+/// this crate reads no source of its own. The signing keys are wiped on drop, `Debug` prints the name and
+/// the suite, and the type is not `Clone`.
+///
+/// Seam: first non-test callers are the tools of S45-INT-1; AzCtl's own signer is Keychain-backed and
+/// implements [`NoteSigner`] and [`Cosigner`](crate::Cosigner) itself.
+pub struct StrongKey {
+    name: KeyName,
+    suite: SuiteId,
+    keys: SigningKeys,
+    public: Vec<u8>,
+    rng: RefCell<Box<dyn Rng>>,
+}
+
+impl StrongKey {
+    /// A new key pair of `suite` from the caller's random source, which the key keeps for its signatures.
+    /// Refused when the suite may not sign a note ([`SigKind::suite_usable`]).
+    pub fn generate(
+        name: KeyName,
+        suite: SuiteId,
+        mut rng: Box<dyn Rng>,
+    ) -> Result<StrongKey, SignError> {
+        if !SigKind::StrongLog(suite).suite_usable() {
+            return Err(SignError::Refused);
+        }
+        let (verify, keys) = sig_keygen(suite, &mut *rng).map_err(|error| sign_error(&error))?;
+        Ok(StrongKey {
+            name,
+            suite,
+            keys,
+            public: verify.to_bytes(),
+            rng: RefCell::new(rng),
+        })
+    }
+
+    /// A key from signing keys that were stored (`SigningKeys::to_bytes`), with the random source for its
+    /// signatures. Refused when the suite may not sign a note.
+    pub fn from_keys(
+        name: KeyName,
+        keys: SigningKeys,
+        rng: Box<dyn Rng>,
+    ) -> Result<StrongKey, SignError> {
+        let suite = keys.suite();
+        if !SigKind::StrongLog(suite).suite_usable() {
+            return Err(SignError::Refused);
+        }
+        Ok(StrongKey {
+            name,
+            suite,
+            public: keys.verify_keys().to_bytes(),
+            keys,
+            rng: RefCell::new(rng),
+        })
+    }
+
+    /// The key's name.
+    pub fn name(&self) -> &KeyName {
+        &self.name
+    }
+
+    /// The suite of the key.
+    pub fn suite(&self) -> SuiteId {
+        self.suite
+    }
+
+    /// The public key bundle: the public keys of the suite's components one after the other.
+    pub fn public(&self) -> &[u8] {
+        &self.public
+    }
+
+    /// The key hash under a strong type of this key's suite.
+    pub fn hash_for(&self, kind: SigKind) -> KeyHash {
+        KeyHash::of(&self.name, kind, &self.public)
+    }
+
+    /// What verifies this key as the log's key.
+    pub fn log_verifier(&self) -> Verifier {
+        Verifier {
+            name: self.name.clone(),
+            kind: SigKind::StrongLog(self.suite),
+            public: self.public.clone(),
+        }
+    }
+
+    /// What verifies this key as a witness's key.
+    pub fn cosignature_verifier(&self) -> Verifier {
+        Verifier {
+            name: self.name.clone(),
+            kind: SigKind::StrongCosignature(self.suite),
+            public: self.public.clone(),
+        }
+    }
+
+    /// The binary signature set over `message` under `domain`, with every component of the suite.
+    pub(crate) fn sign_set(&self, domain: &str, message: &[u8]) -> Result<Vec<u8>, SignError> {
+        let mut rng = self
+            .rng
+            .try_borrow_mut()
+            .map_err(|_| SignError::Unavailable)?;
+        let set = sig::sign(
+            &Policy::strongest(),
+            &self.keys,
+            domain,
+            message,
+            &mut **rng,
+        )
+        .map_err(|error| sign_error(&error))?;
+        Ok(set.to_bytes())
+    }
+}
+
+impl fmt::Debug for StrongKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StrongKey")
+            .field("name", &self.name)
+            .field("suite", &self.suite)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NoteSigner for StrongKey {
+    fn name(&self) -> &KeyName {
+        &self.name
+    }
+
+    fn key_hash(&self) -> KeyHash {
+        self.hash_for(SigKind::StrongLog(self.suite))
+    }
+
+    fn sign_text(&self, text: &[u8]) -> Result<Vec<u8>, SignError> {
+        self.sign_set(LOG_DOMAIN, text)
     }
 }
 
@@ -558,22 +769,44 @@ pub(crate) enum Check {
     Cosigned(UnixTime),
 }
 
+/// The public key of a known verifier, parsed once.
+#[derive(Clone, Debug)]
+enum KnownKey {
+    /// A usable Ed25519 key (types `0x01` and `0x04`).
+    Ed25519([u8; 32]),
+    /// The key bundle of a suite (the strong types).
+    Strong(VerifyKeys),
+}
+
 /// A verifier whose public key was parsed once: the form `Policy` and `Witness` keep, so a key that is
-/// not on the curve or is of small order is refused when the policy is built, not at every check.
+/// not on the curve, is of small order or has the wrong size is refused when the policy is built, not at
+/// every check.
 #[derive(Clone, Debug)]
 pub(crate) struct Known {
     verifier: Verifier,
     hash: KeyHash,
-    key: VerifyingKey,
+    key: KnownKey,
 }
 
 impl Known {
-    /// Parses the key of `verifier`; a point that does not decompress or is of small order is refused.
+    /// Parses the key of `verifier`. Refused: an Ed25519 key that is not a point or is of small order (also
+    /// as the Ed25519 component of a bundle), a key of the wrong size, a suite that may not sign a note.
     pub(crate) fn new(verifier: &Verifier) -> Result<Known, NoteError> {
-        let key = VerifyingKey::from_bytes(&verifier.public).map_err(|_| NoteError::BadKey)?;
-        if key.is_weak() {
+        let kind = verifier.kind;
+        if !kind.suite_usable() || !kind.public_len_ok(verifier.public.len()) {
             return Err(NoteError::BadKey);
         }
+        let key = match kind.suite() {
+            None => KnownKey::Ed25519(usable_ed25519(&verifier.public)?),
+            Some(suite) => {
+                let keys = VerifyKeys::from_bytes(suite, &verifier.public)
+                    .map_err(|_| NoteError::BadKey)?;
+                for part in keys.parts.iter().filter(|part| part.alg == ED25519) {
+                    usable_ed25519(&part.public)?;
+                }
+                KnownKey::Strong(keys)
+            }
+        };
         Ok(Known {
             verifier: verifier.clone(),
             hash: verifier.key_hash(),
@@ -581,12 +814,26 @@ impl Known {
         })
     }
 
-    pub(crate) fn verifier(&self) -> &Verifier {
-        &self.verifier
-    }
-
     pub(crate) fn name(&self) -> &KeyName {
         &self.verifier.name
+    }
+
+    /// Whether the two keys have a public key in common: the whole key of a classic type, any component of
+    /// a strong bundle. One key behind two names counts as one key, also across the types.
+    pub(crate) fn shares_key_with(&self, other: &Known) -> bool {
+        let theirs = other.component_keys();
+        self.component_keys().iter().any(|key| theirs.contains(key))
+    }
+
+    fn component_keys(&self) -> Vec<&[u8]> {
+        match &self.key {
+            KnownKey::Ed25519(public) => vec![public.as_slice()],
+            KnownKey::Strong(keys) => keys
+                .parts
+                .iter()
+                .map(|part| part.public.as_slice())
+                .collect(),
+        }
     }
 
     /// The signature line of this key in `note`: the one whose name AND key hash match.
@@ -598,30 +845,66 @@ impl Known {
 
     /// Checks the signature line `sig` of this key over the note text: a type `0x01` key checks 64 bytes
     /// over the text; a type `0x04` key checks 72 bytes (a time and a signature) over the cosignature
-    /// message of that time (T8, T10). `None` when the signature does not verify.
+    /// message of that time (T8, T10); a strong log key checks a signature set over the text; a strong
+    /// cosignature key checks a time and a signature set over the cosignature message. `None` when the
+    /// signature does not verify.
     pub(crate) fn check(&self, text: &str, sig: &NoteSig) -> Option<Check> {
-        match self.verifier.kind {
-            SigKind::Ed25519 => {
+        match (self.verifier.kind, &self.key) {
+            (SigKind::Ed25519, KnownKey::Ed25519(public)) => {
                 let raw: [u8; 64] = sig.payload.as_slice().try_into().ok()?;
-                self.verify(text.as_bytes(), &raw)?;
-                Some(Check::Log)
+                ed25519_verify_strict(public, text.as_bytes(), &raw).then_some(Check::Log)
             }
-            SigKind::Cosignature => {
-                let (time, raw) = sig.payload.split_at_checked(8)?;
-                let time: [u8; 8] = time.try_into().ok()?;
+            (SigKind::Cosignature, KnownKey::Ed25519(public)) => {
+                let (time, raw) = split_time(&sig.payload)?;
                 let raw: [u8; 64] = raw.try_into().ok()?;
-                let time = UnixTime::from_secs(u64::from_be_bytes(time));
-                self.verify(&cosignature_message(text, time), &raw)?;
-                Some(Check::Cosigned(time))
+                ed25519_verify_strict(public, &cosignature_message(text, time), &raw)
+                    .then_some(Check::Cosigned(time))
             }
+            (SigKind::StrongLog(_), KnownKey::Strong(keys)) => {
+                verify_set(keys, LOG_DOMAIN, text.as_bytes(), &sig.payload).then_some(Check::Log)
+            }
+            (SigKind::StrongCosignature(_), KnownKey::Strong(keys)) => {
+                let (time, set) = split_time(&sig.payload)?;
+                verify_set(
+                    keys,
+                    COSIGNATURE_DOMAIN,
+                    &cosignature_message(text, time),
+                    set,
+                )
+                .then_some(Check::Cosigned(time))
+            }
+            _ => None,
         }
     }
+}
 
-    /// RFC 8032 verification that also refuses a signature made with a small-order component (the strict
-    /// form of `ed25519-dalek`).
-    fn verify(&self, message: &[u8], raw: &[u8; 64]) -> Option<()> {
-        self.key
-            .verify_strict(message, &Signature::from_bytes(raw))
-            .ok()
+/// An Ed25519 public key that a signature can verify under: a point of large order.
+fn usable_ed25519(public: &[u8]) -> Result<[u8; 32], NoteError> {
+    let public: [u8; 32] = public.try_into().map_err(|_| NoteError::BadKey)?;
+    match ed25519_public_check(&public) {
+        Ed25519Public::Usable => Ok(public),
+        Ed25519Public::SmallOrder | Ed25519Public::NotAPoint => Err(NoteError::BadKey),
     }
+}
+
+/// The time and the signature bytes of the payload of a cosignature.
+fn split_time(payload: &[u8]) -> Option<(UnixTime, &[u8])> {
+    let (time, rest) = payload.split_at_checked(TIME_BYTES)?;
+    let time: [u8; TIME_BYTES] = time.try_into().ok()?;
+    Some((UnixTime::from_secs(u64::from_be_bytes(time)), rest))
+}
+
+/// Whether `bytes` is a signature set of the suite of `keys` over `message` under `domain`, and nothing
+/// else. The length must be the one the suite gives, so a set with a record more or less is no signature
+/// of this key: a relay cannot add bytes to a signature that verifies. A set of another suite is refused,
+/// never read under the suite of the key.
+fn verify_set(keys: &VerifyKeys, domain: &str, message: &[u8], bytes: &[u8]) -> bool {
+    if !sigset_len(keys.suite).is_ok_and(|len| len == bytes.len()) {
+        return false;
+    }
+    let policy = Policy::strongest();
+    let Ok(set) = SigSet::from_bytes(bytes, &policy.limits) else {
+        return false;
+    };
+    set.suite == keys.suite && sig::verify(&policy, keys, domain, message, &set).is_verified()
 }

@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 89] = [
+pub static ALLOWED: [Allow; 84] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -21,11 +21,6 @@ pub static ALLOWED: [Allow; 89] = [
     Allow::exactly("examples/azlin-regbase/Cargo.toml", "dep:blake3", 1, "CRYPTO-40: registry vocabulary and key columns; move to the hash and sign roles"),
     Allow::exactly("examples/azlin-regbase/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-40: registry vocabulary and key columns; move to the hash and sign roles"),
     Allow::exactly("examples/azlin-regbase/src/ids.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-tlog/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
-    Allow::exactly("examples/azlin-tlog/Cargo.toml", "dep:sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
-    Allow::exactly("examples/azlin-tlog/src/names.rs", "sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
-    Allow::exactly("examples/azlin-tlog/src/note.rs", "ed25519_dalek", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
-    Allow::exactly("examples/azlin-tlog/src/record.rs", "sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
     Allow::exactly("examples/azul-bridge/Cargo.toml", "dep:md_5", 1, "CRYPTO-54: the bridge login uses the digest scheme the protocol names; stays, loopback only"),
     Allow::exactly("examples/azul-bridge/src/digest.rs", "md5", 1, "CRYPTO-54: the bridge login uses the digest scheme the protocol names; stays, loopback only"),
     Allow::exactly("examples/azul-mail-core/Cargo.toml", "dep:rsa", 1, "CRYPTO-52: DKIM signing is fixed by RFC 6376 (RSA); stays, named here"),

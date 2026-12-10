@@ -1695,9 +1695,8 @@ name = "azlin-tlog"
 version = "0.1.0"
 dependencies = [
  "azlin-merkle",
+ "azul-crypto",
  "base64 0.22.1",
- "ed25519-dalek 2.2.0",
- "sha2 0.10.9",
 ]
 
 [[package]]

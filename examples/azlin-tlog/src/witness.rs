@@ -45,8 +45,8 @@ use azlin_merkle::{empty_root, verify_consistency, ConsistencyProof, Hash, TreeS
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::codec::{b64_encode, b64_hash, parse_decimal, NumberError};
 use crate::cosign::Cosigner;
-use crate::names::{KeyName, Origin, SigKind};
-use crate::note::{Known, Note, NoteError, NoteSig, SignError, MAX_NOTE_BYTES};
+use crate::names::{KeyName, Origin};
+use crate::note::{max_note_bytes, Known, Note, NoteError, NoteSig, SignError};
 use crate::policy::LogKey;
 use crate::time::UnixTime;
 
@@ -59,12 +59,14 @@ pub const MAX_ORIGINS: usize = 64;
 
 /// The longest request in bytes: `old ` and 20 digits, 63 proof lines of 44 characters, the blank line, a
 /// note.
-pub const MAX_REQUEST_BYTES: usize = 4 + 20 + 1 + MAX_PROOF_LINES * 45 + 1 + MAX_NOTE_BYTES;
+pub fn max_request_bytes() -> usize {
+    4 + 20 + 1 + MAX_PROOF_LINES * 45 + 1 + max_note_bytes()
+}
 
 /// Why a request is malformed. Never a string.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RequestError {
-    /// The request is longer than [`MAX_REQUEST_BYTES`].
+    /// The request is longer than [`max_request_bytes`].
     TooLarge,
     /// More than [`MAX_PROOF_LINES`] proof lines.
     TooMany,
@@ -167,7 +169,7 @@ impl AddRequest {
 
     /// Parses the wire form strictly (T20); `parse(to_bytes(r)) == r`.
     pub fn parse(bytes: &[u8]) -> Result<AddRequest, RequestError> {
-        if bytes.len() > MAX_REQUEST_BYTES {
+        if bytes.len() > max_request_bytes() {
             return Err(RequestError::TooLarge);
         }
         let text = std::str::from_utf8(bytes).map_err(|_| RequestError::NotUtf8)?;
@@ -251,7 +253,7 @@ pub enum WitnessError {
     TooMany,
     /// Two logs with the same origin.
     DuplicateOrigin,
-    /// A log key that is not of type `0x01`.
+    /// A log key that is not of type `0x01` or a strong log type.
     WrongKind,
     /// A log key that is not a usable public key.
     BadKey,
@@ -298,7 +300,7 @@ impl fmt::Debug for Witness {
 }
 
 impl Witness {
-    /// A witness for the logs `logs` (at most [`MAX_ORIGINS`], each origin once, each key of type `0x01`),
+    /// A witness for the logs `logs` (at most [`MAX_ORIGINS`], each origin once, each key of type `0x01` or a strong log type),
     /// holding nothing yet: for a log it has never cosigned the head is size zero and the root of the empty
     /// tree. (The brief's `new` returns the witness itself: the limit needs a refusal, drift row
     /// X-DELTA-W1S45C-11.)
@@ -308,7 +310,7 @@ impl Witness {
         }
         let mut held: Vec<Held> = Vec::new();
         for log in logs {
-            if log.verifier.kind != SigKind::Ed25519 {
+            if !log.verifier.kind.is_log() {
                 return Err(WitnessError::WrongKind);
             }
             let key = Known::new(&log.verifier).map_err(|_| WitnessError::BadKey)?;

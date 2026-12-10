@@ -1,12 +1,12 @@
 //! T1-T7: signed notes and checkpoints.
 
 use azlin_tlog::{
-    sign_checkpoint, Checkpoint, CheckpointError, Cosigner, Hash, KeyHash, NameError, Note,
-    NoteError, NoteSig, NoteSigner, NumberError, Origin, SigKind, TreeSize, Verifier,
-    MAX_EXTENSIONS, MAX_EXTENSION_BYTES, MAX_SIGNATURES, MAX_TEXT_BYTES,
+    max_sig_payload, sign_checkpoint, Checkpoint, CheckpointError, Cosigner, Hash, KeyHash,
+    NameError, Note, NoteError, NoteSig, NoteSigner, NumberError, Origin, SigKind, TreeSize,
+    Verifier, MAX_EXTENSIONS, MAX_EXTENSION_BYTES, MAX_SIGNATURES, MAX_TEXT_BYTES,
 };
+use azul_crypto::compat::sha256;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use sha2::{Digest as _, Sha256};
 
 use crate::common::{hex32, hex_string, key, kname, log_key, sha, LOG_KEY_NAME};
 
@@ -29,7 +29,7 @@ pub fn log_verifier() -> Verifier {
     Verifier {
         name: kname(LOG_KEY_NAME),
         kind: SigKind::Ed25519,
-        public: hex32(LOG_PUBLIC),
+        public: hex32(LOG_PUBLIC).to_vec(),
     }
 }
 
@@ -169,7 +169,7 @@ fn t2_note_parse_is_strict() {
                 GOLDEN_TEXT,
                 &[sig_line(
                     LOG_KEY_NAME,
-                    &STANDARD.encode(vec![1u8; 4 + 8193]),
+                    &STANDARD.encode(vec![1u8; 4 + max_sig_payload() + 1]),
                 )],
             ),
             NoteError::TooLarge,
@@ -325,14 +325,12 @@ fn t2_note_parse_is_strict() {
 
 #[test]
 fn t3_the_key_hash_is_the_spec_formula() {
-    // The formula of c2sp.org/signed-note, computed here with sha2 and not with the library.
+    // The formula of c2sp.org/signed-note, computed here with `compat::sha256` and not with `KeyHash::of`.
     let formula = |name: &str, kind: u8, public: &[u8; 32]| -> [u8; 4] {
-        let mut hasher = Sha256::new();
-        hasher.update(name.as_bytes());
-        hasher.update([0x0A]);
-        hasher.update([kind]);
-        hasher.update(public);
-        let digest = hasher.finalize();
+        let mut message = name.as_bytes().to_vec();
+        message.extend_from_slice(&[0x0A, kind]);
+        message.extend_from_slice(public);
+        let digest = sha256(&message);
         [digest[0], digest[1], digest[2], digest[3]]
     };
     for seed in [0u8, 1, 7, 200, 255] {
@@ -540,7 +538,7 @@ fn t5_unknown_signers_are_ignored_known_keys_must_verify() {
     let mut weak = verifier;
     let mut identity = [0u8; 32];
     identity[0] = 1;
-    weak.public = identity;
+    weak.public = identity.to_vec();
     assert_eq!(note.verify(&[weak]), Err(NoteError::BadKey));
 }
 

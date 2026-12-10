@@ -2,10 +2,10 @@
 
 use azlin_merkle::{leaf_hash, verify_inclusion};
 use azlin_tlog::{
-    sign_checkpoint, verify_bundle, Arch, BundleError, BundleLine, Checkpoint, Digest, Expect,
-    ExpectField, Hash, LeafIndex, LogError, LogKey, Name, Note, NoteSig, NumberError, Origin,
-    Policy, PolicyError, ProofBundle, ProofError, ReleaseRecord, SigKind, Span, SubjectKind,
-    TreeSize, Verifier, Version, MAX_BUNDLE_BYTES, MAX_NOTE_BYTES, MAX_RECORD_BYTES,
+    max_bundle_bytes, max_note_bytes, sign_checkpoint, verify_bundle, Arch, BundleError,
+    BundleLine, Checkpoint, Digest, Expect, ExpectField, Hash, LeafIndex, LogError, LogKey, Name,
+    Note, NoteSig, NumberError, Origin, Policy, PolicyError, ProofBundle, ProofError,
+    ReleaseRecord, SigKind, Span, SubjectKind, TreeSize, Verifier, Version, MAX_RECORD_BYTES,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 
@@ -229,7 +229,7 @@ fn t27_the_bundle_text_is_strict_and_round_trips() {
     let verifier = |name: &str, kind: SigKind, public: &str| Verifier {
         name: kname(name),
         kind,
-        public: hex32(public),
+        public: hex32(public).to_vec(),
     };
     let policy = |quorum: u8| {
         Policy::new(
@@ -449,11 +449,11 @@ fn t27_the_bundle_text_is_strict_and_round_trips() {
     bad[3] = 0xFF;
     assert_eq!(ProofBundle::parse(&bad), Err(BundleError::NotUtf8));
     assert_eq!(
-        ProofBundle::parse(&vec![b'a'; MAX_BUNDLE_BYTES + 1]),
+        ProofBundle::parse(&vec![b'a'; max_bundle_bytes() + 1]),
         Err(BundleError::TooLarge)
     );
     assert_eq!(
-        ProofBundle::parse(&vec![b'a'; MAX_BUNDLE_BYTES]),
+        ProofBundle::parse(&vec![b'a'; max_bundle_bytes()]),
         Err(BundleError::NoFinalNewline)
     );
     let long_record = join(&[
@@ -490,7 +490,7 @@ fn t27_the_bundle_text_is_strict_and_round_trips() {
     over.record = vec![b'r'; MAX_RECORD_BYTES + 1];
     assert_eq!(over.to_text(), Err(BundleError::TooLarge));
     let mut over = bundle.clone();
-    over.checkpoint = vec![b'c'; MAX_NOTE_BYTES + 1];
+    over.checkpoint = vec![b'c'; max_note_bytes() + 1];
     assert_eq!(over.to_text(), Err(BundleError::TooLarge));
     let mut over = bundle.clone();
     over.proof.path = vec![Hash([1; 32]); 65];

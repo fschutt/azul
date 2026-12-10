@@ -1,7 +1,7 @@
 //! T8-T10: cosignatures.
 
 use azlin_tlog::{Cosigner, Note, NoteError, NoteSig, SigKind, SignError, UnixTime};
-use ed25519_dalek::{Signature, VerifyingKey};
+use azul_crypto::compat::ed25519_verify_strict;
 
 use crate::common::{hex_string, key, kname, log_key, t, witness_key, LOG_KEY_NAME};
 use crate::notes::{log_verifier, GOLDEN_NOTE, GOLDEN_TEXT};
@@ -25,11 +25,11 @@ fn t8_cosignature_layout() {
     assert_eq!(sig.name(), &kname("witness.example/w1"));
     // the signed message, built here and not by the library
     let message = format!("cosignature/v1\ntime {TIME}\n{GOLDEN_TEXT}");
-    let public = VerifyingKey::from_bytes(&w.public()).unwrap();
     let raw: [u8; 64] = signature.try_into().unwrap();
-    public
-        .verify_strict(message.as_bytes(), &Signature::from_bytes(&raw))
-        .expect("the layout of tlog-cosignature");
+    assert!(
+        ed25519_verify_strict(&w.public(), message.as_bytes(), &raw),
+        "the layout of tlog-cosignature"
+    );
     assert_eq!(
         hex_string(signature),
         GOLDEN_COSIG_SIGNATURE,

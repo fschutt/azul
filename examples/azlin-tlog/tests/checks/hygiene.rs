@@ -1,5 +1,5 @@
 //! The crate's rules (launch rules 6 and 7, brief section 3), the part a test can hold: the manifest names the
-//! four allowed dependencies and nothing else; the crate root forbids unsafe code and denies the panicking
+//! three allowed dependencies and nothing else; the crate root forbids unsafe code and denies the panicking
 //! constructs; every source file is declared; and the library code names no clock, file, network, thread,
 //! random source, environment, hash map (no random iteration order) or panicking call. `cargo clippy
 //! --all-targets -- -D warnings`, `cargo check --target wasm32-unknown-unknown` and `rustfmt --check` are the
@@ -30,7 +30,7 @@ fn source_files() -> Vec<String> {
 }
 
 #[test]
-fn the_manifest_names_the_four_allowed_dependencies_and_nothing_else() {
+fn the_manifest_names_the_three_allowed_dependencies_and_nothing_else() {
     let manifest = fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
     let mut section = String::new();
     let mut dependencies: Vec<String> = Vec::new();
@@ -55,8 +55,8 @@ fn the_manifest_names_the_four_allowed_dependencies_and_nothing_else() {
     dependencies.sort();
     assert_eq!(
         dependencies,
-        ["azlin-merkle", "base64", "ed25519-dalek", "sha2"],
-        "serde, thiserror, rand and every I/O crate are forbidden"
+        ["azlin-merkle", "azul-crypto", "base64"],
+        "serde, thiserror, rand, a primitive crate and every I/O crate are forbidden"
     );
 }
 
