@@ -573,8 +573,7 @@ fn the_manifest_lists_the_dependencies_of_the_brief_and_no_forbidden_one() {
         "azlin-seams",
         "azlin-chain",
         "azlin-policy",
-        "blake3",
-        "chacha20poly1305",
+        "azul-crypto",
         "zeroize",
         "thiserror",
     ] {
