@@ -1,4 +1,4 @@
-# AzPhoto's words in German (src/l10n.rs): Photoshop's terms, "Sie".
+# AzPhoto's words in German (src/l10n.rs): Photoshop's terms, formal, never "du".
 
 ## AzPhoto
 
@@ -42,7 +42,7 @@ azphoto-layer-adjustment = Einstellungsebene
 azphoto-layer-group = Gruppe
 azphoto-filter-gaussian-blur = Gaußscher Weichzeichner
 azphoto-filter-sharpen = Scharfzeichnen
-azphoto-err-no-layer = Wählen Sie zuerst eine Ebene aus.
+azphoto-err-no-layer = Zuerst eine Ebene auswählen.
 azphoto-err-layer-gone = Diese Ebene gibt es nicht mehr.
 azphoto-err-locked = Die Ebene ist gesperrt.
 azphoto-err-not-raster = Das braucht eine Pixelebene; die aktive ist eine Einstellungsebene oder eine Gruppe.
@@ -79,7 +79,7 @@ azphoto-history-place = { $name } platzieren
 azphoto-history-open = Öffnen
 azphoto-group-n = Gruppe { $n }
 azphoto-layer-copy = { $name } Kopie
-azphoto-text-hint = Tippen Sie in das Textfeld. Eingabe oder „Übernehmen“ setzt den Text, Esc verwirft ihn.
+azphoto-text-hint = In das Textfeld tippen. Eingabe oder „Übernehmen“ setzt den Text, Esc verwirft ihn.
 azphoto-clone-source-set = Kopierquelle festgelegt.
 azphoto-clone-source-how = Alt-Klick legt fest, woher der Kopierstempel kopiert.
 azphoto-about-summary = Bildeditor mit Ebenen, Füllmethoden, druckempfindlichen Pinseln, Auswahlen, Einstellungsebenen, Filtern, Transformationen und Text.
@@ -122,7 +122,7 @@ azphoto-opening = Wird geöffnet...
 azphoto-saving = { $name } wird gespeichert...
 azphoto-layer-n = Ebene { $n }
 azphoto-history-new = Neu
-azphoto-select-to-crop = Wählen Sie zuerst den Teil aus, der bleiben soll.
+azphoto-select-to-crop = Zuerst den Teil auswählen, der bleiben soll.
 azphoto-exporting = { $file } wird exportiert...
 azphoto-opening-path = { $path } wird geöffnet...
 azphoto-param-brightness = Helligkeit
@@ -173,7 +173,7 @@ azphoto-filled-foreground-colour-shift = Mit der Vordergrundfarbe gefüllt; Umsc
 azphoto-drag-frame-keep-image = Den zu behaltenden Rahmen ziehen; Bild > Auf Auswahl zuschneiden schneidet auf die Auswahl zu
 azphoto-drag-move-active-layer = Ziehen verschiebt die aktive Ebene
 azphoto-click-picks-foreground-colour = Klick nimmt die Vordergrundfarbe auf, Alt-Klick die Hintergrundfarbe
-azphoto-click-canvas-where-text = Klicken Sie auf die Arbeitsfläche, wo der Text beginnt
+azphoto-click-canvas-where-text = Auf die Arbeitsfläche klicken, wo der Text beginnt
 azphoto-jpeg-has-no-transparency = JPEG hat keine Transparenz: Das Bild wird auf Weiß reduziert.
 azphoto-every-layer-resampled-bilinear = Jede Ebene wird neu berechnet (bilinear; ein Mittelwert beim Verkleinern).
 azphoto-image-stays-centred-new = Das Bild bleibt zentriert; die neue Fläche ist transparent.
@@ -267,7 +267,7 @@ azphoto-background-colour = Hintergrundfarbe
 azphoto-blend-mode = Füllmethode
 azphoto-working = Wird bearbeitet...
 azphoto-no-saved-documents-yet = Noch keine gespeicherten Dokumente
-azphoto-documents-you-save-appear = Dokumente, die Sie speichern, erscheinen hier.
+azphoto-documents-you-save-appear = Gespeicherte Dokumente erscheinen hier.
 azphoto-zoom-in = Vergrößern
 azphoto-zoom-out = Verkleinern
 azphoto-navigator-zoom-in = Vergrößern
