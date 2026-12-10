@@ -8,7 +8,7 @@
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/android_touch_proof_job.sh' --codegen --artifacts 'demo-out/qa-touch/**
 #   demo-out/results/*
 #   !demo-out/qa-touch/**/*.mp4'
-# AZ_TOUCH_STEPS="calendar widgets tabs" picks the steps (default: all three). The result is in demo-out/qa-touch/<step>/ (the e2e session writes
+# AZ_TOUCH_STEPS="calendar widgets tabs workspace" picks the steps (default: the first three; `workspace` starts AzWorkspace, the phone build of 9 Dec). The result is in demo-out/qa-touch/<step>/ (the e2e session writes
 # e2e/e2e.md and its checks, the tabs session its frames and recordings). A failing check is a RESULT of the job, not a failure of it.
 set -uxo pipefail
 target=x86_64-linux-android
@@ -35,11 +35,12 @@ echo "FEATURES $lib: $features"
 start=$(date +%s)
 bash scripts/demo_lib.sh android "$target" "$features" "demo-out/libs/demolib-$col-$lib" || { echo "LIB $lib FAILED"; exit 3; }
 echo "LIB $lib SECONDS: $(( $(date +%s) - start ))"
-python3 scripts/demo_build.py android --target "$target" --apps "AzWidgets AzCalendar" --libs demo-out/libs --out demo-out/apps --results demo-out/results --variant "$lib" \
+python3 scripts/demo_build.py android --target "$target" --apps "AzWidgets AzCalendar AzWorkspace" --libs demo-out/libs --out demo-out/apps --results demo-out/results --variant "$lib" \
   || echo "demo_build.py returned non-zero"
 ls -la demo-out/apps
 widgets_apk="demo-out/apps/AzWidgets-e2e-$col.apk"
 calendar_apk="demo-out/apps/AzCalendar-e2e-$col.apk"
+workspace_apk="demo-out/apps/AzWorkspace-e2e-$col.apk"
 
 # the Pixel 8: its device profile when the runner has it (else the Pixel 6 of the same screen) and its camera cutout
 export AZ_ANDROID_DEVICE=pixel_8
@@ -72,6 +73,16 @@ if want tabs; then
     [ -e "$calendar_apk" ] && export AZ_QA_KEEPER_APK="$calendar_apk"
     timeout 4500 bash scripts/ci/android_qa.sh demo-out/qa-touch/tabs "$widgets_apk" swiftshader_indirect "AzWidgets tabs" tabs
     echo "SESSION tabs: exit $?"
+  fi
+fi
+if want workspace; then
+  # AzWorkspace on a phone (it had a phone build and no start: audit 2026-12-10). The e2e session starts it, takes its pictures and runs
+  # the generic steps (the touch swipes among them), so a layout that does not fit the phone or a start that dies shows here.
+  if [ -e "$workspace_apk" ]; then
+    timeout 2400 bash scripts/ci/android_qa.sh demo-out/qa-touch/workspace "$workspace_apk" swiftshader_indirect "AzWorkspace start" e2e
+    echo "SESSION workspace: exit $?"
+  else
+    echo "no e2e APK of AzWorkspace"
   fi
 fi
 echo "JOB SECONDS: $(( $(date +%s) - start ))"

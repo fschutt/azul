@@ -1751,6 +1751,43 @@ class CodePanTests(unittest.TestCase):
         self.assertEqual(body.count("required=not short_sample"), 2)                                       # the swipe up and the swipe back; every other app keeps them required
 
 
+class SwipeDistanceTests(unittest.TestCase):
+    """The distance checks of e05-touch (10 Dec 2026): a finger's swipe must carry the page its whole path, not "more than 20 dp".
+    Run 48514837254: `input swipe` of the emulator injected two moves and then the lift at the END of the path (it waits for the app after
+    every event, and the app took a second a frame): the page went 222 dp up and 3 dp back, and the check passed or failed by luck."""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_path_allows_the_path_less_the_slop_or_the_room(self):
+        import mobile_e2e as e
+        self.assertAlmostEqual(e.path_allowed(366.0, 24000.0), 358.0)
+        self.assertAlmostEqual(e.path_allowed(366.0, 100.0), 100.0)
+        self.assertEqual(e.path_allowed(5.0, 100.0), 0.0)                       # a path inside the slop moves nothing
+        self.assertEqual(e.path_allowed(366.0, -3.0), 0.0)                      # no room, never negative
+
+    def test_a_swipe_that_lost_the_end_of_its_path_does_not_pass(self):
+        import mobile_e2e as e
+        self.assertFalse(e.followed_the_path(221.9, 366.0, 24000.0))             # swipe up of run 48514837254: 222 of 358 dp
+        self.assertFalse(e.followed_the_path(2.9, 366.0, 221.9))                 # its swipe back: 3 dp
+        self.assertTrue(e.followed_the_path(357.7, 366.0, 24000.0))              # with the lift fed to the pan
+        self.assertTrue(e.followed_the_path(357.7, 366.0, 357.7))
+        self.assertTrue(e.followed_the_path(0.0, 366.0, 0.0))                    # a page at its end has nothing to follow
+
+    def test_the_swipes_of_e05_are_asked_for_their_distance_and_paced_once_more(self):
+        body = self.TEXT[self.TEXT.index("def s_touch(s):"):self.TEXT.index('full_step("e05-touch"')]
+        for name in ("the adb swipe up carries the page the whole path of the finger", "the adb swipe down carries it back the whole path",
+                     "a paced finger drag up (every move its own event) carries the page the whole path", "a paced finger drag down brings it back the whole path"):
+            self.assertIn(name, body)
+        self.assertEqual(body.count("required=path_required"), 4)
+        self.assertIn('endswith(("AzWidgets", "AzCalendar"))', body)
+        paced = body[body.index("def paced_swipe("):body.index("def paced_swipe(") + 1500]
+        self.assertLess(paced.index("dev.touch_down("), paced.index("dev.touch_move("))
+        self.assertLess(paced.index("dev.touch_move("), paced.index("dev.touch_up("))
+
+    def test_the_install_wizard_has_no_keyboard_step(self):
+        body = self.TEXT[self.TEXT.index("def s_keyboard(s):"):self.TEXT.index('full_step("e60-keyboard"')]
+        self.assertIn('package.endswith("AzWorkspace") and not first_field_name()', body)
+
+
 class HeldPullProbeTests(unittest.TestCase):
     """AZ_QA_PROBES=heldpull: TABS' flip chip (2 Dec 2026): one finger pulls on the tab panel of AzWidgets and holds, pictures at rest / held short / released / held past the flip / released"""
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")

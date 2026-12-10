@@ -1755,6 +1755,8 @@ def e2e_session(args):
                 stop.set()
                 poller.join(timeout=5)
                 (run.logs_dir / f"swipe-{label}-trace.json").write_text(json.dumps({"swipe_returned_at": swiped, "samples": samples}), encoding="utf-8")
+                s.note(f"the adb swipe {label}: `input swipe` returned after {swiped} s (350 ms asked: it waits for the app after every event it injects)")
+                return swiped
 
             offset0 = page_offset()
             swipe_traced("up", sx, h * y_start, sx, h * y_end)
@@ -1769,6 +1771,51 @@ def e2e_session(args):
             moved_back = offset1 is not None and offset2 is not None and offset1 - offset2 > 20
             s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW or moved_back,
                     f"differs {q.sig_diff(back, down):.3f}, offset {offset1} -> {offset2}", required=not short_sample)
+
+            def page_room():
+                """-> the largest range of any scroller (the page's) in dp, or None."""
+                try:
+                    return max((x.get("max_scroll_y", 0) or 0) for x in la.scroll_states(srv.op("get_scroll_states")))
+                except Exception:  # noqa: BLE001
+                    return None
+
+            # the distance a finger that follows its whole path carries the page: the path less the touch slop (8 dp), or the room the page has
+            path_dp = h * abs(y_start - y_end) / scale
+            room = page_room()
+            # required where the finger's scroller is known to be the page's (AzWidgets, AzCalendar); the other apps may scroll a box of their own under the finger
+            path_required = not short_sample and str(getattr(args, "package", "") or "").endswith(("AzWidgets", "AzCalendar"))
+            if offset0 is not None and offset1 is not None and offset2 is not None and room:
+                s.check("the adb swipe up carries the page the whole path of the finger (the lift is the end of the path)", followed_the_path(offset1 - offset0, path_dp, room - offset0),
+                        f"offset {offset0:.1f} -> {offset1:.1f}: {offset1 - offset0:.1f} dp of the {path_allowed(path_dp, room - offset0):.1f} dp the path allows", required=path_required)
+                s.check("the adb swipe down carries it back the whole path", followed_the_path(offset1 - offset2, path_dp, offset1),
+                        f"offset {offset1:.1f} -> {offset2:.1f}: {offset1 - offset2:.1f} dp of the {path_allowed(path_dp, offset1):.1f} dp the path allows", required=path_required)
+
+            def paced_swipe(label, x1, y1, x2, y2, steps=12):
+                """A finger the app cannot outrun: DOWN, `steps` MOVEs and UP, each its own `input motionevent` (one adb process per event; the
+                OS hands an event on only when the app has handled the one before). `input swipe` injects its moves in a loop that ends at the
+                swipe's 350 ms: on an emulator whose frames take a second it sends one move, or none, and the page moves as far as that one jump."""
+                t0, stamps = time.time(), []
+                dev.touch_down(x1, y1)
+                stamps.append(["down", round(time.time() - t0, 2)])
+                for k in range(1, steps + 1):
+                    dev.touch_move(x1, y1 + (y2 - y1) * k / steps)
+                    stamps.append([f"move{k}", round(time.time() - t0, 2)])
+                dev.touch_up(x2, y2)
+                stamps.append(["up", round(time.time() - t0, 2)])
+                dev.settle(1.5)
+                offset = page_offset()
+                (run.logs_dir / f"paced-{label}-trace.json").write_text(json.dumps({"stamps": stamps, "offset_after": offset}), encoding="utf-8")
+                return offset
+
+            room = page_room() or room
+            offset3 = paced_swipe("up", sx, h * y_start, sx, h * y_end)
+            if offset2 is not None and offset3 is not None and room:
+                s.check("a paced finger drag up (every move its own event) carries the page the whole path", followed_the_path(offset3 - offset2, path_dp, room - offset2),
+                        f"offset {offset2:.1f} -> {offset3:.1f}: {offset3 - offset2:.1f} dp of the {path_allowed(path_dp, room - offset2):.1f} dp the path allows", required=path_required)
+            offset4 = paced_swipe("back", sx, h * y_end, sx, h * y_start)
+            if offset3 is not None and offset4 is not None:
+                s.check("a paced finger drag down brings it back the whole path", followed_the_path(offset3 - offset4, path_dp, offset3),
+                        f"offset {offset3:.1f} -> {offset4:.1f}: {offset3 - offset4:.1f} dp of the {path_allowed(path_dp, offset3):.1f} dp the path allows", required=path_required)
 
     full_step("e05-touch", "in-process touch events as a swipe (and on Android a real one through adb)", s_touch)
 
@@ -2040,6 +2087,10 @@ def e2e_session(args):
                 s.note("no text field on the page: the Home tab, which holds the search bar, is brought forward")
             except Exception as e:  # noqa: BLE001
                 s.note(f"{tab_op}: {e}")
+        if package.endswith("AzWorkspace") and not first_field_name():
+            # the install wizard has no text field on any page of its own that a phone shows first: its pages are buttons, choices and a path
+            s.note("AzWorkspace: the wizard's welcome page has no text field, so there is no keyboard to raise")
+            return
         # AzWidgets' field is named TextInput; any other app's own first field is used (AzMaps: 'Search places'): the step no longer fails for an app that has no field of that name
         field_name = "TextInput"
         if not (find_named("TextInput", "MultilineTextInput") or find_named("TextInput", "TextInput")):
@@ -2119,6 +2170,21 @@ def fresh_app_per_scenario():
     """AZ_QA_FRESH_APP=1: every scenario file after the first runs in a FRESH process of the app (the files of a run share one page otherwise and see what the file before left behind).
     scripts/ci/e2e_job.sh sets it."""
     return os.environ.get("AZ_QA_FRESH_APP", "") not in ("", "0")
+
+
+TOUCH_SLOP_DP = 8.0     # the engine's touch slop (android_core::slop::TOUCH_SLOP_DP): the first 8 dp of a finger's path are no scroll
+PATH_SHARE = 0.85       # the share of the path a page must follow
+
+
+def path_allowed(path_dp, travel_dp):
+    """The distance a finger that follows its whole path of `path_dp` carries a page that has `travel_dp` of room in that direction:
+    the path less the slop, or the room, whichever is less (never negative)."""
+    return max(0.0, min(path_dp - TOUCH_SLOP_DP, travel_dp))
+
+
+def followed_the_path(moved_dp, path_dp, travel_dp):
+    """Did the page move as far as the finger's path allows (`PATH_SHARE` of it)? A path that allows nothing (a page at its end) is followed by any move."""
+    return moved_dp >= PATH_SHARE * path_allowed(path_dp, travel_dp)
 
 
 def qa_extra_env(text=None):
