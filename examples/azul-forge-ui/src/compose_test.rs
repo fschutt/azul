@@ -162,3 +162,21 @@ fn a_title_that_cannot_be_sent_is_refused_before_anything_is_sent() {
     assert!(matches!(error, ForgeError::Limit(_)), "{error:?}");
     assert!(api.requests().is_empty());
 }
+
+#[test]
+fn the_form_builds_for_an_issue_and_for_a_pull_request_with_a_refusal_under_the_fields() {
+    let app = RefAny::new(0_u8);
+    let bound = Bound::new(&app, |_, _, _| Update::DoNothing);
+    let now = 1_800_000_000_000;
+    let mut issue = Composer::new(ItemKind::Issue, "main");
+    let _ = compose_dom(&issue, &live(), now, &bound);
+    issue.set(Field::NewTitle, "Crash on start");
+    issue.error = Some(ForgeError::Limit(String::from("the title is too long")));
+    let _ = compose_dom(&issue, &live(), now, &bound);
+    issue.busy = true;
+    let _ = compose_dom(&issue, &live(), now, &bound);
+    let mut change = Composer::new(ItemKind::Change, "main");
+    change.draft = true;
+    let _ = compose_dom(&change, &live(), now, &bound);
+}
+
