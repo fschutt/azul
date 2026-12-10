@@ -33,7 +33,7 @@ azul-office-core = { path = "../azul-office-core", features = ["crypto", "calami
 
 # The Android entry: the library starts the app when the activity loads it (the same ctor AzWriter uses).
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [lib]
 name = "azsheets"

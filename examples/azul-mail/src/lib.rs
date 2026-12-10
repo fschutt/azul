@@ -3500,7 +3500,7 @@ pub fn start() {
 
 /// The Android entry: the activity loads this library and the library starts the app, as the other phone apps do.
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn android_ctor() {
     start();
 }

@@ -586,7 +586,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start();
 }
