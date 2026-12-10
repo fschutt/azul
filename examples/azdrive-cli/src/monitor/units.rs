@@ -10,6 +10,9 @@
 
 /// `/etc/systemd/system/azlin-monitor.service`.
 ///
+/// Every path of `InaccessiblePaths` and `ReadOnlyPaths` starts with `-`: a path that is not there is left out. Without the `-` a server that
+/// has no drive yet (no `drive.credentials.json`, no spool) cannot start the unit: systemd ends it with 226/NAMESPACE.
+///
 /// `ProtectProc=default` and `ProcSubset=all` on purpose: the sampler reads /proc/stat, /proc/meminfo
 /// and /proc/net/dev, which a private /proc would hide. `AF_NETLINK` is for `ss`.
 pub static SERVICE: &str = "\
@@ -52,8 +55,8 @@ ProtectProc=default
 ProcSubset=all
 RemoveIPC=true
 ReadWritePaths=/var/lib/azlin/monitor
-ReadOnlyPaths=/var/lib/azlin/spool
-InaccessiblePaths=/etc/azlin/mailboxes /etc/azlin/rules.json /etc/azlin/drive.json /etc/azlin/drive.credentials.json /var/lib/azlin/state /var/lib/azlin/sync -/etc/stalwart -/var/lib/stalwart-mail -/opt/stalwart-mail
+ReadOnlyPaths=-/var/lib/azlin/spool
+InaccessiblePaths=-/etc/azlin/mailboxes -/etc/azlin/rules.json -/etc/azlin/drive.json -/etc/azlin/drive.credentials.json -/var/lib/azlin/state -/var/lib/azlin/sync -/etc/stalwart -/var/lib/stalwart-mail -/opt/stalwart-mail
 ";
 
 /// `/etc/systemd/system/azlin-monitor.timer`: a minute after the last run ended, and at boot.

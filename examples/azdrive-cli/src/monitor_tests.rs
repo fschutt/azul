@@ -221,7 +221,13 @@ fn the_unit_has_no_network_writes_only_its_folder_and_cannot_see_the_secrets() {
     assert_eq!(one(unit, "ReadWritePaths"), "/var/lib/azlin/monitor");
     let hidden = one(unit, "InaccessiblePaths");
     for path in ["/etc/azlin/mailboxes", "/etc/azlin/rules.json", "/etc/azlin/drive.json", "/etc/azlin/drive.credentials.json", "/var/lib/azlin/state", "/var/lib/azlin/sync"] {
-        assert!(hidden.split_whitespace().any(|p| p == path), "{path}");
+        assert!(hidden.split_whitespace().any(|p| p.trim_start_matches('-') == path), "{path}");
+    }
+    // a server without a drive yet has none of these files and no spool: a path that is not there must not stop the unit (226/NAMESPACE)
+    for key in ["InaccessiblePaths", "ReadOnlyPaths"] {
+        for path in one(unit, key).split_whitespace() {
+            assert!(path.starts_with('-'), "{key}: {path} has no - in front");
+        }
     }
     // /proc/stat and /proc/net/dev must be readable
     assert_eq!(one(unit, "ProtectProc"), "default");
