@@ -58,6 +58,14 @@ pub fn models_root(kit: &Kit) -> PathBuf {
     data::local_path(&kit.data_root, MODELS_FOLDER)
 }
 
+/// [`models_root`] for an app that holds the kit as a `RefAny`. An empty path when it is not a kit.
+#[must_use]
+pub fn models_root_of(kit: &RefAny) -> PathBuf {
+    let mut handle = kit.clone();
+    let root = handle.downcast_ref::<Kit>().map_or_else(PathBuf::new, |k| models_root(&k));
+    root
+}
+
 /// The two settings of the page as the app's settings file has them.
 #[must_use]
 pub fn settings_of(kit: &Kit) -> Settings {
@@ -74,6 +82,13 @@ pub const FREE_RAM_VAR: &str = "AZLIN_AI_FREE_MB";
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 fn free_ram_from_var(value: Option<&str>) -> Option<u64> {
     value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| *mb > 0)
+}
+
+/// What this device has free in memory now, megabytes; `None` when the system does not say. A phone is taken to have its budget
+/// ([`azul_localai::limits::PHONE_MODEL_BUDGET_MB`]), which promises nothing about its speed.
+#[must_use]
+pub fn free_ram_mb() -> Option<u64> {
+    system_free_ram_mb()
 }
 
 /// What a computer has free in memory now, megabytes; `None` when the system does not say.
