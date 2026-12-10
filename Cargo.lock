@@ -1645,8 +1645,7 @@ name = "azlin-seams"
 version = "0.1.0"
 dependencies = [
  "azlin-keys",
- "blake3",
- "ed25519-dalek 2.2.0",
+ "azul-crypto",
  "thiserror 2.0.20",
  "zeroize",
 ]

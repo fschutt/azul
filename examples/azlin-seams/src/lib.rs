@@ -11,8 +11,9 @@
 //! |---|---|---|
 //! | `Stamp` | the metadata group's leader stamp: an alias of `UnixTime` (section 2.4) | this file |
 //! | `Hash32`, `hash32` | a 32-byte BLAKE3 value, hashed under a domain string; strict hex | [`hash`] |
+//! | `Digest`, `HashVersion`, `digest`, `DigestWriter` | a digest with its version: BLAKE3 32 bytes (version 1) or SHA-384 48 bytes (version 2) | [`hash`] |
 //! | `ByteCount` | the one size type: checked arithmetic, `kib`/`mib`/`gib` | [`bytes`] |
-//! | `SignatureVerifier`, `SigAlg`, `VerifyError`, `Ed25519Verifier`, `FakeScheme` | the verifier seam over ALREADY FRAMED preimages | [`verify`] |
+//! | `SignatureVerifier`, `SigAlg`, `VerifyError`, `Ed25519Verifier`, `SetVerifier`, `sign_set`, `max_sig_len`, `FakeScheme` | the verifier seam over ALREADY FRAMED preimages | [`verify`] |
 //! | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch`, `RestoreEpoch` | the shared enums and counters of the registry, policy, team log, spaces and restores | [`vocab`] |
 //! | `mutant!` | the mutation guard: false unless the feature `mutants` is on AND `AZLIN_MUTANT` names the id | [`mutants`] |
 //! | `sim::Rng`, `sim::minimize` | the seeded generator and the shrinker of every simulation test | [`sim`] |
@@ -80,8 +81,11 @@ pub use azlin_keys::{
 };
 
 pub use bytes::ByteCount;
-pub use hash::{hash32, Hash32};
-pub use verify::{Ed25519Verifier, FakeScheme, SigAlg, SignatureVerifier, VerifyError};
+pub use hash::{digest, hash32, Digest, DigestError, DigestWriter, Hash32, HashVersion};
+pub use verify::{
+    max_sig_len, sign_set, Ed25519Verifier, FakeScheme, SetVerifier, SigAlg, SignatureVerifier,
+    VerifyError, SET_DOMAIN,
+};
 pub use vocab::{AccountKind, AccountRole, MemberKind, PolicyEpoch, RestoreEpoch, UnknownWord};
 
 /// The metadata group's leader stamp: the time the leader writes into an entry (planning/architecture.md
