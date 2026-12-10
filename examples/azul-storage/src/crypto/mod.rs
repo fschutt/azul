@@ -30,8 +30,8 @@
 //!
 //! No primitive is named here. Every cipher, hash, key derivation and key exchange is a role of
 //! `azul-crypto`: the aead role (XChaCha20-Poly1305), BLAKE3's keyed hash and key derivation, the
-//! compare in constant time. Argon2id (`argon2`) and the recovery wrap's cipher stay in `keys` (the
-//! recovery wrap is symmetric). The OS random source comes from `getrandom`. Every key derived from
+//! compare in constant time, the password-hash role (Argon2id) of the recovery wrap. The OS random
+//! source comes from `getrandom`. Every key derived from
 //! another one goes through a key derivation with a context string of its own (the `*_CONTEXT`
 //! constants): one key, one purpose. Secrets wipe themselves when dropped (`zeroize`) and print as
 //! `***`; nothing here logs.

@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 81] = [
+pub static ALLOWED: [Allow; 76] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -57,16 +57,11 @@ pub static ALLOWED: [Allow; 81] = [
     Allow::exactly("examples/azul-review-link/src/pairing.rs", "sha2", 1, "CRYPTO-47: AzReview pairing; moves to the kdf and mac roles"),
     Allow::exactly("examples/azul-review/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azul-review/src/whiteboard_hash.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azul-storage/Cargo.toml", "dep:argon2", 1, "CRYPTO-14: the recovery wrap of the drive key and the key chain. Symmetric; they stay"),
     Allow::exactly("examples/azul-storage/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: the hash and key-derivation uses of the transfer code and the key chain (checked.rs and its kin, keys.rs); move to hash(role, data) and kdf"),
-    Allow::exactly("examples/azul-storage/Cargo.toml", "dep:chacha20poly1305", 1, "CRYPTO-14: the recovery wrap of the drive key and the key chain. Symmetric; they stay"),
     Allow::exactly("examples/azul-storage/Cargo.toml", "dep:hmac", 1, "CRYPTO-56: S3 request signing is fixed by the S3 protocol (SigV4 is HMAC-SHA-256); stays"),
     Allow::exactly("examples/azul-storage/Cargo.toml", "dep:md_5", 1, "CRYPTO-56: S3 request signing and Content-MD5 are fixed by the S3 protocol; stay"),
     Allow::exactly("examples/azul-storage/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azul-storage/src/checked.rs", "blake3", 4, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azul-storage/src/crypto/keys.rs", "argon2", 4, "CRYPTO-14: the recovery wrap of the drive key and the key chain. Symmetric; they stay"),
-    Allow::exactly("examples/azul-storage/src/crypto/keys.rs", "blake3", 2, "CRYPTO-14: the recovery wrap of the drive key and the key chain. Symmetric; they stay"),
-    Allow::exactly("examples/azul-storage/src/crypto/keys.rs", "chacha20poly1305", 1, "CRYPTO-14: the recovery wrap of the drive key and the key chain. Symmetric; they stay"),
     Allow::exactly("examples/azul-storage/src/durable.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azul-storage/src/encrypted.rs", "blake3", 3, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azul-storage/src/encrypted_upload.rs", "blake3", 3, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),

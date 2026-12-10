@@ -2306,7 +2306,6 @@ name = "azul-storage"
 version = "0.1.0"
 dependencies = [
  "aegis",
- "argon2",
  "azlin-compress",
  "azlin-contract",
  "azlin-drop",
@@ -2314,7 +2313,6 @@ dependencies = [
  "azul-srcgate",
  "base64 0.22.1",
  "blake3",
- "chacha20poly1305 0.10.1",
  "crc32fast",
  "flate2",
  "futures",

@@ -2,7 +2,8 @@
 //! people, each share sealed to the X25519 key of that person's AzDrive - or printed, for
 //! someone without AzDrive.
 //!
-//! WHAT IS SPLIT is the recovery code itself (its 16 bytes): two shares give back the code, and
+//! WHAT IS SPLIT is the recovery code itself (its 32 bytes, or 16 for a code made before
+//! 2026-12): two shares give back the code, and
 //! with it the code's own way back in - the recovery key it derives signs the lockdown at the
 //! token server, which waits 48 hours for the owner's devices to cancel (D42). No method skips
 //! the notice, and the token server needs nothing new. A new code (a rotation) makes the old
@@ -65,7 +66,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{
     from_hex,
-    keys::{MemberKey, RecoveryCode, RECOVERY_CODE_LEN},
+    keys::{MemberKey, RecoveryCode, RECOVERY_CODE_LEN, RECOVERY_CODE_STRONG_LEN},
     shamir::{self, Share},
     to_hex, CryptoError, KEY_LEN, NONCE_LEN, TAG_LEN,
 };
@@ -91,8 +92,11 @@ const KIND_SHARE: u8 = 1;
 const KIND_REPLY: u8 = 2;
 /// Bytes before the sealed JSON.
 const HEADER_LEN: usize = 4 + 1 + KEY_LEN + KEY_LEN + NONCE_LEN;
-/// A share's bytes inside a box: its number, the split's id, the share.
-const SHARE_BYTES: usize = 1 + SET_LEN + RECOVERY_CODE_LEN;
+/// A share's bytes inside a box for a classic code (128 bits): its number, the split's id, the
+/// share. The share of a code of 256 bits has [`RECOVERY_CODE_STRONG_LEN`] bytes instead.
+const SHARE_BYTES_CLASSIC: usize = 1 + SET_LEN + RECOVERY_CODE_LEN;
+/// The same for a code of 256 bits.
+const SHARE_BYTES_STRONG: usize = 1 + SET_LEN + RECOVERY_CODE_STRONG_LEN;
 /// The longest box opened (a share and the owner's words).
 const MAX_BOX_LEN: usize = 64 * 1024;
 /// The label of the associated data of an envelope, before the box's kind.
@@ -116,18 +120,13 @@ pub fn set_of(code: &RecoveryCode) -> [u8; SET_LEN] {
     set
 }
 
-/// One of the three shares of a drive's recovery code. Wiped when dropped, never printed.
+/// One of the three shares of a drive's recovery code: 16 bytes of a classic code, 32 bytes of a
+/// code of 256 bits. Wiped when dropped, never printed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CodeShare {
     index: u8,
     set: [u8; SET_LEN],
-    y: [u8; RECOVERY_CODE_LEN],
-}
-
-impl Drop for CodeShare {
-    fn drop(&mut self) {
-        self.y.zeroize();
-    }
+    y: Zeroizing<Vec<u8>>,
 }
 
 impl fmt::Debug for CodeShare {
@@ -148,15 +147,13 @@ impl CodeShare {
         shamir::split(code.as_bytes(), THRESHOLD, SHARES)?
             .into_iter()
             .map(|share| {
-                let mut y = [0u8; RECOVERY_CODE_LEN];
-                if share.y.len() != RECOVERY_CODE_LEN {
+                if share.y.len() != code.as_bytes().len() {
                     return Err(damaged("a share of the wrong length"));
                 }
-                y.copy_from_slice(&share.y);
                 Ok(CodeShare {
                     index: share.x,
                     set,
-                    y,
+                    y: Zeroizing::new(share.y.to_vec()),
                 })
             })
             .collect()
@@ -178,6 +175,11 @@ impl CodeShare {
                 "shares of different splits (one is of an older code)",
             ));
         }
+        if shares.iter().any(|share| share.y.len() != shares[0].y.len()) {
+            return Err(damaged(
+                "shares of codes of different lengths (one is of a code of 128 bits)",
+            ));
+        }
         let points: Vec<Share> = shares
             .iter()
             .map(|share| Share {
@@ -186,13 +188,8 @@ impl CodeShare {
             })
             .collect();
         let bytes = shamir::combine(&points)?;
-        if bytes.len() != RECOVERY_CODE_LEN {
-            return Err(damaged("a share of the wrong length"));
-        }
-        let mut raw = [0u8; RECOVERY_CODE_LEN];
-        raw.copy_from_slice(&bytes);
-        let code = RecoveryCode::from_bytes(raw);
-        raw.zeroize();
+        let code =
+            RecoveryCode::from_slice(&bytes).ok_or_else(|| damaged("a share of the wrong length"))?;
         if set_of(&code) != set {
             // Two splits of one code have one split id (it is the code's), so a share of an older
             // split and one of a newer split cannot be told from a mistyped share: the sentence
@@ -221,7 +218,7 @@ impl CodeShare {
 
     /// Its bytes inside a box: the number, the split's id, the share.
     fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut bytes = Zeroizing::new(Vec::with_capacity(SHARE_BYTES));
+        let mut bytes = Zeroizing::new(Vec::with_capacity(SHARE_BYTES_STRONG));
         bytes.push(self.index);
         bytes.extend_from_slice(&self.set);
         bytes.extend_from_slice(&self.y);
@@ -229,30 +226,35 @@ impl CodeShare {
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<CodeShare, CryptoError> {
-        if bytes.len() != SHARE_BYTES || !(1..=SHARES).contains(&bytes[0]) {
+        let sized = bytes.len() == SHARE_BYTES_CLASSIC || bytes.len() == SHARE_BYTES_STRONG;
+        if !sized || !(1..=SHARES).contains(&bytes[0]) {
             return Err(damaged("not a share of a recovery code"));
         }
         let mut set = [0u8; SET_LEN];
         set.copy_from_slice(&bytes[1..1 + SET_LEN]);
-        let mut y = [0u8; RECOVERY_CODE_LEN];
-        y.copy_from_slice(&bytes[1 + SET_LEN..]);
         Ok(CodeShare {
             index: bytes[0],
             set,
-            y,
+            y: Zeroizing::new(bytes[1 + SET_LEN..].to_vec()),
         })
     }
 
-    /// The printed share: `S<n>-<split id>-<the share as a recovery code's text>`.
+    /// Whether this is a share of a classic code (128 bits), which a new split replaces.
+    #[must_use]
+    pub fn is_classic(&self) -> bool {
+        self.y.len() == RECOVERY_CODE_LEN
+    }
+
+    /// The printed share: `S<n>-<split id>-<the share as a recovery code's text>`. The text of the
+    /// share of a code of 256 bits has 52 symbols, the text of a classic share 26.
     #[must_use]
     pub fn to_text(&self) -> Zeroizing<String> {
-        let as_code = RecoveryCode::from_bytes(self.y);
-        Zeroizing::new(format!(
-            "S{}-{}-{}",
-            self.index,
-            self.set_hex(),
-            as_code.to_text().as_str()
-        ))
+        let as_code = RecoveryCode::from_slice(&self.y);
+        let text = match &as_code {
+            Some(code) => code.to_text(),
+            None => Zeroizing::new(String::new()),
+        };
+        Zeroizing::new(format!("S{}-{}-{}", self.index, self.set_hex(), text.as_str()))
     }
 
     /// A printed share as a person types it back: any case, dashes or spaces anywhere, `O` for
@@ -284,7 +286,7 @@ impl CodeShare {
         Some(CodeShare {
             index,
             set,
-            y: *y.as_bytes(),
+            y: Zeroizing::new(y.as_bytes().to_vec()),
         })
     }
 }
@@ -646,3 +648,7 @@ pub fn read_share(text: &str, request: &MemberKey) -> Result<CodeShare, CryptoEr
 #[cfg(test)]
 #[path = "contacts_box_test.rs"]
 mod contacts_box_test;
+
+#[cfg(test)]
+#[path = "contacts_strong_test.rs"]
+mod contacts_strong_test;

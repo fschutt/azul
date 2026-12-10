@@ -90,9 +90,12 @@ use azul_crypto::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-/// What the segment and header tests of this file need to seal a field by hand.
+/// What the header tests of this file hand to the cipher call: the message and its associated data.
 #[cfg(test)]
-use chacha20poly1305::{aead::Payload, XNonce};
+struct Payload<'m, 'a> {
+    msg: &'m [u8],
+    aad: &'a [u8],
+}
 
 use azlin_compress::{
     transform::{self, Forward},
@@ -318,7 +321,7 @@ impl SubKey {
 
     /// The cipher call of the header tests, in the form they were written in.
     #[cfg(test)]
-    fn encrypt(&self, nonce: &XNonce, payload: Payload<'_, '_>) -> Result<Vec<u8>, ()> {
+    fn encrypt(&self, nonce: &[u8], payload: Payload<'_, '_>) -> Result<Vec<u8>, ()> {
         self.seal(nonce, payload.aad, payload.msg).map_err(|_| ())
     }
 }
@@ -2120,7 +2123,7 @@ mod hostile_headers {
         let sealed = keys
             .info
             .encrypt(
-                XNonce::from_slice(&header.info_nonce),
+                &header.info_nonce[..],
                 Payload {
                     msg: &info.to_bytes(),
                     aad: &header.context,
