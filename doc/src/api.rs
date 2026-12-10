@@ -262,8 +262,48 @@ pub struct VersionData {
     /// It sits between `notes` and `api` in the file, in the order the apps are listed.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub apps: IndexMap<String, AppCopy>,
+    /// The subset libraries: lists of the modules below that are built into a library of their own, by the name of the
+    /// subset. It sits between `apps` and `api`. No page reads it; `azul-doc subset` and `codegen --subset` do.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub subsets: IndexMap<String, SubsetData>,
     // Using IndexMap to preserve module order as read from JSON
     pub api: IndexMap<String, ModuleData>,
+}
+
+/// One subset library: a list of api.json modules that is built into a library of its own, with the same `Az` symbols as the main
+/// library. The rules are in `doc/src/codegen/v2/subset.rs`. Unknown fields are refused, so a misspelled key fails the tests instead
+/// of vanishing.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SubsetData {
+    /// What the library is for, one line per string.
+    #[serde(default)]
+    pub doc: Vec<String>,
+    /// The stem of the C library: `azlin_sync` is libazlin_sync.so, libazlin_sync.dylib and azlin_sync.dll, and the header azlin_sync.h.
+    pub library: String,
+    /// The api.json modules the subset holds. A container of an element type of these modules (`StorageObjectInfoVec`) comes with it.
+    pub modules: Vec<String>,
+    /// Types the subset owns although api.json files them under another module. The error type of a module is the case: `SyncError`
+    /// is a class of the sync service and sits in the module `error`. The containers of such a type (`ResultStringSyncError`) come with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
+    /// Types of other modules the subset may mention, and everything they reach through their fields (`String`, `RefAny`, ...).
+    /// A subset that reaches any other foreign type fails its check.
+    #[serde(default)]
+    pub base_types: Vec<String>,
+    /// Functions of the subset's own classes that only the main library has, written `Class.method`. A function leaves the
+    /// subset only when it is named here, and every name here must be a function of the modules.
+    #[serde(default)]
+    pub main_only: Vec<String>,
+    /// The Rust crates of the engine behind the subset (the library compiles them in).
+    #[serde(default)]
+    pub engine_crates: Vec<String>,
+    /// The cargo feature of the dll crate that builds the subset library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cargo_feature: Option<String>,
+    /// The size the library may have, in bytes, by target (`linux_so`).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub size_budget_bytes: IndexMap<String, u64>,
 }
 
 /// The text of one app on the website: the card of the front page, the description, the docs and

@@ -2001,6 +2001,7 @@ mod tests {
                 examples: vec![],
                 notes: vec![],
                 apps: Default::default(),
+                subsets: Default::default(),
                 api: IndexMap::from([(
                     "test_module".to_string(),
                     ModuleData {
@@ -2152,6 +2153,7 @@ mod tests {
                 examples: vec![],
                 notes: vec![],
                 apps: Default::default(),
+                subsets: Default::default(),
                 api: IndexMap::from([(
                     "test_module".to_string(),
                     ModuleData {

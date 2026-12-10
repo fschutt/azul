@@ -129,6 +129,8 @@ pub mod managed_lang_helpers;
 pub mod module_plan;
 pub mod raw_field_access;
 pub mod rust;
+pub mod subset;
+pub mod subset_cmd;
 pub mod transmute_helpers; // New Rust generators (static/dynamic binding)
 
 use std::path::Path;

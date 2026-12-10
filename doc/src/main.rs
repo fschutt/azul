@@ -2050,6 +2050,11 @@ fn main() -> anyhow::Result<()> {
             // native notifications need. Takes no api.json either.
             return bundle::handle_bundle_command(&project_root, &settings, rest);
         }
+        ["subset", rest @ ..] => {
+            // `subset list | check [<name> | --all] | print <name> [--types | --functions | --json]`: the subset libraries of api.json
+            let api_data = load_api_json(&api_path)?;
+            return codegen::v2::subset_cmd::handle_subset_command(&api_data, rest);
+        }
         ["codegen", rest @ ..] => {
             // `codegen [all] [--only rust] [--out <dir>]`: the arguments are checked before api.json is read
             let options = match codegen::v2::CodegenOptions::parse(rest) {
@@ -2823,6 +2828,12 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("    bundle macos <crate>          - Wrap the built binary in a signed, registered");
     println!("                                    .app in ~/Applications (native notifications");
     println!("                                    need one). `bundle` alone lists the options");
+    println!();
+    println!("  subset libraries (api.json#subsets):");
+    println!("    subset list                   - The subsets, their size and their ABI hash");
+    println!("    subset check [<name> | --all] - The closure, the leak guard (no window, dom, css or gl),");
+    println!("                                    main_only, the lists against each other");
+    println!("    subset print <name> [--types | --functions | --json]");
     println!();
     println!("  testing:");
     println!("    reftest                       - Run all reftests (open report in browser)");

@@ -435,7 +435,7 @@ pub fn base_type_name(spelling: &str) -> String {
 
 /// Every type name `name` references directly (fields, variant payloads,
 /// alias target and monomorphized shape, callback arguments and return).
-fn type_refs(ir: &CodegenIR, name: &str) -> Vec<String> {
+pub(super) fn type_refs(ir: &CodegenIR, name: &str) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(s) = ir.find_struct(name) {
         for f in &s.fields {
