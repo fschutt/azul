@@ -30,6 +30,7 @@ fn after(ms: u64) -> NextTimeout {
     NextTimeout {
         after: Duration::from_millis(ms),
         reason: Timeout::Global,
+        ..NextTimeout::default()
     }
 }
 
@@ -176,6 +177,7 @@ fn the_reason_of_the_deadline_is_the_one_it_was_given() {
     let recv = NextTimeout {
         after: Duration::from_millis(40),
         reason: Timeout::RecvBody,
+        ..NextTimeout::default()
     };
     let error = transport.await_input(recv).expect_err("never");
     assert!(
@@ -212,6 +214,7 @@ fn a_wait_without_a_deadline_is_started_again_without_one() {
     let never = NextTimeout {
         after: Duration::NotHappening,
         reason: Timeout::Global,
+        ..NextTimeout::default()
     };
     let (mut transport, script) = fake(
         vec![Err(interrupted()), Err(interrupted()), Ok(true)],
@@ -229,6 +232,7 @@ fn a_storm_of_signals_without_a_deadline_ends_in_the_failure_it_is_not_in_a_wait
     let never = NextTimeout {
         after: Duration::NotHappening,
         reason: Timeout::Global,
+        ..NextTimeout::default()
     };
     let (mut transport, script) = fake(vec![], vec![], interrupted, 0);
     let error = transport.await_input(never).expect_err("it never answers");
@@ -274,4 +278,27 @@ fn what_the_inner_transport_says_of_itself_is_what_the_wrapper_says() {
 fn the_connector_of_the_engine_makes_boxed_transports_like_the_default_one() {
     fn is_a_connector<C: Connector<(), Out = Box<dyn Transport>>>(_: &C) {}
     is_a_connector(&connector());
+}
+
+#[test]
+fn a_restarted_wait_keeps_the_per_read_and_the_per_write_cap() {
+    let first = NextTimeout {
+        after: Duration::from_millis(500),
+        reason: Timeout::Global,
+        per_read: Some(Duration::from_millis(7)),
+        per_write: Some(Duration::from_millis(9)),
+    };
+    let mut seen = Vec::new();
+    let answer = restarting(first, |t| {
+        seen.push(t);
+        if seen.len() == 1 {
+            Err(interrupted())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(seen.len(), 2, "the wait is started once more");
+    assert_eq!(seen[1].per_read, first.per_read);
+    assert_eq!(seen[1].per_write, first.per_write);
 }
