@@ -370,16 +370,17 @@ fn n21_no_payer_anywhere() {
     let _ = handed;
 
     // the crate's own source: no public field of any type is named like a payer
+    let code = azlin_proto::pins::gate::code;
     let sources = [
-        include_str!("../ids.rs"),
-        include_str!("../plan.rs"),
-        include_str!("../draft.rs"),
-        include_str!("../store.rs"),
-        include_str!("../ledger.rs"),
-        include_str!("../daily.rs"),
-        include_str!("../sign.rs"),
-        include_str!("../outbox.rs"),
-        include_str!("../service.rs"),
+        code(include_str!("../ids.rs")),
+        code(include_str!("../plan.rs")),
+        code(include_str!("../draft.rs")),
+        code(include_str!("../store.rs")),
+        code(include_str!("../ledger.rs")),
+        code(include_str!("../daily.rs")),
+        code(include_str!("../sign.rs")),
+        code(include_str!("../outbox.rs")),
+        code(include_str!("../service.rs")),
     ];
     for source in sources {
         for line in source.lines() {

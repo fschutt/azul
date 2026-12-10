@@ -252,17 +252,18 @@ const AUDIT: &[(&str, &str, Fate)] = &[
     ),
 ];
 
-/// The sources of the tests of this module, as text.
-fn sources() -> Vec<(&'static str, &'static str)> {
+/// The sources of the tests of this module, read as code (comments blanked, through the lexer of the gate kit).
+fn sources() -> Vec<(&'static str, String)> {
+    let code = azlin_proto::pins::gate::code;
     vec![
-        ("enroll_tests", include_str!("enroll_tests.rs")),
-        ("hold_tests", include_str!("hold_tests.rs")),
-        ("finish_tests", include_str!("finish_tests.rs")),
-        ("lockdown_tests", include_str!("lockdown_tests.rs")),
-        ("revoke_tests", include_str!("revoke_tests.rs")),
-        ("events_tests", include_str!("events_tests.rs")),
-        ("plumbing_tests", include_str!("plumbing_tests.rs")),
-        ("matrix_tests", include_str!("matrix_tests.rs")),
+        ("enroll_tests", code(include_str!("enroll_tests.rs"))),
+        ("hold_tests", code(include_str!("hold_tests.rs"))),
+        ("finish_tests", code(include_str!("finish_tests.rs"))),
+        ("lockdown_tests", code(include_str!("lockdown_tests.rs"))),
+        ("revoke_tests", code(include_str!("revoke_tests.rs"))),
+        ("events_tests", code(include_str!("events_tests.rs"))),
+        ("plumbing_tests", code(include_str!("plumbing_tests.rs"))),
+        ("matrix_tests", code(include_str!("matrix_tests.rs"))),
     ]
 }
 

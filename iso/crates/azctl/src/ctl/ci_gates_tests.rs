@@ -1663,12 +1663,12 @@ fn pins_moved_without_a_reason(log: &str) -> Vec<String> {
     out
 }
 
-/// Commits that moved a recorded answer without the trailer, before their author had read the rule
-/// (X-DELTA-TESTFIX-13): two made on the day the rule began (2026-11-05), and the coordinator's re-pins
-/// of iso/AZUL_CONTRACT of 2026-11-11 and 2026-11-13, six and eight days after it (the second one found
-/// the rule only when this gate went red). History is not amended (both are pushed), so each is named
-/// here by its first ten digits with why nothing else moved. The table is closed: a commit made after
-/// it carries the trailer (the coordinator's re-pin procedure now says so).
+/// Commits that moved a recorded answer without the trailer (X-DELTA-TESTFIX-13). Two were made on the
+/// day the rule began (2026-11-05). The coordinator's re-pins of iso/AZUL_CONTRACT of 2026-11-11 and
+/// 2026-11-13 came six and eight days after it, and the second one found the rule only when this gate
+/// went red. Two more came in December: a hand re-pin and the 3-D Secure commit of azlin-token. History
+/// is not amended (they are pushed), so each is named here by its first ten digits with why nothing
+/// else moved. A commit made after the last row carries the trailer.
 const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
     (
         "285a27631a",
@@ -1689,6 +1689,14 @@ const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
     (
         "6740511fc4",
         "X-DELTA-OFFSITE8B-4, ARCH31-4R unit U2, the schema batch of the restore latch: SCHEMA_SHA256 moved from 3bae3ca6 to version 4's hash (restore_outcomes, the two report columns of restore_requests, two indexes) and the version-3 fixture control-v3.sql was added, both written by the schema tests under UPDATE_PINS=1; nothing else moved; made before the lane had read this rule, every later commit of the lane that moves a pin carries `Pin-Change:`",
+    ),
+    (
+        "2ace349c61",
+        "X-DELTA-TESTFIX-13, the re-pin of iso/AZUL_CONTRACT of 2026-12-08 to azul 8865a45cc9 (libazul builds there), made by hand without the trailer; its message names the commit, the contract number and the fixtures digest, which both stay; nothing else moved; pushed, so not amended",
+    ),
+    (
+        "55c65d8ae7",
+        "X-DELTA-TESTFIX-13, azlin-token's 3-D Secure commit moved iso/AZUL_CONTRACT to the azul commit that holds azlin-contract's sca module without the trailer; its message names the move, the contract version and the fixtures digest, which both stay; nothing else moved; pushed, so not amended",
     ),
 ];
 

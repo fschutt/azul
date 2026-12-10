@@ -700,6 +700,14 @@ mod tests {
         assert!(err.contains("neither true nor false"), "{err}");
     }
 
+    /// What git says of a `.git` file whose directory is not there: the words of git before 2.5x
+    /// name the directory ("not a git repository: /nonexistent/azlin-gatekit..."), the words of
+    /// the newer ones name the file ("gitfile does not point to a valid repository: ...").
+    fn names_the_missing_repository(text: &str) -> bool {
+        text.contains("not a git repository: /nonexistent/azlin-gatekit")
+            || text.contains("gitfile does not point to a valid repository")
+    }
+
     /// X-DELTA-STRUCT-KIT-11 through the production function. Before, a git that failed to answer
     /// the question was "not a work tree" and `lookup_in` read the file on disk: here a `.git`
     /// file that names nothing (the checkout of a worktree whose main repository was removed)
@@ -713,16 +721,12 @@ mod tests {
         );
         dir.write("table.tsv", "the copy on disk\n");
         match lookup_in(&dir.root, "table.tsv") {
-            Lookup::Failed(why) => assert!(
-                why.contains("not a git repository: /nonexistent/azlin-gatekit"),
-                "{why}"
-            ),
+            Lookup::Failed(why) => assert!(names_the_missing_repository(&why), "{why}"),
             other => panic!("expected a failure, got {other:?}"),
         }
         let err = changed(&dir.root, &["table.tsv".to_string()]).unwrap_err();
         assert!(
-            err.contains("not a git repository: /nonexistent")
-                && !err.contains("is no git work tree"),
+            names_the_missing_repository(&err) && !err.contains("is no git work tree"),
             "{err}"
         );
         // the plain directory beside it, with no `.git` at all, is still the documented fallback
@@ -764,7 +768,13 @@ mod tests {
             found(lookup_in(&repo.root, "table.tsv")).text,
             "committed\n"
         );
-        let _other_owner = GitEnv::set(&[("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")]);
+        // No configuration of the machine is read: a runner's image lists every directory as safe
+        // (`safe.directory = *`), which would make the repository trusted whoever owns it.
+        let _other_owner = GitEnv::set(&[
+            ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ]);
         match lookup_in(&repo.root, "table.tsv") {
             Lookup::Failed(why) => assert!(why.contains("dubious ownership"), "{why}"),
             other => panic!("expected a failure, got {other:?}"),

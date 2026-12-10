@@ -90,12 +90,7 @@ fn s9a_15_classify_matches_the_old_rules() {
 /// exit), as the test reads the source (the brief's S9A-15).
 #[test]
 fn s9a_15_the_comparison_is_constant_time() {
-    let source = include_str!("../family.rs");
-    let code: String = source
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let code = azlin_proto::pins::gate::code(include_str!("../family.rs"));
     assert!(
         code.contains("ct_choice"),
         "classify compares through subtle's Choice"

@@ -207,11 +207,11 @@ fn s9a_03_no_address_column() {
         );
         assert!(!has_address_word(column.table), "{}", column.table);
     }
-    let rows_source = include_str!("../rows.rs");
-    let policy_source = include_str!("../policy.rs");
-    let fields: Vec<(String, String)> = declared_fields(rows_source)
+    let rows_source = azlin_proto::pins::gate::code(include_str!("../rows.rs"));
+    let policy_source = azlin_proto::pins::gate::code(include_str!("../policy.rs"));
+    let fields: Vec<(String, String)> = declared_fields(&rows_source)
         .into_iter()
-        .chain(declared_fields(policy_source))
+        .chain(declared_fields(&policy_source))
         .collect();
     assert!(fields.len() > 100, "the scan found {} fields", fields.len());
     for (name, ty) in &fields {
@@ -325,8 +325,11 @@ fn s9a_22_secrets_never_print() {
     );
 
     // no row field is a Secret, and a 32-byte array is a public key or the hash of public data
-    for source in [include_str!("../rows.rs"), include_str!("../policy.rs")] {
-        for (name, ty) in declared_fields(source) {
+    for source in [
+        azlin_proto::pins::gate::code(include_str!("../rows.rs")),
+        azlin_proto::pins::gate::code(include_str!("../policy.rs")),
+    ] {
+        for (name, ty) in declared_fields(&source) {
             assert!(!ty.contains("Secret"), "field {name}: {ty}");
             if ty.contains("[u8; 32]") {
                 assert!(

@@ -290,7 +290,7 @@ fn read(
         .iter()
         .filter_map(Tok::ident)
         .filter(|n| *n != item.name && is_const_name(n))
-        .filter_map(|n| named(n))
+        .filter_map(&named)
         .filter(|text| text.contains(' '))
         .collect();
     for (name, table_position) in placeholders(literal) {
@@ -340,7 +340,7 @@ fn compare(
 }
 
 /// 1. No statement of the production code names the tables of two databases but the eleven that are listed, and no statement composes a table's
-/// name at run time but the ones that are listed (ARCH29 9.12.3, 9.12.5; 4.1 one writer each, D37).
+///    name at run time but the ones that are listed (ARCH29 9.12.3, 9.12.5; 4.1 one writer each, D37).
 #[test]
 fn arch31_4p_no_statement_names_a_table_of_another_database() {
     let all = statements();
@@ -479,7 +479,7 @@ fn private_modules() -> BTreeSet<String> {
 }
 
 /// 2. A node names no private table, by module (ARCH29 9.12.5, 4PD-9; 4.1): the modules `azinit` imports are not among the modules that name a
-/// table of `ops`, `accounts` or `biz`, but those whose move is pending and named.
+///    table of `ops`, `accounts` or `biz`, but those whose move is pending and named.
 #[test]
 fn arch31_4p_a_node_imports_no_module_that_names_a_private_table() {
     let private = private_modules();

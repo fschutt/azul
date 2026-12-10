@@ -224,7 +224,7 @@ fn s9a_21_apply_ctx_is_all_an_apply_may_know() {
         (MetaGroupId::FIRST, 7, 1_800_000_000)
     );
     // the source: three fields, no clock and no randomness among them
-    let source = include_str!("../apply.rs");
+    let source = azlin_proto::pins::gate::code(include_str!("../apply.rs"));
     let body = source
         .split("pub struct ApplyCtx {")
         .nth(1)
