@@ -20,10 +20,10 @@ out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
 
 INK = "#c6b279"      # the gold of the bands' figure
-BODY_A = float(os.environ.get("BODY_A", "0.13"))        # strength of the ink
-LIGHT_A = float(os.environ.get("LIGHT_A", "0.34"))
-SHADE_A = float(os.environ.get("SHADE_A", "0.40"))
-RIM = float(os.environ.get("RIM", "0.8"))
+BODY_A = float(os.environ.get("BODY_A", "0.10"))        # strength of the ink (round 8, the tiles in doc/templates/patterns)
+LIGHT_A = float(os.environ.get("LIGHT_A", "0.08"))
+SHADE_A = float(os.environ.get("SHADE_A", "0.10"))
+RIM = float(os.environ.get("RIM", "0.6"))
 GRAIN_A = os.environ.get("GRAIN_A", "0.5")
 
 
@@ -214,17 +214,27 @@ def make_medallion_tile(kind, name, T=88, seed=0):
     tile_svg(T, cell_body, name)
 
 
-def make_rauten(name, w=16, h=26):
-    """Bavarian lozenges (Rauten): a lattice of rhombi, every other one filled. Tile w x h with the filled rhombus on the corners."""
-    one = 'M0,%s L%s,0 L0,%s L-%s,0 Z' % (f(-h / 2), f(w / 2), f(h / 2), f(w / 2))
-    # filled rhombi centred on the four corners of the tile; neighbours touch at the points
-    cell = "".join('<path transform="translate(%d,%d)" d="%s"/>' % (x, y, one) for (x, y) in [(0, 0), (w, 0), (0, h), (w, h)])
-    # (a tile of w x h: draw with a square viewBox of max(w,h) is not needed, the filter works in user units)
-    body = '<defs><g id="cell" fill="#fff">%s</g>%s</defs>' % (cell, stamp_filter(max(w, h)))
-    uses = "".join('<use href="#cell" x="%d" y="%d"/>' % (i * w, j * h) for i in (-1, 0, 1) for j in (-1, 0, 1))
+def make_rauten(name, w=16, h=26, lean=8):
+    """Bavarian lozenges (Rauten): a lattice of lozenges, every other one filled, slanted like the Bavarian flag.
+
+    Every row of the lattice is shifted sideways by `lean` against the row above it, so the long diagonal of a lozenge leans by
+    atan(lean / h) (17 degrees for 8 and 26) and the two sets of edges have different slopes: the flag's bend and bend sinister.
+    A tile must repeat in x and in y: the rows shift by `lean` each, so after `rows` rows the shift is a whole number of widths and
+    the tile is `rows` rows high. The filled lozenges stand on the lattice (w*i + lean*j, h*j); neighbours touch at the points."""
+    rows = w // math.gcd(w, lean) if lean else 1
+    H = h * rows
+    one = 'M%s,%s L%s,0 L%s,%s L-%s,0 Z' % (f(-lean / 2), f(-h / 2), f(w / 2), f(lean / 2), f(h / 2), f(w / 2))
+    paths = []
+    for j in range(-1, rows + 2):
+        for i in range(-2, 4):
+            cx, cy = w * i + lean * j, h * j
+            if cx + w / 2 <= 0 or cx - w / 2 >= w or cy + h / 2 <= 0 or cy - h / 2 >= H:
+                continue
+            paths.append('<path transform="translate(%s,%s)" d="%s"/>' % (f(cx), f(cy), one))
+    body = '<defs>%s</defs>' % stamp_filter(max(w, H))
     open(os.path.join(out, name), "w").write(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d">%s<g filter="url(#st)">%s</g></svg>\n'
-        % (w, h, w, h, body, uses))
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d">%s<g filter="url(#st)"><g fill="#fff">%s</g></g></svg>\n'
+        % (w, H, w, H, body, "".join(paths)))
 
 
 def make_grain(name="grain.svg", T=140):
