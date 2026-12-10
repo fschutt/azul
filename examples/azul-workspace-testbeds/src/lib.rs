@@ -26,6 +26,7 @@
 //! | [`host_sim`] | a Linux machine: `/proc`, `df`, `systemctl`, `ss` and the journal as the monitor's script reads them, with a clock and counters that grow |
 //! | `server_sim` (tests only) | a server behind the SSH seam: the machine, the mail server's queue and certificate, the mail to the drive, and the REAL `azdrive monitor` timer writing a real ring file |
 //! | [`workload_sim`] | scripted stand-ins for the pages, the runners and the storage account, which have no model yet |
+//! | [`test_cert`] | a small certificate chain made at run time (an authority and a server certificate), for the TLS side of the relay simulator and for the look at a relay |
 
 pub mod browser;
 pub mod buyvm_sim;
@@ -46,6 +47,7 @@ pub mod registrar_sim;
 pub mod smtp_relay_sim;
 pub mod socket_site;
 pub mod stack;
+pub mod test_cert;
 pub mod vm_sim;
 pub mod workload_sim;
 

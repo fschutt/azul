@@ -22,6 +22,8 @@ base64 = "0.22"
 azul-workspace-core = { path = "../azul-workspace-core", features = ["russh"] }
 # The signing service: the provider simulators read the public key records and verify with the same code as a provider's library would in spirit; the local stack starts the service itself.
 azul-workspace-signer = { path = "../azul-workspace-signer" }
+# The TLS side of the relay simulator and of the test certificates (the stack that is in Cargo.lock already, with the `ring` provider it has).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
