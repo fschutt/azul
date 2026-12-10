@@ -1089,6 +1089,12 @@ impl HeadlessWindow {
                 }
             }
         }
+        // A popup is on the display of the window that opened it, and a headless window has no display to ask.
+        // When the density of this window changes (a script's `dpi_changed`), its popups change with it.
+        let dpi = self.common.current_window_state().size.dpi;
+        for child in &mut self.children {
+            child.follow_density_of_owner(dpi);
+        }
         let mut opened_by_children = Vec::new();
         let mut a_menu_closed = false;
         // The threads of a child that closed go on (or wind down) in this window, as every
@@ -1158,6 +1164,24 @@ impl HeadlessWindow {
             child.refresh_surface_pictures();
         }
         self.refresh_surface_pictures();
+    }
+
+    /// A popup takes the density of the window that holds it open. It keeps its logical size and paints again.
+    /// Only a popup of a transient window does it: a window of the app's own is on a display of its own.
+    fn follow_density_of_owner(&mut self, dpi: u32) {
+        if self.common.current_window_state().size.dpi == dpi
+            || crate::desktop::shell2::common::transient::mailbox_of(self.common.current_window_state())
+                .is_none()
+        {
+            return;
+        }
+        self.common
+            .update_window_state(event::WindowStateSource::Os, |ws| {
+                ws.size.dpi = dpi;
+            });
+        self.common
+            .request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
+        self.wake();
     }
 
     /// The pictures of the surfaces of the transient windows this window holds open, as their popups

@@ -133,6 +133,22 @@ fn publish_the_frames_of_the_popups(window: &mut HeadlessWindow) {
     }
 }
 
+/// A script's `dpi_changed`: the window keeps its logical size and is painted again on the new display.
+fn set_the_density(window: &mut HeadlessWindow, dpi: u32) {
+    window.snapshot_window_state_baseline("headless.test.popup_picture_density");
+    window
+        .common
+        .update_window_state(event::WindowStateSource::Os, |ws| {
+            ws.size.dpi = dpi;
+        });
+    let _ = window.process_window_events(0);
+    window
+        .common
+        .request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
+    window.regenerate_layout().expect("the pass on the new display");
+    let _ = window.common.take_regeneration();
+}
+
 /// What the picture of the window holds: its size in device pixels and its pixels.
 struct Picture {
     width: u32,
@@ -277,4 +293,25 @@ fn the_picture_of_a_window_holds_a_list_that_hangs_off_the_sheet() {
     assert_eq!((list.0, list.1), (20, 180), "the list stands in the coordinates of the window, not of the sheet");
     assert_eq!(list_pixels, 200 * 60, "all of the list is there, over the sheet");
     assert_eq!(sheet_pixels, 200 * 150 - 200 * 60, "and it covers the sheet where it stands");
+}
+
+/// A popup is on the display of its window: when a script gives the window twice the density, the sheet that is open
+/// has it too, and the picture holds it at twice the pixels, in the same place.
+#[test]
+fn the_picture_of_a_window_holds_a_sheet_at_the_density_of_the_window() {
+    let (state, mut window) = settled(page_with_a_sheet);
+    set_the_sheet_open(&state, &mut window, true);
+    turns(&mut window, 2);
+    publish_the_frames_of_the_popups(&mut window);
+    turns(&mut window, 2);
+    let at_one = the_picture(&mut window);
+    assert_eq!(box_of(&at_one, MAGENTA).map(|(b, _)| b), Some((20, 140, 219, 289)), "premise: the sheet at 1x");
+
+    set_the_density(&mut window, 192);
+    turns(&mut window, 4);
+    let at_two = the_picture(&mut window);
+    assert_eq!((at_two.width, at_two.height), (1600, 1200), "the picture is the window at 2x");
+    let (found, count) = box_of(&at_two, MAGENTA).expect("the sheet is in the picture");
+    assert_eq!(found, (40, 280, 439, 579), "the sheet is in the same place, in twice the pixels");
+    assert_eq!(count, 400 * 300, "and all of it is there, at the density of the window");
 }
