@@ -165,7 +165,7 @@ impl SignInSetup {
         let mut verifier_bytes = [0u8; 32];
         rng.fill(&mut verifier_bytes).map_err(|_| random())?;
         let verifier = base64url_nopad(&verifier_bytes);
-        let mut state_bytes = [0u8; 16];
+        let mut state_bytes = [0u8; 32];
         rng.fill(&mut state_bytes).map_err(|_| random())?;
         let state = base64url_nopad(&state_bytes);
         let mut url = format!(

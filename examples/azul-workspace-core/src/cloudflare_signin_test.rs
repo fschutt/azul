@@ -131,7 +131,7 @@ fn the_address_to_open_holds_the_hash_of_the_verifier_and_never_the_verifier() {
     assert!(!begin.url.contains(begin.verifier.expose()), "the verifier stays in the app");
     // the shortest verifier RFC 7636 allows is 43 characters, and the state is long enough for any server
     assert_eq!(begin.verifier.expose().len(), 43);
-    assert!(begin.state.len() >= 16);
+    assert_eq!(begin.state.len(), 43, "32 random bytes, as the verifier");
     // a space in the scope is %20, a plus would be read as a plus
     assert!(begin.url.contains("scope=zone%3Aread%20dns_records%3Aedit"), "{}", begin.url);
     assert!(!begin.url.contains('+'));
