@@ -7,13 +7,14 @@
 //! - the list of the drawer that the logo orb opens on a phone ([`drawer_html`]).
 //!
 //! Both show names only, and both build the lists of the groups with [`groups_html`], so they
-//! cannot list different pages. The footer does not repeat them.
+//! cannot list different pages. The footer does not repeat them. The group "Server tools"
+//! ([`server_tools_html`]) ends every flyover and the drawer: the same three links everywhere.
 //!
 //! The behavior (hover, keyboard, tap, the orb, the dismiss button of the beta banner) is in
 //! `templates/site-nav.js`. Without script every tab is a plain link, and the flyover opens on
 //! hover and on focus through CSS alone.
 
-use super::site_map::{Page, Product, SiteMap};
+use super::site_map::{Page, Product, ServerTools, SiteMap};
 
 /// The product whose flyover the orb opens on a page that belongs to no product.
 pub static ORB_DEFAULT: &str = "workspace";
@@ -118,7 +119,7 @@ pub fn tabs_html(map: &SiteMap, active: &str) -> String {
             id = product.id,
             name = esc(&product.name),
             short = esc(&product.short),
-            fly = flyover_html(product, active),
+            fly = flyover_html(map, product, active),
         ));
     }
     out.push_str("</ul>");
@@ -126,13 +127,32 @@ pub fn tabs_html(map: &SiteMap, active: &str) -> String {
 }
 
 /// The flyover of a product: its groups, each with the names of its pages.
-fn flyover_html(product: &Product, active: &str) -> String {
+fn flyover_html(map: &SiteMap, product: &Product, active: &str) -> String {
     format!(
         "<div class=\"fl-fly\" id=\"fly-{id}\" role=\"group\" aria-label=\"{name}\">\n\
-         <div class=\"fl-fly-in\">\n{groups}</div>\n</div>\n",
+         <div class=\"fl-fly-in\">\n{groups}{tools}</div>\n</div>\n",
         id = product.id,
         name = esc(&product.name),
         groups = groups_html(product, active, "fl-fly-group"),
+        tools = server_tools_html(&map.server_tools, "fl-fly-group"),
+    )
+}
+
+/// The group "Server tools": the plain name of each tool as a link to its page, in the same markup as
+/// the groups of a product. The flyover of every product ends with it, and the drawer holds it once.
+/// Nothing when the map has no tool link.
+fn server_tools_html(tools: &ServerTools, class: &str) -> String {
+    if tools.links.is_empty() {
+        return String::new();
+    }
+    let items: String = tools
+        .links
+        .iter()
+        .map(|l| format!("<li><a href=\"{}\">{}</a></li>\n", esc(&l.href), esc(&l.name)))
+        .collect();
+    format!(
+        "<div class=\"{class}\"><p aria-hidden=\"true\">{title}</p>\n<ul aria-label=\"{title}\">\n{items}</ul></div>\n",
+        title = esc(&tools.title),
     )
 }
 
@@ -154,6 +174,13 @@ pub fn drawer_html(map: &SiteMap, active: &str) -> String {
             state = product_state(product, active),
             name = esc(&product.name),
             groups = groups_html(product, active, "fl-m-group"),
+        ));
+    }
+    if !map.server_tools.links.is_empty() {
+        out.push_str(&format!(
+            "<div class=\"fl-m\" role=\"group\" aria-label=\"{}\">\n{}</div>\n",
+            esc(&map.server_tools.title),
+            server_tools_html(&map.server_tools, "fl-m-group"),
         ));
     }
     out.push_str("</aside>");

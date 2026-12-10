@@ -68,12 +68,16 @@ use = "Use it."
 fits = "It fits."
 "#;
 
+/// The three server tools, in the order of the menus.
+const SERVER_TOOL_PATHS: [&str; 3] = ["/storage/ctl", "/ci/ctl", "/pages/proxy"];
+const SERVER_TOOL_NAMES: [&str; 3] = ["AzCtl", "AzCI", "AzPageProxy"];
+
 // ---- the data -------------------------------------------------------------------------------------
 
 #[test]
 fn the_data_file_is_valid_and_has_the_four_tools_at_their_slugs() {
     let paths: Vec<String> = embedded().into_iter().map(|t| t.path).collect();
-    assert_eq!(paths, ["/pages/proxy", "/ci/ctl", "/storage/ctl", "/apps/drive/server"]);
+    assert_eq!(paths, ["/storage/ctl", "/ci/ctl", "/pages/proxy", "/apps/drive/server"]);
     assert!(broken(MINIMAL).is_empty(), "{:?}", broken(MINIMAL));
 }
 
@@ -295,7 +299,7 @@ fn the_grey_box_is_the_one_of_the_app_pages_and_of_the_deploy_script() {
 // ---- unlisted ---------------------------------------------------------------------------------------
 
 #[test]
-fn a_tool_page_is_in_no_menu_no_drawer_no_list_no_search_and_not_in_the_sitemap() {
+fn a_tool_page_is_not_in_the_sitemap_the_search_or_the_list_of_apps_and_the_menus_link_only_the_three_server_tools() {
     let m = map();
     let paths = paths();
     assert_eq!(paths.len(), 4);
@@ -306,12 +310,17 @@ fn a_tool_page_is_in_no_menu_no_drawer_no_list_no_search_and_not_in_the_sitemap(
         assert!(!search.contains(&format!("\"{path}\"")), "{path}: search index");
         assert!(!m.public_paths().contains(path), "{path}: a page of the site map");
     }
-    // the tabs, the flyovers and the drawer of every product page
+    // the tabs, the flyovers and the drawer of every product page: the three server tools, and not azdrive
     for product in &m.products {
         let Some(home) = product.home() else { continue };
         let nav = format!("{}{}{}", site_nav::tabs_html(&m, &home.id), site_nav::drawer_html(&m, &home.id), site_nav::banner_html(&m, &home.id));
         for path in &paths {
-            assert!(!nav.contains(&format!("href=\"{path}\"")), "{path}: in the navigation of {}", product.id);
+            assert_eq!(
+                nav.contains(&format!("href=\"{path}\"")),
+                SERVER_TOOL_PATHS.contains(&path.as_str()),
+                "{path}: in the navigation of {}",
+                product.id
+            );
         }
     }
     // the list of the apps
@@ -425,4 +434,165 @@ fn the_deploy_marks_the_missing_files_of_the_azctl_page_and_the_storage_pages_on
     let step = &step[..step.find("- name:").unwrap()];
     assert!(step.contains("website/storage/ctl.html website/storage/ctl/index.html"), "{step}");
     assert!(step.contains("--missing-label \"Not yet available\""), "{step}");
+}
+
+// ---- the server tools in the menus, the footer and the hero ----------------------------------------------
+
+#[test]
+fn the_server_tools_are_azctl_azci_and_azpageproxy_with_plain_names_and_the_address_of_their_page() {
+    let tools = server_tools();
+    assert_eq!(tools.title, "Server tools");
+    let links: Vec<(&str, &str)> = tools.links.iter().map(|l| (l.name.as_str(), l.href.as_str())).collect();
+    assert_eq!(links, SERVER_TOOL_NAMES.iter().copied().zip(SERVER_TOOL_PATHS.iter().copied()).collect::<Vec<_>>());
+    // the site map the menus are drawn from carries the same links
+    assert_eq!(map().server_tools, tools);
+    // a map from the file alone has none, so a test map has the menus it always had
+    assert!(SiteMap::embedded().server_tools.links.is_empty());
+}
+
+#[test]
+fn every_flyover_and_the_drawer_end_with_the_group_server_tools_with_the_three_links() {
+    let m = map();
+    let products = m.public_products().len();
+    let group = |class: &str| {
+        let items: String = SERVER_TOOL_PATHS
+            .iter()
+            .zip(SERVER_TOOL_NAMES)
+            .map(|(href, name)| format!("<li><a href=\"{href}\">{name}</a></li>\n"))
+            .collect();
+        format!("<div class=\"{class}\"><p aria-hidden=\"true\">Server tools</p>\n<ul aria-label=\"Server tools\">\n{items}</ul></div>\n")
+    };
+    for active in ["workspace", "ci", "pages", "storage", "nowhere"] {
+        let tabs = site_nav::tabs_html(&m, active);
+        assert_eq!(tabs.matches(&group("fl-fly-group")).count(), products, "{active}: one group in every flyover");
+        // the group is the last one of its flyover
+        assert_eq!(tabs.matches("</ul></div>\n</div>\n</div>\n</li>").count(), products, "{active}");
+        let drawer = site_nav::drawer_html(&m, active);
+        assert_eq!(drawer.matches(&group("fl-m-group")).count(), 1, "{active}: once in the drawer");
+        assert!(drawer.contains("<div class=\"fl-m\" role=\"group\" aria-label=\"Server tools\">"), "{active}");
+    }
+}
+
+#[test]
+fn the_group_does_not_add_a_tab_and_the_tabs_keep_the_short_labels() {
+    let m = map();
+    let products = m.public_products().len();
+    let tabs = site_nav::tabs_html(&m, "ci");
+    assert_eq!(tabs.matches("fl-tab\"").count(), products, "the tools are no tabs");
+    assert_eq!(tabs.matches("<span class=\"fl-tab-long\">").count(), products);
+    assert_eq!(tabs.matches("<span class=\"fl-tab-short\" aria-hidden=\"true\">").count(), products);
+    for product in m.public_products() {
+        assert!(tabs.contains(&format!("aria-label=\"{}\" aria-expanded", product.name)), "{}", product.id);
+    }
+    // the entries are the entries of every menu: the stylesheet underlines them under the pointer and the finger
+    let css = include_str!("../../templates/flora.css");
+    assert!(css.contains(".fl-fly a,\n.fl-fly a:visited,\n.mobile-menu li a,"), "the one rule of the entries");
+    assert!(css.contains(".fl-m-group p {") && css.contains(".fl-fly-group p {"), "the title of a group");
+}
+
+#[test]
+fn the_footer_links_the_three_tools_once_and_the_pages_carry_it() {
+    let footer = crate::docgen::azlin_footer();
+    assert_eq!(footer.matches("<nav class=\"docs-footer-tools\" aria-label=\"Server tools\">").count(), 1);
+    assert!(footer.contains("<span class=\"docs-footer-label\" aria-hidden=\"true\">Server tools</span>"));
+    for (href, name) in SERVER_TOOL_PATHS.iter().zip(SERVER_TOOL_NAMES) {
+        assert_eq!(footer.matches(&format!("<li><a href=\"{href}\">{name}</a></li>")).count(), 1, "{href}");
+    }
+    assert!(!footer.contains("/apps/drive/server"), "azdrive is not one of the three");
+    assert!(footer.contains("A.M.D.G."), "the line of the project stays");
+    assert!(footer.find("docs-footer-tools").unwrap() < footer.find("A.M.D.G.").unwrap());
+    // a footer is a footer on every kind of page: a product page, an app page, a tool page
+    assert!(written("/ci/ctl").contains("<nav class=\"docs-footer-tools\""));
+    for (name, html) in product_page::pages(&SiteMap::embedded()) {
+        assert!(html.contains("<nav class=\"docs-footer-tools\""), "{name}");
+    }
+    // the same list any band of links can use (the bottom band of the front page)
+    let list = links_html(&server_tools());
+    assert_eq!(list.matches("<li>").count(), 3);
+    assert!(footer.contains(&list));
+    let css = include_str!("../../templates/flora.css");
+    assert!(css.contains(".docs-footer-tools {") && css.contains(".docs-footer-label {"));
+}
+
+#[test]
+fn every_link_of_the_server_tools_points_at_a_page_the_build_writes() {
+    let m = map();
+    let written_paths: Vec<String> = pages(&m)
+        .expect("the pages of the tools")
+        .into_iter()
+        .map(|(p, _)| format!("/{p}"))
+        .collect();
+    for link in &m.server_tools.links {
+        assert!(written_paths.contains(&link.href), "{} -> {}: no such page", link.name, link.href);
+        assert!(paths().contains(&link.href), "{}", link.href);
+    }
+    // the build writes each page at both addresses, and the check of the finished tree finds both
+    let dir = tempfile::tempdir().unwrap();
+    for link in &m.server_tools.links {
+        let page = dir.path().join(link.href.trim_matches('/'));
+        std::fs::create_dir_all(&page).unwrap();
+        std::fs::write(page.join("index.html"), "").unwrap();
+    }
+    let problems = m.verify_tree(dir.path());
+    assert!(!problems.iter().any(|p| p.contains("server tool")), "{problems:?}");
+}
+
+#[test]
+fn the_hero_of_the_storage_ci_and_pages_pages_has_one_line_with_the_link_of_their_tool_and_no_other_page_has_one() {
+    let line = |href: &str, name: &str| format!("<p class=\"hero-tool\">Server tool: <a href=\"{href}\">{name}</a></p>\n");
+    for (product, href, name) in [("ci", "/ci/ctl", "AzCI"), ("pages", "/pages/proxy", "AzPageProxy"), ("storage", "/storage/ctl", "AzCtl")] {
+        assert_eq!(hero_line_html(product), line(href, name), "{product}");
+    }
+    assert!(hero_line_html("workspace").is_empty(), "azdrive is no menu tool");
+    assert!(hero_line_html("ui").is_empty());
+    let all = product_page::pages(&SiteMap::embedded());
+    let hero = |html: &str| {
+        let from = html.find("<section class=\"hero\"").unwrap();
+        let rest = &html[from..];
+        rest[..rest.find("</section>").unwrap()].to_string()
+    };
+    for (page, href, name, button) in [
+        ("ci", "/ci/ctl", "AzCI", "Download AzCI"),
+        ("pages", "/pages/proxy", "AzPageProxy", "Download AzPageProxy"),
+    ] {
+        let html = &all.iter().find(|(p, _)| p == page).unwrap_or_else(|| panic!("{page}")).1;
+        let top = hero(html);
+        assert_eq!(top.matches("hero-tool").count(), 1, "{page}");
+        assert!(top.contains(&line(href, name)), "{page}: {top}");
+        assert!(top.contains(&format!(">{button}</a>")), "{page}: the button stays");
+        assert!(top.find("app-actions").unwrap() < top.find("hero-tool").unwrap(), "{page}: the line is under the buttons");
+        assert!(top.find("hero-subtitle").unwrap() < top.find("app-actions").unwrap(), "{page}: the text is above the buttons");
+    }
+    for (page, html) in &all {
+        if page != "ci" && page != "pages" {
+            assert!(!hero(html).contains("hero-tool"), "{page}");
+        }
+    }
+    let content = server::Content::parse(&server::content_text()).unwrap();
+    let storage = crate::docgen::storage_pages::server_page(map().product("storage").unwrap(), &content, "/storage/releases");
+    let top = hero(&storage);
+    assert!(top.contains(&line("/storage/ctl", "AzCtl")), "{top}");
+    assert!(top.contains(">Download AzCtl</a>"), "the button stays");
+    assert!(top.find("btn-primary").unwrap() < top.find("hero-tool").unwrap(), "the line is under the buttons");
+    let css = include_str!("../../templates/flora.css");
+    assert!(css.contains(".hero .hero-tool {"));
+}
+
+#[test]
+fn the_words_of_the_menus_are_checked_and_a_product_has_at_most_one_tool_in_them() {
+    let menu = |title: &str, line: &str| format!("[menu]\ntitle = \"{title}\"\nline = \"{line}\"\n");
+    let listed = MINIMAL.replace("source = \"none\"", "source = \"none\"\nmenu = true");
+    let ok = format!("{}{listed}", menu("Server tools", "Server tool"));
+    assert!(broken(&ok).is_empty(), "{:?}", broken(&ok));
+    let has = |text: String, words: &str| {
+        let problems = broken(&text);
+        assert!(problems.iter().any(|p| p.contains(words)), "{words}: {problems:?}");
+    };
+    has(format!("{}{listed}", menu("The tools of the server side", "Server tool")), "the title is one to three words");
+    has(format!("{}{listed}", menu("Server tools", "")), "the line is one to three words");
+    has(listed.clone(), "the title is one to three words");
+    let twice = listed.clone() + &listed.replace("/ci/more", "/ci/other").replace("Thing", "Other");
+    has(format!("{}{twice}", menu("Server tools", "Server tool")), "has another tool in the menus");
+    // a file with no tool in the menus needs no words
+    assert!(broken(MINIMAL).is_empty());
 }

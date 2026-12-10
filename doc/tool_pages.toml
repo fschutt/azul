@@ -1,9 +1,9 @@
 # The pages of the tools: the programs a person downloads and runs, apart from the apps of the suite.
 #
 # A tool page has the layout of an app page (`/apps/<slug>`): the title, two sentences, a download box for each
-# system, then Install, Use and Where it fits. The pages are unlisted. They are in no menu, no list and not in
-# the sitemap, and they carry `noindex`. A button of the page of the product leads to them
-# (doc/product_pages.toml, `[[page.button]]`), and the label of that button is `Download <name>`, never a system.
+# system, then Install, Use and Where it fits. The pages are not in the sitemap and carry `noindex`. A button of the
+# page of the product leads to them (doc/product_pages.toml, `[[page.button]]`), and the label of that button is
+# `Download <name>`, never a system. The tools with `menu = true` are also in the menus and the footer (see [menu]).
 #
 # `path` is the address. `product` is the product of the site map whose tab the page lights and whose color it
 # takes. `lights` names another page of the site map to light, when the tool belongs to a page of the suite.
@@ -18,61 +18,17 @@
 # has no such text yet: its commands are the ones the page of its product shows. The pages say nothing about
 # dates and nothing about what is planned.
 
-[[tool]]
-path = "/pages/proxy"
-product = "pages"
-name = "AzPageProxy"
-summary = "AzPageProxy serves a page of yours on your own domain, over HTTPS. It syncs the page from your drive, keeps a copy ready, and answers visitors from that copy."
-source = "none"
-platforms = ["linux-x86_64", "linux-arm64"]
-install = """
-No file is published yet. A published file shows in the box of its system.
-
-You do not install AzPageProxy by hand. AzWorkspace sets it up on a computer that you add as a Pages VM, the way it sets up your mail server.
-"""
-use = """
-You work in AzDrive and AzWorkspace, not in a terminal.
-
-Copy the page into your pages folder in AzDrive. In AzWorkspace, choose the Pages VM for the page and copy the DNS lines to your domain provider. The page is then served on your domain.
-
-A page without a Pages VM stays reachable by its share link.
-"""
-fits = """
-AzPageProxy is the way to serve a page of [ShareDot Pages](/pages) on your own domain. The share link needs no server of yours, and AzPageProxy takes over when you want your own address.
-"""
-
-[[tool]]
-path = "/ci/ctl"
-product = "ci"
-name = "AzCI"
-summary = "AzCI is the command line tool of WASM CI. You start a build or a test run in the terminal, and it runs on your own machines."
-source = "none"
-platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "android-arm64"]
-install = """
-No file is published yet. A published file shows in the box of its system.
-"""
-use = """
-The command is `azci`. A run starts in the background and prints its id:
-
-```bash
-azci run --os linux -- 'cargo test'
-azci wait <id>
-azci log <id> -n 50
-```
-
-`azci wait` ends with the exit code of the run. `azci log` prints the last lines of its output. To see which machines are open, type:
-
-```bash
-azci nodes
-```
-"""
-fits = """
-AzCI is the command line of [WASM CI](/ci). That page shows how a run spreads over your machines and where your secrets stay.
-"""
+# THE MENUS. A tool with `menu = true` is linked in the group `title` of every flyover, of the drawer and of the
+# footer, and under the title of the page of its product (`line`, then the name as a link). A product has at most
+# one such tool. The words are plain: the group names the tools, the line says what the link is.
+[menu]
+title = "Server tools"
+line = "Server tool"
 
 [[tool]]
 path = "/storage/ctl"
 product = "storage"
+menu = true
 name = "AzCtl"
 summary = "AzCtl is the operator app of the Storage Server. It opens as a window, and it runs in the terminal with the same commands."
 source = "storage"
@@ -109,6 +65,60 @@ A command that spends money or deletes data shows its plan first. `--dry-run` sh
 """
 fits = """
 AzCtl runs the cluster of a [Storage Server](/storage). The [documentation](/storage/docs) lists every command.
+"""
+
+[[tool]]
+path = "/ci/ctl"
+product = "ci"
+menu = true
+name = "AzCI"
+summary = "AzCI is the command line tool of WASM CI. You start a build or a test run in the terminal, and it runs on your own machines."
+source = "none"
+platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "android-arm64"]
+install = """
+No file is published yet. A published file shows in the box of its system.
+"""
+use = """
+The command is `azci`. A run starts in the background and prints its id:
+
+```bash
+azci run --os linux -- 'cargo test'
+azci wait <id>
+azci log <id> -n 50
+```
+
+`azci wait` ends with the exit code of the run. `azci log` prints the last lines of its output. To see which machines are open, type:
+
+```bash
+azci nodes
+```
+"""
+fits = """
+AzCI is the command line of [WASM CI](/ci). That page shows how a run spreads over your machines and where your secrets stay.
+"""
+
+[[tool]]
+path = "/pages/proxy"
+product = "pages"
+menu = true
+name = "AzPageProxy"
+summary = "AzPageProxy serves a page of yours on your own domain, over HTTPS. It syncs the page from your drive, keeps a copy ready, and answers visitors from that copy."
+source = "none"
+platforms = ["linux-x86_64", "linux-arm64"]
+install = """
+No file is published yet. A published file shows in the box of its system.
+
+You do not install AzPageProxy by hand. AzWorkspace sets it up on a computer that you add as a Pages VM, the way it sets up your mail server.
+"""
+use = """
+You work in AzDrive and AzWorkspace, not in a terminal.
+
+Copy the page into your pages folder in AzDrive. In AzWorkspace, choose the Pages VM for the page and copy the DNS lines to your domain provider. The page is then served on your domain.
+
+A page without a Pages VM stays reachable by its share link.
+"""
+fits = """
+AzPageProxy is the way to serve a page of [ShareDot Pages](/pages) on your own domain. The share link needs no server of yours, and AzPageProxy takes over when you want your own address.
 """
 
 [[tool]]

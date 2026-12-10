@@ -2,9 +2,10 @@
 //!
 //! A tool page has the layout of an app page (`docgen::apps`): the title with two sentences and a
 //! `Download` button, a box for each system, then Install, Use and Where it fits. The data is
-//! `doc/tool_pages.toml`. The pages are unlisted: they are in no menu, no drawer, no list and not in
-//! the sitemap, and they carry `noindex`. The page of the product has a button that leads here
-//! (`[[page.button]]` in `doc/product_pages.toml`, labelled `Download <name>`).
+//! `doc/tool_pages.toml`. The pages are not in the sitemap and they carry `noindex`. The page of the
+//! product has a button that leads here (`[[page.button]]` in `doc/product_pages.toml`, labelled
+//! `Download <name>`). The tools with `menu = true` are also the group "Server tools" of the flyovers,
+//! the drawer and the footer, and one line under the title of the page of their product.
 //!
 //! The boxes show the real files. The address of a file comes from one function,
 //! [`downloads::release_asset_url`], so the day the downloads go through another host, one place changes.
@@ -27,7 +28,7 @@ use super::{
     app_copy,
     apps::{section, tile_html, unavailable_box_html, NOINDEX, OS_FIRST},
     product_page::{shell_with_head, top_html},
-    site_map::SiteMap,
+    site_map::{ServerTools, SiteMap, ToolLink},
     storage_pages::{downloads, server},
 };
 
@@ -108,13 +109,89 @@ pub struct Tool {
     pub usage: String,
     /// Markdown: where the tool fits, with a link to the page of its product.
     pub fits: String,
+    /// True for a server tool the menus link: the group "Server tools" of the flyovers, the drawer and
+    /// the footer, and the line under the title of the page of its product. One tool for each product.
+    #[serde(default)]
+    pub menu: bool,
+}
+
+/// The words the menus use for the group of the server tools.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MenuWords {
+    /// The title of the group, in the flyovers, the drawer and the footer.
+    pub title: String,
+    /// The words before the link under the title of the page of a product.
+    pub line: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Content {
+    #[serde(default)]
+    menu: MenuWords,
     #[serde(default, rename = "tool")]
     tools: Vec<Tool>,
+}
+
+/// The data of the tools as the menus read it: no check, because every page asks for it.
+/// [`embedded`] holds the checks, and a test runs them.
+fn read() -> Content {
+    toml::from_str(&crate::live_templates::data("tool_pages.toml", EMBEDDED))
+        .unwrap_or_else(|e| panic!("doc/tool_pages.toml is not readable: {e}"))
+}
+
+/// The group "Server tools" of the menus, from the tools that have `menu = true`, in the order of the data.
+pub fn server_tools() -> ServerTools {
+    let content = read();
+    ServerTools {
+        title: content.menu.title.clone(),
+        links: content
+            .tools
+            .iter()
+            .filter(|t| t.menu)
+            .map(|t| ToolLink { name: t.name.clone(), href: t.path.clone() })
+            .collect(),
+    }
+}
+
+/// The links of the group as a list inside `<ul>` tags, for the footer and for any band of links.
+pub fn links_html(tools: &ServerTools) -> String {
+    let items: String = tools
+        .links
+        .iter()
+        .map(|l| format!("<li><a href=\"{}\">{}</a></li>\n", esc(&l.href), esc(&l.name)))
+        .collect();
+    format!("<ul>\n{items}</ul>")
+}
+
+/// The footer line of the server tools: the title and a link for each tool. Empty when no tool has a
+/// menu entry.
+pub fn footer_html() -> String {
+    let tools = server_tools();
+    if tools.links.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<nav class=\"docs-footer-tools\" aria-label=\"{title}\">\n<span class=\"docs-footer-label\" aria-hidden=\"true\">{title}</span>\n{links}\n</nav>\n",
+        title = esc(&tools.title),
+        links = links_html(&tools),
+    )
+}
+
+/// The line under the title of the page of a product that has a server tool: `Server tool: AzCI`,
+/// with the name as the link. Empty for a product with no tool in the menus.
+pub fn hero_line_html(product: &str) -> String {
+    let content = read();
+    match content.tools.iter().find(|t| t.menu && t.product == product) {
+        Some(tool) => format!(
+            "<p class=\"hero-tool\">{}: <a href=\"{}\">{}</a></p>\n",
+            esc(&content.menu.line),
+            esc(&tool.path),
+            esc(&tool.name)
+        ),
+        None => String::new(),
+    }
 }
 
 /// The tools of the data file (in live mode, the file of the checkout). A test keeps it valid.
@@ -127,7 +204,8 @@ pub fn embedded() -> Vec<Tool> {
 /// Reads and checks the data of the tools against the site map.
 pub fn parse(text: &str) -> Result<Vec<Tool>, Vec<String>> {
     let content: Content = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
-    let problems = validate(&content.tools, &super::apps::site_map());
+    let mut problems = validate(&content.tools, &super::apps::site_map());
+    problems.extend(validate_menu(&content.menu, &content.tools));
     if problems.is_empty() {
         Ok(content.tools)
     } else {
@@ -242,6 +320,32 @@ pub fn validate(tools: &[Tool], map: &SiteMap) -> Vec<String> {
                 problems.push(format!("{what}: the copy links only pages of this site, by their path, and holds no HTML"));
             }
         }
+    }
+    problems
+}
+
+/// What can be wrong with the words and the choice of the tools of the menus. `menu` is read from the
+/// same file as the tools.
+pub fn validate_menu(menu: &MenuWords, tools: &[Tool]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let listed: Vec<&Tool> = tools.iter().filter(|t| t.menu).collect();
+    if listed.is_empty() {
+        return problems;
+    }
+    for (what, text) in [("title", &menu.title), ("line", &menu.line)] {
+        if text.trim().is_empty() || text.split_whitespace().count() > 3 {
+            problems.push(format!("[menu] the {what} is one to three words"));
+        }
+    }
+    let mut products: Vec<&str> = Vec::new();
+    for tool in listed {
+        if products.contains(&tool.product.as_str()) {
+            problems.push(format!(
+                "the tool `{}`: the product `{}` has another tool in the menus; the line under its title holds one",
+                tool.name, tool.product
+            ));
+        }
+        products.push(&tool.product);
     }
     problems
 }

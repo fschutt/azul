@@ -1339,9 +1339,12 @@ pub fn azlin_orb(accent: Option<&str>) -> String {
 /// build fills in. It used to be copied by hand into five places, and a
 /// change to the wording reached three of them.
 pub fn azlin_footer() -> String {
-    r#"<footer role="contentinfo" class="docs-footer">
+    // The links of the server tools stand above the line, the same three as in the menus.
+    let tools = tool_pages::footer_html();
+    let head = r#"<footer role="contentinfo" class="docs-footer">
     <div class="container">
-      <p><a href="https://en.wikipedia.org/wiki/Ad_maiorem_Dei_gloriam" target="_blank" rel="noopener noreferrer">A.M.D.G.</a> - Azlin Project 2026</p>
+      "#;
+    let tail = r#"<p><a href="https://en.wikipedia.org/wiki/Ad_maiorem_Dei_gloriam" target="_blank" rel="noopener noreferrer">A.M.D.G.</a> - Azlin Project 2026</p>
     </div>
   </footer>
   <script>document.querySelectorAll('.mobile-menu a, .nav-links a').forEach(function(a){a.addEventListener('click',function(){document.body.classList.remove('nav-open');});});</script>
@@ -1370,8 +1373,8 @@ pub fn azlin_footer() -> String {
       wrap.appendChild(btn);
     });
   });
-  </script>"#
-        .to_string()
+  </script>"#;
+    format!("{head}{tools}{tail}")
 }
 
 /// Assemble a complete docs page in the azlin shell.

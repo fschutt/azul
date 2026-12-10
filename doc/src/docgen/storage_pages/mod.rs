@@ -247,10 +247,11 @@ fn server_hero_html(product: &Product, content: &server::Content, releases_path:
             )
         })
         .unwrap_or_default();
+    let actions = format!("{buttons}{}", super::tool_pages::hero_line_html(&product.id));
     product_page::top_html_with_media(
         &product.name,
         Some(&content.hero.text),
-        &buttons,
+        &actions,
         "",
         &picture,
     )

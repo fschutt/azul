@@ -559,6 +559,23 @@ fn a_missing_page_is_found() {
 }
 
 #[test]
+fn a_server_tool_whose_page_the_build_did_not_write_is_found() {
+    let mut map = small();
+    map.server_tools = ServerTools {
+        title: "Server tools".to_string(),
+        links: vec![ToolLink { name: "AzCtl".to_string(), href: "/storage/ctl".to_string() }],
+    };
+    let dir = tree();
+    let problems = map.verify_tree(dir.path());
+    assert!(
+        mentions(&problems, "the server tool `AzCtl` points to /storage/ctl, but the build wrote no file for it"),
+        "{problems:?}"
+    );
+    write(dir.path(), "storage/ctl/index.html", "");
+    assert!(map.verify_tree(dir.path()).is_empty());
+}
+
+#[test]
 fn a_page_may_be_a_file_or_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "alpha.html", "");
