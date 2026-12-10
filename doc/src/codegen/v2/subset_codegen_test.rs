@@ -1,6 +1,7 @@
 //! `codegen --subset`: the arguments, the folder, and the files of the subset `sync` written under the library name `azlin_sync` while the
 //! main library's outputs keep theirs.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,6 +34,19 @@ fn the_files_of_a_subset_go_below_subsets_and_its_name() {
     assert_eq!(run.dir(Path::new("/repo")), PathBuf::from("/repo/target/codegen/subsets/sync"));
     let out = SubsetRun::parse(&["--subset", "sync", "--out", "/elsewhere"]).expect("parses");
     assert_eq!(out.dir(Path::new("/repo")), PathBuf::from("/elsewhere/subsets/sync"));
+}
+
+#[test]
+fn a_relative_out_folder_is_relative_to_the_folder_the_tool_was_started_in() {
+    let mut run = SubsetRun::parse(&["--subset", "sync", "--out", "subset-out/codegen"]).expect("parses");
+    run.out_relative_to(Path::new("/work/azul"));
+    assert_eq!(run.out, Some(PathBuf::from("/work/azul/subset-out/codegen")));
+    let mut absolute = SubsetRun::parse(&["--subset", "sync", "--out", "/elsewhere"]).expect("parses");
+    absolute.out_relative_to(Path::new("/work/azul"));
+    assert_eq!(absolute.out, Some(PathBuf::from("/elsewhere")));
+    let mut none = SubsetRun::parse(&["--subset", "sync"]).expect("parses");
+    none.out_relative_to(Path::new("/work/azul"));
+    assert_eq!(none.out, None, "without --out the folder is below the project root");
 }
 
 #[test]
@@ -144,6 +158,23 @@ fn the_header_of_the_subset_compiles_as_c() {
         return;
     };
     assert!(first.status.success(), "azlin_sync.h does not compile as C11:\n{}", String::from_utf8_lossy(&first.stderr));
+}
+
+#[test]
+fn every_function_the_header_of_the_subset_declares_is_declared_the_same_way_in_the_main_header() {
+    let api = api();
+    let ir = build_ir_from_api(&api).expect("the IR builds");
+    let main = CodeGenerator::generate(&ir, &CodegenConfig::c_header()).expect("the main header generates");
+    let in_main: BTreeSet<&str> = main.lines().map(str::trim_start).filter(|l| l.starts_with("extern DLLIMPORT ")).collect();
+    let version = api.get_latest_version_str().expect("a version");
+    let spec = api.get_version(version).expect("the version").subsets.get("sync").expect("the subset sync").clone();
+    let subset = subset_ir(&ir, "sync", &spec).expect("the subset cuts");
+    let header = CodeGenerator::generate(&subset.ir, &CodegenConfig::c_header().for_library("azlin_sync")).expect("the subset header generates");
+    let declared: Vec<&str> = header.lines().map(str::trim_start).filter(|l| l.starts_with("extern DLLIMPORT ")).collect();
+    assert!(declared.len() >= subset.ir.functions.len(), "{} declarations for {} functions", declared.len(), subset.ir.functions.len());
+    for line in declared {
+        assert!(in_main.contains(line), "the subset declares `{line}`, the main header does not");
+    }
 }
 
 #[test]

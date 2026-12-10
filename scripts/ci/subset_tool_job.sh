@@ -73,6 +73,18 @@ codegen() {
   ls -l "$out/codegen/subsets/sync" | tee "$out/codegen-files.txt"
   printf '#include "azlin_sync.h"\nint main(void) { return 0; }\n' > "$out/codegen/subsets/sync/use_it.c"
   cc -fsyntax-only -std=c11 -I "$out/codegen/subsets/sync" "$out/codegen/subsets/sync/use_it.c" || rc=1
+  # the Rust files must at least parse (they are compiled in the thin crate of the subset, a later step)
+  if command -v rustfmt > /dev/null; then
+    for f in dll_api_internal.rs dll_api_external.rs azlin_sync.rs python_api.rs; do
+      if rustfmt --edition 2021 --emit stdout "$out/codegen/subsets/sync/$f" > /dev/null 2> "$out/rustfmt-$f.txt"; then
+        echo "rustfmt parses $f"
+      else
+        echo "rustfmt does not parse $f"
+        head -20 "$out/rustfmt-$f.txt"
+        rc=1
+      fi
+    done
+  fi
   return "$rc"
 }
 run codegen codegen

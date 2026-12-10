@@ -83,6 +83,11 @@ impl SubsetRun {
         Ok(Self { name, groups, out })
     }
 
+    /// Make a relative `--out` relative to `start`, the folder the tool was started in (it changes into `doc/` before it reads its arguments).
+    pub fn out_relative_to(&mut self, start: &Path) {
+        self.out = self.out.take().map(|out| if out.is_relative() { start.join(out) } else { out });
+    }
+
     /// The folder of this subset's files.
     #[must_use]
     pub fn dir(&self, project_root: &Path) -> PathBuf {

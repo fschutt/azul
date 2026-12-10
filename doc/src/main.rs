@@ -2057,10 +2057,13 @@ fn main() -> anyhow::Result<()> {
         }
         ["codegen", rest @ ..] if rest.contains(&"--subset") => {
             // `codegen --subset <name> [--only c,rust,python] [--out <dir>]`: the bindings of one subset library
-            let run = match codegen::v2::subset_codegen::SubsetRun::parse(rest) {
+            let mut run = match codegen::v2::subset_codegen::SubsetRun::parse(rest) {
                 Ok(run) => run,
                 Err(message) => anyhow::bail!("{message}"),
             };
+            if let Some(start) = start_dir.as_deref() {
+                run.out_relative_to(start);
+            }
             let api_data = load_api_json(&api_path)?;
             println!("[codegen] Generating the subset {} using v2...\n", run.name);
             codegen::v2::subset_codegen::generate_subset(&api_data, &project_root, &run)?;
