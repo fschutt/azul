@@ -88,7 +88,7 @@ postcard = { version = "1.0", features = ["use-std"], optional = true }
 getrandom = "0.2"
 
 # Accessibility
-accesskit = { version = "0.24", default-features = false, optional = true }
+accesskit = { version = "0.25", default-features = false, optional = true }
 
 # PNG encoding for screenshots
 png = { version = "0.18", default-features = false, optional = true }
@@ -179,11 +179,11 @@ tikv-jemallocator = { version = "0.6", default-features = false, optional = true
 # NATIVE build. Dropping it removes that dead weight on all platforms.
 mvt-reader = { version = "2.1.0", optional = true }
 geo-types = { version = "0.7", optional = true }
-proj4rs = { version = "0.1", optional = true }
+proj4rs = { version = "0.3", optional = true }
 # `geojson` re-export so callers can name `geojson::Feature` in the
 # `decode_mvt_tile` return type without going through `td`'s private
 # graph. Same gate as `td`.
-geojson = { version = "0.24", optional = true }
+geojson = { version = "1", optional = true }
 # PDF for AzulDoc (P5), gated by `pdf`. printpdf shares OUR azul-layout (via
 # the root [patch.crates-io] → local azul-*), so the
 # dll links exactly one azul-layout. The `html` feature pulls in printpdf's
@@ -290,7 +290,7 @@ libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11-clipboard = { version = "0.9.3", optional = true }
-accesskit_unix = { version = "0.21", optional = true }
+accesskit_unix = { version = "0.24", optional = true }
 # GeoClue2 D-Bus client for the Linux geolocation backend. Pure-Rust (no system
 # lib, cross-compiles) and already in the linux graph via accesskit_unix;
 # non-optional so geolocation/linux.rs always compiles on linux.
@@ -560,7 +560,7 @@ windows = { version = "0.62", optional = true, features = [
 windows-core = { version = "0.62", optional = true }
 # WinRT IAsyncOperation lives in windows-future (0.62 split); pollster blocks on it.
 windows-future = { version = "0.3", optional = true }
-pollster = { version = "0.4", optional = true }
+pollster = { version = "1", optional = true }
 clipboard-win = { version = "5.4", optional = true }
 # Camera capture (Media Foundation) for the Windows camera backend
 # (camera/windows.rs) - nokhwa owns the COM/MF ABI + gives a pull API, so we
@@ -569,7 +569,7 @@ clipboard-win = { version = "5.4", optional = true }
 # the feature OFF (default) camera/windows.rs is a pure-Rust stub so Windows
 # cross-compiles; flip `camera-native` on for a real build with a C toolchain.
 nokhwa = { version = "0.10", features = ["input-native"], optional = true }
-accesskit_windows = { version = "0.32", optional = true }
+accesskit_windows = { version = "0.35", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cgl = { version = "0.3.2", optional = true }
@@ -583,7 +583,7 @@ objc = { version = "0.2", optional = true }
 # real users (`shell2/ios/mod.rs`).
 block2 = { version = "0.6.0", optional = true }
 libloading = { version = "0.8.6", optional = true }
-accesskit_macos = { version = "0.26", optional = true }
+accesskit_macos = { version = "0.27", optional = true }
 objc2-core-foundation = { version = "0.3.0", default-features = true, optional = true, features = [
     "std",
     "CFBase",
