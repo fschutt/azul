@@ -3067,7 +3067,7 @@ fn run(me: MeetState) {
 }
 
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn azul_android_init() {
     start();
 }

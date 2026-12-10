@@ -43,7 +43,7 @@ iana-time-zone = { version = "0.1", features = ["fallback"] }
 
 # The Android entry (src/lib.rs): the library's constructor starts the app, as in the other phone apps.
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [lib]
 name = "azclock"

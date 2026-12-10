@@ -1660,7 +1660,7 @@ pub fn start() {
 }
 
 #[cfg(target_os = "android")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn android_ctor() {
     start();
 }

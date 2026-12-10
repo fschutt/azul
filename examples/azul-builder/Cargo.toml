@@ -9,7 +9,7 @@ license = "MIT"
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [features]
 # The test switches (RF38; decision of 2026-11-04: a shipped build reads none): `AZ_E2E`,

@@ -246,11 +246,12 @@ pub fn probe(dir: &Path, limits: &Limits) -> Result<Option<RepoInfo>, String> {
 
 /// HEAD of `repo` as the chip names it.
 fn head_of(repo: &gix::Repository) -> Result<Head, String> {
-    let head = repo.head().map_err(|e| e.to_string())?;
-    Ok(match &head.kind {
-        gix::head::Kind::Symbolic(reference) => Head::Branch(reference.name.shorten().to_string()),
-        gix::head::Kind::Unborn(name) => Head::Unborn(name.shorten().to_string()),
-        gix::head::Kind::Detached { target, peeled } => {
+    // gix 0.91 keeps the kind of a `Head` private. The owned snapshot has public variants and borrows nothing.
+    let head = repo.head().map_err(|e| e.to_string())?.detach_repo();
+    Ok(match &head {
+        gix::HeadOwned::Symbolic(reference) => Head::Branch(reference.name.shorten().to_string()),
+        gix::HeadOwned::Unborn(name) => Head::Unborn(name.shorten().to_string()),
+        gix::HeadOwned::Detached { target, peeled } => {
             Head::Detached(short_id((*peeled).unwrap_or(*target)))
         }
     })
