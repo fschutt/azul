@@ -2,7 +2,7 @@
 
 ## The window
 
-azmonitor-about-summary = Was die CPU, den Arbeitsspeicher, die Festplatte und das Netzwerk belegt - und eine Möglichkeit, es zu beenden. Messungen einmal pro Sekunde in einem Hintergrund-Thread, eine Minute Verlauf und ein Fenster, das sich dafür nie neu anordnet. Teil der Azlin-Apps, gebaut mit azul.
+azmonitor-about-summary = Systemmonitor für sekundengenaue CPU-, RAM-, Datenträger- und Netzwerklast mit 1-Minuten-Verlauf und Prozessverwaltung.
 azmonitor-category-monitor = Überwachung
 azmonitor-tab-processes = Prozesse
 azmonitor-tab-performance = Leistung
@@ -34,7 +34,7 @@ azmonitor-end-button = Prozess beenden
 azmonitor-kill = Erzwungen beenden
 azmonitor-killed = { $name } ({ $pid }) erzwungen beendet
 azmonitor-ended = { $name } ({ $pid }) beendet
-azmonitor-not-ended = { $name } ({ $pid }) konnte nicht beendet werden: Er gehört einem anderen Benutzer (Administratorrechte sind nötig) oder wurde gerade beendet.
+azmonitor-not-ended = { $name } ({ $pid }) konnte nicht beendet werden: Er gehört einem anderen Benutzer (Administratorrechte nötig) oder wurde bereits beendet.
 azmonitor-cannot-end = { $name } ({ $pid }) kann auf diesem System nicht beendet werden.
 azmonitor-needs-admin = Zum Beenden von { $name } ({ $pid }) sind Administratorrechte nötig.
 azmonitor-no-process = Es läuft kein Prozess { $pid }.
@@ -91,8 +91,8 @@ azmonitor-speed-two = 2 s
 azmonitor-update-speed = Aktualisierungsgeschwindigkeit
 azmonitor-history = Verlauf
 azmonitor-export-minute = Die letzte Minute exportieren
-azmonitor-export-note = Der Export ist eine CSV-Datei im Datenordner: monitor/history/<Datum>.csv.
-azmonitor-source-sample = Die Messwerte kommen von der Beispielmaschine (--sample): Auf diesem Computer wird nichts beendet.
+azmonitor-export-note = Exportiert eine CSV-Verlaufsdatei nach monitor/history/<Datum>.csv.
+azmonitor-source-sample = Zeigt Beispielwerte (--sample): Auf diesem Computer wird kein Prozess beendet.
 azmonitor-source-live = Die Messwerte kommen von diesem Computer (Prozesse, CPU, Arbeitsspeicher, Datenträger, Netzwerke).
 azmonitor-export-failed = Der Verlauf konnte nicht exportiert werden: { $why }
 azmonitor-exported = { $key } exportiert

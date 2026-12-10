@@ -3,7 +3,7 @@
 
 ## The window
 
-azerp-about-summary = The ERP's asset management on azul: fixed assets with straight-line and declining-balance depreciation, categories, locations, a maintenance log, check-out and check-in, CSV import and export, and reports. The screens come from the ERP's view definitions; every record is a file in your data folder. Part of the Azlin apps, built with azul.
+azerp-about-summary = Asset management for fixed assets, depreciation, categories, locations, maintenance logs, check-out/in, CSV import/export, and reports.
 azerp-close-question = Save the open form?
 azerp-close-text = Your changes are lost if you don't save them.
 azerp-close-discard = Don't Save
@@ -23,23 +23,23 @@ azerp-status-saving =
        *[other] Saving { $count } files...
     }
 azerp-reading-register = Reading the asset register...
-azerp-reading-register-detail = The records are files in your data folder.
-azerp-nothing-here = There is nothing here.
-azerp-no-screen = This page has no screen yet.
+azerp-reading-register-detail = Loading asset files from storage...
+azerp-nothing-here = No records found.
+azerp-no-screen = This page has no view yet.
 azerp-panel-not-built = This panel is not built yet.
 azerp-not-built = "{ $name }" is not built yet.
 azerp-tab-table-missing = The table of this tab is missing.
 azerp-table-no-records = This table reads no records.
-azerp-nothing-recorded-asset = Nothing recorded for this asset yet.
+azerp-nothing-recorded-asset = No entries recorded for this asset yet.
 azerp-add-first = Add the first one with the button below.
-azerp-nothing-recorded = Nothing is recorded yet.
+azerp-nothing-recorded = No entries recorded yet.
 azerp-none-yet = { $title }: none yet
 azerp-date-placeholder = YYYY-MM-DD
 azerp-type-to-find = Type to find: { $what }
 azerp-choice-none = (none)
 azerp-delete-ask = Delete { $number }?
 azerp-delete-what = { $number } { $name }, with its maintenance and check-out records.
-azerp-delete-detail = The files are removed from the data folder. This cannot be undone.
+azerp-delete-detail = Permanently deletes the asset files. This cannot be undone.
 azerp-delete = Delete
 
 ## The window's frame (the widget family: sidebar, ribbon, Preview, empty states)
@@ -52,7 +52,7 @@ azerp-quick-export = Export CSV
 azerp-quick-new = New
 azerp-sync = Sync
 azerp-sync-saved = All saved
-azerp-sync-saved-detail = Every change is saved as a file in your data folder.
+azerp-sync-saved-detail = Changes save locally as files.
 azerp-sync-saving = Saving...
 azerp-overdue = Overdue
 azerp-overdue-detail =
@@ -104,7 +104,7 @@ azerp-banner-checkout-overdue-detail =
 azerp-banner-service-overdue = Service overdue since { $when }
 azerp-banner-service-due = Service due on { $when }
 azerp-banner-service-detail = This asset is serviced every { $every } months; the next service is { $when }.
-azerp-no-screen-detail = The ERP's view { $view } is a { $kind } view; AzERP draws tables, record pages, forms, reports, wizards and the CSV import so far.
+azerp-no-screen-detail = View { $view } is a { $kind } view; AzERP currently supports tables, record pages, forms, reports, wizards, and CSV import.
 azerp-load-sample = Load sample data
 azerp-empty-first = Add the first record, import a CSV file, or load sample data to look around.
 
@@ -137,8 +137,8 @@ azerp-col-opening = Opening value
 azerp-col-depreciation = Depreciation
 azerp-col-accumulated = Accumulated
 azerp-col-closing = Closing value
-azerp-nothing-to-depreciate = Nothing to depreciate.
-azerp-nothing-to-depreciate-detail = The residual value is the cost, or the asset was disposed of before its first month.
+azerp-nothing-to-depreciate = No assets to depreciate.
+azerp-nothing-to-depreciate-detail = All assets have already reached their residual value or were disposed of beforehand.
 azerp-schedule = Depreciation schedule
 azerp-chart-year-end-value = Book value at the end of each year
 azerp-book-value = Book value
@@ -165,7 +165,7 @@ azerp-checkout-overdue =
 ## The depreciation run
 
 azerp-step = Step { $step } of { $steps }: { $title }
-azerp-nothing-depreciated = No asset is depreciated in { $year }.
+azerp-nothing-depreciated = No assets were depreciated in { $year }.
 azerp-total-year = Total { $year }
 azerp-run-and-post = Run and post
 
@@ -173,8 +173,8 @@ azerp-run-and-post = Run and post
 
 azerp-choose-csv = Choose a CSV file...
 azerp-import-help = A CSV file from a spreadsheet or another asset register: a header row naming the columns, one asset per row (comma, semicolon or tab). A row whose asset number is in the register updates that asset.
-azerp-import-summary = { $file }: { $rows } rows - { $new } new, { $changed } changed, { $left } left out
-azerp-rows-left-out = Rows left out
+azerp-import-summary = { $file }: { $rows } rows — { $new } new, { $changed } changed, { $left } skipped
+azerp-rows-left-out = Skipped rows
 azerp-import-assets =
     { $count ->
         [one] Import 1 asset
@@ -201,18 +201,18 @@ azerp-import-field-disposed = Disposal date
 azerp-import-field-disposal-amount = Disposal amount
 azerp-import-field-book-value = Book value
 azerp-import-field-notes = Notes
-azerp-import-number-twice = Row { $row }: the asset number { $number } is in the file twice; the row is left out.
+azerp-import-number-twice = Row { $row }: duplicate asset number { $number }; row skipped.
 azerp-import-row = Row { $row }: { $problems }
-azerp-import-acquired-not-a-day = the acquisition date "{ $text }" is not a day
+azerp-import-acquired-not-a-day = invalid acquisition date “{ $text }”
 azerp-import-no-acquisition-date = there is no acquisition date
 azerp-import-no-acquisition-cost = there is no acquisition cost
-azerp-import-life-not-years = the useful life "{ $text }" is not a number of years
+azerp-import-life-not-years = useful life “{ $text }” must be a number of years
 azerp-import-no-useful-life = there is no useful life
-azerp-import-unknown-method = the depreciation method "{ $text }" is not one AzERP knows
-azerp-import-rate-not-percent = the declining rate "{ $text }" is not a percentage
-azerp-import-unknown-status = the status "{ $text }" is not one AzERP knows
-azerp-import-interval-not-months = the maintenance interval "{ $text }" is not a number of months
-azerp-import-disposal-not-a-day = the disposal date "{ $text }" is not a day
+azerp-import-unknown-method = unrecognized depreciation method “{ $text }”
+azerp-import-rate-not-percent = declining rate “{ $text }” must be a percentage
+azerp-import-unknown-status = unrecognized status “{ $text }”
+azerp-import-interval-not-months = maintenance interval “{ $text }” must be a number of months
+azerp-import-disposal-not-a-day = invalid disposal date “{ $text }”
 
 ## Problems
 
@@ -224,7 +224,7 @@ azerp-problem-life-at-most = The useful life is at most { $years } years.
 azerp-problem-rate-at-most = The declining-balance rate is at most 100 %.
 azerp-problem-disposal-negative = The disposal amount cannot be negative.
 azerp-problem-disposal-before-acquisition = The disposal date is before the acquisition date.
-azerp-problem-not-an-amount = "{ $text }" is not an amount: { $why }
+azerp-problem-not-an-amount = “{ $text }” is not a valid amount: { $why }
 azerp-amount-two-minus-signs = two minus signs
 azerp-amount-no-digits = no digits
 azerp-amount-only-digits = only digits, one decimal separator and thousands separators
@@ -232,12 +232,12 @@ azerp-amount-two-decimal-separators = two decimal separators
 azerp-amount-more-than-two-decimals = more than two decimals
 azerp-amount-not-grouped-by-three = the thousands are not grouped by three
 azerp-amount-too-large = too large
-azerp-problem-not-a-day = "{ $text }" is not a day
-azerp-problem-not-a-whole-number = "{ $text }" is not a whole number
-azerp-problem-not-a-method = "{ $text }" is not a depreciation method
-azerp-problem-not-a-rate = "{ $text }" is not a rate
-azerp-problem-not-a-status = "{ $text }" is not a status
-azerp-problem-not-a-maintenance-kind = "{ $text }" is not a kind of maintenance
+azerp-problem-not-a-day = “{ $text }” is not a valid date
+azerp-problem-not-a-whole-number = “{ $text }” must be a whole number
+azerp-problem-not-a-method = “{ $text }” is not a valid depreciation method
+azerp-problem-not-a-rate = “{ $text }” is not a valid rate
+azerp-problem-not-a-status = “{ $text }” is not a valid status
+azerp-problem-not-a-maintenance-kind = “{ $text }” is not a valid maintenance type
 azerp-problem-required = { $label } is required.
 azerp-problem-at-least = { $label } must be at least { $min }.
 azerp-problem-at-most = { $label } must be at most { $max }.
@@ -248,7 +248,7 @@ azerp-problem-field-choice = { $label } must be one of the choices.
 
 ## Notices
 
-azerp-no-page = There is no page at { $path }.
+azerp-no-page = No page found at { $path }.
 azerp-form-not-savable = This form cannot be saved yet.
 azerp-record-gone = The record is not there any more.
 azerp-asset-gone = The asset is not there any more.
@@ -273,7 +273,7 @@ azerp-files-unreadable =
     }
 azerp-sample-in = The sample register is loaded: { $count } assets.
 azerp-imported = Imported { $new } new and { $changed } changed assets from { $file }.
-azerp-imported-left-out = Imported { $new } new and { $changed } changed assets from { $file }; { $left } rows left out.
+azerp-imported-left-out = Imported { $new } new and { $changed } changed assets from { $file }; { $left } rows skipped.
 azerp-not-saved = { $key } could not be saved: { $why }
 azerp-file-missing = { $key } does not exist.
 

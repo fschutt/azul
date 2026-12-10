@@ -46,7 +46,7 @@ azsetup-option-path-text = Damit ein Terminal azwriter, azsheets und azslides fi
 azsetup-option-just-me = Nur für mich
 azsetup-option-everyone = Für alle auf diesem Computer
 azsetup-option-everyone-text = Braucht Administratorrechte.
-azsetup-ready-intro = Setup ist bereit, AzOffice auf diesen Computer zu kopieren. Prüfe die Auswahl unten; gehe zurück, um etwas zu ändern.
+azsetup-ready-intro = Das Setup ist bereit, AzOffice auf diesem Computer zu installieren. Prüfe deine Auswahl unten oder geh zurück, um etwas zu ändern.
 azsetup-row-destination = Zielordner
 azsetup-row-components = Komponenten
 azsetup-row-tasks = Zusätzliche Aufgaben
@@ -69,7 +69,7 @@ azsetup-yes = Ja
 azsetup-no = Nein
 azsetup-about-title = Über AzOffice-Setup
 azsetup-version = Version 1.0.0
-azsetup-about-text = Eine Vorführung der Installationsseiten, des Einstellungsdialogs und der Standarddialoge von azul. Es installiert nichts.
+azsetup-about-text = Demo des Installationsassistenten, Einstellungsdialogs und der Standarddialoge von azul (installiert keine Dateien).
 azsetup-copyright = Copyright 2026 die Mitwirkenden von azul
 
 ## Shortcuts
@@ -118,7 +118,7 @@ azsetup-set-zoom = Zoom der Oberfläche
 azsetup-set-gpu = Hardwarebeschleunigung
 azsetup-set-gpu-help = Mit der Grafikkarte zeichnen.
 azsetup-set-telemetry = Nutzungsstatistiken senden
-azsetup-set-telemetry-help = AzOffice sendet nichts; dies ist eine Vorführung.
+azsetup-set-telemetry-help = Demo-Einstellung: AzOffice überträgt keine Telemetrie.
 
 ## The words of azul's wizard pages and settings dialog (their own are English)
 azsetup-license-intro = Bitte lies den folgenden Lizenzvertrag.
@@ -133,7 +133,7 @@ azsetup-license-text =
 
     DIE SOFTWARE WIRD OHNE JEDE AUSDRÜCKLICHE ODER IMPLIZIERTE GARANTIE BEREITGESTELLT, EINSCHLIESSLICH DER GARANTIE ZUR BENUTZUNG FÜR DEN VORGESEHENEN ODER EINEN BESTIMMTEN ZWECK SOWIE JEGLICHER RECHTSVERLETZUNG, JEDOCH NICHT DARAUF BESCHRÄNKT.
 
-    Dies ist eine Vorführung: AzSetup installiert nichts.
+    Hinweis: Dies ist eine Demo – AzSetup installiert keine Software.
 azsetup-destination-field = Zielordner
 azsetup-browse = Durchsuchen …
 azsetup-destination-picker = Zielordner wählen

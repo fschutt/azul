@@ -3,7 +3,7 @@
 
 ## The window
 
-azdashboard-about-summary = Half a million orders in azul's virtualized DataTable - sorted, filtered and edited without blocking the window - and charts of the same data. Part of the Azlin apps, built with azul.
+azdashboard-about-summary = Interactive analytics dashboard rendering 500,000 orders with live sorting, filtering, editing, and linked charts.
 azdashboard-orders = Orders
 azdashboard-orders-count = { $rows } orders
 azdashboard-sorting = Sorting...
@@ -23,7 +23,7 @@ azdashboard-copied-rows =
 
 ## Editing
 
-azdashboard-no-such-order = There is no such order.
+azdashboard-no-such-order = Order not found.
 azdashboard-not-a-date = "{ $text }" is not a date (YYYY-MM-DD).
 azdashboard-priority-one-of = The priority is one of { $choices }.
 azdashboard-quantity-range = The quantity is a whole number from 1 to 999.

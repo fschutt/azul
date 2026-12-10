@@ -2,7 +2,7 @@
 
 ## AzTerm
 
-azterm-about-summary = A terminal: your shell in tabs, xterm keys, 256 and true colours, a scrollback of any length. The terminal engine is alacritty_terminal.
+azterm-about-summary = Tabbed terminal emulator supporting xterm keys, 256 and true colors, and unlimited scrollback, powered by alacritty_terminal.
 azterm-shortcut-tabs = Tabs
 azterm-shortcut-terminal = Terminal
 azterm-new-tab = New tab

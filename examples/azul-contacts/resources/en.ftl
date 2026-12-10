@@ -6,14 +6,14 @@ azcontacts-new = New
 ## What the address book tells you
 
 azcontacts-problem-no-name = A contact needs a name or a company.
-azcontacts-problem-not-email = "{ $value }" is not an email address.
+azcontacts-problem-not-email = “{ $value }” is not a valid email address.
 azcontacts-problem-not-a-date = "{ $value }" is not a date (DD.MM.YYYY, or DD.MM. without a year).
 azcontacts-vcard-no-end = line { $line }: a card without END:VCARD
 azcontacts-vcard-no-begin = line { $line }: END:VCARD without BEGIN
 azcontacts-vcard-read-as-3 = line { $line }: vCard { $version } read as 3.0
 azcontacts-vcard-bad-line = line { $line }: { $why }
 azcontacts-vcard-last-no-end = the last card has no END:VCARD
-azcontacts-load-not-a-file-name = { $file }: not a contact file name
+azcontacts-load-not-a-file-name = { $file }: not a valid contact filename
 azcontacts-load-no-vcard = { $file }: no vCard in the file
 azcontacts-load-many-cards = { $file }: { $count } cards, the first is used
 azcontacts-import-new = { $count } new
@@ -33,7 +33,7 @@ azcontacts-first-name = First name
 azcontacts-last-name = Last name
 azcontacts-field-full-name = Full name
 azcontacts-nickname = Nickname
-azcontacts-field-email = E-mail
+azcontacts-field-email = Email
 azcontacts-field-mobile-phone = Mobile phone
 azcontacts-field-work-phone = Work phone
 azcontacts-field-home-phone = Home phone
@@ -49,7 +49,7 @@ azcontacts-country = Country
 azcontacts-field-web-page = Web page
 azcontacts-notes = Notes
 azcontacts-groups = Groups
-azcontacts-csv-birthday-no-date = Row { $row }: the birthday "{ $value }" is no date; the contact is imported without it.
+azcontacts-csv-birthday-no-date = Row { $row }: birthday “{ $value }” is not a valid date; contact was imported without it.
 azcontacts-import-not-a-file = "{ $path }" is not a file.
 azcontacts-files-not-read = { $count ->
     [one] 1 contact file could not be read fully
@@ -57,12 +57,12 @@ azcontacts-files-not-read = { $count ->
  }
 azcontacts-file-missing = "{ $file }" does not exist.
 azcontacts-import-no-person = No row of the file names a person: map the columns below.
-azcontacts-import-no-vcard = The file holds no vCard.
+azcontacts-import-no-vcard = The file contains no vCard entries.
 azcontacts-import-type-path = Type the path of a .vcf file, or choose one.
 
 ## The window
 
-azcontacts-about-summary = Your contacts as plain vCard files, one per person, with groups, search, import, export and a duplicates finder. Part of the Azlin apps, built with azul.
+azcontacts-about-summary = Manage contacts as local vCard files with groups, search, duplicate detection, and vCard/CSV import and export.
 azcontacts-contacts = Contacts
 azcontacts-new-contact = New contact
 azcontacts-shortcut-edit = Edit the selected contact
@@ -150,7 +150,7 @@ azcontacts-import-one = Import { $name }
 azcontacts-add-to-group = Add to group
 azcontacts-group-optional = Group (optional)
 azcontacts-import = Import
-azcontacts-import-what = vCard 3.0 and 4.0 files with one or many cards, or a CSV file (Outlook's or Google's, its columns mapped to the contact's fields). Nothing is imported before you press Import.
+azcontacts-import-what = Import vCard 3.0/4.0 files or Outlook/Google CSV exports. Preview matches before clicking Import.
 azcontacts-no-duplicates = No possible duplicates
 azcontacts-no-duplicates-detail = No two contacts share a name, an email address or a phone number.
 azcontacts-left = Left
@@ -181,7 +181,7 @@ azcontacts-files-note = Every contact is one vCard file in { $folder }. { $count
     [one] 1 pair marked as not duplicates.
    *[other] { $count } pairs marked as not duplicates.
  }
-azcontacts-nothing-to-export = Nothing to export.
+azcontacts-nothing-to-export = No contacts to export.
 azcontacts-exporting = { $count ->
     [one] Exporting 1 contact to { $path }
    *[other] Exporting { $count } contacts to { $path }
@@ -250,8 +250,8 @@ azcontacts-select-first = Select a contact first.
 azcontacts-no-phone = This contact has no phone number.
 azcontacts-no-email = This contact has no email address.
 azcontacts-link-failed = The link could not be opened.
-azcontacts-nothing-to-print = Nothing to print.
-azcontacts-print-failed = The PDF could not be made.
+azcontacts-nothing-to-print = No contacts to print.
+azcontacts-print-failed = Could not create PDF.
 azcontacts-list-more = { $count ->
     [one] 1 more contact is not listed: search, or pick a group.
    *[other] { $count } more contacts are not listed: search, or pick a group.
@@ -260,10 +260,11 @@ azcontacts-arrive-not-contacts = { $count ->
     [one] { $name } is not a contacts file (.vcf, .vcard or .csv).
    *[other] { $count } files are not contacts files (.vcf, .vcard or .csv), the first is { $name }.
  }
-azcontacts-arrive-left-out = { $count ->
-    [one] 1 more contacts file was left out: one file opens at a time.
-   *[other] { $count } more contacts files were left out: one file opens at a time.
- }
+azcontacts-arrive-left-out =
+    { $count ->
+    [one] 1 additional contacts file was skipped: only one file can open at a time.
+       *[other] { $count } additional contacts files were skipped: only one file can open at a time.
+     }
 azcontacts-remove-phone = Remove this phone number
 azcontacts-remove-email = Remove this email address
 azcontacts-remove-address = Remove this address
@@ -282,6 +283,6 @@ azcontacts-bar-preview = Show or hide the Preview
 azcontacts-bar-sidebar = Show or hide the sidebar
 azcontacts-bar-number = Say the place in the list, 1 for the first.
 azcontacts-bar-sort-word = Sort by first or last.
-azcontacts-bar-unknown = This command does nothing.
+azcontacts-bar-unknown = Unknown command.
 azcontacts-bar-needs-contact = Select a contact first.
 azcontacts-shortcut-bar = Search the contacts, or type / for a command

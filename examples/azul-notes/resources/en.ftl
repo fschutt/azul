@@ -77,7 +77,7 @@ aznotes-library = Library
 aznotes-note-trash = This page is in the Trash.
 aznotes-name-path-notebook-inside = A name, or a path for a section inside a notebook (Work/Ideas).
 aznotes-loading-versions = Loading versions...
-aznotes-no-versions-yet-aznotes = No versions yet: AzNotes keeps one per save, at most every few minutes while you type.
+aznotes-no-versions-yet-aznotes = No saved versions yet. AzNotes creates periodic snapshots automatically while you edit.
 aznotes-changes-from-version-now = Changes from this version to now
 aznotes-no-changes = No changes.
 aznotes-type-1-at-start = Type # , ## , ### , - , 1. , [ ] , > or ``` at the start of a line to make it a heading, a list item, a check item, a quote or a code block.
@@ -91,7 +91,7 @@ aznotes-trash-count = Trash ({ $count })
 aznotes-search = Search pages
 aznotes-arrange-by = Arrange by:
 aznotes-nothing-matches = Nothing matches
-aznotes-nothing-matches-what = No note holds "{ $query }" in { $scope }.
+aznotes-nothing-matches-what = No note contains “{ $query }” in { $scope }.
 aznotes-trash-empty = The Trash is empty
 aznotes-trash-empty-what = Deleted notes wait here.
 aznotes-no-notes = No notes yet
@@ -120,7 +120,7 @@ aznotes-export-markdown = Export as Markdown
 aznotes-export-text = Export as plain text
 aznotes-move-to-trash = Move to Trash
 aznotes-create = Create
-aznotes-link-no-selection = Nothing is selected: the link is added as its own text.
+aznotes-link-no-selection = No text selected; inserting the link URL directly.
 aznotes-link-selection = The selected text links to this address.
 aznotes-open = Open
 aznotes-remove-link = Remove link
@@ -139,7 +139,7 @@ aznotes-every-hour = Every hour
 aznotes-markdown-shortcuts = Markdown shortcuts
 aznotes-files = Files
 aznotes-notes-folder = Notes folder: { $folder }
-aznotes-every-note-file = Every note is a Markdown file, notes/<notebook>/<id>.md, with its title, tags, pin and dates in a front matter; its images sit in notes/<notebook>/<id>/assets/, its versions in notes/.history/<id>/, deleted notes in notes/.trash/. Edit them with any editor: AzNotes reads them again when its window gets the focus.
+aznotes-every-note-file = Notes are stored as Markdown files in notes/<notebook>/<id>.md (images in assets/, history in .history/, deleted notes in .trash/). External edits reload automatically when the window is focused.
 aznotes-about-counts = { $summary } { $notes } notes in { $notebooks } folders, { $pinned } pinned, { $trash } in the Trash.
 aznotes-history-of = History: { $title }
 aznotes-no-text = No text
@@ -175,7 +175,7 @@ aznotes-group-text-size = Text size
 aznotes-group-window = Window
 aznotes-sidebar = Sidebar
 aznotes-page-info = Page info
-aznotes-page-tags = Tags of this page
+aznotes-page-tags = Page tags
 aznotes-page-links = Links on this page
 aznotes-info-edited = Edited
 aznotes-info-created = Created
@@ -213,10 +213,11 @@ aznotes-opened = { $count ->
     [one] 1 page opened
    *[other] { $count } pages opened
  }
-aznotes-open-left-out = { $count ->
-    [one] 1 more file was left out (at most { $limit } at once)
-   *[other] { $count } more files were left out (at most { $limit } at once)
- }
+aznotes-open-left-out =
+    { $count ->
+    [one] 1 additional file was skipped (at most { $limit } can open at once)
+       *[other] { $count } additional files were skipped (at most { $limit } can open at once)
+     }
 aznotes-shared-text = Shared text
 aznotes-share-failed = The share sheet could not be shown: { $why }
 aznotes-new-notebook-inside = New notebook inside
@@ -245,12 +246,12 @@ aznotes-cmd-sort = Sort the pages
 aznotes-cmd-theme = Theme
 aznotes-cmd-mode = Mode
 aznotes-cmd-no-notebook = No notebook has this name.
-aznotes-cmd-no-page = No page has this title.
+aznotes-cmd-no-page = No page with this title.
 aznotes-cmd-no-section = Say all, pinned, trash, a notebook or a #tag.
 aznotes-cmd-heading-level = The level is 1, 2 or 3.
 aznotes-cmd-sort-key = Sort by modified, created or title.
 aznotes-cmd-theme-name = The theme is flat or flora.
 aznotes-cmd-mode-name = The mode is light, dark or system.
-aznotes-cmd-unknown = This command does nothing.
+aznotes-cmd-unknown = Unknown command.
 aznotes-cmd-needs-notebook = Show a notebook first.
 aznotes-cmd-needs-trashed = The page is not in the Trash.

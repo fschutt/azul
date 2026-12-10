@@ -2,7 +2,7 @@
 
 ## The window
 
-azreader-about-summary = Ein E-Reader: EPUB-Bücher, Text- und HTML-Dateien auf umbrechenden Seiten, eine Bibliothek aus Covern, das Inhaltsverzeichnis, Lesezeichen und deine Leseposition, aufbewahrt als Dateien in deinem Datenordner.
+azreader-about-summary = E-Book-Reader für EPUB-, Text- und HTML-Dateien mit umfließenden Seiten, Cover-Bibliothek, Inhaltsverzeichnis, Lesezeichen und gespeicherter Leseposition.
 azreader-category-reading = Lesen
 azreader-library = Bibliothek
 azreader-version = Version { $version }
@@ -67,7 +67,7 @@ azreader-shelf-finished = Gelesen
 azreader-badge-finished = Gelesen
 azreader-badge-new = Neu
 azreader-library-empty = Deine Bibliothek ist leer
-azreader-library-empty-detail = Füge ein EPUB-Buch, eine Text- oder eine HTML-Datei hinzu. Jedes Buch wird in deinem Datenordner aufbewahrt.
+azreader-library-empty-detail = Füge eine EPUB-, Text- oder HTML-Datei hinzu, um zu lesen.
 azreader-search = Titel und Autoren durchsuchen
 azreader-search-library = Die Bibliothek durchsuchen
 azreader-no-book-here = Hier ist kein Buch.
@@ -78,7 +78,7 @@ azreader-books-shown = { $shown } VON { $count } BÜCHERN
 
 azreader-pane-contents = INHALT
 azreader-pane-bookmarks = LESEZEICHEN
-azreader-no-bookmark = Noch kein Lesezeichen. „Seite merken“ (Strg/Cmd+D) merkt sich die Seite, die du liest.
+azreader-no-bookmark = Noch kein Lesezeichen. Drücke Strg/Cmd+D („Seite merken“), um die aktuelle Seite zu speichern.
 azreader-laying-out-pages = Die Seiten werden gesetzt…
 azreader-chapter-of = KAPITEL { $chapter } VON { $count }
 azreader-page-of = SEITE { $page } VON { $count }
@@ -113,8 +113,8 @@ azreader-toggle-controls = Bedienelemente ein- oder ausblenden
 azreader-shelves = Regale
 azreader-this-book = Dieses Buch
 azreader-saved-a-copy = { $name } gespeichert
-azreader-copy-not-saved = Es wurde nichts gespeichert.
-azreader-copy-failed = Die Kopie konnte nicht erstellt werden: { $why }
+azreader-copy-not-saved = Änderungen konnten nicht gespeichert werden.
+azreader-copy-failed = Die Kopie konnte nicht gespeichert werden: { $why }
 azreader-pdf-failed = Das PDF konnte nicht erstellt werden.
 
 ## Settings

@@ -2,7 +2,7 @@
 
 ## AzWriter
 
-azwriter-about-summary = A document editor whose text flows like a Markdown editor (A4 pages are a View option): headings, lists, tables, page breaks, Word import and PDF export. Every document is a Markdown file in your data folder.
+azwriter-about-summary = Flowing rich-text and Markdown document editor with optional A4 page layout, headings, lists, tables, page breaks, Word import, and PDF export. Documents save locally as Markdown files.
 azwriter-shortcut-document = Document
 azwriter-group-editing = Editing
 azwriter-group-window = Window
@@ -59,8 +59,8 @@ azwriter-import-file = Import a file
 azwriter-no-documents = There are no documents yet.
 azwriter-doc-row = { $title }  ({ $words } words)
 azwriter-your-documents = Your documents, in { $folder }
-azwriter-save-what = Documents are saved as Markdown files in your data folder.
-azwriter-export-what = A PDF keeps the A4 layout. Word and Markdown keep the text and its structure. Each is written into your data folder.
+azwriter-save-what = Documents are saved locally as Markdown files.
+azwriter-export-what = PDF exports preserve the A4 layout; Word and Markdown exports keep text and structure. Exported files save to your storage folder.
 azwriter-exports-go-to = Exports go to { $folder }
 azwriter-export-markdown = Export as Markdown
 azwriter-export-word = Export as Word
@@ -116,9 +116,9 @@ azwriter-page-break = Page Break
 azwriter-line = Line
 azwriter-word-count-button = Word count
 azwriter-spelling = Spelling
-azwriter-no-spelling = Spell checking needs a dictionary, which AzWriter does not have yet.
+azwriter-no-spelling = Spell checking is not available yet (no dictionary installed).
 azwriter-new-comment = New comment
-azwriter-no-comments = Comments need the sync kit, which is not part of this version yet.
+azwriter-no-comments = Comments require the sync kit, which is not available in this version yet.
 azwriter-group-views = Views
 azwriter-flow-layout = Flow
 azwriter-page-layout = Page layout
@@ -163,4 +163,4 @@ azwriter-sheet-export-word = Export as Word
 azwriter-sheet-collab-on = Switch collaboration on
 azwriter-sheet-collab-off = Switch collaboration off
 azwriter-search-name = Search the document
-azwriter-word-rewritten = The Word file is written again from the document. What this editor does not show (styles, headers, comments, text boxes) is not in the new file.
+azwriter-word-rewritten = Saving writes a new Word file from the current document. Elements not displayed here (styles, headers, comments, text boxes) are omitted.

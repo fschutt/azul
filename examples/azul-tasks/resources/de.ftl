@@ -99,18 +99,19 @@ aztasks-settings-sounds-what = den Ton des Systems bei einer Erinnerung abspiele
 aztasks-settings-notifications = Benachrichtigungen
 aztasks-settings-notifications-name = Erinnerungen als Benachrichtigungen anzeigen
 aztasks-settings-notifications-what = eine Erinnerung auch als Benachrichtigung des Systems anzeigen
-aztasks-settings-contents = { $lists ->
+aztasks-settings-contents =
+    { $lists ->
     [one] 1 Liste
-   *[other] { $lists } Listen
- }, { $tasks ->
+       *[other] { $lists } Listen
+     }, { $tasks ->
     [one] 1 Aufgabe
-   *[other] { $tasks } Aufgaben
- } ({ $open } offen), { $skipped ->
-    [one] 1 Datei ausgelassen
-   *[other] { $skipped } Dateien ausgelassen
- }
-aztasks-settings-data-folder = Datenordner
-aztasks-settings-data-folder-what = Eine Datei pro Aufgabe: tasks/<Liste>/<Aufgabe>.json, die tasks/<Liste>/list.json einer Liste, ihre Anhänge neben der Aufgabe. Dieselbe Anordnung wie im S3-Bucket, in den die Dateien umziehen können.
+       *[other] { $tasks } Aufgaben
+     } ({ $open } offen), { $skipped ->
+    [one] 1 Datei übersprungen
+       *[other] { $skipped } Dateien übersprungen
+     }
+aztasks-settings-data-folder = Speicherordner
+aztasks-settings-data-folder-what = Speichert jede Aufgabe als JSON-Datei (tasks/<Liste>/<Aufgabe>.json) samt Listen-Metadaten und Anhängen – passend für die Synchronisierung mit S3.
 aztasks-settings-contents-title = Inhalt
 aztasks-settings-import-export = Import und Export
 aztasks-settings-sample = Beispiel
@@ -137,12 +138,12 @@ aztasks-keys-lists-what = Deine ersten drei Listen
 aztasks-keys-note = Cmd ist die Befehlstaste unter macOS und sonst Strg. Einzelne Tasten wirken, solange kein Textfeld den Fokus hat.
 aztasks-about-version = Version { $version }
 aztasks-about-summary = Aufgaben und Erinnerungen: intelligente Listen, Listen in Gruppen, Tags, Schnelleingabe in einfachen Wörtern (Englisch und Deutsch), wiederkehrende Aufgaben, Erinnerungen, Schritte, Notizen und Dateien.
-aztasks-about-data = Datenordner: { $folder }
+aztasks-about-data = Speicherordner: { $folder }
 aztasks-about-notifications = Benachrichtigungen: { $why }
 aztasks-about-no-notifications = Benachrichtigungen: nicht auf diesem System ({ $why })
 aztasks-about-built = Gebaut mit azul. MIT-Lizenz.
 aztasks-import-dialog = Aufgaben aus einer iCalendar-Datei importieren
-aztasks-import-give-file = Gib die zu importierende iCalendar-Datei an, oder suche sie mit „Durchsuchen“.
+aztasks-import-give-file = Gib die zu importierende iCalendar-Datei an oder wähle sie über „Durchsuchen“.
 aztasks-import-reading = { $path } wird gelesen...
 aztasks-exported = { $count ->
     [one] 1 Aufgabe nach { $path } exportiert.
@@ -176,11 +177,11 @@ aztasks-month-this = Dieser Monat
 aztasks-planned-month = Geplanter Monat
 aztasks-more = +{ $count } weitere
 aztasks-board-of = Board { $list }
-aztasks-board-empty-to-do = Hier gibt es nichts zu tun.
+aztasks-board-empty-to-do = Keine Aufgaben unter „Zu erledigen“.
 aztasks-board-empty-doing = Ziehe eine Karte hierher, wenn du sie beginnst.
 aztasks-board-empty-done = Ziehe eine Karte hierher, wenn sie erledigt ist.
-aztasks-board-empty-doing-phone = Nichts begonnen. Halte eine Aufgabe gedrückt und wähle „Beginnen“.
-aztasks-board-empty-done-phone = Noch nichts erledigt.
+aztasks-board-empty-doing-phone = Keine Aufgabe gestartet. Halte eine Aufgabe gedrückt und wähle „Beginnen“.
+aztasks-board-empty-done-phone = Noch keine erledigten Aufgaben.
 aztasks-board-columns = Board-Spalten
 aztasks-month-day-count = { $day }, { $count ->
     [one] 1 Aufgabe
@@ -191,12 +192,12 @@ aztasks-count-tasks = { $count ->
    *[other] { $count } Aufgaben
  }
 aztasks-month-day-none = { $day }, keine Aufgaben
-aztasks-month-nothing-planned = Für diesen Tag ist nichts geplant.
+aztasks-month-nothing-planned = Für diesen Tag sind keine Aufgaben geplant.
 aztasks-month-day-list = Aufgaben des Tages
 aztasks-cmd-start = Beginnen
 aztasks-back-to-todo = Zurück zu „Zu erledigen“
 aztasks-completed-on = Erledigt { $day }
-aztasks-import-no-list = Es gibt keine Liste, in die die Aufgaben importiert werden können: Lege zuerst eine Liste an.
+aztasks-import-no-list = Keine Aufgabenliste für den Import vorhanden; lege zuerst eine Liste an.
 aztasks-deleted-one = „{ $title }“ gelöscht.
 aztasks-deleted-many = { $count } Aufgaben gelöscht.
 aztasks-deleted-list = Die Liste „{ $name }“ wurde gelöscht.
@@ -205,7 +206,7 @@ aztasks-cleared = { $count ->
    *[other] { $count } erledigte Aufgaben entfernt.
  }
 aztasks-sample-added = Beispiellisten und -aufgaben wurden hinzugefügt.
-aztasks-sample-not-added = Der Datenordner hat schon Aufgaben; --sample fügt nichts hinzu.
+aztasks-sample-not-added = Es sind bereits Aufgaben vorhanden; --sample hat keine Beispieldaten hinzugefügt.
 aztasks-notification-due = { $title } (fällig { $due })
 aztasks-reminder = Erinnerung
 aztasks-snooze = 10 Min. schlummern
@@ -259,17 +260,17 @@ aztasks-search-title = Suche: { $query }
 aztasks-quick-add-to = Zu { $list } hinzufügen: „Miete zahlen morgen 9 Uhr #zuhause !hoch“
 aztasks-quick-add = Eine Aufgabe hinzufügen: „Miete zahlen morgen 9 Uhr #zuhause !hoch“
 aztasks-quick-add-to-phone = Zu { $list } hinzufügen
-aztasks-empty-today = Heute nichts fällig
+aztasks-empty-today = Heute keine Aufgaben fällig
 aztasks-empty-today-what = Genieße den Tag, oder füge oben eine Aufgabe hinzu.
-aztasks-empty-upcoming = Nichts in den nächsten 7 Tagen
+aztasks-empty-upcoming = Keine Aufgaben in den nächsten 7 Tagen
 aztasks-empty-upcoming-what = Aufgaben mit einem Fälligkeitsdatum in dieser Woche erscheinen hier.
-aztasks-empty-scheduled = Nichts geplant
+aztasks-empty-scheduled = Keine geplanten Aufgaben
 aztasks-empty-scheduled-what = Gib einer Aufgabe ein Fälligkeitsdatum, um sie hier zu sehen.
 aztasks-empty-flagged = Keine markierten Aufgaben
 aztasks-empty-flagged-what = Markiere eine Aufgabe („!“ in der Schnelleingabe), um sie hier zu behalten.
 aztasks-empty-all = Alles erledigt
 aztasks-empty-all-what = Jede Aufgabe ist erledigt.
-aztasks-empty-completed = Noch nichts erledigt
+aztasks-empty-completed = Noch keine erledigten Aufgaben
 aztasks-empty-completed-what = Erledigte Aufgaben werden hier aufbewahrt.
 aztasks-empty-list = Keine Aufgaben in { $list }
 aztasks-empty-list-what = Füge oben eine hinzu.
@@ -311,7 +312,7 @@ aztasks-remind-me = Erinnere mich
 aztasks-reminds = Erinnert { $when }
 aztasks-remove-file = { $name } entfernen
 aztasks-created-on = Erstellt { $when }
-aztasks-attach-bad-name = „{ $name }“ kann kein Dateiname im Datenordner sein.
+aztasks-attach-bad-name = „{ $name }“ ist kein gültiger Dateiname.
 aztasks-attach-dialog = Eine Datei anhängen
 aztasks-attach-select-first = Wähle eine Aufgabe, an die die gezogenen Dateien angehängt werden.
 
@@ -365,5 +366,5 @@ aztasks-bar-layout-word = Die Ansicht ist list, board oder month.
 aztasks-bar-sort-word = Sortiere nach manual, due, priority, title oder created.
 aztasks-bar-theme-word = Das Thema ist flat oder flora.
 aztasks-bar-mode-word = Der Modus ist light, dark oder system.
-aztasks-bar-unknown = Dieser Befehl tut nichts.
+aztasks-bar-unknown = Unbekannter Befehl.
 aztasks-bar-needs-task = Wähle zuerst eine Aufgabe aus.

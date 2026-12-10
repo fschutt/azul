@@ -2,7 +2,7 @@
 
 ## The window
 
-azpdf-about-summary = A PDF viewer: page thumbnails, the outline, zoom and search. azul reads the PDF and draws every page through its SVG renderer. The recent documents are kept in your data folder.
+azpdf-about-summary = PDF viewer with page thumbnails, outline navigation, zoom, search, and signatures.
 azpdf-opening-empty = Opening…
 azpdf-could-not-open = The PDF could not be opened
 azpdf-no-document = No document open
@@ -92,10 +92,10 @@ azpdf-pages-skipped =
 azpdf-not-opened = { $title } could not be opened
 azpdf-saved = Saved { $name }
 azpdf-not-filled = The form could not be filled: { $why }
-azpdf-sample-not-made = The sample could not be made: { $why }
+azpdf-sample-not-made = Could not create sample PDF: { $why }
 azpdf-recent-not-saved = The recent list could not be saved: { $why }
 azpdf-sample-not-saved = The sample could not be saved: { $why }
 azpdf-pdf-documents = PDF documents
-azpdf-gone = { $title } is no longer there
+azpdf-gone = { $title } is no longer available
 azpdf-reading-text = Reading the pages’ text…
 azpdf-filling-form = Filling in the form…

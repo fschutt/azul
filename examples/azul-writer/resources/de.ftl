@@ -2,7 +2,7 @@
 
 ## AzWriter
 
-azwriter-about-summary = Ein Dokument-Editor, dessen Text wie in einem Markdown-Editor fließt (A4-Seiten sind eine Ansichtsoption): Überschriften, Listen, Tabellen, Seitenumbrüche, Word-Import und PDF-Export. Jedes Dokument ist eine Markdown-Datei in deinem Datenordner.
+azwriter-about-summary = Dokument-Editor mit fließendem Text wie in Markdown und optionaler A4-Seitenansicht: Überschriften, Listen, Tabellen, Seitenumbrüche, Word-Import und PDF-Export. Dokumente werden lokal als Markdown-Dateien gespeichert.
 azwriter-shortcut-document = Dokument
 azwriter-group-editing = Bearbeiten
 azwriter-group-window = Fenster
@@ -59,8 +59,8 @@ azwriter-import-file = Eine Datei importieren
 azwriter-no-documents = Es gibt noch keine Dokumente.
 azwriter-doc-row = { $title }  ({ $words } Wörter)
 azwriter-your-documents = Deine Dokumente, in { $folder }
-azwriter-save-what = Dokumente werden als Markdown-Dateien in deinem Datenordner gespeichert.
-azwriter-export-what = Ein PDF behält das A4-Layout. Word und Markdown behalten den Text und seine Struktur. Jedes wird in deinen Datenordner geschrieben.
+azwriter-save-what = Dokumente werden lokal als Markdown-Dateien gespeichert.
+azwriter-export-what = PDF-Exporte behalten das A4-Layout; Word und Markdown behalten Text und Struktur. Exportierte Dateien landen in deinem Speicherordner.
 azwriter-exports-go-to = Exporte kommen nach { $folder }
 azwriter-export-markdown = Als Markdown exportieren
 azwriter-export-word = Als Word exportieren
@@ -116,7 +116,7 @@ azwriter-page-break = Seitenumbruch
 azwriter-line = Linie
 azwriter-word-count-button = Wörter zählen
 azwriter-spelling = Rechtschreibung
-azwriter-no-spelling = Die Rechtschreibprüfung braucht ein Wörterbuch, das AzWriter noch nicht hat.
+azwriter-no-spelling = Die Rechtschreibprüfung ist noch nicht verfügbar (kein Wörterbuch installiert).
 azwriter-new-comment = Neuer Kommentar
 azwriter-no-comments = Kommentare brauchen das Sync-Kit, das in dieser Version noch nicht enthalten ist.
 azwriter-group-views = Ansichten
@@ -163,4 +163,4 @@ azwriter-sheet-export-word = Als Word exportieren
 azwriter-sheet-collab-on = Zusammenarbeit einschalten
 azwriter-sheet-collab-off = Zusammenarbeit ausschalten
 azwriter-search-name = Im Dokument suchen
-azwriter-word-rewritten = Die Word-Datei wird aus dem Dokument neu geschrieben. Was dieser Editor nicht zeigt (Formatvorlagen, Kopfzeilen, Kommentare, Textfelder), ist nicht in der neuen Datei.
+azwriter-word-rewritten = Beim Speichern wird die Word-Datei aus dem aktuellen Dokument neu erstellt. Elemente, die hier nicht angezeigt werden (Formatvorlagen, Kopfzeilen, Kommentare, Textfelder), fehlen darin.
