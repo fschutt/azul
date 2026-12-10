@@ -762,10 +762,10 @@ pub fn tile_for(page_id: &str) -> Option<String> {
     }
     let tile = match page_id {
         "workspace" | "workspace-apps" | "workspace-faq" => "horns",
-        "storage" | "storage-releases" | "storage-docs" => "flame",
+        "storage" | "storage-releases" | "storage-docs" | "storage-ctl" => "flame",
         "sdk" | "sdk-docs" => "wreath",
-        "ci" => "vine",
-        "pages" => "rauten",
+        "ci" | "ci-ctl" => "vine",
+        "pages" | "pages-proxy" => "rauten",
         _ => return None,
     };
     Some(tile.to_string())

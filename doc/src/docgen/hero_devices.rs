@@ -279,11 +279,11 @@ fn replace_markers(html: &str, start: &str, make: &dyn Fn(&str, &str) -> String)
 
 /// The page with the picture and the closing band in the place of their markers. A marker of a product with no picture, or of a page
 /// with no button, is taken away. `None` for a page without a marker.
-pub fn fill_page(html: &str, heroes: &[Hero], tools: Option<&super::closing_band::Tools>) -> Option<String> {
+pub fn fill_page(html: &str, heroes: &[Hero]) -> Option<String> {
     let with_picture = replace_markers(html, MARKER_START, &|product, _| picture_html(heroes, product));
     let page = with_picture.as_deref().unwrap_or(html);
     let with_band = replace_markers(page, super::closing_band::MARKER_START, &|product, whole| {
-        super::closing_band::band_for(product, whole, tools)
+        super::closing_band::band_for(product, whole)
     });
     with_band.or(with_picture)
 }
@@ -308,12 +308,12 @@ fn html_pages(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Fills the markers of every page of the finished site. Returns the number of pages changed.
-pub fn fill_tree(site_root: &Path, heroes: &[Hero], tools: Option<&super::closing_band::Tools>) -> std::io::Result<usize> {
+pub fn fill_tree(site_root: &Path, heroes: &[Hero]) -> std::io::Result<usize> {
     let pages = html_pages(site_root);
     let mut changed = 0;
     for page in pages {
         let Ok(text) = fs::read_to_string(&page) else { continue };
-        if let Some(filled) = fill_page(&text, heroes, tools) {
+        if let Some(filled) = fill_page(&text, heroes) {
             fs::write(&page, filled)?;
             changed += 1;
         }

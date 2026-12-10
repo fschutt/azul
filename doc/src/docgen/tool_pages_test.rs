@@ -59,6 +59,7 @@ const MINIMAL: &str = r#"
 [[tool]]
 path = "/ci/more"
 product = "ci"
+lights = "ci"
 name = "Thing"
 summary = "A thing. It does one job."
 source = "none"
@@ -68,9 +69,10 @@ use = "Use it."
 fits = "It fits."
 "#;
 
-/// The three server tools, in the order of the menus.
-const SERVER_TOOL_PATHS: [&str; 3] = ["/storage/ctl", "/ci/ctl", "/pages/proxy"];
-const SERVER_TOOL_NAMES: [&str; 3] = ["AzCtl", "AzCI", "AzPageProxy"];
+/// The three tools that have an entry in the menus, under their product: the id of the page of the site map, the product
+/// and the address.
+const MENU_TOOLS: [(&str, &str, &str); 3] =
+    [("storage-ctl", "storage", "/storage/ctl"), ("ci-ctl", "ci", "/ci/ctl"), ("pages-proxy", "pages", "/pages/proxy")];
 
 // ---- the data -------------------------------------------------------------------------------------
 
@@ -113,7 +115,10 @@ fn the_data_is_checked() {
     has(with("A thing. It does one job.", "One. Two. Three."), "one or two sentences");
     has(with("Install it.", &"word ".repeat(300)), "words outside the code");
     has(format!("{MINIMAL}{MINIMAL}"), "is used twice");
-    has(with("product = \"ci\"", "product = \"ci\"\nlights = \"no-such-page\""), "no page of the site map");
+    has(with("lights = \"ci\"", "lights = \"no-such-page\""), "no page of the site map");
+    // a tool page has its entry under its product, or names the page it belongs to: not both and not none
+    has(with("lights = \"ci\"\n", ""), "has its entry under its product");
+    has(with("\"/ci/more\"", "\"/ci/ctl\""), "one of the two");
 }
 
 #[test]
@@ -175,7 +180,9 @@ fn the_page_of_a_tool_lights_the_tab_of_its_product() {
     let m = map();
     for tool in embedded() {
         let html = written(&tool.path);
-        let id = tool.lights.clone().unwrap_or_else(|| m.product(&tool.product).unwrap().home().unwrap().id.clone());
+        let id = tool.lights.clone().unwrap_or_else(|| {
+            m.product(&tool.product).unwrap().pages().find(|p| p.path() == tool.path).expect("its entry").id.clone()
+        });
         let lit = site_nav::orb_product(&m, &id).expect("the page belongs to a product");
         assert_eq!(lit.id, tool.product, "{}", tool.path);
         assert!(
@@ -184,6 +191,13 @@ fn the_page_of_a_tool_lights_the_tab_of_its_product() {
             tool.path,
             lit.name
         );
+        if tool.lights.is_none() {
+            assert!(
+                html.contains(&format!("<li><a href=\"{}\" aria-current=\"page\">", tool.path)),
+                "{}: its own entry in the menu is the current page",
+                tool.path
+            );
+        }
     }
 }
 
@@ -299,34 +313,50 @@ fn the_grey_box_is_the_one_of_the_app_pages_and_of_the_deploy_script() {
 // ---- unlisted ---------------------------------------------------------------------------------------
 
 #[test]
-fn a_tool_page_is_not_in_the_sitemap_the_search_or_the_list_of_apps_and_the_menus_link_only_the_three_server_tools() {
+fn the_three_tools_are_in_the_search_and_in_the_menus_of_their_product_and_not_in_the_sitemap_and_azdrive_is_in_none() {
     let m = map();
     let paths = paths();
     assert_eq!(paths.len(), 4);
     let sitemap = m.sitemap_xml(&[]);
     let search = m.search_json();
     for path in &paths {
+        let listed = MENU_TOOLS.iter().any(|(_, _, href)| href == path);
         assert!(!sitemap.contains(&format!("{path}<")), "{path}: sitemap");
-        assert!(!search.contains(&format!("\"{path}\"")), "{path}: search index");
-        assert!(!m.public_paths().contains(path), "{path}: a page of the site map");
+        assert_eq!(search.contains(&format!("\"{path}\"")), listed, "{path}: search index");
+        assert_eq!(m.public_paths().contains(path), listed, "{path}: a page of the site map");
     }
-    // the tabs, the flyovers and the drawer of every product page: the three server tools, and not azdrive
+    // the tabs, the flyovers and the drawer of every product page: each tool in the flyover of its product, and not azdrive
     for product in &m.products {
         let Some(home) = product.home() else { continue };
-        let nav = format!("{}{}{}", site_nav::tabs_html(&m, &home.id), site_nav::drawer_html(&m, &home.id), site_nav::banner_html(&m, &home.id));
+        let tabs = site_nav::tabs_html(&m, &home.id);
+        let drawer = site_nav::drawer_html(&m, &home.id);
         for path in &paths {
-            assert_eq!(
-                nav.contains(&format!("href=\"{path}\"")),
-                SERVER_TOOL_PATHS.contains(&path.as_str()),
-                "{path}: in the navigation of {}",
-                product.id
-            );
+            let own = MENU_TOOLS.iter().any(|(_, id, href)| *id == product.id && href == path);
+            assert_eq!(flyover_of(&tabs, &product.id).contains(&format!("href=\"{path}\"")), own, "{path}: flyover of {}", product.id);
+            let block = drawer_block_of(&drawer, &product.name);
+            assert_eq!(block.contains(&format!("href=\"{path}\"")), own, "{path}: drawer block of {}", product.id);
         }
     }
     // the list of the apps
     let manifest = crate::dllgen::demo_apps::Manifest::embedded();
     let list = apps::index_html(&m, &manifest, &Default::default());
     assert!(!list.contains("/apps/drive/server"));
+}
+
+/// The flyover of the product `id` in the tabs: from its opening tag to the one of the next.
+fn flyover_of<'a>(tabs: &'a str, id: &str) -> &'a str {
+    let start = tabs.find(&format!("id=\"fly-{id}\"")).unwrap_or_else(|| panic!("no flyover of {id}"));
+    let rest = &tabs[start..];
+    let end = rest[1..].find("id=\"fly-").map_or(rest.len(), |e| e + 1);
+    &rest[..end]
+}
+
+/// The block of the product called `name` in the drawer: from its group to the next one.
+fn drawer_block_of<'a>(drawer: &'a str, name: &str) -> &'a str {
+    let start = drawer.find(&format!("role=\"group\" aria-label=\"{name}\"")).unwrap_or_else(|| panic!("no block of {name}"));
+    let rest = &drawer[start..];
+    let end = rest[1..].find("<div class=\"fl-m\"").map_or(rest.len(), |e| e + 1);
+    &rest[..end]
 }
 
 #[test]
@@ -436,45 +466,53 @@ fn the_deploy_marks_the_missing_files_of_the_azctl_page_and_the_storage_pages_on
     assert!(step.contains("--missing-label \"Not yet available\""), "{step}");
 }
 
-// ---- the server tools in the menus, the footer and the hero ----------------------------------------------
+// ---- the tools in the menus, the footer and the hero ------------------------------------------------------
 
 #[test]
-fn the_server_tools_are_azctl_azci_and_azpageproxy_with_plain_names_and_the_address_of_their_page() {
-    let tools = server_tools();
-    assert_eq!(tools.title, "Server tools");
-    let links: Vec<(&str, &str)> = tools.links.iter().map(|l| (l.name.as_str(), l.href.as_str())).collect();
-    assert_eq!(links, SERVER_TOOL_NAMES.iter().copied().zip(SERVER_TOOL_PATHS.iter().copied()).collect::<Vec<_>>());
-    // the site map the menus are drawn from carries the same links
-    assert_eq!(map().server_tools, tools);
-    // a map from the file alone has none, so a test map has the menus it always had
-    assert!(SiteMap::embedded().server_tools.links.is_empty());
+fn the_three_tools_are_pages_of_their_product_in_the_group_about() {
+    let m = map();
+    for (id, product, href) in MENU_TOOLS {
+        let product = m.product(product).unwrap_or_else(|| panic!("{product}"));
+        let page = product.pages().find(|p| p.id == id).unwrap_or_else(|| panic!("{id}: no page in {}", product.id));
+        assert_eq!(page.href, href, "{id}");
+        assert!(page.noindex && !page.external && !page.planned, "{id}: carries noindex, is no link away");
+        let group = product.groups.iter().find(|g| g.pages.iter().any(|p| p.id == id)).unwrap();
+        assert_eq!(group.title, "About", "{id}");
+        assert_eq!(product_page::tile_for(id), product_page::tile_for(&product.id), "{id}: the band has the pattern of its product");
+    }
+    // no group "Server tools" in the map and none in any menu
+    assert!(m.products.iter().all(|p| p.groups.iter().all(|g| g.title != "Server tools")));
+    for active in ["workspace", "ci", "pages", "storage", "nowhere"] {
+        assert!(!site_nav::tabs_html(&m, active).contains("Server tools"), "{active}: tabs");
+        assert!(!site_nav::drawer_html(&m, active).contains("Server tools"), "{active}: drawer");
+    }
+    // the group of the Workspace has no entry of a tool
+    assert!(m.product("workspace").unwrap().pages().all(|p| !MENU_TOOLS.iter().any(|(id, _, _)| *id == p.id)));
 }
 
 #[test]
-fn every_flyover_and_the_drawer_end_with_the_group_server_tools_with_the_three_links() {
+fn the_flyover_and_the_drawer_of_a_product_link_its_tool_once_after_its_overview() {
     let m = map();
-    let products = m.public_products().len();
-    let group = |class: &str| {
-        let items: String = SERVER_TOOL_PATHS
-            .iter()
-            .zip(SERVER_TOOL_NAMES)
-            .map(|(href, name)| format!("<li><a href=\"{href}\">{name}</a></li>\n"))
-            .collect();
-        format!("<div class=\"{class}\"><p aria-hidden=\"true\">Server tools</p>\n<ul aria-label=\"Server tools\">\n{items}</ul></div>\n")
-    };
-    for active in ["workspace", "ci", "pages", "storage", "nowhere"] {
-        let tabs = site_nav::tabs_html(&m, active);
-        assert_eq!(tabs.matches(&group("fl-fly-group")).count(), products, "{active}: one group in every flyover");
-        // the group is the last one of its flyover
-        assert_eq!(tabs.matches("</ul></div>\n</div>\n</div>\n</li>").count(), products, "{active}");
-        let drawer = site_nav::drawer_html(&m, active);
-        assert_eq!(drawer.matches(&group("fl-m-group")).count(), 1, "{active}: once in the drawer");
-        assert!(drawer.contains("<div class=\"fl-m\" role=\"group\" aria-label=\"Server tools\">"), "{active}");
+    for (_, product, href) in MENU_TOOLS {
+        let name = m.product(product).unwrap().pages().find(|p| p.path() == href).expect("its entry").title.clone();
+        let entry = format!("<li><a href=\"{href}\">{name}</a></li>\n");
+        for active in ["workspace", product, "nowhere"] {
+            let tabs = site_nav::tabs_html(&m, active);
+            let fly = flyover_of(&tabs, product);
+            assert_eq!(fly.matches(&entry).count(), 1, "{href}: once in the flyover ({active})");
+            assert_eq!(tabs.matches(&entry).count(), 1, "{href}: in no other flyover ({active})");
+            let overview = fly.find("<li><a href=\"/").unwrap();
+            assert!(overview < fly.find(&entry).unwrap(), "{href}: after the overview");
+            let drawer = site_nav::drawer_html(&m, active);
+            assert_eq!(drawer.matches(&entry).count(), 1, "{href}: once in the drawer ({active})");
+            let block = drawer_block_of(&drawer, &m.product(product).unwrap().name);
+            assert!(block.contains(&entry), "{href}: in the block of its product ({active})");
+        }
     }
 }
 
 #[test]
-fn the_group_does_not_add_a_tab_and_the_tabs_keep_the_short_labels() {
+fn the_tabs_keep_the_short_labels_and_the_entries_have_one_rule() {
     let m = map();
     let products = m.public_products().len();
     let tabs = site_nav::tabs_html(&m, "ci");
@@ -517,26 +555,28 @@ fn the_footer_has_no_block_of_tools_and_wears_the_pattern_of_the_top_band_from_t
 }
 
 #[test]
-fn every_link_of_the_server_tools_points_at_a_page_the_build_writes() {
+fn every_entry_of_a_tool_in_the_site_map_is_a_page_the_build_writes() {
     let m = map();
     let written_paths: Vec<String> = pages(&m)
         .expect("the pages of the tools")
         .into_iter()
         .map(|(p, _)| format!("/{p}"))
         .collect();
-    for link in &m.server_tools.links {
-        assert!(written_paths.contains(&link.href), "{} -> {}: no such page", link.name, link.href);
-        assert!(paths().contains(&link.href), "{}", link.href);
+    for (_, _, href) in MENU_TOOLS {
+        assert!(written_paths.contains(&href.to_string()), "{href}: no such page");
+        assert!(paths().contains(&href.to_string()), "{href}");
     }
     // the build writes each page at both addresses, and the check of the finished tree finds both
     let dir = tempfile::tempdir().unwrap();
-    for link in &m.server_tools.links {
-        let page = dir.path().join(link.href.trim_matches('/'));
+    for (_, _, href) in MENU_TOOLS {
+        let page = dir.path().join(href.trim_matches('/'));
         std::fs::create_dir_all(&page).unwrap();
         std::fs::write(page.join("index.html"), "").unwrap();
     }
     let problems = m.verify_tree(dir.path());
-    assert!(!problems.iter().any(|p| p.contains("server tool")), "{problems:?}");
+    for (id, _, _) in MENU_TOOLS {
+        assert!(!problems.iter().any(|p| p.contains(&format!("`{id}`"))), "{id}: {problems:?}");
+    }
 }
 
 #[test]
@@ -554,22 +594,4 @@ fn no_page_has_a_line_about_a_server_tool_under_its_title() {
     }
     let css = include_str!("../../templates/flora.css");
     assert!(!css.contains(".hero-tool"), "the rule of the line is gone");
-}
-
-#[test]
-fn the_words_of_the_menus_are_checked_and_a_product_has_at_most_one_tool_in_them() {
-    let menu = |title: &str| format!("[menu]\ntitle = \"{title}\"\n");
-    let listed = MINIMAL.replace("source = \"none\"", "source = \"none\"\nmenu = true");
-    let ok = format!("{}{listed}", menu("Server tools"));
-    assert!(broken(&ok).is_empty(), "{:?}", broken(&ok));
-    let has = |text: String, words: &str| {
-        let problems = broken(&text);
-        assert!(problems.iter().any(|p| p.contains(words)), "{words}: {problems:?}");
-    };
-    has(format!("{}{listed}", menu("The tools of the server side")), "the title is one to three words");
-    has(listed.clone(), "the title is one to three words");
-    let twice = listed.clone() + &listed.replace("/ci/more", "/ci/other").replace("Thing", "Other");
-    has(format!("{}{twice}", menu("Server tools")), "has another tool in the menus");
-    // a file with no tool in the menus needs no words
-    assert!(broken(MINIMAL).is_empty());
 }

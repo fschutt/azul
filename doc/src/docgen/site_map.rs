@@ -46,26 +46,6 @@ pub struct SiteMap {
     /// is in none of them is a hidden demo: its pages are written and found by address only.
     #[serde(default, rename = "app_group")]
     pub app_groups: Vec<AppGroup>,
-    /// The group "Server tools": a link to the page of each server tool, in every flyover, in the
-    /// drawer and in the footer. The words and the links are the data of the tool pages
-    /// (`doc/tool_pages.toml`), so the file of the map does not hold them.
-    #[serde(skip)]
-    pub server_tools: ServerTools,
-}
-
-/// The group "Server tools" of the menus.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ServerTools {
-    /// The title of the group.
-    pub title: String,
-    pub links: Vec<ToolLink>,
-}
-
-/// A link of the group "Server tools": the plain name of the tool and the path of its page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolLink {
-    pub name: String,
-    pub href: String,
 }
 
 /// A group of apps in the flyover of the Workspace, the drawer and the list of apps.
@@ -154,6 +134,9 @@ pub struct Page {
     pub external: bool,
     #[serde(default)]
     pub planned: bool,
+    /// The page carries `noindex`: it is in the menus and the search, and it is not in `sitemap.xml`.
+    #[serde(default)]
+    pub noindex: bool,
 }
 
 impl Page {
@@ -435,6 +418,11 @@ impl SiteMap {
     /// format asks for it.
     pub fn sitemap_xml(&self, extra: &[String]) -> String {
         let mut paths = self.public_paths();
+        for product in &self.products {
+            for page in product.pages().filter(|p| p.noindex) {
+                paths.remove(page.path());
+            }
+        }
         paths.extend(extra.iter().cloned());
         let mut xml = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -537,14 +525,6 @@ impl SiteMap {
                     }
                 }
                 _ => {}
-            }
-        }
-        for link in &self.server_tools.links {
-            if page_file(root, &link.href).is_none() {
-                problems.push(format!(
-                    "the server tool `{}` points to {}, but the build wrote no file for it",
-                    link.name, link.href
-                ));
             }
         }
         for redirect in &self.redirects {

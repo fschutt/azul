@@ -1,9 +1,11 @@
 # The pages of the tools: the programs a person downloads and runs, apart from the apps of the suite.
 #
 # A tool page has the layout of an app page (`/apps/<slug>`): the title, two sentences, a download box for each
-# system, then Install, Use and Where it fits. The pages are not in the sitemap and carry `noindex`. A button of the
+# system, then Install, Use and Where it fits. The pages carry `noindex` and are not in the sitemap. A button of the
 # page of the product leads to them (doc/product_pages.toml, `[[page.button]]`), and the label of that button is
-# `Download <name>`, never a system. The tools with `menu = true` are also in the menus (see [menu]).
+# `Download <name>`, never a system. A tool of the Storage Server, WASM CI or Pages is also a page of its product
+# in doc/site_map.toml (group About), so the menus link it there. The tool of a page of the suite has `lights` and
+# no entry in the menus.
 #
 # `path` is the address. `product` is the product of the site map whose tab the page lights and whose color it
 # takes. `lights` names another page of the site map to light, when the tool belongs to a page of the suite.
@@ -18,15 +20,9 @@
 # has no such text yet: its commands are the ones the page of its product shows. The pages say nothing about
 # dates and nothing about what is planned.
 
-# THE MENUS. A tool with `menu = true` is linked in the group `title` of every flyover and of the drawer. A product
-# has at most one such tool.
-[menu]
-title = "Server tools"
-
 [[tool]]
 path = "/storage/ctl"
 product = "storage"
-menu = true
 name = "AzCtl"
 summary = "AzCtl is the operator app of the Storage Server. It opens as a window, and it runs in the terminal with the same commands."
 source = "storage"
@@ -68,7 +64,6 @@ AzCtl runs the cluster of a [Storage Server](/storage). The [documentation](/sto
 [[tool]]
 path = "/ci/ctl"
 product = "ci"
-menu = true
 name = "AzCI"
 summary = "AzCI is the command line tool of WASM CI. You start a build or a test run in the terminal, and it runs on your own machines."
 source = "none"
@@ -98,7 +93,6 @@ AzCI is the command line of [WASM CI](/ci). That page shows how a run spreads ov
 [[tool]]
 path = "/pages/proxy"
 product = "pages"
-menu = true
 name = "AzPageProxy"
 summary = "AzPageProxy serves a page of yours on your own domain, over HTTPS. It syncs the page from your drive, keeps a copy ready, and answers visitors from that copy."
 source = "none"

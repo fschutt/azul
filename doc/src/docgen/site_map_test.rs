@@ -559,19 +559,21 @@ fn a_missing_page_is_found() {
 }
 
 #[test]
-fn a_server_tool_whose_page_the_build_did_not_write_is_found() {
-    let mut map = small();
-    map.server_tools = ServerTools {
-        title: "Server tools".to_string(),
-        links: vec![ToolLink { name: "AzCtl".to_string(), href: "/storage/ctl".to_string() }],
-    };
+fn a_page_with_noindex_is_in_the_menus_and_the_search_and_not_in_the_sitemap() {
+    let text = SMALL.replace(
+        "[[product.group.page]]\nid = \"alpha-later\"",
+        "[[product.group.page]]\nid = \"alpha-tool\"\ntitle = \"Tool\"\nhref = \"/alpha/tool\"\nnoindex = true\n\n[[product.group.page]]\nid = \"alpha-later\"",
+    );
+    let map = SiteMap::parse(&text).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(map.public_paths().contains("/alpha/tool"));
+    assert!(!map.sitemap_xml(&[]).contains("/alpha/tool"));
+    assert!(map.sitemap_xml(&[]).contains("/alpha/<"), "the other pages stay");
+    assert!(map.search_json().contains("\"/alpha/tool\""));
+    // its file is needed like the file of any public page
     let dir = tree();
     let problems = map.verify_tree(dir.path());
-    assert!(
-        mentions(&problems, "the server tool `AzCtl` points to /storage/ctl, but the build wrote no file for it"),
-        "{problems:?}"
-    );
-    write(dir.path(), "storage/ctl/index.html", "");
+    assert!(mentions(&problems, "`alpha-tool` points to /alpha/tool"), "{problems:?}");
+    write(dir.path(), "alpha/tool/index.html", "");
     assert!(map.verify_tree(dir.path()).is_empty());
 }
 

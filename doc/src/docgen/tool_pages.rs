@@ -2,10 +2,11 @@
 //!
 //! A tool page has the layout of an app page (`docgen::apps`): the title with two sentences and a
 //! `Download` button, a box for each system, then Install, Use and Where it fits. The data is
-//! `doc/tool_pages.toml`. The pages are not in the sitemap and they carry `noindex`. The page of the
-//! product has a button that leads here (`[[page.button]]` in `doc/product_pages.toml`, labelled
-//! `Download <name>`). The tools with `menu = true` are also the group "Server tools" of the flyovers
-//! and the drawer.
+//! `doc/tool_pages.toml`. A tool of the Storage Server, WASM CI or Pages has its entry in the group About of its
+//! product in `doc/site_map.toml`, so the flyover and the drawer link it there. It carries `noindex` and is not in
+//! the sitemap. The tool of a page of the suite has `lights` instead and is found by the button only. The page of
+//! the product has a button that leads here (`[[page.button]]` in `doc/product_pages.toml`, labelled
+//! `Download <name>`).
 //!
 //! The boxes show the real files. The address of a file comes from one function,
 //! [`downloads::release_asset_url`], so the day the downloads go through another host, one place changes.
@@ -28,7 +29,7 @@ use super::{
     app_copy,
     apps::{section, tile_html, unavailable_box_html, NOINDEX, OS_FIRST},
     product_page::{shell_with_head, top_html},
-    site_map::{ServerTools, SiteMap, ToolLink},
+    site_map::SiteMap,
     storage_pages::{downloads, server},
 };
 
@@ -109,58 +110,13 @@ pub struct Tool {
     pub usage: String,
     /// Markdown: where the tool fits, with a link to the page of its product.
     pub fits: String,
-    /// True for a server tool the menus link: the group "Server tools" of the flyovers and the drawer.
-    /// One tool for each product.
-    #[serde(default)]
-    pub menu: bool,
-}
-
-/// The words the menus use for the group of the server tools.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MenuWords {
-    /// The title of the group, in the flyovers and the drawer.
-    pub title: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Content {
-    #[serde(default)]
-    menu: MenuWords,
     #[serde(default, rename = "tool")]
     tools: Vec<Tool>,
-}
-
-/// The data of the tools as the menus read it: no check, because every page asks for it.
-/// [`embedded`] holds the checks, and a test runs them.
-fn read() -> Content {
-    toml::from_str(&crate::live_templates::data("tool_pages.toml", EMBEDDED))
-        .unwrap_or_else(|e| panic!("doc/tool_pages.toml is not readable: {e}"))
-}
-
-/// The group "Server tools" of the menus, from the tools that have `menu = true`, in the order of the data.
-pub fn server_tools() -> ServerTools {
-    let content = read();
-    ServerTools {
-        title: content.menu.title.clone(),
-        links: content
-            .tools
-            .iter()
-            .filter(|t| t.menu)
-            .map(|t| ToolLink { name: t.name.clone(), href: t.path.clone() })
-            .collect(),
-    }
-}
-
-/// The links of the group as a list inside `<ul>` tags, for any band of links.
-pub fn links_html(tools: &ServerTools) -> String {
-    let items: String = tools
-        .links
-        .iter()
-        .map(|l| format!("<li><a href=\"{}\">{}</a></li>\n", esc(&l.href), esc(&l.name)))
-        .collect();
-    format!("<ul>\n{items}</ul>")
 }
 
 /// The tools of the data file (in live mode, the file of the checkout). A test keeps it valid.
@@ -173,8 +129,7 @@ pub fn embedded() -> Vec<Tool> {
 /// Reads and checks the data of the tools against the site map.
 pub fn parse(text: &str) -> Result<Vec<Tool>, Vec<String>> {
     let content: Content = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
-    let mut problems = validate(&content.tools, &super::apps::site_map());
-    problems.extend(validate_menu(&content.menu, &content.tools));
+    let problems = validate(&content.tools, &super::apps::site_map());
     if problems.is_empty() {
         Ok(content.tools)
     } else {
@@ -220,8 +175,14 @@ pub fn validate(tools: &[Tool], map: &SiteMap) -> Vec<String> {
             problems.push(format!("{what}: the path `{path}` is used twice"));
         }
         seen.push(path);
-        if public.contains(path) {
-            problems.push(format!("{what}: `{path}` is a page of the site map, and a tool page is unlisted"));
+        match (public.contains(path), tool.lights.is_some()) {
+            (false, false) => problems.push(format!(
+                "{what}: `{path}` is no page of the site map; a tool page has its entry under its product, or `lights` names the page it belongs to"
+            )),
+            (true, true) => problems.push(format!(
+                "{what}: `{path}` is a page of the site map and has `lights`; one of the two"
+            )),
+            _ => {}
         }
         if map.product(&tool.product).is_none() {
             problems.push(format!("{what}: the product `{}` is not in the site map", tool.product));
@@ -289,30 +250,6 @@ pub fn validate(tools: &[Tool], map: &SiteMap) -> Vec<String> {
                 problems.push(format!("{what}: the copy links only pages of this site, by their path, and holds no HTML"));
             }
         }
-    }
-    problems
-}
-
-/// What can be wrong with the words and the choice of the tools of the menus. `menu` is read from the
-/// same file as the tools.
-pub fn validate_menu(menu: &MenuWords, tools: &[Tool]) -> Vec<String> {
-    let mut problems = Vec::new();
-    let listed: Vec<&Tool> = tools.iter().filter(|t| t.menu).collect();
-    if listed.is_empty() {
-        return problems;
-    }
-    if menu.title.trim().is_empty() || menu.title.split_whitespace().count() > 3 {
-        problems.push("[menu] the title is one to three words".to_string());
-    }
-    let mut products: Vec<&str> = Vec::new();
-    for tool in listed {
-        if products.contains(&tool.product.as_str()) {
-            problems.push(format!(
-                "the tool `{}`: the product `{}` has another tool in the menus; a product has one",
-                tool.name, tool.product
-            ));
-        }
-        products.push(&tool.product);
     }
     problems
 }
@@ -458,7 +395,9 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
     let lights = match &tool.lights {
         Some(id) => id.clone(),
         None => product
-            .home()
+            .pages()
+            .find(|p| p.path() == tool.path)
+            .or_else(|| product.home())
             .map(|p| p.id.clone())
             .ok_or_else(|| format!("the product `{}` has no public page", product.id))?,
     };

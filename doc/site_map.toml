@@ -4,7 +4,8 @@
 # feeds visible text is added only when the owner asks for that text.
 #
 # A product is one tab of the navigation. Its groups and pages fill the flyover under the tab.
-# A page with `planned = true` is listed here but stays out of the navigation, the sitemap and
+# A page with `noindex = true` is in the navigation and the search and carries `noindex` itself, so it is
+# not in the sitemap. A page with `planned = true` is listed here but stays out of the navigation, the sitemap and
 # the search until its file exists. Remove the flag in the commit that adds the page. The site
 # build fails when a planned page exists or when a public page is missing. A product whose pages
 # are all planned is hidden: it has no tab, no flyover, no drawer entry, no page and no entry in
@@ -139,6 +140,12 @@ id = "storage-docs"
 title = "Documentation"
 href = "/storage/docs"
 
+[[product.group.page]]
+id = "storage-ctl"
+title = "Control Plane"
+href = "/storage/ctl"
+noindex = true
+
 # ---------------------------------------------------------------------------------------------
 [[product]]
 id = "sdk"
@@ -178,6 +185,12 @@ id = "ci"
 title = "Overview"
 href = "/ci"
 
+[[product.group.page]]
+id = "ci-ctl"
+title = "Azlin CI"
+href = "/ci/ctl"
+noindex = true
+
 # ---------------------------------------------------------------------------------------------
 # ShareDot Pages is public and planned, like WASM CI: a tab, a flyover, a drawer entry, a page, a line
 # in the sitemap, the search and the sign-up form. Its color is black. A line `planned = true` on its
@@ -197,6 +210,12 @@ title = "About"
 id = "pages"
 title = "Overview"
 href = "/pages"
+
+[[product.group.page]]
+id = "pages-proxy"
+title = "PageProxy"
+href = "/pages/proxy"
+noindex = true
 
 # ---------------------------------------------------------------------------------------------
 # Old addresses. Each one stays alive and forwards to its new home.

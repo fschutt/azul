@@ -6,8 +6,6 @@
 //!
 //! The line is `cta_title` in `doc/page_cta.toml`, one for each product. The buttons are not given again: [`buttons_of`]
 //! takes them from the finished page, from its top band, so the labels and the targets are the same by construction.
-//! Under the buttons stand the plain links of the server tools (AzCtl, AzCI, AzPageProxy), the same list as the footer has: the
-//! caller gives them as [`Tools`], from `tool_pages::server_tools()`.
 //! A page whose top band has no button has no closing band.
 //!
 //! A page asks for the band with the marker [`marker`], a comment at the end of its main part. `hero_devices::fill_tree` runs
@@ -140,46 +138,16 @@ pub fn buttons_of(page: &str) -> Vec<String> {
     out
 }
 
-/// The group of plain links under the buttons: its title, and the list (`<ul>` with one `<li><a>` for each link) as the footer has it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Tools {
-    pub title: String,
-    pub list_html: String,
-}
-
-/// The links of the server tools as the footer lists them: the title of the group and the list of `tool_pages::links_html`. `None` when
-/// no tool has a menu entry.
-pub fn tools() -> Option<Tools> {
-    let group = super::tool_pages::server_tools();
-    if group.links.is_empty() {
-        return None;
-    }
-    let list_html = super::tool_pages::links_html(&group);
-    Some(Tools { title: group.title, list_html })
-}
-
-/// The band: the line, the buttons and the links of the tools. An empty string without a button.
-pub fn band_html(title: &str, buttons: &[String], tools: Option<&Tools>) -> String {
+/// The band: the line and the buttons. An empty string without a button.
+pub fn band_html(title: &str, buttons: &[String]) -> String {
     if buttons.is_empty() {
         return String::new();
     }
-    let tools = tools
-        .filter(|t| !t.list_html.trim().is_empty())
-        .map(|t| {
-            format!(
-                "<nav class=\"cta-band-tools\" aria-label=\"{title}\">\n\
-                 <span class=\"cta-band-tools-label\" aria-hidden=\"true\">{title}</span>\n{list}\n</nav>\n",
-                title = esc(&t.title),
-                list = t.list_html
-            )
-        })
-        .unwrap_or_default();
     format!(
         "<section class=\"cta-band\" aria-labelledby=\"cta-band-heading\">\n\
          <div class=\"container\">\n\
          <h2 id=\"cta-band-heading\">{}</h2>\n\
          <p class=\"cta-band-actions\">{}</p>\n\
-         {tools}\
          </div>\n\
          </section>\n",
         esc(title),
@@ -187,11 +155,11 @@ pub fn band_html(title: &str, buttons: &[String], tools: Option<&Tools>) -> Stri
     )
 }
 
-/// The band of a page of `product`: its line, the buttons of the top band of `page` and the links of the tools. Empty when the
-/// product has no line or the page has no button.
-pub fn band_for(product: &str, page: &str, tools: Option<&Tools>) -> String {
+/// The band of a page of `product`: its line and the buttons of the top band of `page`. Empty when the product has no line or
+/// the page has no button.
+pub fn band_for(product: &str, page: &str) -> String {
     match title_of(product) {
-        Some(title) => band_html(&title, &buttons_of(page), tools),
+        Some(title) => band_html(&title, &buttons_of(page)),
         None => String::new(),
     }
 }

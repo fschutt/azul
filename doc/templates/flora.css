@@ -4497,41 +4497,6 @@ html:has(.ui-hero) .docs-footer::before {
         var(--fl-gem) padding-box,
         var(--fl-rolled) border-box;
 }
-/* the links of the server tools: a plain row under the buttons, the same list as the footer */
-.cta-band-tools {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: center;
-    gap: 6px 20px;
-    margin: 32px 0 0;
-    color: var(--fl-band-soft);
-}
-.cta-band-tools-label {
-    font-family: var(--font-caps);
-    font-size: 15px;
-    font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.06em;
-}
-.cta-band-tools ul {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 4px 20px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-/* the same light link as the links of the top band */
-.cta-band-tools a,
-.cta-band-tools a:visited {
-    color: #DCCFA4;
-    text-decoration: underline;
-    text-decoration-color: rgba(220, 207, 164, 0.5);
-    text-underline-offset: 0.18em;
-}
-.cta-band-tools a:hover { color: #F2ECD6; }
 @media (max-width: 600px) {
     .cta-band { padding: 44px 0 48px; }
     .cta-band h2 { font-size: 22px; margin-bottom: 22px; }
