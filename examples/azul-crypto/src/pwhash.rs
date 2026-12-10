@@ -2,10 +2,22 @@
 //! afford. The cost is stored in the key slot, never hard-coded at a call site, so it can rise.
 //!
 //! The ledger of today's costs (audit 2.5): 256 MiB / 3 / 1 (drive recovery), 256 MiB / 3 / 4
-//! (azlin-keys), 64 MiB / 3 / 1 (vault, release key). One registry: [`KdfCost`] in the slot,
-//! [`password_cost_for`] to choose, [`password_hash`] to derive. A floor applies to NEW slots
-//! ([`Limits::min_new_kdf_memory_kib`]); an old slot below it still opens and is flagged by
-//! [`KdfCost::below_floor`].
+//! (azlin-keys), 64 MiB / 3 / 1 (vault, release key).
+//!
+//! The cost registry is this module:
+//!
+//! * [`KdfCost`] is the cost. A slot stores it, so the cost can rise.
+//! * [`COST_PHONE`] and [`COST_DESKTOP`] are the two costs of today for a new slot.
+//! * [`password_cost_for`] chooses the cost for a new slot from the memory of the weakest device.
+//! * [`check_cost`] checks a cost against the caps of the policy, before any memory is taken.
+//! * [`password_hash`] derives the key. [`password_hash_in`] does the same in a [`KdfMemory`] that
+//!   the caller took and wipes.
+//!
+//! A floor applies to NEW slots ([`Limits::min_new_kdf_memory_kib`]). An old slot below it still
+//! opens and is flagged by [`KdfCost::below_floor`].
+//!
+//! The first user of the registry for a 256-bit recovery code is `azlin-keys`, module
+//! `strong::recovery`. A slot of the drive key (CRYPTO-14) uses the same functions.
 
 use argon2::{Algorithm, Argon2, Block, Params, ParamsBuilder, Version};
 use zeroize::{Zeroize, Zeroizing};
