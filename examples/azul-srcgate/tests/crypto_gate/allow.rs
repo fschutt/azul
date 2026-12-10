@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 109] = [
+pub static ALLOWED: [Allow; 91] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -17,22 +17,7 @@ pub static ALLOWED: [Allow; 109] = [
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:rsa", 1, "CRYPTO-62: class D, final. RFC 9474 fixes blind RSA for the period tokens, and no post-quantum blind signature is standardised."),
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:sha2", 1, "CRYPTO-62: a dev-dependency, final. The tests check the SHA-256 and SHA-384 of the cash codes, the folder blobs and the period token with the crate itself, as an oracle. No shipped code names it."),
     Allow::exactly("examples/azcloud-kit/src/period.rs", "rsa", 1, "CRYPTO-62: class D, final. RFC 9474 fixes blind RSA for the period tokens, and no post-quantum blind signature is standardised. The hashes of the check are the hash role."),
-    Allow::exactly("examples/azlin-creds/Cargo.toml", "dep:blake3", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-creds/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:p256", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:rsa", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:sha2", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-escrow/Cargo.toml", "dep:blake3", 1, "CRYPTO-36: the escrow placeholder; rebuilt on azul-crypto, suite 4 (see its DESIGN.md)"),
-    Allow::exactly("examples/azlin-escrow/Cargo.toml", "dep:chacha20poly1305", 1, "CRYPTO-36: the escrow placeholder; rebuilt on azul-crypto, suite 4 (see its DESIGN.md)"),
-    Allow::exactly("examples/azlin-escrow/Cargo.toml", "dep:curve25519_dalek", 1, "CRYPTO-36: the escrow placeholder; rebuilt on azul-crypto, suite 4 (see its DESIGN.md)"),
-    Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:p256", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:rsa", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:sha2", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-keys/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-30: a test oracle, a dev-dependency that no shipped code names. The tests of sign.rs use it as the independent control for what the role cannot show with fixed bytes: the small-order encodings are weak keys, its permissive verify accepts the forged signatures (so the vectors are real attacks), and y = 2 is not a point. A known-answer byte string cannot make that crate answer those three questions"),
-    Allow::exactly("examples/azlin-linkpass/Cargo.toml", "dep:argon2", 1, "CRYPTO-26: link passwords; move to the pwhash role"),
-    Allow::exactly("examples/azlin-linkpass/Cargo.toml", "dep:blake3", 1, "CRYPTO-26: link passwords; move to the pwhash role"),
     Allow::exactly("examples/azlin-merkle/Cargo.toml", "dep:sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
     Allow::exactly("examples/azlin-merkle/src/hash.rs", "sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
     Allow::exactly("examples/azlin-regbase/Cargo.toml", "dep:blake3", 1, "CRYPTO-40: registry vocabulary and key columns; move to the hash and sign roles"),
@@ -43,9 +28,6 @@ pub static ALLOWED: [Allow; 109] = [
     Allow::exactly("examples/azlin-tlog/src/names.rs", "sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
     Allow::exactly("examples/azlin-tlog/src/note.rs", "ed25519_dalek", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
     Allow::exactly("examples/azlin-tlog/src/record.rs", "sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
-    Allow::exactly("examples/azlin-webauthn/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-39: device keys and WebAuthn; move to the sign and seal_to roles"),
-    Allow::exactly("examples/azlin-webauthn/Cargo.toml", "dep:p256", 1, "CRYPTO-39: device keys and WebAuthn; move to the sign and seal_to roles"),
-    Allow::exactly("examples/azlin-webauthn/Cargo.toml", "dep:sha2", 1, "CRYPTO-39: device keys and WebAuthn; move to the sign and seal_to roles"),
     Allow::exactly("examples/azul-bridge/Cargo.toml", "dep:md_5", 1, "CRYPTO-54: the bridge login uses the digest scheme the protocol names; stays, loopback only"),
     Allow::exactly("examples/azul-bridge/src/digest.rs", "md5", 1, "CRYPTO-54: the bridge login uses the digest scheme the protocol names; stays, loopback only"),
     Allow::exactly("examples/azul-mail-core/Cargo.toml", "dep:rsa", 1, "CRYPTO-52: DKIM signing is fixed by RFC 6376 (RSA); stays, named here"),

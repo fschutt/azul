@@ -1,7 +1,7 @@
 # Escrow after the post-quantum audit (CRYPTO-36)
 
 Status: design. Nothing here is built. The crate in this directory is still the W1-SCAF
-placeholder. The owner answers question Q4 of `crypto_audit_2026-12-09.md` before the build starts.
+placeholder. Its manifest names no primitive crate. It depends on `azul-crypto` only. The owner answers question Q4 of `crypto_audit_2026-12-09.md` before the build starts.
 
 ## 1. What the old design cannot do
 
@@ -131,8 +131,8 @@ guesses which key opens it.
 | Item | Owner | Trigger |
 |---|---|---|
 | Owner answers Q4 (accept the trade) | the owner | before any build |
-| FrodoKEM-1344 in suite 4 of `azul-crypto` | crypto-core | next slice, started |
-| Remove `curve25519-dalek =4.1.3` from this crate's manifest | escrow lane | with the build |
+| FrodoKEM-1344 in suite 4 of `azul-crypto` | crypto-core | done: suite 4 seals and signs |
+| Remove `curve25519-dalek =4.1.3`, `chacha20poly1305` and `blake3` from this crate's manifest | crypto lane | done (CRYPTO-36, the manifest names `azul-crypto` only) |
 | Agent image and attestation policy | release lane | after Q4 |
 | Officer client (share release UI) | AzWorkspace | after the agent exists |
 | CRYPTO-36 row in the audit moves from FINDING to done | crypto-core | when tests 1 to 6 pass |
