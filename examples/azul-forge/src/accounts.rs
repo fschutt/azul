@@ -640,6 +640,16 @@ pub trait Refresher: Send + Sync {
     ///
     /// [`ForgeError::Unauthorized`] when the refresh token is rejected (sign in again).
     fn refresh(&self, grant: &Grant) -> Result<Grant, ForgeError>;
+
+    /// The same for the account `id` (`host:login`). A refresher that needs the host (the OAuth
+    /// client differs per host) overrides this; the default ignores the account.
+    ///
+    /// # Errors
+    ///
+    /// As [`Refresher::refresh`].
+    fn refresh_account(&self, _id: &AccountId, grant: &Grant) -> Result<Grant, ForgeError> {
+        self.refresh(grant)
+    }
 }
 
 fn keyring_error(error: &azul_storage::keyring::KeyringError) -> ForgeError {
@@ -746,7 +756,7 @@ impl GrantStore {
         let renewable = grant.refresh.is_some();
         match (renewable, refresher) {
             (true, Some(refresher)) => {
-                let fresh = refresher.refresh(&grant)?;
+                let fresh = refresher.refresh_account(id, &grant)?;
                 self.keyring
                     .set(&key, &fresh.to_json()?)
                     .map_err(|e| keyring_error(&e))?;
