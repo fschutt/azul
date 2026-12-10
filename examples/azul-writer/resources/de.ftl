@@ -1,4 +1,4 @@
-# AzWriter's words in German (src/l10n.rs): Word's terms, "du".
+# AzWriter's words in German (src/l10n.rs): Word's terms, "Sie".
 
 ## AzWriter
 
@@ -58,18 +58,18 @@ azwriter-new-what = Ein leeres Dokument, oder eine Markdown-, Word- oder OpenDoc
 azwriter-import-file = Eine Datei importieren
 azwriter-no-documents = Es gibt noch keine Dokumente.
 azwriter-doc-row = { $title }  ({ $words } Wörter)
-azwriter-your-documents = Deine Dokumente, in { $folder }
+azwriter-your-documents = Ihre Dokumente, in { $folder }
 azwriter-save-what = Dokumente werden lokal als Markdown-Dateien gespeichert.
-azwriter-export-what = PDF-Exporte behalten das A4-Layout; Word und Markdown behalten Text und Struktur. Exportierte Dateien landen in deinem Speicherordner.
+azwriter-export-what = PDF-Exporte behalten das A4-Layout; Word und Markdown behalten Text und Struktur. Exportierte Dateien landen in Ihrem Speicherordner.
 azwriter-exports-go-to = Exporte kommen nach { $folder }
 azwriter-export-markdown = Als Markdown exportieren
 azwriter-export-word = Als Word exportieren
 azwriter-save-copy-word = Word-Datei speichern...
 azwriter-word-failed = Das Word-Dokument konnte nicht erstellt werden: { $why }
 azwriter-empty = Kein Dokument ist geöffnet
-azwriter-empty-what = Beginne ein leeres Dokument, oder öffne eines über „Datei“.
+azwriter-empty-what = Beginnen Sie ein leeres Dokument, oder öffnen Sie eines über „Datei“.
 azwriter-document = Dokument
-azwriter-placeholder = Schreib los ...
+azwriter-placeholder = Schreiben Sie los ...
 azwriter-status-words = { $count } WÖRTER
 azwriter-status-page = SEITE { $page } VON { $pages }
 azwriter-status-no-document = KEIN DOKUMENT
