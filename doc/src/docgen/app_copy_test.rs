@@ -832,7 +832,7 @@ fn no_app_copy_in_api_json_has_a_planned_item_and_the_meeting_apps_promise_no_re
         let all: String = copy.description.iter().chain(copy.docs.iter()).cloned().collect::<Vec<_>>().join("\n");
         assert!(!all.contains("Call recording") && !all.contains("emailed"), "{package}: {all}");
     }
-    assert!(apps["AzMeet"].docs.iter().any(|l| l.contains("Write notes turns the key sentences of the call into notes.")));
+    assert!(apps["AzMeet"].docs.iter().any(|l| l.contains("generate summary notes afterward with Write notes.")));
 }
 
 /// The part of an app page that holds the points of the description.
