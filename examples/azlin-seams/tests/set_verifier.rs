@@ -8,12 +8,12 @@
 
 use azlin_keys::sign::POINTER_V2;
 use azlin_seams::{
-    sign_set, signing_input, Ed25519Verifier, FakeScheme, SetVerifier, SigAlg, SignatureVerifier,
-    VerifyError, SET_DOMAIN,
+    max_sig_len, sign_set, signing_input, Ed25519Verifier, FakeScheme, SetVerifier, SigAlg,
+    SignatureVerifier, VerifyError, SET_DOMAIN,
 };
 use azul_crypto::limits::Limits;
 use azul_crypto::policy::Policy;
-use azul_crypto::registry::{SUITE_HYBRID_768, SUITE_ROOT_1024, SUITE_STRONG_1024};
+use azul_crypto::registry::{SUITE_CLASSIC, SUITE_HYBRID_768, SUITE_ROOT_1024, SUITE_STRONG_1024};
 use azul_crypto::rng::testing::SeqRng;
 use azul_crypto::sig::{
     self, sig_keygen, sig_public_len, sigset_len, SigRecord, SigSet, SigningKeys, VerifyKeys,
@@ -330,4 +330,25 @@ fn a_verifier_is_usable_behind_the_trait_object() {
         seam.verify(SigAlg::Set(SUITE_STRONG_1024), &public, &preimage(), &set),
         Ok(())
     );
+}
+
+#[test]
+fn the_cap_of_a_signature_comes_from_the_registry() {
+    let cap = max_sig_len();
+    // The longest set of a suite for entries, rounded up to 4 KiB.
+    assert_eq!(cap % 4096, 0);
+    assert_eq!(cap, 8192);
+    assert!(cap >= sigset_len_max());
+    assert!(cap - sigset_len_max() < 4096);
+    // Every suite for entries fits, the set of the root suite does not (it is no entry signature).
+    for suite in [SUITE_CLASSIC, SUITE_HYBRID_768, SUITE_STRONG_1024] {
+        assert!(
+            sigset_len(suite).expect("a signing suite") <= cap,
+            "{suite}"
+        );
+    }
+    assert!(sigset_len(SUITE_ROOT_1024).expect("a signing suite") > cap);
+    // The set that suite 3 makes fits it, with room.
+    let (_, set) = good();
+    assert!(set.len() <= cap);
 }
