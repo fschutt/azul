@@ -1,0 +1,48 @@
+# The allow-list of tests/german_formal_gate.rs: German texts that the gate's word matching reads
+# as informal and that are not. One line each: file | key | word | reason. The word is written as in
+# the text. A line that no hit uses fails the gate: delete it when the text changes.
+#
+# Three kinds of reason:
+#   status      the app says what it is doing, in the first person ("Warte auf ..."): no address
+#   third       a lower-case "ihr" that means "her", "their" or "its" (ihr Text, ihr DNS)
+#   other       the word is a noun, an adjective or a menu name, and says its reason
+
+# status: the app's own state, first person
+examples/azul-companion/resources/de.ftl | pair-waiting | Warte | status: the companion waits for the confirmation on the Mac
+examples/azul-companion/resources/de.ftl | button-state-sending | Sende | status: a button that says the message is being sent
+examples/azul-maps/resources/de.ftl | azmaps-nav-waiting | Warte | status: the app waits for the position
+examples/azul-maps/resources/de.ftl | azmaps-gps-waiting | Warte | status: the app waits for the receiver
+examples/azul-maps/resources/de.ftl | azmaps-import-busy | Importiere | status: the app is importing
+examples/azul-meet/resources/de.ftl | azmeet-direct-dialing | Rufe | status: the app is calling
+examples/azul-review/resources/de.ftl | azreview-note-waiting | Warte | status: the app waits for words
+examples/azul-review/resources/de.ftl | azreview-companion-no-address | Warte | status: the app waits for the network address
+
+# third: ihr = her, their, its
+examples/azul-appkit/resources/de.ftl | kit-office-lost-fields | ihr | third: ihr = the fields' (their shown text stays)
+examples/azul-appkit/resources/de.ftl | kit-office-lost-content-controls | ihr | third: ihr = the form fields' (their text stays)
+examples/azul-appkit/resources/de.ftl | kit-office-lost-masters | ihr | third: ihr = the slide masters' (their look is applied)
+examples/azul-drive/resources/de.ftl | azdrive-contacts-made-what | ihr | third: ihr = the person's (in their AzDrive)
+examples/azul-drive/resources/de.ftl | azdrive-contacts-key-what | ihr | third: ihr = the person's (their AzDrive, their share)
+examples/azul-drive/resources/de.ftl | azdrive-contacts-send-answer | ihr | third: ihr = to the person (send her this answer)
+examples/azul-drive/resources/de.ftl | azdrive-add-checkout-taken-back | ihr | third: ihr = the order's (its drive arrives here)
+examples/azul-drive/resources/de.ftl | azdrive-add-no-sign-in-for | ihr | third: ihr = the source's (its form takes its keys)
+examples/azul-drive/resources/de.ftl | azdrive-pay-taken-back | ihr | third: ihr = the order's (its drive arrives here)
+examples/azul-mail/resources/de.ftl | azmail-notice-outbox-removed | ihr | third: ihr = the mail's (its text stays)
+examples/azul-mail/resources/de.ftl | azmail-print-memo-what | ihr | third: ihr = the message's (its text)
+examples/azul-maps/resources/de.ftl | azmaps-gps-about | ihr | third: ihr = the phones' (their own GPS)
+examples/azul-meet/resources/de.ftl | azmeet-meeting-not-encrypted | ihr | third: ihr = the meeting's (this AzMeet does not join it)
+examples/azul-player/resources/de.ftl | azplayer-setting-look-note | ihr | third: ihr = the apps' (their look)
+examples/azul-workspace/resources/de.ftl | azworkspace-groups-cycle | ihr | third: ihr = the group's (in it)
+examples/azul-workspace/resources/de.ftl | azworkspace-facts-seller-only | ihr | third: ihr = the domain's (its DNS)
+examples/azul-workspace/resources/de.ftl | azworkspace-pages-address-needs-proxy | ihr | third: ihr = the link page's (its share link)
+examples/azul-workspace/resources/de.ftl | azworkspace-pages-vms-intro | ihr | third: ihr = the VM's (on it runs AzPageProxy)
+
+# other: a noun, an adjective or a menu name that is spelled like an imperative
+examples/azul-drive/resources/de.ftl | azdrive-bridge-running | Gehe | other: the macOS Finder menu "Gehe zu" is named so
+examples/azul-password-manager/resources/de.ftl | azpasswordmanager-kinds-note | Sichere | other: adjective, "sichere Notizen" = secure notes
+examples/azul-password-manager/resources/de.ftl | azpasswordmanager-kind-note | Sichere | other: adjective, "Sichere Notiz" = secure note
+examples/azul-password-manager/resources/de.ftl | azpasswordmanager-kind-choice-note | Sichere | other: adjective, "Sichere Notiz" = secure note
+examples/azul-password-manager/resources/de.ftl | azpasswordmanager-edit-note | Sichere | other: adjective, "Sichere Notiz bearbeiten"
+examples/azul-password-manager/resources/de.ftl | azpasswordmanager-count-note | sichere | other: adjective, "1 sichere Notiz"
+examples/azul-workspace/resources/de.ftl | azworkspace-view-reputation | Ruf | other: noun, "Ruf" = reputation
+examples/azul-workspace/resources/de.ftl | azworkspace-rep-title | Ruf | other: noun, "Ruf von { $domain }" = reputation of the domain
