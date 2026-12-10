@@ -686,7 +686,20 @@ def steps(args, logs, out, worker, service, relay, procs, device):
     ra, rb = ada.report(), ben.report()
     m.until("Ada and Ben seeing the phone", lambda: proof.seen_all(ada, ["Ben", PHONE]) and proof.seen_all(ben, ["Ada", PHONE]), deadline, procs, interval=0.5)
     check("phone: the three are in one room", ra.get("room") == seen.get("room") == rb.get("room") and bool(seen.get("room")), seen.get("room"))
-    check("phone: it sees exactly the two peers", len(phone.report().get("peers", [])) == 2, [p["name"] for p in phone.report().get("peers", [])])
+    # a connection that both sides dialled is two entries for a moment (the log says "Ada . connected" twice) and settles to one
+    listed = {"names": []}
+
+    def exactly_two():
+        listed["names"] = sorted(p["name"] for p in phone.report().get("peers", []))
+        return listed["names"] == ["Ada", "Ben"]
+
+    settled_at = time.time()
+    try:
+        m.until("exactly Ada and Ben in the phone's peer list", exactly_two, proof.deadline_in(15), procs, interval=0.5)
+    except Failure:
+        pass
+    metric("phone.peer_list_settled_seconds", round(time.time() - settled_at, 2))
+    check("phone: it sees exactly the two peers (a connection both sides dialled settles to one entry within 15 s)", listed["names"] == ["Ada", "Ben"], listed["names"])
     first_pictures = None
     try:
         m.until("the phone's first pictures of Ada and Ben", lambda: pictures_of(phone, "Ada") > 3 and pictures_of(phone, "Ben") > 3,
