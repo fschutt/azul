@@ -26,6 +26,7 @@ cargo test -p azul-dll --features build-dll \
   --test android_keyring_codes_contract \
   --test android_language_contract \
   --test android_touch_slop_contract \
+  --test android_touch_lift_contract \
   --test android_surface_resize_repaints_in_full_contract \
   --test shells_reach_the_create_callback \
   --test android_build_script_names_its_linker \

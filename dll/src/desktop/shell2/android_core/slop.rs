@@ -115,8 +115,46 @@ impl TapSlop {
     pub fn cancel(&mut self) {
         self.contact = Contact::Free;
     }
+
+    /// Does the lift of the contact at `lift` still owe the pan a move?
+    ///
+    /// `ACTION_UP` is a sample of its own: Android documents its coordinates as "the final release location as
+    /// well as any intermediate points since the last down or move event". A finger that rests when it lifts
+    /// reports the place of its last move, but a swipe that is injected (`adb shell input swipe`, an accessibility
+    /// gesture) sends the moves its loop had time for and then the lift at the END of the path: on a phone whose app
+    /// takes a second a frame that is one move, or none, and the rest of the path is in the lift only.
+    ///
+    /// `last` is where the pan was fed to (`None`: no pan tracks this finger). The answer is `true` when the lift
+    /// is more than [`LIFT_EPSILON_DP`] away from there and is not a tap: a contact that never left the slop
+    /// stays a tap, a lift beyond the slop is itself the move that starts the pan.
+    #[must_use]
+    pub fn lift_owes_a_move(&self, lift: (f32, f32), last: Option<(f32, f32)>) -> bool {
+        let Some(last) = last else {
+            return false;
+        };
+        let (dx, dy) = (lift.0 - last.0, lift.1 - last.1);
+        let away = (dx * dx + dy * dy).sqrt();
+        // not `away <= EPSILON`: a NaN position is no move
+        if away.is_nan() || away <= LIFT_EPSILON_DP {
+            return false;
+        }
+        match self.contact {
+            Contact::Candidate { down, slop } => {
+                let (ex, ey) = (lift.0 - down.0, lift.1 - down.1);
+                (ex * ex + ey * ey).sqrt() > slop
+            }
+            Contact::Pan | Contact::Free => true,
+        }
+    }
 }
+
+/// A lift that far from where the pan was last fed (dp) is a sample the pan has not seen.
+pub const LIFT_EPSILON_DP: f32 = 0.5;
 
 #[cfg(test)]
 #[path = "slop_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "slop_lift_test.rs"]
+mod lift_tests;

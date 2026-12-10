@@ -2333,6 +2333,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         touch_points: Vec<azul_core::window::TouchPoint>,
         /// Input device ID (`MotionEvent.getDeviceId()`) for `MouseState::pointer_device_id`.
         device_id: u64,
+        /// The lift of this update was looked at for a sample the pan has not seen (`slop::TapSlop::lift_owes_a_move`).
+        lift_sampled: bool,
     }
     let mut motion_updates: Vec<MotionUpdate> = Vec::new();
     // `(KeyAction, Option<VirtualKeyCode>, evdev scan_code, is_repeat)`; IME keys pass `scan_code = 0`
@@ -2463,6 +2465,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                         positions,
                         touch_points,
                         device_id: u64::from(m.device_id().unsigned_abs()),
+                        lift_sampled: false,
                     });
                 }
             }
@@ -2491,7 +2494,36 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         pen_updates.len(),
     );
 
-    for update in motion_updates {
+    let mut motion_updates: std::collections::VecDeque<MotionUpdate> = motion_updates.into();
+    while let Some(update) = motion_updates.pop_front() {
+        // The lift is a sample of its own (`ACTION_UP` carries "the final release location"): a swipe injected by a tool, or one
+        // whose moves the app was too slow to take, ends at the END of its path and only the lift says so. The pan is fed that last
+        // stretch as one more move before the lift (QA: `adb shell input swipe` moved the page 3 dp for a path of 366 dp).
+        if matches!(update.action, MotionAction::Up | MotionAction::PointerUp)
+            && !update.lift_sampled
+            && window.pan_pointer_id == Some(update.action_pointer_id)
+        {
+            let lift = update
+                .positions
+                .iter()
+                .find(|(id, _)| *id == update.action_pointer_id)
+                .map(|(_, p)| (p.x, p.y));
+            let last = window.touch_pan_last.map(|p| (p.x, p.y));
+            if lift.is_some_and(|lift| window.tap.lift_owes_a_move(lift, last)) {
+                let sample = MotionUpdate {
+                    action: MotionAction::Move,
+                    first_pos: update.first_pos,
+                    action_pointer_id: -1,
+                    positions: update.positions.clone(),
+                    touch_points: update.touch_points.clone(),
+                    device_id: update.device_id,
+                    lift_sampled: true,
+                };
+                motion_updates.push_front(MotionUpdate { lift_sampled: true, ..update });
+                motion_updates.push_front(sample);
+                continue;
+            }
+        }
         // Snapshot previous state — required by the state-diffing event system.
         window.snapshot_window_state_baseline("android.drain_input.motion");
 
