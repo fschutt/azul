@@ -106,3 +106,23 @@ fn the_layout_group_is_built_from_the_same_environment() {
         azul_layout::settings::LayoutSettings::default()
     );
 }
+
+/// The windows of a running app are screens: they draw the optical sizes of a variable face at
+/// the steps. What `from_lookup` gives is for a host that is not a screen.
+#[test]
+fn the_settings_of_a_running_app_quantize_the_optical_size_and_the_environment_can_turn_it_off() {
+    let plain = AppSettings::from_lookup(&NoEnv);
+    assert!(!plain.layout.text.quantize_optical_size, "a tool and a test keep the exact size");
+
+    let screens = plain.clone().for_screens(&NoEnv);
+    assert!(screens.layout.text.quantize_optical_size);
+    // nothing else of the settings moved
+    let mut expected = plain.clone();
+    expected.layout.text.quantize_optical_size = true;
+    assert_eq!(screens, expected);
+
+    let off = MapEnv::new().with("AZ_OPTICAL_SIZE_STEPS", "0");
+    let screens = AppSettings::from_lookup(&off).for_screens(&off);
+    assert!(!screens.layout.text.quantize_optical_size, "AZ_OPTICAL_SIZE_STEPS=0");
+    assert_eq!(screens, AppSettings::from_lookup(&NoEnv).for_screens(&off));
+}

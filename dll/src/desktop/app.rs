@@ -333,7 +333,9 @@ impl App {
 
         // Read process environment once and propagate via AppShared; lower crates do not read env vars.
         let env = crate::env::ProcessEnv::new();
-        let settings = AppSettings::from_lookup(&env);
+        // The windows of this app are screens: they draw a variable face at the steps of its optical
+        // sizes, not at every size (`AZ_OPTICAL_SIZE_STEPS=0` turns that off).
+        let settings = AppSettings::from_lookup(&env).for_screens(&env);
         // Per-App startup timeline (disabled unless AZ_STARTUP is enabled); starts from env read timing.
         let startup = Arc::new(
             StartupTimeline::for_process(settings.shell.startup_timeline, began, entered_wall)

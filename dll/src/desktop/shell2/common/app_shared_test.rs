@@ -194,3 +194,30 @@ fn a_seeded_window_holds_the_layout_settings_of_its_app() {
     assert!(!other_window.settings.e2e.record_baselines);
     assert!(other_window.display_list_options.patching);
 }
+
+/// A window of a running app draws a variable face at the steps of its optical sizes: the setting
+/// reaches the font manager the text is resolved by and the shaping cache. A window of a test app
+/// and the copy of a window that lays out pages do not.
+#[test]
+fn a_window_of_a_running_app_quantizes_the_optical_size_and_its_pages_do_not() {
+    use azul_css::env::NoEnv;
+
+    let config = AppConfig::default();
+    let screen = AppShared::with_settings(&config, AppSettings::default().for_screens(&NoEnv));
+    let mut window = LayoutWindow::new(rust_fontconfig::FcFontCache::default()).expect("a window");
+    screen.seed_window(&mut window, &config);
+    assert!(window.settings.text.quantize_optical_size);
+    assert!(window.font_manager.settings.quantize_optical_size, "the font manager resolves by it");
+    assert!(window.text_cache.settings().quantize_optical_size, "so does the shaping cache");
+
+    let pages = window.font_manager.clone_shared_for_pages();
+    assert!(!pages.settings.quantize_optical_size, "the pages of the window are exact");
+    assert!(
+        window.font_manager.settings.quantize_optical_size,
+        "and the window is left as it was"
+    );
+
+    let mut tested = LayoutWindow::new(rust_fontconfig::FcFontCache::default()).expect("a window");
+    AppShared::new(&config).seed_window(&mut tested, &config);
+    assert!(!tested.font_manager.settings.quantize_optical_size, "a test app keeps the exact size");
+}
