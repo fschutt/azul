@@ -1149,6 +1149,19 @@ mod a_run_of_text_with_some_glyphs_changed {
         let damage = damage_of(old, new);
         assert!(touches(&damage, rect(52.0, 28.0, 16.0, 12.0)), "{damage:?}");
     }
+
+    /// A run pushed out of its clip (a `text-indent` of 1e10 px) paints nothing: only the place
+    /// it left is damaged, not the box that clips it. The same holds for the way back.
+    #[test]
+    fn a_run_pushed_out_of_its_clip_damages_the_place_it_left_and_no_more() {
+        let there = run(20.0, &[1, 2, 3, 4, 5]);
+        let gone = run(1.0e10, &[1, 2, 3, 4, 5]);
+        for (old, new) in [(there.clone(), gone.clone()), (gone, there)] {
+            let damage = damage_of(old, new);
+            assert!(covers(&damage, rect(20.0, 28.0, 80.0, 12.0)), "{damage:?}");
+            assert!(damage.iter().all(|d| d.size.height < 40.0 && d.size.width < 200.0), "{damage:?}");
+        }
+    }
 }
 
 mod a_scrollbar_whose_thumb_changed {
@@ -1421,5 +1434,132 @@ mod a_z_index_that_swapped_fills {
         let (a, b) = (rect(20.0, 20.0, 150.0, 100.0), rect(80.0, 60.0, 150.0, 100.0));
         let damage = damage_of(&stack(&[(a, BLUE), (b, RED)]), &stack(&[(a, GREEN), (b, RED)]));
         assert!(touches(&damage, rect(20.0, 20.0, 40.0, 30.0)), "{damage:?}");
+    }
+}
+
+mod a_changed_window_told_apart_by_what_is_painted {
+    use azul_core::{resources::TransformKey, transform::ComputedTransform3D};
+    use azul_css::props::basic::color::ColorU;
+
+    use super::*;
+    use crate::solver3::display_list::{BorderRadius, DisplayList, DisplayListItem, WindowLogicalRect};
+
+    const WHITE: ColorU = ColorU { r: 255, g: 255, b: 255, a: 255 };
+    const RED: ColorU = ColorU { r: 255, g: 0, b: 0, a: 255 };
+    const BLUE: ColorU = ColorU { r: 221, g: 238, b: 255, a: 255 };
+    const DARK: ColorU = ColorU { r: 60, g: 60, b: 60, a: 255 };
+
+    fn fill(r: LogicalRect, color: ColorU) -> DisplayListItem {
+        DisplayListItem::Rect {
+            bounds: WindowLogicalRect(r),
+            color,
+            border_radius: BorderRadius::default(),
+        }
+    }
+
+    fn list(items: Vec<DisplayListItem>) -> DisplayList {
+        DisplayList { items, ..Default::default() }
+    }
+
+    fn damage_of(old: &DisplayList, new: &DisplayList, frame: Option<LogicalSize>) -> Vec<LogicalRect> {
+        let at_rest = ScrollOffsetMap::new();
+        compute_display_list_damage_live(
+            old,
+            new,
+            &at_rest,
+            &at_rest,
+            None,
+            FrameValues { frame, ..FrameValues::default() },
+        )
+        .expect("a bounded patch")
+        .0
+    }
+
+    fn touches(damage: &[LogicalRect], r: LogicalRect) -> bool {
+        damage.iter().any(|d| {
+            d.origin.x < r.origin.x + r.size.width
+                && r.origin.x < d.origin.x + d.size.width
+                && d.origin.y < r.origin.y + r.size.height
+                && r.origin.y < d.origin.y + d.size.height
+        })
+    }
+
+    fn rows() -> Vec<DisplayListItem> {
+        (0..3).map(|i| fill(rect(0.0, 32.0 * i as f32, 282.0, 32.0), BLUE)).collect()
+    }
+
+    /// A window of 300 x 200 that shrinks to 60 x 40 shows the top left of what it showed, behind a
+    /// scroll frame of its own and with a bar down its right edge. The page paints its white again,
+    /// in another size and another frame, over the same white and under the same rows: only the bar
+    /// is another picture.
+    #[test]
+    fn a_page_repainted_in_its_new_frame_is_the_same_picture_but_for_the_bar() {
+        let mut old = vec![fill(rect(0.0, 0.0, 300.0, 200.0), WHITE)];
+        old.extend(rows());
+        let mut new = vec![
+            fill(rect(0.0, 0.0, 60.0, 40.0), WHITE),
+            DisplayListItem::PushScrollFrame {
+                clip_bounds: WindowLogicalRect(rect(0.0, 0.0, 60.0, 40.0)),
+                content_size: LogicalSize { width: 60.0, height: 200.0 },
+                scroll_id: 1,
+            },
+            fill(rect(0.0, 0.0, 60.0, 200.0), WHITE),
+        ];
+        new.extend(rows());
+        new.push(DisplayListItem::PopScrollFrame);
+        new.push(fill(rect(48.0, 0.0, 12.0, 40.0), DARK));
+        let damage = damage_of(&list(old), &list(new), Some(LogicalSize { width: 60.0, height: 40.0 }));
+        assert!(touches(&damage, rect(50.0, 10.0, 5.0, 5.0)), "the bar: {damage:?}");
+        assert!(!touches(&damage, rect(0.0, 0.0, 40.0, 40.0)), "the page: {damage:?}");
+    }
+
+    /// A fill moved by a frame that only translates: where the frame took it from and where it put
+    /// it are the pixels that changed, not the part of the fill that stayed under itself.
+    #[test]
+    fn a_fill_moved_by_a_translation_is_damaged_at_its_two_ends() {
+        let page = fill(rect(0.0, 0.0, 400.0, 300.0), WHITE);
+        let red = fill(rect(0.0, 0.0, 400.0, 300.0), RED);
+        let mut matrix = ComputedTransform3D::IDENTITY;
+        matrix.m[3][0] = 20.0;
+        let new = list(vec![
+            page.clone(),
+            DisplayListItem::PushReferenceFrame {
+                transform_key: TransformKey { id: 3 },
+                initial_transform: matrix,
+                bounds: WindowLogicalRect(rect(0.0, 0.0, 400.0, 300.0)),
+            },
+            red.clone(),
+            DisplayListItem::PopReferenceFrame,
+        ]);
+        let damage = damage_of(
+            &list(vec![page, red]),
+            &new,
+            Some(LogicalSize { width: 400.0, height: 300.0 }),
+        );
+        assert!(touches(&damage, rect(0.0, 100.0, 20.0, 10.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(30.0, 100.0, 300.0, 100.0)), "{damage:?}");
+    }
+
+    /// A fill of the colour the page is, put under items that stay the same, changes nothing.
+    #[test]
+    fn a_fill_under_the_same_items_in_the_colour_of_what_was_there_changes_nothing() {
+        let page = fill(rect(0.0, 0.0, 400.0, 300.0), WHITE);
+        let red = fill(rect(10.0, 10.0, 100.0, 100.0), RED);
+        let old = list(vec![page.clone(), red.clone()]);
+        let new = list(vec![page.clone(), fill(rect(0.0, 0.0, 400.0, 300.0), WHITE), red]);
+        assert!(damage_of(&old, &new, None).is_empty());
+    }
+
+    /// A fill that lets what is under it show does: the page is another colour there.
+    #[test]
+    fn a_translucent_fill_put_under_an_item_is_damaged_where_it_lies() {
+        let page = fill(rect(0.0, 0.0, 400.0, 300.0), WHITE);
+        let red = fill(rect(10.0, 10.0, 100.0, 100.0), RED);
+        let veil = fill(rect(200.0, 0.0, 100.0, 100.0), ColorU { r: 0, g: 0, b: 255, a: 80 });
+        let old = list(vec![page.clone(), red.clone()]);
+        let new = list(vec![page, veil, red]);
+        let damage = damage_of(&old, &new, None);
+        assert!(touches(&damage, rect(220.0, 20.0, 10.0, 10.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(20.0, 20.0, 50.0, 50.0)), "{damage:?}");
     }
 }

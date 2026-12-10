@@ -3081,16 +3081,7 @@ fn gpu_value_damage_of(
                     let mut pieces = rect_minus(was, is);
                     pieces.extend(rect_minus(is, was));
                     for piece in pieces {
-                        let piece = LogicalRect {
-                            origin: LogicalPosition {
-                                x: piece.origin.x - reach,
-                                y: piece.origin.y - reach,
-                            },
-                            size: LogicalSize {
-                                width: piece.size.width + 2.0 * reach,
-                                height: piece.size.height + 2.0 * reach,
-                            },
-                        };
+                        let piece = grown_thumb_piece(piece, was, is, reach);
                         both(&mut out, moved_by(piece, scrolled), &frames_old, &frames_new);
                     }
                 }
@@ -5648,7 +5639,7 @@ fn match_the_window(
     values: FrameValues<'_>,
     old_offsets: &ScrollOffsetMap,
     new_offsets: &ScrollOffsetMap,
-) -> Option<(Vec<WindowItem>, Vec<WindowItem>)> {
+) -> Option<(Vec<WindowItem>, Vec<WindowItem>, Vec<Option<usize>>)> {
     use crate::solver3::display_list::scope_of;
     use std::hash::{Hash, Hasher};
 
@@ -5780,8 +5771,7 @@ fn match_the_window(
                     None => {
                         let drawn_from_itself = !matches!(
                             item,
-                            DisplayListItem::VirtualView { .. }
-                                | DisplayListItem::VirtualViewPlaceholder { .. }
+                            DisplayListItem::VirtualViewPlaceholder { .. }
                                 | DisplayListItem::WebView { .. }
                                 | DisplayListItem::HitTestArea { .. }
                                 | DisplayListItem::TextLayout { .. }
@@ -5877,6 +5867,36 @@ fn match_the_window(
     for (i_end, j_end) in boundaries {
         let mut from = after_new;
         for i in after_old..i_end {
+            // A scroll bar whose thumb alone changed lies in the same place in the order as the
+            // one it was: only what the two thumbs do not share changes.
+            if let (DisplayListItem::ScrollBarStyled { info: old_info }, Some(context)) =
+                (&o[prefix + i], old_keys[i].context)
+            {
+                let end = (from + FILL_LOOKAHEAD).min(j_end);
+                for j in from..end {
+                    let DisplayListItem::ScrollBarStyled { info: new_info } = &n[prefix + j] else {
+                        continue;
+                    };
+                    if new_items[j] != WindowItem::Own || new_keys[j].context != Some(context) {
+                        continue;
+                    }
+                    let Some(mut pieces) =
+                        thumb_difference(old_info, new_info, values, old_keys[i].scroll, new_keys[j].scroll)
+                    else {
+                        continue;
+                    };
+                    // As the old list's own coordinates, like the pieces of a fill.
+                    for piece in &mut pieces {
+                        piece.origin.x += old_keys[i].scroll.0;
+                        piece.origin.y += old_keys[i].scroll.1;
+                    }
+                    old_items[i] = WindowItem::Pieces(pieces);
+                    new_items[j] = WindowItem::Matched;
+                    from = j + 1;
+                    break;
+                }
+                continue;
+            }
             let (Some(context), Some(shown_old), Some(oc)) =
                 (old_keys[i].context, old_keys[i].region, square_fill(&o[prefix + i]))
             else {
@@ -5915,7 +5935,7 @@ fn match_the_window(
         eprintln!(
             "[dldiff] window old {wo} new {wn}: {matched} matched, {paired} fills paired"
         );
-        if wo.max(wn) <= 60 {
+        if wo.max(wn) <= 200 {
             let text = |items: &[DisplayListItem], handled: &[WindowItem]| {
                 items
                     .iter()
@@ -5942,7 +5962,287 @@ fn match_the_window(
             );
         }
     }
-    Some((old_items, new_items))
+    Some((old_items, new_items, partner))
+}
+
+/// What an item of a changed window paints, as [`pixel_model_damage`] reads it.
+#[derive(Debug, Clone, PartialEq)]
+enum PixelPaint {
+    /// A square fill of one opaque colour: what was under it in its region is gone.
+    Cover(ColorU),
+    /// A square fill that lets what is under it show.
+    Over(ColorU),
+    /// Anything else that paints. Two ops of one number are the same item in both lists (an
+    /// item and its partner); an item that has no partner has a number of its own.
+    Item(u64),
+}
+
+/// One item of a changed window, where it shows.
+#[derive(Debug, Clone)]
+struct PixelOp {
+    region: LogicalRect,
+    paint: PixelPaint,
+}
+
+/// The most items of one window the pixel model looks at, and the most cells it tells apart.
+const PIXEL_MODEL_MAX_OPS: usize = 256;
+const PIXEL_MODEL_MAX_CELLS: usize = 20_000;
+/// The most rects of candidate damage the model is asked about.
+const PIXEL_MODEL_MAX_CANDIDATES: usize = 1024;
+
+/// What the items of `list` up to the end of its changed window `window` paint inside `focus`,
+/// in the order they are painted, where they show in the frame: cut to the clips and the scroll
+/// frames around them, moved by the scroll frames and the reference frames that only translate.
+/// `None` when something the model does not read is open or in the list: a rounded clip, a mask,
+/// an opacity or a filter, a frame that is more than a translation, a view of another list.
+///
+/// An item before the window is the same item in both lists and has the number `at << 2 | 2` in
+/// both. `pair_of[i]` is the number of the partner of the window's item `i` (an item the other
+/// list has the same of, where it is); an item without one gets a number of its own, `own_tag`
+/// apart from the other list's.
+fn pixel_ops(
+    list: &DisplayList,
+    window: core::ops::Range<usize>,
+    offsets: &ScrollOffsetMap,
+    matrix_of: &dyn Fn(usize, azul_core::transform::ComputedTransform3D) -> azul_core::transform::ComputedTransform3D,
+    pair_of: &[Option<u64>],
+    own_tag: u64,
+    frame: Option<LogicalRect>,
+    focus: LogicalRect,
+) -> Option<Vec<PixelOp>> {
+    #[derive(Clone, Copy)]
+    struct Scope {
+        scroll: (f32, f32),
+        clip: Option<LogicalRect>,
+    }
+    let shifted = |r: LogicalRect, by: (f32, f32)| LogicalRect {
+        origin: LogicalPosition { x: r.origin.x - by.0, y: r.origin.y - by.1 },
+        size: r.size,
+    };
+    let cut = |r: LogicalRect, clip: Option<LogicalRect>| clip.map_or(r, |c| intersect_logical_rects(r, c));
+    let mut open = vec![Scope { scroll: (0.0, 0.0), clip: None }];
+    let mut ops = Vec::new();
+    for (at, item) in list.items.iter().enumerate().take(window.end) {
+        let top = *open.last()?;
+        match item {
+            DisplayListItem::PushClip { bounds, border_radius } => {
+                if !border_radius.is_zero() {
+                    return None;
+                }
+                let clip = cut(shifted(*bounds.inner(), top.scroll), top.clip);
+                open.push(Scope { clip: Some(clip), ..top });
+                continue;
+            }
+            DisplayListItem::PushScrollFrame { clip_bounds, scroll_id, .. } => {
+                let clip = cut(shifted(*clip_bounds.inner(), top.scroll), top.clip);
+                let by = offsets.get(scroll_id).copied().unwrap_or((0.0, 0.0));
+                open.push(Scope { scroll: (top.scroll.0 + by.0, top.scroll.1 + by.1), clip: Some(clip) });
+                continue;
+            }
+            DisplayListItem::PushReferenceFrame { transform_key, initial_transform, .. } => {
+                let m = matrix_of(transform_key.id, *initial_transform);
+                if !is_a_translation(&m.m) {
+                    return None;
+                }
+                // The frame draws what is inside it moved by (tx, ty): the content is shown as
+                // if the page had scrolled by the negative of it.
+                open.push(Scope { scroll: (top.scroll.0 - m.m[3][0], top.scroll.1 - m.m[3][1]), ..top });
+                continue;
+            }
+            DisplayListItem::PushStackingContext { .. } => {
+                open.push(top);
+                continue;
+            }
+            DisplayListItem::PopClip
+            | DisplayListItem::PopScrollFrame
+            | DisplayListItem::PopReferenceFrame
+            | DisplayListItem::PopStackingContext => {
+                if open.len() > 1 {
+                    open.pop();
+                }
+                continue;
+            }
+            DisplayListItem::PushOpacity { .. }
+            | DisplayListItem::PushFilter { .. }
+            | DisplayListItem::PushBackdropFilter { .. }
+            | DisplayListItem::PushImageMaskClip { .. }
+            | DisplayListItem::PushTextShadow { .. }
+            | DisplayListItem::VirtualViewPlaceholder { .. }
+            | DisplayListItem::WebView { .. } => return None,
+            // A view that is the same in both lists shows what its own list says, which is
+            // damaged by [`compute_virtual_view_damage`]; one that is not is of another list.
+            DisplayListItem::VirtualView { .. }
+                if at >= window.start
+                    && pair_of.get(at - window.start).copied().flatten().is_none() =>
+            {
+                return None;
+            }
+            DisplayListItem::HitTestArea { .. } | DisplayListItem::TextLayout { .. } => continue,
+            _ => {}
+        }
+        let Some(visual) = list.visual_bounds_of(at) else { continue };
+        let mut shown = cut(shifted(visual, top.scroll), top.clip);
+        if let Some(frame) = frame {
+            shown = intersect_logical_rects(shown, frame);
+        }
+        if !(shown.size.width > 0.0 && shown.size.height > 0.0) {
+            continue;
+        }
+        // What lies beside the place that is asked about does not paint in it.
+        let near = intersect_logical_rects(
+            shown,
+            LogicalRect {
+                origin: LogicalPosition { x: focus.origin.x - 2.0, y: focus.origin.y - 2.0 },
+                size: LogicalSize { width: focus.size.width + 4.0, height: focus.size.height + 4.0 },
+            },
+        );
+        if !(near.size.width > 0.0 && near.size.height > 0.0) {
+            continue;
+        }
+        let paint = match item {
+            DisplayListItem::Rect { color, border_radius, .. }
+                if border_radius.is_zero() && list.color_binding(at).is_none() =>
+            {
+                match color.a {
+                    0 => continue,
+                    255 => PixelPaint::Cover(*color),
+                    _ => PixelPaint::Over(*color),
+                }
+            }
+            _ => {
+                // The fringe of anti-aliased ink is a pixel outside the region it is bounded by.
+                shown = LogicalRect {
+                    origin: LogicalPosition { x: shown.origin.x - 1.0, y: shown.origin.y - 1.0 },
+                    size: LogicalSize { width: shown.size.width + 2.0, height: shown.size.height + 2.0 },
+                };
+                let id = if at < window.start {
+                    ((at as u64) << 2) | 2
+                } else {
+                    pair_of
+                        .get(at - window.start)
+                        .copied()
+                        .flatten()
+                        .unwrap_or((((at - window.start) as u64) << 2) | own_tag)
+                };
+                PixelPaint::Item(id)
+            }
+        };
+        ops.push(PixelOp { region: shown, paint });
+        if ops.len() > PIXEL_MODEL_MAX_OPS {
+            return None;
+        }
+    }
+    Some(ops)
+}
+
+/// The paints that make up the pixels of the point `at`: what covers it, from the last opaque
+/// fill on.
+fn pixel_stack(ops: &[PixelOp], at: (f32, f32)) -> Vec<&PixelPaint> {
+    let mut stack = Vec::new();
+    for op in ops {
+        let region = op.region;
+        if at.0 >= region.origin.x
+            && at.0 < region.origin.x + region.size.width
+            && at.1 >= region.origin.y
+            && at.1 < region.origin.y + region.size.height
+        {
+            if matches!(op.paint, PixelPaint::Cover(_)) {
+                stack.clear();
+            }
+            stack.push(&op.paint);
+        }
+    }
+    stack
+}
+
+/// What of `candidates` (what the items of two changed windows damage, by their bounds) is painted
+/// by another stack of paints in the new window than in the old.
+///
+/// A pixel is what its items paint, in order, from the last opaque fill that covers it: two lists
+/// in which the items over a point are the same ones, the fills the same colours, paint the same
+/// pixel there however the items between them were cut, moved or numbered. A page that shrank
+/// repaints its white background in a size of its own and a scroll frame of its own, over the
+/// same white and under the same items: nothing changed but what lies where only one of the lists
+/// has an item. The plane is cut at the edges of every item into cells, and a cell that no
+/// candidate touches is not looked at.
+///
+/// `None` when there are too many items or too many cells to tell them apart.
+fn pixel_model_damage(
+    candidates: &[LogicalRect],
+    old_ops: &[PixelOp],
+    new_ops: &[PixelOp],
+) -> Option<Vec<LogicalRect>> {
+    if candidates.len() > PIXEL_MODEL_MAX_CANDIDATES {
+        return None;
+    }
+    let bbox = candidates.iter().copied().reduce(union_rects)?;
+    let (bx0, by0) = (bbox.origin.x, bbox.origin.y);
+    let (bx1, by1) = (bx0 + bbox.size.width, by0 + bbox.size.height);
+    if !(bx0.is_finite() && by0.is_finite() && bx1.is_finite() && by1.is_finite()) {
+        return None;
+    }
+    let mut xs = vec![bx0, bx1];
+    let mut ys = vec![by0, by1];
+    for region in candidates.iter().chain(old_ops.iter().chain(new_ops.iter()).map(|op| &op.region)) {
+        for edge in [region.origin.x, region.origin.x + region.size.width] {
+            if edge > bx0 && edge < bx1 {
+                xs.push(edge);
+            }
+        }
+        for edge in [region.origin.y, region.origin.y + region.size.height] {
+            if edge > by0 && edge < by1 {
+                ys.push(edge);
+            }
+        }
+    }
+    xs.sort_by(f32::total_cmp);
+    ys.sort_by(f32::total_cmp);
+    xs.dedup();
+    ys.dedup();
+    // A box of no width or no height has no cells: no claim is made about it.
+    if xs.len() < 2 || ys.len() < 2 || (xs.len() - 1).saturating_mul(ys.len() - 1) > PIXEL_MODEL_MAX_CELLS {
+        return None;
+    }
+    let touches = |cell: &LogicalRect, candidate: &LogicalRect| {
+        cell.origin.x < candidate.origin.x + candidate.size.width
+            && candidate.origin.x < cell.origin.x + cell.size.width
+            && cell.origin.y < candidate.origin.y + candidate.size.height
+            && candidate.origin.y < cell.origin.y + cell.size.height
+    };
+    let mut changed = Vec::new();
+    for row in ys.windows(2) {
+        // The cells of a row that differ one after the other are one rect.
+        let mut run: Option<(f32, f32)> = None;
+        for column in xs.windows(2) {
+            let cell = LogicalRect {
+                origin: LogicalPosition { x: column[0], y: row[0] },
+                size: LogicalSize { width: column[1] - column[0], height: row[1] - row[0] },
+            };
+            let differs = candidates.iter().any(|candidate| touches(&cell, candidate)) && {
+                let at = (column[0] + 0.5 * cell.size.width, row[0] + 0.5 * cell.size.height);
+                pixel_stack(old_ops, at) != pixel_stack(new_ops, at)
+            };
+            match (differs, run) {
+                (true, None) => run = Some((column[0], column[1])),
+                (true, Some((from, _))) => run = Some((from, column[1])),
+                (false, Some((from, to))) => {
+                    changed.push(LogicalRect {
+                        origin: LogicalPosition { x: from, y: row[0] },
+                        size: LogicalSize { width: to - from, height: row[1] - row[0] },
+                    });
+                    run = None;
+                }
+                (false, None) => {}
+            }
+        }
+        if let Some((from, to)) = run {
+            changed.push(LogicalRect {
+                origin: LogicalPosition { x: from, y: row[0] },
+                size: LogicalSize { width: to - from, height: row[1] - row[0] },
+            });
+        }
+    }
+    Some(changed)
 }
 
 /// Opens a clip of `bounds` (as the items around it are placed, under the scroll offset `acc`):
@@ -6262,7 +6562,7 @@ fn windowed_structural_damage(
     let refine = values.switches.dl_diff_refine;
     let matched = if refine && !bisect_off("match") { match_the_window(old, new, prefix, suffix, values, old_offsets, new_offsets) } else { None };
     let (old_handling, new_handling) = match &matched {
-        Some((a, b)) => (Some(a.as_slice()), Some(b.as_slice())),
+        Some((a, b, _)) => (Some(a.as_slice()), Some(b.as_slice())),
         None => (None, None),
     };
 
@@ -6494,6 +6794,38 @@ fn windowed_structural_damage(
         // changed structure somewhere — be conservative rather than claim
         // "no damage".
         return diff_bailed(values, "the changed window holds only pushes and pops");
+    }
+    // What the items of the windows damage by their bounds, told apart by what is painted there.
+    if let (true, Some((_, _, partner))) = (refine && !bisect_off("cells"), &matched) {
+        let (wo, wn) = (o.len() - suffix - prefix, n.len() - suffix - prefix);
+        let mut old_pair: Vec<Option<u64>> = vec![None; wo];
+        let mut new_pair: Vec<Option<u64>> = vec![None; wn];
+        for (i, p) in partner.iter().enumerate() {
+            if let Some(j) = p {
+                old_pair[i] = Some((i as u64) << 2);
+                new_pair[*j] = Some((i as u64) << 2);
+            }
+        }
+        let frame = values.frame.map(|size| LogicalRect { origin: LogicalPosition { x: 0.0, y: 0.0 }, size });
+        let focus = damage.iter().copied().reduce(union_rects).unwrap_or(LogicalRect {
+            origin: LogicalPosition { x: 0.0, y: 0.0 },
+            size: LogicalSize { width: 0.0, height: 0.0 },
+        });
+        let ops = (
+            pixel_ops(old, prefix..o.len() - suffix, old_offsets, &|key, built| values.old_matrix(key, built), &old_pair, 1, frame, focus),
+            pixel_ops(new, prefix..n.len() - suffix, new_offsets, &|key, built| values.new_matrix(key, built), &new_pair, 3, frame, focus),
+        );
+        if let (Some(old_ops), Some(new_ops)) = ops {
+            if let Some(tight) = pixel_model_damage(&damage, &old_ops, &new_ops) {
+                if values.switches.blit_debug {
+                    eprintln!("[dldiff] pixel model: {} candidate rect(s) -> {} rect(s)", damage.len(), tight.len());
+                }
+                damage = tight;
+                if damage.is_empty() {
+                    return Some(damage);
+                }
+            }
+        }
     }
     cut_to_the_frame(&mut damage, values);
     coalesce_damage_rects(&mut damage);
@@ -7319,55 +7651,8 @@ fn compute_display_list_damage_impl(
                     DisplayListItem::ScrollBarStyled { info: new_info },
                 ) = (old_item, new_item)
                 {
-                    let mut thumb_alone = (**old_info).clone();
-                    thumb_alone.thumb_bounds = new_info.thumb_bounds;
-                    thumb_alone.thumb_initial_transform = new_info.thumb_initial_transform;
-                    if thumb_alone == **new_info {
-                        // The thumb is painted at its bounds moved by its live matrix, or by
-                        // the one the list was built with (`raster.rs`, the thumb arm).
-                        let painted = |info: &crate::solver3::display_list::ScrollbarDrawInfo,
-                                       matrix: azul_core::transform::ComputedTransform3D,
-                                       acc: (f32, f32)| {
-                            let t = info.thumb_bounds.inner();
-                            LogicalRect {
-                                origin: LogicalPosition {
-                                    x: t.origin.x + matrix.m[3][0] - acc.0,
-                                    y: t.origin.y + matrix.m[3][1] - acc.1,
-                                },
-                                size: t.size,
-                            }
-                        };
-                        let old_matrix = old_info.thumb_transform_key.map_or(
-                            old_info.thumb_initial_transform,
-                            |key| values.old_matrix(key.id, old_info.thumb_initial_transform),
-                        );
-                        let new_matrix = new_info.thumb_transform_key.map_or(
-                            new_info.thumb_initial_transform,
-                            |key| values.new_matrix(key.id, new_info.thumb_initial_transform),
-                        );
-                        // What the two thumbs do not share, with the corner arcs and the
-                        // fringe of the edge that moved: a thumb that grew or shrank by a few
-                        // pixels changes its end, not the length of it.
-                        let (was, is) = (
-                            painted(old_info, old_matrix, acc_old),
-                            painted(new_info, new_matrix, acc_new),
-                        );
-                        let radii = radii_of(&new_info.thumb_border_radius);
-                        let reach = radii.iter().fold(0.0f32, |most, r| most.max(r.0).max(r.1)) + 2.0;
-                        let mut pieces = rect_minus(was, is);
-                        pieces.extend(rect_minus(is, was));
-                        for piece in pieces {
-                            damage.push(LogicalRect {
-                                origin: LogicalPosition {
-                                    x: piece.origin.x - reach,
-                                    y: piece.origin.y - reach,
-                                },
-                                size: LogicalSize {
-                                    width: piece.size.width + 2.0 * reach,
-                                    height: piece.size.height + 2.0 * reach,
-                                },
-                            });
-                        }
+                    if let Some(pieces) = thumb_difference(old_info, new_info, values, acc_old, acc_new) {
+                        damage.extend(pieces);
                         continue;
                     }
                 }
@@ -7576,6 +7861,67 @@ fn compute_display_list_damage_impl(
     cut_to_the_frame(&mut damage, values);
     coalesce_damage_rects(&mut damage);
     Some((damage, moved_union))
+}
+
+/// What of two scroll bars that differ in their thumb alone (it grew, shrank or moved with the
+/// content) paints another picture: the thumb where it was and where it is, with the corner arcs
+/// and the fringe of the edge that moved. The track and the buttons are the same pixels, and the
+/// repaint of a thumb's rect draws the bar under it. In window coordinates, `acc_old` and `acc_new`
+/// being what scrolls the bar in each list; `None` when the bars differ in more than the thumb.
+fn thumb_difference(
+    old_info: &crate::solver3::display_list::ScrollbarDrawInfo,
+    new_info: &crate::solver3::display_list::ScrollbarDrawInfo,
+    values: FrameValues<'_>,
+    acc_old: (f32, f32),
+    acc_new: (f32, f32),
+) -> Option<Vec<LogicalRect>> {
+    let mut thumb_alone = old_info.clone();
+    thumb_alone.thumb_bounds = new_info.thumb_bounds;
+    thumb_alone.thumb_initial_transform = new_info.thumb_initial_transform;
+    if thumb_alone != *new_info {
+        return None;
+    }
+    // The thumb is painted at its bounds moved by its live matrix, or by the one the list was
+    // built with (`raster.rs`, the thumb arm).
+    let painted = |info: &crate::solver3::display_list::ScrollbarDrawInfo,
+                   matrix: azul_core::transform::ComputedTransform3D,
+                   acc: (f32, f32)| {
+        let t = info.thumb_bounds.inner();
+        LogicalRect {
+            origin: LogicalPosition {
+                x: t.origin.x + matrix.m[3][0] - acc.0,
+                y: t.origin.y + matrix.m[3][1] - acc.1,
+            },
+            size: t.size,
+        }
+    };
+    let old_matrix = old_info
+        .thumb_transform_key
+        .map_or(old_info.thumb_initial_transform, |key| values.old_matrix(key.id, old_info.thumb_initial_transform));
+    let new_matrix = new_info
+        .thumb_transform_key
+        .map_or(new_info.thumb_initial_transform, |key| values.new_matrix(key.id, new_info.thumb_initial_transform));
+    // A thumb that grew or shrank by a few pixels changes its end, not the length of it.
+    let (was, is) = (painted(old_info, old_matrix, acc_old), painted(new_info, new_matrix, acc_new));
+    let reach = radii_of(&new_info.thumb_border_radius).iter().fold(0.0f32, |most, r| most.max(r.0).max(r.1)) + 2.0;
+    let mut pieces = rect_minus(was, is);
+    pieces.extend(rect_minus(is, was));
+    Some(pieces.into_iter().map(|piece| grown_thumb_piece(piece, was, is, reach)).collect())
+}
+
+/// A strip of what two thumbs do not share, grown for the pixels around it that change too. Along
+/// an axis the strip is a cut of, the arc of a corner ends `reach` from the edge that moved, and
+/// the fringe of the edge itself is part of it. Across, where the strip spans the whole thumb,
+/// its edges are the thumb's own and only their fringe of a pixel is.
+fn grown_thumb_piece(piece: LogicalRect, was: LogicalRect, is: LogicalRect, reach: f32) -> LogicalRect {
+    let cut_across_x = piece.size.width + 0.01 < was.size.width.max(is.size.width);
+    let cut_across_y = piece.size.height + 0.01 < was.size.height.max(is.size.height);
+    let gx = if cut_across_x { reach } else { 1.0 };
+    let gy = if cut_across_y { reach } else { 1.0 };
+    LogicalRect {
+        origin: LogicalPosition { x: piece.origin.x - gx, y: piece.origin.y - gy },
+        size: LogicalSize { width: piece.size.width + 2.0 * gx, height: piece.size.height + 2.0 * gy },
+    }
 }
 
 /// Is `m` a move in the plane and nothing else: the identity, or only a translation?

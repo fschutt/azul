@@ -3971,6 +3971,12 @@ impl Runner {
                     scroll_state::{ScrollInputDevice, ScrollInputSource},
                 };
                 let now = self.now();
+                // What is under the pointer is read now, as the shells do on every wheel event:
+                // the layout may have changed under a pointer that did not move (a tab switched, a
+                // panel hidden), and the hit test from the last motion would name the old box.
+                if let Some(pos) = self.window_state.mouse_state.cursor_position.get_position() {
+                    self.update_hit_test_at(pos);
+                }
                 let lw = &mut self.layout_window;
                 let recorded = lw.scroll_manager.record_scroll_from_hit_test(
                     *delta_x,

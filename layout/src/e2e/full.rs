@@ -15349,6 +15349,22 @@ pub(crate) fn e2e_reset_composition_trace(callback_info: &azul_layout::callbacks
     scratch(callback_info).composition_trace = Some(CompositionTrace::default());
 }
 
+/// Whether `sample` is where a scroll starts, `prev` being the sample before it (`None`: the first).
+///
+/// A scroll starts when an offset moves, or when an animation that is going to move one begins: a
+/// smooth scroll is registered a step before its first tick moves anything, and the scroll is no
+/// less started in that step than in the next.
+#[cfg(feature = "std")]
+fn scroll_has_started(prev: Option<&CompositionSample>, sample: &CompositionSample) -> bool {
+    match prev {
+        Some(prev) => {
+            sample.scroll_offset_sum != prev.scroll_offset_sum
+                || (sample.scroll_animating && !prev.scroll_animating)
+        }
+        None => sample.scroll_offset_sum != 0 || sample.scroll_animating,
+    }
+}
+
 /// Sample the manager state and fold it into the stage trace. Called by the step
 /// loop in `resume_e2e_continuation` before each step, so the sample observes the
 /// PREVIOUS step's effects after the shell serviced them.
@@ -15456,20 +15472,11 @@ fn e2e_record_composition_sample(
     if sample.damage_full {
         entered.push("damage_full");
     }
-    match trace.prev.as_ref() {
-        Some(prev) => {
-            if sample.selection_span > prev.selection_span {
-                entered.push("selection_grew");
-            }
-            if sample.scroll_offset_sum != prev.scroll_offset_sum {
-                entered.push("scroll_started");
-            }
-        }
-        None => {
-            if sample.scroll_offset_sum != 0 {
-                entered.push("scroll_started");
-            }
-        }
+    if trace.prev.as_ref().is_some_and(|prev| sample.selection_span > prev.selection_span) {
+        entered.push("selection_grew");
+    }
+    if scroll_has_started(trace.prev.as_ref(), &sample) {
+        entered.push("scroll_started");
     }
     for name in entered {
         trace.entered.entry(name.to_string()).or_insert(step_index);
@@ -15537,6 +15544,19 @@ mod composition_trace_tests {
         assert!(!is_text_selection_drag(true, true, true), "a scrollbar thumb is held");
         assert!(!is_text_selection_drag(false, false, true), "the button is up");
         assert!(!is_text_selection_drag(true, false, false), "a caret alone is no drag");
+    }
+
+    #[test]
+    fn a_scroll_starts_with_the_offset_that_moves_or_the_animation_that_begins() {
+        let still = CompositionSample::default();
+        let gliding = CompositionSample { scroll_animating: true, ..CompositionSample::default() };
+        let moved = CompositionSample { scroll_offset_sum: 400, ..CompositionSample::default() };
+        assert!(!scroll_has_started(Some(&still), &still));
+        assert!(scroll_has_started(Some(&still), &moved));
+        assert!(scroll_has_started(Some(&still), &gliding), "a smooth scroll is registered before it moves");
+        assert!(!scroll_has_started(Some(&gliding), &gliding), "an animation that goes on does not start again");
+        assert!(scroll_has_started(None, &gliding));
+        assert!(!scroll_has_started(None, &still));
     }
 
     #[test]

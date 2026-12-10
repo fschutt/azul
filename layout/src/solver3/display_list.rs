@@ -1041,7 +1041,8 @@ impl DisplayList {
                 origin: LogicalPosition { x: x0, y: y0 },
                 size: LogicalSize { width: x1 - x0, height: y1 - y0 },
             };
-            return Some(intersect_or(ink, *clip_rect.inner()));
+            // Ink the run's clip does not reach is never painted: no pixels, no damage.
+            return intersect_rects(ink, *clip_rect.inner());
         }
         item.visual_bounds()
     }
@@ -2953,11 +2954,6 @@ fn intersect_rects(a: LogicalRect, b: LogicalRect) -> Option<LogicalRect> {
     })
 }
 
-/// [`intersect_rects`], or `b` itself when the two share no area.
-fn intersect_or(a: LogicalRect, b: LogicalRect) -> LogicalRect {
-    intersect_rects(a, b).unwrap_or(b)
-}
-
 impl DisplayListItem {
     /// Compare two display list items for visual equality (same appearance when rendered).
     /// Used by damage computation to detect content changes within the same bounds.
@@ -3572,7 +3568,9 @@ impl DisplayListItem {
                         height: (max_y - min_y) + em * 2.25,
                     },
                 };
-                Some(intersect_or(ink, clip))
+                // A run whose ink lies wholly outside its clip paints nothing (a huge
+                // `text-indent`, a run scrolled out of its box): no pixels, no damage.
+                intersect_rects(ink, clip)
             }
             Self::BoxShadow { bounds, shadow, .. } => {
                 let b = *bounds.inner();
