@@ -95,9 +95,12 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         if ours {
             out.handle = Some(handle);
             out.id = Some(node_id.to_string());
-            out.words = direct::words_line(direct::safety_words(&me, node_id));
+            // The words of version 2 now; the words of version 1 beside them until the callee
+            // answers and says which it shows.
+            out.words = direct::words_for(&me, node_id, direct::SAFETY_V2);
+            out.words_v1 = direct::words_for(&me, node_id, direct::SAFETY_V1);
             println!("AZMEET_DIRECT_RINGING {}", out.words);
-            send(s, handle, &DirectMsg::Hello { name, ticket });
+            send(s, handle, &DirectMsg::Hello { name, ticket, safety: direct::SAFETY_V2 });
             return Some(true);
         }
     }
@@ -150,16 +153,17 @@ pub(crate) fn end_if_alone(s: &mut MeetState) -> bool {
 /// A direct-call message on connection `handle`. True when the window changes.
 pub(crate) fn on_message(s: &mut MeetState, handle: u64, msg: DirectMsg) -> bool {
     match msg {
-        DirectMsg::Hello { name, ticket } => on_hello(s, handle, &name, ticket),
-        DirectMsg::Accept { name, ticket } => on_accepted(s, handle, &name, ticket),
+        DirectMsg::Hello { name, ticket, safety } => on_hello(s, handle, &name, ticket, safety),
+        DirectMsg::Accept { name, ticket, safety } => on_accepted(s, handle, &name, ticket, safety),
         DirectMsg::Decline { busy } => on_declined(s, handle, busy),
         DirectMsg::Roster { peers } => on_roster(s, handle, peers),
         DirectMsg::Expect { peer } => on_expect(s, handle, peer),
     }
 }
 
-/// A caller said hello: the prompt, unless this side is busy.
-fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool {
+/// A caller said hello (`safety`: the version of the safety words it shows): the prompt, unless
+/// this side is busy.
+fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String, safety: u8) -> bool {
     let name = chatroom::clean_name(name);
     let id = match s.direct.knocks.iter().position(|k| k.handle == handle) {
         Some(pos) => s.direct.knocks.remove(pos).id,
@@ -178,7 +182,9 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool 
         disconnect(s, handle);
         return false;
     }
-    let words = direct::words_line(direct::safety_words(&own_id(s), &id));
+    // Both sides show the version the older one knows: a caller of version 1 sees four words.
+    let old = safety < direct::SAFETY_V2;
+    let words = direct::words_for(&own_id(s), &id, safety);
     println!("AZMEET_DIRECT_INCOMING {words} {name}");
     eprintln!("[azmeet] {}: {name} calls directly ({})", s.name, short_id(&id));
     s.direct.incoming = Some(Incoming {
@@ -187,12 +193,13 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool 
         name,
         ticket,
         words,
+        old,
     });
     true
 }
 
-/// The call this side made was taken.
-fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool {
+/// The call this side made was taken (`safety`: the version of the safety words the callee shows).
+fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String, safety: u8) -> bool {
     if s.direct.outgoing.as_ref().map(|o| o.handle) != Some(Some(handle)) {
         return false;
     }
@@ -200,6 +207,8 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bo
         return false;
     };
     let name = chatroom::clean_name(name);
+    // The callee of version 1 showed four words: the call goes on with those.
+    let words = out.words_after(safety).to_string();
     let address = if ticket.is_empty() { out.address.clone() } else { ticket.clone() };
     remember_call(
         s,
@@ -215,7 +224,7 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bo
         name,
         ticket,
     };
-    start_call(s, handle, person, out.words)
+    start_call(s, handle, person, words)
 }
 
 /// The call this side made was declined.
@@ -270,7 +279,7 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
         if let Some(room) = s.room.as_mut() {
             room.enter_direct();
         }
-        s.notice = say("azmeet-direct-in-call", &[("words", Arg::from(words.as_str()))]);
+        s.notice = say("azmeet-direct-in-call", &[("words", Arg::from(code_blocks::words_text(&words).as_str()))]);
         s.link_status = String::from("in a direct call");
     }
     println!("AZMEET_DIRECT_CALL {words} {}", person.name);
@@ -316,7 +325,7 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
 pub(crate) fn view(s: &MeetState) -> ui::DirectView {
     let address = own_address(s);
     let status = match (&s.direct.outgoing, s.direct.note.is_empty()) {
-        (Some(out), _) if out.handle.is_some() => t_args("azmeet-direct-ringing", &[("words", Arg::from(out.words.as_str()))]),
+        (Some(out), _) if out.handle.is_some() => ringing_text(out),
         (Some(_), _) => t("azmeet-direct-dialing"),
         (None, false) => t_text(&s.direct.note),
         (None, true) => String::new(),
@@ -343,11 +352,24 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
     }
 }
 
+/// What the screen says while a call rings: the safety words of version 2, and beside them the
+/// four words of version 1, which an older AzMeet on the other side shows.
+fn ringing_text(out: &Outgoing) -> String {
+    let words = code_blocks::words_text(&out.words);
+    let mut text = t_args("azmeet-direct-ringing", &[("words", Arg::from(words.as_str()))]);
+    if !out.words_v1.is_empty() {
+        text.push(' ');
+        text.push_str(&t_args("azmeet-direct-ringing-old", &[("words", Arg::from(out.words_v1.as_str()))]));
+    }
+    text
+}
+
 /// The prompt of a call coming in.
 pub(crate) fn incoming_view(s: &MeetState) -> Option<ui::IncomingView> {
     s.direct.incoming.as_ref().map(|call| ui::IncomingView {
         name: ui::person_name(&call.name),
-        words: call.words.clone(),
+        words: code_blocks::words_text(&call.words),
+        old: call.old,
     })
 }
 
@@ -469,6 +491,7 @@ fn dial(s: &mut MeetState) -> Update {
         handle: None,
         id,
         words: String::new(),
+        words_v1: String::new(),
         since_ms: now_ms(s),
     });
     Update::RefreshDom
@@ -506,6 +529,7 @@ pub(crate) extern "C" fn on_accept(mut data: RefAny, mut info: CallbackInfo) -> 
         &DirectMsg::Accept {
             name: s.name.clone(),
             ticket: own_ticket(s),
+            safety: direct::SAFETY_V2,
         },
     );
     let newcomer = RosterPeer {
@@ -549,3 +573,7 @@ pub(crate) extern "C" fn on_decline(mut data: RefAny, _info: CallbackInfo) -> Up
     println!("AZMEET_DIRECT_DECLINED_HERE {}", call.name);
     Update::RefreshDom
 }
+
+#[cfg(test)]
+#[path = "direct_call_test.rs"]
+mod direct_call_test;

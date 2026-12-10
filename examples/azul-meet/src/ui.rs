@@ -441,7 +441,10 @@ pub(crate) struct RecentRow {
 #[derive(Debug, Clone)]
 pub(crate) struct IncomingView {
     pub name: String,
+    /// The safety words, in blocks that part between blocks only (`code_blocks::words_text`).
     pub words: String,
+    /// The caller shows the four words of version 1 only.
+    pub old: bool,
 }
 
 /// What the sound check does now, as its buttons say it.
@@ -918,11 +921,6 @@ pub(crate) const PERSON_ROW: &str =
 pub(crate) const PERSON_TEXT: &str = "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; \
                            margin-left: 8px;";
 
-/// "Safety code 05881 39114 50072 66310": what two people compare (CRYPTO.md section 3).
-pub(crate) fn safety_line(code: &str) -> String {
-    t_args("azmeet-safety-line", &[("code", Arg::from(code))])
-}
-
 /// Everyone in the call (initials, name, what they do, their safety code), then the devices
 /// asking to join, each with "Admit".
 pub(crate) fn people(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
@@ -935,7 +933,7 @@ pub(crate) fn people(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
             .with_child(text(&shown_name(&person.name, person.me), "font-size: 0.8125rem;"))
             .with_child(text(&person.status, SECONDARY));
         if let Some(code) = &person.code {
-            column = column.with_child(text(&safety_line(code), SECONDARY));
+            column = column.with_child(crate::code_blocks::labelled(code));
         }
         let mut row = Dom::create_div()
             .with_css(PERSON_ROW)
@@ -982,7 +980,7 @@ pub(crate) fn knock_row(k: &MemberRow, data: &RefAny, actions: &Actions) -> Dom 
             Dom::create_div()
                 .with_css(PERSON_TEXT)
                 .with_child(text(&person_name(&k.name), "font-size: 0.8125rem;"))
-                .with_child(text(&safety_line(&k.code), SECONDARY)),
+                .with_child(crate::code_blocks::labelled(&k.code)),
         )
         .with_child(
             Button::with_type(label("azmeet-admit"), ButtonType::Primary)
@@ -1007,7 +1005,7 @@ pub(crate) fn member_row(m: &MemberRow, data: &RefAny, actions: &Actions) -> Dom
             Dom::create_div()
                 .with_css(PERSON_TEXT)
                 .with_child(text(&shown_name(&m.name, m.me), "font-size: 0.8125rem;"))
-                .with_child(text(&safety_line(&m.code), SECONDARY)),
+                .with_child(crate::code_blocks::labelled(&m.code)),
         );
     if m.me {
         return row;
@@ -1239,7 +1237,9 @@ pub(crate) fn security(page: &RoomPage) -> Dom {
     let mut facts = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 4px; max-width: 360px;")
         .with_child(text(&t("azmeet-your-safety-code"), SECTION_TITLE))
-        .with_child(text(&page.my_code, "font-size: 0.9375rem; font-weight: bold;").with_id(ids::MY_CODE))
+        .with_child(
+            crate::code_blocks::code_dom(&page.my_code, crate::code_blocks::OWN_REM, true).with_id(ids::MY_CODE),
+        )
         .with_child(text(&t("azmeet-compare-codes"), SECONDARY))
         .with_child(text(&page.key_line, SECONDARY));
     if page.before_join > 0 || page.unreadable > 0 {
@@ -2139,7 +2139,7 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
                     &t_args("azmeet-direct-words", &[("words", Arg::from(call.words.as_str()))]),
                     "font-size: 0.8125rem; margin-top: 2px;",
                 ))
-                .with_child(text(&t("azmeet-direct-words-note"), SECONDARY)),
+                .with_child(text(&t(if call.old { "azmeet-direct-words-note-old" } else { "azmeet-direct-words-note" }), SECONDARY)),
         )
         .with_child(
             Button::with_type(label("azmeet-direct-accept"), ButtonType::Primary)
@@ -2541,7 +2541,6 @@ mod tests {
             keyed_id(ids::ADMIT_PREFIX, device, DEVICE_ID_CHARS).as_str(),
             "__azmeet_admit_0123456789abcdef"
         );
-        assert_eq!(safety_line("05881 39114"), "Safety code 05881 39114");
     }
 }
 

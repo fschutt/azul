@@ -40,14 +40,33 @@ pub struct RosterPeer {
     pub ticket: String,
 }
 
+/// The safety words of version 1: four words, 32 bits. Kept for a peer that shows no more.
+pub const SAFETY_V1: u8 = 1;
+/// The safety words of version 2: sixteen words, 128 bits of the two endpoint ids' digest.
+pub const SAFETY_V2: u8 = 2;
+/// How many words a call of [`SAFETY_V2`] shows: 16 words of 8 bits.
+pub const SAFETY_WORDS_V2: usize = 16;
+
 /// A direct-call message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum DirectMsg {
-    /// The caller's first message on the connection it dialed: its name and its ticket.
-    Hello { name: String, ticket: String },
-    /// The callee took the call: its name and its ticket.
-    Accept { name: String, ticket: String },
+    /// The caller's first message on the connection it dialed: its name and its ticket, and the
+    /// version of the safety words it shows (`safety`; a peer of version 1 sends none, which reads
+    /// as 0 and means [`SAFETY_V1`]).
+    Hello {
+        name: String,
+        ticket: String,
+        #[serde(default)]
+        safety: u8,
+    },
+    /// The callee took the call: its name and its ticket, and the version of its safety words.
+    Accept {
+        name: String,
+        ticket: String,
+        #[serde(default)]
+        safety: u8,
+    },
     /// The callee said no; `busy`: it is in a meeting.
     Decline { busy: bool },
     /// To a newcomer: everyone else in the call. It dials each of them.
@@ -103,8 +122,10 @@ pub const WORDS: [&str; 256] = [
     "reef", "ribbon", "ridge", "river", "robin", "rocket", "rose", "ruby", "saddle",
 ];
 
-/// The safety words of a direct call between endpoints `a` and `b`: four words from a hash of
-/// both ids, the same on both sides whoever called.
+/// The safety words of version 1 of a direct call between endpoints `a` and `b`: four words from a
+/// hash of both ids, the same on both sides whoever called. 32 bits: a caller that wants to
+/// look like someone else needs about 65,000 tries. A call shows them only to a peer that knows
+/// no more ([`words_for`]).
 #[must_use]
 pub fn safety_words(a: &str, b: &str) -> [&'static str; 4] {
     let (low, high) = if a <= b { (a, b) } else { (b, a) };
@@ -121,6 +142,30 @@ pub fn safety_words(a: &str, b: &str) -> [&'static str; 4] {
 #[must_use]
 pub fn words_line(words: [&str; 4]) -> String {
     words.join(" ")
+}
+
+/// The safety words of version 2 of a direct call between endpoints `a` and `b`: sixteen words,
+/// one for each of the first 16 bytes of the SHA-384 digest of both ids (128 bits), the same on
+/// both sides whoever called. A person reads them out in four groups of four.
+#[must_use]
+pub fn safety_words_v2(a: &str, b: &str) -> Vec<&'static str> {
+    let digest = azul_room_core::strong::direct_call_digest(a, b);
+    digest
+        .iter()
+        .take(SAFETY_WORDS_V2)
+        .map(|byte| WORDS[usize::from(*byte)])
+        .collect()
+}
+
+/// The safety words a call shows when the peer shows version `safety`: sixteen words from
+/// [`SAFETY_V2`] on, else the four words of version 1. One line, the words apart by one space.
+#[must_use]
+pub fn words_for(a: &str, b: &str, safety: u8) -> String {
+    if safety >= SAFETY_V2 {
+        safety_words_v2(a, b).join(" ")
+    } else {
+        words_line(safety_words(a, b))
+    }
 }
 
 /// Which form of this computer's address the dialog shows.
@@ -196,10 +241,27 @@ pub struct Outgoing {
     pub handle: Option<u64>,
     /// The callee's endpoint id: known at once from a bare id, else from the connection.
     pub id: Option<String>,
-    /// The safety words, once connected; empty before.
+    /// The safety words of version 2, once connected; empty before.
     pub words: String,
+    /// The words of version 1, once connected: what an older peer shows. Said beside the others
+    /// while the call rings, because the callee's version is known when it answers.
+    pub words_v1: String,
     /// When it was dialed (the window's clock, ms): it rings [`RING_MS`] at most.
     pub since_ms: u64,
+}
+
+impl Outgoing {
+    /// The safety words the call goes on with once the callee answered and said, with `safety`,
+    /// which version of the words it shows. A callee of version 1 shows four words, so those are
+    /// the ones the header keeps.
+    #[must_use]
+    pub fn words_after(&self, safety: u8) -> &str {
+        if safety >= SAFETY_V2 {
+            &self.words
+        } else {
+            &self.words_v1
+        }
+    }
 }
 
 /// A call coming in, shown as a prompt until Accept or Decline.
@@ -213,8 +275,10 @@ pub struct Incoming {
     pub name: String,
     /// The caller's ticket: how a newcomer to the call dials it, and the recent call's address.
     pub ticket: String,
-    /// The safety words of both ids.
+    /// The safety words of both ids, in the version both sides know.
     pub words: String,
+    /// The caller shows the four words of version 1 only.
+    pub old: bool,
 }
 
 /// A connection that came in while this side was in no meeting: a caller once it says hello,
@@ -295,6 +359,10 @@ impl DirectState {
 }
 
 #[cfg(test)]
+#[path = "direct_safety_test.rs"]
+mod direct_safety_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -305,8 +373,8 @@ mod tests {
     fn a_direct_call_message_reads_back_as_sent() {
         let peer = RosterPeer { id: BEN.into(), name: "Ben".into(), ticket: "endpointabc".into() };
         for msg in [
-            DirectMsg::Hello { name: "Ada".into(), ticket: "endpointxyz".into() },
-            DirectMsg::Accept { name: "Ben".into(), ticket: "endpointabc".into() },
+            DirectMsg::Hello { name: "Ada".into(), ticket: "endpointxyz".into(), safety: SAFETY_V2 },
+            DirectMsg::Accept { name: "Ben".into(), ticket: "endpointabc".into(), safety: SAFETY_V2 },
             DirectMsg::Decline { busy: true },
             DirectMsg::Roster { peers: vec![peer.clone()] },
             DirectMsg::Expect { peer },
