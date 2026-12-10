@@ -21,15 +21,21 @@ fn page(product: &str) -> String {
 }
 
 #[test]
-fn the_file_of_the_repository_has_one_short_line_for_each_product() {
+fn the_file_of_the_repository_has_one_short_line_for_each_product_but_the_ui_framework_which_has_the_buttons_only() {
     assert_eq!(validate(CONTENT), Vec::<String>::new());
     for product in PRODUCTS {
+        assert!(line_of(product).is_some(), "{product} has no entry");
+        if product == "ui" {
+            assert_eq!(title_of(product), None, "the owner took the line of the UI Framework away");
+            continue;
+        }
         let title = title_of(product).unwrap_or_else(|| panic!("{product} has no closing line"));
         let words = title.split_whitespace().count();
         assert!((1..=TITLE_WORDS_MAX).contains(&words), "{product}: {words} words");
     }
     assert_eq!(parse(CONTENT).unwrap().len(), PRODUCTS.len(), "a line of a product that is not on the site");
-    assert_eq!(title_of("nothing"), None);
+    assert!(line_of("nothing").is_none() && title_of("nothing").is_none());
+    assert!(!CONTENT.contains("first window"), "the line is gone from the file");
 }
 
 #[test]
@@ -41,6 +47,8 @@ fn a_line_of_nine_words_or_none_is_named() {
     assert!(validate(none).join("\n").contains("has 0 words"));
     let eight = "[[cta]]\nproduct = \"ci\"\ncta_title = \"one two three four five six seven eight\"\n";
     assert!(validate(eight).is_empty());
+    // an entry with no line is allowed: the band has the buttons only
+    assert!(validate("[[cta]]\nproduct = \"ci\"\n").is_empty());
 }
 
 #[test]
@@ -101,7 +109,7 @@ fn a_page_without_a_top_band_or_without_a_button_has_no_band() {
     let no_buttons = "<section class=\"hero\"><div class=\"container\"><h1>T</h1><a href=\"/web\">Web</a></div></section>";
     assert!(buttons_of(no_buttons).is_empty());
     assert_eq!(band_for("ci", no_buttons), "");
-    assert_eq!(band_html("Give your idle machines something useful to build.", &[]), "");
+    assert_eq!(band_html(Some("Give your idle machines something useful to build."), &[]), "");
     // a product with no line has no band either
     assert_eq!(band_for("nothing", &page("ci")), "");
 }
@@ -116,6 +124,19 @@ fn the_band_is_a_title_and_the_buttons_and_nothing_else() {
     for forbidden in ["<img", "<svg", "<picture", "<figure", "<video", "<canvas", "<pre", "<code", "hero-terminal", "hero-diagram", "hero-devices"] {
         assert!(!html.contains(forbidden), "the band has {forbidden}: {html}");
     }
+}
+
+#[test]
+fn a_band_without_a_line_has_the_buttons_and_no_heading_and_no_label() {
+    let html = band_for("ui", &page("ui"));
+    assert!(html.starts_with("<section class=\"cta-band\">"), "{html}");
+    assert!(!html.contains("<h2") && !html.contains("aria-labelledby") && !html.contains("cta-band-heading"), "{html}");
+    assert_eq!(html.matches("class=\"btn ").count(), 2, "the buttons stay: {html}");
+    assert!(html.contains("<p class=\"cta-band-actions\">"), "{html}");
+    assert!(!html.contains("waiting"), "{html}");
+    // a band with a line still has the heading it is named by
+    let with = band_html(Some("One."), &["<a class=\"btn\" href=\"/\">Go</a>".to_string()]);
+    assert!(with.contains("aria-labelledby=\"cta-band-heading\"") && with.contains("<h2 id=\"cta-band-heading\">One.</h2>"), "{with}");
 }
 
 #[test]
@@ -136,7 +157,7 @@ fn the_buttons_of_the_band_are_the_buttons_of_the_top_band_with_the_same_labels_
 
 #[test]
 fn the_text_of_the_line_is_escaped() {
-    let html = band_html("Q & A <b>\"now\"</b>", &["<a class=\"btn\" href=\"/\">Go</a>".to_string()]);
+    let html = band_html(Some("Q & A <b>\"now\"</b>"), &["<a class=\"btn\" href=\"/\">Go</a>".to_string()]);
     assert!(html.contains("Q &amp; A &lt;b&gt;&quot;now&quot;&lt;/b&gt;"), "{html}");
 }
 

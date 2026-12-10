@@ -4,7 +4,8 @@
 //! other words, in one short line, with the same buttons under it. It is flatter and lower than the top band. It has no
 //! picture, no device frame, no diagram and no terminal.
 //!
-//! The line is `cta_title` in `doc/page_cta.toml`, one for each product. The buttons are not given again: [`buttons_of`]
+//! The line is `cta_title` in `doc/page_cta.toml`, one for each product. A product may have an entry without a line: its band has the
+//! buttons only. The buttons are not given again: [`buttons_of`]
 //! takes them from the finished page, from its top band, so the labels and the targets are the same by construction.
 //! A page whose top band has no button has no closing band.
 //!
@@ -42,7 +43,9 @@ struct Content {
 #[serde(deny_unknown_fields)]
 pub struct Line {
     pub product: String,
-    pub cta_title: String,
+    /// The line over the buttons. An entry without one has a band with the buttons only.
+    #[serde(default)]
+    pub cta_title: Option<String>,
 }
 
 fn parse(text: &str) -> Result<Vec<Line>, String> {
@@ -50,6 +53,7 @@ fn parse(text: &str) -> Result<Vec<Line>, String> {
 }
 
 /// The problems of a file of lines: a product twice, an unknown product, a line that is empty, has more than eight words, or is not one line.
+/// A product with no `cta_title` is no problem.
 pub fn validate(text: &str) -> Vec<String> {
     let lines = match parse(text) {
         Ok(lines) => lines,
@@ -66,8 +70,9 @@ pub fn validate(text: &str) -> Vec<String> {
             problems.push(format!("{at} is given twice"));
         }
         seen.push(&line.product);
-        let words = line.cta_title.split_whitespace().count();
-        if line.cta_title.contains('\n') || line.cta_title.contains('<') || line.cta_title.contains('>') {
+        let Some(title) = &line.cta_title else { continue };
+        let words = title.split_whitespace().count();
+        if title.contains('\n') || title.contains('<') || title.contains('>') {
             problems.push(format!("{at} is one line of plain text"));
         }
         if !(1..=TITLE_WORDS_MAX).contains(&words) {
@@ -77,9 +82,14 @@ pub fn validate(text: &str) -> Vec<String> {
     problems
 }
 
-/// The closing line of a product, from the compiled-in file.
+/// The entry of a product, from the compiled-in file. `None` when the product has none, and then it has no band.
+pub fn line_of(product: &str) -> Option<Line> {
+    parse(&crate::live_templates::data("page_cta.toml", CONTENT)).ok()?.into_iter().find(|l| l.product == product)
+}
+
+/// The closing line of a product, from the compiled-in file. `None` when the product has no entry or its entry has no line.
 pub fn title_of(product: &str) -> Option<String> {
-    parse(&crate::live_templates::data("page_cta.toml", CONTENT)).ok()?.into_iter().find(|l| l.product == product).map(|l| l.cta_title)
+    line_of(product)?.cta_title
 }
 
 fn esc(s: &str) -> String {
@@ -138,28 +148,35 @@ pub fn buttons_of(page: &str) -> Vec<String> {
     out
 }
 
-/// The band: the line and the buttons. An empty string without a button.
-pub fn band_html(title: &str, buttons: &[String]) -> String {
+/// The band: the line, when there is one, and the buttons. An empty string without a button. A band without a line has no heading and
+/// no `aria-labelledby`.
+pub fn band_html(title: Option<&str>, buttons: &[String]) -> String {
     if buttons.is_empty() {
         return String::new();
     }
+    let (labelled, heading) = match title {
+        Some(title) => (
+            " aria-labelledby=\"cta-band-heading\"",
+            format!("<h2 id=\"cta-band-heading\">{}</h2>\n", esc(title)),
+        ),
+        None => ("", String::new()),
+    };
     format!(
-        "<section class=\"cta-band\" aria-labelledby=\"cta-band-heading\">\n\
+        "<section class=\"cta-band\"{labelled}>\n\
          <div class=\"container\">\n\
-         <h2 id=\"cta-band-heading\">{}</h2>\n\
+         {heading}\
          <p class=\"cta-band-actions\">{}</p>\n\
          </div>\n\
          </section>\n",
-        esc(title),
         buttons.join("")
     )
 }
 
-/// The band of a page of `product`: its line and the buttons of the top band of `page`. Empty when the product has no line or
-/// the page has no button.
+/// The band of a page of `product`: its line and the buttons of the top band of `page`. Empty when the product has no entry or the
+/// page has no button.
 pub fn band_for(product: &str, page: &str) -> String {
-    match title_of(product) {
-        Some(title) => band_html(&title, &buttons_of(page)),
+    match line_of(product) {
+        Some(line) => band_html(line.cta_title.as_deref(), &buttons_of(page)),
         None => String::new(),
     }
 }
