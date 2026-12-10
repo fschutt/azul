@@ -1373,8 +1373,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-keys",
- "blake3",
- "chacha20poly1305 0.10.1",
+ "azul-crypto",
  "zeroize",
 ]
 

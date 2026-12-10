@@ -53,7 +53,7 @@ use core::fmt;
 use core::str::FromStr;
 
 use azlin_keys::{IdError, Secret};
-use blake3::Hasher;
+use azul_crypto::kdf::Blake3Derive;
 
 use crate::error::ChunkError;
 use crate::limits::{BLOB_OVERHEAD, CHUNK_ID, CHUNK_KEY, MAX_CHUNK};
@@ -218,10 +218,10 @@ impl Full {
 
     /// The id of this chunk: `derive_key("azlin chunk id v1", full)[0..16]`.
     pub fn chunk_id(&self) -> ChunkId {
-        let mut hasher = Hasher::new_derive_key(CHUNK_ID.as_str());
+        let mut hasher = Blake3Derive::new(CHUNK_ID.as_str());
         hasher.update(self.0.expose());
         let mut id = [0u8; ChunkId::LEN];
-        hasher.finalize_xof().fill(&mut id);
+        hasher.finish_into(&mut id);
         ChunkId(id)
     }
 

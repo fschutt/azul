@@ -27,6 +27,7 @@
 
 use azlin_cbor::{decode_secret, encode, IntMap, IntMapBuilder, Limits, SecretValue, Value};
 use azlin_keys::SpaceId;
+use azul_crypto::hash::blake3_256;
 use zeroize::Zeroizing;
 
 use super::error::{PointerError, SealError};
@@ -76,12 +77,13 @@ pub trait ObjectSealer {
 }
 
 /// The name of a sealed chunk-list object: the BLAKE3 hash of its bytes, the hash the store keeps and
-/// the pointer's [`ChunkListRef::name`].
+/// the pointer's [`ChunkListRef::name`]. It stays BLAKE3 for the reason a pack name does (see
+/// `pack_name`); the bytes are those of every object named so far.
 ///
 /// Caller: `encode_chunk_list`, `decode_chunk_list`, INT-S14-1 (a fetched object is checked against the
 /// name before it is handed to `decode_chunk_list`), the fuzz target `chunk_list_decode`.
 pub fn object_name(sealed: &[u8]) -> [u8; 32] {
-    *blake3::hash(sealed).as_bytes()
+    blake3_256(sealed)
 }
 
 /// The context the object is sealed under: the purpose and the space.
