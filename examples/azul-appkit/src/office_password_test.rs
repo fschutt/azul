@@ -85,7 +85,7 @@ fn the_prompt_names_the_file_in_english_and_german() {
     let german = ask().prompt();
     let title = crate::l10n::t("kit-office-password-title");
     let _language = crate::l10n::set_locale("en-US");
-    assert_eq!(german, "budget.xlsx ist mit einem Passwort geschützt. Gib das Passwort ein, um die Datei zu öffnen.");
+    assert_eq!(german, "budget.xlsx ist mit einem Passwort geschützt. Geben Sie das Passwort ein, um die Datei zu öffnen.");
     assert_eq!(title, "Passwort");
 }
 

@@ -273,6 +273,17 @@ fn formal_words(text: &str) -> Vec<&str> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|word| FORMAL.contains(word)).collect()
 }
 
+/// The words that address a person with "du": whole words, as written. A word that is only a possessive of a
+/// third person ("ihre Formeln") is not in the list.
+const INFORMAL: [&str; 26] = [
+    "du", "Du", "dich", "Dich", "dir", "Dir", "dein", "Dein", "deine", "Deine", "deinen", "Deinen", "deinem", "Deinem",
+    "deiner", "Deiner", "deines", "Deines", "euch", "Euch", "euer", "Euer", "eure", "Eure", "euren", "Euren",
+];
+
+fn informal_words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| INFORMAL.contains(word)).collect()
+}
+
 fn keys_of(file: &str, heading: &str) -> Vec<String> {
     let mut keys: Vec<String> = section_of(file, heading).iter().filter_map(|line| line.split_once(" = ").map(|(key, _)| key.to_string())).collect();
     keys.sort();
@@ -280,20 +291,20 @@ fn keys_of(file: &str, heading: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_german_section_of_the_move_is_in_informal_du() {
+fn the_german_section_of_the_move_is_in_formal_sie() {
     let section = section_of(crate::l10n::DE, DE_HEADING);
     assert!(section.len() > 100, "the section is there: {} lines", section.len());
-    let formal: Vec<&str> = section.iter().flat_map(|line| formal_words(line)).collect();
-    assert!(formal.is_empty(), "formal words in the section: {formal:?}");
-    assert!(section.iter().any(|line| line.contains("du ") || line.contains("deine") || line.contains("Deine")), "the section speaks to the reader as du");
+    let informal: Vec<&str> = section.iter().flat_map(|line| informal_words(line)).collect();
+    assert!(informal.is_empty(), "informal words in the section: {informal:?}");
+    assert!(section.iter().any(|line| !formal_words(line).is_empty()), "the section speaks to the reader as Sie");
 }
 
 #[test]
-fn every_german_word_of_the_move_in_both_blocks_is_in_informal_du() {
+fn every_german_word_of_the_move_in_both_blocks_is_in_formal_sie() {
     let lines: Vec<&str> = crate::l10n::DE.lines().filter(|line| line.starts_with("azworkspace-move-")).collect();
     assert!(lines.len() > 130, "the core crate's words and the sheet's words: {} lines", lines.len());
-    let formal: Vec<(&str, Vec<&str>)> = lines.iter().map(|line| (*line, formal_words(line))).filter(|(_, words)| !words.is_empty()).collect();
-    assert!(formal.is_empty(), "formal words: {formal:?}");
+    let informal: Vec<(&str, Vec<&str>)> = lines.iter().map(|line| (*line, informal_words(line))).filter(|(_, words)| !words.is_empty()).collect();
+    assert!(informal.is_empty(), "informal words: {informal:?}");
 }
 
 #[test]
