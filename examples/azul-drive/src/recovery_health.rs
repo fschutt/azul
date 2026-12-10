@@ -3,8 +3,9 @@
 //! contacts holding shares of the code, the other devices with the key - and the RECOVERY
 //! HEALTH the drive's info panel shows from it:
 //!
-//! - green: two methods or more, the code checked within a year;
-//! - yellow: one method, or the code last checked over a year ago;
+//! - green: two methods or more, the code checked within a year, and a code of 256 bits;
+//! - yellow: one method, or the code last checked over a year ago, or a code of 128 bits (the
+//!   older kind: it should be replaced);
 //! - red: no checked method (a setup whose code was never typed back).
 //!
 //! The methods: the recovery code (once typed back right), trusted contacts (when at least two
@@ -112,6 +113,10 @@ pub struct RecoveryState {
     /// The code's public recovery key (standard base64, what the token server holds too): a
     /// drill checks the code typed against it, offline.
     pub recovery_key: Option<String>,
+    /// The code that was typed back right is the older kind, 26 characters (128 bits), which keeps
+    /// about 64 bits against a quantum computer. A new code has 52 characters (256 bits). The
+    /// drive is never green with an older code: its health asks for a new one.
+    pub code_classic: bool,
     /// The id of the split the trusted contacts hold shares of (hex).
     pub contacts_set: Option<String>,
     pub contacts: Vec<TrustedContact>,
@@ -329,6 +334,8 @@ impl RecoveryState {
         self.contacts_set = None;
         self.contacts.clear();
         self.drills_off = false;
+        // a new code is of 256 bits
+        self.code_classic = false;
         // a new code: the further codes' wraps went with the old key, the findable key is the
         // new code's (set by whoever registers it)
         self.extra_codes.clear();
@@ -484,6 +491,11 @@ impl RecoveryState {
         self.code_checked = Some(now);
     }
 
+    /// The code that was typed back right is of 128 bits (`classic`) or of 256 bits.
+    pub fn code_typed(&mut self, classic: bool) {
+        self.code_classic = classic;
+    }
+
     /// A drill passed `now` (the code typed back right): the next one comes later.
     pub fn drill_passed(&mut self, now: u64) {
         self.code_checked = Some(now);
@@ -575,7 +587,7 @@ impl RecoveryState {
         let fresh = self
             .code_checked
             .is_some_and(|at| now.saturating_sub(at) <= YEARLY);
-        if methods.len() >= 2 && fresh {
+        if methods.len() >= 2 && fresh && !self.code_classic {
             Health::Green
         } else {
             Health::Yellow
@@ -743,6 +755,7 @@ pub fn health_line(states: &[RecoveryState], drive_id: &str, now: u64) -> Option
         .arg("checked", state.code_checked.map_or_else(|| String::from("never"), day));
     let advice = match health {
         Health::Green => None,
+        Health::Yellow if state.code_classic => Some("azdrive-health-older-code"),
         Health::Yellow if methods < 2 => Some("azdrive-health-add-method"),
         Health::Yellow => Some("azdrive-health-check-code"),
         Health::Red if matches!(state.registration, Registration::Pending(_)) => {
@@ -1037,6 +1050,42 @@ mod tests {
         ];
         assert_eq!(contacts.methods(), vec![Method::Code, Method::Contacts]);
         assert_eq!(contacts.health(NOW), Health::Green);
+    }
+
+    /// CRYPTO-14: a code of 128 bits keeps about 64 bits against a quantum computer. A drive whose
+    /// checked code is that kind is never green, and its advice is a new code.
+    #[test]
+    fn a_code_of_128_bits_keeps_the_drive_yellow_and_asks_for_a_new_code() {
+        let mut state = checked();
+        state.other_devices = 1;
+        assert_eq!(state.health(NOW), Health::Green);
+        state.code_typed(true);
+        assert!(state.code_classic);
+        assert_eq!(state.health(NOW), Health::Yellow, "two methods, checked, but the older code");
+        assert_eq!(state.methods().len(), 2, "the methods are as they were");
+        let line = said(&health_line(&[state.clone()], "d_1", NOW).expect("a line"));
+        assert!(line.starts_with("Yellow") && line.contains("the older, shorter kind"), "{line}");
+        // a drive with one method says the older code first
+        state.other_devices = 0;
+        let line = said(&health_line(&[state.clone()], "d_1", NOW).expect("a line"));
+        assert!(line.contains("the older, shorter kind"), "{line}");
+        // a code typed back that has 256 bits clears it
+        state.code_typed(false);
+        state.other_devices = 1;
+        assert_eq!(state.health(NOW), Health::Green);
+    }
+
+    #[test]
+    fn a_new_code_clears_the_older_kind_and_a_record_from_before_reads_as_not_older() {
+        let mut state = checked();
+        state.code_typed(true);
+        state.code_made(NOW + DAY, Some(String::from("new key")));
+        assert!(!state.code_classic, "a new code has 256 bits");
+        let old: RecoveryState =
+            serde_json::from_str(r#"{"drive_id":"d_1","code_made":1,"code_checked":2}"#).unwrap();
+        assert!(!old.code_classic, "a record without the field says nothing of the kind");
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("code_classic"), "{json}");
     }
 
     /// X-DELTA-AZDRIVE-KEYS-27: the count of the other devices that hold the key was set only by

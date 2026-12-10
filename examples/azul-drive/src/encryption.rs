@@ -808,7 +808,8 @@ pub(crate) const SETUP_CHECKS: usize = 4;
 /// The recovery sheet: the code, then four of its groups typed back.
 pub(crate) struct Sheet {
     pub drive_id: String,
-    /// The code as shown (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX`). A secret: never printed.
+    /// The code as shown: 13 groups of four (`XXXX-XXXX-...`), or five groups of a code from before
+    /// 2026-12. A secret: never printed.
     pub code: Zeroizing<String>,
     /// Which groups (0-based, in order) the user types back: [`SETUP_CHECKS`] of them, chosen
     /// at random.
@@ -1118,7 +1119,7 @@ fn check_page(sheet: &Sheet, app: &RefAny) -> Dom {
                 .with_child(
                     TextInput::create()
                         .with_text(AzString::from(typed.as_str()))
-                        .with_placeholder(AzString::from("XXXXX"))
+                        .with_placeholder(AzString::from(group_hint(sheet, group)))
                         .with_on_text_input(
                             RefAny::new(GroupRef {
                                 app: app.clone(),
@@ -1206,21 +1207,24 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
             body.add_child(line(
                 "azdrive-enc-write-down-print-save",
             ));
-            // The code as text: selectable, and a "Copy" whose copy leaves the clipboard again.
+            // The code as text, in rows when it is long: selectable, and a "Copy" whose copy leaves
+            // the clipboard again.
+            let mut code_rows = Dom::create_div()
+                .with_css(
+                    "display: flex; flex-direction: column; font-family: monospace; font-size: 20px; \
+                     letter-spacing: 1px; user-select: text; cursor: text; margin-right: 12px;",
+                )
+                .with_id(crate::ids::SHEET_CODE);
+            for row in crate::paper::rows_of(sheet.code.as_str()) {
+                code_rows.add_child(Dom::create_span_with_text(AzString::from(row)));
+            }
             body.add_child(
                 Dom::create_div()
                     .with_css(
                         "display: flex; flex-direction: row; align-items: center; \
                          margin-top: 14px; margin-bottom: 6px;",
                     )
-                    .with_child(
-                        Dom::create_span_with_text(AzString::from(sheet.code.as_str()))
-                            .with_css(
-                                "font-family: monospace; font-size: 20px; letter-spacing: 1px; \
-                                 user-select: text; cursor: text; margin-right: 12px;",
-                            )
-                            .with_id(crate::ids::SHEET_CODE),
-                    )
+                    .with_child(code_rows)
                     .with_child(
                         button("azdrive-bridge-copy", app, on_copy_code)
                             .with_id(crate::ids::SHEET_COPY),
@@ -1264,7 +1268,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
                 line("azdrive-enc-unlock-what"),
                 label("azdrive-drill-code"),
                 TextInput::create()
-                    .with_placeholder(AzString::from("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"))
+                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
                     .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
                     .dom()
                     .with_id(crate::ids::UNLOCK_CODE),
@@ -1288,7 +1292,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
                 line("azdrive-enc-from-computer-lost-drive"),
                 label("azdrive-drill-code"),
                 TextInput::create()
-                    .with_placeholder(AzString::from("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"))
+                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
                     .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
                     .dom(),
             ]);
@@ -1365,7 +1369,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
                 line("azdrive-enc-lockdown-started-recovery-code"),
                 label("azdrive-drill-code"),
                 TextInput::create()
-                    .with_placeholder(AzString::from("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"))
+                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
                     .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
                     .dom()
                     .with_id(crate::ids::LOCKDOWN_CANCEL_CODE),
@@ -1395,7 +1399,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
                 line("azdrive-archive-code-why"),
                 label("azdrive-drill-code"),
                 TextInput::create()
-                    .with_placeholder(AzString::from("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"))
+                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
                     .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
                     .dom()
                     .with_id(crate::ids::ARCHIVE_CODE),
@@ -1432,7 +1436,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
                 label("azdrive-enc-your-current-recovery-code"),
                 line("azdrive-enc-token-server-takes-new").with_css("font-size: 12px;"),
                 TextInput::create()
-                    .with_placeholder(AzString::from("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"))
+                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
                     .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
                     .dom()
                     .with_id(crate::ids::ROTATE_CODE),
@@ -2395,6 +2399,15 @@ struct GroupRef {
 }
 
 /// A group typed on the recovery sheet.
+/// What the empty box of group `group` shows: one `X` for every character of the group (four
+/// for a code of 256 bits, five for a code from before 2026-12).
+fn group_hint(sheet: &Sheet, group: usize) -> String {
+    match sheet.code.split('-').nth(group) {
+        Some(symbols) => "X".repeat(symbols.chars().count()),
+        None => String::from("XXXX"),
+    }
+}
+
 extern "C" fn on_group_typed(
     mut data: RefAny,
     _info: CallbackInfo,
@@ -5095,7 +5108,7 @@ mod tests {
             "the same code is another drive's key"
         );
         let refused = current_code(Some(&known), "d_1", "hello").unwrap_err();
-        assert!(refused.contains("26 letters and digits"), "{refused}");
+        assert!(refused.contains("52 letters and digits"), "{refused}");
         assert!(
             current_code(None, "d_1", &old.to_text()).is_ok(),
             "no public key here: the token server checks the signature"
