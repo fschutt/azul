@@ -1,5 +1,5 @@
 program example
-  use azlinfs
+  use azul
   implicit none
 
   type(AzResultSyncClientSyncError), target :: client_r

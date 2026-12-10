@@ -4,7 +4,7 @@ program Example;
 {$POINTERMATH ON}
 
 uses
-  SysUtils, Azlinfs;
+  SysUtils, Azul;
 
 var
   ClientR: TAzResultSyncClientSyncError;

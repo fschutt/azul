@@ -1,4 +1,4 @@
-import com.azlinfs._
+import com.azul._
 import scala.util.Using
 
 object Example {

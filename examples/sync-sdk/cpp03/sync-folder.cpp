@@ -1,7 +1,7 @@
-#include "azlinfs03.hpp"
+#include "azul03.hpp"
 #include <iostream>
 
-using namespace azlinfs;
+using namespace azul;
 
 int main() {
     ResultSyncClientSyncError client_r = SyncClient::connect(String("storage.azlin.io"), String("demo-0000-0000"));

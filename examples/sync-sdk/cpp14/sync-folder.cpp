@@ -1,7 +1,7 @@
-#include "azlinfs14.hpp"
+#include "azul14.hpp"
 #include <iostream>
 
-using namespace azlinfs;
+using namespace azul;
 
 int main() {
     auto client_r = SyncClient::connect(String("storage.azlin.io"), String("demo-0000-0000"));

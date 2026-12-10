@@ -1,11 +1,11 @@
 module Main where
 
-import Azlinfs
-import qualified Azlinfs.StorageSpace as StorageSpace
-import qualified Azlinfs.StorageSyncReport as StorageSyncReport
-import qualified Azlinfs.SyncClient as SyncClient
-import qualified Azlinfs.SyncFolder as SyncFolder
-import qualified Azlinfs.SyncStatus as SyncStatus
+import Azul
+import qualified Azul.StorageSpace as StorageSpace
+import qualified Azul.StorageSyncReport as StorageSyncReport
+import qualified Azul.SyncClient as SyncClient
+import qualified Azul.SyncFolder as SyncFolder
+import qualified Azul.SyncStatus as SyncStatus
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import System.IO (hPutStrLn, stderr)

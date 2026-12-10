@@ -1,4 +1,4 @@
-#include "azlinfs.h"
+#include "azul.h"
 #include <stdio.h>
 
 static void put_string(FILE* out, const AzString* s) {

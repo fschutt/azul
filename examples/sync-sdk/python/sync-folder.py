@@ -1,4 +1,4 @@
-from azlinfs import *
+from azul import *
 
 try:
     client = SyncClient.connect("storage.azlin.io", "demo-0000-0000")

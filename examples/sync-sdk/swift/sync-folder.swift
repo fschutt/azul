@@ -1,4 +1,4 @@
-import Azlinfs
+import Azul
 
 do {
     let client = try SyncClient.connect("storage.azlin.io", login: "demo-0000-0000")

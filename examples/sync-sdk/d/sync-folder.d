@@ -1,4 +1,4 @@
-import azlinfs;
+import azul;
 import std.stdio : stderr, writeln;
 
 void main()

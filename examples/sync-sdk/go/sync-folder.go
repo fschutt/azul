@@ -4,19 +4,19 @@ import (
 	"fmt"
 	"os"
 
-	azlinfs "azlin.io/fs/go"
+	azul "azul.rs/ui/go"
 )
 
 func run() error {
-	client, err := azlinfs.SyncClientConnect(azlinfs.Str("storage.azlin.io"), azlinfs.Str("demo-0000-0000"))
+	client, err := azul.SyncClientConnect(azul.Str("storage.azlin.io"), azul.Str("demo-0000-0000"))
 	if err != nil {
 		return err
 	}
-	space, err := client.OpenSpace(azlinfs.Str("notes"))
+	space, err := client.OpenSpace(azul.Str("notes"))
 	if err != nil {
 		return err
 	}
-	folder, err := space.AddSyncFolder(azlinfs.Str("/home/user/Notes"), azlinfs.Str("notes"), azlinfs.SyncMode_TwoWay)
+	folder, err := space.AddSyncFolder(azul.Str("/home/user/Notes"), azul.Str("notes"), azul.SyncMode_TwoWay)
 	if err != nil {
 		return err
 	}
@@ -27,7 +27,7 @@ func run() error {
 		return err
 	}
 	fmt.Printf("sent %d files\n", report.GetFilesUp())
-	phone, err := space.AddSyncFolder(azlinfs.Str("/home/user/Phone"), azlinfs.Str("notes"), azlinfs.SyncMode_TwoWay)
+	phone, err := space.AddSyncFolder(azul.Str("/home/user/Phone"), azul.Str("notes"), azul.SyncMode_TwoWay)
 	if err != nil {
 		return err
 	}
@@ -40,6 +40,9 @@ func run() error {
 }
 
 func main() {
+	if err := azul.LoadLibrary(""); err != nil {
+		panic(err)
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "sync error:", err)
 		os.Exit(1)

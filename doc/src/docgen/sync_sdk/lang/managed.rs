@@ -87,7 +87,7 @@ fn java_steps(c: &mut Code, steps: &[Stmt]) {
 /// Java: a failed call throws a `RuntimeException`; try-with-resources closes the handles.
 pub fn java(api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
-    c.line("import com.azlinfs.*;");
+    c.line("import com.azul.*;");
     c.blank();
     c.line("public class Example {");
     c.indent();
@@ -173,7 +173,7 @@ fn kt_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 /// Kotlin: a failed call throws; `use` closes the handles.
 pub fn kotlin(api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
-    c.line("import com.azlinfs.*");
+    c.line("import com.azul.*");
     c.blank();
     c.line("fun main() {");
     c.indent();
@@ -262,7 +262,7 @@ fn scala_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 /// Scala: the Java classes; a failed call throws; `Using.Manager` closes the handles.
 pub fn scala(api: &Api, case: &Case) -> String {
     let mut c = Code::new("  ");
-    c.line("import com.azlinfs._");
+    c.line("import com.azul._");
     c.line("import scala.util.Using");
     c.blank();
     c.line("object Example {");
@@ -354,7 +354,7 @@ fn cs_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 pub fn csharp(api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
     c.line("using System;");
-    c.line("using Azlinfs;");
+    c.line("using Azul;");
     c.blank();
     c.line("try");
     c.line("{");
@@ -443,7 +443,7 @@ fn swift_steps(c: &mut Code, steps: &[Stmt]) {
 /// Swift: a failed call throws, so every call that can fail is written with `try`.
 pub fn swift(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
-    c.line("import Azlinfs");
+    c.line("import Azul");
     c.blank();
     c.line("do {");
     c.indent();

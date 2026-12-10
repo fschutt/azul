@@ -31,4 +31,5 @@ if ! command -v dmd >/dev/null 2>&1 && [ "$(uname -s)" = "Linux" ]; then
     echo "dmd could not be installed"
   fi
 fi
-exec python3 "$here/../doc/widget_snippets/check_snippets.py" "$@"
+# scripts/check_sdk_snippets.sh sets SNIPPET_CHECKER: the same toolchains, another checker.
+exec python3 "${SNIPPET_CHECKER:-$here/../doc/widget_snippets/check_snippets.py}" "$@"

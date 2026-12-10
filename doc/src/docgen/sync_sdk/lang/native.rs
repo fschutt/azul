@@ -171,7 +171,7 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
 /// C: a result is a tagged union; `AZ_LET_OK` binds its payload or returns.
 pub fn c(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
-    c.line("#include \"azlinfs.h\"");
+    c.line("#include \"azul.h\"");
     c.line("#include <stdio.h>");
     c.blank();
     c.line("static void put_string(FILE* out, const AzString* s) {");
@@ -370,13 +370,13 @@ fn cpp_steps(
 
 fn cpp_program(std: Std, case: &Case) -> String {
     let mut c = Code::new("    ");
-    c.line(&format!("#include \"azlinfs{}.hpp\"", std.number()));
+    c.line(&format!("#include \"azul{}.hpp\"", std.number()));
     c.line("#include <iostream>");
     if std == Std::Cpp23 {
         c.line("#include <expected>");
     }
     c.blank();
-    c.line("using namespace azlinfs;");
+    c.line("using namespace azul;");
     if std >= Std::Cpp17 {
         c.line("using namespace std::string_view_literals;");
     }
@@ -486,7 +486,7 @@ fn rs_steps(c: &mut Code, steps: &[Stmt]) {
 /// Rust: a result converts with `into_result()`, and `?` hands the error to `main`.
 pub fn rust(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
-    c.line("use azlinfs::prelude::*;");
+    c.line("use azul::prelude::*;");
     c.blank();
     c.line("fn main() -> Result<(), SyncError> {");
     c.indent();
@@ -504,16 +504,16 @@ fn ml_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => dq(s),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("Azlinfs.{ty}.{variant}"),
+        Arg::Enum { ty, variant } => format!("Azul.{ty}.{variant}"),
     }
 }
 
 fn ml_call(call: &Call) -> String {
     let mut parts = Vec::new();
     match &call.recv {
-        Recv::Static(t) => parts.push(format!("Azlinfs.{t}.{}", call.method)),
+        Recv::Static(t) => parts.push(format!("Azul.{t}.{}", call.method)),
         Recv::Var(v) => {
-            parts.push(format!("Azlinfs.{}.{}", call.class, call.method));
+            parts.push(format!("Azul.{}.{}", call.class, call.method));
             parts.push(v.clone());
         }
     }
@@ -559,11 +559,11 @@ fn ml_say_typed(parts: &[Part], types: &[(String, String)]) -> String {
             Part::Lit(t) => fmt.push_str(&esc(t).replace('%', "%%")),
             Part::Str { var, field } => {
                 fmt.push_str("%s");
-                args.push(format!("(Azlinfs.{}.get_{field} {var})", class_of(var)));
+                args.push(format!("(Azul.{}.get_{field} {var})", class_of(var)));
             }
             Part::Int { var, field } => {
                 fmt.push_str("%d");
-                args.push(format!("(Azlinfs.{}.get_{field} {var})", class_of(var)));
+                args.push(format!("(Azul.{}.get_{field} {var})", class_of(var)));
             }
         }
     }
@@ -584,7 +584,7 @@ fn ml_steps(c: &mut Code, steps: &[Stmt], types: &[(String, String)]) {
                 ml_steps(c, body, types);
                 c.line("()");
                 c.dedent();
-                c.line(&format!(") (Azlinfs.{elem}Vec.to_list {list});"));
+                c.line(&format!(") (Azul.{elem}Vec.to_list {list});"));
             }
             Stmt::Say { parts } => c.line(&format!("{};", ml_say_typed(parts, types))),
         }
@@ -609,7 +609,7 @@ pub fn ocaml(_api: &Api, case: &Case) -> String {
     c.line("| Ok () -> ()");
     c.line("| Error err ->");
     c.indent();
-    c.line("prerr_endline (\"sync error: \" ^ Azlinfs.SyncError.get_message err)");
+    c.line("prerr_endline (\"sync error: \" ^ Azul.SyncError.get_message err)");
     c.finish()
 }
 
@@ -620,7 +620,7 @@ fn zig_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => dq(s),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("azlinfs.{ty}.{variant}"),
+        Arg::Enum { ty, variant } => format!("azul.{ty}.{variant}"),
     }
 }
 
@@ -628,7 +628,7 @@ fn zig_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(zig_arg).collect();
     let name = camel(&call.method);
     let text = match &call.recv {
-        Recv::Static(t) => format!("azlinfs.{t}.{name}({})", args.join(", ")),
+        Recv::Static(t) => format!("azul.{t}.{name}({})", args.join(", ")),
         Recv::Var(v) => format!("{v}.{name}({})", args.join(", ")),
     };
     if call.fallible {
@@ -706,7 +706,7 @@ fn has_str_part(steps: &[Stmt]) -> bool {
 pub fn zig(api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
     c.line("const std = @import(\"std\");");
-    c.line("const azlinfs = @import(\"azlinfs.zig\");");
+    c.line("const azul = @import(\"azul.zig\");");
     c.blank();
     c.line("fn run() !void {");
     c.indent();
@@ -735,9 +735,9 @@ pub fn zig(api: &Api, case: &Case) -> String {
 
 fn go_arg(a: &Arg) -> String {
     match a {
-        Arg::Str(s) => format!("azlinfs.Str({})", dq(s)),
+        Arg::Str(s) => format!("azul.Str({})", dq(s)),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("azlinfs.{ty}_{variant}"),
+        Arg::Enum { ty, variant } => format!("azul.{ty}_{variant}"),
     }
 }
 
@@ -745,7 +745,7 @@ fn go_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(go_arg).collect();
     match &call.recv {
         Recv::Static(t) => format!(
-            "azlinfs.{t}{}({})",
+            "azul.{t}{}({})",
             pascal(&call.method),
             args.join(", ")
         ),
@@ -813,7 +813,7 @@ pub fn go(_api: &Api, case: &Case) -> String {
     c.line("\"fmt\"");
     c.line("\"os\"");
     c.blank();
-    c.line("azlinfs \"azlin.io/fs/go\"");
+    c.line("azul \"azul.rs/ui/go\"");
     c.dedent();
     c.line(")");
     c.blank();
@@ -826,6 +826,11 @@ pub fn go(_api: &Api, case: &Case) -> String {
     c.blank();
     c.line("func main() {");
     c.indent();
+    c.line("if err := azul.LoadLibrary(\"\"); err != nil {");
+    c.indent();
+    c.line("panic(err)");
+    c.dedent();
+    c.line("}");
     c.line("if err := run(); err != nil {");
     c.indent();
     c.line("fmt.Fprintln(os.Stderr, \"sync error:\", err)");
@@ -960,7 +965,7 @@ pub fn object_pascal(_api: &Api, case: &Case) -> String {
     c.blank();
     c.line("uses");
     c.indent();
-    c.line("SysUtils, Azlinfs;");
+    c.line("SysUtils, Azul;");
     c.dedent();
     c.blank();
     c.line("var");
@@ -1117,7 +1122,7 @@ pub fn fortran(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("  ");
     c.line("program example");
     c.indent();
-    c.line("use azlinfs");
+    c.line("use azul");
     c.line("implicit none");
     c.blank();
     for (n, t) in &decls {
@@ -1248,9 +1253,9 @@ pub fn haskell(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("  ");
     c.line("module Main where");
     c.blank();
-    c.line("import Azlinfs");
+    c.line("import Azul");
     for m in &mods {
-        c.line(&format!("import qualified Azlinfs.{m} as {m}"));
+        c.line(&format!("import qualified Azul.{m} as {m}"));
     }
     c.line("import Control.Monad.IO.Class (liftIO)");
     c.line("import Control.Monad.Trans.Except (ExceptT (..), runExceptT)");
@@ -1325,7 +1330,7 @@ fn d_steps(c: &mut Code, steps: &[Stmt]) {
 /// D: a failing call throws `ResultException`.
 pub fn d(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
-    c.line("import azlinfs;");
+    c.line("import azul;");
     c.line("import std.stdio : stderr, writeln;");
     c.blank();
     c.line("void main()");
@@ -1355,14 +1360,14 @@ fn cr_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => format!("\"{}\"", esc(s).replace('#', "\\#")),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("Azlinfs::{ty}::{variant}"),
+        Arg::Enum { ty, variant } => format!("Azul::{ty}::{variant}"),
     }
 }
 
 fn cr_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(cr_arg).collect();
     let recv = match &call.recv {
-        Recv::Static(t) => format!("Azlinfs::{t}"),
+        Recv::Static(t) => format!("Azul::{t}"),
         Recv::Var(v) => v.clone(),
     };
     format!("{recv}.{}({})", call.method, args.join(", "))
@@ -1399,16 +1404,16 @@ fn cr_steps(c: &mut Code, steps: &[Stmt]) {
     }
 }
 
-/// Crystal: a failing call raises `Azlinfs::ResultError`.
+/// Crystal: a failing call raises `Azul::ResultError`.
 pub fn crystal(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("  ");
-    c.line("require \"azlinfs\"");
+    c.line("require \"azul\"");
     c.blank();
     c.line("begin");
     c.indent();
     cr_steps(&mut c, &case.steps);
     c.dedent();
-    c.line("rescue err : Azlinfs::ResultError(Azlinfs::SyncError)");
+    c.line("rescue err : Azul::ResultError(Azul::SyncError)");
     c.indent();
     c.line("STDERR.puts \"sync error: #{err.message}\"");
     c.dedent();

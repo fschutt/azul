@@ -1,7 +1,7 @@
-#include "azlinfs20.hpp"
+#include "azul20.hpp"
 #include <iostream>
 
-using namespace azlinfs;
+using namespace azul;
 using namespace std::string_view_literals;
 
 int main() {
