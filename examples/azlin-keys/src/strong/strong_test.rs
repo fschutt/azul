@@ -5,10 +5,11 @@
 use super::*;
 use crate::derive::CONTEXTS;
 use crate::envelope::Recipient;
-use crate::ids::MemberId;
+use crate::ids::{Epoch, MemberId, SpaceId};
 use crate::member::wrap_member_key_to_device;
 use crate::seam::{FailingEntropy, SeededEntropy};
 use crate::sign::MapDirectory;
+use crate::space::DedupChoice;
 use azul_crypto::kem::kem_keygen_from_seed;
 use azul_crypto::policy::PeerRule;
 use azul_crypto::registry::SUITE_HYBRID_768;
@@ -491,4 +492,128 @@ fn the_contexts_of_the_strong_lane_are_none_of_the_registered_ones() {
         assert!(text.starts_with("azlin 2026-12 "));
     }
     assert_ne!(KEM_SEED_CONTEXT, SIGN_SEED_CONTEXT);
+}
+
+// ---- the epoch chain ------------------------------------------------------------------------
+
+fn space() -> SpaceId {
+    SpaceId::from_bytes([9u8; 16])
+}
+
+/// The keys of epochs 1 to `count` of the test space.
+fn epochs(count: u32) -> Vec<SpaceKey> {
+    let mut ent = SeededEntropy::from_u64(40);
+    let mut keys: Vec<SpaceKey> = Vec::new();
+    let mut epoch = Epoch::FIRST;
+    for _ in 0..count {
+        let key = match keys.last() {
+            None => SpaceKey::generate(&space(), epoch, DedupChoice::Fresh, None, &mut ent),
+            Some(prev) => SpaceKey::generate(&space(), epoch, DedupChoice::Carry, Some(prev), &mut ent),
+        }
+        .expect("a space key");
+        keys.push(key);
+        epoch = epoch.next().expect("a next epoch");
+    }
+    keys
+}
+
+fn link(policy: &Policy, older: &SpaceKey, newer: &SpaceKey, writer: &Party) -> StrongEnvelope {
+    chain_wrap(
+        policy,
+        older,
+        newer,
+        &space(),
+        &Signer { device: &writer.device, keys: &writer.keys },
+        &mut SeededEntropy::from_u64(41),
+    )
+    .expect("a chain link")
+}
+
+#[test]
+fn a_chain_link_is_a_strong_envelope_and_opens_with_the_newer_key_only() {
+    let policy = Policy::strongest();
+    let writer = party(1, 1);
+    let dir = directory(&[&writer]);
+    let keys = epochs(3);
+    let (first, second, third) = (&keys[0], &keys[1], &keys[2]);
+
+    let l1 = link(&policy, first, second, &writer);
+    assert_eq!(l1.header().expect("a header").suite, STRONG_SUITE);
+    assert_eq!(l1.ctx(), &Ctx::chain(&space(), first.epoch));
+    let opened = chain_open_link(&policy, second, &l1, &space(), &dir, VerifyAt::Now).expect("opens");
+    assert_eq!(opened.to_plaintext().expose(), first.to_plaintext().expose());
+
+    // The key of epoch 3 does not open the link of epoch 1: it is for the context of epoch 2.
+    let outcome = chain_open_link(&policy, third, &l1, &space(), &dir, VerifyAt::Now);
+    assert!(matches!(outcome, Err(StrongError::ChainOpen { because, .. }) if *because == StrongError::CtxMismatch));
+    // The key of the older epoch does not open the link either: there is no way up.
+    let outcome = chain_open_link(&policy, first, &l1, &space(), &dir, VerifyAt::Now);
+    assert!(outcome.is_err());
+}
+
+#[test]
+fn the_walk_reads_every_older_epoch_in_order_and_names_the_link_that_fails() {
+    let policy = Policy::strongest();
+    let writer = party(1, 1);
+    let dir = directory(&[&writer]);
+    let keys = epochs(4);
+    let links: Vec<StrongEnvelope> = (0..3).map(|n| link(&policy, &keys[n], &keys[n + 1], &writer)).collect();
+
+    // The order of the links does not matter.
+    let shuffled = vec![links[1].clone(), links[2].clone(), links[0].clone()];
+    let opened = chain_open(&policy, &keys[3], &shuffled, &space(), Epoch::FIRST, &dir, VerifyAt::Now).expect("the walk");
+    assert_eq!(opened.len(), 3);
+    for (found, want) in opened.iter().zip([&keys[2], &keys[1], &keys[0]]) {
+        assert_eq!(found.epoch, want.epoch);
+        assert_eq!(found.to_plaintext().expose(), want.to_plaintext().expose());
+    }
+    // `upto` stops the walk early.
+    let two = Epoch::FIRST.next().expect("epoch 2");
+    assert_eq!(chain_open(&policy, &keys[3], &links, &space(), two, &dir, VerifyAt::Now).expect("a short walk").len(), 2);
+    assert!(chain_open(&policy, &keys[3], &links, &space(), keys[3].epoch, &dir, VerifyAt::Now).expect("no walk").is_empty());
+
+    // A link that is missing is named by its epoch.
+    let missing = vec![links[0].clone(), links[2].clone()];
+    let outcome = chain_open(&policy, &keys[3], &missing, &space(), Epoch::FIRST, &dir, VerifyAt::Now);
+    assert_eq!(outcome.err(), Some(StrongError::ChainLink { epoch: two, fault: LinkFault::Missing }));
+    // Two different links for one epoch are refused, an identical copy counts once.
+    let other = link(&policy, &keys[1], &keys[2], &party(5, 5));
+    let doubled = vec![links[0].clone(), links[1].clone(), other, links[2].clone()];
+    let outcome = chain_open(&policy, &keys[3], &doubled, &space(), Epoch::FIRST, &dir, VerifyAt::Now);
+    assert_eq!(outcome.err(), Some(StrongError::ChainLink { epoch: two, fault: LinkFault::Duplicate }));
+    let copy = vec![links[0].clone(), links[0].clone(), links[1].clone(), links[2].clone()];
+    assert!(chain_open(&policy, &keys[3], &copy, &space(), Epoch::FIRST, &dir, VerifyAt::Now).is_ok());
+    // `upto` above the newest epoch is refused before a link is opened.
+    let above = chain_open(&policy, &keys[0], &links, &space(), keys[3].epoch, &dir, VerifyAt::Now);
+    assert_eq!(above.err(), Some(StrongError::Key(KeyError::UptoAboveNewest)));
+}
+
+#[test]
+fn a_link_of_a_writer_the_directory_has_revoked_is_refused_at_that_point() {
+    let policy = Policy::strongest();
+    let writer = party(1, 1);
+    let keys = epochs(2);
+    let l1 = link(&policy, &keys[0], &keys[1], &writer);
+    let mut dir = directory(&[&writer]);
+    dir.revoke(&writer.device);
+    let outcome = chain_open_link(&policy, &keys[1], &l1, &space(), &dir, VerifyAt::Now);
+    assert!(matches!(
+        outcome,
+        Err(StrongError::ChainOpen { because, .. }) if *because == StrongError::Directory(DirectoryError::Revoked)
+    ));
+}
+
+#[test]
+fn a_pair_that_is_no_rotation_is_refused_before_anything_is_drawn() {
+    let policy = Policy::strongest();
+    let writer = party(1, 1);
+    let keys = epochs(3);
+    let signer = Signer { device: &writer.device, keys: &writer.keys };
+    // Backwards, a gap, and another space. The source has no bytes to give: nothing is drawn.
+    let backwards = chain_wrap(&policy, &keys[1], &keys[0], &space(), &signer, &mut FailingEntropy::after(0));
+    assert_eq!(backwards.err(), Some(StrongError::Key(KeyError::NotNextEpoch)));
+    let gap = chain_wrap(&policy, &keys[0], &keys[2], &space(), &signer, &mut FailingEntropy::after(0));
+    assert_eq!(gap.err(), Some(StrongError::Key(KeyError::NotNextEpoch)));
+    let elsewhere = chain_wrap(&policy, &keys[0], &keys[1], &SpaceId::from_bytes([1u8; 16]), &signer, &mut FailingEntropy::after(0));
+    assert_eq!(elsewhere.err(), Some(StrongError::Key(KeyError::WrongSpace)));
 }
