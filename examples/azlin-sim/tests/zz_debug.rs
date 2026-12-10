@@ -142,14 +142,72 @@ mod s109 {
         steps.quiesce().build()
     }
 
-    #[test]
-    fn zz_s109_seed9() {
-        let seed = 9u64;
+    fn one(seed: u64, lying: bool) {
         let config = small_world().with_profile(Profile::Calm);
         let scenario = Scenario::new(0x5_1_09 + seed, config).expect("valid");
-        let outcome = scenario.replay(&schedule(seed, false));
+        let outcome = scenario.replay(&schedule(seed, lying));
         if let Verdict::Red(f) = &outcome.verdict {
-            eprintln!("DBG s109 red {} at {}: {}", f.invariant.name(), f.at_step, f.message);
+            eprintln!("DBG s109 seed {seed} lying {lying} red {} at {}: {}", f.invariant.name(), f.at_step, f.message);
+        } else {
+            eprintln!("DBG s109 seed {seed} lying {lying} green");
         }
     }
+
+    #[test]
+    fn zz_s109_seed9() {
+        one(9, false);
+    }
+
+    #[test]
+    fn zz_s109_seed40() {
+        one(40, false);
+    }
+
+    #[test]
+    fn zz_s109_seed52() {
+        one(52, true);
+    }
+
+    #[test]
+    fn zz_survey_s109() {
+        for lying in [false, true] {
+            for seed in 0..300u64 {
+                let config = small_world().with_profile(Profile::Calm);
+                let scenario = Scenario::new(0x5_1_09 + seed, config).expect("valid");
+                let outcome = scenario.replay(&schedule(seed, lying));
+                if let Verdict::Red(f) = &outcome.verdict {
+                    println!(
+                        "SURVEY s109 lying {lying} seed {seed}: {} at {}: {}",
+                        f.invariant.name(),
+                        f.at_step,
+                        f.message.chars().take(160).collect::<String>()
+                    );
+                }
+            }
+        }
+        println!("SURVEY s109 done");
+    }
+}
+
+#[test]
+fn zz_survey_fast() {
+    use azlin_sim::{run_seeds, MemSeeds, RunOptions};
+    let mut opts = RunOptions::fast();
+    opts.max_failures = 1000;
+    opts.shrink = false;
+    let mut store = MemSeeds::new();
+    let report = run_seeds(&opts, &mut store);
+    println!("SURVEY fast seeds {} steps {}", report.seeds, report.steps);
+    for (label, list) in [("failure", &report.failures), ("known_gap", &report.known_gaps), ("harness", &report.harness)] {
+        for f in list {
+            println!(
+                "SURVEY fast {label} seed {} {} at {}: {}",
+                f.seed,
+                f.failure.invariant.name(),
+                f.failure.at_step,
+                f.failure.message.chars().take(160).collect::<String>()
+            );
+        }
+    }
+    println!("SURVEY fast done");
 }

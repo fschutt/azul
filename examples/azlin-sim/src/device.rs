@@ -351,6 +351,9 @@ fn oracle_head(
     }
 }
 
+/// Admits one entry. The faulty double `DeviceAdmitsUnchecked` runs the honest path first, so that the
+/// copy of an honest run stays whole, and keeps in its raw store every entry the checks refuse: that
+/// store is where the invariants look for what an unchecked device would have taken in.
 fn apply_entry(
     dev: &mut Device,
     chain: ChainId,
@@ -359,10 +362,31 @@ fn apply_entry(
     floor: RestoreEpoch,
     fx: &mut Effects,
 ) -> EntryVerdict {
-    if env.defect == Defect::DeviceAdmitsUnchecked {
-        dev.raw.entry(chain).or_default().push(e.clone());
-        return EntryVerdict::Appended;
+    let verdict = apply_entry_checked(dev, chain, e, env, floor, fx);
+    if env.defect != Defect::DeviceAdmitsUnchecked {
+        return verdict;
     }
+    match verdict {
+        EntryVerdict::AlreadyHeld => verdict,
+        EntryVerdict::Appended => {
+            dev.raw.entry(chain).or_default().push(e.clone());
+            verdict
+        }
+        _ => {
+            dev.raw.entry(chain).or_default().push(e.clone());
+            EntryVerdict::Appended
+        }
+    }
+}
+
+fn apply_entry_checked(
+    dev: &mut Device,
+    chain: ChainId,
+    e: &OpaqueEntry,
+    env: &Env<'_>,
+    floor: RestoreEpoch,
+    fx: &mut Effects,
+) -> EntryVerdict {
     let pinned = dev.pin.head(&chain);
     // An entry of another chain is the chain crate's to refuse (it names the wrong chain): the pin
     // of THIS chain says nothing of it.
