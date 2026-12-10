@@ -1,4 +1,4 @@
-# AzCalculator's words in German (src/l10n.rs): the Windows calculator's terms, "du".
+# AzCalculator's words in German (src/l10n.rs): the Windows calculator's terms, "Sie".
 
 ## AzCalculator
 
@@ -12,7 +12,7 @@ azcalculator-shortcut-sign = Das Vorzeichen wechseln (+/-)
 azcalculator-shortcut-copy = Das Ergebnis kopieren
 azcalculator-shortcut-paste = Eine Zahl oder einen Ausdruck einfügen
 azcalculator-shortcuts-typing = Tippen
-azcalculator-shortcut-operators = Operatoren, wie deine Tastatur sie tippt
+azcalculator-shortcut-operators = Operatoren, wie Ihre Tastatur sie tippt
 azcalculator-shortcut-functions = Funktionen: den Namen tippen
 azcalculator-shortcut-constants = Konstanten und die Variable des Graphen
 azcalculator-shortcut-y = Eine Funktion für den Graphen beginnen
@@ -39,8 +39,8 @@ azcalculator-clear-history = Verlauf löschen
 azcalculator-no-memory = Der Speicher ist leer.
 azcalculator-history-memory = Verlauf und Speicher
 azcalculator-history = Verlauf
-azcalculator-date-first = Gib das erste Datum als JJJJ-MM-TT ein.
-azcalculator-date-second = Gib das zweite Datum als JJJJ-MM-TT ein.
+azcalculator-date-first = Geben Sie das erste Datum als JJJJ-MM-TT ein.
+azcalculator-date-second = Geben Sie das zweite Datum als JJJJ-MM-TT ein.
 azcalculator-date-whole = Jahre, Monate und Tage sind ganze Zahlen.
 azcalculator-date-outside = Das Datum liegt außerhalb der Jahre 1 bis 9999.
 azcalculator-date-difference = Differenz zwischen Datumsangaben
@@ -116,7 +116,7 @@ azcalculator-functions = Funktionen
 azcalculator-reset-view = Ansicht zurücksetzen
 azcalculator-clear-plots = Löschen
 azcalculator-remove-function = y{ $n } entfernen
-azcalculator-graph-hint = Tippe eine Funktion von x — sin(x)*x^2, y = 2x + 1 — und drücke =, um sie zu zeichnen.
+azcalculator-graph-hint = Tippen Sie eine Funktion von x, zum Beispiel sin(x)*x^2 oder y = 2x + 1. Drücken Sie =, um sie zu zeichnen.
 azcalculator-graph-note = Winkel im Bogenmaß · das Mausrad zoomt · ziehen verschiebt · Doppelklick setzt zurück
 azcalculator-graph-name = Graph, { $view }
 azcalculator-units-length = Länge
@@ -207,7 +207,7 @@ azcalculator-err-percent-mode = % braucht den Standard- oder wissenschaftlichen 
 azcalculator-err-functions-mode = Funktionen brauchen den Standard- oder wissenschaftlichen Modus
 azcalculator-err-op-programmer = { $op } braucht den Programmierer-Modus
 azcalculator-plotted-as = Gezeichnet als y{ $n }
-azcalculator-y-hint = y = beginnt eine Funktion: Tippe sie in eine leere Eingabe
+azcalculator-y-hint = y = beginnt eine Funktion: Tippen Sie sie in eine leere Eingabe
 azcalculator-not-digit = „{ $text }“ ist keine { $base }-Ziffer und kein Operator
 azcalculator-not-a-name = „{ $text }“ ist kein bekannter Name.
 azcalculator-same-dates = Gleiche Daten
