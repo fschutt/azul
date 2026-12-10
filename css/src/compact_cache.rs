@@ -1718,6 +1718,9 @@ pub const DOM_HAS_TEXT_UNDERLINE_OFFSET: u64 = 1 << 43;
 pub const DOM_HAS_TEXT_UNDERLINE_POSITION: u64 = 1 << 44;
 /// The DOM declares `text-decoration-style` with a value other than its initial one.
 pub const DOM_HAS_TEXT_DECORATION_STYLE: u64 = 1 << 45;
+/// The DOM declares `outline-style` with a value other than `none`, `initial` and `unset`: some
+/// box of it may paint an outline. A document without it never asks a node for the outline.
+pub const DOM_HAS_OUTLINE: u64 = 1 << 46;
 pub const SCROLLBAR_GUTTER_AUTO: u8 = 0;
 pub const SCROLLBAR_GUTTER_STABLE: u8 = 1;
 pub const SCROLLBAR_GUTTER_BOTH_EDGES: u8 = 2;
@@ -5016,8 +5019,9 @@ mod autotest_generated {
             DOM_HAS_TEXT_UNDERLINE_OFFSET,
             DOM_HAS_TEXT_UNDERLINE_POSITION,
             DOM_HAS_TEXT_DECORATION_STYLE,
+            DOM_HAS_OUTLINE,
         ];
-        assert_eq!(flags.len(), 46, "the word has 46 of its 64 bits taken");
+        assert_eq!(flags.len(), 47, "the word has 47 of its 64 bits taken");
 
         let mut seen = 0u64;
         for f in flags {

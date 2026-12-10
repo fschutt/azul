@@ -39,8 +39,8 @@ use crate::{
         },
         style::{
             background::*, border::*, border_radius::*, box_shadow::*, content::*, effects::*,
-            exclusion::*, filter::*, lists::*, scrollbar::*, spatial_nav::*, text::*, transform::*,
-            SelectionBackgroundColor, SelectionColor, SelectionRadius,
+            exclusion::*, filter::*, lists::*, outline::*, scrollbar::*, spatial_nav::*, text::*,
+            transform::*, SelectionBackgroundColor, SelectionColor, SelectionRadius,
         },
     },
 };
@@ -55,7 +55,7 @@ use crate::props::basic::{
     DurationParseErrorOwned,
 };
 
-const COMBINED_CSS_PROPERTIES_KEY_MAP: [(CombinedCssPropertyType, &str); 35] = [
+const COMBINED_CSS_PROPERTIES_KEY_MAP: [(CombinedCssPropertyType, &str); 36] = [
     (CombinedCssPropertyType::BorderRadius, "border-radius"),
     (CombinedCssPropertyType::Overflow, "overflow"),
     (
@@ -84,6 +84,7 @@ const COMBINED_CSS_PROPERTIES_KEY_MAP: [(CombinedCssPropertyType, &str); 35] = [
     (CombinedCssPropertyType::Columns, "columns"),
     (CombinedCssPropertyType::GridArea, "grid-area"),
     (CombinedCssPropertyType::ColumnRule, "column-rule"),
+    (CombinedCssPropertyType::Outline, "outline"),
     (CombinedCssPropertyType::TextBox, "text-box"),
     // +spec:writing-modes:798cca - inset-block/inset-inline shorthand properties
     (CombinedCssPropertyType::InsetBlock, "inset-block"),
@@ -102,7 +103,7 @@ const COMBINED_CSS_PROPERTIES_KEY_MAP: [(CombinedCssPropertyType, &str); 35] = [
     (CombinedCssPropertyType::BorderWidth, "stroke-width"),
 ];
 
-const CSS_PROPERTY_KEY_MAP: [(CssPropertyType, &str); 229] = [
+const CSS_PROPERTY_KEY_MAP: [(CssPropertyType, &str); 233] = [
     (CssPropertyType::Display, "display"),
     (CssPropertyType::Float, "float"),
     (CssPropertyType::BoxSizing, "box-sizing"),
@@ -370,6 +371,10 @@ const CSS_PROPERTY_KEY_MAP: [(CssPropertyType, &str); 229] = [
     (CssPropertyType::ColumnRuleWidth, "column-rule-width"),
     (CssPropertyType::ColumnRuleStyle, "column-rule-style"),
     (CssPropertyType::ColumnRuleColor, "column-rule-color"),
+    (CssPropertyType::OutlineWidth, "outline-width"),
+    (CssPropertyType::OutlineStyle, "outline-style"),
+    (CssPropertyType::OutlineColor, "outline-color"),
+    (CssPropertyType::OutlineOffset, "outline-offset"),
     (CssPropertyType::FlowInto, "flow-into"),
     (CssPropertyType::FlowFrom, "flow-from"),
     (CssPropertyType::WrapThrough, "wrap-through"),
@@ -717,6 +722,14 @@ pub type ColumnRuleWidthValue = CssPropertyValue<ColumnRuleWidth>;
 pub type ColumnRuleStyleValue = CssPropertyValue<ColumnRuleStyle>;
 /// Type alias for `CssPropertyValue<ColumnRuleColor>`
 pub type ColumnRuleColorValue = CssPropertyValue<ColumnRuleColor>;
+/// Type alias for `CssPropertyValue<OutlineWidth>`
+pub type OutlineWidthValue = CssPropertyValue<OutlineWidth>;
+/// Type alias for `CssPropertyValue<OutlineStyle>`
+pub type OutlineStyleValue = CssPropertyValue<OutlineStyle>;
+/// Type alias for `CssPropertyValue<OutlineColor>`
+pub type OutlineColorValue = CssPropertyValue<OutlineColor>;
+/// Type alias for `CssPropertyValue<OutlineOffset>`
+pub type OutlineOffsetValue = CssPropertyValue<OutlineOffset>;
 /// Type alias for `CssPropertyValue<FlowInto>`
 pub type FlowIntoValue = CssPropertyValue<FlowInto>;
 /// Type alias for `CssPropertyValue<FlowFrom>`
@@ -936,6 +949,9 @@ pub enum CombinedCssPropertyType {
     FontSynthesis,
     /// `text-decoration` shorthand setting `text-decoration-line` (`CssPropertyType::TextDecoration`), `-style`, `-color`, and `-thickness`, resetting omitted longhands to their initial values.
     TextDecoration,
+    /// CSS `outline` shorthand: sets `outline-width`, `outline-style` and `outline-color` (not
+    /// `outline-offset`). The colour is the initial `currentcolor` when none is given.
+    Outline,
 }
 
 impl fmt::Display for CombinedCssPropertyType {
@@ -1438,6 +1454,14 @@ pub enum CssProperty {
     FontSynthesisSmallCaps(StyleFontSynthesisValue),
     /// `font-synthesis-position`: whether sub- and superscripts may be synthesized.
     FontSynthesisPosition(StyleFontSynthesisValue),
+    /// CSS `outline-width` property.
+    OutlineWidth(OutlineWidthValue),
+    /// CSS `outline-style` property.
+    OutlineStyle(OutlineStyleValue),
+    /// CSS `outline-color` property.
+    OutlineColor(OutlineColorValue),
+    /// CSS `outline-offset` property.
+    OutlineOffset(OutlineOffsetValue),
 }
 
 impl_option!(
@@ -1947,6 +1971,14 @@ pub enum CssPropertyType {
     FontSynthesisSmallCaps,
     /// CSS `font-synthesis-position` property.
     FontSynthesisPosition,
+    /// CSS `outline-width` property.
+    OutlineWidth,
+    /// CSS `outline-style` property.
+    OutlineStyle,
+    /// CSS `outline-color` property.
+    OutlineColor,
+    /// CSS `outline-offset` property.
+    OutlineOffset,
 }
 
 impl CssPropertyType {
@@ -2126,6 +2158,10 @@ impl CssPropertyType {
         Self::ColumnRuleWidth,
         Self::ColumnRuleStyle,
         Self::ColumnRuleColor,
+        Self::OutlineWidth,
+        Self::OutlineStyle,
+        Self::OutlineColor,
+        Self::OutlineOffset,
         Self::FlowInto,
         Self::FlowFrom,
         Self::WrapThrough,
@@ -2399,6 +2435,10 @@ impl CssPropertyType {
             Self::ColumnRuleWidth => "column-rule-width",
             Self::ColumnRuleStyle => "column-rule-style",
             Self::ColumnRuleColor => "column-rule-color",
+            Self::OutlineWidth => "outline-width",
+            Self::OutlineStyle => "outline-style",
+            Self::OutlineColor => "outline-color",
+            Self::OutlineOffset => "outline-offset",
             Self::FlowInto => "flow-into",
             Self::FlowFrom => "flow-from",
             Self::WrapThrough => "wrap-through",
@@ -2584,7 +2624,8 @@ impl CssPropertyType {
             BorderLeftColor, BorderLeftStyle, BorderRightColor, BorderRightStyle, BorderTopColor,
             BorderTopLeftRadius, BorderTopRightRadius, BorderTopStyle, BoxDecorationBreak,
             BoxShadowBottom, BoxShadowLeft, BoxShadowRight, BoxShadowTop, Clip, ColumnRuleColor,
-            ColumnRuleStyle, Cursor, Filter, MixBlendMode, Opacity, PerspectiveOrigin,
+            ColumnRuleStyle, Cursor, Filter, MixBlendMode, Opacity, OutlineColor, OutlineOffset,
+            OutlineStyle, OutlineWidth, PerspectiveOrigin,
             ScrollbarButton, ScrollbarCorner, ScrollbarResizer, ScrollbarThumb, ScrollbarTrack,
             SpatialNavigationAction, SpatialNavigationContain, SpatialNavigationFunction, TextColor,
             TextShadow, Transform, TransformOrigin,
@@ -2619,6 +2660,10 @@ impl CssPropertyType {
             | BorderBottomStyle
             | ColumnRuleColor
             | ColumnRuleStyle
+            | OutlineColor
+            | OutlineStyle
+            | OutlineWidth
+            | OutlineOffset
             | BoxShadowLeft
             | BoxShadowRight
             | BoxShadowTop
@@ -2679,6 +2724,7 @@ impl CssPropertyType {
             BorderTopWidth, BoxDecorationBreak, BoxShadowBottom, BoxShadowLeft, BoxShadowRight,
             BoxShadowTop, BoxSizing, CaretAnimationDuration, CaretColor, CaretWidth, Clip,
             ColumnRuleColor, ColumnRuleStyle, Cursor, Direction, DominantBaseline, Filter,
+            OutlineColor, OutlineOffset, OutlineStyle, OutlineWidth,
             FontFamily, FontFeatureSettings, FontSize, FontStyle, FontVariantCaps,
             FontVariantNumeric, FontWeight, HangingPunctuation, Height,
             FontStretch, FontVariationSettings, FontOpticalSizing, FontKerning, TextDecorationStyle, TextUnderlineOffset, TextUnderlinePosition, TextDecorationColor, TextDecorationThickness, TextWrap, FontVariantPosition, TextRendering, FontVariantLigatures, FontVariantEastAsian, FontSynthesisWeight, FontSynthesisStyle, FontSynthesisSmallCaps, FontSynthesisPosition,
@@ -2720,6 +2766,10 @@ impl CssPropertyType {
             | BorderBottomRightRadius
             | ColumnRuleColor
             | ColumnRuleStyle
+            | OutlineColor
+            | OutlineStyle
+            | OutlineWidth
+            | OutlineOffset
             | BoxShadowLeft
             | BoxShadowRight
             | BoxShadowTop
@@ -2977,6 +3027,10 @@ pub enum CssParsingError<'a> {
     ListStylePosition(StyleListStylePositionParseError<'a>),
     StringSet,
     Zoom(ZoomParseError<'a>),
+    OutlineWidth(OutlineWidthParseError<'a>),
+    OutlineStyle(OutlineStyleParseError<'a>),
+    OutlineColor(OutlineColorParseError<'a>),
+    OutlineOffset(OutlineOffsetParseError<'a>),
 }
 
 #[cfg(feature = "parser")]
@@ -3161,6 +3215,10 @@ pub enum CssParsingErrorOwned {
     ListStylePosition(StyleListStylePositionParseErrorOwned),
     StringSet,
     Zoom(ZoomParseErrorOwned),
+    OutlineWidth(OutlineWidthParseErrorOwned),
+    OutlineStyle(OutlineStyleParseErrorOwned),
+    OutlineColor(OutlineColorParseErrorOwned),
+    OutlineOffset(OutlineOffsetParseErrorOwned),
 }
 
 // Parsing error implementations
@@ -3301,6 +3359,10 @@ impl_display! { CssParsingError<'a>, {
     ColumnRuleWidth(e) => format!("Invalid column-rule-width: {}", e),
     ColumnRuleStyle(e) => format!("Invalid column-rule-style: {}", e),
     ColumnRuleColor(e) => format!("Invalid column-rule-color: {}", e),
+    OutlineWidth(e) => format!("Invalid outline-width: {}", e),
+    OutlineStyle(e) => format!("Invalid outline-style: {}", e),
+    OutlineColor(e) => format!("Invalid outline-color: {}", e),
+    OutlineOffset(e) => format!("Invalid outline-offset: {}", e),
     FlowInto(e) => format!("Invalid flow-into: {}", e),
     FlowFrom(e) => format!("Invalid flow-from: {}", e),
     WrapThrough(e) => format!("Invalid wrap-through: {}", e),
@@ -3756,6 +3818,26 @@ impl_from!(
     CssParsingError::ColumnRuleColor
 );
 #[cfg(feature = "parser")]
+impl_from!(
+    OutlineWidthParseError<'a>,
+    CssParsingError::OutlineWidth
+);
+#[cfg(feature = "parser")]
+impl_from!(
+    OutlineStyleParseError<'a>,
+    CssParsingError::OutlineStyle
+);
+#[cfg(feature = "parser")]
+impl_from!(
+    OutlineColorParseError<'a>,
+    CssParsingError::OutlineColor
+);
+#[cfg(feature = "parser")]
+impl_from!(
+    OutlineOffsetParseError<'a>,
+    CssParsingError::OutlineOffset
+);
+#[cfg(feature = "parser")]
 impl_from!(FlowIntoParseError<'a>, CssParsingError::FlowInto);
 #[cfg(feature = "parser")]
 impl_from!(FlowFromParseError<'a>, CssParsingError::FlowFrom);
@@ -4072,6 +4154,18 @@ impl CssParsingError<'_> {
             CssParsingError::ColumnRuleColor(e) => {
                 CssParsingErrorOwned::ColumnRuleColor(e.to_contained())
             }
+            CssParsingError::OutlineWidth(e) => {
+                CssParsingErrorOwned::OutlineWidth(e.to_contained())
+            }
+            CssParsingError::OutlineStyle(e) => {
+                CssParsingErrorOwned::OutlineStyle(e.to_contained())
+            }
+            CssParsingError::OutlineColor(e) => {
+                CssParsingErrorOwned::OutlineColor(e.to_contained())
+            }
+            CssParsingError::OutlineOffset(e) => {
+                CssParsingErrorOwned::OutlineOffset(e.to_contained())
+            }
             CssParsingError::FlowInto(e) => CssParsingErrorOwned::FlowInto(e.to_contained()),
             CssParsingError::FlowFrom(e) => CssParsingErrorOwned::FlowFrom(e.to_contained()),
             CssParsingError::WrapThrough(e) => CssParsingErrorOwned::WrapThrough(e.to_contained()),
@@ -4250,6 +4344,10 @@ impl CssParsingErrorOwned {
             Self::ColumnRuleWidth(e) => CssParsingError::ColumnRuleWidth(e.to_shared()),
             Self::ColumnRuleStyle(e) => CssParsingError::ColumnRuleStyle(e.to_shared()),
             Self::ColumnRuleColor(e) => CssParsingError::ColumnRuleColor(e.to_shared()),
+            Self::OutlineWidth(e) => CssParsingError::OutlineWidth(e.to_shared()),
+            Self::OutlineStyle(e) => CssParsingError::OutlineStyle(e.to_shared()),
+            Self::OutlineColor(e) => CssParsingError::OutlineColor(e.to_shared()),
+            Self::OutlineOffset(e) => CssParsingError::OutlineOffset(e.to_shared()),
             Self::FlowInto(e) => CssParsingError::FlowInto(e.to_shared()),
             Self::FlowFrom(e) => CssParsingError::FlowFrom(e.to_shared()),
             Self::WrapThrough(e) => CssParsingError::WrapThrough(e.to_shared()),
@@ -4269,7 +4367,8 @@ impl CssParsingErrorOwned {
     }
 }
 
-/// Whether `key` is the colour of one side of a border (`border-top-color` and its three siblings).
+/// Whether `key` is the colour of one side of a border (`border-top-color` and its three siblings),
+/// or the colour of the outline: the properties whose initial value is `currentcolor`.
 #[cfg(feature = "parser")]
 const fn is_border_side_color(key: CssPropertyType) -> bool {
     matches!(
@@ -4278,6 +4377,7 @@ const fn is_border_side_color(key: CssPropertyType) -> bool {
             | CssPropertyType::BorderRightColor
             | CssPropertyType::BorderBottomColor
             | CssPropertyType::BorderLeftColor
+            | CssPropertyType::OutlineColor
     )
 }
 
@@ -4413,6 +4513,8 @@ pub fn parse_css_property(
         CssPropertyType::BorderRightStyle |
         CssPropertyType::BorderBottomStyle |
         CssPropertyType::BorderLeftStyle |
+        // outline-style: none is BorderStyle::None, as for the border styles above.
+        CssPropertyType::OutlineStyle |
         // list-style-type: none means StyleListStyleType::None (no marker);
         // as the CSS-wide `None` it read back as "no value" and the item got
         // the initial disc
@@ -4769,6 +4871,18 @@ pub fn parse_css_property(
             CssPropertyType::ColumnRuleColor => {
                 CssProperty::ColumnRuleColor(parse_column_rule_color(value)?.into())
             }
+            CssPropertyType::OutlineWidth => {
+                CssProperty::OutlineWidth(parse_outline_width(value)?.into())
+            }
+            CssPropertyType::OutlineStyle => {
+                CssProperty::OutlineStyle(parse_outline_style(value)?.into())
+            }
+            CssPropertyType::OutlineColor => {
+                CssProperty::OutlineColor(parse_outline_color(value)?.into())
+            }
+            CssPropertyType::OutlineOffset => {
+                CssProperty::OutlineOffset(parse_outline_offset(value)?.into())
+            }
             CssPropertyType::FlowInto => CssProperty::FlowInto(parse_flow_into(value)?.into()),
             CssPropertyType::FlowFrom => CssProperty::FlowFrom(parse_flow_from(value)?.into()),
             CssPropertyType::WrapThrough => {
@@ -5041,7 +5155,7 @@ pub fn parse_combined_css_property(
         Background, BackgroundColor, BackgroundImage, Border, BorderBottom, BorderColor,
         BorderLeft, BorderRadius, BorderRight, BorderStyle, BorderTop, BorderWidth, BoxShadow,
         ColumnRule, Columns, Flex, Font, Gap, Grid, GridArea, GridGap, InsetBlock, InsetInline,
-        FontSynthesis, FontVariant, ListStyle, Margin, Overflow, OverscrollBehavior, Padding,
+        Outline, FontSynthesis, FontVariant, ListStyle, Margin, Overflow, OverscrollBehavior, Padding,
         TextBox, TextDecoration,
     };
 
@@ -5224,6 +5338,13 @@ pub fn parse_combined_css_property(
                 CssPropertyType::ColumnRuleWidth,
                 CssPropertyType::ColumnRuleStyle,
                 CssPropertyType::ColumnRuleColor,
+            ]
+        }
+        Outline => {
+            vec![
+                CssPropertyType::OutlineWidth,
+                CssPropertyType::OutlineStyle,
+                CssPropertyType::OutlineColor,
             ]
         }
         TextBox => {
@@ -5924,6 +6045,32 @@ pub fn parse_combined_css_property(
                 ),
             ])
         }
+        Outline => {
+            let outline = parse_style_outline(value)?;
+            Ok(vec![
+                CssProperty::OutlineWidth(
+                    OutlineWidth {
+                        inner: outline.border_width,
+                    }
+                    .into(),
+                ),
+                CssProperty::OutlineStyle(
+                    OutlineStyle {
+                        inner: outline.border_style,
+                    }
+                    .into(),
+                ),
+                CssProperty::OutlineColor(if outline.color_given {
+                    OutlineColor {
+                        inner: outline.border_color,
+                    }
+                    .into()
+                } else {
+                    // No colour, or `currentcolor`: the initial value, the text colour as painted.
+                    CssPropertyValue::Initial
+                }),
+            ])
+        }
         // +spec:overflow:33aaf7 - text-box shorthand: "normal" sets trim=none/edge=auto,
         // omitting trim defaults to "both", omitting edge defaults to "auto"
         TextBox => {
@@ -6200,6 +6347,10 @@ impl_from_css_prop!(ColumnFill, CssProperty::ColumnFill);
 impl_from_css_prop!(ColumnRuleWidth, CssProperty::ColumnRuleWidth);
 impl_from_css_prop!(ColumnRuleStyle, CssProperty::ColumnRuleStyle);
 impl_from_css_prop!(ColumnRuleColor, CssProperty::ColumnRuleColor);
+impl_from_css_prop!(OutlineWidth, CssProperty::OutlineWidth);
+impl_from_css_prop!(OutlineStyle, CssProperty::OutlineStyle);
+impl_from_css_prop!(OutlineColor, CssProperty::OutlineColor);
+impl_from_css_prop!(OutlineOffset, CssProperty::OutlineOffset);
 impl_from_css_prop!(FlowInto, CssProperty::FlowInto);
 impl_from_css_prop!(FlowFrom, CssProperty::FlowFrom);
 impl_from_css_prop!(WrapThrough, CssProperty::WrapThrough);
@@ -6457,6 +6608,10 @@ impl CssProperty {
             Self::ColumnRuleWidth(v) => v.get_css_value_fmt(),
             Self::ColumnRuleStyle(v) => v.get_css_value_fmt(),
             Self::ColumnRuleColor(v) => v.get_css_value_fmt(),
+            Self::OutlineWidth(v) => v.get_css_value_fmt(),
+            Self::OutlineStyle(v) => v.get_css_value_fmt(),
+            Self::OutlineColor(v) => v.get_css_value_fmt(),
+            Self::OutlineOffset(v) => v.get_css_value_fmt(),
             Self::FlowInto(v) => v.get_css_value_fmt(),
             Self::FlowFrom(v) => v.get_css_value_fmt(),
             Self::WrapThrough(v) => v.get_css_value_fmt(),
@@ -7040,6 +7195,10 @@ impl CssProperty {
             Self::ColumnRuleWidth(v) => v.css_wide_keyword(),
             Self::ColumnRuleStyle(v) => v.css_wide_keyword(),
             Self::ColumnRuleColor(v) => v.css_wide_keyword(),
+            Self::OutlineWidth(v) => v.css_wide_keyword(),
+            Self::OutlineStyle(v) => v.css_wide_keyword(),
+            Self::OutlineColor(v) => v.css_wide_keyword(),
+            Self::OutlineOffset(v) => v.css_wide_keyword(),
             Self::FlowInto(v) => v.css_wide_keyword(),
             Self::FlowFrom(v) => v.css_wide_keyword(),
             Self::WrapThrough(v) => v.css_wide_keyword(),
@@ -7273,6 +7432,10 @@ impl CssProperty {
             Self::ColumnRuleWidth(_) => CssPropertyType::ColumnRuleWidth,
             Self::ColumnRuleStyle(_) => CssPropertyType::ColumnRuleStyle,
             Self::ColumnRuleColor(_) => CssPropertyType::ColumnRuleColor,
+            Self::OutlineWidth(_) => CssPropertyType::OutlineWidth,
+            Self::OutlineStyle(_) => CssPropertyType::OutlineStyle,
+            Self::OutlineColor(_) => CssPropertyType::OutlineColor,
+            Self::OutlineOffset(_) => CssPropertyType::OutlineOffset,
             Self::FlowInto(_) => CssPropertyType::FlowInto,
             Self::FlowFrom(_) => CssPropertyType::FlowFrom,
             Self::WrapThrough(_) => CssPropertyType::WrapThrough,
@@ -7865,6 +8028,26 @@ impl CssProperty {
     #[must_use]
     pub const fn column_rule_color(input: ColumnRuleColor) -> Self {
         Self::ColumnRuleColor(CssPropertyValue::Exact(input))
+    }
+    /// Constructs an explicit `CssProperty` declaration for CSS `outline_width`.
+    #[must_use]
+    pub const fn outline_width(input: OutlineWidth) -> Self {
+        Self::OutlineWidth(CssPropertyValue::Exact(input))
+    }
+    /// Constructs an explicit `CssProperty` declaration for CSS `outline_style`.
+    #[must_use]
+    pub const fn outline_style(input: OutlineStyle) -> Self {
+        Self::OutlineStyle(CssPropertyValue::Exact(input))
+    }
+    /// Constructs an explicit `CssProperty` declaration for CSS `outline_color`.
+    #[must_use]
+    pub const fn outline_color(input: OutlineColor) -> Self {
+        Self::OutlineColor(CssPropertyValue::Exact(input))
+    }
+    /// Constructs an explicit `CssProperty` declaration for CSS `outline_offset`.
+    #[must_use]
+    pub const fn outline_offset(input: OutlineOffset) -> Self {
+        Self::OutlineOffset(CssPropertyValue::Exact(input))
     }
     /// Constructs an explicit `CssProperty` declaration for CSS `flow_into`.
     #[must_use]
@@ -9246,6 +9429,34 @@ impl CssProperty {
         }
     }
     #[must_use]
+    pub const fn as_outline_width(&self) -> Option<&OutlineWidthValue> {
+        match self {
+            Self::OutlineWidth(f) => Some(f),
+            _ => None,
+        }
+    }
+    #[must_use]
+    pub const fn as_outline_style(&self) -> Option<&OutlineStyleValue> {
+        match self {
+            Self::OutlineStyle(f) => Some(f),
+            _ => None,
+        }
+    }
+    #[must_use]
+    pub const fn as_outline_color(&self) -> Option<&OutlineColorValue> {
+        match self {
+            Self::OutlineColor(f) => Some(f),
+            _ => None,
+        }
+    }
+    #[must_use]
+    pub const fn as_outline_offset(&self) -> Option<&OutlineOffsetValue> {
+        match self {
+            Self::OutlineOffset(f) => Some(f),
+            _ => None,
+        }
+    }
+    #[must_use]
     pub const fn as_flow_into(&self) -> Option<&FlowIntoValue> {
         match self {
             Self::FlowInto(f) => Some(f),
@@ -9657,6 +9868,7 @@ impl CssProperty {
             CaptionSide, CaretAnimationDuration, CaretColor, CaretWidth, Clear, Clip, ClipPath,
             ColumnCount, ColumnFill, ColumnGap, ColumnRuleColor, ColumnRuleStyle, ColumnRuleWidth,
             ColumnSpan, ColumnWidth, Content, CounterIncrement, CounterReset, Cursor, Direction,
+            OutlineColor, OutlineOffset, OutlineStyle, OutlineWidth,
             Display, DominantBaseline, EmptyCells, ExclusionMargin, Filter, FlexBasis,
             FlexDirection, FlexGrow, FlexShrink, FlexWrap, Float, FlowFrom, FlowInto, Font,
             FontFamily, FontSize, FontStyle, FontWeight, Gap, GridAutoColumns, GridAutoFlow,
@@ -9855,6 +10067,10 @@ impl CssProperty {
             ColumnRuleWidth(c) => c.is_initial(),
             ColumnRuleStyle(c) => c.is_initial(),
             ColumnRuleColor(c) => c.is_initial(),
+            OutlineWidth(c) => c.is_initial(),
+            OutlineStyle(c) => c.is_initial(),
+            OutlineColor(c) => c.is_initial(),
+            OutlineOffset(c) => c.is_initial(),
             FlowInto(c) => c.is_initial(),
             FlowFrom(c) => c.is_initial(),
             WrapThrough(c) => c.is_initial(),
@@ -10274,6 +10490,22 @@ impl CssProperty {
     #[must_use]
     pub const fn const_column_rule_color(input: ColumnRuleColor) -> Self {
         Self::ColumnRuleColor(ColumnRuleColorValue::Exact(input))
+    }
+    #[must_use]
+    pub const fn const_outline_width(input: OutlineWidth) -> Self {
+        Self::OutlineWidth(OutlineWidthValue::Exact(input))
+    }
+    #[must_use]
+    pub const fn const_outline_style(input: OutlineStyle) -> Self {
+        Self::OutlineStyle(OutlineStyleValue::Exact(input))
+    }
+    #[must_use]
+    pub const fn const_outline_color(input: OutlineColor) -> Self {
+        Self::OutlineColor(OutlineColorValue::Exact(input))
+    }
+    #[must_use]
+    pub const fn const_outline_offset(input: OutlineOffset) -> Self {
+        Self::OutlineOffset(OutlineOffsetValue::Exact(input))
     }
     #[must_use]
     pub const fn const_flow_into(input: FlowInto) -> Self {
@@ -11166,6 +11398,22 @@ pub fn format_static_css_prop(prop: &CssProperty, tabs: usize) -> String {
         CssProperty::ColumnRuleColor(p) => format!(
             "CssProperty::ColumnRuleColor({})",
             print_css_property_value(p, tabs, "ColumnRuleColor")
+        ),
+        CssProperty::OutlineWidth(p) => format!(
+            "CssProperty::OutlineWidth({})",
+            print_css_property_value(p, tabs, "OutlineWidth")
+        ),
+        CssProperty::OutlineStyle(p) => format!(
+            "CssProperty::OutlineStyle({})",
+            print_css_property_value(p, tabs, "OutlineStyle")
+        ),
+        CssProperty::OutlineColor(p) => format!(
+            "CssProperty::OutlineColor({})",
+            print_css_property_value(p, tabs, "OutlineColor")
+        ),
+        CssProperty::OutlineOffset(p) => format!(
+            "CssProperty::OutlineOffset({})",
+            print_css_property_value(p, tabs, "OutlineOffset")
         ),
         CssProperty::FlowInto(p) => format!(
             "CssProperty::FlowInto({})",

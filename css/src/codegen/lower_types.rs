@@ -244,6 +244,10 @@ pub(crate) fn lower_css_property(p: &crate::props::property::CssProperty) -> Exp
         P::FontSynthesisStyle(v) => prop_value(v, "FontSynthesisStyle", "StyleFontSynthesisValue", "StyleFontSynthesis", None),
         P::FontSynthesisSmallCaps(v) => prop_value(v, "FontSynthesisSmallCaps", "StyleFontSynthesisValue", "StyleFontSynthesis", None),
         P::FontSynthesisPosition(v) => prop_value(v, "FontSynthesisPosition", "StyleFontSynthesisValue", "StyleFontSynthesis", None),
+        P::OutlineWidth(v) => prop_value(v, "OutlineWidth", "OutlineWidthValue", "OutlineWidth", Some("outline_width")),
+        P::OutlineStyle(v) => prop_value(v, "OutlineStyle", "OutlineStyleValue", "OutlineStyle", Some("outline_style")),
+        P::OutlineColor(v) => prop_value(v, "OutlineColor", "OutlineColorValue", "OutlineColor", Some("outline_color")),
+        P::OutlineOffset(v) => prop_value(v, "OutlineOffset", "OutlineOffsetValue", "OutlineOffset", Some("outline_offset")),
     }
 }
 
@@ -2327,6 +2331,18 @@ pub(crate) static API_MODULES: &[(&str, &str)] = &[
     ("OsFamily", "css"),
     ("OsVersion", "css"),
     ("OsVersionCondition", "css"),
+    ("OutlineColor", "css"),
+    ("OutlineColorParseErrorOwned", "css"),
+    ("OutlineColorValue", "css"),
+    ("OutlineOffset", "css"),
+    ("OutlineOffsetParseErrorOwned", "css"),
+    ("OutlineOffsetValue", "css"),
+    ("OutlineStyle", "css"),
+    ("OutlineStyleParseErrorOwned", "css"),
+    ("OutlineStyleValue", "css"),
+    ("OutlineWidth", "css"),
+    ("OutlineWidthParseErrorOwned", "css"),
+    ("OutlineWidthValue", "css"),
     ("OutputConnection", "widgets"),
     ("OutputConnectionVec", "vec"),
     ("OutputConnectionVecDestructor", "vec"),
@@ -4178,6 +4194,10 @@ pub(crate) static CSS_PROPERTY_ALIASES: &[(&str, &str, &str)] = &[
     ("FontSynthesisStyle", "StyleFontSynthesisValue", ""),
     ("FontSynthesisSmallCaps", "StyleFontSynthesisValue", ""),
     ("FontSynthesisPosition", "StyleFontSynthesisValue", ""),
+    ("OutlineWidth", "OutlineWidthValue", "outline_width"),
+    ("OutlineStyle", "OutlineStyleValue", "outline_style"),
+    ("OutlineColor", "OutlineColorValue", "outline_color"),
+    ("OutlineOffset", "OutlineOffsetValue", "outline_offset"),
 ];
 
 /// The `CssPropertyValue` alias of a `CssProperty` variant (`Width` ->
@@ -4422,6 +4442,10 @@ pub(crate) static CSS_PROPERTY_VARIANTS: &[&str] = &[
     "FontSynthesisStyle",
     "FontSynthesisSmallCaps",
     "FontSynthesisPosition",
+    "OutlineWidth",
+    "OutlineStyle",
+    "OutlineColor",
+    "OutlineOffset",
 ];
 
 /// The C tag of a variant of a tagged union the printers build by hand.
@@ -4772,6 +4796,50 @@ impl Lower for crate::props::layout::column::ColumnRuleWidth {
     fn lower(&self) -> Expr {
         Expr::strukt(
             "ColumnRuleWidth",
+            vec![
+                ("inner", self.inner.lower()),
+            ],
+        )
+    }
+}
+
+impl Lower for crate::props::style::outline::OutlineColor {
+    fn lower(&self) -> Expr {
+        Expr::strukt(
+            "OutlineColor",
+            vec![
+                ("inner", self.inner.lower()),
+            ],
+        )
+    }
+}
+
+impl Lower for crate::props::style::outline::OutlineOffset {
+    fn lower(&self) -> Expr {
+        Expr::strukt(
+            "OutlineOffset",
+            vec![
+                ("inner", self.inner.lower()),
+            ],
+        )
+    }
+}
+
+impl Lower for crate::props::style::outline::OutlineStyle {
+    fn lower(&self) -> Expr {
+        Expr::strukt(
+            "OutlineStyle",
+            vec![
+                ("inner", self.inner.lower()),
+            ],
+        )
+    }
+}
+
+impl Lower for crate::props::style::outline::OutlineWidth {
+    fn lower(&self) -> Expr {
+        Expr::strukt(
+            "OutlineWidth",
             vec![
                 ("inner", self.inner.lower()),
             ],

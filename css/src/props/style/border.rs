@@ -414,6 +414,16 @@ impl From<CssBorderSideParseErrorOwned> for CssBorderParseErrorOwned {
 /// Handles any order of components and applies defaults for missing values.
 #[cfg(feature = "parser")]
 fn parse_border_side(input: &str) -> Result<StyleBorderSide, CssBorderSideParseError<'_>> {
+    parse_border_side_with(input, false)
+}
+
+/// [`parse_border_side`], where `auto_is_solid` takes the keyword `auto` as the style `solid`: the
+/// one style of `outline` that `border` has no word for.
+#[cfg(feature = "parser")]
+fn parse_border_side_with(
+    input: &str,
+    auto_is_solid: bool,
+) -> Result<StyleBorderSide, CssBorderSideParseError<'_>> {
     let mut width = None;
     let mut style = None;
     let mut color = None;
@@ -438,6 +448,10 @@ fn parse_border_side(input: &str) -> Result<StyleBorderSide, CssBorderSideParseE
         if style.is_none() {
             if let Ok(s) = parse_border_style(part) {
                 style = Some(s);
+                continue;
+            }
+            if auto_is_solid && part.trim().eq_ignore_ascii_case("auto") {
+                style = Some(BorderStyle::Solid);
                 continue;
             }
         }
@@ -471,7 +485,9 @@ fn parse_border_side(input: &str) -> Result<StyleBorderSide, CssBorderSideParseE
 // --- Individual Property Parsers ---
 
 #[cfg(feature = "parser")]
-fn parse_border_width_value(input: &str) -> Result<PixelValue, CssPixelValueParseError<'_>> {
+pub(crate) fn parse_border_width_value(
+    input: &str,
+) -> Result<PixelValue, CssPixelValueParseError<'_>> {
     match input.trim() {
         "thin" => Ok(THIN_BORDER_THICKNESS),
         "medium" => Ok(MEDIUM_BORDER_THICKNESS),
@@ -826,6 +842,18 @@ pub fn parse_style_border_width(
 /// Returns an error if `input` is not a valid CSS `border` value.
 pub fn parse_style_border(input: &str) -> Result<StyleBorderSide, CssBorderParseError<'_>> {
     parse_border_side(input)
+}
+
+/// The `outline` shorthand: the grammar of one side of `border` (width, style and colour in any
+/// order, `currentcolor` for a colour of no value of its own), and the style `auto`, which is drawn
+/// as `solid`.
+///
+/// # Errors
+///
+/// Returns an error if `input` is not a valid CSS `outline` value.
+#[cfg(feature = "parser")]
+pub fn parse_style_outline(input: &str) -> Result<StyleBorderSide, CssBorderParseError<'_>> {
+    parse_border_side_with(input, true)
 }
 
 #[cfg(all(test, feature = "parser"))]

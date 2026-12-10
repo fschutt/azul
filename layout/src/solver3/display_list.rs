@@ -10163,6 +10163,89 @@ where
             border_info.styles,
             style_border_radius,
         );
+        self.paint_outline(builder, dom_id, node_state, border_box, style_border_radius);
+    }
+
+    /// Paints the outline of the box `dom_id` (CSS UI 4 s4): a ring drawn outside its
+    /// border box, `outline-offset` away from the border edge and `outline-width` thick, in
+    /// every line style a border has. It takes no room, so it is a plain `Border` item around
+    /// the border box grown by the offset and the width, with the box's corner radii grown by
+    /// the same distance (a square corner stays square). A radius given in percent stays one
+    /// when it is half or more, the shape of a pill or a circle, and is resolved against the
+    /// box's width otherwise.
+    fn paint_outline(
+        &self,
+        builder: &mut DisplayListBuilder,
+        dom_id: NodeId,
+        node_state: &azul_core::styled_dom::StyledNodeState,
+        border_box: LogicalRect,
+        radius: StyleBorderRadius,
+    ) {
+        let viewport = azul_css::props::basic::PhysicalSize::new(
+            self.ctx.viewport_size.width,
+            self.ctx.viewport_size.height,
+        );
+        let Some(outline) =
+            super::getters::get_outline_info(self.ctx.styled_dom, dom_id, node_state, viewport)
+        else {
+            return;
+        };
+        let reach = outline.offset + outline.width;
+        let outer = LogicalRect::new(
+            LogicalPosition::new(border_box.origin.x - reach, border_box.origin.y - reach),
+            LogicalSize::new(
+                reach.mul_add(2.0, border_box.size.width),
+                reach.mul_add(2.0, border_box.size.height),
+            ),
+        );
+        if outer.size.width <= 0.0 || outer.size.height <= 0.0 {
+            return;
+        }
+        let grown = |corner: PixelValue| -> PixelValue {
+            let px = if corner.metric == azul_css::props::basic::SizeMetric::Percent {
+                if corner.number.get() >= 50.0 {
+                    return corner;
+                }
+                corner.number.get() / 100.0 * border_box.size.width
+            } else {
+                corner.to_pixels_internal(0.0, 0.0, 0.0)
+            };
+            if px > 0.0 {
+                PixelValue::px((px + reach).max(0.0))
+            } else {
+                PixelValue::zero()
+            }
+        };
+        let width = PixelValue::px(outline.width);
+        let style = outline.style;
+        let color = outline.color;
+        builder.push_border(
+            outer,
+            StyleBorderWidths {
+                top: Some(CssPropertyValue::Exact(LayoutBorderTopWidth { inner: width })),
+                right: Some(CssPropertyValue::Exact(LayoutBorderRightWidth { inner: width })),
+                bottom: Some(CssPropertyValue::Exact(LayoutBorderBottomWidth { inner: width })),
+                left: Some(CssPropertyValue::Exact(LayoutBorderLeftWidth { inner: width })),
+            },
+            StyleBorderColors {
+                top: Some(CssPropertyValue::Exact(StyleBorderTopColor { inner: color })),
+                right: Some(CssPropertyValue::Exact(StyleBorderRightColor { inner: color })),
+                bottom: Some(CssPropertyValue::Exact(StyleBorderBottomColor { inner: color })),
+                left: Some(CssPropertyValue::Exact(StyleBorderLeftColor { inner: color })),
+            },
+            StyleBorderStyles {
+                top: Some(CssPropertyValue::Exact(StyleBorderTopStyle { inner: style })),
+                right: Some(CssPropertyValue::Exact(StyleBorderRightStyle { inner: style })),
+                bottom: Some(CssPropertyValue::Exact(StyleBorderBottomStyle { inner: style })),
+                left: Some(CssPropertyValue::Exact(StyleBorderLeftStyle { inner: style })),
+            },
+            StyleBorderRadius {
+                top_left: grown(radius.top_left),
+                top_right: grown(radius.top_right),
+                bottom_left: grown(radius.bottom_left),
+                bottom_right: grown(radius.bottom_right),
+            },
+        );
     }
 
     fn paint_node_background_and_border(

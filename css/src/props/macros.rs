@@ -541,6 +541,18 @@ macro_rules! css_property_from_type {
             CssPropertyType::ColumnRuleColor => {
                 CssProperty::ColumnRuleColor(CssPropertyValue::$content_type)
             }
+            CssPropertyType::OutlineWidth => {
+                CssProperty::OutlineWidth(CssPropertyValue::$content_type)
+            }
+            CssPropertyType::OutlineStyle => {
+                CssProperty::OutlineStyle(CssPropertyValue::$content_type)
+            }
+            CssPropertyType::OutlineColor => {
+                CssProperty::OutlineColor(CssPropertyValue::$content_type)
+            }
+            CssPropertyType::OutlineOffset => {
+                CssProperty::OutlineOffset(CssPropertyValue::$content_type)
+            }
             CssPropertyType::FlowInto => CssProperty::FlowInto(CssPropertyValue::$content_type),
             CssPropertyType::FlowFrom => CssProperty::FlowFrom(CssPropertyValue::$content_type),
             CssPropertyType::WrapThrough => {

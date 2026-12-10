@@ -24,9 +24,12 @@ use azul_css::{
             position::LayoutZIndex,
         },
         property::CssProperty,
-        style::text::{
-            StyleTextDecorationColor, StyleTextDecorationStyle, StyleTextDecorationThickness,
-            StyleTextUnderlineOffset, StyleTextUnderlinePosition,
+        style::{
+            border::BorderStyle,
+            text::{
+                StyleTextDecorationColor, StyleTextDecorationStyle, StyleTextDecorationThickness,
+                StyleTextUnderlineOffset, StyleTextUnderlinePosition,
+            },
         },
     },
 };
@@ -2645,6 +2648,18 @@ fn update_dom_declared_flags(prop: &CssProperty, flags: &mut u64) {
                 .is_some_and(|style| *style != StyleTextDecorationStyle::Solid)
             {
                 *flags |= DOM_HAS_TEXT_DECORATION_STYLE;
+            }
+        }
+        // `inherit` takes the parent's value: that one is declared somewhere, and sets the bit
+        // itself unless it is `none`, so only a declaration that can paint is flagged.
+        CssProperty::OutlineStyle(v) => {
+            let paints = match v {
+                CssPropertyValue::Exact(style) => style.inner != BorderStyle::None,
+                CssPropertyValue::Inherit => true,
+                _ => false,
+            };
+            if paints {
+                *flags |= DOM_HAS_OUTLINE;
             }
         }
         CssProperty::TextUnderlineOffset(v) => {

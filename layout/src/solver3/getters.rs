@@ -3750,6 +3750,155 @@ pub fn get_border_info(
     info
 }
 
+/// How the outline of a box is painted (CSS UI 4 s4), every length in px: `None` from
+/// [`get_outline_info`] when it paints nothing.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct OutlineInfo {
+    /// The thickness of the ring, above 0.
+    pub width: f32,
+    /// The gap between the border edge and the ring, negative for a ring over the border.
+    pub offset: f32,
+    /// The line style of the ring: never `none` or `hidden`.
+    pub style: azul_css::props::style::border::BorderStyle,
+    /// The colour of the ring, never transparent.
+    pub color: ColorU,
+}
+
+/// The greatest `outline-width` or `outline-offset`, in px: no window shows a ring further from
+/// its box than this, and a rectangle that big costs every renderer what a window does. A length
+/// beyond it is read as it, with a diagnostic.
+pub const MAX_OUTLINE_LENGTH_PX: f32 = 8192.0;
+
+/// The outline of `node_id` as it is USED (CSS UI 4 s4): `None` when it paints nothing - the
+/// style is `none` (the initial one), the used width is 0, or the colour is transparent. A width
+/// without a declaration is `medium` (3px) and a colour without one is `currentcolor`, the
+/// element's text colour. Lengths are resolved against the box's own font size and viewport and
+/// scaled by its zoom. A document that declares no style other than `none` is not asked at all.
+#[must_use]
+pub fn get_outline_info(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+    viewport: PhysicalSize,
+) -> Option<OutlineInfo> {
+    use azul_css::{
+        compact_cache::DOM_HAS_OUTLINE,
+        props::style::border::BorderStyle,
+    };
+
+    let cache = &styled_dom.css_property_cache.ptr;
+    if cache
+        .compact_cache
+        .as_ref()
+        .is_some_and(|cc| !cc.dom_declared(DOM_HAS_OUTLINE))
+    {
+        return None;
+    }
+    let style = outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
+        cache.get_outline_style(data, id, state).cloned()
+    })?
+    .inner;
+    if matches!(style, BorderStyle::None | BorderStyle::Hidden) {
+        return None;
+    }
+    let width = outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
+        cache.get_outline_width(data, id, state).cloned()
+    })
+    .map_or(azul_css::props::basic::pixel::MEDIUM_BORDER_THICKNESS, |w| w.inner);
+    let width = capped_length_px(
+        outline_length_px(styled_dom, node_id, node_state, viewport, width),
+        MAX_OUTLINE_LENGTH_PX,
+        "outline-width",
+        "the greatest that sets a ring around a box",
+    );
+    if width <= 0.0 {
+        return None;
+    }
+    let offset = outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
+        cache.get_outline_offset(data, id, state).cloned()
+    })
+    .map_or(0.0, |o| {
+        capped_length_px(
+            outline_length_px(styled_dom, node_id, node_state, viewport, o.inner),
+            MAX_OUTLINE_LENGTH_PX,
+            "outline-offset",
+            "the greatest that sets a ring around a box",
+        )
+    });
+    let declared = outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
+        cache.get_outline_color(data, id, state).cloned()
+    });
+    let color = match declared {
+        Some(color) => system_colors_resolved(styled_dom, color.inner),
+        None => get_used_text_color(styled_dom, node_id, node_state),
+    };
+    // Increased contrast: a ring is seen at 4.5:1 on what lies behind the box, as a border is.
+    let color = super::presentation::present_edge(styled_dom, node_id, color);
+    if color.a == 0 {
+        return None;
+    }
+    Some(OutlineInfo {
+        width,
+        offset,
+        style,
+        color,
+    })
+}
+
+/// The value of one outline property of `node_id`, `None` when it declares none (or `initial`,
+/// `unset`): an `inherit` is the parent's value, up the chain.
+fn outline_value<T: Clone>(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+    read: impl Fn(
+        &azul_core::prop_cache::CssPropertyCache,
+        &azul_core::dom::NodeData,
+        &NodeId,
+        &StyledNodeState,
+    ) -> Option<azul_css::css::CssPropertyValue<T>>,
+) -> Option<T> {
+    use azul_css::css::CssPropertyValue;
+
+    let cache = &styled_dom.css_property_cache.ptr;
+    let hierarchy = styled_dom.node_hierarchy.as_container();
+    let mut id = node_id;
+    let mut state = node_state;
+    for _ in 0..=styled_dom.node_data.len() {
+        let data = &styled_dom.node_data.as_container()[id];
+        match read(cache, data, &id, state)? {
+            CssPropertyValue::Exact(value) => return Some(value),
+            CssPropertyValue::Inherit => {
+                id = hierarchy.get(id)?.parent_id()?;
+                state = &styled_dom.styled_nodes.as_container()[id].styled_node_state;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// A length of an outline of the box `node_id`, in px, uncapped: an `em` is the box's own font
+/// size, a `rem` the root's, a viewport length the window's; a zoom scales an absolute length
+/// like any other ([`zoomed_length`]).
+fn outline_length_px(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+    viewport: PhysicalSize,
+    length: PixelValue,
+) -> f32 {
+    let resolved = super::calc::resolve_pixel_value_with_viewport(
+        &length,
+        0.0,
+        get_element_font_size_in_viewport(styled_dom, node_id, node_state, viewport),
+        get_root_font_size(styled_dom, node_state),
+        viewport.width,
+        viewport.height,
+    );
+    zoomed_length(styled_dom, node_id, length.metric, resolved)
+}
+
 /// The used width of one border side (CSS Backgrounds 3 s4.3): 0 when its
 /// style is `none` or `hidden`, its declared width, else `medium` (3px, the
 /// initial value - a side with a style but no width has one). The one rule
@@ -5165,8 +5314,6 @@ fn decoration_length_px(
     length: PixelValue,
     property: &str,
 ) -> f32 {
-    use core::hash::{Hash, Hasher};
-
     use azul_css::props::basic::length::SizeMetric;
 
     let font_size = get_element_font_size_in_viewport(styled_dom, dom_id, node_state, viewport);
@@ -5189,22 +5336,34 @@ fn decoration_length_px(
             length.resolve_with_context(&context, PropertyContext::Other),
         )
     };
-    if px.is_finite() && px.abs() <= MAX_DECORATION_LENGTH_PX {
+    capped_length_px(
+        px,
+        MAX_DECORATION_LENGTH_PX,
+        property,
+        "the greatest that sets a line of text",
+    )
+}
+
+/// `px` as a length of `property` that is at most `max` away from zero: a greater one (or one
+/// that is not a number) is read as `max` (or 0) and says so once, with `reason` for the limit.
+fn capped_length_px(px: f32, max: f32, property: &str, reason: &str) -> f32 {
+    use core::hash::{Hash, Hasher};
+
+    if px.is_finite() && px.abs() <= max {
         return px;
     }
     let mut key = std::collections::hash_map::DefaultHasher::new();
-    "decoration length capped".hash(&mut key);
+    "length capped".hash(&mut key);
     property.hash(&mut key);
     azul_core::diagnostics::emit_once(key.finish(), || {
         alloc::format!(
-            "[azul][css] {property}: a length of {px}px is read as {MAX_DECORATION_LENGTH_PX}px, \
-             the greatest that sets a line of text"
+            "[azul][css] {property}: a length of {px}px is read as {max}px, {reason}"
         )
     });
     if px.is_nan() {
         0.0
     } else {
-        px.clamp(-MAX_DECORATION_LENGTH_PX, MAX_DECORATION_LENGTH_PX)
+        px.clamp(-max, max)
     }
 }
 
@@ -13239,8 +13398,8 @@ mod autotest_generated {
     }
 
     /// CSS `zoom` scales every absolute length of the zoomed subtree (Chrome):
-    /// the corner radii and the box shadow too, not only the box's size. (azul
-    /// has no CSS `outline` property, so there is no outline length to zoom.)
+    /// the corner radii and the box shadow too, not only the box's size. (The
+    /// outline's lengths are zoomed as well: `outline_test.rs`.)
     #[test]
     fn css_zoom_scales_border_radius_and_box_shadows() {
         let sd = body_with_divs(
