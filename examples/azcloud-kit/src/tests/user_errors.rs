@@ -235,7 +235,7 @@ fn the_message_is_in_the_users_language_and_names_the_error_id() {
     assert!(en.starts_with("Your paid period has ended."), "{en}");
     assert!(en.ends_with("Error ID: n2-81723"), "{en}");
     let de = unpaid.message(Lang::De);
-    assert!(de.starts_with("Dein bezahlter Zeitraum ist abgelaufen."), "{de}");
+    assert!(de.starts_with("Der bezahlte Zeitraum ist abgelaufen."), "{de}");
     assert!(de.ends_with("Fehler-ID: n2-81723"), "{de}");
     // No request ID (no answer at all): no error ID.
     let offline = UserError::from_drive_error(&DriveError::Transport(String::from("refused")))
@@ -325,7 +325,7 @@ fn the_table_is_a_fluent_resource_in_english_and_german() {
         assert!(en.contains(&id) && de.contains(&id), "{id}");
     }
     assert!(en.contains("azlin-error-read-only-unpaid = Your paid period has ended."));
-    assert!(de.contains("azlin-error-read-only-unpaid = Dein bezahlter Zeitraum ist abgelaufen."));
+    assert!(de.contains("azlin-error-read-only-unpaid = Der bezahlte Zeitraum ist abgelaufen."));
     assert!(en.contains("{ $detail }"), "the placeholders as Fluent variables");
     assert_eq!(en.lines().filter(|l| l.starts_with("azlin-error-")).count(), ROWS.len());
 }
@@ -452,7 +452,7 @@ fn a_client_too_old_for_the_service_is_asked_to_update() {
     let user = UserError::from_token_error(&refused).unwrap();
     assert_eq!((user.code, user.class()), (Code::UpdateApp, Class::Fatal));
     assert!(user.message(Lang::En).contains("Update the app"));
-    assert!(user.message(Lang::De).contains("Aktualisiere die App"));
+    assert!(user.message(Lang::De).contains("Die App aktualisieren"));
     assert_eq!(
         code_of(&azlin(426, "AzlinClientTooOld", Some("client_too_old"))),
         Some(Code::UpdateApp)
@@ -551,7 +551,7 @@ fn a_read_only_drive_says_why_and_only_an_unpaid_one_speaks_of_a_payment() {
     }
     // A drive is paid for by the period: the unpaid one says its paid period ended.
     assert!(unpaid.message(Lang::En).contains("paid period"), "{}", unpaid.message(Lang::En));
-    assert!(unpaid.message(Lang::De).contains("bezahlter Zeitraum"), "{}", unpaid.message(Lang::De));
+    assert!(unpaid.message(Lang::De).contains("bezahlte Zeitraum"), "{}", unpaid.message(Lang::De));
     for user in [&frozen, &operator] {
         for lang in Lang::ALL {
             let text = user.message(lang).to_lowercase();

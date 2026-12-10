@@ -9298,7 +9298,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         for (locale, key_words, advice) in [
             ("en-US", "a different drive key", "Rejoin from a computer"),
-            ("de-DE", "anderen Laufwerksschlüssel", "tritt dem Laufwerk"),
+            ("de-DE", "anderen Laufwerksschlüssel", "erneut beitreten"),
         ] {
             let _language = azul_appkit::l10n::set_locale(locale);
             let said = t("azdrive-drill-wrap-of-another-key");

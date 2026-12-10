@@ -62,7 +62,7 @@ fn az_k4_the_removal_does_not_say_the_device_can_no_longer_open_the_drive() {
         ),
         (
             "de-DE",
-            "noch den Schlüssel des Laufwerks",
+            "noch den aktuellen Schlüssel",
             "neue Schlüssel",
             "nicht mehr öffnen",
         ),

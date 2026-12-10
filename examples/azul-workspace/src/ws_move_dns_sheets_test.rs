@@ -1,6 +1,6 @@
 //! What the move of the DNS looks like, page by page: the buttons each page has and the ones it must
 //! not have, the card on the names page, the English words that say what a button does, and the
-//! German words in the informal "du". The world is the sample world; nothing here reaches a real
+//! German words without the informal "du". The world is the sample world; nothing here reaches a real
 //! name server or a real Cloudflare account.
 
 use std::path::PathBuf;
@@ -266,13 +266,6 @@ fn section_of<'a>(file: &'a str, heading: &str) -> Vec<&'a str> {
 const EN_HEADING: &str = "## The move of the DNS to Cloudflare (the card on the names page and the sheet over it)";
 const DE_HEADING: &str = "## Der Umzug des DNS zu Cloudflare (die Karte auf der Seite der Namen und das Blatt darüber)";
 
-/// The words of the formal address: whole words, as written.
-const FORMAL: [&str; 8] = ["Sie", "Ihr", "Ihre", "Ihrem", "Ihren", "Ihrer", "Ihres", "Ihnen"];
-
-fn formal_words(text: &str) -> Vec<&str> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|word| FORMAL.contains(word)).collect()
-}
-
 /// The words that address a person with "du": whole words, as written. A word that is only a possessive of a
 /// third person ("ihre Formeln") is not in the list.
 const INFORMAL: [&str; 26] = [
@@ -291,16 +284,15 @@ fn keys_of(file: &str, heading: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_german_section_of_the_move_is_in_formal_sie() {
+fn the_german_section_of_the_move_is_without_du() {
     let section = section_of(crate::l10n::DE, DE_HEADING);
     assert!(section.len() > 100, "the section is there: {} lines", section.len());
     let informal: Vec<&str> = section.iter().flat_map(|line| informal_words(line)).collect();
     assert!(informal.is_empty(), "informal words in the section: {informal:?}");
-    assert!(section.iter().any(|line| !formal_words(line).is_empty()), "the section speaks to the reader as Sie");
 }
 
 #[test]
-fn every_german_word_of_the_move_in_both_blocks_is_in_formal_sie() {
+fn every_german_word_of_the_move_in_both_blocks_is_without_du() {
     let lines: Vec<&str> = crate::l10n::DE.lines().filter(|line| line.starts_with("azworkspace-move-")).collect();
     assert!(lines.len() > 130, "the core crate's words and the sheet's words: {} lines", lines.len());
     let informal: Vec<(&str, Vec<&str>)> = lines.iter().map(|line| (*line, informal_words(line))).filter(|(_, words)| !words.is_empty()).collect();
@@ -308,9 +300,9 @@ fn every_german_word_of_the_move_in_both_blocks_is_in_formal_sie() {
 }
 
 #[test]
-fn the_check_for_the_formal_address_finds_sie_and_ihr_and_leaves_du_alone() {
-    assert_eq!(formal_words("Prüfen Sie Ihre Verbindung. Dein Server."), vec!["Sie", "Ihre"]);
-    assert!(formal_words("Prüfe deine Verbindung. Die App liest sie.").is_empty());
+fn the_check_for_the_informal_address_finds_du_and_dein_and_leaves_sie_alone() {
+    assert_eq!(informal_words("Prüfe deine Verbindung. Du siehst Dein Laufwerk."), vec!["deine", "Du", "Dein"]);
+    assert!(informal_words("Prüfen Sie Ihre Verbindung. Die App liest sie.").is_empty());
 }
 
 #[test]

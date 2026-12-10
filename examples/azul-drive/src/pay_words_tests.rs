@@ -132,7 +132,7 @@ fn buy_storage_says_its_prices_and_payments_in_the_windows_language() {
     );
     assert_eq!(
         pay_words::notice(&Notice::Cancelled),
-        "Die Zahlung wurde abgebrochen; es wurde nichts berechnet."
+        "Zahlung abgebrochen; es wurde kein Betrag belastet."
     );
     for notice in notices() {
         // The provider's own message stays the provider's.

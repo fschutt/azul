@@ -138,7 +138,7 @@ fn the_german_notes_have_german_headings_and_footer() {
     let out = write("Start", TRANSCRIPT, None, Writer::KeySentences, &Limits::DEFAULT, &never, &mut |_| {}).unwrap();
     assert!(out.markdown.contains("## Entscheidungen"), "{}", out.markdown);
     assert!(out.markdown.contains("## Aufgaben"));
-    assert!(out.markdown.contains("ohne Modell ausgewählt"));
+    assert!(out.markdown.contains("ohne KI-Umformulierung"));
 }
 
 #[test]

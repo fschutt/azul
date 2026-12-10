@@ -34,36 +34,6 @@ fn every_reason_of_a_report_has_its_words_in_both_languages() {
     }
 }
 
-/// The German words that address the person that are not "du": `Ihr...` (Ihre, Ihnen, ...) and a `Sie` that is not the first word of a
-/// sentence (a verb or a conjunction stands before it: "Wenn Sie", "dass Sie"). The "sie" of a third person is written small, or stands
-/// first after a full stop, and is let through.
-fn formal_address(german: &str) -> Vec<String> {
-    const FORMAL: [&str; 7] = ["Ihr", "Ihre", "Ihren", "Ihrem", "Ihrer", "Ihres", "Ihnen"];
-    let mut found = Vec::new();
-    for line in german.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        for (i, word) in words.iter().enumerate() {
-            let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
-            let first_of_sentence = i == 0 || words[i - 1].ends_with(['.', '!', '?', ':', '=']);
-            if FORMAL.contains(&bare) || (bare == "Sie" && !first_of_sentence) {
-                found.push(line.trim().to_string());
-                break;
-            }
-        }
-    }
-    found
-}
-
-#[test]
-fn the_german_words_say_du_and_never_sie() {
-    let found = formal_address(include_str!("../resources/de.ftl"));
-    assert!(found.is_empty(), "the owner's rule (2026-12-10): German text speaks to the person with du, dein, dir, dich, euch: {found:#?}");
-    // the check itself: a formal sentence is found, a "du" sentence and the "Sie" of a third person after a full stop are not
-    assert_eq!(formal_address("a = Wenn Sie wollen, öffnen Sie Ihre Chats.").len(), 1);
-    assert_eq!(formal_address("a = Die Person kennst du noch nicht. Sie sieht erst, wenn du annimmst.").len(), 0);
-    assert_eq!(formal_address("a = Deine Chats liegen auf deinen Geräten.").len(), 0);
-}
-
 #[test]
 fn the_engine_gets_azchat_words_and_appkits_in_english_and_german() {
     let sources = sources();

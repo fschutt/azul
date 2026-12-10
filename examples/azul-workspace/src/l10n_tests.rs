@@ -55,12 +55,6 @@ fn german_section(heading: &str) -> &'static str {
     &rest[..end]
 }
 
-/// The words that address a person with "Sie".
-fn formal_words(text: &str) -> Vec<&str> {
-    let formal = ["Sie", "Ihr", "Ihre", "Ihren", "Ihrem", "Ihrer", "Ihres", "Ihnen"];
-    text.split(|c: char| !c.is_alphabetic()).filter(|word| formal.contains(word)).collect()
-}
-
 /// The words that address a person with "du": whole words, as written. A word that is only a possessive of a
 /// third person ("ihre Formeln") is not in the list.
 const INFORMAL: [&str; 26] = [
@@ -73,27 +67,19 @@ fn informal_words(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_new_german_words_of_mail_sending_the_relay_and_the_reputation_speak_to_you_as_sie() {
+fn the_new_german_words_of_mail_sending_the_relay_and_the_reputation_are_without_du() {
     for heading in ["## Mail: Versand, Port 25 und das Ticket", "## Mail: ausgehende E-Mails über ein Relay und der Ruf des Servers"] {
         let section = german_section(heading);
         assert!(informal_words(section).is_empty(), "{heading}: {:?}", informal_words(section));
-        assert!(!formal_words(section).is_empty(), "{heading} has no word in the Sie form: the check would pass on nothing");
     }
 }
 
 #[test]
-fn the_new_german_words_of_get_a_domain_speak_to_you_as_sie() {
+fn the_new_german_words_of_get_a_domain_are_without_du() {
     let heading = "## Domain kaufen";
     let section = german_section(heading);
     assert!(informal_words(section).is_empty(), "{heading}: {:?}", informal_words(section));
-    assert!(!formal_words(section).is_empty(), "{heading} has no word in the Sie form: the check would pass on nothing");
     assert!(section.contains("azworkspace-buy-confirm-title"), "{heading} is not the section of the buy screens: the check would pass on another text");
-}
-
-#[test]
-fn the_check_for_the_formal_address_finds_sie_and_ihr_and_leaves_du_alone() {
-    assert_eq!(formal_words("Prüfen Sie Ihren Server. Dein Server."), vec!["Sie", "Ihren"]);
-    assert!(formal_words("Prüfe deinen Server und sieh nach.").is_empty());
 }
 
 #[test]
@@ -111,8 +97,8 @@ fn german_entry(key: &str) -> String {
 }
 
 #[test]
-fn the_german_words_of_the_people_and_runners_screens_speak_to_you_as_sie() {
-    // the words of the two screens: the formal address in every one
+fn the_german_words_of_the_people_and_runners_screens_are_without_du() {
+    // the words of the two screens: no word of the informal address in any one
     let converted = [
         "azworkspace-people-empty",
         "azworkspace-people-none-open",

@@ -3142,14 +3142,14 @@ mod tests {
                 "Incoming mail waits in the drive",
                 "Finish rotating keys in AzDrive",
                 "Eingehende E-Mails warten im Laufwerk",
-                "Schließe den Schlüsselwechsel in AzDrive ab",
+                "Den Schlüsselwechsel dort abschließen",
             ),
             (
                 DropsWait::Damaged,
                 "Incoming mail cannot be filed",
                 "not yet supported",
                 "Eingehende E-Mails können nicht einsortiert werden",
-                "können sie noch nicht ersetzen",
+                "wird noch nicht unterstützt",
             ),
         ] {
             let report = SyncReport {

@@ -220,6 +220,6 @@ fn the_helper_card_with_no_account_asks_for_one_and_names_no_host() {
     let _language = azul_appkit::l10n::set_locale("de-DE");
     assert_eq!(
         helper_line(&[], &[]).0,
-        "Noch kein Konto. Fügen Sie eines hinzu, dann können Sie git für seinen Server einrichten."
+        "Noch kein Konto. Eines hinzufügen, dann lässt sich git für seinen Server einrichten."
     );
 }

@@ -52,7 +52,7 @@ fn an_engine_error_of_azsheets_is_said_and_ironcalcs_own_words_stay() {
     assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "There is no such sheet.");
     assert_eq!(said("Invalid sheet name"), "Invalid sheet name", "IronCalc's words as they are");
     let _language = set_locale("de-DE");
-    assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "Dieses Blatt gibt es nicht.");
+    assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "Blatt nicht gefunden.");
     let _language = set_locale("en-US");
 }
 
