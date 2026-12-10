@@ -427,40 +427,46 @@ fn os_of(column: Column) -> &'static str {
 }
 
 /// A few lines that move the tiles of the system of the visitor to the front of the grid, in
-/// their order, and give the main button of the page (`.app-main`) the first of them. A Mac gets both
+/// their order, and point the main button of the page (`.app-main`) at the first of them. A Mac gets both
 /// macOS tiles first, because a browser cannot tell Apple Silicon from Intel, and the button takes
-/// the first. The lines hide nothing. Without script, or for a system the list does not have, the tiles
-/// stay in the order of the list, as plain links, and the button says `Download` and goes to the list.
-static OS_FIRST: &str = r#"<script>(function(){var g=document.currentScript.previousElementSibling;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";if(!g||!os)return;var t=g.querySelectorAll('[data-os="'+os+'"]');for(var i=t.length-1;i>=0;i--)g.insertBefore(t[i],g.firstChild);var m=document.querySelector('.app-main');var f=g.firstElementChild;if(m&&f&&f.getAttribute('data-os')===os){m.href=f.href;m.textContent='Download for '+f.getAttribute('data-label');}})();</script>
+/// the first. The label of the button stays `Download`: it never names a system. The lines hide nothing.
+/// Without script, or for a system the list does not have, the tiles stay in the order of the list, as
+/// plain links, and the button goes to the list.
+pub(super) static OS_FIRST: &str = r#"<script>(function(){var g=document.currentScript.previousElementSibling;var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||"";var os=/Android/i.test(p)?"android":/iPhone|iPad|iPod/i.test(p)?"ios":/Win/i.test(p)?"windows":/Mac/i.test(p)?"macos":/Linux|X11|CrOS/i.test(p)?"linux":"";if(!g||!os)return;var t=g.querySelectorAll('[data-os="'+os+'"]');for(var i=t.length-1;i>=0;i--)g.insertBefore(t[i],g.firstChild);var m=document.querySelector('.app-main');var f=g.firstElementChild;if(m&&f&&f.getAttribute('data-os')===os){m.href=f.href;}})();</script>
 "#;
-
-/// The name of the system of a column, for the main button: `Download for macOS`.
-fn os_label(column: Column) -> &'static str {
-    match os_of(column) {
-        "linux" => "Linux",
-        "macos" => "macOS",
-        "windows" => "Windows",
-        "android" => "Android",
-        _ => "iOS",
-    }
-}
 
 /// The box of a platform the app is built for but whose build has no file in this release. It has
 /// the size and the shape of a download tile, in grey. It names the platform and says
 /// [`NOT_YET_AVAILABLE`]. It is no link (`aria-disabled`), and it has no `data-os`, so the script of
 /// the page never moves it.
 fn unavailable_html(column: Column) -> String {
+    unavailable_box_html(column.heading())
+}
+
+/// The grey box of a platform with no file, under the heading of the platform. The pages of the apps
+/// and the pages of the tools (`docgen::tool_pages`) show the same box.
+pub(super) fn unavailable_box_html(heading: &str) -> String {
     format!(
         "<div class=\"docs-card docs-card-unavailable\" role=\"group\" aria-disabled=\"true\"><h4>{}</h4><p class=\"docs-card-file\">{NOT_YET_AVAILABLE}</p></div>\n",
-        column.heading(),
+        esc(heading),
+    )
+}
+
+/// The tile of a build: a link to the file under the heading of its platform. `os` is the family
+/// the script of the page looks for (`linux`, `macos`, `windows`, `android`, `ios`).
+pub(super) fn tile_html(os: &str, href: &str, heading: &str, file: &str) -> String {
+    format!(
+        "<a class=\"docs-card\" data-os=\"{os}\" href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
+        esc(href),
+        esc(heading),
+        esc(file),
     )
 }
 
 /// The downloads of an app as the release page shows its downloads: a tile for each build with
 /// the platform and the name of the file, nothing else. The tiles are the `.docs-card` of
-/// flora.css. The tile of each build names its system in `data-os` and its short name in
-/// `data-label`, and [`OS_FIRST`] puts the tiles of the visitor's system first and points the main
-/// button at the first. A platform whose build has no file stands in its place as a grey box
+/// flora.css. The tile of each build names its system in `data-os`, and [`OS_FIRST`] puts the tiles
+/// of the visitor's system first and points the main button at the first. A platform whose build has no file stands in its place as a grey box
 /// ([`unavailable_html`]), so every platform keeps its place in the one order of the columns.
 fn downloads_html(version: &str, app: &App) -> String {
     let builds = builds_of(app);
@@ -468,13 +474,11 @@ fn downloads_html(version: &str, app: &App) -> String {
     let mut tiles = String::new();
     for column in columns_of(app) {
         if let Some(build) = builds.iter().find(|b| b.column == column) {
-            tiles.push_str(&format!(
-                "<a class=\"docs-card\" data-os=\"{}\" href=\"{}\" data-label=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
+            tiles.push_str(&tile_html(
                 os_of(build.column),
-                esc(&asset_url(version, &build.path)),
-                os_label(build.column),
+                &asset_url(version, &build.path),
                 build.column.heading(),
-                esc(&build.file),
+                &build.file,
             ));
         } else if missing.contains(&column) {
             tiles.push_str(&unavailable_html(column));
@@ -488,8 +492,8 @@ fn downloads_html(version: &str, app: &App) -> String {
 
 /// The main button at the top of the page of an app, with the `Web` link beside it. The button
 /// goes to the list of downloads below, and the script of the list points it at the build of the
-/// visitor's system and names the system. The button is left out for an app with no download, the
-/// link for an app with no web version, and the line for an app with neither.
+/// visitor's system. Its label is `Download`, whatever the system. The button is left out for an app
+/// with no download, the link for an app with no web version, and the line for an app with neither.
 fn main_button_html(app: &App, web: &str) -> String {
     let button = if builds_of(app).is_empty() {
         ""
@@ -520,7 +524,7 @@ fn downloads_section_html(version: &str, app: &App) -> String {
     }
 }
 
-fn section(inner: &str) -> String {
+pub(super) fn section(inner: &str) -> String {
     format!(
         "<section class=\"app-section\">\n<div class=\"container\">\n{inner}</div>\n</section>\n"
     )
@@ -560,8 +564,8 @@ pub fn index_html(
     shell("Apps - Azlin", ACCENT, "workspace-apps", &main)
 }
 
-/// `/apps/<slug>`, from the top: the title, the short description, the main button (`Download for
-/// <system>`) and the `Web` link; then the links to the releases and the documentation; then the
+/// `/apps/<slug>`, from the top: the title, the short description, the main button (`Download`)
+/// and the `Web` link; then the links to the releases and the documentation; then the
 /// full list of downloads; then the feature sections (a picture only where the screenshot job made
 /// one), or else the strip and the points of the app. The words are the copy of the app in api.json.
 pub fn app_html(
