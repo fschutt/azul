@@ -435,14 +435,53 @@ fn peers_and_withheld_heads() -> Vec<Step> {
 }
 
 fn restore_late_record_keeps_progress() -> Vec<Step> {
+    late_record_tail(
+        Steps::new()
+            .append(0, 0, 1)
+            .quiesce()
+            .offsite()
+            .append(0, 0, 2)
+            .quiesce()
+            // Device 1 (node 2) is down when the restore is announced.
+            .crash(2),
+    )
+}
+
+/// The same story with a device that never held the entry the restore loses and that misses the
+/// record: it is down while the record goes out. When it is back it takes the entries of the
+/// restored timeline onto its copy before the record reaches it again, so its copy has grown beyond
+/// the survivor and the record must leave it so.
+fn restore_late_record_after_progress() -> Vec<Step> {
     Steps::new()
         .append(0, 0, 1)
         .quiesce()
         .offsite()
-        .append(0, 0, 2)
-        .quiesce()
-        // Device 1 (node 2) is down when the restore is announced.
+        // Device 1 (node 2) goes down before the entry that the restore loses.
         .crash(2)
+        .append(0, 0, 2)
+        .pump(8)
+        .disaster(0, SigChoice::Map, true)
+        .poll(0, 4)
+        .tick(60)
+        // The record reaches device 0 (node 1) and is lost on the way to the dead node 2.
+        .deliver(12)
+        .restart(2, false)
+        // Device 0 sends its entry again, and the new timeline grows. Device 1 gets the entries
+        // that the leader pushes, one after the other, on top of the survivor it holds.
+        .pump(8)
+        .append(0, 0, 3)
+        .pump(8)
+        .append(0, 0, 4)
+        .pump(8)
+        .tick(60)
+        .head_tick()
+        .pump(4)
+        .quiesce()
+        .build()
+}
+
+fn late_record_tail(steps: Steps) -> Vec<Step> {
+    steps
         .disaster(0, SigChoice::Map, true)
         .poll(0, 4)
         .tick(60)
@@ -458,7 +497,7 @@ fn restore_late_record_keeps_progress() -> Vec<Step> {
         .tick(60)
         .head_tick()
         .pump(4)
-        // Device 1 is back, with the lost timeline in its pin: it is offered a head of the restored
+        // Device 1 is back, with the old timeline in its pin: it is offered a head of the restored
         // timeline, higher than its own, before it is offered the record.
         .restart(2, false)
         .head_tick()
@@ -635,6 +674,12 @@ pub const DIRECTED: &[Directed] = &[
         expect: DirectedExpect::Green,
     },
     Directed {
+        name: "restore_late_record_after_progress",
+        config: small_world,
+        steps: restore_late_record_after_progress,
+        expect: DirectedExpect::Green,
+    },
+    Directed {
         name: "thousand_entries",
         config: small_world,
         steps: thousand_entries,
@@ -758,8 +803,8 @@ pub fn crash_cases() -> Vec<CrashCase> {
         let phases = kind.phases();
         for phase in 1..=phases {
             let mut steps = Vec::new();
-            for _ in 0..3 {
-                steps.extend(crash_cycle(kind, phase));
+            for cycle in 0..3 {
+                steps.extend(crash_cycle(kind, phase, cycle));
             }
             cases.push(CrashCase { kind, phase, steps });
         }
@@ -767,8 +812,10 @@ pub fn crash_cases() -> Vec<CrashCase> {
     cases
 }
 
-/// The steps of one crash cycle: reach `phase` of `kind`, crash the node, restart, drain.
-fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
+/// The steps of one crash cycle: reach `phase` of `kind`, crash the node, restart, drain. Every
+/// cycle of a case takes one more copy off site. A restore reads the newest of them, the copy of
+/// its own cycle.
+fn crash_cycle(kind: JobKind, phase: u8, cycle: u8) -> Vec<Step> {
     // A world that has one entry on every chain of the account and a copy off site.
     let base = Steps::new()
         .append(0, 0, 1)
@@ -789,11 +836,18 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
         ),
         JobKind::LHead => (base.head_tick().polls(0, more), 0),
         JobKind::LCheckpoint => (base.checkpoint(0).polls(0, more), 0),
-        JobKind::LRestore => (base.disaster(0, SigChoice::Map, true).polls(0, more), 0),
+        JobKind::LRestore => (base.disaster(cycle, SigChoice::Map, true).polls(0, more), 0),
         JobKind::LOffsite => (base.offsite(), 0),
-        JobKind::LFetch => (base.fetch(0, 0).tick(3).deliver(1).polls(0, more), 0),
+        // A device waits twenty seconds between two fetches of a chain, and the quiesce has just
+        // made one.
+        JobKind::LFetch => (
+            base.tick(25).fetch(0, 0).tick(3).deliver(1).polls(0, more),
+            0,
+        ),
         JobKind::DOnHead => (
-            base.head_tick()
+            // The other device is cut off, so that the head that is delivered is this device's.
+            base.partition(0b100)
+                .head_tick()
                 .poll(0, 3)
                 .tick(3)
                 .deliver(1)
@@ -812,7 +866,9 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
             1,
         ),
         JobKind::DOnRestore => (
-            base.disaster(0, SigChoice::Map, true)
+            // The other device is cut off, so that the record that is delivered is this device's.
+            base.partition(0b100)
+                .disaster(cycle, SigChoice::Map, true)
                 .poll(0, 4)
                 .tick(3)
                 .deliver(1)
@@ -831,8 +887,8 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
                         .deliver(1)
                         .poll(0, 5)
                         .tick(3)
-                        .deliver(1)
-                        .poll(1, phase.saturating_sub(2)),
+                        .deliver(12)
+                        .poll(1, phase.saturating_sub(1)),
                     1,
                 )
             }

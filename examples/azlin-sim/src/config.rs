@@ -49,6 +49,14 @@ pub const MAX_INFLIGHT: usize = 512;
 /// Caller: `sched::Sched`, `invariants`.
 pub const MAX_JOBS_PER_NODE: usize = 32;
 
+/// The most notes of "this entry stands for that one sent again" the ledger keeps (the oldest is
+/// dropped).
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit).
+///
+/// Caller: `device`, `invariants`.
+pub const MAX_RESENT_NOTES: usize = 4096;
+
 /// The most open jobs (started, not finished) the interleaving tracker follows.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit).
@@ -581,7 +589,7 @@ impl Config {
             2 => Profile::RestoreHeavy,
             _ => Profile::Adversarial,
         };
-        let scheme = if mix(seed, 0x5CE_4E) % 1000 < u64::from(real_permille) {
+        let scheme = if mix(seed, 0x0005_CE4E) % 1000 < u64::from(real_permille) {
             Scheme::Ed25519
         } else {
             Scheme::Fake

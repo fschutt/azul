@@ -103,6 +103,21 @@ impl SimClock {
         }
     }
 
+    /// Puts right every clock that cannot be read: it is switched on, and it is brought back to
+    /// the global time. A clock that reads, however wrong, is left as it is.
+    pub fn repair_unreadable(&mut self) {
+        for clock in 0..self.offsets.len() {
+            if self.read(clock).is_err() {
+                if let Some(offset) = self.offsets.get_mut(clock) {
+                    *offset = 0;
+                }
+                if let Some(broken) = self.broken.get_mut(clock) {
+                    *broken = false;
+                }
+            }
+        }
+    }
+
     /// The offset of a clock.
     pub fn offset(&self, clock: usize) -> Option<i64> {
         self.offsets.get(clock).copied()
