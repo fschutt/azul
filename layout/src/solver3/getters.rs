@@ -3795,14 +3795,14 @@ pub fn get_outline_info(
         return None;
     }
     let style = outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
-        cache.get_outline_style(data, id, state).cloned()
+        cache.get_outline_style(data, id, state).copied()
     })?
     .inner;
     if matches!(style, BorderStyle::None | BorderStyle::Hidden) {
         return None;
     }
     let width = outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
-        cache.get_outline_width(data, id, state).cloned()
+        cache.get_outline_width(data, id, state).copied()
     })
     .map_or(azul_css::props::basic::pixel::MEDIUM_BORDER_THICKNESS, |w| w.inner);
     let width = capped_length_px(
@@ -3815,7 +3815,7 @@ pub fn get_outline_info(
         return None;
     }
     let offset = outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
-        cache.get_outline_offset(data, id, state).cloned()
+        cache.get_outline_offset(data, id, state).copied()
     })
     .map_or(0.0, |o| {
         capped_length_px(
@@ -3826,7 +3826,7 @@ pub fn get_outline_info(
         )
     });
     let declared = outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
-        cache.get_outline_color(data, id, state).cloned()
+        cache.get_outline_color(data, id, state).copied()
     });
     let color = match declared {
         Some(color) => system_colors_resolved(styled_dom, color.inner),

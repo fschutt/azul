@@ -15355,7 +15355,7 @@ pub(crate) fn e2e_reset_composition_trace(callback_info: &azul_layout::callbacks
 /// smooth scroll is registered a step before its first tick moves anything, and the scroll is no
 /// less started in that step than in the next.
 #[cfg(feature = "std")]
-fn scroll_has_started(prev: Option<&CompositionSample>, sample: &CompositionSample) -> bool {
+const fn scroll_has_started(prev: Option<&CompositionSample>, sample: &CompositionSample) -> bool {
     match prev {
         Some(prev) => {
             sample.scroll_offset_sum != prev.scroll_offset_sum

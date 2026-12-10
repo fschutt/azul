@@ -5816,7 +5816,7 @@ fn match_the_window(
                     bits(v).hash(&mut hasher);
                 }
             }
-            for v in [top.scroll.0, top.scroll.1] {
+            for v in <[f32; 2]>::from(top.scroll) {
                 bits(v).hash(&mut hasher);
             }
             if let Some(r) = region {
@@ -5971,6 +5971,9 @@ fn match_the_window(
 }
 
 /// What an item of a changed window paints, as [`pixel_model_damage`] reads it.
+// The number of an item is the one wide variant, and a fill is a colour: the enum is private, and
+// a handful of ops of it are alive at a time.
+#[allow(variant_size_differences)]
 #[derive(Debug, Clone, PartialEq)]
 enum PixelPaint {
     /// A square fill of one opaque colour: what was under it in its region is gone.
@@ -6286,19 +6289,19 @@ fn scroll_frames_of_both_lists_that_moved(
     old_offsets: &ScrollOffsetMap,
     new_offsets: &ScrollOffsetMap,
 ) -> Vec<LocalScrollId> {
-    fn at(map: &ScrollOffsetMap, id: &LocalScrollId) -> (f32, f32) {
-        map.get(id).copied().unwrap_or((0.0, 0.0))
+    fn at(map: &ScrollOffsetMap, id: LocalScrollId) -> (f32, f32) {
+        map.get(&id).copied().unwrap_or((0.0, 0.0))
     }
-    fn pushes(list: &DisplayList, id: &LocalScrollId) -> bool {
+    fn pushes(list: &DisplayList, id: LocalScrollId) -> bool {
         list.items.iter().any(|item| {
-            matches!(item, DisplayListItem::PushScrollFrame { scroll_id, .. } if scroll_id == id)
+            matches!(item, DisplayListItem::PushScrollFrame { scroll_id, .. } if *scroll_id == id)
         })
     }
     let mut moved: Vec<LocalScrollId> = old_offsets
         .keys()
         .chain(new_offsets.keys())
-        .filter(|id| at(old_offsets, id) != at(new_offsets, id))
-        .filter(|id| pushes(old, id) && pushes(new, id))
+        .filter(|id| at(old_offsets, **id) != at(new_offsets, **id))
+        .filter(|id| pushes(old, **id) && pushes(new, **id))
         .copied()
         .collect();
     moved.sort_unstable();
@@ -6323,9 +6326,7 @@ fn span_of_scroll_frames(items: &[DisplayListItem], moved: &[LocalScrollId]) -> 
                 open.push(is_moved);
             }
             DisplayListItem::PopScrollFrame => {
-                if open.pop() == Some(true) {
-                    last_pop = Some(at);
-                }
+                last_pop = if open.pop() == Some(true) { Some(at) } else { last_pop };
             }
             _ => {}
         }
@@ -7793,7 +7794,7 @@ fn compute_display_list_damage_impl(
                             let to = glyphs.get(glyphs.len() - suffix).map_or(ink_end, |next| next.point.x);
                             let x0 = (from - room).max(ink.origin.x - 1.0);
                             let x1 = (to + room).min(ink_end + 1.0);
-                            (x1 > x0).then(|| LogicalRect {
+                            (x1 > x0).then_some(LogicalRect {
                                 origin: LogicalPosition { x: x0 - acc.0, y: ink.origin.y - 1.0 - acc.1 },
                                 size: LogicalSize { width: x1 - x0, height: ink.size.height + 2.0 },
                             })
@@ -7961,7 +7962,7 @@ fn is_a_translation(m: &[[f32; 4]; 4]) -> bool {
 
 /// The corner radii of a rounded box as `(across, down)` per corner: top left, top right, bottom
 /// left, bottom right.
-fn radii_of(r: &crate::solver3::display_list::BorderRadius) -> [(f32, f32); 4] {
+const fn radii_of(r: &crate::solver3::display_list::BorderRadius) -> [(f32, f32); 4] {
     [
         (r.top_left, r.top_left),
         (r.top_right, r.top_right),
