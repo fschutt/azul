@@ -783,7 +783,7 @@ extern "C" fn on_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_reload(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    crate::with_state(&mut data, &mut info, |info, app, s| reload(info, app, s))
+    crate::with_state(&mut data, &mut info, reload)
 }
 
 extern "C" fn on_close(mut data: RefAny, mut info: CallbackInfo) -> Update {

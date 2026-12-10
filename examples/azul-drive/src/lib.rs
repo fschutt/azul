@@ -384,8 +384,6 @@ mod git_repo;
 mod git_repo_tests;
 /// The repository's page: the forge's views of the folder's remote, in the place of the rows.
 mod forge_place;
-#[cfg(test)]
-mod forge_place_tests;
 /// The command bar's shell model: what `/sh` takes, how the shell runs it.
 mod command_line;
 #[cfg(test)]

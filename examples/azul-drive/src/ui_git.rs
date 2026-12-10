@@ -184,7 +184,8 @@ enum GitDone {
     Probed {
         dir: PathBuf,
         stamp: Option<Stamp>,
-        result: Result<Option<RepoInfo>, String>,
+        /// Boxed: the other answers are small.
+        result: Box<Result<Option<RepoInfo>, String>>,
         /// The address of the remote of the repository found.
         remote_url: Option<String>,
         /// How long the look took.
@@ -248,7 +249,7 @@ extern "C" fn git_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
             GitDone::Probed {
                 dir,
                 stamp,
-                result,
+                result: Box::new(result),
                 remote_url,
                 took,
             }
@@ -297,7 +298,7 @@ extern "C" fn on_git_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             if s.git.dir.as_deref() == Some(dir.as_path()) {
                 s.git.last_look = Some((std::time::Instant::now(), took));
                 s.git.remote_url = remote_url;
-                s.git.repo = match result {
+                s.git.repo = match *result {
                     Ok(None) => None,
                     Ok(Some(found)) => Some(Ok(found)),
                     Err(why) => Some(Err(why)),
