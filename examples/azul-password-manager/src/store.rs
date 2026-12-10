@@ -24,7 +24,7 @@ use azul_storage::{Drive, DriveError, Limit};
 use azpasswordcore::{
     container::{Container, Limits, SUFFIX},
     crypto::{Envelope, KdfParams, VaultError, SUFFIX as LEGACY_SUFFIX},
-    file::{self, CreateSpec, FileState, Unlock},
+    file::{self, CreateSpec, FileState, Unlock, UpgradeBy},
     keychain::{device_key_name, DeviceSecret},
     migrate::{self, LegacyUnlock},
 };
@@ -359,6 +359,8 @@ fn open_file(
             },
         },
     };
+    let mut state = state;
+    let rewritten = upgrade_on_unlock(drive, key, bytes, &mut state, &how, now);
     let mut opened = Opened {
         key: key.to_string(),
         file: state,
@@ -367,8 +369,38 @@ fn open_file(
         reenroll,
         merged_copies: 0,
     };
-    merge_copies(drive, bytes, &mut opened, now);
+    merge_copies(drive, rewritten.as_deref().unwrap_or(bytes), &mut opened, now);
     Ok(opened)
+}
+
+/// After an unlock: makes new what an earlier build wrote in the file, so a vault from before is
+/// sealed as a new one is: the slot that opened it, and the body. The password's Argon2id runs once
+/// more for a new password slot. Best effort: a file that cannot be written, or a device that cannot
+/// give the memory of the new cost, stays as it is and opens as before. Gives the bytes written.
+fn upgrade_on_unlock(
+    drive: &dyn Drive,
+    key: &str,
+    bytes: &[u8],
+    state: &mut FileState,
+    how: &Opening<'_>,
+    now: u64,
+) -> Option<Vec<u8>> {
+    if !state.header.needs_upgrade() {
+        return None;
+    }
+    let device;
+    let by = match how {
+        Opening::Password(p) => UpgradeBy::Password(p),
+        Opening::Device(secret) => {
+            device = DeviceSecret::decode(secret)?;
+            UpgradeBy::Device(&device.key)
+        }
+    };
+    let kdf = KdfParams::fresh().ok()?;
+    let (new_bytes, new_state) = file::upgrade(bytes, state, by, kdf, now, &limits()).ok()??;
+    put_with_backup(drive, key, &state.id, &new_bytes).ok()?;
+    *state = new_state;
+    Some(new_bytes)
 }
 
 /// How a file is opened here.

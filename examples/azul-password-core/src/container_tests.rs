@@ -2,7 +2,7 @@
 //! limits, and what the tags bind.
 
 use crate::container::{
-    fingerprint, Assembly, Container, Limits, NewVault, SlotKind, MAGIC, SUFFIX,
+    fingerprint, Assembly, Container, Limits, NewVault, SlotKind, SUFFIX,
 };
 use crate::crypto::{KdfParams, SecretKey, VaultError};
 use crate::testkit::{cheap, limits, ID, NOW};
@@ -29,7 +29,9 @@ fn made(password: &str) -> (Container, SecretKey) {
 fn a_container_round_trips_and_opens_with_its_password() {
     let (container, key) = made("correct horse battery staple");
     let bytes = container.to_bytes();
-    assert_eq!(&bytes[..8], &MAGIC);
+    // The AZX header: magic, kind 5 (vault), layout 2, suite 3 (strong-1024).
+    assert_eq!(&bytes[..5], b"AZX\x05\x02");
+    assert_eq!(&bytes[5..7], &[0, 3]);
     let read = Container::parse(&bytes, &limits()).expect("parses");
     assert_eq!(read, container);
     let opened = read
@@ -289,9 +291,10 @@ fn limits_are_held_to_what_makes_sense() {
 fn another_format_a_newer_version_and_the_earlier_json_file_are_named() {
     let (container, _) = made("pw");
     let mut bytes = container.to_bytes();
-    bytes[8] = 2;
+    // The layout version of the AZX header: one newer than this build reads.
+    bytes[4] = 3;
     let e = Container::parse(&bytes, &limits()).expect_err("newer");
-    assert!(matches!(&e, VaultError::Unsupported(m) if m.contains("version 2")), "{e}");
+    assert!(matches!(&e, VaultError::Unsupported(m) if m.contains("version 3")), "{e}");
     let e = Container::parse(br#"{"format":"azkeys-vault","version":1}   padding padding"#, &limits())
         .expect_err("json");
     assert!(matches!(&e, VaultError::Unsupported(m) if m.contains("earlier JSON")), "{e}");

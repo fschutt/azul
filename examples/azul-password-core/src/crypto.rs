@@ -30,12 +30,13 @@
 
 use std::fmt;
 
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    Key, KeyInit, XChaCha20Poly1305, XNonce,
-};
+use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
+use azul_crypto::error::CryptoError;
+use azul_crypto::hash::{hash_parts, HashAlg};
+use azul_crypto::policy::Policy;
+use azul_crypto::pwhash::{password_hash, KdfCost, COST_PHONE};
+use azul_crypto::rng::{OsRng, Rng};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The `format` of a vault file. It keeps the app's earlier name (AzKeys): every vault file
@@ -50,7 +51,7 @@ pub const KEY_LEN: usize = 32;
 /// The bytes of a salt.
 pub const SALT_LEN: usize = 16;
 /// The bytes of an XChaCha20-Poly1305 nonce.
-pub const NONCE_LEN: usize = 24;
+pub const NONCE_LEN: usize = AeadAlg::XChaCha20Poly1305.nonce_len();
 /// The KDF and the cipher, as the file names them.
 pub const KDF_ALGORITHM: &str = "argon2id";
 pub const CIPHER: &str = "xchacha20poly1305";
@@ -96,7 +97,7 @@ impl fmt::Display for VaultError {
 
 /// Fills `buf` from the OS random source.
 pub fn random_bytes(buf: &mut [u8]) -> Result<(), VaultError> {
-    getrandom::getrandom(buf).map_err(|_| VaultError::Random)
+    OsRng.fill(buf).map_err(|_| VaultError::Random)
 }
 
 /// A 256-bit key, wiped when dropped, never printed.
@@ -182,11 +183,13 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// The cost a new vault gets: 64 MiB, 3 passes, 1 lane (about a quarter second on a laptop;
-    /// Bitwarden's Argon2id default memory and passes).
-    pub const DEFAULT_MEMORY_KIB: u32 = 64 * 1024;
-    pub const DEFAULT_ITERATIONS: u32 = 3;
-    pub const DEFAULT_PARALLELISM: u32 = 1;
+    /// The cost a new vault gets: the cost of the registry for a phone-class device, 512 MiB, 3
+    /// passes, 4 lanes (`azul_crypto::pwhash::COST_PHONE`; about a second on a phone). The vault is
+    /// opened with the master password on every device that has no device key yet, so the weakest
+    /// device sets the cost. A file keeps the cost it was made with, in the slot, and opens with it.
+    pub const DEFAULT_MEMORY_KIB: u32 = COST_PHONE.memory_kib;
+    pub const DEFAULT_ITERATIONS: u32 = COST_PHONE.passes;
+    pub const DEFAULT_PARALLELISM: u32 = COST_PHONE.lanes;
 
     /// The default cost with a fresh random salt.
     pub fn fresh() -> Result<KdfParams, VaultError> {
@@ -255,23 +258,20 @@ impl KdfParams {
         self.checked_salt().map(|_| ())
     }
 
-    /// The password key of `password`.
+    /// The password key of `password`: the Argon2id output under this cost and salt, taken by the
+    /// password role of `azul-crypto`. The cost is checked against the caps of the policy before
+    /// any memory is taken, and a device that cannot give the memory gets an error.
     pub fn derive(&self, password: &str) -> Result<SecretKey, VaultError> {
         let salt = self.checked_salt()?;
-        let params = argon2::Params::new(
-            self.memory_kib,
-            self.iterations,
-            self.parallelism,
-            Some(KEY_LEN),
-        )
-        .map_err(|e| VaultError::Unsupported(format!("Argon2id parameters: {e}")))?;
-        let argon =
-            argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-        let mut key = SecretKey([0u8; KEY_LEN]);
-        argon
-            .hash_password_into(password.as_bytes(), &salt, &mut key.0)
-            .map_err(|e| VaultError::Unsupported(format!("Argon2id: {e}")))?;
-        Ok(key)
+        let cost = KdfCost {
+            memory_kib: self.memory_kib,
+            passes: self.iterations,
+            lanes: self.parallelism,
+        };
+        let hash = password_hash(&Policy::strongest(), password.as_bytes(), &salt, &cost)
+            .map_err(|e| kdf_error(&e))?;
+        SecretKey::from_bytes(hash.expose())
+            .ok_or_else(|| VaultError::Unsupported("Argon2id gave no key".to_string()))
     }
 
     /// The associated data that binds a sealed vault key to these parameters and the vault id.
@@ -296,15 +296,16 @@ pub fn data_aad(id: &str, name: &str) -> Vec<u8> {
 
 /// The check value of a vault key: base64 of the first 16 bytes of SHA-256 over a label and the
 /// key. Says whether a key is the vault's before the data are tried (a 256-bit random key cannot
-/// be found from it), and commits the data to their key.
+/// be found from it), and commits the data to their key. The earlier file wrote it, so it stays
+/// SHA-256.
 #[must_use]
 pub fn key_check(key: &SecretKey) -> String {
-    let mut hasher = Sha256::new();
     // The label of every check value written so far (the format's name): it never changes.
-    hasher.update(b"azkeys-vault/key-check/");
-    hasher.update(key.as_bytes());
-    let digest = hasher.finalize();
-    azul_pim::data_uri::encode_base64(&digest[..16])
+    let digest = hash_parts(
+        HashAlg::Sha256,
+        &[b"azkeys-vault/key-check/".as_slice(), key.as_bytes().as_slice()],
+    );
+    azul_pim::data_uri::encode_base64(digest.bytes.get(..16).unwrap_or_default())
 }
 
 /// One sealed part of the file: the cipher, the nonce and ciphertext + tag (base64).
@@ -315,50 +316,102 @@ pub struct Sealed {
     pub sealed: String,
 }
 
-/// The cipher of `key`.
-fn cipher_of(key: &SecretKey) -> XChaCha20Poly1305 {
-    XChaCha20Poly1305::new(Key::from_slice(key.as_bytes()))
+/// The name the file gives an AEAD of the registry.
+#[must_use]
+pub fn cipher_name(alg: AeadAlg) -> &'static str {
+    match alg {
+        AeadAlg::XChaCha20Poly1305 => CIPHER,
+        AeadAlg::Aes256Gcm => "aes256gcm",
+    }
 }
 
-/// Seals `plaintext` with `key` and a fresh random nonce, authenticating `aad` with it.
-pub fn seal(key: &SecretKey, plaintext: &[u8], aad: &[u8]) -> Result<Sealed, VaultError> {
-    let mut nonce = [0u8; NONCE_LEN];
-    random_bytes(&mut nonce)?;
-    let sealed = cipher_of(key)
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .map_err(|_| VaultError::Corrupt("the cipher refused to seal".to_string()))?;
+/// Why the role refused a seal or an open, in the vault's words.
+fn aead_error(error: &CryptoError) -> VaultError {
+    match error {
+        CryptoError::AuthFailed => {
+            VaultError::Corrupt("a sealed part does not authenticate".to_string())
+        }
+        CryptoError::BadKey(_) | CryptoError::Malformed(_) | CryptoError::TooLarge { .. } => {
+            VaultError::Corrupt("the cipher refused to seal".to_string())
+        }
+        other => VaultError::Unsupported(format!("the cipher: {other}")),
+    }
+}
+
+/// The words for a refusal of the password role.
+fn kdf_error(error: &CryptoError) -> VaultError {
+    match error {
+        CryptoError::CostOutOfRange {
+            what: "kdf-memory-unavailable",
+            value,
+            ..
+        } => VaultError::Unsupported(format!(
+            "this device cannot give the {} MiB of memory that the key derivation of the vault asks for",
+            value / 1024
+        )),
+        CryptoError::CostOutOfRange {
+            what,
+            value,
+            min,
+            max,
+        } => VaultError::Unsupported(format!(
+            "an Argon2id cost out of bounds ({what} {value}, from {min} to {max})"
+        )),
+        CryptoError::TooLarge {
+            what: "password",
+            max,
+            ..
+        } => VaultError::Unsupported(format!(
+            "the master password is longer than {max} bytes"
+        )),
+        other => VaultError::Unsupported(format!("Argon2id: {other}")),
+    }
+}
+
+/// Seals `plaintext` with `key` and a fresh random nonce under the cipher `alg`, authenticating
+/// `aad` with it.
+pub fn seal_with(
+    alg: AeadAlg,
+    key: &SecretKey,
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<Sealed, VaultError> {
+    let (nonce, sealed) = seal_bytes_with(alg, key, plaintext, aad)?;
     Ok(Sealed {
-        cipher: CIPHER.to_string(),
+        cipher: cipher_name(alg).to_string(),
         nonce: azul_pim::data_uri::encode_base64(&nonce),
         sealed: azul_pim::data_uri::encode_base64(&sealed),
     })
 }
 
-/// Opens what [`seal`] sealed; `Err(Corrupt)` when the key, the nonce, the ciphertext or `aad`
-/// is not the sealed one (the callers turn that into `WrongPassword` / `WrongKey`).
-pub fn open(
+/// Seals `plaintext` with `key` and a fresh random nonce, authenticating `aad` with it.
+pub fn seal(key: &SecretKey, plaintext: &[u8], aad: &[u8]) -> Result<Sealed, VaultError> {
+    seal_with(AeadAlg::XChaCha20Poly1305, key, plaintext, aad)
+}
+
+/// Opens what [`seal_with`] sealed under `alg`; `Err(Corrupt)` when the key, the nonce, the
+/// ciphertext or `aad` is not the sealed one (the callers turn that into `WrongPassword` /
+/// `WrongKey`).
+pub fn open_with(
+    alg: AeadAlg,
     key: &SecretKey,
     sealed: &Sealed,
     aad: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
-    if sealed.cipher != CIPHER {
+    if sealed.cipher != cipher_name(alg) {
         return Err(VaultError::Unsupported(format!(
-            "the cipher \"{}\" is not XChaCha20-Poly1305",
-            sealed.cipher
+            "the cipher \"{}\" is not {}",
+            sealed.cipher.chars().take(32).collect::<String>(),
+            cipher_name(alg)
         )));
     }
     let nonce = match azul_pim::data_uri::decode_base64(&sealed.nonce) {
-        Some(n) if n.len() == NONCE_LEN => n,
+        Some(n) if n.len() == alg.nonce_len() => n,
         _ => {
-            return Err(VaultError::Corrupt(
-                "a nonce is not 24 bytes of base64".to_string(),
-            ))
+            return Err(VaultError::Corrupt(format!(
+                "a nonce is not {} bytes of base64",
+                alg.nonce_len()
+            )))
         }
     };
     let Some(ciphertext) = azul_pim::data_uri::decode_base64(&sealed.sealed) else {
@@ -366,16 +419,16 @@ pub fn open(
             "a sealed part is not base64".to_string(),
         ));
     };
-    cipher_of(key)
-        .decrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: &ciphertext,
-                aad,
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| VaultError::Corrupt("a sealed part does not authenticate".to_string()))
+    open_bytes_with(alg, key, &nonce, &ciphertext, aad)
+}
+
+/// Opens what [`seal`] sealed.
+pub fn open(
+    key: &SecretKey,
+    sealed: &Sealed,
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    open_with(AeadAlg::XChaCha20Poly1305, key, sealed, aad)
 }
 
 /// A vault file.
@@ -509,51 +562,60 @@ impl Envelope {
     }
 }
 
-/// Seals `plaintext` with `key` and a fresh random nonce as raw bytes (the nonce and the
-/// ciphertext with its tag), authenticating `aad` with it. The container's body is this: no base64,
-/// so a vault with attachments is not a third bigger.
+/// Seals `plaintext` with `key` and a fresh random nonce under `alg` as raw bytes (the nonce and
+/// the ciphertext with its tag), authenticating `aad` with it. The container's body is this: no
+/// base64, so a vault with attachments is not a third bigger.
+pub fn seal_bytes_with(
+    alg: AeadAlg,
+    key: &SecretKey,
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), VaultError> {
+    let mut nonce = vec![0u8; alg.nonce_len()];
+    random_bytes(&mut nonce)?;
+    let sealed = aead_seal_with_nonce(alg, key.as_bytes(), &nonce, aad, plaintext)
+        .map_err(|e| aead_error(&e))?;
+    Ok((nonce, sealed))
+}
+
+/// Seals as [`seal_bytes_with`] under XChaCha20-Poly1305.
 pub fn seal_bytes(
     key: &SecretKey,
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<([u8; NONCE_LEN], Vec<u8>), VaultError> {
-    let mut nonce = [0u8; NONCE_LEN];
-    random_bytes(&mut nonce)?;
-    let sealed = cipher_of(key)
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .map_err(|_| VaultError::Corrupt("the cipher refused to seal".to_string()))?;
+    let (nonce, sealed) = seal_bytes_with(AeadAlg::XChaCha20Poly1305, key, plaintext, aad)?;
+    let nonce = <[u8; NONCE_LEN]>::try_from(nonce.as_slice())
+        .map_err(|_| VaultError::Corrupt("a nonce is not 24 bytes".to_string()))?;
     Ok((nonce, sealed))
 }
 
-/// Opens what [`seal_bytes`] sealed; `Err(Corrupt)` when the key, the nonce, the ciphertext or `aad`
-/// is not the sealed one.
+/// Opens what [`seal_bytes_with`] sealed under `alg`; `Err(Corrupt)` when the key, the nonce, the
+/// ciphertext or `aad` is not the sealed one.
+pub fn open_bytes_with(
+    alg: AeadAlg,
+    key: &SecretKey,
+    nonce: &[u8],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    if nonce.len() != alg.nonce_len() {
+        return Err(VaultError::Corrupt(format!(
+            "a nonce is not {} bytes",
+            alg.nonce_len()
+        )));
+    }
+    aead_open_with_nonce(alg, key.as_bytes(), nonce, aad, ciphertext).map_err(|e| aead_error(&e))
+}
+
+/// Opens what [`seal_bytes`] sealed.
 pub fn open_bytes(
     key: &SecretKey,
     nonce: &[u8],
     ciphertext: &[u8],
     aad: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
-    if nonce.len() != NONCE_LEN {
-        return Err(VaultError::Corrupt(
-            "a nonce is not 24 bytes".to_string(),
-        ));
-    }
-    cipher_of(key)
-        .decrypt(
-            XNonce::from_slice(nonce),
-            Payload {
-                msg: ciphertext,
-                aad,
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| VaultError::Corrupt("a sealed part does not authenticate".to_string()))
+    open_bytes_with(AeadAlg::XChaCha20Poly1305, key, nonce, ciphertext, aad)
 }
 
 /// `len` random bytes as lower-case hex (ids of slots and revisions).

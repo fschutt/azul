@@ -3,11 +3,12 @@
 //!
 //! ONE vault is ONE file, `keys/vaults/<uuid>.azvault`, and that file holds ONE SQLite database,
 //! encrypted at rest:
-//! - [`container`]: the file. A header anyone can read (the vault's name, the Argon2id cost, the key
-//!   slots), a body sealed with XChaCha20-Poly1305 around the database image. A random data key
-//!   seals the body; the master password (through Argon2id) and, per device, a key in the system
-//!   keychain each seal that data key in a slot. Changing the master password rewraps one slot and
-//!   copies the body.
+//! - [`container`]: the file. The AZX header of `azul-crypto` (kind, layout, suite, key id), a header
+//!   anyone can read (the vault's name, the Argon2id cost, the key slots), a body sealed with
+//!   XChaCha20-Poly1305 around the database image. A random data key seals the body; the master
+//!   password (through Argon2id) and, per device, a key in the system keychain each seal that data
+//!   key in a slot. Changing the master password rewraps one slot and copies the body. A file of an
+//!   earlier build is read as it was written and made new by the first unlock.
 //! - [`engine`] and [`schema`] and [`db`]: the SQLite on turso (pure Rust), in memory, and the tables
 //!   (entries, folders, fields, attachments, history, versions, settings, tombstones, a schema
 //!   version). The image goes in and out as bytes; no plaintext file is ever written.
@@ -35,7 +36,11 @@ pub mod model;
 pub mod schema;
 
 #[cfg(test)]
+mod container_golden_test;
+#[cfg(test)]
 mod container_tests;
+#[cfg(test)]
+mod container_v2_test;
 #[cfg(test)]
 mod crypto_tests;
 #[cfg(test)]

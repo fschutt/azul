@@ -8,8 +8,8 @@ description = """
     AzPasswordManager's vault without azul types, for AzPasswordManager and for tests that need
     no libazul: the vault file (one encrypted container around one SQLite database: Argon2id
     wraps the data key under the master password, a device key held in the system keychain wraps
-    it a second time, XChaCha20-Poly1305 seals the database image), the SQLite schema and its
-    reader and writer on turso (pure Rust, in memory), the entry-level merge of two copies of one
+    it a second time, XChaCha20-Poly1305 seals the database image, the AZX header names the
+    suite), the SQLite schema and its reader and writer on turso (pure Rust, in memory), the entry-level merge of two copies of one
     vault, the upgrade of the earlier JSON vault file, the keychain seam with a fake for tests, and
     the CSV export. No network, no libazul.
 """
@@ -22,18 +22,12 @@ azul-pim = { path = "../azul-pim" }
 azul-storage = { path = "../azul-storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Argon2id, the memory-hard password KDF (RFC 9106). No default features: no password-hash string
-# API, no rand; `alloc` for `hash_password_into`, `zeroize` to wipe its memory blocks.
-argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
-# XChaCha20-Poly1305: a random 192-bit nonce per seal is safe without a counter (two devices, one
-# synced file). Zeroizes its key on drop.
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+# The crypto roles of the Azlin apps: the Argon2id of the master password, the AEAD of the body and
+# of the slots, the key derivation of the slot keys, SHA-256 of the digests and of the fingerprint,
+# the AZX header of the file, the OS random source (salts, nonces, the data key, the device keys).
+azul-crypto = { path = "../azul-crypto" }
 # Wiping keys, the master password and decrypted bytes.
 zeroize = { version = "1.8", features = ["alloc"] }
-# The OS random source: salts, nonces, the data key, the device keys.
-getrandom = "0.2"
-# The digest of an entry (change detection in the database), the file's fingerprint, group ids.
-sha2 = "0.10"
 
 # The SQLite the vault runs on: turso, pure Rust, in memory: the same published fork the dll's `Db`
 # and azul-storage's index cache use (`turso-azul` 0.7.4, default features off: no mimalloc, no FTS, no

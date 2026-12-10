@@ -7,11 +7,17 @@ use crate::crypto::VaultError;
 use crate::file::{self, Unlock};
 use crate::testkit::{create_file, limits, sample_vault, Rng};
 
+/// Where the header ends in a file of this build: the 24 bytes of the AZX header, four bytes for
+/// the header's length, the header (the body's length follows).
+fn header_end_of(bytes: &[u8]) -> usize {
+    28 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]) as usize
+}
+
 #[test]
 fn a_file_cut_at_every_length_is_refused_and_never_panics() {
     let (bytes, _) = create_file("master", &sample_vault());
     // The header and the first bytes of the body at every length, then steps through the body.
-    let header_end = 24 + u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let header_end = header_end_of(&bytes);
     let mut cuts: Vec<usize> = (0..header_end + 16).collect();
     cuts.extend((header_end + 16..bytes.len()).step_by(997));
     for len in cuts {
@@ -25,7 +31,7 @@ fn a_file_cut_at_every_length_is_refused_and_never_panics() {
 fn a_flipped_byte_never_gives_other_content_than_what_was_sealed() {
     let (bytes, _) = create_file("master", &sample_vault());
     let (_, original) = crate::testkit::unlock_password(&bytes, "master");
-    let header_end = 24 + u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let header_end = header_end_of(&bytes);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     // Every byte of the front (magic, header, lengths); a sample of the body.
     let mut positions: Vec<usize> = (0..header_end + 8).collect();
@@ -70,11 +76,11 @@ fn random_bytes_and_random_headers_are_refused_without_a_panic() {
 fn a_header_that_claims_a_gigabyte_is_refused_before_it_is_read() {
     let (bytes, _) = create_file("master", &sample_vault());
     let mut huge = bytes.clone();
-    huge[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    huge[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
     let e = Container::parse(&huge, &limits()).expect_err("too big");
     assert!(matches!(&e, VaultError::Unsupported(m) if m.contains("header")), "{e}");
     // A body length that does not match the bytes there are.
-    let header_end = 24 + u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let header_end = header_end_of(&bytes);
     let mut lying = bytes.clone();
     lying[header_end - 8..header_end].copy_from_slice(&u64::MAX.to_le_bytes());
     assert!(Container::parse(&lying, &limits()).is_err());

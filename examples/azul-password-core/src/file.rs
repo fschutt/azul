@@ -375,6 +375,50 @@ pub fn change_password(
     Ok((bytes, new_state))
 }
 
+/// What opened the vault, for [`upgrade`].
+pub enum UpgradeBy<'a> {
+    /// The master password: the password slot may be made anew.
+    Password(&'a str),
+    /// This device's key: its own slot may be made anew.
+    Device(&'a SecretKey),
+}
+
+/// The file with what an earlier build wrote made as this build writes it: the slot that was just
+/// used to open the vault, and the body. `None` when there is nothing to make new. The result is
+/// read back with the data key before it is handed out. The password's Argon2id runs once, for the
+/// new slot; the check afterwards opens the body only.
+pub fn upgrade(
+    disk: &[u8],
+    state: &FileState,
+    by: UpgradeBy<'_>,
+    kdf: KdfParams,
+    now: u64,
+    limits: &Limits,
+) -> Result<Option<(Vec<u8>, FileState)>, VaultError> {
+    let container = Container::parse(disk, limits)?;
+    let next = match by {
+        UpgradeBy::Password(password) => {
+            container.upgraded_by_password(&state.data_key, password, kdf, now, limits)?
+        }
+        UpgradeBy::Device(device_key) => {
+            container.upgraded_by_device(&state.data_key, device_key, now, limits)?
+        }
+    };
+    let Some(next) = next else {
+        return Ok(None);
+    };
+    let bytes = next.to_bytes();
+    let reread = Container::parse(&bytes, limits)?;
+    if let UpgradeBy::Device(device_key) = by {
+        if reread.data_key_with_device(device_key)?.0 != state.data_key {
+            return Err(VaultError::WrongKey);
+        }
+    }
+    reread.open_image(&state.data_key)?;
+    let new_state = after_header_edit(disk, state, &reread, &bytes, state.data_key.clone());
+    Ok(Some((bytes, new_state)))
+}
+
 /// The file with a new device slot, and the device key to keep in the keychain.
 pub fn add_device(
     disk: &[u8],

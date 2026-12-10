@@ -177,13 +177,13 @@ fn another_format_version_or_an_absurd_cost_is_refused() {
 }
 
 #[test]
-fn the_default_cost_is_argon2id_64_mib_3_passes() {
+fn the_default_cost_is_argon2id_512_mib_3_passes_4_lanes() {
     let kdf = KdfParams::fresh().expect("random salt");
     assert_eq!(kdf.algorithm, KDF_ALGORITHM);
     assert_eq!(kdf.version, ARGON2_VERSION);
     assert_eq!(
         (kdf.memory_kib, kdf.iterations, kdf.parallelism),
-        (65536, 3, 1)
+        (524_288, 3, 4)
     );
     assert_eq!(
         azul_pim::data_uri::decode_base64(&kdf.salt).map(|s| s.len()),

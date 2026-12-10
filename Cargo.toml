@@ -256,6 +256,12 @@ opt-level = 2
 # The source gates (examples/azul-srcgate) lex every file of the tree: unoptimised that takes minutes.
 [profile.dev.package.azul-srcgate]
 opt-level = 2
+# Argon2id at the cost of a new vault (512 MiB, 3 passes, 4 lanes) takes a second optimised and minutes
+# unoptimised: the tests that open a vault of an earlier build make a slot at that cost.
+[profile.dev.package.argon2]
+opt-level = 2
+[profile.dev.package.blake2]
+opt-level = 2
 
 [profile.release]
 opt-level = 3
