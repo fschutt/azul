@@ -3,7 +3,7 @@
 
 ## The window
 
-azdashboard-about-summary = Eine halbe Million Bestellungen in azuls virtualisierter DataTable - sortiert, gefiltert und bearbeitet, ohne das Fenster zu blockieren - und Diagramme derselben Daten. Teil der Azlin-Apps, gebaut mit azul.
+azdashboard-about-summary = Interaktives Analyse-Dashboard für 500.000 Bestellungen mit flüssigem Sortieren, Filtern, Bearbeiten und verknüpften Diagrammen.
 azdashboard-orders = Bestellungen
 azdashboard-orders-count = { $rows } Bestellungen
 azdashboard-sorting = Wird sortiert...
@@ -23,7 +23,7 @@ azdashboard-copied-rows =
 
 ## Editing
 
-azdashboard-no-such-order = Diese Bestellung gibt es nicht.
+azdashboard-no-such-order = Bestellung nicht gefunden.
 azdashboard-not-a-date = „{ $text }“ ist kein Datum (JJJJ-MM-TT).
 azdashboard-priority-one-of = Die Priorität ist eine von { $choices }.
 azdashboard-quantity-range = Die Menge ist eine ganze Zahl von 1 bis 999.

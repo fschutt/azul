@@ -43,8 +43,8 @@ azcalendar-new-calendar = Neuer Kalender
 azcalendar-keyboard-shortcuts = Tastenkombinationen
 azcalendar-events-from-outlook-google = Termine aus Outlook, Google Kalender, Apple Kalender und anderen. Ein erneut importierter Termin wird aktualisiert, nicht doppelt hinzugefügt.
 azcalendar-press-enter-name-rename = Drücke die Eingabetaste in einem Namen, um seinen Kalender umzubenennen. Beim Entfernen eines Kalenders wandern seine Termine in den ersten.
-azcalendar-azmeet-links-are-made = AzMeet-Links werden auf diesem Computer erstellt und funktionieren deshalb auch offline; dieser Server erhält sie, sobald er antwortet.
-azcalendar-calendar-like-outlook-s = Ein Kalender wie der von Outlook, auf dem GUI-Toolkit azul: Termine sind Dateien, AzMeet-Links entstehen offline, .ics-Dateien kommen herein und gehen hinaus.
+azcalendar-azmeet-links-are-made = AzMeet-Links entstehen offline auf diesem Computer und werden übertragen, sobald der Server erreichbar ist.
+azcalendar-calendar-like-outlook-s = Kalender-App mit Offline-Erstellung von AzMeet-Links, Terminserien und iCalendar-Import/-Export (.ics).
 azcalendar-sync-meeting-links-now = Besprechungslinks jetzt synchronisieren
 azcalendar-browse = Durchsuchen…
 azcalendar-sync-now = Jetzt synchronisieren
@@ -103,7 +103,7 @@ azcalendar-sync-waiting = { $count ->
    *[other] { $count } Besprechungslinks warten: { $why }
  }
 azcalendar-info-counts = { $events } Termine ({ $repeating } wiederkehrend) in { $calendars } Kalendern, { $tasks } Aufgaben.
-azcalendar-info-data-folder = Datenordner: { $folder }
+azcalendar-info-data-folder = Speicherordner: { $folder }
 azcalendar-calendar-name-of = Name von { $name }
 azcalendar-calendar-colour-of = Farbe von { $name }
 azcalendar-keys-new-appointment = Neuer Termin
@@ -113,10 +113,10 @@ azcalendar-keys-back-forward = Zurück, vor
 azcalendar-keys-pane = Der nächste / vorige Bereich
 azcalendar-keys-save-close = Speichern & schließen, im Terminfenster
 azcalendar-import-dialog = Eine iCalendar-Datei importieren
-azcalendar-import-give-file = Gib die zu importierende Datei an oder suche sie mit „Durchsuchen“.
+azcalendar-import-give-file = Gib die zu importierende Datei an oder wähle sie über „Durchsuchen“.
 azcalendar-reading = { $file } wird gelesen…
 azcalendar-imported-name = Importiert
-azcalendar-import-left-out = „{ $title }“ wird ausgelassen: { $why }.
+azcalendar-import-left-out = „{ $title }“ wurde übersprungen: { $why }.
 azcalendar-imported = { $added } neue und { $updated } aktualisierte Termine aus { $file } importiert.
 azcalendar-exported = { $count ->
     [one] 1 Termin nach { $path } exportiert.
@@ -125,7 +125,7 @@ azcalendar-exported = { $count ->
 azcalendar-calendar-needs-name = Ein Kalender braucht einen Namen.
 azcalendar-calendar-give-name = Gib dem neuen Kalender einen Namen.
 azcalendar-calendar-exists = Es gibt bereits einen Kalender namens „{ $name }“.
-azcalendar-server-give-address = Gib die Adresse des Besprechungsservers an, etwa https://meet.example.com oder http://127.0.0.1:8787.
+azcalendar-server-give-address = Gib die Adresse des Besprechungsservers ein, z. B. https://meet.example.com oder http://127.0.0.1:8787.
 
 ## Views and printing
 
@@ -140,7 +140,7 @@ azcalendar-back = Zurück
 azcalendar-forward = Vor
 azcalendar-open-day = { $day } öffnen
 azcalendar-more-on = { $count } weitere am { $day }
-azcalendar-agenda-empty = Nichts in diesen sieben Tagen
+azcalendar-agenda-empty = Keine Termine in den nächsten 7 Tagen
 azcalendar-agenda-empty-detail = Die Termine der angezeigten Kalender erscheinen hier, Tag für Tag.
 azcalendar-print-pages-landscape = { $pages ->
     [one] 1 Seite, A4 quer
@@ -169,7 +169,7 @@ azcalendar-print-printed = Gedruckt am { $day } - AzCalendar
 
 ## The week, meetings, files and reminders
 
-azcalendar-meet-will-mint = Beim Speichern wird ein neuer AzMeet-Link erstellt. Das geht auch offline: Der Meeting-Server bekommt ihn, sobald er antwortet.
+azcalendar-meet-will-mint = Beim Speichern wird ein neuer AzMeet-Link erstellt und übertragen, sobald der Server erreichbar ist.
 azcalendar-event-all-day = { $title }, ganztägig
 azcalendar-join-meeting = Meeting beitreten
 azcalendar-meet-link-waits = Der AzMeet-Link wartet auf den Server
@@ -179,15 +179,15 @@ azcalendar-add-meet-link = AzMeet-Link hinzufügen
 azcalendar-saved-with-link = „{ $title }“ mit dem AzMeet-Link { $link } gespeichert
 azcalendar-saved-event = „{ $title }“ gespeichert.
 azcalendar-meet-unreadable = Der Meeting-Server hat eine Antwort geschickt, die AzCalendar nicht lesen kann ({ $why }).
-azcalendar-meet-wrong-link = Der Meeting-Server hat einen Link geschickt, der nicht der AzMeet-Raum ist, den er erstellt hat: { $link }
+azcalendar-meet-wrong-link = Der Meeting-Server hat einen Link gesendet, der nicht zum erstellten Raum passt: { $link }
 azcalendar-meet-own-room = Der Meeting-Server unter { $server } hat einen eigenen Raum erstellt, statt den hier erstellten Link zu registrieren; er braucht ein Update, um in AzCalendar erstellte Links zu registrieren.
 azcalendar-meet-unreachable = Der Meeting-Server unter { $server } ist nicht erreichbar: { $why }
 azcalendar-meet-rate-limited = Zu viele neue Meetings aus diesem Netzwerk; versuche es in ein paar Minuten noch einmal.
-azcalendar-meet-answered-with = Der Meeting-Server hat mit { $status } geantwortet: { $message }
-azcalendar-meet-answered = Der Meeting-Server hat mit { $status } geantwortet.
+azcalendar-meet-answered-with = Der Meeting-Server antwortete mit { $status }: { $message }
+azcalendar-meet-answered = Der Meeting-Server antwortete mit { $status }.
 azcalendar-meet-timed-out = Zeitüberschreitung
 azcalendar-meet-no-answer = keine Antwort
-azcalendar-read-no-file = { $path } konnte nicht gelesen werden: Diese Datei gibt es nicht.
+azcalendar-read-no-file = { $path } konnte nicht gelesen werden: Datei nicht gefunden.
 azcalendar-read-failed-why = { $path } konnte nicht gelesen werden: { $why }
 azcalendar-read-failed = { $path } konnte nicht gelesen werden.
 azcalendar-write-failed = { $path } konnte nicht geschrieben werden: { $why }. Es wird gleich noch einmal versucht.
@@ -234,12 +234,12 @@ azcalendar-give-a-title = Gib dem Termin einen Titel.
 azcalendar-end-after-start = Der Termin muss nach seinem Beginn enden.
 azcalendar-end-on-first-day = Der Termin muss an seinem ersten Tag oder danach enden.
 azcalendar-cannot-save = Dieser Termin kann nicht gespeichert werden: { $why }.
-azcalendar-not-an-address = { $who } ist keine E-Mail-Adresse.
+azcalendar-not-an-address = { $who } ist keine gültige E-Mail-Adresse.
 azcalendar-repeat-never = Wiederholt sich nicht
 azcalendar-repeat-weekdays = Jeden Werktag (Montag bis Freitag)
 azcalendar-repeat-custom-rule = Benutzerdefiniert: { $rule }
 azcalendar-repeat-custom = Benutzerdefiniert
-azcalendar-editor-already-open = Ein Termin ist in einem eigenen Fenster geöffnet: Speichere oder schließe ihn zuerst.
+azcalendar-editor-already-open = Ein Termin ist bereits in einem eigenen Fenster geöffnet. Speichere oder schließe ihn zuerst.
 azcalendar-editor-closed = Dieser Termin ist geschlossen.
 azcalendar-editor-actions = Aktionen
 azcalendar-save-close = Speichern & schließen
@@ -270,27 +270,28 @@ azcalendar-editor-reminder = Erinnerung
 azcalendar-editor-calendar = Kalender
 azcalendar-link-waits = { $link } (wartet auf den Meeting-Server)
 azcalendar-notes = Notizen
-azcalendar-series-gone = Die Serie dieses Vorkommens gibt es nicht mehr: Sie wurde inzwischen gelöscht.
+azcalendar-series-gone = Die Terminserie wurde inzwischen gelöscht.
 azcalendar-occurrence-removed = Das Vorkommen am { $day } wurde entfernt.
 azcalendar-deleted-event = „{ $title }“ gelöscht.
 
 ## Import notes
 
 azcalendar-import-not-icalendar = Das ist keine iCalendar-Datei (kein BEGIN:VCALENDAR).
-azcalendar-import-too-big = { $file } ist größer, als ein Import liest ({ $max } MB): es wurde nichts importiert.
-azcalendar-import-capped = Die Datei hat mehr Termine, als ein Import behält: { $left } wurden ausgelassen.
-azcalendar-open-capped = Eine Anfrage enthält { $count } Dateien: die ersten { $max } wurden geöffnet.
+azcalendar-import-too-big = { $file } überschreitet das Importlimit von { $max } MB und wurde übersprungen.
+azcalendar-import-capped = Die Datei überschreitet das Importlimit: { $left } Termine wurden übersprungen.
+azcalendar-open-capped = Zu viele Dateien in einer Anfrage ({ $count }): Die ersten { $max } wurden geöffnet.
 azcalendar-open-failed = { $name } konnte nicht geöffnet werden: { $why }
-azcalendar-share-failed = { $title } liegt in { $path }, aber das Teilen-Fenster konnte nicht gezeigt werden: { $why }
-azcalendar-import-zone-without-rules = Die Zeitzone „{ $zone }“ hat in der Datei keine Regeln: Ihre Zeiten bleiben, wie sie geschrieben sind.
-azcalendar-import-no-start = „{ $title }“ hat keinen Beginn und wird ausgelassen.
+azcalendar-share-failed = { $title } wurde unter { $path } gespeichert, aber das Teilen-Fenster ließ sich nicht öffnen: { $why }
+azcalendar-import-zone-without-rules = Die Zeitzone „{ $zone }“ hat in der Datei keine Regeln; die Uhrzeiten bleiben unverändert.
+azcalendar-import-no-start = „{ $title }“ hat keinen Beginn und wurde übersprungen.
 azcalendar-import-past-midnight = „{ $title }“ geht über Mitternacht hinaus: Hier endet es um 23:59 an seinem ersten Tag.
 azcalendar-import-first-date-only = „{ $title }“: { $why }; nur sein erster Termin wird importiert.
 azcalendar-import-cancelled = „{ $title }“ ist abgesagt und wird ausgelassen.
-azcalendar-import-not-events = { $count ->
-    [one] 1 Eintrag, der kein Termin ist (Aufgaben, Journaleinträge), wird ausgelassen.
-   *[other] { $count } Einträge, die keine Termine sind (Aufgaben, Journaleinträge), werden ausgelassen.
- }
+azcalendar-import-not-events =
+    { $count ->
+    [one] 1 Eintrag, der kein Termin ist (Aufgabe oder Journaleintrag), wurde übersprungen.
+       *[other] { $count } Einträge, die keine Termine sind (Aufgaben oder Journaleinträge), wurden übersprungen.
+     }
 
 ## Calendars
 
@@ -302,7 +303,7 @@ azcalendar-tasks-section = Aufgaben
 azcalendar-add-a-calendar = Kalender hinzufügen
 azcalendar-status-links-label = Besprechungslinks
 azcalendar-goto-placeholder = Zu einem Datum: 24. Dez, 2026-12-24, +1w, heute
-azcalendar-goto-not-a-date = Das ist kein Datum. Versuche 24. Dez, 2026-12-24, +1w oder heute.
+azcalendar-goto-not-a-date = Das ist kein gültiges Datum. Versuche 24. Dez, 2026-12-24, +1w oder heute.
 azcalendar-select-event = Einen Termin auswählen
 azcalendar-select-event-detail = Zeit, Ort und Kalender erscheinen hier.
 azcalendar-preview-title = Termin
@@ -312,7 +313,7 @@ azcalendar-sheet-edit = Bearbeiten
 azcalendar-sheet-join = An der Besprechung teilnehmen
 azcalendar-sheet-copy-link = Besprechungslink kopieren
 azcalendar-copy-link = Link kopieren
-azcalendar-link-copied = Der Besprechungslink liegt in der Zwischenablage.
+azcalendar-link-copied = Der Besprechungslink wurde in die Zwischenablage kopiert.
 azcalendar-when-time = { $day }, { $time }
 azcalendar-when-all-day = { $day }, ganztägig
 azcalendar-when-all-day-range = { $first } - { $last }, ganztägig
@@ -327,7 +328,7 @@ azcalendar-file-sheet-title = AzCalendar
 azcalendar-file-sheet-detail = Kalender, Import und Export, Drucken, Optionen
 azcalendar-undo = Rückgängig
 azcalendar-restored-event = „{ $title }“ wiederhergestellt.
-azcalendar-print-kept = Hier gibt es keinen Speichern-Dialog: Der Ausdruck liegt in { $path }.
+azcalendar-print-kept = Ausdruck direkt unter { $path } gespeichert.
 azcalendar-week-grid = Stunden der Woche
 azcalendar-day-column = { $day }: über die Stunden ziehen, um einen Termin anzulegen
 azcalendar-bar-scope = Termine suchen

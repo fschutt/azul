@@ -2,7 +2,7 @@
 
 ## AzCalculator
 
-azcalculator-about-summary = Standard, programmer and graphing calculations with exact decimals - the window picks the calculator by its size - date calculations and a unit converter. Part of the Azlin apps, built with azul.
+azcalculator-about-summary = Exact-decimal calculator with Standard, Programmer, and Graphing modes (selected by window size), date math, and unit converter.
 azcalculator-category-calculator = Calculator
 azcalculator-shortcut-evaluate = Evaluate (=); a function of x goes to the graph
 azcalculator-shortcut-clear = Clear (C)
@@ -36,7 +36,7 @@ azcalculator-open-parens = ({ $count } open)
 azcalculator-word-size = Word size
 azcalculator-no-history = There's no history yet.
 azcalculator-clear-history = Clear history
-azcalculator-no-memory = There's nothing saved in memory.
+azcalculator-no-memory = Memory is empty.
 azcalculator-history-memory = History and memory
 azcalculator-history = History
 azcalculator-date-first = Enter the first date as YYYY-MM-DD.
@@ -209,7 +209,7 @@ azcalculator-err-op-programmer = { $op } needs Programmer mode
 azcalculator-plotted-as = Plotted as y{ $n }
 azcalculator-y-hint = y = starts a function: type it on an empty entry
 azcalculator-not-digit = “{ $text }” is not a { $base } digit or an operator
-azcalculator-not-a-name = “{ $text }” is not a name the calculator knows
+azcalculator-not-a-name = “{ $text }” is not a recognized name.
 azcalculator-same-dates = Same dates
 azcalculator-n-years = { $count ->
     [one] { $count } year

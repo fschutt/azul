@@ -2,7 +2,7 @@
 
 ## The window
 
-aznews-about-summary = Deine Feeds - RSS, Atom und JSON Feed - in Ordnern, rücksichtsvoll aktualisiert (ETag, Last-Modified), gelesen in einer aufgeräumten Leseansicht. Die Liste ist eine OPML-Datei, die Artikel und deine Markierungen sind einfache Dateien. Teil der Azlin-Apps, gebaut mit azul.
+aznews-about-summary = Feedreader für RSS, Atom und JSON Feed mit Ordnern, sparsamer Aktualisierung (ETag/Last-Modified), Leseansicht und OPML-Import/-Export.
 aznews-articles = Artikel
 aznews-sources = Quellen
 aznews-feeds = Feeds
@@ -76,7 +76,7 @@ aznews-reading-feeds = Deine Feeds werden gelesen…
 aznews-no-feeds = Noch keine Feeds
 aznews-no-feeds-detail = Füge einen Feed über seine Adresse oder die einer Website hinzu, oder importiere eine OPML-Datei aus einem anderen Reader.
 aznews-add-feed = Feed hinzufügen
-aznews-nothing-here = Hier ist nichts
+aznews-nothing-here = Keine Artikel
 aznews-no-articles-in-view = Keine Artikel in dieser Ansicht.
 aznews-no-match = Kein Artikel passt zu „{ $query }“.
 aznews-count-unread =
@@ -114,8 +114,8 @@ aznews-pictures-not-shown =
     }
 aznews-pictures-not-loaded =
     { $count ->
-        [one] 1 Bild wurde nicht geladen: Die Website, auf der es liegt, erfährt nichts davon, was du liest.
-       *[other] { $count } Bilder wurden nicht geladen: Die Websites, auf denen sie liegen, erfahren nichts davon, was du liest.
+        [one] 1 externes Bild blockiert, damit die Website dein Leseverhalten nicht verfolgen kann.
+       *[other] { $count } externe Bilder blockiert, damit die Websites dein Leseverhalten nicht verfolgen können.
     }
 aznews-load-pictures = Bilder laden
 aznews-layout-list = Liste
@@ -126,7 +126,7 @@ aznews-show-full-text = Volltext anzeigen
 aznews-loading-full-text = Der Volltext wird von der Seite des Artikels geladen...
 aznews-full-text-shown = Der Volltext, von der Seite des Artikels.
 aznews-show-feed-text = Text des Feeds anzeigen
-aznews-no-full-text = Die Seite des Artikels enthält keinen Text, der sich hier zeigen lässt.
+aznews-no-full-text = Die Seite des Artikels enthält keinen lesbaren Text für diese Ansicht.
 aznews-full-text-failed = Der Volltext konnte nicht geladen werden: { $why }
 aznews-try-again = Erneut versuchen
 aznews-play-episode = { $name } abspielen
@@ -158,7 +158,7 @@ aznews-no-folder = Kein Ordner
 aznews-subscribe = Abonnieren
 aznews-type-address = Gib die Adresse einer Website oder eines Feeds ein.
 aznews-not-web-address = „{ $address }“ ist keine Webadresse.
-aznews-no-feed-on = Auf { $url } gibt es keinen Feed.
+aznews-no-feed-on = Auf { $url } wurde kein Feed gefunden.
 aznews-feeds-unreadable = { $url } nennt Feeds, aber keiner davon ließ sich lesen.
 aznews-not-modified-first = Der Server hat auf eine erste Anfrage mit „nicht geändert“ geantwortet.
 
@@ -202,7 +202,7 @@ aznews-last-asked = Zuletzt abgefragt
 aznews-refresh-failed = Die letzte Aktualisierung ist fehlgeschlagen: { $why }
 aznews-error-http = Der Server hat mit HTTP { $status } geantwortet
 aznews-error-not-a-feed = Das ist kein Feed
-aznews-error-web-page = Diese Adresse ist eine Webseite, kein Feed
+aznews-error-web-page = diese Adresse ist eine Webseite, kein Feed
 aznews-refresh-now = Jetzt aktualisieren
 aznews-show-articles = Seine Artikel anzeigen
 aznews-unsubscribe = Abbestellen
@@ -244,7 +244,7 @@ aznews-keep-articles = Artikel behalten
 aznews-keep-week = Eine Woche
 aznews-keep-month = Einen Monat
 aznews-keep-three-months = Drei Monate
-aznews-refresh-note = Eine Aktualisierung fragt jeden verfolgten Feed mit dem, was er beim letzten Mal gesagt hat (ETag, Last-Modified): Ein Feed ohne Neuigkeiten kostet nichts. Deine Feeds, Artikel und Markierungen sind Dateien in { $folder }.
+aznews-refresh-note = Aktualisiert abonnierte Feeds sparsam über Caching-Header (ETag, Last-Modified). Deine Feeds, Artikel und Markierungen liegen in { $folder }.
 
 ## Shortcuts
 
@@ -262,9 +262,9 @@ aznews-shortcut-panes = Nächster / vorheriger Bereich
 
 ## Notices
 
-aznews-nothing-to-refresh = Nichts zu aktualisieren.
+aznews-nothing-to-refresh = Alle Feeds sind aktuell.
 aznews-followed-again = { $name } wird wieder verfolgt
-aznews-no-longer-followed = { $name } wird nicht mehr verfolgt
+aznews-no-longer-followed = { $name } nicht mehr abonniert
 aznews-files-not-read =
     { $count ->
         [one] 1 Datei konnte nicht vollständig gelesen werden - siehe Protokoll

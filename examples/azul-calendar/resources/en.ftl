@@ -18,7 +18,7 @@ azcalendar-colour-orange = Orange
 azcalendar-colour-red = Red
 azcalendar-colour-teal = Teal
 azcalendar-colour-olive = Olive
-azcalendar-colour-grey = Grey
+azcalendar-colour-grey = Gray
 azcalendar-print-daily = Daily Style
 azcalendar-print-weekly = Weekly Agenda Style
 azcalendar-print-monthly = Monthly Style
@@ -43,8 +43,8 @@ azcalendar-new-calendar = New calendar
 azcalendar-keyboard-shortcuts = Keyboard shortcuts
 azcalendar-events-from-outlook-google = Events from Outlook, Google Calendar, Apple Calendar and others. An event imported again is updated, not added twice.
 azcalendar-press-enter-name-rename = Press Enter in a name to rename its calendar. Removing a calendar moves its events into the first one.
-azcalendar-azmeet-links-are-made = AzMeet links are made on this computer, so they work offline; this server gets them as soon as it answers.
-azcalendar-calendar-like-outlook-s = A calendar like Outlook's, on the azul GUI toolkit: events are files, AzMeet links are made offline, .ics files come in and go out.
+azcalendar-azmeet-links-are-made = AzMeet links are created locally offline and synced once connected to the server.
+azcalendar-calendar-like-outlook-s = Calendar app with offline AzMeet link creation, recurring events, and iCalendar (.ics) import and export.
 azcalendar-sync-meeting-links-now = Sync meeting links now
 azcalendar-browse = Browse…
 azcalendar-sync-now = Sync now
@@ -105,7 +105,7 @@ azcalendar-sync-waiting = { $count ->
 azcalendar-info-counts = { $events } events ({ $repeating } repeating) in { $calendars } calendars, { $tasks } tasks.
 azcalendar-info-data-folder = Data folder: { $folder }
 azcalendar-calendar-name-of = Name of { $name }
-azcalendar-calendar-colour-of = Colour of { $name }
+azcalendar-calendar-colour-of = Color of { $name }
 azcalendar-keys-new-appointment = New appointment
 azcalendar-keys-new-meeting = New meeting
 azcalendar-keys-views = Day, Work Week, Week, Month, Schedule View, List
@@ -113,19 +113,19 @@ azcalendar-keys-back-forward = Back, forward
 azcalendar-keys-pane = The next / previous pane
 azcalendar-keys-save-close = Save & Close, in the event window
 azcalendar-import-dialog = Import an iCalendar file
-azcalendar-import-give-file = Give the file to import, or Browse for it.
+azcalendar-import-give-file = Enter the file to import, or click Browse.
 azcalendar-reading = Reading { $file }…
 azcalendar-imported-name = Imported
-azcalendar-import-left-out = "{ $title }" is left out: { $why }.
+azcalendar-import-left-out = “{ $title }” was skipped: { $why }.
 azcalendar-imported = Imported { $added } new and { $updated } updated events from { $file }.
 azcalendar-exported = { $count ->
     [one] Exported 1 event to { $path }.
    *[other] Exported { $count } events to { $path }.
  }
 azcalendar-calendar-needs-name = A calendar needs a name.
-azcalendar-calendar-give-name = Give the new calendar a name.
+azcalendar-calendar-give-name = Enter a name for the new calendar.
 azcalendar-calendar-exists = There is a calendar named "{ $name }" already.
-azcalendar-server-give-address = Give the meeting server's address, such as https://meet.example.com or http://127.0.0.1:8787.
+azcalendar-server-give-address = Enter the meeting server address, such as https://meet.example.com or http://127.0.0.1:8787.
 
 ## Views and printing
 
@@ -140,7 +140,7 @@ azcalendar-back = Back
 azcalendar-forward = Forward
 azcalendar-open-day = Open { $day }
 azcalendar-more-on = { $count } more on { $day }
-azcalendar-agenda-empty = Nothing in these seven days
+azcalendar-agenda-empty = No events in the next 7 days
 azcalendar-agenda-empty-detail = Events of the calendars shown come here, day by day.
 azcalendar-print-pages-landscape = { $pages ->
     [one] 1 page, A4 landscape
@@ -169,7 +169,7 @@ azcalendar-print-printed = Printed { $day } - AzCalendar
 
 ## The week, meetings, files and reminders
 
-azcalendar-meet-will-mint = A new AzMeet link is made when you save. It works offline too: the meeting server gets it as soon as it answers.
+azcalendar-meet-will-mint = A new AzMeet link is generated when you save and synced with the server once connected.
 azcalendar-event-all-day = { $title }, all day
 azcalendar-join-meeting = Join meeting
 azcalendar-meet-link-waits = AzMeet link waits for the server
@@ -179,15 +179,15 @@ azcalendar-add-meet-link = Add AzMeet link
 azcalendar-saved-with-link = Saved "{ $title }" with the AzMeet link { $link }
 azcalendar-saved-event = Saved "{ $title }".
 azcalendar-meet-unreadable = The meeting server sent an answer AzCalendar cannot read ({ $why }).
-azcalendar-meet-wrong-link = The meeting server sent a link that is not the AzMeet room it made: { $link }
+azcalendar-meet-wrong-link = The meeting server returned a link that does not match the created room: { $link }
 azcalendar-meet-own-room = The meeting server at { $server } made a room of its own instead of registering the link made here; it needs an update to register links made in AzCalendar.
 azcalendar-meet-unreachable = The meeting server at { $server } is unreachable: { $why }
 azcalendar-meet-rate-limited = Too many new meetings from this network; try again in a few minutes.
-azcalendar-meet-answered-with = The meeting server answered { $status }: { $message }
-azcalendar-meet-answered = The meeting server answered { $status }.
+azcalendar-meet-answered-with = The meeting server returned { $status }: { $message }
+azcalendar-meet-answered = The meeting server returned { $status }.
 azcalendar-meet-timed-out = timed out
 azcalendar-meet-no-answer = no answer
-azcalendar-read-no-file = Could not read { $path }: there is no such file.
+azcalendar-read-no-file = Could not read { $path }: file not found.
 azcalendar-read-failed-why = Could not read { $path }: { $why }
 azcalendar-read-failed = Could not read { $path }.
 azcalendar-write-failed = Could not write { $path }: { $why }. It is tried again in a moment.
@@ -230,16 +230,16 @@ azcalendar-untitled-window = Untitled
 azcalendar-kind-meeting = Meeting
 azcalendar-kind-appointment = Appointment
 azcalendar-editor-title = { $title } - { $kind }
-azcalendar-give-a-title = Give the event a title.
+azcalendar-give-a-title = Enter an event title.
 azcalendar-end-after-start = The event must end after it starts.
 azcalendar-end-on-first-day = The event must end on or after its first day.
 azcalendar-cannot-save = This event cannot be saved: { $why }.
-azcalendar-not-an-address = { $who } is not an e-mail address.
+azcalendar-not-an-address = { $who } is not a valid email address.
 azcalendar-repeat-never = Does not repeat
 azcalendar-repeat-weekdays = Every weekday (Monday to Friday)
 azcalendar-repeat-custom-rule = Custom: { $rule }
 azcalendar-repeat-custom = Custom
-azcalendar-editor-already-open = An appointment is open in its own window: save or close it first.
+azcalendar-editor-already-open = An event is already open in its own window. Save or close it first.
 azcalendar-editor-closed = This appointment is closed.
 azcalendar-editor-actions = Actions
 azcalendar-save-close = Save & Close
@@ -270,27 +270,28 @@ azcalendar-editor-reminder = Reminder
 azcalendar-editor-calendar = Calendar
 azcalendar-link-waits = { $link } (waits for the meeting server)
 azcalendar-notes = Notes
-azcalendar-series-gone = The series of this occurrence is gone: it was deleted meanwhile.
+azcalendar-series-gone = This event series has already been deleted.
 azcalendar-occurrence-removed = Removed the occurrence of { $day }.
 azcalendar-deleted-event = Deleted "{ $title }".
 
 ## Import notes
 
-azcalendar-import-not-icalendar = This is no iCalendar file (no BEGIN:VCALENDAR).
-azcalendar-import-too-big = { $file } is larger than an import reads ({ $max } MB): nothing was imported.
-azcalendar-import-capped = The file has more events than an import keeps: { $left } were left out.
-azcalendar-open-capped = A request holds { $count } files: the first { $max } were opened.
+azcalendar-import-not-icalendar = Not a valid iCalendar file (missing BEGIN:VCALENDAR).
+azcalendar-import-too-big = { $file } exceeds the { $max } MB import limit and was skipped.
+azcalendar-import-capped = The file exceeds the import limit: { $left } events were skipped.
+azcalendar-open-capped = Too many files requested ({ $count }): opened the first { $max }.
 azcalendar-open-failed = { $name } could not be opened: { $why }
-azcalendar-share-failed = { $title } is kept in { $path }, but the share sheet could not be shown: { $why }
-azcalendar-import-zone-without-rules = The time zone "{ $zone }" has no rules in the file: its times are kept as written.
-azcalendar-import-no-start = "{ $title }" has no start: it is left out.
+azcalendar-share-failed = { $title } was saved to { $path }, but the share sheet could not open: { $why }
+azcalendar-import-zone-without-rules = Time zone “{ $zone }” has no rules in the file; times are kept as written.
+azcalendar-import-no-start = “{ $title }” has no start time and was skipped.
 azcalendar-import-past-midnight = "{ $title }" runs past midnight: here it ends at 23:59 on its first day.
 azcalendar-import-first-date-only = "{ $title }": { $why }; only its first date is imported.
-azcalendar-import-cancelled = "{ $title }" is cancelled: it is left out.
-azcalendar-import-not-events = { $count ->
-    [one] 1 item that is no event (a task, a journal entry) is left out.
-   *[other] { $count } items that are no events (tasks, journal entries) are left out.
- }
+azcalendar-import-cancelled = "{ $title }" is canceled and was skipped.
+azcalendar-import-not-events =
+    { $count ->
+    [one] 1 non-event item (such as a task or journal entry) was skipped.
+       *[other] { $count } non-event items (such as tasks or journal entries) were skipped.
+     }
 
 ## Calendars
 
@@ -302,7 +303,7 @@ azcalendar-tasks-section = To-Do
 azcalendar-add-a-calendar = Add a calendar
 azcalendar-status-links-label = Meeting links
 azcalendar-goto-placeholder = Go to a date: 24 Dec, 2026-12-24, +1w, today
-azcalendar-goto-not-a-date = That is not a date. Try 24 Dec, 2026-12-24, +1w or today.
+azcalendar-goto-not-a-date = Not a valid date. Try 24 Dec, 2026-12-24, +1w, or today.
 azcalendar-select-event = Select an event
 azcalendar-select-event-detail = Its time, place and calendar show here.
 azcalendar-preview-title = Event
@@ -327,7 +328,7 @@ azcalendar-file-sheet-title = AzCalendar
 azcalendar-file-sheet-detail = Calendars, import and export, print, options
 azcalendar-undo = Undo
 azcalendar-restored-event = Restored "{ $title }".
-azcalendar-print-kept = There is no save dialog here: the printout is kept in { $path }.
+azcalendar-print-kept = Saved printout directly to { $path }.
 azcalendar-week-grid = Hours of the week
 azcalendar-day-column = { $day }: drag over the hours to make an appointment
 azcalendar-bar-scope = Search events

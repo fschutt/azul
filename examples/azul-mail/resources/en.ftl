@@ -25,7 +25,7 @@ azmail-group-properties = Properties
 azmail-group-arrangement = Arrangement
 azmail-group-layout = Layout
 azmail-group-message = Message
-azmail-cmd-new-mail = New E-mail
+azmail-cmd-new-mail = New Email
 azmail-cmd-new-items = New Items
 azmail-cmd-ignore = Ignore
 azmail-cmd-clean-up = Clean Up
@@ -43,7 +43,7 @@ azmail-cmd-unread-read = Unread/ Read
 azmail-cmd-categorize = Categorize
 azmail-cmd-follow-up = Follow Up
 azmail-cmd-address-book = Address Book
-azmail-cmd-filter = Filter E-mail
+azmail-cmd-filter = Filter Email
 azmail-cmd-cancel-all = Cancel All
 azmail-cmd-send-receive-all = Send/Receive All Folders
 azmail-cmd-update-folder = Update Folder
@@ -73,12 +73,12 @@ azmail-cmd-reading-pane = Reading Pane
 azmail-cmd-todo-bar = To-Do Bar
 azmail-cmd-plain-text = Plain Text
 azmail-quick-move-to = Move to: ?
-azmail-quick-team = Team E-mail
+azmail-quick-team = Team Email
 azmail-quick-reply-delete = Reply & Delete
 azmail-quick-to-manager = To Manager
 azmail-quick-done = Done
 azmail-quick-create-new = Create New
-azmail-menu-mail-message = E-mail Message
+azmail-menu-mail-message = Email Message
 azmail-menu-appointment = Appointment
 azmail-menu-meeting = Meeting
 azmail-menu-contact = Contact
@@ -95,16 +95,16 @@ azmail-menu-right = Right
 azmail-menu-off = Off
 azmail-find-contact = Find a Contact
 azmail-notice-read-only = This command is not in AzMail yet.
-azmail-notice-quick-steps = AzMail's Quick Steps are fixed: Move to, Team E-mail, Reply & Delete, To Manager, Done.
-azmail-notice-whole-messages = AzMail downloads whole messages: there are no headers to mark.
-azmail-notice-meetings = Meetings are AzCalendar's: plan one there.
+azmail-notice-quick-steps = AzMail Quick Steps are fixed: Move to, Team Email, Reply & Delete, To Manager, Done.
+azmail-notice-whole-messages = AzMail always downloads complete messages; header-only marking is unavailable.
+azmail-notice-meetings = Meetings are managed in AzCalendar.
 azmail-notice-by-date = Messages are arranged by date.
-azmail-nothing-running = Nothing is being sent or received.
+azmail-nothing-running = No send or receive activity in progress.
 
 ## The main window: the list, the reading pane, the status bar, the To-Do bar, the panes
 
 azmail-message-list = Message list
-azmail-about-summary = Your mail as plain files: every folder of your IMAP account synced to this computer, read in the Outlook 2010 layout, written in azul's rich-text editor and sent directly or through an SMTP server. Part of the Azlin apps, built with azul.
+azmail-about-summary = Syncs IMAP folders locally as .eml files, composes rich-text email, and sends directly or via an SMTP server. Built with Azul as part of the Azlin apps.
 azmail-about-credits = Built with
 azmail-category-mail = Mail
 azmail-category-on-device-ai = On-device AI
@@ -117,7 +117,7 @@ azmail-notice-outbox-removed = { $count ->
     [one] 1 mail was removed from the Outbox; its text is kept in removed/outbox/.
    *[other] { $count } mails were removed from the Outbox; their texts are kept in removed/outbox/.
  }
-azmail-notice-outbox-waiting = Only a mail that says "Not sent" can be removed from the Outbox: the others are still being sent.
+azmail-notice-outbox-waiting = Only messages marked “Not sent” can be removed from the Outbox; others are still sending.
 azmail-notice-outbox-busy = Send/Receive is using the Outbox: try again in a moment.
 azmail-notice-outbox-remove-failed = A mail could not be removed from the Outbox: { $why }
 azmail-notice-select-first = Select a message first.
@@ -136,16 +136,17 @@ azmail-notice-category-done = { $count ->
     [one] Put 1 message in { $category }.
    *[other] Put { $count } messages in { $category }.
  }
-azmail-notice-category-left-out = { $count ->
-    [one] 1 message was left out: a correction changes { $most } at a time.
-   *[other] { $count } messages were left out: a correction changes { $most } at a time.
- }
+azmail-notice-category-left-out =
+    { $count ->
+    [one] 1 message was skipped: at most { $most } can be updated at once.
+       *[other] { $count } messages were skipped: at most { $most } can be updated at once.
+     }
 azmail-notice-category-failed = The category could not be changed: { $why }
 azmail-notice-category-some-failed = { $count ->
     [one] 1 message could not be changed: { $why }
    *[other] { $count } messages could not be changed: { $why }
  }
-azmail-notice-category-local = The category is saved on this computer. The server is told when you correct one again while Send/Receive is not running.
+azmail-notice-category-local = Category saved locally. It will sync to the server on the next update outside Send/Receive.
 azmail-notice-category-full = Too many corrections wait: try again in a moment.
 azmail-notice-moved = { $count ->
     [one] Moved 1 message to { $folder }.
@@ -166,7 +167,7 @@ azmail-status-items = Items: { $count }
 azmail-status-unread = Unread: { $count }
 azmail-status-syncing = { $status } ({ $percent }%)
 azmail-no-account = No account
-azmail-up-to-date-azlin = All folders are up to date.   Connected to the Azlin drive { $drive }
+azmail-up-to-date-azlin = All folders are up to date · Connected to Azlin drive { $drive }
 azmail-up-to-date-server = All folders are up to date.   Connected to { $server }
 azmail-up-to-date = All folders are up to date.
 azmail-todo-no-appointments = No upcoming appointments.
@@ -178,7 +179,7 @@ azmail-module-contacts = Contacts
 azmail-module-tasks = Tasks
 azmail-favorites-hint = Drag Your Favorite Folders Here
 azmail-no-account-yet = No account yet
-azmail-no-account-detail = Add an e-mail account to receive mail. AzMail keeps a copy of every folder as files on this computer. Writing needs no account: a new message is sent from this computer, and Local Folders keep what you write.
+azmail-no-account-detail = Add an email account to receive mail. AzMail stores every folder as files on this computer. Composing works without an account—messages send directly from this computer and stay in Local Folders.
 azmail-add-account = Add Account…
 azmail-list-to = To: { $name }
 azmail-no-sender = (no sender)
@@ -190,7 +191,7 @@ azmail-row-name-flagged = { $name }, flagged
 azmail-row-stamp = { $date }, { $time }
 azmail-bar-scope = Search this folder
 azmail-module-calendar-detail = Appointments live in AzCalendar.
-azmail-module-contacts-detail = The address book is not part of AzMail yet.
+azmail-module-contacts-detail = The address book is not available in AzMail yet.
 azmail-module-tasks-detail = Tasks of this run are in the To-Do bar.
 azmail-select-item = Select an item to read
 azmail-select-item-detail = Click a message in the list to see it here.
@@ -203,7 +204,7 @@ azmail-pictures-held = Click here to download pictures. To help protect your pri
 azmail-download-pictures = Download pictures
 azmail-more-lines = ({ $count } more lines)
 azmail-html-not-shown = The HTML part could not be shown: { $why }
-azmail-attachment-later = { $name } is in the message file; saving attachments comes next.
+azmail-attachment-later = { $name } is embedded in the message file; saving individual attachments is planned.
 
 ## The folders
 
@@ -211,7 +212,7 @@ azmail-folder-inbox = Inbox
 azmail-folder-drafts = Drafts
 azmail-folder-sent = Sent Items
 azmail-folder-trash = Deleted Items
-azmail-folder-junk = Junk E-mail
+azmail-folder-junk = Junk Email
 azmail-folder-archive = Archive
 azmail-folder-all = All Mail
 azmail-folder-flagged = Flagged
@@ -267,19 +268,19 @@ azmail-hold-refused = { $count ->
     [one] The Azlin drive no longer lists 1 message you have, and it was left in its folder because { $why }: a later Send/Receive that can date it takes it out of the folder, and it is kept on this computer for { $days } days.
    *[other] The Azlin drive no longer lists { $count } messages you have, and they were left in their folders because { $why }: a later Send/Receive that can date them takes them out of the folders, and they are kept on this computer for { $days } days.
  }
-azmail-removed-sweep-failed = The mail removed from the drive could not be cleaned up ({ $why }): it stays on this computer.
+azmail-removed-sweep-failed = Could not clean up messages removed from the drive ({ $why }); they stay on this computer.
 azmail-restore-unknown = { $count ->
     [one] The Azlin drive no longer lists 1 message you have, and the token server could not be asked whether the drive was restored ({ $why }): it stays here until the next Send/Receive.
    *[other] The Azlin drive no longer lists { $count } messages you have, and the token server could not be asked whether the drive was restored ({ $why }): they stay here until the next Send/Receive.
  }
 azmail-drops-wait-other-key = Incoming mail waits in the drive: its mail key belongs to another drive key than this computer holds, so it is filed once this computer has the drive's current key.
-azmail-drops-wait-key-change = Incoming mail waits in the drive: this computer's own key change (I was hacked: new keys, in AzDrive) is not finished, so the drive's mail key is still the one before it. Finish the key change in AzDrive and the mail is filed. Nothing was deleted.
-azmail-drops-wait-damaged = Incoming mail cannot be filed: the drive's mail key file is damaged, so it cannot be opened - and neither can any mail sent to that key until the file is replaced. AzMail and AzDrive cannot replace it yet. Nothing was deleted.
+azmail-drops-wait-key-change = Incoming mail waits in the drive until your pending key rotation in AzDrive finishes, because the drive still uses the previous mail key. Finish rotating keys in AzDrive to file these messages; no messages were deleted.
+azmail-drops-wait-damaged = Incoming mail cannot be filed because the drive's mail key file is damaged and unreadable. Messages encrypted with that key cannot open until it is replaced (not yet supported in AzMail/AzDrive). No messages were deleted.
 azmail-send-receive-error = Send/Receive error: { $why }
 azmail-error-host-unreachable = Error: Host unreachable
-azmail-send-receive-stopped = Send/Receive stopped. What arrived until then is kept.
-azmail-outbox-empty-no-account = Nothing waits in the Outbox. To receive mail, add an account: File > Info > Add Account.
-azmail-outbox-empty-local = Nothing waits in the Outbox of Local Folders.
+azmail-send-receive-stopped = Send/Receive stopped. Messages received so far are saved.
+azmail-outbox-empty-no-account = Outbox is empty. Add an account under File > Info > Add Account to receive mail.
+azmail-outbox-empty-local = Local Folders Outbox is empty.
 azmail-sending-outbox = Sending the Outbox…
 azmail-outbox-counts = Outbox: { $sent } sent, { $queued } waiting, { $failed } failed.
 azmail-error-azlin-sign-in-old = the Azlin drive's sign-in is out of date: Send/Receive (F9) signs in again
@@ -287,7 +288,7 @@ azmail-notice-send-receive-first = Send/Receive (F9) first: AzMail signs in to t
 azmail-error-azlin-only = This message is in the Azlin drive only: Send/Receive (F9) signs in, then it opens.
 azmail-error-write-sending = Could not write the sending settings: { $why }
 azmail-error-write-account = Could not write the account file: { $why }
-azmail-error-read-marks = The read marks of this folder could not be read ({ $why }): they stay as they are, and nothing is saved over them until they can be read.
+azmail-error-read-marks = Could not load read flags ({ $why }). Existing flags stay unchanged until readable again.
 azmail-error-save-marks = Could not save the read marks: { $why }
 azmail-error-write = Could not write { $key }: { $why }
 azmail-bridge-no-password = The system keyring has no password of the bridge ({ $outcome }): azul-bridge password makes a new one.
@@ -333,7 +334,7 @@ azmail-acct-azlin-note = AzMail keeps your mail as files in your Azlin drive (on
 azmail-acct-azlin-sending-note = Your Azlin drive stores your mail; it does not send it. AzMail sends from this computer as chosen here, and the next Send/Receive puts the copy from Sent Items into the drive.
 azmail-acct-saved = The account settings are saved.
 azmail-acct-added = { $address } was added.
-azmail-acct-enter-address = Enter your e-mail address.
+azmail-acct-enter-address = Enter your email address.
 azmail-acct-enter-token = Enter the drive token, or create a new drive.
 azmail-acct-paste-token = Paste your OAuth access token.
 azmail-acct-enter-password = Enter your password or app password.
@@ -356,7 +357,7 @@ azmail-acct-type = Account type:
 azmail-acct-imap-note = AzMail signs in over IMAP and keeps a copy of every folder on this computer. The password stays in the system keyring.
 azmail-acct-your-name = Your Name:
 azmail-acct-name-example = Example: Ada Lovelace
-azmail-acct-address = E-mail Address:
+azmail-acct-address = Email Address:
 azmail-acct-address-example = Example: ada@example.org
 azmail-acct-app-password-note = Gmail and iCloud need an app password, not your normal password.
 azmail-acct-oauth-grant-note = An access token runs out after an hour or so. To have AzMail renew it, paste the grant your provider's tool gives instead, as JSON with "access_token", "refresh_token", "expires_at", "token_url" and "client_id".
@@ -407,7 +408,7 @@ azmail-dkim-missing = DKIM record: not found yet (a new record can take up to an
 azmail-dkim-unknown = DKIM record: DNS could not be asked ({ $why }).
 azmail-dkim-dmarc = DMARC: { $record }
 azmail-dkim-no-dmarc = DMARC: no record yet (see the note below).
-azmail-dkim-spf-hard = SPF: { $record } - it ends in -all, so receivers that check SPF alone refuse mail from this computer; ~all is safer.
+azmail-dkim-spf-hard = SPF ({ $record }) ends with -all, so receivers that enforce strict SPF reject mail sent from this computer; ~all is safer.
 azmail-dkim-spf = SPF: { $record }
 azmail-dkim-no-spf = SPF: no record (see the note below).
 azmail-acct-azlin-drive-at = the Azlin drive { $drive } at { $server }
@@ -418,7 +419,7 @@ azmail-acct-summary-sending = Sending: { $how }
 azmail-acct-new-drive-encrypted = The new drive { $drive } is ready and encrypted: Finish adds it as this account. Its RECOVERY CODE, shown this once and stored nowhere - write it down and keep it apart from this computer (Azlin cannot reset it): { $code }
 azmail-acct-new-drive = The new drive { $drive } is ready: Finish adds it as this account.
 azmail-pending-code = The new drive { $drive } was made and encrypted, but its recovery code was never shown: AzMail was stopped before the page could. The drive is empty and its keys are on this computer; make a new drive for this account.
-azmail-pending-code-shown = The recovery code of the Azlin drive { $drive } was shown when it was made, but AzMail was not told that you saved it. If you wrote it down, nothing is wrong. If you did not, make another recovery code for this drive in AzDrive.
+azmail-pending-code-shown = The recovery code for Azlin drive { $drive } was shown during creation, though AzMail could not confirm you saved it. If you wrote it down, you are all set; otherwise, generate a new recovery code in AzDrive.
 azmail-pending-code-unreadable = A note about a new drive's recovery code could not be read ({ $why }): the drive it names may be encrypted with a code nobody saw. Make a new drive for this account.
 azmail-acct-no-drive = No drive was made: { $why }
 azmail-route-direct = Directly
@@ -440,7 +441,7 @@ azmail-file-print = Print
 azmail-file-help = Help
 azmail-file-options = Options
 azmail-file-exit = Exit
-azmail-info-no-account = Add an e-mail account to receive and send mail. AzMail keeps a copy of every folder as files on this computer.
+azmail-info-no-account = Add an email account to send and receive mail. AzMail stores every folder as files on this computer.
 azmail-info-azlin = Azlin drive { $drive } ({ $server }) - { $folders } folders, { $unread } unread
 azmail-info-run-server = the token server of this run
 azmail-info-imap = IMAP { $server } - { $folders } folders, { $unread } unread
@@ -469,7 +470,7 @@ azmail-print-to = To:
 azmail-print-cc = Cc:
 azmail-print-subject = Subject:
 azmail-print-attachments = Attachments:
-azmail-print-no-pdf = azul's PDF writer made no file (a build without its `pdf` feature?).
+azmail-print-no-pdf = PDF export is not enabled in this build.
 azmail-print-select-first = Select a message to print first.
 azmail-printed-to = Printed to { $path }
 azmail-print-not-drawn = The first page could not be drawn.
@@ -481,7 +482,7 @@ azmail-print-settings = Settings
 azmail-print-memo = Memo Style
 azmail-print-memo-what = Your name over the message's header lines, then its text.
 azmail-print-preview = Preview
-azmail-print-nothing-open = No message is open: select one in the message list, then come back to File > Print.
+azmail-print-nothing-open = No message is open. Select a message in the list before using File > Print.
 azmail-print-pages = { $pages ->
     [one] 1 page
    *[other] Page 1 of { $pages }
@@ -503,8 +504,8 @@ azmail-quote-wrote = { $from } wrote:
 azmail-quote-on-wrote = On { $date }, { $from } wrote:
 azmail-quote-date = { $weekday }, { $day } { $month } { $year } at { $time }
 azmail-compose-no-recipient = Add at least one recipient.
-azmail-compose-bad-address = "{ $address }" is not an e-mail address.
-azmail-compose-no-sender = Type your e-mail address in From: the message is sent from it.
+azmail-compose-bad-address = “{ $address }” is not a valid email address.
+azmail-compose-no-sender = Enter your email address in From before sending.
 azmail-compose-from-placeholder = Your name <you@example.org>
 azmail-compose-closed = This message was closed.
 azmail-compose-tab-message = Message
@@ -523,7 +524,7 @@ azmail-compose-discard = Discard
 azmail-compose-local-queued = In the Outbox of Local Folders. { $reason } AzMail tries again at every Send/Receive (F9); with an account (File > Info > Add Account) it can send through your provider instead.
 azmail-compose-local-note = No account: AzMail sends this message from this computer, straight to the recipients' mail servers. Local Folders keep its draft and the sent mail.
 azmail-compose-azlin-queued = In the Outbox. { $reason } AzMail tries again at every Send/Receive (F9).
-azmail-compose-azlin-note = Azlin account: the drive keeps this message's draft and, after the next Send/Receive, its copy in Sent Items. The mail itself leaves from this computer, as Account Settings, Sending says.
+azmail-compose-azlin-note = Azlin account: drafts and Sent copies sync to your drive on Send/Receive. Outgoing messages are sent as configured in Account Settings > Sending.
 azmail-compose-sending = Sending…
 azmail-compose-queued = Queued
 azmail-compose-send = Send
@@ -559,7 +560,7 @@ azmail-compose-attachments = { $count ->
    *[other] { $count } attachments
  }
 azmail-compose-link-first = Type the link's address first.
-azmail-compose-not-an-address = { $entry } is no e-mail address.
+azmail-compose-not-an-address = { $entry } is not a valid email address.
 azmail-outbox-next-try = Next try { $when } ({ $attempts ->
         [one] 1 try
        *[other] { $attempts } tries
@@ -573,7 +574,7 @@ azmail-compose-account-gone = The account is gone.
 azmail-compose-draft-not-saved = The draft could not be saved: { $why }
 azmail-compose-in-outbox = In the Outbox: { $subject }
 azmail-compose-draft-later = The draft is saved here; the next Send/Receive puts it into the Azlin drive ({ $why }).
-azmail-ban-sends-nothing = AzMail sends nothing from this account: its mail waits in the Outbox.
+azmail-ban-sends-nothing = Sending is disabled for this account; outgoing messages stay in the Outbox.
 
 ## Options, a mail's web content, the shortcuts
 
@@ -598,7 +599,7 @@ azmail-shortcut-save-draft = Save the draft
 
 azmail-sync-connect = could not connect: { $detail }
 azmail-sync-auth = the server refused the sign-in: { $detail }
-azmail-sync-protocol = the server answered unexpectedly: { $detail }
+azmail-sync-protocol = unexpected server response: { $detail }
 azmail-sync-storage = could not write the mail folder: { $detail }
 azmail-sync-stopped = stopped
 azmail-sent-notice = Sent: { $subject }
@@ -616,11 +617,11 @@ azmail-share-unsupported = Sharing is not available here: { $reason }
 azmail-share-failed = Could not share: { $reason }
 azmail-share-refused = The system refused to share: { $reason }
 azmail-share-too-big = This file is too big to share ({ $size }).
-azmail-share-nothing = There is nothing to share.
+azmail-share-nothing = Select an item to share first.
 azmail-open-not-mail = This link is not a mail address: AzMail opens mailto: links.
 azmail-open-file = AzMail cannot open the file { $name } yet.
 azmail-open-text = AzMail opens mailto: links only.
-azmail-mailto-cut = The link asked for more than a message takes: the rest was left out.
+azmail-mailto-cut = The link contained more text than a message allows; the excess was omitted.
 azmail-more-attachments = ({ $count } more attachments)
 azmail-sidebar-up-to-date = Up to date
 azmail-sidebar-failed = Failed
@@ -646,15 +647,16 @@ azmail-status-not-downloaded = { $count ->
     [one] 1 older message is not downloaded
    *[other] { $count } older messages are not downloaded
  }
-azmail-notice-nothing-older = Every message of this folder is downloaded.
+azmail-notice-nothing-older = All messages in this folder are already downloaded.
 azmail-notice-loaded-older = { $count ->
     [one] 1 older message loaded; { $left } are still on the server.
    *[other] { $count } older messages loaded; { $left } are still on the server.
  }
-azmail-notice-loaded-older-all = { $count ->
-    [one] 1 older message loaded: all mail of this folder is here.
-   *[other] { $count } older messages loaded: all mail of this folder is here.
- }
+azmail-notice-loaded-older-all =
+    { $count ->
+    [one] 1 older message loaded; all mail in this folder is now here.
+       *[other] { $count } older messages loaded; all mail in this folder is now here.
+     }
 azmail-notice-not-loaded-older = Could not load older mail: { $why }
 azmail-ask-delete-folder = Delete the folder "{ $folder }"?
 azmail-ask-delete-folder-detail = The folder and the mail in it are deleted on the server too.
@@ -689,7 +691,7 @@ azmail-list-conversation = { $who } ({ $count })
 azmail-home-place = { $folder } - { $at } of { $of }
 azmail-acct-signature = Signature
 azmail-acct-signature-hint = Under every new message, reply and forward (plain text)
-azmail-option-isp-database = Ask Mozilla's database of mail providers for a new address nothing else knows (it learns the domain)
+azmail-option-isp-database = Look up unknown mail servers in Mozilla's provider database (sends the domain name)
 
 ## Sending through a relay service (beta)
 azmail-route-relay = Through a relay service (beta)
@@ -712,7 +714,7 @@ azmail-relay-secret-mandrill = An active Mailchimp Transactional API key
 azmail-relay-choose-service = Choose the relay service.
 azmail-relay-enter-key = Enter the key or token of the relay service.
 azmail-relay-enter-region = Enter the region of the service, for example eu-west-1.
-azmail-relay-bad-region = { $region } is no region name (letters, digits and hyphens).
+azmail-relay-bad-region = { $region } is not a valid region name (use letters, digits, and hyphens).
 azmail-relay-enter-login = Enter the SMTP login of the service.
 azmail-keyring-relay-saved = The key of the relay service is saved in the system keyring.
 azmail-keyring-relay-not-saved = The key of the relay service could not be saved in the system keyring ({ $outcome }): AzMail keeps it only until it is closed - enter it again then.
@@ -734,7 +736,7 @@ azmail-migrate-choice-imap-copy = IMAP copy (beta)
 azmail-migrate-choice-gmail-forwarding = Gmail forwarding rule (beta)
 azmail-migrate-choice-graph-forwarding = Outlook and Microsoft 365 forwarding rule (beta)
 azmail-migrate-choice-manual-forwarding = Forwarding set by hand (beta)
-azmail-migrate-pull-what = Pull: while you are signed in, AzMail reads the old account and files its mail in the new one. Nothing is set up at the old provider.
+azmail-migrate-pull-what = Pull: while you stay signed in, AzMail downloads messages from the old account into the new one without changing settings at the old provider.
 azmail-migrate-unfinished = This method is not available yet: it needs an app of ours registered at the provider. Choose Pull under File > Options > Mail.
 azmail-migrate-start = Start moving
 azmail-migrate-stop = Stop
@@ -764,10 +766,10 @@ azmail-migrate-crashed = The copy stopped unexpectedly. Start moving goes on whe
 azmail-info-rules = Rules (beta)
 azmail-info-rules-what = File, mark or delete new mail by rules as it arrives.
 azmail-rules-title = Rules (beta)
-azmail-rules-intro = A rule looks at the new mail of the Inbox after each Send / Receive. It files, marks or deletes the mail that matches. Mail that is already there is left alone.
+azmail-rules-intro = Rules run on new Inbox messages after each Send/Receive, filing, marking, or deleting matching mail. Existing mail is left untouched.
 azmail-rules-no-server = Rules need an account with folders on a server (IMAP or JMAP).
 azmail-rules-of = Rules of { $account }
-azmail-rules-unreadable = The rules file cannot be used: { $why } AzMail leaves it as it is and runs no rule until it is mended.
+azmail-rules-unreadable = Cannot load the rules file: { $why }. AzMail leaves it untouched and skips rules until fixed.
 azmail-rules-none = No rule yet.
 azmail-rules-new = New rule
 azmail-rules-from = The message is from (an address or a part of it)
@@ -798,14 +800,14 @@ azmail-rules-then-forward = forward it to { $address }
 azmail-rules-summary = If the message { $when }, { $then }.
 azmail-rules-done = Rules: { $moved } filed, { $marked } marked, { $deleted } deleted.
 azmail-rules-problem = The rules did not run: { $why }
-azmail-ai-done = On-device sorting: { $labelled } labelled, { $categorised } sorted into a category, { $suggested } suggested.
+azmail-ai-done = On-device sorting: { $labelled } labeled, { $categorised } sorted into a category, { $suggested } suggested.
 azmail-ai-problem = The on-device sorting did not run: { $why }
 azmail-ai-remote-problem = The sorting with { $provider } did not run: { $why }
 azmail-ai-sort-title = Sorting rules
 azmail-ai-sort-intro = New mail in the Inbox is sorted on this device. Words and headers decide first. A model decides only what they cannot.
 azmail-ai-sort-no-model = Without an installed model, only the words decide.
 azmail-ai-sort-no-account = Add an account to sort its mail.
-azmail-ai-sort-unreadable = The rules file cannot be used: { $why } Nothing is written until it is mended.
+azmail-ai-sort-unreadable = The sorting rules file cannot be read: { $why } Changes will not be saved until it is fixed.
 azmail-ai-sensitivity = Sensitivity (0 to 100)
 azmail-ai-rule-invoice = Invoices and receipts
 azmail-ai-rule-newsletter = Newsletters and marketing
@@ -819,29 +821,29 @@ azmail-ai-then-archive = Suggests archiving it
 azmail-ai-then-read = Suggests marking it as read
 azmail-ai-error-write = The sorting rules could not be written: { $why }
 azmail-sieve-uploaded = The server runs your rules now: it files new mail itself.
-azmail-sieve-declined = The server already runs a script of its own ({ $name }). AzMail leaves it as it is, and your rules run on this computer.
+azmail-sieve-declined = The server already runs its own filter script ({ $name }). AzMail leaves it untouched and runs your rules on this computer.
 azmail-sieve-problem = The server did not take your rules: { $why }
 
 # ---- File > Info > Spam check (beta) ----
-azmail-spam-reason-sender-allowed = You said mail of this sender is not spam.
-azmail-spam-reason-sender-blocked = You said mail of this sender is spam.
+azmail-spam-reason-sender-allowed = You marked messages from this sender as not spam.
+azmail-spam-reason-sender-blocked = You marked messages from this sender as spam.
 azmail-spam-reason-server-marked = The server marked it as spam.
 azmail-spam-reason-score-very-high = The server's spam score is very high.
 azmail-spam-reason-score-high = The server's spam score is high.
 azmail-spam-reason-score-low = The server's spam score is low.
-azmail-spam-reason-dmarc-fail = The sender's domain says this mail is not from it (DMARC fail).
+azmail-spam-reason-dmarc-fail = DMARC failed: the sender's domain does not authorize this message.
 azmail-spam-reason-spf-fail = The sending server may not send for the domain (SPF fail).
-azmail-spam-reason-dkim-fail = The signature of the mail does not match (DKIM fail).
+azmail-spam-reason-dkim-fail = DKIM signature check failed.
 azmail-spam-reason-domain-vouches = The sender's domain vouches for the mail (SPF and DKIM pass).
 azmail-info-spam = Spam check (beta)
 azmail-info-spam-what = Look again at the Inbox and the Junk folder, and move the mail the server filed wrongly.
 azmail-spam-title = Spam check (beta)
-azmail-spam-intro = AzMail looks at the newest mail of the Inbox and of the Junk folder once more, and suggests a move where the signs are clear. Nothing moves until you say so. What you decide is remembered for the next look.
-azmail-spam-no-server = The spam check needs an account with folders on a server (IMAP or JMAP).
+azmail-spam-intro = AzMail reviews recent messages in Inbox and Junk and suggests moves where confidence is high. No messages move until you confirm, and your choices train future checks.
+azmail-spam-no-server = Spam check requires an IMAP or JMAP account with server folders.
 azmail-spam-of = Spam check of { $account }
 azmail-spam-looking = Looking at the mail…
-azmail-spam-nothing = Nothing to suggest: the mail is where the server put it.
-azmail-spam-unreadable = The file of what you decided before cannot be used: { $why } AzMail leaves it as it is and suggests nothing until it is mended.
+azmail-spam-nothing = No changes to suggest: messages match where the server placed them.
+azmail-spam-unreadable = Previous spam decisions file cannot be read: { $why } AzMail leaves it unchanged and skips suggestions until fixed.
 azmail-spam-failed = The mail could not be looked at: { $why }
 azmail-spam-to-junk = Move to Junk
 azmail-spam-to-inbox = Move to the Inbox
@@ -849,5 +851,5 @@ azmail-spam-keep = Leave it
 azmail-spam-row-inbox = { $from }: { $subject } (in the Inbox)
 azmail-spam-row-junk = { $from }: { $subject } (in Junk)
 azmail-spam-send-receive-first = Run Send / Receive first: the move needs a signed-in account.
-azmail-spam-error-write = What you decided could not be saved: { $why }
+azmail-spam-error-write = Could not save your spam decision: { $why }
 azmail-spam-again = Look again

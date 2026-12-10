@@ -64,24 +64,24 @@ azforge-strip-unreachable-since = Could not reach { $host }. Showing what was lo
 ## What went wrong
 azforge-error-transport = Could not reach the server. Check the network connection.
 azforge-error-unauthorized = The sign-in was rejected. Sign in again.
-azforge-error-sso-required = The organisation wants this sign-in authorised first. Open the organisation's settings.
+azforge-error-sso-required = Your organization requires authorizing this sign-in first. Check organization settings.
 azforge-error-rate-limited = The request limit is reached. Try again later.
 azforge-error-forbidden = This sign-in may not do that. It lacks a permission.
 azforge-error-not-found = Not found, or not visible to this account.
-azforge-error-status = The server answered with an error. Try again later.
+azforge-error-status = The server returned an error. Try again later.
 azforge-error-parse = The server sent an answer that could not be read.
-azforge-error-limit = A limit was reached. Part of the data is left out.
+azforge-error-limit = Size or rate limit reached; some data was omitted.
 azforge-error-door-unavailable = The command line tool could not be started.
 azforge-error-door-not-installed = The command line tool is not installed.
 azforge-error-door-too-old = The command line tool is too old. Update it.
 azforge-error-door-not-signed-in = The command line tool is not signed in. Sign in there first.
 azforge-error-door-wrong-account = The command line tool is signed in as another account.
 azforge-error-door-login-rejected = The sign-in of the command line tool was rejected. Sign in there again.
-azforge-error-door-wanted-input = The command line tool asked for input. Run it once by hand.
+azforge-error-door-wanted-input = The CLI tool asked for input. Run it directly in a terminal once.
 azforge-error-door-failed = The command line tool failed.
-azforge-error-keyring = The system keyring did not give the sign-in. Unlock it and try again.
+azforge-error-keyring = Could not read credentials from the system keyring. Unlock it and try again.
 azforge-error-store = The account file could not be read or written.
-azforge-error-cancelled = Cancelled.
+azforge-error-cancelled = Canceled.
 
 ## The Code tab
 azforge-retry = Try again
@@ -110,7 +110,7 @@ azforge-code-up = Up to the folder above
 azforge-code-empty-folder = This folder is empty.
 azforge-code-about = About
 azforge-code-no-description = No description.
-azforge-code-licence = { $name } licence
+azforge-code-licence = { $name } license
 azforge-code-stars =
     { $count ->
         [one] 1 star
@@ -177,7 +177,7 @@ azforge-event-opened = opened this { $when }
 azforge-event-commented = commented { $when }
 azforge-event-reviewed = reviewed { $when }
 azforge-event-approved = { $author } approved these changes { $when }
-azforge-event-changes = { $author } asked for changes { $when }
+azforge-event-changes = { $author } requested changes { $when }
 azforge-event-dismissed = A review by { $author } was dismissed { $when }
 azforge-event-merged = { $author } merged this { $when }
 azforge-event-closed = Closed { $when }
@@ -187,7 +187,7 @@ azforge-field-labels = Labels
 azforge-field-milestone = Milestone
 azforge-field-none = None
 azforge-review-approved = approved
-azforge-review-changes = asked for changes
+azforge-review-changes = requested changes
 azforge-review-dismissed = dismissed
 azforge-review-commented = commented
 azforge-review-requested = asked to review
@@ -200,7 +200,7 @@ azforge-merge-required-met = Required: { $required }. Met.
 azforge-merge-required-short = Required: { $required }. Not met yet.
 azforge-merge-none-yet = No approving review yet.
 azforge-merge-review-needed = A review is needed
-azforge-merge-changes = Changes were asked for
+azforge-merge-changes = Changes requested
 azforge-merge-changes-sub =
     { $count ->
         [one] 1 reviewer asks for changes.
@@ -261,7 +261,7 @@ azforge-acct-more =
        *[other] , and { $count } more
     }
 azforge-acct-scopes = Scopes: { $names }
-azforge-acct-scopes-cli = Scopes: as { $tool } holds them
+azforge-acct-scopes-cli = Scopes managed by { $tool }
 azforge-acct-scopes-token = Scopes: set by the token itself
 azforge-acct-reach = Reaches the forge: { $doors }
 azforge-acct-reach-sign-in = Reaches the forge: sign in here to use it
@@ -299,14 +299,14 @@ azforge-add-token = Token
 azforge-add-token-hint = Paste the token here
 azforge-add-keyring = The token is kept in the system keyring. It is never written to a file.
 azforge-add-what-github = Give the token read access to the repositories, issues, pull requests and Actions you want to see. Add write access only to comment or merge.
-azforge-add-what-gitlab = Give the token the scopes read_api and read_repository. Add write_repository only to push.
+azforge-add-what-gitlab = Grant the token read_api and read_repository scopes. Add write_repository only if you want to push.
 azforge-add-submit = Add account
 azforge-add-cancel = Cancel
 azforge-add-close = Done
 azforge-add-checking = Checking the token with { $host } ...
 azforge-add-done = Signed in
 azforge-add-done-sub = { $host }. Works. The token is kept in the system keyring.
-azforge-add-orgs-found = Organisations found
+azforge-add-orgs-found = Organizations found
 azforge-add-groups-found = Groups found
 azforge-add-clones-title = Your repositories on this computer
 azforge-add-clones = { $matched } of { $total } clones matched this account by their remote URL.
@@ -325,10 +325,10 @@ azforge-run-action-required = Needs you
 azforge-run-queued = Waiting
 azforge-run-running = Running
 azforge-run-skipped = Skipped
-azforge-run-cancelled = Cancelled
+azforge-run-cancelled = Canceled
 azforge-log-none = No job is selected.
 azforge-log-expired = The host no longer keeps the log of this job.
-azforge-log-cut = The log is longer than what is shown here. The rest is left out.
+azforge-log-cut = The log exceeds the display limit; the remainder was omitted.
 
 ## The tabs of a pull request
 azforge-pr-tab-conversation = Conversation
@@ -348,7 +348,7 @@ azforge-files-summary =
 azforge-files-viewed = Viewed
 azforge-files-renamed = { $from } to { $to }
 azforge-files-no-diff = No diff is shown for this file. It may be binary, or too large.
-azforge-files-diff-cut = The diff of this file is longer than what is shown. The rest is left out.
+azforge-files-diff-cut = This file diff exceeds the display limit; the remainder was omitted.
 azforge-files-cut = Only the first { $count } files are shown.
 azforge-thread-outdated = Outdated: the code it is about has changed
 azforge-thread-resolved = Resolved
@@ -422,9 +422,9 @@ azforge-migrate-step-copy = Copy
 azforge-migrate-step-cutover = Cut over
 azforge-migrate-source-title = Where the copy comes from
 azforge-migrate-from = From { $host }/{ $repo } as { $login }.
-azforge-migrate-source-note = Azlin only reads from the forge. Nothing changes there.
+azforge-migrate-source-note = Read-only import: the remote forge is not modified.
 azforge-migrate-check-go = Check what will be copied
-azforge-migrate-dry-title = Dry run: what will be copied (nothing was written)
+azforge-migrate-dry-title = Dry run preview (no files will be written)
 azforge-migrate-read = From { $host }/{ $repo } as { $login }. Read { $when }.
 azforge-migrate-quota = { $left } of { $limit } requests left this hour.
 azforge-migrate-issues = Issues
@@ -455,8 +455,8 @@ azforge-migrate-in-change-calls = in the pull request calls
 azforge-migrate-in-item-calls = in the item calls
 azforge-migrate-stay-on = stays on { $host }
 azforge-migrate-total = About { $requests } requests, { $time }. About { $size } read from the forge.
-azforge-migrate-over-quota = That is more than the { $left } requests left this hour. The copy waits for the next hour and goes on.
-azforge-migrate-cut-pages = The lists were longer than the pages the dry run reads. The numbers are a floor.
+azforge-migrate-over-quota = More requests needed than the { $left } remaining this hour. Sync will pause until the next hour and continue automatically.
+azforge-migrate-cut-pages = The lists were longer than the dry-run limit, so actual totals may be higher.
 azforge-migrate-minutes = { $count } min
 azforge-migrate-hours = { $count } h
 azforge-migrate-how = How it runs
@@ -467,7 +467,7 @@ azforge-migrate-rule-links = Release files and uploaded files stay links to { $h
 azforge-migrate-rule-reactions = Reactions are kept as counts.
 azforge-migrate-start = Start copying
 azforge-migrate-copy-title = Copy
-azforge-migrate-copy-none = Nothing was copied yet.
+azforge-migrate-copy-none = No items copied yet.
 azforge-migrate-copy-done = The copy is done
 azforge-migrate-copy-stopped = The copy stopped
 azforge-migrate-copy-counts = { $items } items read, { $created } new records.
@@ -482,18 +482,18 @@ azforge-migrate-failed =
 azforge-migrate-failed-more = ... and { $count } more.
 azforge-migrate-again = Copy again
 azforge-migrate-cutover-go = Cut over
-azforge-migrate-store-failed = The repository would not take the copy. What the forge said is not lost. Try again.
+azforge-migrate-store-failed = Could not write the data to the repository. The fetched forge data is preserved; try again.
 azforge-migrate-cut-title = After the copy
-azforge-migrate-cut-lists = The repository page and the lists read the refs of the clone. The source strip says so:
+azforge-migrate-cut-lists = The repository view and lists read directly from the cloned refs, as shown in the source bar:
 azforge-migrate-cut-push = Push the refs to any remote with: git push origin 'refs/azlin/*:refs/azlin/*'
-azforge-migrate-cut-keep = You can copy again until the day you leave the forge. Then stop. Nothing else changes.
+azforge-migrate-cut-keep = You can repeat this sync until you leave the forge; other Git history stays untouched.
 azforge-map-title = Git: which account for which repository
-azforge-map-summary = { $total } repositories found in your workspace folders: { $matched } matched by organisation, { $pinned } pinned by you.
+azforge-map-summary = { $total } repositories found in workspace folders: { $matched } matched by organization, { $pinned } pinned manually.
 azforge-map-needs =
     { $count ->
-        [0] Nothing needs a choice. Nothing to set up per repository.
-        [one] 1 needs a choice. Nothing to set up per repository.
-       *[other] { $count } need a choice. Nothing to set up per repository.
+        [0] All repositories configured automatically.
+        [one] 1 repository needs an account selection.
+       *[other] { $count } repositories need an account selection.
     }
 azforge-map-col-repo = Repository
 azforge-map-col-host = Host
@@ -503,7 +503,7 @@ azforge-map-choose = Choose...
 azforge-map-no-account = No account
 azforge-map-why-pin = your rule
 azforge-map-why-probe = worked before
-azforge-map-why-organisation = organisation
+azforge-map-why-organisation = organization
 azforge-map-why-personal = own repository
 azforge-map-why-host-default = the host's default
 azforge-map-why-only-account = the only account on this host
@@ -528,8 +528,8 @@ azforge-map-step-pin = A rule you made
 azforge-map-step-pin-body = github.com/acme/* always uses one account.
 azforge-map-step-probe = An account that already worked
 azforge-map-step-probe-body = Tried once, kept. A 404 on a private repository means "wrong account", not "gone".
-azforge-map-step-org = The organisation
-azforge-map-step-org-body = The account whose organisations or groups hold the owner.
+azforge-map-step-org = The organization
+azforge-map-step-org-body = The account whose organizations or groups contain the repository owner.
 azforge-map-step-default = The host's default
 azforge-map-step-default-body = The only account on the host, or the one you marked.
 azforge-map-terminal = Git in the terminal asks the same question, with the path of the URL.

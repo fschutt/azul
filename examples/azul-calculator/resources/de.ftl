@@ -2,7 +2,7 @@
 
 ## AzCalculator
 
-azcalculator-about-summary = Standard-, Programmierer- und Grafikberechnungen mit exakten Dezimalzahlen - das Fenster wählt den Rechner nach seiner Größe - Datumsberechnungen und ein Einheitenumrechner. Teil der Azlin-Apps, gebaut mit azul.
+azcalculator-about-summary = Taschenrechner mit exakten Dezimalzahlen, Standard-, Programmierer- und Grafikmodus (je nach Fenstergröße), Datumsrechner und Einheitenumrechner.
 azcalculator-category-calculator = Rechner
 azcalculator-shortcut-evaluate = Berechnen (=); eine Funktion von x geht in den Graphen
 azcalculator-shortcut-clear = Löschen (C)
@@ -36,7 +36,7 @@ azcalculator-open-parens = ({ $count } offen)
 azcalculator-word-size = Wortgröße
 azcalculator-no-history = Noch kein Verlauf vorhanden.
 azcalculator-clear-history = Verlauf löschen
-azcalculator-no-memory = Im Speicher ist nichts gespeichert.
+azcalculator-no-memory = Der Speicher ist leer.
 azcalculator-history-memory = Verlauf und Speicher
 azcalculator-history = Verlauf
 azcalculator-date-first = Gib das erste Datum als JJJJ-MM-TT ein.
@@ -209,7 +209,7 @@ azcalculator-err-op-programmer = { $op } braucht den Programmierer-Modus
 azcalculator-plotted-as = Gezeichnet als y{ $n }
 azcalculator-y-hint = y = beginnt eine Funktion: Tippe sie in eine leere Eingabe
 azcalculator-not-digit = „{ $text }“ ist keine { $base }-Ziffer und kein Operator
-azcalculator-not-a-name = „{ $text }“ ist kein Name, den der Rechner kennt
+azcalculator-not-a-name = „{ $text }“ ist kein bekannter Name.
 azcalculator-same-dates = Gleiche Daten
 azcalculator-n-years = { $count ->
     [one] { $count } Jahr

@@ -77,7 +77,7 @@ aznotes-library = Bibliothek
 aznotes-note-trash = Diese Seite ist im Papierkorb.
 aznotes-name-path-notebook-inside = Ein Name, oder ein Pfad für einen Abschnitt in einem Notizbuch (Arbeit/Ideen).
 aznotes-loading-versions = Versionen werden geladen...
-aznotes-no-versions-yet-aznotes = Noch keine Versionen: AzNotes behält eine pro Speichern, höchstens alle paar Minuten, während du tippst.
+aznotes-no-versions-yet-aznotes = Noch keine Versionen vorhanden. AzNotes legt beim Bearbeiten regelmäßig Sicherungen an.
 aznotes-changes-from-version-now = Änderungen von dieser Version bis jetzt
 aznotes-no-changes = Keine Änderungen.
 aznotes-type-1-at-start = Tippe # , ## , ### , - , 1. , [ ] , > oder ``` am Anfang einer Zeile, um daraus eine Überschrift, einen Listeneintrag, einen Checklisteneintrag, ein Zitat oder einen Codeblock zu machen.
@@ -120,7 +120,7 @@ aznotes-export-markdown = Als Markdown exportieren
 aznotes-export-text = Als reinen Text exportieren
 aznotes-move-to-trash = In den Papierkorb verschieben
 aznotes-create = Erstellen
-aznotes-link-no-selection = Nichts ist ausgewählt: Der Link wird als eigener Text eingefügt.
+aznotes-link-no-selection = Kein Text ausgewählt; der Link wird direkt als Text eingefügt.
 aznotes-link-selection = Der ausgewählte Text verlinkt auf diese Adresse.
 aznotes-open = Öffnen
 aznotes-remove-link = Link entfernen
@@ -139,7 +139,7 @@ aznotes-every-hour = Jede Stunde
 aznotes-markdown-shortcuts = Markdown-Kürzel
 aznotes-files = Dateien
 aznotes-notes-folder = Notizordner: { $folder }
-aznotes-every-note-file = Jede Notiz ist eine Markdown-Datei, notes/<Notizbuch>/<id>.md, mit ihrem Titel, ihren Tags, dem Anheften und den Daten in einem Front Matter; ihre Bilder liegen in notes/<Notizbuch>/<id>/assets/, ihre Versionen in notes/.history/<id>/, gelöschte Notizen in notes/.trash/. Bearbeite sie mit einem beliebigen Editor: AzNotes liest sie neu, wenn sein Fenster den Fokus bekommt.
+aznotes-every-note-file = Notizen liegen als Markdown-Dateien unter notes/<Notizbuch>/<id>.md (Bilder in assets/, Verlauf in .history/, Gelöschtes in .trash/). Externe Änderungen lädt AzNotes beim Fokuswechsel automatisch neu.
 aznotes-about-counts = { $summary } { $notes } Notizen in { $notebooks } Ordnern, { $pinned } angeheftet, { $trash } im Papierkorb.
 aznotes-history-of = Verlauf: { $title }
 aznotes-no-text = Kein Text
@@ -213,10 +213,11 @@ aznotes-opened = { $count ->
     [one] 1 Seite geöffnet
    *[other] { $count } Seiten geöffnet
  }
-aznotes-open-left-out = { $count ->
-    [one] 1 weitere Datei wurde ausgelassen (höchstens { $limit } auf einmal)
-   *[other] { $count } weitere Dateien wurden ausgelassen (höchstens { $limit } auf einmal)
- }
+aznotes-open-left-out =
+    { $count ->
+    [one] 1 weitere Datei wurde übersprungen (höchstens { $limit } gleichzeitig)
+       *[other] { $count } weitere Dateien wurden übersprungen (höchstens { $limit } gleichzeitig)
+     }
 aznotes-shared-text = Geteilter Text
 aznotes-share-failed = Das Teilen-Menü konnte nicht geöffnet werden: { $why }
 aznotes-new-notebook-inside = Neues Notizbuch darin
@@ -245,12 +246,12 @@ aznotes-cmd-sort = Die Seiten sortieren
 aznotes-cmd-theme = Thema
 aznotes-cmd-mode = Modus
 aznotes-cmd-no-notebook = Kein Notizbuch hat diesen Namen.
-aznotes-cmd-no-page = Keine Seite hat diesen Titel.
+aznotes-cmd-no-page = Keine Seite mit diesem Titel.
 aznotes-cmd-no-section = Sage all, pinned, trash, ein Notizbuch oder einen #Tag.
 aznotes-cmd-heading-level = Die Ebene ist 1, 2 oder 3.
 aznotes-cmd-sort-key = Sortiere nach modified, created oder title.
 aznotes-cmd-theme-name = Das Thema ist flat oder flora.
 aznotes-cmd-mode-name = Der Modus ist light, dark oder system.
-aznotes-cmd-unknown = Dieser Befehl tut nichts.
+aznotes-cmd-unknown = Unbekannter Befehl.
 aznotes-cmd-needs-notebook = Zeige zuerst ein Notizbuch.
 aznotes-cmd-needs-trashed = Die Seite liegt nicht im Papierkorb.

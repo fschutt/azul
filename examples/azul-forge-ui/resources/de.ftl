@@ -66,20 +66,20 @@ azforge-error-transport = Der Server ist nicht erreichbar. Prüfe die Netzwerkve
 azforge-error-unauthorized = Die Anmeldung wurde abgelehnt. Melde dich neu an.
 azforge-error-sso-required = Die Organisation muss diese Anmeldung zuerst freigeben. Öffne die Einstellungen der Organisation.
 azforge-error-rate-limited = Das Anfragelimit ist erreicht. Versuche es später noch einmal.
-azforge-error-forbidden = Diese Anmeldung darf das nicht. Ihr fehlt eine Berechtigung.
+azforge-error-forbidden = Für diese Aktion fehlt dieser Anmeldung eine Berechtigung.
 azforge-error-not-found = Nicht gefunden, oder für dieses Konto nicht sichtbar.
-azforge-error-status = Der Server hat mit einem Fehler geantwortet. Versuche es später noch einmal.
+azforge-error-status = Der Server meldete einen Fehler. Versuche es später noch einmal.
 azforge-error-parse = Der Server hat eine Antwort geschickt, die nicht gelesen werden konnte.
-azforge-error-limit = Eine Grenze wurde erreicht. Ein Teil der Daten fehlt.
+azforge-error-limit = Limit erreicht; ein Teil der Daten wurde ausgelassen.
 azforge-error-door-unavailable = Das Kommandozeilenprogramm konnte nicht gestartet werden.
 azforge-error-door-not-installed = Das Kommandozeilenprogramm ist nicht installiert.
 azforge-error-door-too-old = Das Kommandozeilenprogramm ist zu alt. Aktualisiere es.
 azforge-error-door-not-signed-in = Das Kommandozeilenprogramm ist nicht angemeldet. Melde dich dort zuerst an.
 azforge-error-door-wrong-account = Das Kommandozeilenprogramm ist mit einem anderen Konto angemeldet.
 azforge-error-door-login-rejected = Die Anmeldung des Kommandozeilenprogramms wurde abgelehnt. Melde dich dort neu an.
-azforge-error-door-wanted-input = Das Kommandozeilenprogramm wollte eine Eingabe. Starte es einmal von Hand.
+azforge-error-door-wanted-input = Das Kommandozeilenprogramm erwartet eine Eingabe. Führe es einmal direkt im Terminal aus.
 azforge-error-door-failed = Das Kommandozeilenprogramm ist fehlgeschlagen.
-azforge-error-keyring = Der Schlüsselbund des Systems hat die Anmeldung nicht herausgegeben. Entsperre ihn und versuche es noch einmal.
+azforge-error-keyring = Die Anmeldung ließ sich nicht aus dem Schlüsselbund lesen. Entsperre ihn und versuche es erneut.
 azforge-error-store = Die Kontodatei konnte nicht gelesen oder geschrieben werden.
 azforge-error-cancelled = Abgebrochen.
 
@@ -177,7 +177,7 @@ azforge-event-opened = hat dies { $when } geöffnet
 azforge-event-commented = hat { $when } kommentiert
 azforge-event-reviewed = hat { $when } geprüft
 azforge-event-approved = { $author } hat die Änderungen { $when } genehmigt
-azforge-event-changes = { $author } hat { $when } Änderungen verlangt
+azforge-event-changes = { $author } hat { $when } Änderungen angefordert
 azforge-event-dismissed = Die Prüfung von { $author } wurde { $when } verworfen
 azforge-event-merged = { $author } hat dies { $when } zusammengeführt
 azforge-event-closed = { $when } geschlossen
@@ -187,7 +187,7 @@ azforge-field-labels = Labels
 azforge-field-milestone = Meilenstein
 azforge-field-none = Keine
 azforge-review-approved = genehmigt
-azforge-review-changes = verlangt Änderungen
+azforge-review-changes = fordert Änderungen an
 azforge-review-dismissed = verworfen
 azforge-review-commented = kommentiert
 azforge-review-requested = zur Prüfung gebeten
@@ -200,7 +200,7 @@ azforge-merge-required-met = Verlangt: { $required }. Erfüllt.
 azforge-merge-required-short = Verlangt: { $required }. Noch nicht erfüllt.
 azforge-merge-none-yet = Noch keine Genehmigung.
 azforge-merge-review-needed = Eine Prüfung fehlt
-azforge-merge-changes = Änderungen wurden verlangt
+azforge-merge-changes = Änderungen angefordert
 azforge-merge-changes-sub =
     { $count ->
         [one] 1 Prüfer verlangt Änderungen.
@@ -299,7 +299,7 @@ azforge-add-token = Token
 azforge-add-token-hint = Token hier einfügen
 azforge-add-keyring = Der Token liegt im Schlüsselbund des Systems. Er wird nie in eine Datei geschrieben.
 azforge-add-what-github = Gib dem Token Lesezugriff auf die Repositories, Issues, Pull-Requests und Actions, die du sehen willst. Schreibzugriff nur, um zu kommentieren oder zusammenzuführen.
-azforge-add-what-gitlab = Gib dem Token die Berechtigungen read_api und read_repository. write_repository nur zum Hochladen.
+azforge-add-what-gitlab = Gib dem Token die Berechtigungen read_api und read_repository. Füge write_repository nur hinzu, wenn du pushen möchtest.
 azforge-add-submit = Konto hinzufügen
 azforge-add-cancel = Abbrechen
 azforge-add-close = Fertig
@@ -328,7 +328,7 @@ azforge-run-skipped = Übersprungen
 azforge-run-cancelled = Abgebrochen
 azforge-log-none = Es ist kein Job gewählt.
 azforge-log-expired = Der Server hält das Protokoll dieses Jobs nicht mehr vor.
-azforge-log-cut = Das Protokoll ist länger als das, was hier steht. Der Rest fehlt.
+azforge-log-cut = Das Protokoll ist länger als hier anzeigbar; der Rest wurde abgeschnitten.
 
 ## Die Reiter eines Pull-Requests
 azforge-pr-tab-conversation = Unterhaltung
@@ -347,8 +347,8 @@ azforge-files-summary =
     }  +{ $add } -{ $del }
 azforge-files-viewed = Angesehen
 azforge-files-renamed = { $from } nach { $to }
-azforge-files-no-diff = Für diese Datei wird kein Diff gezeigt. Sie ist vielleicht binär oder zu groß.
-azforge-files-diff-cut = Der Diff dieser Datei ist länger als das, was hier steht. Der Rest fehlt.
+azforge-files-no-diff = Für diese Datei wird kein Diff angezeigt (möglicherweise binär oder zu groß).
+azforge-files-diff-cut = Der Diff dieser Datei ist länger als hier anzeigbar; der Rest wurde abgeschnitten.
 azforge-files-cut = Nur die ersten { $count } Dateien werden gezeigt.
 azforge-thread-outdated = Veraltet: der Code, um den es geht, hat sich geändert
 azforge-thread-resolved = Erledigt
@@ -422,9 +422,9 @@ azforge-migrate-step-copy = Kopieren
 azforge-migrate-step-cutover = Umziehen
 azforge-migrate-source-title = Woher die Kopie kommt
 azforge-migrate-from = Von { $host }/{ $repo } als { $login }.
-azforge-migrate-source-note = Azlin liest nur von der Plattform. Dort ändert sich nichts.
+azforge-migrate-source-note = Nur Lesezugriff: Auf der Plattform wird nichts geändert.
 azforge-migrate-check-go = Prüfen, was kopiert wird
-azforge-migrate-dry-title = Probelauf: was kopiert wird (es wurde nichts geschrieben)
+azforge-migrate-dry-title = Probelauf-Vorschau (es wird noch nichts geschrieben)
 azforge-migrate-read = Von { $host }/{ $repo } als { $login }. Gelesen { $when }.
 azforge-migrate-quota = Noch { $left } von { $limit } Anfragen in dieser Stunde.
 azforge-migrate-issues = Issues
@@ -455,19 +455,19 @@ azforge-migrate-in-change-calls = in den Aufrufen der Pull-Requests
 azforge-migrate-in-item-calls = in den Aufrufen der Einträge
 azforge-migrate-stay-on = bleibt auf { $host }
 azforge-migrate-total = Etwa { $requests } Anfragen, { $time }. Etwa { $size } von der Plattform gelesen.
-azforge-migrate-over-quota = Das sind mehr als die { $left } Anfragen, die in dieser Stunde bleiben. Die Kopie wartet auf die nächste Stunde und macht dann weiter.
-azforge-migrate-cut-pages = Die Listen waren länger als die Seiten, die der Probelauf liest. Die Zahlen sind eine Untergrenze.
+azforge-migrate-over-quota = Benötigt mehr Anfragen als die { $left } in dieser Stunde verbleibenden. Der Abgleich pausiert bis zur nächsten Stunde und läuft dann automatisch weiter.
+azforge-migrate-cut-pages = Die Listen waren länger als das Probelauf-Limit; die tatsächliche Anzahl kann höher sein.
 azforge-migrate-minutes = { $count } Min.
 azforge-migrate-hours = { $count } Std.
 azforge-migrate-how = So läuft es
-azforge-migrate-rule-repeat = Die Kopie lässt sich gefahrlos wiederholen: Sie fügt Neues hinzu und ändert, was bearbeitet wurde.
+azforge-migrate-rule-repeat = Gefahrlos wiederholbar: Neue Einträge werden ergänzt, geänderte aktualisiert.
 azforge-migrate-rule-numbers = Nummern bleiben: #412 bleibt #412.
 azforge-migrate-rule-people = Personen behalten die Namen der Plattform: Login und Anzeigename, nie eine E-Mail.
 azforge-migrate-rule-links = Release-Dateien und hochgeladene Dateien bleiben Links auf { $host }.
 azforge-migrate-rule-reactions = Reaktionen bleiben als Zahlen erhalten.
 azforge-migrate-start = Kopieren starten
 azforge-migrate-copy-title = Kopie
-azforge-migrate-copy-none = Es wurde noch nichts kopiert.
+azforge-migrate-copy-none = Noch keine Einträge kopiert.
 azforge-migrate-copy-done = Die Kopie ist fertig
 azforge-migrate-copy-stopped = Die Kopie hat angehalten
 azforge-migrate-copy-counts = { $items } Einträge gelesen, { $created } neue Datensätze.
@@ -482,18 +482,18 @@ azforge-migrate-failed =
 azforge-migrate-failed-more = ... und { $count } weitere.
 azforge-migrate-again = Erneut kopieren
 azforge-migrate-cutover-go = Umziehen
-azforge-migrate-store-failed = Das Repository hat die Kopie nicht angenommen. Was die Plattform gesagt hat, ist nicht verloren. Versuche es noch einmal.
+azforge-migrate-store-failed = Die Daten konnten nicht ins Repository geschrieben werden. Die abgerufenen Daten bleiben erhalten; versuche es erneut.
 azforge-migrate-cut-title = Nach der Kopie
-azforge-migrate-cut-lists = Die Repository-Seite und die Listen lesen die Refs des Klons. Die Quellenzeile sagt es:
+azforge-migrate-cut-lists = Die Repository-Ansicht und Listen lesen direkt aus den Refs des Klons, wie in der Quellenleiste angezeigt:
 azforge-migrate-cut-push = Schiebe die Refs zu jedem Remote mit: git push origin 'refs/azlin/*:refs/azlin/*'
-azforge-migrate-cut-keep = Du kannst erneut kopieren, bis du die Plattform verlässt. Dann hörst du auf. Sonst ändert sich nichts.
+azforge-migrate-cut-keep = Du kannst erneut synchronisieren, solange du die Plattform nutzt; der übrige Git-Verlauf bleibt unberührt.
 azforge-map-title = Git: welches Konto für welches Repository
 azforge-map-summary = { $total } Repositories in deinen Arbeitsordnern gefunden: { $matched } nach Organisation zugeordnet, { $pinned } von dir festgelegt.
 azforge-map-needs =
     { $count ->
-        [0] Nichts braucht eine Wahl. Pro Repository ist nichts einzurichten.
-        [one] 1 braucht eine Wahl. Pro Repository ist nichts einzurichten.
-       *[other] { $count } brauchen eine Wahl. Pro Repository ist nichts einzurichten.
+        [0] Alle Repositories automatisch zugeordnet.
+        [one] 1 Repository braucht eine Kontoauswahl.
+       *[other] { $count } Repositories brauchen eine Kontoauswahl.
     }
 azforge-map-col-repo = Repository
 azforge-map-col-host = Host

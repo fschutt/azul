@@ -2,7 +2,7 @@
 
 ## The window
 
-aznews-about-summary = Your feeds - RSS, Atom and JSON Feed - in folders, refreshed politely (ETag, Last-Modified), read in a clean reader view. The list is an OPML file, the articles and your marks are plain files. Part of the Azlin apps, built with azul.
+aznews-about-summary = RSS, Atom, and JSON Feed reader with folders, conditional polling (ETag/Last-Modified), reading view, and OPML import/export.
 aznews-articles = Articles
 aznews-sources = Sources
 aznews-feeds = Feeds
@@ -76,7 +76,7 @@ aznews-reading-feeds = Reading your feeds…
 aznews-no-feeds = No feeds yet
 aznews-no-feeds-detail = Add a feed by its address or a website's, or import an OPML file from another reader.
 aznews-add-feed = Add feed
-aznews-nothing-here = Nothing here
+aznews-nothing-here = No articles
 aznews-no-articles-in-view = No articles in this view.
 aznews-no-match = No article matches “{ $query }”.
 aznews-count-unread =
@@ -114,8 +114,8 @@ aznews-pictures-not-shown =
     }
 aznews-pictures-not-loaded =
     { $count ->
-        [one] 1 picture was not loaded: the site it is on learns nothing of what you read.
-       *[other] { $count } pictures were not loaded: the sites they are on learn nothing of what you read.
+        [one] 1 external image blocked so the site cannot track what you read.
+       *[other] { $count } external images blocked so sites cannot track what you read.
     }
 aznews-load-pictures = Load pictures
 aznews-layout-list = List
@@ -126,7 +126,7 @@ aznews-show-full-text = Show the full text
 aznews-loading-full-text = Loading the full text from the article's page...
 aznews-full-text-shown = The full text, from the article's page.
 aznews-show-feed-text = Show the feed's text
-aznews-no-full-text = The article's page holds no text to show here.
+aznews-no-full-text = The article page contains no readable text to show here.
 aznews-full-text-failed = The full text could not be loaded: { $why }
 aznews-try-again = Try again
 aznews-play-episode = Play { $name }
@@ -158,7 +158,7 @@ aznews-no-folder = No folder
 aznews-subscribe = Subscribe
 aznews-type-address = Type the address of a website or of a feed.
 aznews-not-web-address = “{ $address }” is not a web address.
-aznews-no-feed-on = There is no feed on { $url }.
+aznews-no-feed-on = No feed found at { $url }.
 aznews-feeds-unreadable = { $url } names feeds, but none of them could be read.
 aznews-not-modified-first = The server answered “not modified” to a first request.
 
@@ -202,7 +202,7 @@ aznews-last-asked = Last asked
 aznews-refresh-failed = The last refresh failed: { $why }
 aznews-error-http = the server answered HTTP { $status }
 aznews-error-not-a-feed = this is not a feed
-aznews-error-web-page = this address is a web page, not a feed
+aznews-error-web-page = this URL is a web page, not a feed
 aznews-refresh-now = Refresh now
 aznews-show-articles = Show its articles
 aznews-unsubscribe = Unsubscribe
@@ -233,7 +233,7 @@ aznews-pictures-always = Always
 aznews-pictures-click = On click
 aznews-pictures-never = Never
 aznews-strip-tracking = Strip tracking
-aznews-reading-note = Articles are set in a serif at the size chosen; their colours follow the app's theme and its light or dark mode. Tracking parameters (utm_*, fbclid, ...) come off links.
+aznews-reading-note = Articles render in a serif font using your theme colors (light or dark). Tracking parameters (utm_*, fbclid, ...) are stripped from links.
 aznews-refresh-on-start = Refresh on start
 aznews-refresh-every = Refresh every
 aznews-every-never = Never
@@ -244,7 +244,7 @@ aznews-keep-articles = Keep articles
 aznews-keep-week = A week
 aznews-keep-month = A month
 aznews-keep-three-months = Three months
-aznews-refresh-note = A refresh asks each followed feed with what it said last time (ETag, Last-Modified): a feed without news costs nothing. Your feeds, articles and marks are files in { $folder }.
+aznews-refresh-note = Refreshes followed feeds using caching headers (ETag, Last-Modified) so unchanged feeds transfer minimal data. Feeds and articles are saved in { $folder }.
 
 ## Shortcuts
 
@@ -262,9 +262,9 @@ aznews-shortcut-panes = Next / previous pane
 
 ## Notices
 
-aznews-nothing-to-refresh = Nothing to refresh.
+aznews-nothing-to-refresh = All feeds up to date.
 aznews-followed-again = { $name } is followed again
-aznews-no-longer-followed = { $name } is no longer followed
+aznews-no-longer-followed = Unfollowed { $name }
 aznews-files-not-read =
     { $count ->
         [one] 1 file could not be read fully - see the log

@@ -2,7 +2,7 @@
 
 ## AzMaps
 
-azmaps-about-summary = Eine Karte mit Pins auf azuls MapWidget: OpenStreetMap-Vektorkacheln, deine Pins in deinem Datenordner.
+azmaps-about-summary = Offline-fähige OpenStreetMap-Karten-App mit Pins, gespeicherten Orten, Routenplanung und ÖPNV-Suche.
 azmaps-shortcuts-map = Karte
 azmaps-pan-west = Nach Westen schieben
 azmaps-pan-east = Nach Osten schieben
@@ -98,7 +98,7 @@ azmaps-search-too-long = Die Suche nimmt höchstens { $max } Zeichen.
 azmaps-pins-capped = Die Karte behält die neuesten { $max } Pins.
 azmaps-open-no-copy = AzMaps konnte diese Datei nicht lesen.
 azmaps-open-not-a-place = AzMaps kann diesen Link nicht als Ort anzeigen.
-azmaps-open-empty = Es gab nichts zu suchen.
+azmaps-open-empty = Gib zuerst einen Suchbegriff ein.
 azmaps-share-failed = Das Teilen hat nicht funktioniert: { $why }
 azmaps-layers = Kartenstil
 azmaps-layers-menu = Kartenstile
@@ -129,7 +129,7 @@ azmaps-leg-car = Auto { $distance }
 
 ## Navigation
 
-azmaps-voice-arrived = Sie haben Ihr Ziel erreicht.
+azmaps-voice-arrived = Du hast dein Ziel erreicht.
 azmaps-voice-in-m = In { $n } Metern: { $instruction }
 azmaps-voice-in-km = In { $n } Kilometern: { $instruction }
 azmaps-voice-rerouting = Die Route wird neu berechnet.
@@ -149,7 +149,7 @@ azmaps-source-saved = Gespeichert in { $list }
 azmaps-transit-time = Uhrzeit
 azmaps-transit-off = Kein Dienst für öffentlichen Verkehr eingerichtet (--transit off).
 azmaps-transit-asking = Transitous wird nach Verbindungen gefragt …
-azmaps-transit-offline = Transitous ist nicht erreichbar, und für diese Frage sind keine Verbindungen gespeichert.
+azmaps-transit-offline = Transitous ist nicht erreichbar, und für diese Anfrage sind keine Verbindungen gespeichert.
 azmaps-transit-busy = Transitous ist ausgelastet, bitte gleich noch einmal versuchen.
 azmaps-transit-none = Keine Verbindung gefunden.
 azmaps-transit-failed = Transitous hat keine Verbindungen geliefert.
@@ -167,9 +167,9 @@ azmaps-offline = offline
 azmaps-nav-start = Starten
 azmaps-nav-end = Beenden
 azmaps-nav-banner = Nächstes Manöver
-azmaps-nav-arrived = Sie haben Ihr Ziel erreicht.
+azmaps-nav-arrived = Du hast dein Ziel erreicht.
 azmaps-nav-waiting = Warte auf die Position …
-azmaps-nav-destination = Ihr Ziel
+azmaps-nav-destination = Dein Ziel
 azmaps-nav-rerouting = Neue Route wird gesucht …
 azmaps-nav-follow = Der Route folgen
 azmaps-nav-summary = { $arrival } · { $left } · { $distance }
@@ -195,12 +195,12 @@ azmaps-gps-waiting = Warte auf den Empfänger …
 azmaps-gps-ended = Die Quelle ist zu Ende.
 azmaps-gps-failed = Die Quelle ist ausgefallen: { $why }
 azmaps-gps-simulated = Simulierte Fahrt
-azmaps-gps-about = Ein Mac hat kein GPS: Seine Position kommt aus dem WLAN (oder von einem iPhone in der Nähe), ungenau oder auf der Autobahn gar nicht. Ein GPS-Empfänger per USB oder Bluetooth liefert die Position des Autos - direkt als NMEA oder über gpsd. Telefone nutzen ihr eigenes GPS.
+azmaps-gps-about = Ein Mac hat kein eigenes GPS und nutzt WLAN-Ortung (auf der Autobahn ungenau oder nicht verfügbar). Ein GPS-Empfänger per USB oder Bluetooth (NMEA oder gpsd) liefert die genaue Position. Telefone nutzen ihr eigenes GPS.
 azmaps-routing-tiles-title = Routing-Kacheln
 azmaps-routing-keep = Geladene Straßen behalten für
 azmaps-routing-keep-suggested = Wie der Kachelsatz es vorschlägt
 azmaps-routing-keep-days = { $days } Tage
-azmaps-routing-keep-about = Für Routen geladene Straßenkacheln bleiben auf diesem Computer und werden neu geladen, wenn sie älter sind. Ohne Netz routen die alten weiter. Gilt ab dem nächsten Start.
+azmaps-routing-keep-about = Geladene Straßenkacheln bleiben lokal gespeichert und werden nach dieser Zeit aktualisiert. Ohne Netz funktionieren Routen weiter über vorhandene Kacheln. Gilt ab dem nächsten Start.
 azmaps-offline-title = Offline-Gebiete
 azmaps-offline-about = Behält die Straßen des Gebiets auf der Karte auf diesem Computer, damit Routen dort ohne Netz gehen. Rahme das Gebiet zuerst auf der Karte ein. Die Karte selbst behält die Kartenkacheln, die sie gezeigt hat.
 azmaps-offline-needs-tiles = Offline-Gebiete behalten geladene Routing-Kacheln: Starte AzMaps mit Routing-Kacheln (--routing), um eines zu behalten.
@@ -215,7 +215,7 @@ azmaps-offline-kept-failed = { $name } behalten: { $tiles } Straßenkacheln, { $
 azmaps-offline-failed = Das Gebiet konnte nicht behalten werden: { $why }
 azmaps-offline-empty = Die Routing-Kacheln haben im Gebiet auf der Karte keine Straßen.
 azmaps-offline-no-name = Gib dem Gebiet zuerst einen Namen.
-azmaps-offline-stopped = Der Download wurde angehalten; nichts wurde behalten.
+azmaps-offline-stopped = Download abgebrochen; unvollständige Daten entfernt.
 azmaps-offline-row = { $name } · { $tiles } Straßenkacheln · { $size }
 
 ## Gespeicherte Orte, Import und Export
@@ -233,13 +233,13 @@ azmaps-credits = Kartenquellen: alle anzeigen
 azmaps-import-file = Datei importieren …
 azmaps-import-folder = Ordner importieren …
 azmaps-import-formats = GPX (auch OsmAnd-Favoriten), KML oder KMZ (Google My Maps, Organic Maps, MAPS.ME), GeoJSON, CSV mit Breite und Länge, oder der entpackte Google-Takeout-Ordner (Gespeicherte Orte, markierte Orte, die gespeicherten Listen).
-azmaps-import-apple = Apple Karten kann seine Orte nicht exportieren: Teilen Sie einen Ort daraus und fügen Sie den Link hier ein.
+azmaps-import-apple = Apple Karten kann Orte nicht direkt exportieren: Teile einen Ort aus Apple Karten und füge den Link hier ein.
 azmaps-import-link = Geteilten Link von Apple Karten oder Google Maps einfügen
 azmaps-import-link-add = Hinzufügen
 azmaps-import-busy = Importiere …
 azmaps-import-done = { $places } Orte in { $lists } Listen importiert; { $review } zu prüfen.
 azmaps-import-failed = Der Import ist fehlgeschlagen: { $why }
-azmaps-review-head = { $count } Orte kamen ohne Koordinaten: Prüfen Sie, was die Suche gefunden hat.
+azmaps-review-head = { $count } Orte ohne Koordinaten gefunden; Suchtreffer prüfen.
 azmaps-review-match = Gefunden: { $place }
 azmaps-review-none = Von der Suche nicht gefunden.
 azmaps-review-use = Übernehmen
@@ -248,6 +248,6 @@ azmaps-review-skip = Überspringen
 azmaps-export-gpx = Als GPX exportieren
 azmaps-export-geojson = Als GeoJSON exportieren
 azmaps-export-offered = Exportiert; eine Kopie liegt als { $file }
-azmaps-export-kept = Als { $file } in Ihrem Datenordner abgelegt
+azmaps-export-kept = Exportiert nach { $file }
 azmaps-export-failed = Der Export konnte nicht geschrieben werden: { $why }
 azmaps-speak-destination = Ziel sprechen
