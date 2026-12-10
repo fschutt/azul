@@ -803,8 +803,8 @@ pub fn crash_cases() -> Vec<CrashCase> {
         let phases = kind.phases();
         for phase in 1..=phases {
             let mut steps = Vec::new();
-            for _ in 0..3 {
-                steps.extend(crash_cycle(kind, phase));
+            for cycle in 0..3 {
+                steps.extend(crash_cycle(kind, phase, cycle));
             }
             cases.push(CrashCase { kind, phase, steps });
         }
@@ -812,8 +812,9 @@ pub fn crash_cases() -> Vec<CrashCase> {
     cases
 }
 
-/// The steps of one crash cycle: reach `phase` of `kind`, crash the node, restart, drain.
-fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
+/// The steps of one crash cycle: reach `phase` of `kind`, crash the node, restart, drain. Every cycle
+/// of a case takes one more copy off site, and a restore reads the newest of them (the cycle's own).
+fn crash_cycle(kind: JobKind, phase: u8, cycle: u8) -> Vec<Step> {
     // A world that has one entry on every chain of the account and a copy off site.
     let base = Steps::new()
         .append(0, 0, 1)
@@ -834,7 +835,7 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
         ),
         JobKind::LHead => (base.head_tick().polls(0, more), 0),
         JobKind::LCheckpoint => (base.checkpoint(0).polls(0, more), 0),
-        JobKind::LRestore => (base.disaster(0, SigChoice::Map, true).polls(0, more), 0),
+        JobKind::LRestore => (base.disaster(cycle, SigChoice::Map, true).polls(0, more), 0),
         JobKind::LOffsite => (base.offsite(), 0),
         // A device waits twenty seconds between two fetches of a chain: the quiesce has just made one.
         JobKind::LFetch => (
@@ -842,10 +843,12 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
             0,
         ),
         JobKind::DOnHead => (
-            base.head_tick()
+            // The other device is cut off, so that the one head that is delivered is this device's.
+            base.partition(0b100)
+                .head_tick()
                 .poll(0, 3)
                 .tick(3)
-                .deliver(12)
+                .deliver(1)
                 .polls(1, more),
             1,
         ),
@@ -861,10 +864,12 @@ fn crash_cycle(kind: JobKind, phase: u8) -> Vec<Step> {
             1,
         ),
         JobKind::DOnRestore => (
-            base.disaster(0, SigChoice::Map, true)
+            // The other device is cut off, so that the one record that is delivered is this device's.
+            base.partition(0b100)
+                .disaster(cycle, SigChoice::Map, true)
                 .poll(0, 4)
                 .tick(3)
-                .deliver(12)
+                .deliver(1)
                 .polls(1, more),
             1,
         ),

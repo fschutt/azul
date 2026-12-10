@@ -332,7 +332,7 @@ impl Scenario {
                 salt,
             };
         }
-        if rates.torn.get() > 0 && below(rng, 100) < 2 {
+        if rates.torn.get() > 0 && below(rng, 100) < 4 {
             // A tear is armed where a record is being written; else anywhere.
             let node = match rng.pick(&unsynced) {
                 Some(node) => *node as u8,
@@ -461,9 +461,15 @@ impl Scenario {
                 salt,
             },
             StepKind::Attack => Step::Attack {
-                kind: match AttackKind::ALL.get(below(rng, AttackKind::ALL.len() as u64) as usize) {
-                    Some(kind) => *kind,
-                    None => AttackKind::PeerJunk,
+                // A device that a peer is ahead of is rare, so the stale head is drawn when there is
+                // one, in one of four attacks; every other attack is drawn at even odds.
+                kind: if below(rng, 4) == 0 && crate::adversary::behind_a_peer(world, 0).is_some() {
+                    AttackKind::StaleHeadToOne
+                } else {
+                    match AttackKind::ALL.get(below(rng, AttackKind::ALL.len() as u64) as usize) {
+                        Some(kind) => *kind,
+                        None => AttackKind::PeerJunk,
+                    }
                 },
                 dev: pick_dev(rng),
                 chain: below(rng, 256) as u8,

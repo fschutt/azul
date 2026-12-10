@@ -415,3 +415,91 @@ fn zz_crash_cases() {
         println!("TRY propose d1 {d1} d2 {d2} polls {p}: {:?}", count(steps, JobKind::DPropose, 4));
     }
 }
+
+#[test]
+fn zz_search_late() {
+    use azlin_sim::{shrink, Defect, Verdict, DIRECTED_SEED};
+    let plant = Scenario::new(DIRECTED_SEED, azlin_sim::small_world()).expect("cfg").with_defect(Defect::LateRecordRebuildsAll);
+    let honest = Scenario::new(DIRECTED_SEED, azlin_sim::small_world()).expect("cfg");
+    let text = "offsite salt=0xdaa66d13\ncrash node=0x02 salt=0x78dde6c4\nappend dev=0x00 chain=0x00 payload=0x0002 salt=0x17156075\ndisaster copy=0x00 sig=map announce=1 salt=0x6df7ddce\npoll node=0x00 n=0x04 salt=0x0c2f577f\ntick secs=0x0000003c salt=0xaa66d130\ndeliver n=0x0c salt=0x489e4ae1\nrestart node=0x02 disk=keep salt=0xe6d5c492\npoll node=0x00 n=0x0c salt=0x850d3e43\ntick secs=0x00000003 salt=0x5fb3ab56\ndeliver n=0x0c salt=0xfdeb2507\npoll node=0x00 n=0x0c salt=0xca4d5fa2\ntick secs=0x00000003 salt=0xa4f3ccb5\ndeliver n=0x0c salt=0x432b4666\npoll node=0x02 n=0x0c salt=0x1dd1b379";
+    let start: Vec<Step> = text.lines().map(|l| Step::parse(l).expect("parse")).collect();
+    let mut state = 0x9e3779b97f4a7c15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut best: Vec<Step> = start.clone();
+    let mut tried = 0u32;
+    for round in 0..4000u32 {
+        let mut cand = best.clone();
+        // Perturb: change values, drop a step, or insert one.
+        for _ in 0..(1 + next() % 3) {
+            let len = cand.len().max(1);
+            let at = (next() as usize) % len;
+            let salt = next() as u32;
+            match next() % 8 {
+                0 => {
+                    if let Some(Step::Tick { salt, .. }) = cand.get(at).copied() {
+                        let secs = [1u32, 3, 30, 60, 300][(next() % 5) as usize];
+                        cand[at] = Step::Tick { secs, salt };
+                    }
+                }
+                1 => {
+                    if let Some(Step::Poll { node, salt, .. }) = cand.get(at).copied() {
+                        cand[at] = Step::Poll { node, n: [1u8, 4, 12, 255][(next() % 4) as usize], salt };
+                    }
+                }
+                2 => {
+                    if let Some(Step::Deliver { salt, .. }) = cand.get(at).copied() {
+                        cand[at] = Step::Deliver { n: [1u8, 12, 255][(next() % 3) as usize], salt };
+                    }
+                }
+                3 => {
+                    let step = match next() % 6 {
+                        0 => Step::HeadTick { salt },
+                        1 => Step::Fetch { dev: (next() % 2) as u8, chain: (next() % 2) as u8, salt },
+                        2 => Step::Resend { dev: (next() % 2) as u8, salt },
+                        3 => Step::Poll { node: (next() % 3) as u8, n: 255, salt },
+                        4 => Step::Deliver { n: 255, salt },
+                        _ => Step::Tick { secs: [1u32, 3, 30, 60][(next() % 4) as usize], salt },
+                    };
+                    cand.insert(at, step);
+                }
+                4 => {
+                    if cand.len() > 6 {
+                        cand.remove(at);
+                    }
+                }
+                5 => {
+                    let other = (next() as usize) % len;
+                    cand.swap(at, other);
+                }
+                _ => {
+                    if let Some(Step::Append { dev, chain, payload, .. }) = cand.get(at).copied() {
+                        cand[at] = Step::Append { dev: (next() % 2) as u8 ^ dev, chain, payload, salt };
+                    }
+                }
+            }
+        }
+        tried += 1;
+        let outcome = plant.replay(&cand);
+        let Verdict::Red(f) = &outcome.verdict else { continue };
+        if f.invariant.name() != "inv_restore_a_late_record_keeps_progress" {
+            continue;
+        }
+        if !matches!(honest.replay(&cand).verdict, Verdict::Green) {
+            continue;
+        }
+        let shrunk = shrink(&plant, outcome.steps.clone(), f);
+        if shrunk.len() < best.len() && matches!(honest.replay(&shrunk).verdict, Verdict::Green) {
+            println!("MIN2 round {round}: {} steps", shrunk.len());
+            best = shrunk;
+        }
+    }
+    println!("MIN2 tried {tried}, best {} steps", best.len());
+    for s in &best {
+        println!("MIN2   {}", s.to_line());
+    }
+}

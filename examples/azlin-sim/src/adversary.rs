@@ -489,7 +489,7 @@ fn peer_is_ahead(dev: &Device, peer: &Device, chain: &azlin_chain::ChainId) -> b
 
 /// The first device, from `first` on, that is up and pins a chain of its account lower than a
 /// peer of the account does, with the chain. The peer is up and not cut off from it.
-fn behind_a_peer(w: &World, first: usize) -> Option<(usize, azlin_chain::ChainId)> {
+pub(crate) fn behind_a_peer(w: &World, first: usize) -> Option<(usize, azlin_chain::ChainId)> {
     let count = w.devices.len();
     for offset in 0..count {
         let di = first.saturating_add(offset) % count;

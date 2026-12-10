@@ -103,6 +103,12 @@ impl SimClock {
         }
     }
 
+    /// Brings every clock back to the global time and switches every clock on.
+    pub fn repair_all(&mut self) {
+        self.offsets.iter_mut().for_each(|offset| *offset = 0);
+        self.broken.iter_mut().for_each(|broken| *broken = false);
+    }
+
     /// The offset of a clock.
     pub fn offset(&self, clock: usize) -> Option<i64> {
         self.offsets.get(clock).copied()

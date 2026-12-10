@@ -652,13 +652,14 @@ fn apply_restore(
                         .is_some_and(|e| e.hash != k.listed.hash);
                     beyond || other_survivor
                 });
-                // A device that holds nothing of the chain (a new device, or one with a wiped disk)
-                // starts its copy at the survivor, as the device that re-anchors does.
-                let holds_nothing = dev
-                    .copies
-                    .get(&k.chain)
-                    .is_none_or(|copy| copy.head().is_none());
-                if env.defect == Defect::LateRecordRebuildsAll || lost_tail || holds_nothing {
+                // A device that holds nothing of the chain (a new device, or one with a wiped disk),
+                // or whose copy ends below the survivor, starts its copy at the survivor, as the
+                // device that re-anchors does: the entries up to the survivor are of an older epoch
+                // than the floor and are refused from now on.
+                let starts_again = dev.copies.get(&k.chain).is_none_or(|copy| {
+                    copy.head().is_none_or(|head| head.seq < k.listed.seq)
+                });
+                if env.defect == Defect::LateRecordRebuildsAll || lost_tail || starts_again {
                     dev.copies.insert(
                         k.chain,
                         Chain::resume(

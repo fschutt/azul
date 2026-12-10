@@ -1467,12 +1467,14 @@ impl World {
     // Quiesce
     // ---------------------------------------------------------------------------------------
 
-    /// Heals every partition, stops the faults, restarts what is down and drains everything, then
+    /// Heals every partition, puts the clocks right, stops the faults, restarts what is down and drains everything, then
     /// the convergence checks run (the caller: `invariants`). `false` when it did not converge
     /// within [`QUIESCE_ROUNDS`] rounds.
     pub(crate) fn quiesce(&mut self) -> bool {
         self.net.heal_all();
         self.net.clear_slow();
+        // A leader whose clock cannot be read signs nothing: the clocks are put right as well.
+        self.clocks.repair_all();
         self.quiet = true;
         let mut stable_rounds = 0;
         let mut previous = self.fingerprint();
