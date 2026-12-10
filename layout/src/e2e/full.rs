@@ -11565,12 +11565,15 @@ fn load_snapshot(
 }
 
 /// Render the current frame through the independent full-repaint path.
+///
+/// The window's own surface: what the damage of a frame and the frame the window presented are held to
+/// holds the page only. The transient windows that stand over it in a screenshot are windows of their own.
 #[cfg(all(feature = "std", feature = "cpurender"))]
 fn render_current(
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> Result<azul_layout::cpurender::AzulPixmap, String> {
     let png = callback_info
-        .take_screenshot(ROOT_DOM_ID)
+        .take_window_screenshot(ROOT_DOM_ID)
         .map_err(|e| e.as_str().to_string())?;
     azul_layout::cpurender::AzulPixmap::decode_png(&png)
 }
@@ -20661,7 +20664,9 @@ fn serve_debug_event(
         DebugEvent::SnapshotFrame { name } => {
             #[cfg(feature = "cpurender")]
             {
-                match callback_info.take_screenshot(target_dom(request)) {
+                // The window's own surface, as `render_current` renders it: a snapshot is held to
+                // the full repaint of a later frame.
+                match callback_info.take_window_screenshot(target_dom(request)) {
                     Ok(png) => {
                         // The window keeps every named snapshot until it closes:
                         // their number and bytes are capped (one under the same

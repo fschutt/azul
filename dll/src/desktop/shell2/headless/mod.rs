@@ -1152,7 +1152,43 @@ impl HeadlessWindow {
         }
         self.pending_window_creates.extend(opened_by_children);
         self.close_owned_by(&closed);
+        // The pictures of this turn, deepest window first: a window nested in a popup is in the
+        // picture of the popup before the picture of the popup is in this window's.
+        for child in self.children.iter_mut().rev() {
+            child.refresh_surface_pictures();
+        }
+        self.refresh_surface_pictures();
     }
+
+    /// The pictures of the surfaces of the transient windows this window holds open, as their popups
+    /// published them, for the screenshot of this window
+    /// (`common::transient::collect_pictures`). A popup that holds windows open itself (a list that
+    /// hangs off a sheet) hands what it collected on to the window it hangs from.
+    ///
+    /// Only a window a script can ask about does it: it costs a copy of every popup frame.
+    #[cfg(all(
+        feature = "cpurender",
+        any(feature = "debug-server", feature = "e2e-scripting")
+    ))]
+    fn refresh_surface_pictures(&mut self) {
+        use crate::desktop::shell2::common::transient;
+
+        if !self.publish_presented_frame {
+            return;
+        }
+        let Some(lw) = self.common.layout_window.as_mut() else {
+            return;
+        };
+        transient::collect_pictures(lw);
+        let nested = lw.transient_windows.surface_pictures().to_vec();
+        transient::publish_nested(self.common.current_window_state(), &nested);
+    }
+
+    #[cfg(not(all(
+        feature = "cpurender",
+        any(feature = "debug-server", feature = "e2e-scripting")
+    )))]
+    fn refresh_surface_pictures(&mut self) {}
 
     /// Requests close (via each window's close protocol) for every open child window owned by an ID
     /// in `closed`.
@@ -1582,6 +1618,20 @@ impl HeadlessWindow {
                     self.cpu_backend.last_frame.as_ref(),
                 ) {
                     debug_server::e2e_set_presented_frame(lw, frame);
+                }
+                // A popup is a window of its own, and the frame of its parent does not hold it: the
+                // parent's screenshot paints this frame over its page
+                // (`common::transient::collect_pictures`).
+                if let Some(frame) = self.cpu_backend.last_frame.as_ref() {
+                    let state = self.common.current_window_state();
+                    if crate::desktop::shell2::common::transient::mailbox_of(state).is_some() {
+                        crate::desktop::shell2::common::transient::publish_frame(
+                            state,
+                            frame.width(),
+                            frame.height(),
+                            Arc::new(frame.data().to_vec()),
+                        );
+                    }
                 }
                 // Mirror virtual renderer resource counters into debug_server for
                 // assert_resource_counts.
@@ -12600,6 +12650,15 @@ mod tests {
     // A popup that opens after the first layout is laid out by the passes that follow its opening,
     // whatever exit they take (`tests/a_popup_that_opens_after_the_first_layout_is_laid_out.rs`, E78).
     mod a_popup_that_opens_after_the_first_layout_is_laid_out;
+
+    // A popup is in the picture of the window that opened it: the screenshot of a desktop window with a sheet open holds the
+    // sheet, a list that hangs off the sheet too, and not the sheet that closed
+    // (`tests/a_popup_is_in_the_picture_of_its_window.rs`).
+    #[cfg(all(
+        feature = "cpurender",
+        any(feature = "debug-server", feature = "e2e-scripting")
+    ))]
+    mod a_popup_is_in_the_picture_of_its_window;
 
     // A file drop is one event, a drag move one hover, however many passes they cost
     // (`tests/file_drop.rs`).
