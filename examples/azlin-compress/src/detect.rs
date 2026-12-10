@@ -387,7 +387,7 @@ fn looks_like_csv(text: &[u8]) -> bool {
     if lines.len() < 3 {
         return false;
     }
-    [b',', b';', b'\t', b'|'].iter().any(|&delimiter| {
+    b",;\t|".iter().any(|&delimiter| {
         let count = |line: &[u8]| line.iter().filter(|&&b| b == delimiter).count();
         let first = count(lines[0]);
         if first == 0 {

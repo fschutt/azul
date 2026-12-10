@@ -294,8 +294,7 @@ fn container_pieces<'a>(input: &'a [u8], candidates: Vec<Candidate>, work: &mut 
 fn gzip_pieces<'a>(input: &'a [u8], work: &mut Work<'_>) -> Vec<Piece<'a>> {
     let mut pieces = Vec::new();
     let mut at = 0;
-    loop {
-        let Some(candidate) = gzip_member(&input[at..]) else { break };
+    while let Some(candidate) = gzip_member(&input[at..]) {
         let start = at + candidate.start;
         let Some(piece) = deflate_piece(&input[start..], candidate.plain_guess, work) else { break };
         pieces.push(Piece::Literal(&input[at..start]));

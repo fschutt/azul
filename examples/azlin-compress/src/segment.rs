@@ -401,8 +401,7 @@ impl SegmentEncoder {
             Choice::Brotli(quality) => BROTLI_LADDER
                 .iter()
                 .map(|(q, _)| *q)
-                .filter(|q| *q < quality)
-                .next_back()
+                .rfind(|q| *q < quality)
                 .map(Choice::Brotli)
                 .or(Some(Choice::Zstd(TRIAL_ZSTD_LEVEL))),
         };
@@ -417,8 +416,7 @@ fn step_down_zstd(level: i32) -> Option<i32> {
     ZSTD_LADDER
         .iter()
         .map(|(l, _)| *l)
-        .filter(|l| *l < level)
-        .next_back()
+        .rfind(|l| *l < level)
 }
 
 fn codec_of(choice: Choice) -> Codec {

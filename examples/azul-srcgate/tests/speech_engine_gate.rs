@@ -112,10 +112,8 @@ fn violations(relative: &str, text: &str) -> Vec<String> {
                 }
             }
             // A script names it only to document how a build of one's own turns it on.
-            "scripts/fetch_whistle.sh" => {
-                if !trimmed.starts_with('#') {
-                    found.push(format!("{relative}:{at}: a script runs something with `{FEATURE}`: {}", line.trim()));
-                }
+            "scripts/fetch_whistle.sh" if !trimmed.starts_with('#') => {
+                found.push(format!("{relative}:{at}: a script runs something with `{FEATURE}`: {}", line.trim()));
             }
             _ => {}
         }

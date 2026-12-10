@@ -458,13 +458,13 @@ pub(crate) fn decode_records<R: Read>(
     loop {
         let [tag] = read_array::<1>(reader)
             .map_err(|_| damaged("the transform has no end record"))?;
-        let refused = match (allowed, tag) {
-            (_, TAG_END | TAG_LITERAL) => false,
-            (Allowed::Jpeg | Allowed::Containers, TAG_LEPTON) => false,
-            (Allowed::Containers | Allowed::Idat, TAG_DEFLATE) => false,
-            (Allowed::Containers, TAG_PNG_IDAT) => false,
-            _ => true,
-        };
+        let refused = !matches!(
+            (allowed, tag),
+            (_, TAG_END | TAG_LITERAL)
+                | (Allowed::Jpeg | Allowed::Containers, TAG_LEPTON)
+                | (Allowed::Containers | Allowed::Idat, TAG_DEFLATE)
+                | (Allowed::Containers, TAG_PNG_IDAT)
+        );
         if refused {
             return Err(match tag {
                 TAG_LEPTON | TAG_DEFLATE | TAG_PNG_IDAT => damaged(format!(
