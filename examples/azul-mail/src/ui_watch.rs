@@ -249,11 +249,12 @@ extern "C" fn watch_thread(mut init: RefAny, mut sender: ThreadSender, mut recei
                 .map(|state| state.server_name)
                 .filter(|name| !name.trim().is_empty())
                 .ok_or_else(|| String::from("the folder has not been synced yet"))?;
-            let mut source = ImapSource::connect(
+            let mut source = ImapSource::connect_remembering(
                 &job.context.account,
                 &job.context.secret,
                 Some(&roots),
                 job.context.extra_ca.as_deref(),
+                &job.context.tls_memory,
             )
             .map_err(|e| e.to_string())?;
             imap_watch::watch(&mut source, &name, imap_watch::SLICE, &mut stop, &mut changed)
