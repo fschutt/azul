@@ -678,6 +678,18 @@ pub fn regenerate_layout(
     // Matching on both tiers lets us skip `create_from_dom`, icon resolution, CSD injection,
     // and equivalence checks; disabled during E2E mount overrides or node-count mismatches (e.g. CSD).
     let span_fingerprint = azul_layout::probe::Probe::span("regen_fingerprint_dom");
+    // The retained DOM says its words in the language it was built for. The fingerprints are made of
+    // the keys `layout()` returns, so a rebuild in another language equals them and would keep the
+    // old words: the kept build is no build to compare with, and the DOM is made and translated
+    // anew, as the first one was.
+    if layout_window
+        .translated_into
+        .as_ref()
+        .is_some_and(|built_for| built_for.as_str() != active_language.id.as_str())
+    {
+        layout_window.last_dom_fingerprints = None;
+    }
+    layout_window.translated_into = Some(active_language.id.clone());
     // Flat DOMs fingerprint from builder hashes and materialize into a full tree only on mismatch.
     let precascade = if layout_window.e2e_mount.xml().is_none() {
         Some(azul_core::dom::fingerprint_built_dom_against(

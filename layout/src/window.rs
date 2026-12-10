@@ -1916,6 +1916,7 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         depends_on_locale: _,
         depends_on_text_direction: _,
         locale_override: _,
+        translated_into: _,
         known_languages: _,
         // One small enum, the app's mode choice.
         mode: _,
@@ -2497,6 +2498,12 @@ pub struct LayoutWindow {
     /// against [`Self::known_languages`]; `None` follows the system language.
     /// See [`Self::active_language`].
     pub locale_override: Option<azul_css::system::SystemLanguage>,
+    /// The language the texts of the retained DOMs are in: what the last build, or the last
+    /// in-place re-localization ([`Self::relocalize_laid_out_text`]), translated them into
+    /// (`None` before the first). A rebuild in another language is a build against nothing:
+    /// its fingerprints equal the kept ones (they are made of the keys the app's `layout()`
+    /// returns), and the kept DOM would stand with the words of the old language.
+    pub translated_into: Option<AzString>,
     /// The app's known languages (`AppConfig::localization`): where a locale
     /// chosen at runtime gets its right-to-left-ness from.
     pub known_languages: azul_css::system::SystemLanguageVec,
@@ -4699,6 +4706,7 @@ impl LayoutWindow {
             depends_on_locale: false,
             depends_on_text_direction: false,
             locale_override: None,
+            translated_into: None,
             known_languages: azul_css::system::SystemLanguageVec::from_const_slice(&[]),
             // The shell seeds the app's choice (`AppConfig::mode`, or what the app chose
             // since): a window nobody seeded follows the desktop.
@@ -27680,6 +27688,8 @@ impl LayoutWindow {
                     changed_doms.push(*dom_id);
                 }
             }
+            // Every DOM now says its words in this language, the ones that did not change included.
+            self.translated_into = Some(language.id.clone());
             if changed_doms.is_empty() {
                 return false;
             }
@@ -36561,6 +36571,7 @@ impl LayoutWindow {
             depends_on_locale: _,
             depends_on_text_direction: _,
             locale_override: _,
+            translated_into: _,
             known_languages: _,
             // The app's mode choice, keyed by nothing.
             mode: _,
