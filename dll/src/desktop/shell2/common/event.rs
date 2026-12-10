@@ -43,7 +43,7 @@ use rust_fontconfig::FcFontCache;
 
 use crate::{
     desktop::wr_translate2::{self, AsyncHitTester, WrRenderApi},
-    log_debug, log_error, log_trace, log_warn,
+    log_debug, log_error, log_info, log_trace, log_warn,
 };
 
 /// Logs focus and popup routing decisions to stderr when `AZ_FOCUS_TRACE=1`.
