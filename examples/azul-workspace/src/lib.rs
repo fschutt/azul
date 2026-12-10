@@ -1,9 +1,9 @@
 //! AzWorkspace: the first-run and update manager of the Azlin apps.
 //!
-//! The first run (no app installed yet, or `--screen wizard`) is the install wizard
+//! On a computer the first run (no app installed yet, or `--screen wizard`) is the install wizard
 //! ([`wizard`]): it fetches each app the user picks from its update manifest, verifies the
 //! signature chain and puts it under `~/.azlin/apps` with the platform's shortcuts. Later runs
-//! show the installed apps. The work runs on a `Thread` ([`jobs`]); what it does on disk is the
+//! show the installed apps. A phone installs no apps: it opens the workspace ([`choose_screen`]). The work runs on a `Thread` ([`jobs`]); what it does on disk is the
 //! [`model`]'s. The window is the utility shell with azul's `Titlebar` as its title row.
 //!
 //! A timer carries out the apps' "Update now" (an app writes its request, starts the manager
@@ -28,6 +28,8 @@ mod settings;
 mod storage;
 #[cfg(test)]
 mod sample_tests;
+#[cfg(test)]
+mod screen_tests;
 #[cfg(test)]
 mod storage_tests;
 mod wizard;
@@ -179,6 +181,24 @@ impl Screen {
             Screen::Apps => "apps",
             Screen::Settings => "settings",
         }
+    }
+}
+
+/// The screen a start opens.
+///
+/// `--screen` wins. A phone opens the workspace: it has no folder to install apps into and no table of
+/// installed apps, so the install wizard and the apps screen are not for it, and the first setup of the
+/// workspace is its first run. A computer opens the workspace once it was started before, the apps
+/// when some are installed (or an app asked for its update), and the install wizard on a first run.
+pub(crate) fn choose_screen(name: Option<&str>, started_before: bool, any_app: bool, applying: bool, on_phone: bool) -> Screen {
+    match name {
+        Some("workspace") => Screen::Workspace,
+        Some("wizard") => Screen::Wizard,
+        Some("apps") => Screen::Apps,
+        Some("settings") => Screen::Settings,
+        _ if on_phone || started_before => Screen::Workspace,
+        _ if any_app || applying => Screen::Apps,
+        _ => Screen::Wizard,
     }
 }
 
@@ -740,15 +760,8 @@ pub fn start() {
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
     let started_before = azworkspace_core::admin_model::path_in(&places.azlin_dir).exists();
-    let screen = match args.screen.as_deref() {
-        Some("workspace") => Screen::Workspace,
-        Some("wizard") => Screen::Wizard,
-        Some("apps") => Screen::Apps,
-        Some("settings") => Screen::Settings,
-        _ if started_before => Screen::Workspace,
-        _ if any_app || apply.is_some() => Screen::Apps,
-        _ => Screen::Wizard,
-    };
+    let on_phone = azul_appkit::form::touch_platform() || ws.form == FormFactor::Phone;
+    let screen = choose_screen(args.screen.as_deref(), started_before, any_app, apply.is_some(), on_phone);
     let package_manager = model::detect_package_manager(
         &std::env::var("PATH").unwrap_or_default(),
         places.os,
