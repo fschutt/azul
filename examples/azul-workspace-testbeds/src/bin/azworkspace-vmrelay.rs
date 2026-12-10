@@ -33,6 +33,10 @@
 //!    line of the app names, which the server watches by default), and the script of
 //!    `rep_dmarc_server` reads it back through the tool of the server. The answer of the tool is
 //!    printed as the server writes it.
+//! 7. A server that was set up before the plan made the group `postmaster`: the group is taken
+//!    away, a report is refused with 550, the look of the Configure step says `account:postmaster`,
+//!    its apply makes the group, the look says done, a report is taken again, and a second apply
+//!    changes nothing.
 //!
 //! What this program does on purpose that the app does not:
 //!
@@ -52,6 +56,12 @@
 //!   `cli create Action/ReloadSettings --json '{}'`.
 //! - The server wrote no log at all: its log is a file in `/var/log/stalwart`, and the service user could not
 //!   make that directory. The unit has `LogsDirectory=stalwart` now, and `delivery_script` reads the files.
+//! - The server refused every mail to `postmaster@` with 550 while no such address existed. The plan
+//!   makes the group `postmaster` now (without a password), and the Configure step of an older server
+//!   makes it on the look and apply (`stalwart_postmaster`).
+//! - `cli query DmarcExternalReport` does not take a filter on the domain, prints the rows of a report
+//!   as an object with the places as keys, and lists the newest report first. `rep_dmarc_server`
+//!   asks for the newest ids and keeps the reports of the domain.
 //! - A certificate authority that is added to the system's store is read when the server starts,
 //!   not when the settings are reloaded: the server has to be started again once.
 //!
