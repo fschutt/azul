@@ -37,6 +37,7 @@ use std::{
     time::Duration,
 };
 
+use azul_crypto::hash::blake3_256;
 use azul_storage::{
     docs::{merge_values, Doc, DocError, DocRead, Document},
     lock::LockDir,
@@ -56,6 +57,7 @@ use super::{
 };
 use crate::{
     error::{fail, CloudError, CloudResult, Context},
+    period::hex,
     state::write_json,
     store::RemoteStore,
     user_errors::{Code, UserError},
@@ -243,7 +245,7 @@ impl SyncSetup {
     /// drive, drive folder and folder here.
     #[must_use]
     pub fn state_dir(&self, root: &Path) -> PathBuf {
-        let id = blake3::hash(
+        let id = hex(&blake3_256(
             format!(
                 "{}\n{}\n{}",
                 self.drive_id,
@@ -251,12 +253,11 @@ impl SyncSetup {
                 self.folder.display()
             )
             .as_bytes(),
-        )
-        .to_hex();
+        ));
         root.join(format!(
             "{}-{}",
             state_dir_name(&self.drive_id),
-            &id.as_str()[..STATE_HASH_LEN]
+            &id[..STATE_HASH_LEN]
         ))
     }
 

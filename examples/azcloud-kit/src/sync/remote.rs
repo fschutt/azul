@@ -22,9 +22,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use azul_crypto::hash::blake3_256;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{fail, CloudError, CloudResult};
+use crate::{
+    error::{fail, CloudError, CloudResult},
+    period::hex,
+};
 
 /// The `format` of the index.
 pub const INDEX_FORMAT: &str = "azcloud.sync-index";
@@ -185,8 +189,7 @@ pub struct FolderTombstone {
 /// a device carries this identity.
 #[must_use]
 pub fn derived_folder_id(key: &str) -> String {
-    let hash = blake3::hash(format!("azcloud folder\n{key}").as_bytes());
-    hash.to_hex().as_str()[..32].to_string()
+    hex(&blake3_256(format!("azcloud folder\n{key}").as_bytes()))[..32].to_string()
 }
 
 /// Whether `id` is a folder identity as [`RemoteFolder::id`] names one: 32 lowercase hex digits.
@@ -375,7 +378,7 @@ impl RemoteIndex {
         // A link's content is its target: an entry whose hash is another's is damaged.
         for (key, file) in &self.files {
             if let Some(target) = &file.link {
-                if blake3::hash(target.as_bytes()).to_hex().as_str() != file.hash {
+                if hex(&blake3_256(target.as_bytes())) != file.hash {
                     out.insert(
                         key.clone(),
                         String::from("the drive's link entry does not match its target"),

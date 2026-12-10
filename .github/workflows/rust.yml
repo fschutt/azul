@@ -1249,33 +1249,24 @@ jobs:
 
       # The Azlin engine's own crates: the wire codec, the chains, the content store, the
       # credentials, the keys, the links, the policy, the team log, the transparency log and the
-      # sync heads. None of them links libazul. The ten placeholder crates of the plan's other
-      # lanes have no tests yet: they are `no-tests:` in scripts/workspace_test_members.txt, which
-      # fails the day one of them grows a test.
+      # sync heads, and the two that run them together: the seeded simulation (azlin-sim) and the
+      # reference model of the first escalation (azlin-escalate-e1). None of them links libazul.
+      # The ten placeholder crates of the plan's other lanes have no tests yet: they are
+      # `no-tests:` in scripts/workspace_test_members.txt, which fails the day one of them grows a
+      # test.
       # Two invocations because of the empty-harness guard: the first seven crates have unit tests
-      # in src/ (every target runs); the other nine keep all their tests in tests/, so their empty
+      # in src/ (every target runs); the other eleven keep all their tests in tests/, so their empty
       # src/lib.rs harness is not a target here.
       - name: Run the Azlin engine crates' tests
         run: |
           set -o pipefail
           cargo test -p azlin-cbor -p azlin-chain -p azlin-content -p azlin-creds -p azlin-keys \
             -p azlin-merkle -p azlin-teamlog --no-fail-fast 2>&1 | tee azlin-engine-tests.txt
-          cargo test -p azlin-enroll -p azlin-links -p azlin-policy -p azlin-regbase -p azlin-reports \
-            -p azlin-seams -p azlin-spaces -p azlin-sync -p azlin-tlog --test '*' --no-fail-fast 2>&1 \
+          cargo test -p azlin-enroll -p azlin-escalate-e1 -p azlin-links -p azlin-policy \
+            -p azlin-regbase -p azlin-reports -p azlin-seams -p azlin-sim -p azlin-spaces \
+            -p azlin-sync -p azlin-tlog --test '*' --no-fail-fast 2>&1 \
             | tee -a azlin-engine-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-engine-tests.txt
-
-      # The two Azlin crates whose lanes are mid-change. They are run, so what scripts/
-      # workspace_test_members.txt says of them is true, but they do not fail the job yet:
-      # azlin-sim (the seeded simulation that runs the engine's crates together) found invariant
-      # violations in the engine as it stands (13 of its tests fail), and the reference model of
-      # azlin-escalate-e1 has not followed the team log's API (EntryDecoder, Refusal::EpochNotAnnounced):
-      # it does not compile. Remove `continue-on-error` when their lanes are done.
-      - name: Run the Azlin crates whose lanes are mid-change (not gating yet)
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          cargo test -p azlin-sim -p azlin-escalate-e1 --no-fail-fast 2>&1 | tee azlin-lanes-tests.txt
 
   app_tests:
     # The example apps link the libazul.so that dll_tests builds, so they run after it
@@ -2344,7 +2335,7 @@ jobs:
           path: |
             target/${{ matrix.target }}/prod-release
             target/codegen
-          key: cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-
             cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-
@@ -3317,7 +3308,7 @@ jobs:
         with:
           path: |
             target/prod-release
-          key: build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -3573,7 +3564,7 @@ jobs:
         with:
           path: |
             target/azuldbg/prod-release
-          key: build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -3689,7 +3680,7 @@ jobs:
         with:
           path: |
             target/pyext/pyext
-          key: build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -3782,7 +3773,8 @@ jobs:
 
       - name: Test the native Python types
         # Option, Vec, slice and Result cross as plain Python values (docs/python_native_types.md).
-        if: runner.os != 'Windows'
+        # The macOS entry builds an arm64 module on the Intel runner, which cannot load it: a module built for another target is not run here.
+        if: runner.os != 'Windows' && matrix.target == ''
         shell: bash
         run: PYTHONPATH="$PWD/dist-pyext" AZ_BACKEND=headless python3 -m unittest discover -s tests/python -v
 
@@ -4081,7 +4073,7 @@ jobs:
           path: |
             target/e2e-dll
             target/pyext-e2e/pyext-e2e
-          key: e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-
             e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -5185,7 +5177,7 @@ jobs:
         with:
           path: |
             target/${{ matrix.target }}/prod-release
-          key: mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-
             mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-
@@ -6897,6 +6889,86 @@ jobs:
           python3 scripts/check_documented_downloads.py website /tmp/release-asset-names.txt "${AZUL_VERSION}" \
             --pages-missing warn --release-missing warn
 
+      # The record of this deploy: every asset of the Release and every file of the release directory, with size and sha256, and
+      # the sha256 of every file of the tree. A later run mode that deploys only the text carries the binary part over by it
+      # (briefs/ci_async_modes_2026-12-10.md). GitHub computes the digest of a Release asset when it is uploaded; the step reads it
+      # and downloads nothing. It records and gates nothing: it never fails the deploy.
+      - name: Write the release manifest
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_MODE: ${{ github.event.inputs.run_mode }}
+        run: |
+          set -euo pipefail
+          REL="website/ui/release/${AZUL_VERSION}"
+          [ -d "$REL" ] || { echo "no $REL - no manifest"; exit 0; }
+          mkdir -p manifest-out
+          gh release view "${AZUL_VERSION}" --repo "$GITHUB_REPOSITORY" --json assets > manifest-out/release-assets.json
+          python3 - "$REL" <<'PY'
+          import hashlib, json, os, sys, time
+
+          rel = sys.argv[1]
+
+
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+
+          assets = json.load(open("manifest-out/release-assets.json"))["assets"]
+          release_assets = [
+              {
+                  "name": a["name"],
+                  "size": a["size"],
+                  "sha256": (a.get("digest") or "").removeprefix("sha256:"),
+                  "updated_at": a.get("updatedAt", ""),
+              }
+              for a in sorted(assets, key=lambda a: a["name"])
+          ]
+          files = []
+          for dirpath, _, names in os.walk(rel):
+              for name in sorted(names):
+                  path = os.path.join(dirpath, name)
+                  files.append(
+                      {"path": os.path.relpath(path, rel), "size": os.path.getsize(path), "sha256": sha256(path)}
+                  )
+          files.sort(key=lambda f: f["path"])
+          manifest = {
+              "schema": 1,
+              "version": os.environ["AZUL_VERSION"],
+              "commit": os.environ["GITHUB_SHA"],
+              "run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "run_mode": os.environ.get("RUN_MODE", ""),
+              "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "release_tag": os.environ["AZUL_VERSION"],
+              "release_assets": release_assets,
+              "release_dir_files": files,
+          }
+          with open(os.path.join(rel, "MANIFEST.json"), "w") as out:
+              json.dump(manifest, out, indent=1, sort_keys=True)
+              out.write("\n")
+          print(f"manifest: {len(release_assets)} release assets, {len(files)} files in the release directory")
+          PY
+          cp "$REL/MANIFEST.json" manifest-out/MANIFEST.json
+          ( cd website && find . -type f ! -path "./ui/release/${AZUL_VERSION}/MANIFEST.json" -print0 \
+              | LC_ALL=C sort -z | xargs -0 sha256sum ) > manifest-out/tree.sha256
+          echo "tree.sha256: $(wc -l < manifest-out/tree.sha256) files"
+          ls -la manifest-out
+
+      - name: Keep the release manifest for later runs
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-manifest
+          path: manifest-out
+          retention-days: 90
+          if-no-files-found: ignore
+
       # Repack the Pages artifact as plain files. GitHub Pages rejects symlinks and hard links.
       # Drops broken symlinks and deep-copies to convert links into independent regular files.
       - name: Repack the Pages artifact as plain files (Pages forbids symlinks + hard links)
@@ -6942,6 +7014,8 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: 'website'
+          # The default is one day. A later run mode that deploys only the text takes the deployed tree from this artifact.
+          retention-days: 90
 
   # Publishes the Pages artifact of deploy_pages. It is a job of its own on purpose: right after the upload, in the same
   # job, actions/deploy-pages can find no artifact ("Found 0 artifact(s)"). That failed 2 of 3 runs of the printpdf demo

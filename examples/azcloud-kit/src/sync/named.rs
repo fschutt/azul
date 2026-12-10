@@ -37,6 +37,7 @@ use std::{
     },
 };
 
+use azul_crypto::hash::Blake3Hasher;
 use azul_storage::{
     checked::HashCheck, limits::named::SYNC_OBJECT_CEILING, ops, BatchDelete, BatchMove, BatchPut,
     BatchStream, Drive, DriveError, Limit, Precondition, CONTENT_HASH_METADATA, SMALL_FILE_BYTES,
@@ -50,6 +51,7 @@ use super::{
 };
 use crate::{
     error::{fail, CloudError, CloudResult},
+    period::hex,
     state::{read_json, write_json},
 };
 
@@ -171,15 +173,14 @@ fn bare(etag: &str) -> String {
 
 /// The run's marker of an index: a hash of its names and versions.
 fn marker_of(index: &RemoteIndex) -> String {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = Blake3Hasher::new();
     for (key, file) in &index.files {
         hasher.update(key.as_bytes());
         hasher.update(b"\t");
         hasher.update(file.hash.as_bytes());
         hasher.update(b"\n");
     }
-    let hex = hasher.finalize().to_hex();
-    hex.as_str()[..32].to_string()
+    hex(&hasher.snapshot())[..32].to_string()
 }
 
 impl<'d> NamedFiles<'d> {

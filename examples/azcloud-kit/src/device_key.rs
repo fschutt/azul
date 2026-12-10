@@ -14,8 +14,8 @@
 
 use std::fmt;
 
+use azul_crypto::compat::{ed25519_from_seed, Ed25519Pair};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use ed25519_dalek::{Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -42,9 +42,11 @@ struct Stored {
     key_id: Option<String>,
 }
 
-/// A device's key for a drive. `Debug` shows only its id.
+/// A device's key for a drive. `Debug` shows only its id. The contract with the token server
+/// fixes an Ed25519 key and its raw signature, so the key is the Ed25519 pair of
+/// `azul_crypto::compat`.
 pub struct DeviceKey {
-    signing: SigningKey,
+    pair: Ed25519Pair,
     key_id: Option<String>,
 }
 
@@ -73,7 +75,7 @@ impl DeviceKey {
     #[must_use]
     pub fn from_seed(seed: &[u8; 32]) -> DeviceKey {
         DeviceKey {
-            signing: SigningKey::from_bytes(seed),
+            pair: ed25519_from_seed(seed),
             key_id: None,
         }
     }
@@ -81,13 +83,13 @@ impl DeviceKey {
     /// The public half as the token server takes it: 32 bytes, standard base64.
     #[must_use]
     pub fn public_base64(&self) -> String {
-        STANDARD.encode(self.signing.verifying_key().to_bytes())
+        STANDARD.encode(self.pair.public())
     }
 
     /// The Ed25519 signature of `message`, standard base64.
     #[must_use]
     pub fn sign_base64(&self, message: &[u8]) -> String {
-        STANDARD.encode(self.signing.sign(message).to_bytes())
+        STANDARD.encode(self.pair.sign(message))
     }
 
     /// The id the token server gave it (`dk_...`); `None` before it is registered.
@@ -110,7 +112,7 @@ impl DeviceKey {
 
     fn to_text(&self) -> Zeroizing<String> {
         let stored = Stored {
-            seed: STANDARD.encode(self.signing.to_bytes()),
+            seed: STANDARD.encode(&self.pair.seed()[..]),
             key_id: self.key_id.clone(),
         };
         Zeroizing::new(serde_json::to_string(&stored).unwrap_or_default())

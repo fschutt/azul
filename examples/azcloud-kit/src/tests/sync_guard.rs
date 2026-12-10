@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use azul_crypto::hash::blake3_256;
+
 use super::{
     fake_s3::S3Bucket,
     sync::{index_of, Device},
@@ -16,13 +18,15 @@ use crate::sync::{
     Action, BaseEntry, LocalIndex,
 };
 
-/// `len` bytes that look encrypted (BLAKE3's output stream of `seed`).
+/// `len` bytes that look encrypted (a chain of BLAKE3 blocks, the first from `seed`).
 fn random_bytes(seed: &str, len: usize) -> Vec<u8> {
-    let mut out = vec![0u8; len];
-    blake3::Hasher::new()
-        .update(seed.as_bytes())
-        .finalize_xof()
-        .fill(&mut out);
+    let mut out = Vec::with_capacity(len + 32);
+    let mut block = blake3_256(seed.as_bytes());
+    while out.len() < len {
+        out.extend_from_slice(&block);
+        block = blake3_256(&block);
+    }
+    out.truncate(len);
     out
 }
 

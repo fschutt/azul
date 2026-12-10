@@ -26,8 +26,11 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+use azul_crypto::{
+    compat::sha256,
+    hash::{blake3_256, Blake3Hasher, HashAlg, Hasher},
+};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 
 use super::{
     local,
@@ -70,7 +73,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The SHA-256 of `bytes` in hex.
 fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
+    hex(&sha256(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -319,8 +322,8 @@ impl FolderRemote {
         if let Some(rate) = f.get("error_rate").and_then(Value::as_f64) {
             let n = self.counter(&format!("err-{}", self.device));
             let seed = f.get("seed").map(Value::to_string).unwrap_or_default();
-            let roll = blake3::hash(format!("{seed}:{}:{n}", self.device).as_bytes());
-            let x = f64::from(u32::from_le_bytes(roll.as_bytes()[..4].try_into().unwrap_or([0; 4])))
+            let roll = blake3_256(format!("{seed}:{}:{n}", self.device).as_bytes());
+            let x = f64::from(u32::from_le_bytes(roll[..4].try_into().unwrap_or([0; 4])))
                 / f64::from(u32::MAX);
             if x < rate {
                 self.log(op, key, 503, false);
@@ -410,9 +413,7 @@ impl FolderRemote {
     /// A stand-in content for an entry this engine cannot take: the file here stays as it
     /// is, the fetch says why, the problem is listed.
     fn stand_in(&self, key: &str, entry: &Value, problem: Problem) -> String {
-        let hash = blake3::hash(format!("unreadable entry\n{key}\n{entry}").as_bytes())
-            .to_hex()
-            .to_string();
+        let hash = hex(&blake3_256(format!("unreadable entry\n{key}\n{entry}").as_bytes()));
         lock(&self.found).push(problem.clone());
         lock(&self.unreadable).insert(hash.clone(), (key.to_string(), problem));
         hash
@@ -587,10 +588,10 @@ impl FolderRemote {
         let tmp = self.dir.join("blobs").join(format!(
             "in.tmp-{}-{}",
             std::process::id(),
-            &blake3::hash(format!("{expect}{}", (self.now)()).as_bytes()).to_hex()[..8]
+            hex(&blake3_256(format!("{expect}{}", (self.now)()).as_bytes())[..4])
         ));
-        let mut b3 = blake3::Hasher::new();
-        let mut sha = Sha256::new();
+        let mut b3 = Blake3Hasher::new();
+        let mut sha = Hasher::new(HashAlg::Sha256);
         let mut n = 0u64;
         let written = (|| {
             let mut out = fs::File::create(&tmp)?;
@@ -611,11 +612,11 @@ impl FolderRemote {
             let _ = fs::remove_file(&tmp);
             return Err(io(e));
         }
-        if b3.finalize().to_hex().as_str() != expect {
+        if hex(&b3.snapshot()) != expect {
             let _ = fs::remove_file(&tmp);
             return Ok(None);
         }
-        let sha = hex(&sha.finalize());
+        let sha = hex(&sha.finalize().bytes);
         let quota = self.faults().get("quota_bytes").and_then(Value::as_u64);
         if let Some(quota) = quota {
             if used_bytes(&self.dir.join("blobs")) > quota {
