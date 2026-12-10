@@ -620,6 +620,13 @@ Get a server, the last tab of the Servers section, on a desktop window (1280 x 8
 10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
 11. The server is ready and among your servers with the key Azlin made; its host key is shown and you confirm it, as for a server added by hand
 
+## workspace_desktop_vm_stock_and_lost
+
+Get a server on a desktop window (1280 x 800, flora): two states of the order path that the other file does not show. An order whose call never reached the provider is closed by the user after a look at the account: it leaves the list, with the notice that a new order asks again. The watch of BuyVM, switched on, tells that a plan is back in stock and adds nothing to a cart.
+
+1. The call never reached the provider: the user looked at the account, found no server and closed the order; it leaves the list, nothing was sent again and a new order asks again
+2. The watch is on and a plan of BuyVM is back in stock: the notice names the plan, the place and the price, and nothing is added to a cart
+
 ## workspace_phone_vm_picker
 
 Get a server, the last tab of the Servers section, on the phone's layout (Pixel 8, 412 x 915, flora): the providers with their two lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits, an order whose answer was lost, a server that is ready, and the three sheets (a light, the confirmation, the confirmation after the price changed) as bottom sheets. Everything runs against the simulators of the testbeds: no real provider is asked and nothing is billed.
@@ -635,6 +642,13 @@ Get a server, the last tab of the Servers section, on the phone's layout (Pixel 
 9. The provider took the order: Azlin only looks, it does not order again, and there is no button that could
 10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
 11. The server is ready and among your servers with the key Azlin made; its host key is shown and you confirm it, as for a server added by hand
+
+## workspace_phone_vm_stock_and_lost
+
+Get a server on the phone's layout (Pixel 8, 412 x 915, flora): two states of the order path that the other file does not show. An order whose call never reached the provider is closed by the user after a look at the account: it leaves the list, with the notice that a new order asks again. The watch of BuyVM, switched on, tells that a plan is back in stock and adds nothing to a cart.
+
+1. The call never reached the provider: the user looked at the account, found no server and closed the order; it leaves the list, nothing was sent again and a new order asks again
+2. The watch is on and a plan of BuyVM is back in stock: the notice names the plan, the place and the price, and nothing is added to a cart
 
 ## workspace_desktop_monitor
 

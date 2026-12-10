@@ -16,6 +16,7 @@ use azworkspace_core::{
         lights::{Direction, Role},
         list,
         model::{Offer, ProviderId, Stock},
+        guided,
         order::Order,
         picker::{pick, Badge, Wish},
     },
@@ -29,11 +30,11 @@ use crate::{
     ws_nav::{Section, View},
     ws_vm_fakes::{Lose, SAMPLE_VM_TOKEN},
     ws_vm_jobs::PENDING_FILE,
-    ws_vm_picker::{Step, VmAct, VmUi},
+    ws_vm_picker::{self, Step, VmAct, VmUi},
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 11] = [
+const SCENES: [&str; 13] = [
     "order",
     "order-pages",
     "order-offers",
@@ -41,6 +42,8 @@ const SCENES: [&str; 11] = [
     "order-guided",
     "order-waiting",
     "order-unknown",
+    "order-lost-before",
+    "order-guided-stock",
     "order-ready",
     "sheet-order-light",
     "sheet-order-confirm",
@@ -177,6 +180,34 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             }
             let _look = order_only(ws);
         }
+        "order-lost-before" => {
+            // the call never reached the provider: no server was made. The user looked at the
+            // account, found none, and closed the order. Nothing was sent again.
+            start(ws, name, Role::Mail);
+            confirmation_of(ws, ProviderId::Hetzner);
+            if let Some(world) = &ws.services.vm.world {
+                world.lose_next_create(Lose::Before);
+            }
+            let _look = order_only(ws);
+            let open = ws_vm_picker::open_order(ws).map(|intent| intent.seq);
+            if let Some(seq) = open {
+                press(ws, Act::Vm(VmAct::Dismiss(seq)));
+            }
+        }
+        "order-guided-stock" => {
+            // the shop of BuyVM has the plans of the place in stock while the watch is on: the page
+            // says which plan is back and nothing is added to a cart
+            start(ws, name, Role::Mail);
+            press(ws, Act::Vm(VmAct::Provider(ProviderId::BuyVm)));
+            let region = ws.vm.region.clone();
+            if let Some(world) = &ws.services.vm.world {
+                for plan in guided::BUYVM_PLANS.iter().filter(|plan| plan.region == region) {
+                    world.shop().set_available(plan.pid, 3);
+                }
+            }
+            press(ws, Act::Vm(VmAct::Watch(true)));
+            press(ws, Act::Vm(VmAct::WatchTick));
+        }
         "order-ready" => {
             // the whole way: the order, the waiting, and the server among the servers with its key
             start(ws, name, Role::Mail);
@@ -215,3 +246,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
 #[cfg(test)]
 #[path = "ws_e2e_vm_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ws_e2e_vm_stock_test.rs"]
+mod stock_tests;
