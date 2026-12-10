@@ -317,6 +317,7 @@ impl Preview {
                 error: None,
                 offers: Offers::default(),
                 draft: String::new(),
+                name: String::new(),
             },
             actions: ActionsView {
                 source: live_source(loaded_ms),
@@ -519,7 +520,7 @@ fn handle(app: &mut RefAny, action: Action, info: &mut CallbackInfo) -> Update {
             Field::Token => preview.token = text,
             Field::CommitSearch => preview.commit_search = text.expose().to_string(),
             // The preview's data is a stand-in that takes no writes.
-            Field::Comment | Field::NewTitle | Field::NewBody | Field::NewHead | Field::NewBase => {}
+            Field::Comment | Field::Name | Field::NewTitle | Field::NewBody | Field::NewHead | Field::NewBase => {}
         }
         return Update::DoNothing;
     }

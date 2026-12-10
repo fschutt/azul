@@ -401,6 +401,8 @@ pub struct Place {
     pub commit_search: String,
     /// The comment being written on the page of an item.
     pub comment: String,
+    /// The label, assignee or reviewer being named on the page of an item.
+    pub name: String,
     /// The form for a new issue or pull request, while one is open.
     pub compose: Option<Composer>,
     /// What the connection of the last answer allows: whether the list's button opens a form.
@@ -482,6 +484,7 @@ impl Place {
             commit_sha: String::new(),
             commit_search: String::new(),
             comment: String::new(),
+            name: String::new(),
             compose: None,
             offers: Offers::default(),
             items: ItemsView {
@@ -510,6 +513,7 @@ impl Place {
                 error: None,
                 offers: Offers::default(),
                 draft: String::new(),
+                name: String::new(),
             },
             actions: ActionsView {
                 source: source.clone(),
@@ -654,6 +658,11 @@ impl Place {
                 self.comment = text.expose().to_string();
                 return Step::default();
             }
+            if *field == Field::Name {
+                self.name = text.expose().to_string();
+                self.page.name = self.name.clone();
+                return Step::default();
+            }
             if let Some(form) = self.compose.as_mut() {
                 if form.set(*field, text.expose()) {
                     return Step::default();
@@ -747,7 +756,16 @@ impl Place {
                 };
                 // No control is shown without these, so a stray action does nothing.
                 let needs_text = matches!(op, WriteOp::Comment | WriteOp::RequestChanges);
-                if !self.page.offers.any() || (needs_text && self.comment.trim().is_empty()) {
+                let offers = &self.page.offers;
+                let offered = match op {
+                    WriteOp::AddLabel | WriteOp::RemoveLabel => offers.edit_labels,
+                    WriteOp::AddAssignee | WriteOp::RemoveAssignee => offers.edit_assignees,
+                    WriteOp::RequestReviewer => offers.request_reviewers && kind == ItemKind::Change,
+                    _ => offers.any(),
+                };
+                // The text of a named operation is the name typed into the fields' box.
+                let text = if op.is_named() { self.name.clone() } else { self.comment.clone() };
+                if !offered || ((needs_text || op.is_named()) && text.trim().is_empty()) {
                     return Step::default();
                 }
                 let head = self
@@ -769,7 +787,7 @@ impl Place {
                         now_ms,
                     },
                     op: *op,
-                    text: self.comment.clone(),
+                    text,
                     head,
                 });
                 self.page.loading = true;
@@ -1006,12 +1024,14 @@ impl Place {
             Loaded::Items(view) => self.items = view,
             Loaded::MoreItems(more) => self.items.append(more),
             Loaded::Page(mut view) => {
-                // The field is built again empty; what was typed goes back into it.
+                // The fields are built again empty; what was typed goes back into them.
                 view.draft = self.comment.clone();
+                view.name = self.name.clone();
                 self.page = view;
             }
             Loaded::Wrote(view) => {
                 self.comment = view.draft.clone();
+                self.name = view.name.clone();
                 self.page = view;
             }
             Loaded::Actions(mut view) | Loaded::Ran(mut view) => {
@@ -1023,6 +1043,7 @@ impl Place {
                 let created = *created;
                 self.compose = None;
                 self.comment = String::new();
+                self.name = String::new();
                 self.pr_tab = PrTab::Conversation;
                 self.file = None;
                 self.viewed = Vec::new();

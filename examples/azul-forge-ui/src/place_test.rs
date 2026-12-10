@@ -525,3 +525,26 @@ fn a_pull_request_form_starts_on_the_default_branch_and_toggles_its_draft() {
     let _ = place.act(Action::ToggleComposeDraft, &env, NOW);
     assert!(place.compose.as_ref().is_some_and(|form| form.draft));
 }
+
+#[test]
+fn a_named_change_takes_the_typed_name_and_keeps_it_when_the_host_refuses() {
+    let doors = Doors::new();
+    let env = env("named", &doors);
+    let mut place = signed_in_issue_page(&env);
+    assert!(place.page.offers.edit_labels && place.page.offers.edit_assignees, "{:?}", place.page.offers);
+    let step = place.act(Action::Write(WriteOp::AddLabel), &env, NOW);
+    assert!(step.job.is_none(), "no name, nothing sent");
+    let step = place.act(Action::Typed(Field::Name, Secret::new("ui")), &env, NOW);
+    assert!(!step.redraw && step.job.is_none() && step.outward.is_none());
+    assert_eq!((place.name.as_str(), place.page.name.as_str()), ("ui", "ui"));
+    let step = place.act(Action::Write(WriteOp::RequestReviewer), &env, NOW);
+    assert!(step.job.is_none(), "an issue has no reviewers");
+
+    let step = place.act(Action::Write(WriteOp::AddLabel), &env, NOW);
+    assert!(step.redraw && step.job.is_some());
+    assert!(settle(&mut place, step));
+    // The stand-in forge takes no writes: the host says so and the name stays in the box.
+    assert!(place.page.error.is_some(), "{:?}", place.page.error);
+    assert_eq!((place.name.as_str(), place.page.name.as_str()), ("ui", "ui"));
+    assert_eq!(place.comment, "", "the comment is not touched");
+}

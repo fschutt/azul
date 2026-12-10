@@ -37,7 +37,7 @@ use crate::{
     loader::{keep, part, source_after},
     readme,
     strip::{strip_dom, Source},
-    write_ui::{write_dom, Offers},
+    write_ui::{edit_dom, write_dom, Offers},
 };
 
 /// The most pages of comments one item asks for (30 comments a page). What is left is not shown;
@@ -90,6 +90,8 @@ pub struct PageView {
     pub offers: Offers,
     /// The comment the person is writing (kept when a write failed).
     pub draft: String,
+    /// The label, assignee or reviewer the person is naming (kept when a write failed).
+    pub name: String,
 }
 
 /// What to ask for.
@@ -130,6 +132,7 @@ pub fn load_page(provider: &mut dyn Provider, request: &PageRequest) -> PageView
         error: None,
         offers: Offers::default(),
         draft: String::new(),
+        name: String::new(),
     };
     match provider.item(&request.repo, request.kind, request.number) {
         Ok(item) => view.item = Some(item),
@@ -724,7 +727,11 @@ pub fn page_dom(view: &PageView, now_ms: i64, wide: bool, bound: &Bound) -> Dom 
     if let Some(write) = write_dom(view, bound) {
         main.push(write);
     }
-    let side = fields(view, item);
+    let mut side_rows = vec![fields(view, item)];
+    if let Some(edit) = edit_dom(view, bound) {
+        side_rows.push(edit);
+    }
+    let side = pieces::column("", side_rows);
     let body = if wide {
         pieces::flex_row(
             "align-items: flex-start;",

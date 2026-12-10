@@ -35,6 +35,8 @@ pub enum Field {
     NewHead,
     /// The branch a new pull request goes into.
     NewBase,
+    /// The label, assignee or reviewer being named on an item's page.
+    Name,
 }
 
 /// A thing the person asked for.
