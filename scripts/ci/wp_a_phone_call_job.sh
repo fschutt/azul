@@ -16,6 +16,8 @@
 #                    (demo-out/phone-call/azmeet-phone-proof-<os>-<arch>.tar.gz), and on Android the QA app of the arm64 phone (demo-out/apps/AzMeet-e2e-android-arm64.apk)
 # AZ_EMU_CORES       cores of the emulator (default 2 here: the peers need the others)
 set +e
+# The command text of a run keys the runner's build cache, so the options of a run can also come from this file (not part of a landing)
+[ -f scripts/ci/wp_a_phone_call_job.env ] && . scripts/ci/wp_a_phone_call_job.env
 platform="${1:?android or ios}"
 out=demo-out/phone-call
 mkdir -p "$out"
@@ -71,6 +73,21 @@ echo "=== STEP e2e_job (session call, $platform): exit $?"
 cargo test -p azul-dll --lib --features build-dll -- a_field_that_a_rebuild a_focus_that_a_rebuild a_rebuild_that_keeps_the_field > "$out/engine-keyboard-tests.txt" 2>&1
 echo "=== STEP engine keyboard tests: exit $?"
 grep -E "^test |^test result|panicked|^error" "$out/engine-keyboard-tests.txt" | head -12
+
+# 4c. the landing gates of what this branch touches (PHONE_GATE=1): the engine's clippy as the CI's lint job runs it, and the app's own
+if [ -n "${PHONE_GATE:-}" ]; then
+  features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/e2e-json,azul-layout/updater"
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings > "$out/gate-clippy-default.txt" 2>&1
+  echo "=== STEP gate clippy-default: exit $? ($(grep -c '^error' "$out/gate-clippy-default.txt") errors)"
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings > "$out/gate-clippy-features.txt" 2>&1
+  echo "=== STEP gate clippy-features: exit $? ($(grep -c '^error' "$out/gate-clippy-features.txt") errors)"
+  cargo clippy -p azul-core --all-targets --features tls-testing -- -D warnings > "$out/gate-clippy-core-tls-testing.txt" 2>&1
+  echo "=== STEP gate clippy-core-tls-testing: exit $? ($(grep -c '^error' "$out/gate-clippy-core-tls-testing.txt") errors)"
+  bash scripts/ci/wp_a_gate.sh clippy AzMeet > "$out/gate-clippy-azmeet.txt" 2>&1
+  echo "=== STEP gate clippy-AzMeet: exit $?"
+  grep -E "^=== |^error|^warning: unused" "$out/gate-clippy-azmeet.txt" | head -20
+  for f in default features core-tls-testing; do awk '/^(error|warning)/ {msg=$0} /^ *--> / {print msg " @ " $2}' "$out/gate-clippy-$f.txt" | head -30; done
+fi
 
 # 5. for a phone in the hand: the desktop side as one archive, and the arm64 QA app
 if [ -n "${PHONE_PACK:-}" ]; then
