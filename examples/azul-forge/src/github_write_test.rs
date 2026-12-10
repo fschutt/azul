@@ -473,3 +473,58 @@ fn the_provider_hands_out_its_writes_its_extras_and_its_keys() {
     assert!(Provider::extras(&mut p).is_some());
     assert!(Provider::ssh_keys(&mut p).is_some());
 }
+
+fn thread_nodes() -> Value {
+    json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [
+            {"id": "PRRT_kwDOone", "isResolved": true, "isOutdated": false, "comments": {"nodes": [{"databaseId": 10}]}},
+            {"id": "PRRT_kwDOtwo", "isResolved": false, "isOutdated": true, "comments": {"nodes": [{"databaseId": 20}]}}
+        ]}}}}})
+}
+
+#[test]
+fn threads_read_through_rest_learn_resolved_and_outdated_from_graphql() {
+    let (mut p, api) = provider();
+    reply(&api, 200, &json!([
+        {"id": 10, "user": {"login": "ada", "id": 1}, "body": "Why?", "created_at": "2026-12-06T10:00:00Z", "path": "a.go", "commit_id": "h1", "side": "RIGHT", "line": 40},
+        {"id": 20, "user": {"login": "ada", "id": 1}, "body": "And?", "created_at": "2026-12-06T11:00:00Z", "path": "b.go", "commit_id": "h1", "side": "RIGHT", "line": 3},
+        {"id": 30, "user": {"login": "ada", "id": 1}, "body": "Not listed", "created_at": "2026-12-06T12:00:00Z", "path": "c.go", "commit_id": "h1", "side": "RIGHT", "line": 5}
+    ]));
+    reply(&api, 200, &thread_nodes());
+    let threads = Provider::threads(&mut p, &repo(), 4).expect("threads");
+    assert_eq!((threads[0].resolved, threads[0].outdated), (Some(true), Some(false)));
+    assert_eq!((threads[1].resolved, threads[1].outdated), (Some(false), Some(true)));
+    assert_eq!(threads[2].resolved, None, "GraphQL does not list it: REST's answer stays");
+    let query = sent(&api)[1].2.clone().expect("body");
+    assert_eq!(query["variables"], json!({"owner": "acme", "name": "payments-api", "number": 4, "after": null}));
+}
+
+#[test]
+fn a_thread_is_resolved_by_the_id_of_its_first_comment_too() {
+    let (mut p, api) = provider();
+    reply(&api, 200, &thread_nodes());
+    reply(&api, 200, &json!({"data": {}}));
+    p.set_thread_resolved(&repo(), 4, "20", true).expect("resolved");
+    let calls = sent(&api);
+    assert_eq!(calls[1].2.as_ref().map(|b| b["variables"].clone()), Some(json!({"id": "PRRT_kwDOtwo"})));
+    // A comment that is in no thread is not found; nothing is resolved.
+    reply(&api, 200, &thread_nodes());
+    assert!(matches!(p.set_thread_resolved(&repo(), 4, "99", true), Err(ForgeError::NotFound)));
+    assert_eq!(api.requests().len(), 3);
+}
+
+#[test]
+fn threads_over_several_graphql_pages_are_all_read() {
+    let (mut p, api) = provider();
+    reply(&api, 200, &json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": true, "endCursor": "c1"},
+        "nodes": [{"id": "PRRT_a", "isResolved": true, "isOutdated": false, "comments": {"nodes": [{"databaseId": 1}]}}]}}}}}));
+    reply(&api, 200, &json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [{"id": "PRRT_b", "isResolved": false, "isOutdated": false, "comments": {"nodes": [{"databaseId": 2}]}}]}}}}}));
+    let (session, _) = p.parts_mut();
+    let nodes = review_threads(session, &repo(), 4).expect("nodes");
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(sent(&api)[1].2.as_ref().map(|b| b["variables"]["after"].clone()), Some(json!("c1")));
+}

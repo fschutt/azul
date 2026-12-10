@@ -924,7 +924,15 @@ impl Provider for GithubProvider {
             "{}/pulls/{number}/comments?per_page=100",
             Self::base(repo)
         )))?;
-        Ok(threads_from(&pages.items, &mut self.notes))
+        let mut threads = threads_from(&pages.items, &mut self.notes);
+        // REST does not say whether a thread is resolved. GraphQL does, for a signed-in door; where
+        // it cannot be asked the threads keep what REST said.
+        if !threads.is_empty() {
+            if let Ok(nodes) = crate::github_write::review_threads(&mut self.session, repo, number) {
+                crate::github_write::overlay_threads(&mut threads, &nodes);
+            }
+        }
+        Ok(threads)
     }
 
     fn checks(&mut self, repo: &RepoPath, sha: &str) -> Result<Vec<Check>, ForgeError> {
