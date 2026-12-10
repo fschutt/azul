@@ -24,6 +24,7 @@
 //! | `sheet-relay-own` | "My own relay" chosen, with the login typed |
 //! | `sheet-relay-ready` | the test says the relay is ready |
 //! | `sheet-relay-blocked` | the test says the server cannot reach the relay |
+//! | `sheet-relay-no-tls` | the test says the relay does not offer to protect the connection |
 //! | `sheet-relay-wrong` | the test says the relay refuses the login |
 //! | `sheet-relay-failed` | the server cannot be reached: nothing was tested |
 //! | `mail-reputation` | the Reputation tab before a look: the DNS rows, "not checked yet" and the two explain cards |
@@ -57,7 +58,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 30] = [
+const SCENES: [&str; 31] = [
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",
@@ -78,6 +79,7 @@ const SCENES: [&str; 30] = [
     "sheet-relay-own",
     "sheet-relay-ready",
     "sheet-relay-blocked",
+    "sheet-relay-no-tls",
     "sheet-relay-wrong",
     "sheet-relay-failed",
     "mail-reputation",
@@ -238,9 +240,10 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             start(ws, Port25Sample::Open);
             relay(ws, RelayAct::Open(SAMPLE_DOMAIN.to_string()));
         }
-        "sheet-relay-mailgun" | "sheet-relay-own" | "sheet-relay-ready" | "sheet-relay-blocked" | "sheet-relay-wrong" | "sheet-relay-failed" => {
+        "sheet-relay-mailgun" | "sheet-relay-own" | "sheet-relay-ready" | "sheet-relay-blocked" | "sheet-relay-no-tls" | "sheet-relay-wrong" | "sheet-relay-failed" => {
             let (sample, own) = match name {
                 "sheet-relay-blocked" => (RelaySample::Blocked, true),
+                "sheet-relay-no-tls" => (RelaySample::NoTls, true),
                 "sheet-relay-wrong" => (RelaySample::WrongPassword, false),
                 "sheet-relay-failed" => (RelaySample::Down, false),
                 "sheet-relay-own" => (RelaySample::Ready, true),
@@ -248,7 +251,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             };
             start_with(ws, Port25Sample::Open, sample);
             relay_form(ws, if own { None } else { Some("mailgun") });
-            if matches!(name, "sheet-relay-ready" | "sheet-relay-blocked" | "sheet-relay-wrong" | "sheet-relay-failed") {
+            if matches!(name, "sheet-relay-ready" | "sheet-relay-blocked" | "sheet-relay-no-tls" | "sheet-relay-wrong" | "sheet-relay-failed") {
                 relay(ws, RelayAct::Test);
             }
         }
@@ -292,3 +295,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
 #[cfg(test)]
 #[path = "ws_e2e_mail_test.rs"]
 mod ws_e2e_mail_test;
+
+#[cfg(test)]
+#[path = "ws_e2e_mail_more_test.rs"]
+mod ws_e2e_mail_more_test;

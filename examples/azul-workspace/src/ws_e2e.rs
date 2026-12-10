@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 155] = [
+pub(crate) static SCENES: [&str; 156] = [
     "overview",
     "servers",
     "server-detail",
@@ -188,6 +188,7 @@ pub(crate) static SCENES: [&str; 155] = [
     "sheet-relay-own",
     "sheet-relay-ready",
     "sheet-relay-blocked",
+    "sheet-relay-no-tls",
     "sheet-relay-wrong",
     "sheet-relay-failed",
     "mail-reputation",

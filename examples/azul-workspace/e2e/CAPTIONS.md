@@ -159,6 +159,12 @@ The sheet Send through a relay on the Sending tab of Mail on a desktop window (1
 6. The test says the relay refused the login and to paste the key again; nothing is changed
 7. The server cannot be reached: the sheet says so in words, nothing was tested and nothing is changed
 
+## workspace_desktop_mail_relay_no_tls
+
+The sheet of the relay on a desktop window (1280 x 800, flora) when the test finds a relay that does not protect the connection: My own relay is chosen with the login typed, and the answer says in words that the relay does not offer a protected connection on the port, that Azlin sends nothing in the clear, and that another port may work. Nothing is switched on.
+
+1. The test says the relay does not offer to protect the connection on this port, that nothing is sent in the clear and to try another port; nothing is changed
+
 ## workspace_desktop_mail_reputation
 
 The Reputation tab of Mail on a desktop window (1280 x 800, flora): one card per domain with what a mailbox provider can see before it lets the mail into the inbox, in plain words with a calm tip for each finding. The DNS rows come from the last check. Check now looks from this computer at the reverse name and from the server at the block lists and the delivery rates of the last day. The reports of the providers, which the server has read itself, are summed up by sending address. A listing or a poor rate has no fix button: the tip says what to do and the page of the list opens on request. Below stand two cards that explain Gmail Postmaster Tools and Microsoft SNDS and open their pages; Azlin signs in nowhere.
@@ -459,6 +465,12 @@ The sheet Send through a relay on the Sending tab of Mail on the phone's layout 
 5. The test says the server cannot reach the relay on this port and what to try; nothing is changed
 6. The test says the relay refused the login and to paste the key again; nothing is changed
 7. The server cannot be reached: the sheet says so in words, nothing was tested and nothing is changed
+
+## workspace_phone_mail_relay_no_tls
+
+The sheet of the relay on the phone's layout (Pixel 8, 412 x 915, flora) when the test finds a relay that does not protect the connection: My own relay is chosen with the login typed, and the answer says in words that the relay does not offer a protected connection on the port, that Azlin sends nothing in the clear, and that another port may work. Nothing is switched on.
+
+1. The test says the relay does not offer to protect the connection on this port, that nothing is sent in the clear and to try another port; nothing is changed
 
 ## workspace_phone_mail_reputation
 
