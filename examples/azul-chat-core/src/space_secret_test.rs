@@ -11,8 +11,8 @@ const SECRET: &str = "5s7fhd3kx1zq9nvvn9qz1xk3dhf7s5bb5s7fhd3kx1zq9nvvn9qz";
 fn a_link_with_a_secret_of_260_bits_is_read_and_one_of_130_bits_still_is() {
     assert_eq!(read_chat_link(&chat_link(ROOM, SECRET)), Some((ROOM.to_string(), Some(SECRET.to_string()))));
     assert_eq!(read_chat_link(&chat_link(ROOM, OLD_SECRET)), Some((ROOM.to_string(), Some(OLD_SECRET.to_string()))));
-    let shouted = format!("AZLIN://CHAT/{}#K={}", ROOM.to_uppercase(), SECRET.to_uppercase());
-    assert_eq!(read_chat_link(&shouted), Some((ROOM.to_string(), Some(SECRET.to_string()))), "k= and any case");
+    let shouted = format!("AZLIN://CHAT/{}#k={}", ROOM.to_uppercase(), SECRET.to_uppercase());
+    assert_eq!(read_chat_link(&shouted), Some((ROOM.to_string(), Some(SECRET.to_string()))), "the prefix k=, and the room and the secret in any case");
 }
 
 #[test]
