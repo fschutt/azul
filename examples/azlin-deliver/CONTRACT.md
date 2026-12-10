@@ -56,11 +56,16 @@ azdrive sync check              [--link F] [--online]
 azdrive sync status             [--state D] [--json]
 azdrive sync print-unit
 
+azdrive monitor sample          [--state D] [--spool D] [--mail] [--unit NAME]...  one look at this server into the ring file (the timer runs it once a minute)
+azdrive monitor dump            [--state D] [--since SECONDS]                      the points since a time, one JSON line each (the app reads them over SSH)
+azdrive monitor check           [--state D]                                        STATE=ok, stale or none; exit 2 when the timer is not alive
+azdrive monitor print-unit | print-timer
+
 azdrive version
 ```
 
 - Output is `KEY=value` lines on stdout. Diagnostics for an operator go to stderr as `azdrive deliver: <sentence>` or `azdrive sync: <sentence>`. The app never shows stderr: it maps `AZ-ERROR` codes to its own words.
-- `azdrive version` prints `azdrive 0.3.0` (first line), then `SUITES=5`, `RULES=1`, `DROP_FILE=1` (the deliver side) and `LINK=1` (the sync side). The first line carries the version of the one file; the app compares it with the pinned one.
+- `azdrive version` prints `azdrive 0.4.0` (first line), then `SUITES=5`, `RULES=1`, `DROP_FILE=1` (the deliver side) and `LINK=1` (the sync side). The first line carries the version of the one file; the app compares it with the pinned one.
 - `status --json` prints the status object of that side (`null` before the first pass). The app asks both sides.
 - Exit: `0` done. `1` failed while running. `2` a file is refused (nothing changed). `64` usage. `75` try later (the storage or Stalwart did not answer; `once` only).
 - `run` never exits because a file is missing or refused. The units start before `rules.json` exists, so waiting is the normal first minute: the status says `waiting` and the code, and the program looks again after the poll time (20 seconds).
@@ -177,6 +182,7 @@ The program on the server never opens a drop. A device of the drive does (AzMail
 - A file that is on the release is never replaced by a file of another hash, unless the run is told to (`replace`). The apps that pinned the old hash would refuse the new file.
 - A second build need not give the same bytes. So the files of one run and the list of the same run belong together.
 - The run also writes the two unit files with `azdrive deliver print-unit` and `azdrive sync print-unit` on the runner, checks them with `systemd-analyze verify`, and puts `systemd-analyze security` of both into its summary.
+- The run also puts the timer of `azdrive monitor` on the runner (`examples/azlin-deliver/check-monitor.sh`, with the steps of the app's button "Install the history timer"). The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself. A file without the `monitor` verb does not pass.
 
 ### 9.2 The local path mode (no publication)
 

@@ -107,7 +107,9 @@ fn the_pinned_list_of_the_repository_is_read_for_both_cpus() {
 fn a_list_of_a_local_build_or_a_bad_entry_is_refused() {
     let unpublished = CHECKED_IN.replace("\"published\": true", "\"published\": false");
     assert_eq!(program_list(&unpublished).expect_err("unpublished").key, "azworkspace-drive-list-unpublished");
-    let short_hash = CHECKED_IN.replace("488391fc00739f811e314b0d6694825c97a6fdff8488a18ed59f9e5eb71310e5", "488391fc");
+    // the hash that is cut is the first of the checked-in list, whichever build the list is of
+    let first = program_list(CHECKED_IN).expect("the list").remove(0).sha256;
+    let short_hash = CHECKED_IN.replace(first.as_str(), &first[..8]);
     assert_eq!(program_list(&short_hash).expect_err("bad").key, "azworkspace-deliver-binary-bad");
     assert_eq!(program_list("not json").expect_err("bad").key, "azworkspace-drive-list-bad");
     assert_eq!(program_list(&" ".repeat(MAX_LIST_BYTES + 1)).expect_err("big").key, "azworkspace-drive-list-bad");
