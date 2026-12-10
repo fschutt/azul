@@ -63,6 +63,53 @@ fn zz_seed11() {
     );
 }
 
+#[test]
+fn zz_seed22() {
+    replay(
+        22,
+        &[
+            "offsite salt=0xd2bc4c38",
+            "append dev=0x05 chain=0x4b payload=0x0460 salt=0xdf714911",
+            "append dev=0x05 chain=0xc0 payload=0x1d59 salt=0xa87156c9",
+            "append dev=0x05 chain=0x9b payload=0xad79 salt=0xc3a69327",
+            "append dev=0x04 chain=0x9b payload=0xe0d4 salt=0x33142c85",
+            "append dev=0x01 chain=0xd6 payload=0xb35c salt=0x63071279",
+            "quiesce salt=0x52ea4166",
+            "append dev=0x04 chain=0x78 payload=0xaa44 salt=0xf0ee8a0a",
+            "disaster copy=0xb5 sig=map announce=1 salt=0xbc082ccc",
+            "append dev=0x00 chain=0xb7 payload=0x287f salt=0xeea5b617",
+            "append dev=0x05 chain=0xae payload=0xe7b1 salt=0x28df1539",
+            "quiesce salt=0x3d54c19c",
+            "disaster copy=0x2b sig=map announce=1 salt=0x9a6a1b35",
+            "quiesce salt=0xf731705b",
+        ],
+    );
+}
+
+#[test]
+fn zz_seed7() {
+    replay(
+        7,
+        &[
+            "offsite salt=0x30d5f80c",
+            "append dev=0x02 chain=0x28 payload=0x1fec salt=0xdb0ee469",
+            "append dev=0x03 chain=0xf0 payload=0xf35d salt=0xbee5db1a",
+            "quiesce salt=0x20b2d1b6",
+            "append dev=0x03 chain=0x34 payload=0x9623 salt=0x514007f9",
+            "append dev=0x03 chain=0x1f payload=0x0b33 salt=0xfdc5a4ec",
+            "disaster copy=0x58 sig=map announce=1 salt=0x15e4d081",
+            "append dev=0x01 chain=0x75 payload=0x758f salt=0x2bd311b7",
+            "quiesce salt=0x96188d96",
+            "append dev=0x02 chain=0x64 payload=0x1846 salt=0x2f62e188",
+            "offsite salt=0xabbda0ed",
+            "offsite salt=0x52681dd8",
+            "disaster copy=0x93 sig=map announce=1 salt=0xb5581111",
+            "append dev=0x00 chain=0x06 payload=0xb09d salt=0xec070beb",
+            "quiesce salt=0x5d0be845",
+        ],
+    );
+}
+
 mod s109 {
     use azlin_seams::sim::Rng;
     use azlin_sim::draw::below;
