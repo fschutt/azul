@@ -4101,16 +4101,49 @@ pub trait PlatformWindow {
     /// A node of the new page that asks for the focus raises the keyboard again after this (last writer wins).
     fn end_editing_when_the_focus_left_the_field(&mut self) {
         let action = match self.get_layout_window_mut() {
-            Some(lw) if lw.text_edit_manager.blink.is_blink_timer_active() && !lw.focus_is_editable() => {
-                let state = lw.current_window_state.clone();
+            Some(lw) if lw.text_edit_manager.blink.is_blink_timer_active() => {
+                let editable = lw.focus_is_editable();
                 let focus = lw.focus_manager.get_focused_node().copied();
-                Some(lw.handle_focus_change_for_cursor_blink(focus, &state))
+                // One line per rebuild that finds a caret timer running: which of the two said the keyboard stays up.
+                log_info!(
+                    super::debug_server::LogCategory::Input,
+                    "[keyboard] after a rebuild the caret timer runs, the focus is {:?}, it takes text: {}",
+                    focus,
+                    editable,
+                );
+                if editable {
+                    None
+                } else {
+                    let state = lw.current_window_state.clone();
+                    Some(lw.handle_focus_change_for_cursor_blink(focus, &state))
+                }
             }
             _ => None,
         };
         if matches!(action, Some(azul_layout::CursorBlinkTimerAction::Stop)) {
+            log_info!(
+                super::debug_server::LogCategory::Input,
+                "[keyboard] the focus left the field in a rebuild: the keyboard is asked to go down",
+            );
             self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
             request_soft_keyboard_shared(self.get_layout_window_mut(), false);
+        }
+    }
+
+    /// Hands the soft-keyboard request that is waiting (a focus change, a layout pass or a callback asked) to the platform.
+    /// `process_window_events` does it at the end of every event pass; a shell calls it after a layout pass that no
+    /// event pass follows (the request of a rebuild would wait for the next touch otherwise).
+    fn drain_soft_keyboard_request(&mut self) {
+        let request = self
+            .get_layout_window_mut()
+            .and_then(|lw| lw.text_edit_manager.take_soft_keyboard_request());
+        if let Some(visible) = request {
+            log_info!(
+                super::debug_server::LogCategory::Input,
+                "[keyboard] request to the platform: {}",
+                if visible { "up" } else { "down" },
+            );
+            set_soft_keyboard_visible(visible);
         }
     }
 
@@ -9992,12 +10025,7 @@ pub trait PlatformWindow {
 
         // Drain the combined soft-keyboard queue at depth 0 (last writer wins between focus and app requests).
         if depth == 0 {
-            let request = self
-                .get_layout_window_mut()
-                .and_then(|lw| lw.text_edit_manager.take_soft_keyboard_request());
-            if let Some(visible) = request {
-                set_soft_keyboard_visible(visible);
-            }
+            self.drain_soft_keyboard_request();
         }
 
         // Drain dirty media-session metadata at depth 0 so `take_if_dirty` coalesces across the pass.

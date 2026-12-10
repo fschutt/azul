@@ -434,6 +434,21 @@ class Phone(proof.Peer):
         except (Failure, OSError, ValueError) as e:
             log("engine frame of %s failed: %s" % (what, e))
 
+    def keyboard_at(self, step):
+        """The keyboard (as the device says) and the node the engine holds the focus on at `step`, as the metric `phone.keyboard_at.<step>`:
+        which step of the run leaves the keyboard up shows in one line."""
+        try:
+            focused = (self.app.op("get_state").get("window_state") or {}).get("focused_node")
+        except (Failure, OSError, ValueError, AttributeError):
+            focused = "unknown"
+        shown = None
+        try:
+            shown = self.device.keyboard_shown()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        metric("phone.keyboard_at.%s" % step, "keyboard %s, focus %s" % (shown, json.dumps(focused)[:160]))
+        return shown
+
     def present(self, short):
         return self.app.node_rect(self.app.id(short))[0] is not None
 
@@ -658,8 +673,11 @@ def steps(args, logs, out, worker, service, relay, procs, device):
         time.sleep(2)
         check("phone: the relay field holds the relay's address", relay_url in phone.field_text("relay-field"), repr(phone.field_text("relay-field")))
     phone.picture("settings-set")
+    phone.keyboard_at("relay-field-typed")
     phone.app.click(selector="#appkit-settings-ok")
     phone.app.frame(3)
+    time.sleep(1)
+    phone.keyboard_at("settings-closed")
 
     # 4. the phone joins with the link
     phone.picture("start-screen")
@@ -675,6 +693,7 @@ def steps(args, logs, out, worker, service, relay, procs, device):
         raise Failure("the phone's waiting room did not open: %s" % [t for t in phone.app.texts()][:12])
     check("phone: the waiting room shows the meeting's code", phone.present("meeting-code"), "")
     phone.picture("waiting-room")
+    phone.keyboard_at("waiting-room")
     phone.app.click(selector="#" + phone.app.id("join-now"))
     joined_at = time.time()
     m.until("the phone in the call", lambda: phone.report().get("in_call"), proof.deadline_in(args.timeout), procs, interval=1.0)
@@ -711,7 +730,7 @@ def steps(args, logs, out, worker, service, relay, procs, device):
     check("phone: the first pictures of Ada and Ben arrive within %d s of Join now" % args.first_pictures_limit,
           first_pictures is not None and first_pictures <= args.first_pictures_limit, "%s s" % first_pictures)
     phone.picture("call")
-    shown = device.keyboard_shown()
+    shown = phone.keyboard_at("call")
     metric("phone.keyboard_shown_in_the_call", shown)
     if shown is not None:
         check("phone: the keyboard is down in the call (the Join field it was up for is gone)", shown is False, "keyboard shown: %s" % shown)
