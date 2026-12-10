@@ -22,6 +22,7 @@ checked; a bad input is an error with a machine code, never a panic.
 | hash | `hash::hash_role`, `hash::hash` |
 | password | `pwhash::password_hash`, `pwhash::password_cost_for` |
 | keys | `kem::kem_keygen`, `kem::kem_keygen_from_seed`, `sig::sig_keygen` |
+| TLS groups of a peer | `tls::tls_groups` (hybrid groups only; a classical group only through an active rule of that peer), `tls::is_post_quantum` |
 | compare | `ct::ct_eq` |
 
 Every stored or sent blob starts with the 24-byte AZX header: magic `AZX`, kind, layout

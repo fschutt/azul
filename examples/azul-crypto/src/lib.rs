@@ -12,6 +12,7 @@
 //! | hash | [`hash::hash_role`], [`hash::hash`] |
 //! | password | [`pwhash::password_hash`], [`pwhash::password_cost_for`] |
 //! | keys | [`kem::kem_keygen`], [`sig::sig_keygen`] |
+//! | TLS groups of a peer | [`tls::tls_groups`] |
 //! | compare | [`ct::ct_eq`] |
 //!
 //! Every stored or sent blob starts with the 24-byte [`header::Header`] (magic `AZX`, kind, format
@@ -47,6 +48,7 @@ mod rs256;
 pub mod seal;
 pub mod secret;
 pub mod sig;
+pub mod tls;
 pub mod vectors;
 
 pub use error::{CryptoError, RngError};
