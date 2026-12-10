@@ -162,3 +162,7 @@ pub fn write_all(api: &crate::api::ApiData, dir: &std::path::Path) -> Result<usi
     }
     Ok(written)
 }
+
+#[cfg(test)]
+#[path = "snippets_test.rs"]
+mod snippets_test;
