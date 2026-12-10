@@ -603,23 +603,35 @@ pub fn page_html_with(product: &Product, features: &[Feature], buttons: &[Button
     page_html_full(product, None, features, buttons)
 }
 
-/// The optional right-column terminal panel inside the hero band.
+/// Where the top band of a page of a product has its picture: the marker that the finished site turns into the hero picture
+/// (docgen/hero_devices.rs). A build with no pictures takes the marker away, and the band has the words only.
+pub fn hero_picture_slot(product_id: &str) -> String {
+    super::hero_devices::marker(product_id)
+}
+
+/// Where the front page of a product ends: the marker that the finished site turns into the closing band (docgen/closing_band.rs).
+/// Only the front page has it, no tool page, docs page or app page of the product.
+pub fn closing_band_slot(product_id: &str) -> String {
+    super::closing_band::marker(product_id)
+}
+
+/// The first block under the top band: what the band held before the picture took its place (a terminal session, a diagram, the
+/// price box of the SDK). An empty string when there is nothing.
+pub fn hero_media_block_html(media: &str) -> String {
+    if media.trim().is_empty() {
+        return String::new();
+    }
+    format!("<section class=\"pf-hero-media\">\n<div class=\"container\">\n{media}</div>\n</section>\n")
+}
+
+/// The terminal panel of a page, for the block under the top band.
 fn hero_terminal_html(title: Option<&str>, lines: &[String]) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    let heading = title
-        .map(|t| {
-            format!(
-                "<p class=\"hero-terminal-title\" style=\"margin:0 0 8px;font-family:var(--font-caps);\
-                 font-size:15px;font-weight:700;font-variant:all-small-caps;letter-spacing:0.06em;\
-                 color:var(--fl-band-soft)\">{}</p>\n",
-                esc(t)
-            )
-        })
-        .unwrap_or_default();
+    let heading = title.map(|t| format!("<p class=\"pf-media-title\">{}</p>\n", esc(t))).unwrap_or_default();
     let panel = example_block::terminal_column_html(lines);
-    format!("<div class=\"hero-terminal\" style=\"min-width:0\">\n{heading}{panel}\n</div>\n")
+    format!("<div class=\"pf-media-terminal\">\n{heading}{panel}\n</div>\n")
 }
 
 /// The hero picture of ShareDot Pages (`/pages`), 300 units wide: a hand-drawn diagram of how a page
@@ -632,10 +644,12 @@ pub fn sharedot_hero_svg() -> String {
     super::sharedot_hero::svg()
 }
 
+/// The diagram of a page, for the block under the top band. It stands on a panel in the color of the band: its words and lines are
+/// in the ink of the band.
 fn hero_diagram_html(kind: Option<&str>) -> String {
     match kind {
         Some("sharedot_mesh") => format!(
-            "<div class=\"hero-diagram\">\n{}</div>\n",
+            "<div class=\"pf-media-diagram\">\n{}</div>\n",
             sharedot_hero_svg()
         ),
         _ => String::new(),
@@ -683,11 +697,12 @@ pub fn page_html_with_hero_media(
     headline: Option<&str>,
 ) -> String {
     let blocks = editorial_sections_html(features);
-    let media = if !hero_terminal.is_empty() {
+    // The picture of the product stands in the band. What the band held before (a terminal session, a diagram) is the first block under it.
+    let under_the_band = hero_media_block_html(&if !hero_terminal.is_empty() {
         hero_terminal_html(hero_title, hero_terminal)
     } else {
         hero_diagram_html(hero_diagram)
-    };
+    });
     let script = if !hero_terminal.is_empty() || features.iter().any(|f| !f.terminal.is_empty()) {
         example_block::commands_script_html()
     } else {
@@ -696,8 +711,15 @@ pub fn page_html_with_hero_media(
     // The buttons, then one line with the server tool of the product when it has one.
     let actions = format!("{}{}", buttons_html(buttons), super::tool_pages::hero_line_html(&product.id));
     let main = format!(
-        "{}{blocks}{script}",
-        top_html_with_media(heading_of(&product.name, headline), intro, &actions, "", &media)
+        "{}{under_the_band}{blocks}{script}{closing}",
+        top_html_with_media(
+            heading_of(&product.name, headline),
+            intro,
+            &actions,
+            "",
+            &hero_picture_slot(&product.id)
+        ),
+        closing = closing_band_slot(&product.id)
     );
     shell(
         &format!("{} - Azlin", product.name),

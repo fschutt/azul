@@ -710,6 +710,12 @@ fn hero_of(html: &str) -> &str {
     &html[from..from + html[from..].find("</section>").unwrap()]
 }
 
+/// The first block under the band: what the band held before its picture (a terminal, a diagram). Empty when the page has none.
+fn media_block_of(html: &str) -> &str {
+    let Some(from) = html.find("<section class=\"pf-hero-media\">") else { return "" };
+    &html[from..from + html[from..].find("</section>").unwrap()]
+}
+
 #[test]
 fn an_intro_is_one_or_two_short_sentences_and_a_page_may_go_without() {
     let map = map();
@@ -769,16 +775,24 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
 }
 
 #[test]
-fn wasm_ci_hero_shows_terminal_beside_the_headline_without_runner_api_heading() {
+fn wasm_ci_has_the_picture_in_the_band_and_the_terminal_as_the_first_block_under_it_without_runner_api_heading() {
     let html = written("ci");
     let hero = hero_of(&html);
-    assert!(hero.contains("class=\"hero-terminal\""), "{hero}");
-    assert!(!hero.contains("Runner API") && !hero.contains("hero-terminal-title"), "Runner API label removed from hero: {hero}");
-    assert!(hero.contains("class=\"code-panel\""), "{hero}");
-    assert!(hero.contains("azci run --os linux"), "{hero}");
-    assert!(hero.contains("azci wait "), "{hero}");
-    assert!(hero.contains("azci log "), "{hero}");
-    assert!(hero.find("hero-content").unwrap() < hero.find("hero-terminal").unwrap());
+    assert!(hero.contains("<!-- HERO_PICTURE ci -->"), "the band has the place of its picture: {hero}");
+    assert!(!hero.contains("pf-media-terminal") && !hero.contains("code-panel"), "the terminal left the band: {hero}");
+    assert!(hero.find("hero-content").unwrap() < hero.find("HERO_PICTURE").unwrap());
+    let block = media_block_of(&html);
+    assert!(block.contains("class=\"pf-media-terminal\""), "{block}");
+    assert!(!block.contains("Runner API") && !block.contains("pf-media-title"), "Runner API label removed: {block}");
+    assert!(block.contains("class=\"code-panel\""), "{block}");
+    assert!(block.contains("azci run --os linux"), "{block}");
+    assert!(block.contains("azci wait "), "{block}");
+    assert!(block.contains("azci log "), "{block}");
+    // under the band, and before the first block of the page
+    let band_end = html.find(hero).unwrap() + hero.len();
+    let block_at = html.find(block).unwrap();
+    assert!(band_end < block_at);
+    assert!(block_at < html.find("class=\"feature-section\"").unwrap_or(usize::MAX).min(html.find("class=\"ui-example-grid").unwrap_or(usize::MAX)));
 }
 
 #[test]
@@ -856,8 +870,10 @@ fn the_session_of_the_hero_and_of_every_feature_of_wasm_ci_has_a_panel_for_each_
     let data = data_of("ci");
     let html = written("ci");
     let commands = |lines: &[String]| lines.iter().filter(|l| l.starts_with("$ ")).count();
-    let hero = hero_of(&html);
-    assert_eq!(hero.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal), "{hero}");
+    // the session of the hero stands in the first block under the band, one panel for each command
+    let media = media_block_of(&html);
+    assert_eq!(media.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal), "{media}");
+    assert!(!hero_of(&html).contains("code-panel"), "the band has the picture, no panel");
     let features: usize = data.features.iter().map(|f| commands(&f.terminal)).sum();
     assert_eq!(html.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal) + features);
     let with_session = data.features.iter().filter(|f| !f.terminal.is_empty()).count();
@@ -897,10 +913,11 @@ fn a_session_must_start_with_a_command_and_stay_short_and_a_block_has_one_right_
 // ---- the picture on the page of ShareDot Pages ------------------------------------------------
 
 #[test]
-fn the_page_of_sharedot_pages_shows_the_hero_mesh_and_no_diagram_or_code_block_further_down() {
+fn the_page_of_sharedot_pages_shows_the_mesh_as_the_first_block_under_the_band_and_no_diagram_or_code_block_further_down() {
     let html = written("pages");
-    let hero = hero_of(&html);
-    assert!(hero.contains("class=\"hero-diagram\"") && hero.contains("class=\"pages-hero-svg\""), "{hero}");
+    let hero = media_block_of(&html);
+    assert!(hero.contains("class=\"pf-media-diagram\"") && hero.contains("class=\"pages-hero-svg\""), "{hero}");
+    assert!(!hero_of(&html).contains("<svg") && hero_of(&html).contains("<!-- HERO_PICTURE pages -->"), "the band has the picture of the product, no diagram");
     for orb_id in ["#og", "#op", "#or", "#ok"] {
         assert!(hero.contains(&format!("<use href=\"{orb_id}\"")), "hero SVG places the orb `{orb_id}`: {hero}");
     }
@@ -911,7 +928,7 @@ fn the_page_of_sharedot_pages_shows_the_hero_mesh_and_no_diagram_or_code_block_f
     for code in ["<pre", "<code", "code-panel", "install-commands", "copy-btn", "example-code", "data-copy"] {
         assert!(!body.contains(code), "the page has no code block: {code}");
     }
-    assert_eq!(body.matches("<svg").count(), 1, "the hero picture is the only picture on the page");
+    assert_eq!(body.matches("<svg").count(), 1, "the mesh is the only drawing on the page");
     assert!(!html.contains("dg-svg") && !html.contains("<div class=\"feature-code\">"), "no diagram below the hero");
     assert!(!body.contains("navigator.clipboard"), "no script that copies a command");
     assert!(!html.contains("zip of WebAssembly"), "old internal copywriting removed");
@@ -1172,20 +1189,22 @@ fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can
         assert!(rules.iter().any(|r| r.contains(&format!(".{class}"))), "flora.css has a rule for `{class}`");
     }
     assert!(!svg.contains("font-size=") && !svg.contains("<style") && !svg.contains("fill=\"#F") && !svg.contains("fill=\"#D"), "the text takes its look from flora.css");
-    assert!(css.contains(".hero .hero-terminal,\n.hero .hero-diagram { min-width: 0; order: 2; }"), "under the words on a phone");
+    assert!(css.contains(".pf-hero-media { padding:") && css.contains(".pf-media-diagram {") && css.contains(".pf-media-terminal {"), "the block under the band");
+    assert!(!css.contains(".hero .hero-terminal") && !css.contains(".hero .hero-diagram"), "nothing of that kind is in the band any more");
     for old in [".pg-label", ".pg-note", ".pg-mono", ".pg-arrow", ".pg-dash", ".pg-chip", ".pg-ring", ".pg-tri", ".pg-net"] {
         assert!(!css.contains(&format!(".pages-hero-svg {old}")), "the rule `{old}` of the old picture is gone");
     }
 }
 
 #[test]
-fn the_hero_has_one_picture_and_the_sections_below_it_have_none() {
+fn the_mesh_is_drawn_once_in_the_first_block_under_the_band_and_the_sections_below_it_have_none() {
     let html = written("pages");
-    assert_eq!(html.matches("class=\"hero-diagram\"").count(), 1, "one picture in the hero");
+    assert_eq!(html.matches("class=\"pf-media-diagram\"").count(), 1, "one diagram on the page");
     assert_eq!(html.matches("class=\"pages-hero-svg\"").count(), 1);
     let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
-    let from = body.find("</section>").unwrap();
-    assert!(!body[from..].contains("<svg"), "no picture below the hero band");
+    let block = media_block_of(&html);
+    let from = html.find(block).unwrap() + block.len() - html.find("<main").unwrap();
+    assert!(!body[from..].contains("<svg"), "no drawing below the first block");
 }
 
 #[test]

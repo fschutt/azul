@@ -2416,6 +2416,18 @@ fn main() -> anyhow::Result<()> {
                 Err(e) => eprintln!("  [WARN] Redirect-stub generation failed: {}", e),
             }
 
+            // The hero picture and the closing band of the product pages: a page leaves a marker, and the finished site gets the
+            // figure or the band in its place (docgen/hero_devices.rs, docgen/closing_band.rs). It runs before the passes below, so the
+            // picture gets its colours and its size like every other. A marker that is left fails the build.
+            let hero_list = docgen::hero_devices::load_for_pages(&project_root, settings.require_site_screens)?;
+            let tools = docgen::closing_band::tools();
+            let filled = docgen::hero_devices::fill_tree(&root_dir, &hero_list, tools.as_ref())?;
+            let left = docgen::hero_devices::markers_left(&root_dir);
+            if !left.is_empty() {
+                anyhow::bail!("a marker of a hero picture or a closing band is left in the site:\n  {}", left.join("\n  "));
+            }
+            println!("  [OK] hero pictures and closing bands: {} page(s) filled", filled);
+
             // The colours of the finished site in Display P3, with the chroma raised (docgen/display_p3.rs).
             // The sources keep their sRGB hex values, which the site map tests and the orb read.
             let p3_files = docgen::display_p3::convert_tree(&root_dir)?;
@@ -2473,6 +2485,15 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             println!("  [OK] the pages show the app screenshots of the site");
+            // The same for the hero pictures: a page names only a picture that is in the site, and a picture needs a page.
+            let heroes = docgen::hero_devices::verify_tree(&root_dir);
+            if !heroes.is_empty() {
+                anyhow::bail!(
+                    "the hero pictures and the pages disagree:\n  {}",
+                    heroes.join("\n  ")
+                );
+            }
+            println!("  [OK] the pages show the hero pictures of the site");
 
             // No page may send its reader to production: links and images are
             // root-relative, and the full address stays in the places that need it.

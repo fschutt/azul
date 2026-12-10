@@ -45,10 +45,10 @@ name = "Inputs of the ISO"
 file = "SOURCES.txt"
 about = "The free software the ISO is built from, with checksums."
 
-# THE TOP OF THE PAGE: the title, a few plain sentences, the buttons. The picture stands beside them.
+# THE TOP OF THE PAGE: the title, a few plain sentences, the buttons. The hero picture (AzCtl on a desktop and a phone) stands beside them:
+# it is made by the screenshot job from scripts/site_screens.toml, and the page has no picture of its own here.
 [hero]
 text = "Turn your servers into encrypted storage you can use or sell, managed from AzCtl while keys stay on user devices."
-picture = "overview"
 docs_label = "Documentation"
 
 # THE PICTURES. `id` is what the page and the docs page name. The file is in doc/storage_pages/img/.

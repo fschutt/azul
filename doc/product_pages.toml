@@ -107,6 +107,7 @@ terminal = [
 [[page.feature]]
 name = "Integrated with AzDrive"
 text = "AzCI is integrated with AzDrive: the logs and files of a run are kept in your drive, encrypted, and your team opens them there."
+image = { src = "/heroes/ci-runs.webp", alt = "The Actions page of a repository on a desktop and on a phone: the workflow runs, the jobs of the latest run and the log of a job.", width = 600, height = 380 }
 
 # The content of this page is written elsewhere. Until it lands, it shows the title.
 [[page]]

@@ -9,7 +9,6 @@ fn manifest_dir() -> std::path::PathBuf {
 const MIN: &str = r#"
 [hero]
 text = "One sentence. Two sentences."
-picture = "p"
 docs_label = "Documentation"
 
 [[picture]]
@@ -77,9 +76,9 @@ fn the_text_under_the_title_is_a_few_plain_sentences() {
 }
 
 #[test]
-fn a_picture_beside_the_text_that_is_not_listed_is_refused() {
-    let text = MIN.replace("picture = \"p\"\ndocs_label", "picture = \"z\"\ndocs_label");
-    assert!(refused(&text).contains("no picture `z`"));
+fn the_hero_has_no_picture_of_its_own_because_the_picture_of_the_screenshot_job_stands_there() {
+    let text = MIN.replace("docs_label", "picture = \"p\"\ndocs_label");
+    assert!(refused(&text).contains("unknown field `picture`"), "{}", refused(&text));
 }
 
 #[test]
@@ -202,11 +201,10 @@ fn the_page_is_a_hero_and_one_section_for_each_block_with_no_heading_above_them(
     assert!(html.contains("<h1 id=\"hero-heading\">Run your own datacenter. Or rent ours.</h1>"));
     assert!(html.contains("<title>Storage Server - Azlin</title>"), "the page title keeps the name of the product");
     assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", content.hero.text)));
-    let hero = content.picture(&content.hero.picture).unwrap();
-    assert!(html.contains(&format!(
-        "<img class=\"hero-image\" src=\"/storage-pages/img/{}\" alt=\"{}\" width=\"{}\" height=\"{}\">",
-        hero.file, hero.alt, hero.width, hero.height
-    )));
+    // the hero picture is the one of the screenshot job: the top band has its marker, and no picture of its own
+    let band = &html[html.find("<section class=\"hero\"").unwrap()..html.find("</section>").unwrap()];
+    assert!(band.contains("<!-- HERO_PICTURE storage -->"), "{band}");
+    assert!(!band.contains("<img"), "{band}");
     assert!(!html.contains("sp-showcase-head") && !html.contains("showcase-heading") && !html.contains("Inside AzCtl"));
     let n = content.showcase.blocks.len();
     assert_eq!(html.matches("<section class=\"feature-section\"").count(), n);

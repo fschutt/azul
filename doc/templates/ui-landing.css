@@ -70,6 +70,9 @@ body.ui-landing {
        card down to match it optically */
     padding-top: 10px;
 }
+/* The picture of the page (a desktop window and a phone) stands over the release card. */
+.ui-hero-side { flex-direction: column; align-items: center; gap: 24px; }
+.ui-hero-side .hero-devices { margin: 0; width: 100%; max-width: 520px; }
 /* The foam retired with the band; the tiled figure is the decoration. */
 .ui-hero-foam { display: none; }
 #latestrelease {
@@ -218,6 +221,14 @@ body.ui-landing {
     border: 1px solid var(--fl-code-bd);
     border-radius: var(--fl-r);
     box-shadow: var(--fl-shadow-2);
+}
+/* A composed picture of a desktop window and a phone (a file of /heroes/) has rounded corners of its own and no frame: it gets the
+   shadow of the top band, like the picture there. */
+.feature-image .pf-shot[src^="/heroes/"] {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    filter: drop-shadow(0 14px 22px rgba(0, 0, 0, 0.34)) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28));
 }
 /* Every screenshot carries its own window frame and its own shadow, baked
    into the PNG. A card behind it double-frames the window and puts a pale
