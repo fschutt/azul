@@ -9,13 +9,14 @@
 //! shares useless; they are split again.
 //!
 //! The pieces, each a text to pass on by any channel (only the sealed ones are private):
-//! - a CONTACT KEY `azlin-contact:<64 hex>`: the public half of a key the contact's AzDrive
-//!   made for this owner (one per owner: two owners cannot tell they share a contact);
+//! - a CONTACT KEY `azlin-contact:<hex>`: the public half of a suite 3 key the contact's AzDrive
+//!   made for this owner (one per owner: two owners cannot tell they share a contact). The hex
+//!   is the suite's number (2 bytes, big endian) and the key's bytes, 1,667 bytes in all;
 //! - a SEALED SHARE `azlin-share:<hex>`: one share and the owner's words ("Felix, drive
 //!   Photos"), sealed to a contact key;
 //! - a PRINTED SHARE `S<n>-<the split's id, 8 hex>-<the share as a recovery code's text>`: on
 //!   paper, unsealed - one share alone says nothing about the code;
-//! - a RECOVERY REQUEST `azlin-recover:<64 hex>`: the public half of a one-time key the
+//! - a RECOVERY REQUEST `azlin-recover:<hex>`: the public half of a one-time suite 3 key the
 //!   recovering computer made, with its SAFETY NUMBER (20 digits from it, [`SAFETY_DIGITS`]) that
 //!   the contact compares with the owner by phone or in person before answering - against scams
 //!   that fake a friend;
@@ -25,7 +26,16 @@
 //! carries it, and the code two shares give must have it (a mistyped share, or shares of two
 //! splits, are refused rather than giving a wrong code).
 //!
-//! A sealed box (AZC1):
+//! A sealed box is an envelope of `azul-crypto` (`seal_to`, suite 3): the AZX header with the
+//! recipient key's id, the encapsulated keys, the nonce, and the sealed JSON
+//! `{"v":1,"share":"<42 hex>","label":"..."}`. The associated data is a label and the box's kind
+//! (a share for a contact, or a reply), so a share does not open as a reply and a reply does not
+//! open as a share. A box is its JSON and 1,733 bytes more: 1,809 bytes for a share with a short
+//! label, 3,618 hex digits in its text.
+//!
+//! The boxes of the version before (AZC1: X25519 and XChaCha20-Poly1305, 93 bytes of header)
+//! are read, through the named reader of `azul-crypto::compat`, with the X25519 part of a key the
+//! keyring made then. They are never written again:
 //!
 //! ```text
 //!   bytes  0   4  magic "AZC1"
@@ -41,17 +51,21 @@
 use std::fmt;
 
 use azul_crypto::{
-    compat::{legacy_seal_azlin_contact_box_v1, open_azlin_contact_box_v1, x25519_public_of},
+    compat::open_azlin_contact_box_v1,
     kdf::blake3_derive_key,
-    CryptoError as SuiteError,
+    kem::KemPublic,
+    policy::Policy,
+    registry::SUITE_STRONG_1024,
+    rng::OsRng,
+    seal::{open as open_envelope, peek, seal_to},
+    CryptoError as SuiteError, SuiteId,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
     from_hex,
-    keys::{MemberPublic, MemberSecret, RecoveryCode, RECOVERY_CODE_LEN},
-    random_bytes,
+    keys::{MemberKey, RecoveryCode, RECOVERY_CODE_LEN},
     shamir::{self, Share},
     to_hex, CryptoError, KEY_LEN, NONCE_LEN, TAG_LEN,
 };
@@ -81,6 +95,13 @@ const HEADER_LEN: usize = 4 + 1 + KEY_LEN + KEY_LEN + NONCE_LEN;
 const SHARE_BYTES: usize = 1 + SET_LEN + RECOVERY_CODE_LEN;
 /// The longest box opened (a share and the owner's words).
 const MAX_BOX_LEN: usize = 64 * 1024;
+/// The label of the associated data of an envelope, before the box's kind.
+const ENVELOPE_LABEL: &[u8] = b"azul-storage trusted contacts box v2|";
+/// The most bytes a contact key's text may hold: the suite's number and its key, 1,667 bytes
+/// today, with room for a suite whose key is a little longer.
+const MAX_KEY_TEXT_BYTES: usize = 4096;
+/// What an envelope starts with: `AZX` and the kind Envelope.
+const ENVELOPE_START: &[u8; 4] = b"AZX\x01";
 
 fn damaged(why: impl Into<String>) -> CryptoError {
     CryptoError::Damaged(why.into())
@@ -277,9 +298,77 @@ struct BoxContent {
     label: String,
 }
 
-/// The key-derivation context of a box of `kind`: it is part of the key, so a share does not open
-/// as a reply and a reply does not open as a share.
-fn box_context(kind: u8) -> &'static str {
+/// The public half of a contact key, or of a recovery request key: a suite 3 key. The owner seals
+/// a share to it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ContactPublic(KemPublic);
+
+impl ContactPublic {
+    /// The public half of `key`. `None` for a key with no suite 3 part (an old keyring entry that
+    /// has the X25519 key of before only).
+    #[must_use]
+    pub fn of_key(key: &MemberKey) -> Option<ContactPublic> {
+        key.public().strong_key().cloned().map(ContactPublic)
+    }
+
+    /// The key's id as the keyring and the envelope's header name it: 32 hex digits.
+    #[must_use]
+    pub fn id(&self) -> String {
+        self.0.key_id().to_hex()
+    }
+
+    /// The suite's number (2 bytes, big endian) and the key's bytes: what the texts hold as hex.
+    fn text_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(2 + self.0.bytes.len());
+        bytes.extend_from_slice(&self.0.suite.0.to_be_bytes());
+        bytes.extend_from_slice(&self.0.bytes);
+        bytes
+    }
+
+    /// The key of the bytes [`ContactPublic::text_bytes`] gives. `None` for another suite than
+    /// suite 3, for a length no key has and for a key that is no valid point.
+    fn from_text_bytes(bytes: &[u8]) -> Option<ContactPublic> {
+        if bytes.len() < 2 || bytes.len() > MAX_KEY_TEXT_BYTES {
+            return None;
+        }
+        let (suite, rest) = bytes.split_at(2);
+        let suite = SuiteId(u16::from_be_bytes([suite[0], suite[1]]));
+        if suite != SUITE_STRONG_1024 {
+            return None;
+        }
+        let public = KemPublic { suite, bytes: rest.to_vec() };
+        public.validate().ok()?;
+        Some(ContactPublic(public))
+    }
+}
+
+impl fmt::Debug for ContactPublic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ContactPublic({})", self.id())
+    }
+}
+
+/// An `azul-crypto` error as this module's error. A wrong key stays a wrong key. A suite this
+/// build does not know, or its policy refuses, stays visible as `Unsupported`. Bytes that are not
+/// what their format says are `Damaged`.
+fn suite_error(e: SuiteError) -> CryptoError {
+    match e {
+        SuiteError::AuthFailed | SuiteError::WrongKey => CryptoError::WrongKey,
+        SuiteError::Rng => CryptoError::Random,
+        SuiteError::UnknownSuite(_)
+        | SuiteError::UnknownAlg(_)
+        | SuiteError::Unsupported { .. }
+        | SuiteError::Refused(_) => CryptoError::Unsupported(format!("a sealed share ({e})")),
+        SuiteError::Malformed(_)
+        | SuiteError::TooLarge { .. }
+        | SuiteError::BadKey(_)
+        | SuiteError::CostOutOfRange { .. } => damaged(format!("a sealed share ({e})")),
+    }
+}
+
+/// The key-derivation context of a box of `kind` in the version before (it is part of the key,
+/// so a share does not open as a reply and a reply does not open as a share).
+fn legacy_box_context(kind: u8) -> &'static str {
     if kind == KIND_SHARE {
         SHARE_BOX_CONTEXT
     } else {
@@ -287,7 +376,8 @@ fn box_context(kind: u8) -> &'static str {
     }
 }
 
-fn box_aad(kind: u8, recipient: &[u8; KEY_LEN], ephemeral: &[u8; KEY_LEN]) -> Vec<u8> {
+/// The associated data of a box of `kind` in the version before.
+fn legacy_box_aad(kind: u8, recipient: &[u8; KEY_LEN], ephemeral: &[u8; KEY_LEN]) -> Vec<u8> {
     let mut aad = MAGIC.to_vec();
     aad.push(kind);
     aad.extend_from_slice(recipient);
@@ -295,12 +385,19 @@ fn box_aad(kind: u8, recipient: &[u8; KEY_LEN], ephemeral: &[u8; KEY_LEN]) -> Ve
     aad
 }
 
-/// `share` and `label` sealed to `to` as a box of `kind`.
+/// The associated data of an envelope of `kind`: a label and the kind.
+fn envelope_context(kind: u8) -> Vec<u8> {
+    let mut context = ENVELOPE_LABEL.to_vec();
+    context.push(if kind == KIND_SHARE { b's' } else { b'r' });
+    context
+}
+
+/// `share` and `label` sealed to `to` as a box of `kind`: an envelope of suite 3.
 fn seal(
     kind: u8,
     share: &CodeShare,
     label: &str,
-    to: &MemberPublic,
+    to: &ContactPublic,
 ) -> Result<Vec<u8>, CryptoError> {
     let content = BoxContent {
         v: 1,
@@ -312,76 +409,62 @@ fn seal(
     );
     let mut hex = content.share;
     hex.zeroize();
-    let mut ephemeral = Zeroizing::new([0u8; KEY_LEN]);
-    random_bytes(&mut ephemeral[..])?;
-    let ephemeral_public = x25519_public_of(&ephemeral);
-    let mut nonce = [0u8; NONCE_LEN];
-    random_bytes(&mut nonce)?;
-    let aad = box_aad(kind, &to.0, &ephemeral_public);
-    let sealed = legacy_seal_azlin_contact_box_v1(
-        box_context(kind),
-        &ephemeral,
-        &to.0,
-        &nonce,
-        &aad,
-        &plain[..],
-    )
-    .map_err(|e| match e {
-        SuiteError::BadKey(_) => damaged("a key of low order"),
-        _ => damaged("the cipher refused to seal the share"),
-    })?;
+    let sealed = seal_to(&Policy::strongest(), &to.0, &envelope_context(kind), &plain, &mut OsRng)
+        .map_err(suite_error)?;
     plain.zeroize();
-    let mut out = Vec::with_capacity(HEADER_LEN + sealed.len());
-    out.extend_from_slice(MAGIC);
-    out.push(kind);
-    out.extend_from_slice(&to.0);
-    out.extend_from_slice(&ephemeral_public);
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&sealed);
-    Ok(out)
+    if sealed.len() > MAX_BOX_LEN {
+        return Err(damaged(format!(
+            "a sealed share of {} bytes, over the cap of {MAX_BOX_LEN}",
+            sealed.len()
+        )));
+    }
+    Ok(sealed)
 }
 
-/// The recipient a box of `kind` names, from its bytes.
-fn recipient_of(kind: u8, bytes: &[u8]) -> Result<[u8; KEY_LEN], CryptoError> {
-    if bytes.len() < HEADER_LEN + TAG_LEN || bytes.len() > MAX_BOX_LEN || &bytes[..4] != MAGIC {
+/// The keyring id of the key a box of `kind` is sealed to, from its bytes. An envelope names its
+/// recipient's key by the 32 hex digits of its id. A box of the version before names the X25519
+/// key, and its id is [`super::keys::MemberPublic::id`] of it.
+fn recipient_of(kind: u8, bytes: &[u8]) -> Result<String, CryptoError> {
+    if bytes.len() > MAX_BOX_LEN {
+        return Err(damaged("not a sealed share"));
+    }
+    if bytes.starts_with(ENVELOPE_START) {
+        let header = peek(bytes).map_err(suite_error)?;
+        return Ok(header.key_id.to_hex());
+    }
+    if bytes.len() < HEADER_LEN + TAG_LEN || &bytes[..4] != MAGIC {
         return Err(damaged("not a sealed share"));
     }
     if bytes[4] != kind {
-        return Err(damaged(if kind == KIND_SHARE {
-            "a reply to a recovery request where a share for a contact belongs"
-        } else {
-            "a share for a contact where a reply to a recovery request belongs"
-        }));
+        return Err(wrong_kind(kind));
     }
     let mut recipient = [0u8; KEY_LEN];
     recipient.copy_from_slice(&bytes[5..5 + KEY_LEN]);
-    Ok(recipient)
+    Ok(super::keys::MemberPublic(recipient).id())
 }
 
-/// The share and the label in a box of `kind`, opened with `secret`. `WrongKey` for a box
-/// sealed to another key, or changed.
-fn open(kind: u8, bytes: &[u8], secret: &MemberSecret) -> Result<(CodeShare, String), CryptoError> {
-    let recipient = recipient_of(kind, bytes)?;
-    if secret.public().0 != recipient {
-        return Err(CryptoError::WrongKey);
+fn wrong_kind(kind: u8) -> CryptoError {
+    damaged(if kind == KIND_SHARE {
+        "a reply to a recovery request where a share for a contact belongs"
+    } else {
+        "a share for a contact where a reply to a recovery request belongs"
+    })
+}
+
+/// The share and the label in a box of `kind`, opened with `key`. `WrongKey` for a box sealed to
+/// another key, or changed.
+fn open(kind: u8, bytes: &[u8], key: &MemberKey) -> Result<(CodeShare, String), CryptoError> {
+    if bytes.len() > MAX_BOX_LEN {
+        return Err(damaged("not a sealed share"));
     }
-    let mut ephemeral = [0u8; KEY_LEN];
-    ephemeral.copy_from_slice(&bytes[5 + KEY_LEN..5 + 2 * KEY_LEN]);
-    let nonce: [u8; NONCE_LEN] = bytes[5 + 2 * KEY_LEN..HEADER_LEN]
-        .try_into()
-        .map_err(|_| damaged("a box's nonce"))?;
-    let plain = open_azlin_contact_box_v1(
-        box_context(kind),
-        &secret.to_bytes(),
-        &ephemeral,
-        &nonce,
-        &box_aad(kind, &recipient, &ephemeral),
-        &bytes[HEADER_LEN..],
-    )
-    .map_err(|e| match e {
-        SuiteError::BadKey(_) => damaged("the box's key is of low order"),
-        _ => CryptoError::WrongKey,
-    })?;
+    let plain = if bytes.starts_with(ENVELOPE_START) {
+        let Some(secret) = key.strong_secret() else {
+            return Err(CryptoError::WrongKey);
+        };
+        open_envelope(&Policy::strongest(), secret, &envelope_context(kind), bytes).map_err(suite_error)?
+    } else {
+        open_legacy(kind, bytes, key)?
+    };
     let content: BoxContent =
         serde_json::from_slice(&plain).map_err(|_| damaged("not a share inside"))?;
     if content.v != 1 {
@@ -397,6 +480,41 @@ fn open(kind: u8, bytes: &[u8], secret: &MemberSecret) -> Result<(CodeShare, Str
     Ok((share, content.label))
 }
 
+/// The plain JSON of a box of the version before (AZC1), opened with the key's X25519 part.
+fn open_legacy(kind: u8, bytes: &[u8], key: &MemberKey) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    if bytes.len() < HEADER_LEN + TAG_LEN || &bytes[..4] != MAGIC {
+        return Err(damaged("not a sealed share"));
+    }
+    if bytes[4] != kind {
+        return Err(wrong_kind(kind));
+    }
+    let mut recipient = [0u8; KEY_LEN];
+    recipient.copy_from_slice(&bytes[5..5 + KEY_LEN]);
+    let Some(secret) = key.legacy_secret() else {
+        return Err(CryptoError::WrongKey);
+    };
+    if secret.public().0 != recipient {
+        return Err(CryptoError::WrongKey);
+    }
+    let mut ephemeral = [0u8; KEY_LEN];
+    ephemeral.copy_from_slice(&bytes[5 + KEY_LEN..5 + 2 * KEY_LEN]);
+    let nonce: [u8; NONCE_LEN] = bytes[5 + 2 * KEY_LEN..HEADER_LEN]
+        .try_into()
+        .map_err(|_| damaged("a box's nonce"))?;
+    open_azlin_contact_box_v1(
+        legacy_box_context(kind),
+        &secret.to_bytes(),
+        &ephemeral,
+        &nonce,
+        &legacy_box_aad(kind, &recipient, &ephemeral),
+        &bytes[HEADER_LEN..],
+    )
+    .map_err(|e| match e {
+        SuiteError::BadKey(_) => damaged("the box's key is of low order"),
+        _ => CryptoError::WrongKey,
+    })
+}
+
 /// The bytes of a text `prefix` + hex.
 fn text_bytes(text: &str, prefix: &str) -> Option<Vec<u8>> {
     let body = text.trim().strip_prefix(prefix)?;
@@ -404,17 +522,24 @@ fn text_bytes(text: &str, prefix: &str) -> Option<Vec<u8>> {
     from_hex(&compact)
 }
 
-/// A contact key as its text: `azlin-contact:<64 hex>`.
+/// A contact key as its text: `azlin-contact:<hex>`.
 #[must_use]
-pub fn contact_text(key: &MemberPublic) -> String {
-    format!("{CONTACT_PREFIX}{}", key.to_hex())
+pub fn contact_text(key: &ContactPublic) -> String {
+    format!("{CONTACT_PREFIX}{}", to_hex(&key.text_bytes()))
 }
 
-/// The contact key of a text ([`contact_text`]).
+/// The contact key of a text ([`contact_text`]). `None` for a text of the version before (its key
+/// is an X25519 key, which a share is no longer sealed to) and for anything that is no key.
 #[must_use]
-pub fn contact_from_text(text: &str) -> Option<MemberPublic> {
-    let bytes: [u8; KEY_LEN] = text_bytes(text, CONTACT_PREFIX)?.try_into().ok()?;
-    Some(MemberPublic(bytes))
+pub fn contact_from_text(text: &str) -> Option<ContactPublic> {
+    ContactPublic::from_text_bytes(&text_bytes(text, CONTACT_PREFIX)?)
+}
+
+/// Whether `text` is a contact key of the version before suite 3: an X25519 key of 32 bytes. A
+/// share is no longer sealed to one. The caller names it as an old key, not as a bad one.
+#[must_use]
+pub fn contact_is_of_before_suite_3(text: &str) -> bool {
+    text_bytes(text, CONTACT_PREFIX).is_some_and(|bytes| bytes.len() == KEY_LEN)
 }
 
 /// `share` sealed to the contact key `to` with the owner's words `label`:
@@ -422,7 +547,7 @@ pub fn contact_from_text(text: &str) -> Option<MemberPublic> {
 pub fn seal_share(
     share: &CodeShare,
     label: &str,
-    to: &MemberPublic,
+    to: &ContactPublic,
 ) -> Result<String, CryptoError> {
     Ok(format!(
         "{SHARE_PREFIX}{}",
@@ -430,47 +555,58 @@ pub fn seal_share(
     ))
 }
 
-/// The contact key a sealed share is for (the keyring entry that opens it).
+/// The id of the contact key a sealed share is for: the keyring entry that opens it
+/// ([`super::device::load_contact_key`]).
 #[must_use]
-pub fn share_recipient(text: &str) -> Option<MemberPublic> {
-    recipient_of(KIND_SHARE, &text_bytes(text, SHARE_PREFIX)?)
-        .ok()
-        .map(MemberPublic)
+pub fn share_recipient(text: &str) -> Option<String> {
+    recipient_of(KIND_SHARE, &text_bytes(text, SHARE_PREFIX)?).ok()
 }
 
 /// A sealed share opened with the contact's key: the share and the owner's words.
-pub fn open_share(text: &str, secret: &MemberSecret) -> Result<(CodeShare, String), CryptoError> {
+pub fn open_share(text: &str, key: &MemberKey) -> Result<(CodeShare, String), CryptoError> {
     let bytes = text_bytes(text, SHARE_PREFIX).ok_or_else(|| damaged("not a sealed share"))?;
-    open(KIND_SHARE, &bytes, secret)
+    open(KIND_SHARE, &bytes, key)
 }
 
-/// A recovery request as its text: `azlin-recover:<64 hex>`.
+/// A recovery request as its text: `azlin-recover:<hex>`.
 #[must_use]
-pub fn request_text(key: &MemberPublic) -> String {
-    format!("{REQUEST_PREFIX}{}", key.to_hex())
+pub fn request_text(key: &ContactPublic) -> String {
+    format!("{REQUEST_PREFIX}{}", to_hex(&key.text_bytes()))
 }
 
-/// The request key of a text ([`request_text`]).
+/// The request key of a text ([`request_text`]). `None` for a text of the version before (an
+/// X25519 key) and for anything that is no key.
 #[must_use]
-pub fn request_from_text(text: &str) -> Option<MemberPublic> {
-    let bytes: [u8; KEY_LEN] = text_bytes(text, REQUEST_PREFIX)?.try_into().ok()?;
-    Some(MemberPublic(bytes))
+pub fn request_from_text(text: &str) -> Option<ContactPublic> {
+    ContactPublic::from_text_bytes(&text_bytes(text, REQUEST_PREFIX)?)
+}
+
+/// Whether `text` is a recovery request of the version before suite 3 (an X25519 key of 32 bytes).
+#[must_use]
+pub fn request_is_of_before_suite_3(text: &str) -> bool {
+    text_bytes(text, REQUEST_PREFIX).is_some_and(|bytes| bytes.len() == KEY_LEN)
 }
 
 /// How many digits a safety number has: 20 (about 66 bits), in five groups of four.
 ///
 /// The number is what stops a substituted request key: whoever sits between the owner and the
-/// contact must find a key whose number matches the genuine one's, and each try costs one X25519
-/// key and one hash. 12 digits (about 40 bits) were a few GPU-hours of tries; 20 are not within
-/// reach, and a person still reads 20 digits to someone on the phone.
+/// contact must find a key whose number matches the genuine one's, and each try costs one suite 3
+/// key pair (an ML-KEM-1024 and a P-384 key) and one hash. 12 digits (about 40 bits) were a few
+/// GPU-hours of tries; 20 are not within reach, and a person still reads 20 digits to someone on
+/// the phone.
 pub const SAFETY_DIGITS: usize = 20;
 
 /// The safety number of a request: [`SAFETY_DIGITS`] digits in five groups of four
 /// (`0429 1355 7120 3344 7765`) that the owner and the contact compare before the contact
 /// answers.
 #[must_use]
-pub fn safety_number(request: &MemberPublic) -> String {
-    let derived = blake3_derive_key(SAFETY_CONTEXT, &request.0);
+pub fn safety_number(request: &ContactPublic) -> String {
+    safety_number_of(&request.text_bytes())
+}
+
+/// The safety number of the bytes of a request key (the suite's number and the key).
+pub(crate) fn safety_number_of(request: &[u8]) -> String {
+    let derived = blake3_derive_key(SAFETY_CONTEXT, request);
     let mut first = [0u8; 16];
     first.copy_from_slice(&derived[..16]);
     // 2^128 is not a multiple of 10^20, and the bias of the remainder is under one in 10^18.
@@ -484,7 +620,7 @@ pub fn safety_number(request: &MemberPublic) -> String {
 
 /// A contact's answer to a request: `share` sealed to the request key `to`,
 /// `azlin-share-reply:<hex>`.
-pub fn seal_reply(share: &CodeShare, to: &MemberPublic) -> Result<String, CryptoError> {
+pub fn seal_reply(share: &CodeShare, to: &ContactPublic) -> Result<String, CryptoError> {
     Ok(format!(
         "{REPLY_PREFIX}{}",
         to_hex(&seal(KIND_REPLY, share, "", to)?)
@@ -492,14 +628,14 @@ pub fn seal_reply(share: &CodeShare, to: &MemberPublic) -> Result<String, Crypto
 }
 
 /// A reply opened with the request's key.
-pub fn open_reply(text: &str, request: &MemberSecret) -> Result<CodeShare, CryptoError> {
+pub fn open_reply(text: &str, request: &MemberKey) -> Result<CodeShare, CryptoError> {
     let bytes = text_bytes(text, REPLY_PREFIX).ok_or_else(|| damaged("not a reply"))?;
     open(KIND_REPLY, &bytes, request).map(|(share, _)| share)
 }
 
 /// A share as the recovering computer gets it: a reply (opened with the request's key) or a
 /// printed share's text.
-pub fn read_share(text: &str, request: &MemberSecret) -> Result<CodeShare, CryptoError> {
+pub fn read_share(text: &str, request: &MemberKey) -> Result<CodeShare, CryptoError> {
     if text.trim().starts_with(REPLY_PREFIX) {
         return open_reply(text, request);
     }
