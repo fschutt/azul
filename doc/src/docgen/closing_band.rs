@@ -147,6 +147,17 @@ pub struct Tools {
     pub list_html: String,
 }
 
+/// The links of the server tools as the footer lists them: the title of the group and the list of `tool_pages::links_html`. `None` when
+/// no tool has a menu entry.
+pub fn tools() -> Option<Tools> {
+    let group = super::tool_pages::server_tools();
+    if group.links.is_empty() {
+        return None;
+    }
+    let list_html = super::tool_pages::links_html(&group);
+    Some(Tools { title: group.title, list_html })
+}
+
 /// The band: the line, the buttons and the links of the tools. An empty string without a button.
 pub fn band_html(title: &str, buttons: &[String], tools: Option<&Tools>) -> String {
     if buttons.is_empty() {

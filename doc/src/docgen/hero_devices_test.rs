@@ -107,6 +107,40 @@ fn the_alt_text_of_a_hero_is_one_short_sentence() {
 }
 
 #[test]
+fn the_ci_page_shows_the_picture_of_the_runs_in_its_block_about_azdrive_and_nowhere_else() {
+    let (sizes, list) = data(site_screens::DATA_TOML).unwrap();
+    let spec = list.iter().find(|h| h.name() == "ci-runs").expect("the scene data has the picture of the runs");
+    assert_eq!(spec.product, "ci");
+    let pages = crate::docgen::product_page::embedded();
+    let ci = pages.iter().find(|d| d.product == "ci").expect("the page of ci");
+    let block = ci.features.iter().find(|f| f.name == "Integrated with AzDrive").expect("the block about AzDrive");
+    let image = block.image.as_ref().expect("the block has the picture of the runs");
+    assert_eq!(image.src, format!("/{DIR}/ci-runs.webp"));
+    assert_eq!(image.alt, spec.alt, "the alt text is the one of the scene data");
+    assert_eq!((image.width * SCALE, image.height * SCALE), (sizes.width, sizes.height), "half the size of the file");
+    assert!(block.terminal.is_empty() && block.code.is_none(), "the block has a picture, no session or code");
+    // no other block of any page names a picture of the heroes folder
+    for page in &pages {
+        for feature in &page.features {
+            let named = feature.image.as_ref().is_some_and(|i| i.src.starts_with(&format!("/{DIR}/")));
+            assert_eq!(named, page.product == "ci" && feature.name == "Integrated with AzDrive", "{}: {}", page.product, feature.name);
+        }
+    }
+}
+
+#[test]
+fn the_picture_of_a_block_has_no_frame_because_the_file_has_rounded_corners_and_gets_the_shadow_of_the_top_band() {
+    let css = include_str!("../../templates/ui-landing.css");
+    let at = css.find(".feature-image .pf-shot[src^=\"/heroes/\"] {").expect("a rule for the pictures of the heroes folder in a block");
+    let rule = &css[at..at + css[at..].find('}').unwrap()];
+    for part in ["border: 0;", "border-radius: 0;", "box-shadow: none;", "filter: drop-shadow("] {
+        assert!(rule.contains(part), "{part}: {rule}");
+    }
+    // it comes after the rule that frames the picture of a block, so it wins
+    assert!(css.find(".feature-image .pf-shot {").unwrap() < at);
+}
+
+#[test]
 fn a_fit_folder_loads_in_the_order_of_the_data() {
     let root = tempfile::tempdir().unwrap();
     let heroes = check_against(SMALL, &folder(root.path())).expect("fit");

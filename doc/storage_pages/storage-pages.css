@@ -1,11 +1,8 @@
-/* The Storage Server and Sync SDK pages: the picture or pricing card beside the title, the sample
+/* The Storage Server and Sync SDK pages: the pricing card under the title, the sample
    output of a command, and the word on a button whose file is not published yet. The buttons are
    the house's own (.btn). The blocks, the pictures and the command columns are the product page's
-   own. Colors come from the tokens of flora.css, so both themes follow. */
-
-/* The picture of AzCtl beside the title is a little wider than the hero picture of the home page, so
-   the words of the screen can be read. */
-.sp-hero-picture { max-width: 580px; }
+   own. The picture in the top band is the hero picture of flora.css. Colors come from the tokens of
+   flora.css, so both themes follow. */
 
 /* The sample output of a command stands under its rows, in the dark panel of the commands. */
 .code-panel .command-output {
