@@ -30,9 +30,10 @@
 //!   switch the check off: a certificate that is not good ends the look before the login.
 //! - A login that got no answer is `deferred`, not `refused`.
 //!
-//! Against the real mail server (Stalwart) the look is not what is tested: the server makes its own
-//! connections to the relay. `azworkspace-vmrelay` runs the look and the server's own use of the
-//! relay on the same runner (ledger row WS-29d).
+//! The server makes its own connections to the relay, and `azworkspace-vmrelay` shows what it does
+//! with each answer on a real Stalwart (ledger row WS-29d). The look and the server agree: a
+//! certificate that the look refuses is refused by the server, and a relay without STARTTLS gets no
+//! login and no mail from either.
 
 use crate::{
     checks::Level,

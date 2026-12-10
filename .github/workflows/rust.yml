@@ -1782,10 +1782,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          # The mail server of the step before is used as it is (the install is run again, and changes nothing). The relay is
-          # a simulator on the loopback, with TLS, that the program starts itself. As above: the exit code, the program's own
-          # PASS line, and no FAIL line. The program installs the authority of its test relay into the trusted authorities of
-          # the runner, as the owner of a private relay would.
+          # The mail server of the step before is used as it is (the install is run again and changes nothing). The relays are
+          # simulators on the loopback, some with TLS, that the program starts itself. As above: the exit code, the program's
+          # own PASS line, and no FAIL line. The program adds the authority of its test relay to the trusted authorities of
+          # the runner, as the owner of a private relay would, and sets the level of the server's log for one message.
           sudo apt-get install -y openssl curl
           code=0
           target/release/azworkspace-vmrelay "$USER@127.0.0.1" --work "$RUNNER_TEMP/vmrelay-work" --key "$RUNNER_TEMP/vmtest.key" --accept-host-key > workspace-vmrelay.txt 2>&1 || code=$?
@@ -1793,7 +1793,7 @@ jobs:
           if [ "$code" -ne 0 ]; then echo "::error::azworkspace-vmrelay exited with $code"; exit 1; fi
           if ! grep -qx 'VMRELAY-RESULT PASS' workspace-vmrelay.txt; then echo "::error::azworkspace-vmrelay printed no VMRELAY-RESULT PASS line"; exit 1; fi
           if grep -q '^FAIL ' workspace-vmrelay.txt; then echo "::error::azworkspace-vmrelay has a FAIL line"; exit 1; fi
-          test "$(grep -c '^PASS ' workspace-vmrelay.txt)" -ge 30
+          test "$(grep -c '^PASS ' workspace-vmrelay.txt)" -ge 40
 
       - name: The upgrade of the mail server on a real computer, with the way back (Linux)
         if: runner.os == 'Linux'

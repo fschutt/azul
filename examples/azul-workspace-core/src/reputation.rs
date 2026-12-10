@@ -25,9 +25,10 @@
 //!
 //! Where it may differ from the real world: the rates in [`BOUNCE_WARN`] and the next constants are
 //! the rules of thumb of the sender guides of the big providers, not a rule that any of them
-//! publishes. The patterns that [`delivery_script`] counts are the event names of the Stalwart log as
-//! remembered; they are checked against a real Stalwart in the ledger row WS-29d. A pattern that
-//! matches nothing gives "too early to say" ([`MIN_SAMPLE`]), never a false alarm.
+//! publishes. The patterns that [`delivery_script`] counts are the event names of the log of a real
+//! Stalwart 1.2.4 (`azworkspace-vmrelay`, ledger row WS-29d). A pattern that matches nothing gives
+//! "too early to say" ([`MIN_SAMPLE`]), never a false alarm. The count of mail without TLS is zero
+//! with the log at its default level: the server writes that line at debug level only.
 
 use std::net::IpAddr;
 
@@ -101,7 +102,8 @@ pub fn fcrdns(dns: &dyn DnsLookup, ip: &str) -> Rdns {
 pub struct Delivery {
     /// Mails delivered to the next server.
     pub delivered: u32,
-    /// Of them, delivered without TLS.
+    /// Of them, delivered without TLS. Zero when the log is at its default level (info): the server
+    /// writes the line about a delivery without TLS at debug level.
     pub plain: u32,
     /// Delivery attempts the next server asked to try again later (4xx).
     pub deferred: u32,

@@ -6,39 +6,53 @@
 //!                               [--mailbox relay] [--accept-host-key]
 //! ```
 //!
-//! It signs in with the app's own SSH code, installs the mail server (the install is a no-op on a
-//! computer that has it), makes a mailbox, and then asks the real server these things, one after
-//! the other. Every line starts with `PASS` or `FAIL`, the raw answers of the server follow as
-//! `  | text`, and the last line is `VMRELAY-RESULT PASS`, `FAIL` or `ERROR`.
+//! It signs in with the app's own SSH code, installs the mail server (the install does nothing on a
+//! computer that has it), and makes a mailbox. Then it asks the real server these things, one
+//! after the other. Every check is a line that starts with `PASS` or `FAIL`. The raw answers of the
+//! server follow as `  | text`. The last line is `VMRELAY-RESULT PASS`, `FAIL` or `ERROR`.
 //!
-//! 1. The plan of `mail_relay::relay_plan` is taken by the tool of the server (`cli apply`), the
-//!    route and the strategy can be read back with the host, the port and the expression of the
-//!    plan, and a second apply changes nothing.
-//! 2. The mail goes through the relay and not past it: the relay of the testbeds (a real SMTP
-//!    dialogue on the loopback) is asked for STARTTLS and offers none (then it offers it and refuses
-//!    it, then it shows a certificate nobody trusts): it must see the greeting and the list, and
-//!    never a MAIL FROM or a DATA; the message stays in the queue and the queue says why. With the
-//!    authority of the relay trusted, a wrong login, a 4xx and a 5xx at the recipient show what the
-//!    server writes in the queue, and a good relay takes the message.
-//! 3. A relay that is switched off sends nothing: the strategy has no rule for the domain left and
-//!    the relay sees no connection.
-//! 4. The log patterns of `reputation::delivery_script` are counted against the real log of the
-//!    service, which has all of the above in it, and a few real lines are printed.
-//! 5. The look at a relay (`mail_relay_probe`, the script with `openssl s_client`) is run through
-//!    the same SSH against the TLS relay of the testbeds: a trusted certificate and a right login
-//!    say Ready, a wrong login WrongPassword, a certificate nobody trusts TlsFailed, a relay that
-//!    offers no STARTTLS NoTls, a port where nothing listens PortBlocked.
+//! 1. The plan of `mail_relay::relay_plan` is taken by the tool of the server. The route, the
+//!    strategy and the TLS strategy are read back with the host, the port and the expressions of the
+//!    plan. A second apply changes nothing that can be read back.
+//! 2. The mail goes through the relay and not past it. The relay is a simulator on the loopback
+//!    (a real SMTP dialogue). Six relays are asked for: one that offers no STARTTLS, one that offers it
+//!    and refuses it, one with a certificate nobody trusts, one that refuses the login, one that
+//!    says 451 and 554 at the recipient, and one that takes the message. The relay must see EHLO and
+//!    nothing more where TLS is not good: no MAIL FROM, no DATA, no login. The queue and the report
+//!    that comes back to the mailbox say why, and the program prints both as the server writes them.
+//! 3. The relay is switched off: the strategy has no rule for the domain, and no relay sees a
+//!    connection from the next mail. That mail leaves directly, and the log says so.
+//! 4. The patterns of `reputation::delivery_script` are counted against the real log of the server,
+//!    which has all of the above in it, and the lines that are counted are printed.
+//! 5. The look at a relay (`mail_relay_probe`, the script with `openssl s_client`) is run through the
+//!    same SSH against the TLS relays of the testbeds: a trusted certificate and a right login
+//!    say Ready, a wrong login WrongPassword, a certificate nobody trusts TlsFailed, a relay without
+//!    STARTTLS NoTls, a port where nothing listens PortBlocked.
 //!
-//! What this program does on purpose that the app does not: the entry of the relay is made by hand,
-//! because `RelayEntry::new` refuses a loopback host and a port that is not 587, 465 or 2525, and
-//! the relays of the testbeds are on the loopback at a port of the system's choosing. The plan is
-//! applied without the look first for the cases that must not be sent through the app's own check,
-//! so that the SERVER's behaviour is what is seen; the app's own `switch_on` (the look first) is run
-//! for the case where the look says Ready.
+//! What this program does on purpose that the app does not:
 //!
-//! The computer is changed for real: Stalwart is installed on it, a queue is filled and emptied, and
-//! the authority of the test relay is added to the system's store of trusted authorities. Use a
-//! computer that is meant for it (a new virtual machine, a CI runner).
+//! - The entry of the relay is made by hand, because `RelayEntry::new` refuses a loopback host and a
+//!   port that is not 587, 465 or 2525. The relays of the testbeds are on the loopback at a port of
+//!   the system's choosing. The app's own `switch_on` (the look first) is run where the look says Ready.
+//! - For the answers of the relay (a wrong login, 451, 554) the plan does not check the
+//!   certificate (`allowInvalidCerts` is true), so that the dialogue after the handshake is what is seen.
+//! - Case 2f asks for STARTTLS without requiring it (`startTls` is `optional`), so that a relay
+//!   without STARTTLS gets the message in the clear. Case 2g sets the level of the server's log to
+//!   debug for one message, because that is the only level at which the server writes a line about a
+//!   delivery without TLS, and sets it back.
+//!
+//! What it found on the real server (Stalwart 1.2.4), and what the app does about it:
+//!
+//! - A stored plan is not used until the settings are reloaded. `apply_script` now ends with
+//!   `cli create Action/ReloadSettings --json '{}'`.
+//! - The server wrote no log at all: its log is a file in `/var/log/stalwart`, and the service user could not
+//!   make that directory. The unit has `LogsDirectory=stalwart` now, and `delivery_script` reads the files.
+//! - A certificate authority that is added to the system's store is read when the server starts,
+//!   not when the settings are reloaded: the server has to be started again once.
+//!
+//! The computer is changed for real: Stalwart is installed on it, a queue is filled and emptied, the
+//! authority of the test relay is added to the system's store of trusted authorities, and the log level
+//! is changed for a moment. Use a computer that is meant for it (a new virtual machine, a CI runner).
 
 use std::{
     fs,
@@ -382,8 +396,6 @@ fn run(options: &Options) -> Result<bool, String> {
 
     // ---- 1. the plan is taken by the real tool ----
     println!("--- 1. the plan on the real server");
-    let (_, help) = server.cli("for c in query create delete describe; do echo \"== $c\"; cli $c --help 2>&1 | sed -n '/^Usage/,/^Options/p' | head -n 14; done\n", 60);
-    v.show("what the tool of the server says about its commands", &help);
     let sim_plain = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
     sim_plain.offer_starttls(false);
     let entry_plain = entry_for(&options.domain, sim_plain.port(), Security::Starttls);
@@ -633,20 +645,23 @@ fn run(options: &Options) -> Result<bool, String> {
     server.clear_queue();
     let sims: Vec<&SmtpRelaySim> = [&sim_plain, &sim_tls, &sim_implicit, &sim_off].into_iter().chain(kept.iter()).collect();
     let marks: Vec<usize> = sims.iter().map(|sim| sim.events().len()).collect();
+    // the server looks for the MX records of the recipient's domain when it sends directly: the log counts it
+    let lookups = || server.run(&format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep -c '(delivery.mx-lookup-failed)' || true\n"), 60).1.trim().parse::<u32>().unwrap_or(0);
+    let lookups_before = lookups();
     let sent = server.send_outside(&address, &password);
     v.say(sent.contains("SENT=yes"), "the mailbox hands the mail to the real server");
     std::thread::sleep(Duration::from_secs(12));
     let touched = sims.iter().zip(&marks).filter(|(sim, mark)| sim.events().len() > **mark).count();
     v.say(touched == 0, format!("the mail did not go to any relay ({touched} of {} relays saw a connection)", sims.len()));
     v.show("the queue (the mail goes out directly, to a domain that does not exist)", &server.queue());
-    let (_, direct) = server.run(&format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep -i 'outside.invalid' | cut -c1-360 | tail -n 14\n"), 60);
-    v.show("what the log says about the address outside", &direct);
+    let lookups_after = lookups();
+    v.say(lookups_after > lookups_before, format!("the mail left directly: the server looked for the MX records of the recipient's domain ({lookups_before} lookups before, {lookups_after} after)"));
+    let (_, direct) = server.run(&format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep -E '\\((delivery\\.mx-lookup-failed|delivery\\.dsn-perm-fail)\\)' | cut -c1-360 | tail -n 2\n"), 60);
+    v.show("the last lines of the log about it", &direct);
 
     // ---- 4. the log patterns against the real log ----
     println!("--- 4. the counts of the reputation panel against the real log");
-    let (_, shape) = server.run(&format!("{PRELUDE}$SUDO journalctl -u stalwart.service --no-pager -o cat 2>&1 | wc -l; $SUDO journalctl -u stalwart.service --no-pager -o cat -n 25 2>&1 | cut -c1-260\n"), 60);
-    v.show("the end of the real log, as it is written", &shape);
-    let (_, tracer) = server.cli("ID=$(cli query Tracer --json 2>&1 | grep -o '\"id\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); echo \"TRACER-ID=$ID\"; cli get Tracer \"$ID\" --json 2>&1 | head -c 1500; echo; echo '== describe'; cli describe Tracer 2>&1 | head -n 60\n", 60);
+    let (_, tracer) = server.cli("ID=$(cli query Tracer --json 2>&1 | grep -o '\"id\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); cli get Tracer \"$ID\" --json 2>&1 | head -c 800\n", 60);
     v.show("where the server writes its log (Tracer)", &tracer);
     let (_, files) = server.run(&format!("{PRELUDE}$SUDO ls -la /var/log/stalwart 2>&1 | head -n 20\n"), 60);
     v.show("the log directory of the server", &files);
@@ -657,7 +672,6 @@ fn run(options: &Options) -> Result<bool, String> {
              wc -l \"$T\"\n\
              echo '== the first lines'; head -n 6 \"$T\" | cut -c1-420\n\
              echo '== the names of the events (count, name)'; grep -o -E '\\([a-z]+\\.[a-z0-9-]+\\)' \"$T\" | sort | uniq -c | sort -rn | head -n 70\n\
-             echo '== lines about delivery'; grep -E 'delivery|queue' \"$T\" | grep -v -E 'queue.(queue-message|quota)' | cut -c1-440 | tail -n 60\n\
              rm -f \"$T\"\n"
         ),
         90,
@@ -671,21 +685,6 @@ fn run(options: &Options) -> Result<bool, String> {
     );
     println!("  | the lines of the events that are counted (all of them):");
     for line in lines.lines() {
-        println!("  |   {line}");
-    }
-    let (_, ones) = server.run(
-        &format!(
-            "{PRELUDE}T=$(mktemp)\n\
-             $SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' > \"$T\"\n\
-             echo '== every line of the three delivered messages'\n\
-             for Q in $(grep '(delivery.delivered)' \"$T\" | grep -o 'queueId = [0-9]*' | cut -d' ' -f3); do echo \"-- $Q\"; grep \"queueId = $Q\" \"$T\" | cut -c1-520; done\n\
-             echo '== tls.handshake'; grep '(tls.handshake)' \"$T\" | cut -c1-420 | tail -n 12\n\
-             rm -f \"$T\"\n"
-        ),
-        60,
-    );
-    println!("  | the events of the delivered messages:");
-    for line in ones.lines() {
         println!("  |   {line}");
     }
     let (code, counted) = server.run(&delivery_script(24), 90);
