@@ -75,3 +75,73 @@ fn the_check_for_the_formal_address_finds_sie_and_ihr_and_leaves_du_alone() {
     assert_eq!(formal_words("Prüfen Sie Ihren Server. Dein Server."), vec!["Sie", "Ihren"]);
     assert!(formal_words("Prüfe deinen Server und sieh nach.").is_empty());
 }
+
+/// The German entry of `key`: the text after the equals sign, with the lines that continue it.
+fn german_entry(key: &str) -> String {
+    let start = DE.find(&format!("\n{key} = ")).unwrap_or_else(|| panic!("de.ftl has no key {key:?}")) + 1;
+    let rest = &DE[start..];
+    let end = rest.match_indices('\n').find(|(at, _)| !rest[at + 1..].starts_with(' ')).map_or(rest.len(), |(at, _)| at);
+    rest[..end].to_string()
+}
+
+#[test]
+fn the_german_words_of_the_people_and_runners_screens_speak_to_you_as_du() {
+    // the words that were written in the formal address first, and spoken in du now
+    let converted = [
+        "azworkspace-people-empty",
+        "azworkspace-people-none-open",
+        "azworkspace-groups-none-yet",
+        "azworkspace-groups-none-open",
+        "azworkspace-groups-rules-edit-lead",
+        "azworkspace-groups-add-already",
+        "azworkspace-groups-add-more",
+        "azworkspace-groups-pick-person",
+        "azworkspace-groups-pick-place",
+        "azworkspace-runners-looks-like-value",
+        "azworkspace-runners-secret-name-empty",
+        "azworkspace-runners-agent-name-empty",
+        "azworkspace-runners-agent-unconfirmed",
+        "azworkspace-runners-compute-confirm",
+        "azworkspace-runners-compute-check-failed",
+        "azworkspace-runners-settings-changed",
+        "azworkspace-server-role-note-mail",
+        "azworkspace-server-role-note-pages",
+        "azworkspace-server-role-note-runner",
+        "azworkspace-runners-intro",
+        "azworkspace-runners-empty",
+        "azworkspace-runners-offload",
+        "azworkspace-runners-offload-note",
+        "azworkspace-secrets-intro",
+        "azworkspace-secrets-name-note",
+        "azworkspace-agents-intro",
+        "azworkspace-agents-waiting",
+        "azworkspace-agents-new-note",
+        "azworkspace-compute-what-2",
+        "azworkspace-compute-what-3",
+        "azworkspace-compute-note",
+        "azworkspace-compute-empty",
+    ];
+    for key in converted {
+        let entry = german_entry(key);
+        assert!(formal_words(&entry).is_empty(), "{key} speaks in the formal address: {entry}");
+    }
+    // the words of the drive, the publish, the group delete and the guest switch were written in du
+    for prefix in ["azworkspace-drive-", "azworkspace-publish-", "azworkspace-groups-delete", "azworkspace-groups-guests", "azworkspace-runners-publish"] {
+        let keys: Vec<&str> = DE.lines().filter_map(|line| line.split_once(" = ")).map(|(key, _)| key).filter(|key| key.starts_with(prefix)).collect();
+        assert!(!keys.is_empty(), "no key starts with {prefix}: the check would pass on nothing");
+        for key in keys {
+            let entry = german_entry(key);
+            assert!(formal_words(&entry).is_empty(), "{key} speaks in the formal address: {entry}");
+        }
+    }
+}
+
+#[test]
+fn the_german_entry_of_a_key_is_the_line_and_the_lines_that_continue_it() {
+    let entry = german_entry("azworkspace-people-empty");
+    assert!(entry.starts_with("azworkspace-people-empty = Noch niemand."), "{entry}");
+    assert!(!entry.contains('\n'), "{entry}");
+    // an entry of several lines ends where the next key starts
+    let multi = german_entry("azworkspace-groups-value-devices");
+    assert!(multi.contains("[one] Ein Gerät") && !multi.contains("azworkspace-groups-value-hours"), "{multi}");
+}
