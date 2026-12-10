@@ -226,7 +226,8 @@ pub fn reap() -> Vec<(i32, WaitStatus)> {
 /// Sends `sig` to process `pid`. Pid 0 or below would mean a process group, which no caller
 /// wants, so it is refused with EINVAL.
 pub fn kill(pid: i32, sig: Signal) -> io::Result<()> {
-    let pid = Pid::from_raw(pid).filter(|p| p.as_raw_nonzero().get() > 0);
+    // `Pid::from_raw` panics on a negative number: the check comes first
+    let pid = (pid > 0).then(|| Pid::from_raw(pid)).flatten();
     let Some(pid) = pid else {
         return Err(Errno::INVAL.into());
     };
@@ -302,7 +303,8 @@ impl<T> Bounded<T> {
 pub const MAX_STUCK: usize = 8;
 
 /// The bounded calls running now, by key. The value is (the call's number, whether its caller
-/// gave up on it). A key is in the map from its spawn until its thread returns.
+/// gave up on it). A key is in the map from its spawn until the call returns, and that is before
+/// its caller hears the answer.
 pub struct Pool {
     calls: std::sync::Mutex<std::collections::BTreeMap<String, (u64, bool)>>,
     next: std::sync::atomic::AtomicU64,
@@ -413,8 +415,12 @@ impl Pool {
         let spawned = std::thread::Builder::new()
             .name(name.to_string())
             .spawn(move || {
-                let _release = release;
                 let r = f();
+                // The key is free before the caller hears the answer: a caller that goes on to
+                // the next call for the same key (the ESP's remount read-write, then read-only)
+                // must not find its own finished call still in the pool. A panic in `f` drops
+                // `release` on the way out, as before.
+                drop(release);
                 let _ = tx.send(r); // the caller may have given up waiting
             });
         if let Err(e) = spawned {
@@ -572,6 +578,25 @@ mod tests {
             Bounded::Done(9),
             "the key is free again once its thread returned"
         );
+    }
+
+    /// The key of a call is free when its caller has the answer (the ESP's remount read-write and
+    /// then read-only, one right after the other, are two calls for one key). The thread used to
+    /// send the answer first and give the key back when it returned, so under load the caller's next
+    /// call found the finished one still in the pool and was refused with `Busy`: the ESP stayed
+    /// read-write, and four tests of `upgrade` failed in a full run. The race is a few instructions
+    /// wide, so the call is repeated; with the key given back first it can never be refused.
+    #[test]
+    fn the_next_call_for_a_key_is_never_refused_by_the_call_that_just_answered() {
+        let pool = Pool::new(MAX_STUCK);
+        for i in 0..5000u32 {
+            assert_eq!(
+                pool.run("esp", "esp", Duration::from_secs(5), move || i),
+                Bounded::Done(i),
+                "call {i}: refused by the call before it"
+            );
+        }
+        assert_eq!(pool.stuck(), 0);
     }
 
     /// The ways a call does not answer are told apart: a timeout, and a refusal because the stuck
