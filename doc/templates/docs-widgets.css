@@ -2,47 +2,9 @@
    the page follows the light and dark switch of the site without a rule of its own. */
 
 
-/* ---- toolbar: the style toggle ---- */
-.wg-toolbar {
-    position: sticky;
-    top: calc(var(--fl-nav-h, 64px) + 8px);
-    z-index: 5;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px 20px;
-    margin: 0 0 28px;
-    padding: 10px 14px;
-    background: var(--fl-sur);
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r);
-}
-.wg-style {
-    display: inline-flex;
-    gap: 0;
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r);
-    overflow: hidden;
-}
-.wg-style button {
-    appearance: none;
-    border: 0;
-    margin: 0;
-    padding: 6px 16px;
-    font: inherit;
-    font-size: 14px;
-    color: var(--fl-ink);
-    background: transparent;
-    cursor: pointer;
-}
-.wg-style button + button { border-left: 1px solid var(--fl-bd); }
-.wg-style button[aria-pressed="true"] {
-    background: var(--fl-acc);
-    color: var(--fl-on-acc);
-}
-.wg-toolbar button:focus-visible,
+/* ---- focus rings ---- */
+.wg-side select:focus-visible,
 .wg-card a:focus-visible,
-.wg-tabs button:focus-visible,
 .wg-copy:focus-visible,
 .wg-pre:focus-visible {
     outline: 2px solid var(--fl-acc);
@@ -65,7 +27,7 @@
     background: var(--fl-sur);
     border: 1px solid var(--fl-bd);
     border-radius: var(--fl-r);
-    scroll-margin-top: 140px;
+    scroll-margin-top: calc(var(--fl-nav-h, 64px) + 24px);
 }
 .wg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
 .wg-head h3 { margin: 0; font-size: 14.3px; line-height: 1.2; }
@@ -97,32 +59,9 @@
     :root:not([data-theme="light"]) .wg-sections[data-style="flat"] .wg-shot[data-look="flat-dark"] { display: block; }
 }
 
-/* ---- the code: a tab bar of languages, the code, a Copy button ---- */
+/* ---- the code and its Copy button. The language is picked in the sidebar with the picker of
+   the site. Its rules are in flora.css, and none are here. ---- */
 .wg-code { min-width: 0; }
-.wg-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px;
-    padding-bottom: 6px;
-}
-.wg-tabs button {
-    flex: 0 0 auto;
-    appearance: none;
-    margin: 0;
-    padding: 5px 10px;
-    font: inherit;
-    font-size: 13px;
-    color: var(--fl-ink);
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--fl-r);
-    cursor: pointer;
-}
-.wg-tabs button:hover { border-color: var(--fl-bd); }
-.wg-tabs button[aria-selected="true"] {
-    background: var(--fl-acc);
-    color: var(--fl-on-acc);
-}
 .wg-pane { position: relative; }
 .wg-card .wg-pre {
     margin: 0;
@@ -167,24 +106,34 @@
 
 
 @media (max-width: 640px) {
-    .wg-toolbar { position: static; }
     .wg-grid { grid-template-columns: minmax(0, 1fr); }
     .wg-card { padding: 14px 12px; }
 }
 
-/* ---- the groups and the list to jump to them ---- */
+/* ---- the sidebar: the theme dropdown, the language picker, the list of the groups ---- */
 .wg-layout {
     display: grid;
-    grid-template-columns: 210px minmax(0, 1fr);
+    grid-template-columns: 240px minmax(0, 1fr);
     gap: 28px;
     align-items: start;
 }
-.wg-nav {
+.wg-side {
     position: sticky;
-    top: calc(var(--fl-nav-h, 64px) + 84px);
-    max-height: calc(100vh - var(--fl-nav-h, 64px) - 104px);
+    top: calc(var(--fl-nav-h, 64px) + 16px);
+    max-height: calc(100vh - var(--fl-nav-h, 64px) - 32px);
     overflow-y: auto;
+    min-width: 0;
+    padding: 2px 4px 2px 2px;
 }
+.wg-side-label {
+    margin: 0 0 6px;
+    font-size: 13px;
+    line-height: 1.2;
+    color: var(--fl-ink);
+}
+/* the dropdown takes the width of the sidebar; its look is the one of the shared picker */
+.wg-theme select { flex: 1 1 100%; width: 100%; }
+.wg-nav { margin-top: 18px; }
 .wg-nav ul { list-style: none; margin: 0; padding: 0; }
 .wg-nav a {
     display: block;
@@ -195,28 +144,37 @@
 }
 .wg-nav a:hover { border-left-color: var(--fl-acc); }
 .wg-nav a:focus-visible { outline: 2px solid var(--fl-acc); outline-offset: 2px; }
-.wg-group { margin: 0 0 40px; scroll-margin-top: 140px; }
+.wg-group { margin: 0 0 40px; scroll-margin-top: calc(var(--fl-nav-h, 64px) + 24px); }
 .wg-group-title { margin: 0 0 16px; font-size: 26px; line-height: 1.2; }
 @media (max-width: 900px) {
     .wg-layout { grid-template-columns: minmax(0, 1fr); }
-    .wg-nav { position: static; max-height: none; }
+    .wg-side { position: static; max-height: none; overflow-y: visible; }
     .wg-nav ul { display: flex; flex-wrap: wrap; gap: 6px 14px; }
     .wg-nav a { border-left: 0; padding: 4px 0; text-decoration: underline; }
 }
 
-/* ---- the events ---- */
-.wg-event-group { margin: 28px 0 10px; font-size: 18px; line-height: 1.3; scroll-margin-top: 140px; }
-.wg-events { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--fl-bd); }
-.wg-events li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 14px;
-    padding: 8px 4px;
-    border-bottom: 1px solid var(--fl-bd);
+/* ---- the events: a bullet list, so it reads on a phone. The names are code spans and wrap. ---- */
+.wg-event-group {
+    margin: 28px 0 10px;
+    font-size: 18px;
+    line-height: 1.3;
+    scroll-margin-top: calc(var(--fl-nav-h, 64px) + 24px);
 }
-.wg-ev-name { min-width: 11em; font-size: 14px; }
-.wg-ev-scopes { min-width: 12em; font-size: 14px; display: inline-flex; flex-wrap: wrap; gap: 0 10px; }
-.wg-ev-doc { flex: 1 1 22em; font-size: 14px; color: var(--fl-ink); }
+.wg-events {
+    list-style: disc;
+    margin: 0;
+    padding: 0 0 0 1.4em;
+}
+.wg-events li {
+    margin: 0 0 8px;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--fl-ink);
+    overflow-wrap: anywhere;
+}
+.wg-events code {
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
 .wg-nav ul ul { margin: 0 0 6px 10px; }
 .wg-nav ul ul a { font-size: 13px; padding: 3px 10px; }

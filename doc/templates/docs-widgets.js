@@ -1,5 +1,6 @@
-/* The widgets page: the style toggle and the code of every card.
-   The language is the global one of the site (AzulLangPicker, localStorage "azul-lang"). */
+/* The widgets page: the theme dropdown, the language picker of the sidebar and the code of every
+   card. The picker is the shared one of the site, and the language is the global one
+   (AzulLangPicker, localStorage "azul-lang"). */
 (function () {
   'use strict';
   var root = document.getElementById('wg');
@@ -12,28 +13,26 @@
   var byId = {};
   langs.forEach(function (l) { byId[l.id] = l; });
 
-  /* ---- the style: Flora or flat ---- */
+  /* ---- the theme: Flora or flat ---- */
   var STYLE_KEY = 'azul-widget-style';
-  var styleButtons = Array.prototype.slice.call(document.querySelectorAll('.wg-style button'));
+  var themeSelect = document.getElementById('wg-theme');
   function setStyle(style, save) {
     root.setAttribute('data-style', style);
-    styleButtons.forEach(function (b) {
-      b.setAttribute('aria-pressed', b.getAttribute('data-style') === style ? 'true' : 'false');
-    });
+    if (themeSelect) themeSelect.value = style;
     if (save) {
       try { localStorage.setItem(STYLE_KEY, style); } catch (e) {}
     }
   }
   var stored = null;
   try { stored = localStorage.getItem(STYLE_KEY); } catch (e) {}
-  /* a link can pick the style: widgets?style=flat */
+  /* a link can pick the theme: widgets?style=flat */
   var linked = null;
   try { linked = new URLSearchParams(window.location.search).get('style'); } catch (e) {}
   var first = linked === 'flat' || linked === 'flora' ? linked : stored;
   setStyle(first === 'flat' || first === 'flora' ? first : 'flora', false);
-  styleButtons.forEach(function (b) {
-    b.addEventListener('click', function () { setStyle(b.getAttribute('data-style'), true); });
-  });
+  if (themeSelect) {
+    themeSelect.addEventListener('change', function () { setStyle(themeSelect.value, true); });
+  }
 
   var cards = Array.prototype.slice.call(root.querySelectorAll('.wg-card'));
 
@@ -51,6 +50,34 @@
       if (id) localStorage.setItem(FORMAT_KEY, id);
       else localStorage.removeItem(FORMAT_KEY);
     } catch (e) {}
+  }
+  /* The picker of the sidebar. Its language buttons are the shared ones (the inline onclick of
+     the site picks the language). XML and JSON have no data-lang: they are formats of this page. */
+  var picker = document.querySelector('.wg-lang');
+  var languageButtons = picker ? picker.querySelectorAll('button[data-lang]') : [];
+  var formatButtons = picker ? picker.querySelectorAll('button[data-format]') : [];
+  function syncPicker() {
+    Array.prototype.forEach.call(formatButtons, function (b) {
+      b.classList.toggle('active', b.getAttribute('data-format') === format);
+    });
+    if (format) {
+      Array.prototype.forEach.call(languageButtons, function (b) { b.classList.remove('active'); });
+    }
+  }
+  if (picker) {
+    /* capture phase: the format is cleared before the inline onclick of a language runs */
+    picker.addEventListener('click', function (ev) {
+      var b = ev.target.closest ? ev.target.closest('button') : null;
+      if (!b) return;
+      var chosenFormat = b.getAttribute('data-format');
+      if (chosenFormat) {
+        setFormat(chosenFormat);
+        syncPicker();
+        refresh();
+      } else if (format) {
+        setFormat(null);
+      }
+    }, true);
   }
   function normalize(id) {
     if (!id) return 'rust';
@@ -108,46 +135,7 @@
   function build(card) {
     var box = card.querySelector('.wg-code');
     var cls = card.getAttribute('data-class');
-    var tabs = el('div', 'wg-tabs lang-grid');
-    tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', 'Language of the ' + cls + ' code');
-    var buttons = [];
-    langs.forEach(function (l) {
-      var b = el('button', '', l.name);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.setAttribute('data-lang', l.id);
-      b.setAttribute('aria-selected', 'false');
-      b.tabIndex = -1;
-      if (!l.dom) b.title = l.name + ' code generation is not available yet';
-      b.addEventListener('click', function () {
-        if (FORMATS.indexOf(l.id) >= 0) {
-          setFormat(l.id);
-          refresh();
-          return;
-        }
-        var was = format;
-        setFormat(null);
-        if (typeof window.selectLanguage === 'function') window.selectLanguage(l.id);
-        if (was) refresh();
-      });
-      b.addEventListener('keydown', function (ev) {
-        var i = buttons.indexOf(b);
-        var next = -1;
-        if (ev.key === 'ArrowRight') next = (i + 1) % buttons.length;
-        else if (ev.key === 'ArrowLeft') next = (i + buttons.length - 1) % buttons.length;
-        else if (ev.key === 'Home') next = 0;
-        else if (ev.key === 'End') next = buttons.length - 1;
-        if (next < 0) return;
-        ev.preventDefault();
-        buttons[next].focus();
-        buttons[next].click();
-      });
-      buttons.push(b);
-      tabs.appendChild(b);
-    });
     var pane = el('div', 'wg-pane');
-    pane.setAttribute('role', 'tabpanel');
     var note = el('p', 'wg-note');
     note.hidden = true;
     var pre = el('pre', 'wg-pre');
@@ -163,9 +151,8 @@
     pane.appendChild(pre);
     pane.appendChild(button);
     box.textContent = '';
-    box.appendChild(tabs);
     box.appendChild(pane);
-    card._ui = { buttons: buttons, pane: pane, note: note, pre: pre, code: code, copy: button };
+    card._ui = { pane: pane, note: note, pre: pre, code: code, copy: button };
     return card._ui;
   }
 
@@ -173,12 +160,6 @@
     var ui = card._ui || build(card);
     var id = chosen();
     var shown = id || 'rust';
-    ui.buttons.forEach(function (b) {
-      var on = b.getAttribute('data-lang') === shown;
-      b.setAttribute('aria-selected', on ? 'true' : 'false');
-      b.tabIndex = on ? 0 : -1;
-      b.classList.toggle('active', on);
-    });
     var lang = byId[shown];
     ui.pane.setAttribute('aria-label', lang.name + ' code');
     ui.note.hidden = true;
@@ -238,7 +219,13 @@
   } else {
     cards.forEach(function (c) { visible.push(c); show(c); });
   }
-  if (window.AzulLangPicker) window.AzulLangPicker.onChange(refresh);
+  syncPicker();
+  if (window.AzulLangPicker) {
+    window.AzulLangPicker.onChange(function () {
+      syncPicker();
+      refresh();
+    });
+  }
   window.addEventListener('load', function () {
     if (window.Prism) refresh();
   });

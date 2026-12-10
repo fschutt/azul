@@ -3,8 +3,12 @@
 //!
 //! Nothing here is written by hand. A language whose printer does not print DOM construction
 //! says so instead of showing an empty box.
+//!
+//! The page shows what a reader copies: the function. The printers also write the banner, the
+//! imports and the scaffold of a file, because the same printers write the files that users
+//! build. Those files stay as they are; only the text of the page is cut down, here.
 
-use azul_css::codegen::{all_backends, ir::Module, CodegenBackend};
+use azul_css::codegen::{all_backends, ir::Module, lang::widget_part, CodegenBackend};
 
 use crate::docgen::SHIPPED_LANGUAGES;
 
@@ -19,6 +23,9 @@ pub struct Language {
     pub highlight: String,
     /// `false` if the printer does not print DOM construction.
     pub dom: bool,
+    /// `true` for XML and JSON: a format of the definition, not a language of the site. The
+    /// language of the site stays as it is while one of them shows.
+    pub format: bool,
     /// For a printer without DOM: the reason shown in its tab.
     pub note: String,
 }
@@ -67,6 +74,7 @@ pub fn languages() -> Vec<Language> {
             name: b.display_name().to_string(),
             highlight: highlight_id(b.lang()),
             dom: b.exports_dom(),
+            format: false,
             note: azul_core::codegen::dom_warning(b.as_ref()).unwrap_or_default(),
         })
         .collect()
@@ -83,14 +91,17 @@ fn limitation_of(code: &str) -> Option<String> {
     })
 }
 
-/// The snippet of `module` in the language of `backend`: the imports and the code, as the page
-/// shows it.
+/// The snippet of `module` in the language of `backend`, as the page shows and copies it: the
+/// widget part of the program, without banner, imports and file scaffold (see [`page_text`]).
 #[must_use]
 pub fn print(backend: &dyn CodegenBackend, module: &Module) -> Snippet {
     if !backend.exports_dom() {
         return Snippet::NoDom;
     }
-    snippet_of(backend.emit_module(module))
+    snippet_of(page_text(
+        backend.lang(),
+        widget_part(&backend.emit_program(module)),
+    ))
 }
 
 /// The program of `module` in the language of `backend`: what `print` gives, with the widget part
@@ -102,6 +113,117 @@ pub fn print_program(backend: &dyn CodegenBackend, module: &Module) -> Snippet {
         return Snippet::NoDom;
     }
     snippet_of(backend.emit_program(module))
+}
+
+/// How the printer of one language frames the widget part: lines of the part that are no code
+/// of the widget.
+struct Frame {
+    /// The language id of the printer.
+    lang: &'static str,
+    /// The lines at the top of the part that start with one of these (after the indentation)
+    /// are cut: the imports, the package or module line.
+    lead: &'static [&'static str],
+    /// A line that ends the frame at the top: it is cut with every line before it.
+    through: Option<&'static str>,
+    /// The lines at the bottom of the part that start with one of these are cut.
+    trail: &'static [&'static str],
+}
+
+/// The frame of every shipped language, as the printers write it. A printer that writes the
+/// frame outside the widget part (the banner and the imports of most languages sit before the
+/// begin marker) needs no entry for those lines.
+static FRAMES: &[Frame] = &[
+    Frame { lang: "c", lead: &["#include"], through: None, trail: &[] },
+    Frame { lang: "cpp", lead: &["#include", "#pragma"], through: None, trail: &[] },
+    Frame { lang: "rust", lead: &["#[allow(unused_imports)]", "use "], through: None, trail: &[] },
+    Frame { lang: "csharp", lead: &["using "], through: None, trail: &[] },
+    Frame { lang: "java", lead: &["import ", "package "], through: None, trail: &[] },
+    Frame { lang: "kotlin", lead: &["import ", "package "], through: None, trail: &[] },
+    Frame { lang: "scala", lead: &["import ", "package "], through: None, trail: &[] },
+    Frame {
+        lang: "lua",
+        lead: &["local azul = require", "local ffi = require", "local C = azul.C", "local M = {}"],
+        through: None,
+        trail: &[],
+    },
+    Frame { lang: "ruby", lead: &["require "], through: None, trail: &[] },
+    Frame {
+        lang: "node",
+        lead: &["'use strict'", "const azul = require", "const lib = azul.__lib"],
+        through: None,
+        trail: &["module.exports"],
+    },
+    Frame { lang: "ocaml", lead: &["open "], through: None, trail: &[] },
+    Frame {
+        lang: "zig",
+        lead: &["const std = @import", "const azul = @import", "const C = azul.C;"],
+        through: None,
+        trail: &[],
+    },
+    Frame { lang: "go", lead: &["package ", "import "], through: None, trail: &[] },
+    // the declaration of the unit comes before `implementation`, the function after it
+    Frame { lang: "pascal", lead: &[], through: Some("implementation"), trail: &[] },
+    // the `public ::` lines come before `contains`, the function after it
+    Frame { lang: "fortran", lead: &[], through: Some("contains"), trail: &[] },
+    Frame { lang: "haskell", lead: &["module ", "import "], through: None, trail: &[] },
+    Frame { lang: "python", lead: &["from azul import", "import azul"], through: None, trail: &[] },
+    Frame { lang: "d", lead: &["module ", "import "], through: None, trail: &[] },
+    Frame { lang: "crystal", lead: &["require "], through: None, trail: &[] },
+    Frame { lang: "swift", lead: &["import "], through: None, trail: &[] },
+];
+
+/// The banner the printers write on the first line.
+const BANNER: &str = "Generated by azul-css codegen";
+
+/// The text of the page for `part`, the widget part of a program in language `lang`: the
+/// function as a reader copies it. The banner, the imports and the package, module and export
+/// lines are cut, and so is the indentation of the scaffold the function sits in (a class, a
+/// module). The code of the function is as the printer wrote it.
+#[must_use]
+pub fn page_text(lang: &str, part: &str) -> String {
+    let frame = FRAMES.iter().find(|f| f.lang == lang);
+    let mut lines: Vec<&str> = part.lines().collect();
+    if let Some(end) = frame
+        .and_then(|f| f.through)
+        .and_then(|word| lines.iter().position(|l| l.trim() == word))
+    {
+        lines.drain(..=end);
+    }
+    let starts = |line: &str, words: &[&str]| {
+        let line = line.trim();
+        words.iter().any(|w| line.starts_with(w))
+    };
+    let lead = frame.map_or(&[][..], |f| f.lead);
+    let trail = frame.map_or(&[][..], |f| f.trail);
+    let mut top = 0;
+    while top < lines.len() {
+        let line = lines[top];
+        if line.trim().is_empty() || line.contains(BANNER) || starts(line, lead) {
+            top += 1;
+        } else if lang == "go" && line.trim() == "import (" {
+            // a block of imports ends with a line of its own
+            top += lines[top..].iter().position(|l| l.trim() == ")").map_or(1, |n| n + 1);
+        } else {
+            break;
+        }
+    }
+    let mut bottom = lines.len();
+    while bottom > top && (lines[bottom - 1].trim().is_empty() || starts(lines[bottom - 1], trail)) {
+        bottom -= 1;
+    }
+    let lines = &lines[top..bottom];
+    let indent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let mut out = String::new();
+    for line in lines {
+        out.push_str(line.get(indent..).unwrap_or(""));
+        out.push('\n');
+    }
+    out
 }
 
 fn snippet_of(code: String) -> Snippet {

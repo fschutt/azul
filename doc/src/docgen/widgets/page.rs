@@ -1,18 +1,23 @@
 //! The HTML of the widgets page.
 //!
-//! The page holds the cards with their pictures, grouped as `doc/widgets/groups.toml` says, and a
-//! list of the groups to jump to. The code of a card is not in the page: `docs-widgets.js` fetches `widgets/snippets/<Class>.json` when the card comes near the
-//! screen, so a page of 100 widgets in 30 languages stays small.
+//! The page holds the cards with their pictures, grouped as `doc/widgets/groups.toml` says. The
+//! sidebar holds the one theme dropdown, the one language picker (the shared `.tab-bar` of the
+//! site, plus the two formats of the definition) and the list of the groups to jump to. The code
+//! of a card is not in the page: `docs-widgets.js` fetches `widgets/snippets/<Class>.json` when
+//! the card comes near the screen, so a page of 100 widgets in 30 languages stays small.
 
 use std::fmt::Write as _;
 
 use super::{
-    events::Section,
+    events::{Bullet, Section},
     groups::{anchor, Group},
     render::Look,
     snippets::Language,
 };
-use crate::docgen::{azlin_page, get_language_picker_script, get_prism_script, AzlinPage, UI_PATH};
+use crate::docgen::{
+    azlin_page, get_language_picker_script, get_prism_script, language_button_html,
+    language_picker_html, AzlinPage, UI_PATH,
+};
 
 /// A picture of a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,11 +157,12 @@ fn languages_json(langs: &[Language]) -> String {
         }
         let _ = write!(
             out,
-            r#"{{"id":{},"name":{},"highlight":{},"dom":{}}}"#,
+            r#"{{"id":{},"name":{},"highlight":{},"dom":{},"format":{}}}"#,
             json_str(&l.id),
             json_str(&l.name),
             json_str(&l.highlight),
-            l.dom
+            l.dom,
+            l.format
         );
     }
     out.push(']');
@@ -181,9 +187,35 @@ fn json_str(s: &str) -> String {
     out
 }
 
-/// The "Wiring up" section: its entry in the list of groups, and its HTML. Every event is its
-/// name, a link to the API entry of each enum that has it, and the first sentence of its docs.
+/// One bullet of the "Wiring up" section: the names of its filters, each a link to its enum in
+/// the API reference, then the description they share.
+fn bullet_html(bullet: &Bullet, version: &str) -> String {
+    let names: Vec<String> = bullet
+        .names()
+        .into_iter()
+        .map(|(class, text)| {
+            format!(
+                "<a href=\"{UI_PATH}/api/{version}#st.{class}\"><code>{}</code></a>",
+                esc(&text)
+            )
+        })
+        .collect();
+    let doc = if bullet.doc.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", inline(&bullet.doc))
+    };
+    format!("              <li>{}{doc}</li>\n", names.join(", "))
+}
+
+/// The "Wiring up" section: its entry in the list of groups, and its HTML. Every bullet is the
+/// event filters that share a description, then the first sentence of their docs. A group
+/// without a bullet has no heading; with no group at all there is no section.
 fn events_html(sections: &[Section], version: &str) -> (String, String) {
+    let sections: Vec<&Section> = sections.iter().filter(|s| !s.bullets.is_empty()).collect();
+    if sections.is_empty() {
+        return (String::new(), String::new());
+    }
     let id = anchor("Wiring up");
     let mut nav = format!("          <li><a href=\"#{id}\">Wiring up</a>\n            <ul>\n");
     let mut body = format!(
@@ -201,33 +233,47 @@ fn events_html(sections: &[Section], version: &str) -> (String, String) {
             "            <h3 class=\"wg-event-group\" id=\"{sub}\">{}</h3>\n            <ul class=\"wg-events\">",
             esc(&s.title)
         );
-        for row in &s.rows {
-            let mut scopes = String::new();
-            for scope in &row.scopes {
-                let _ = write!(
-                    scopes,
-                    "<a href=\"{UI_PATH}/api/{version}#st.{}\">{}</a> ",
-                    scope.class,
-                    esc(&scope.label)
-                );
-            }
-            let doc = if row.doc.is_empty() {
-                String::new()
-            } else {
-                format!("<span class=\"wg-ev-doc\">{}</span>", inline(&row.doc))
-            };
-            let _ = writeln!(
-                body,
-                "              <li><code class=\"wg-ev-name\">{}</code> <span class=\"wg-ev-scopes\">{}</span>{doc}</li>",
-                esc(&row.name),
-                scopes.trim_end()
-            );
+        for bullet in &s.bullets {
+            body.push_str(&bullet_html(bullet, version));
         }
         body.push_str("            </ul>\n");
     }
     nav.push_str("            </ul>\n          </li>\n");
     body.push_str("          </section>\n");
     (nav, body)
+}
+
+/// The one language picker of the page: the shared `.tab-bar` of the site with its buttons (the
+/// same markup as on `ui.html`), then the formats. A format button has no `data-lang`: the
+/// language of the site stays as it is while XML or JSON shows.
+fn picker_html(langs: &[Language]) -> String {
+    let buttons: Vec<String> = langs
+        .iter()
+        .map(|l| {
+            if l.format {
+                format!(
+                    "<button type=\"button\" data-format=\"{}\">{}</button>",
+                    esc(&l.id),
+                    esc(&l.name)
+                )
+            } else {
+                language_button_html(&esc(&l.id), &esc(&l.name))
+            }
+        })
+        .collect();
+    language_picker_html(&buttons.join("\n    "), " wg-lang", "")
+}
+
+/// The one theme dropdown of the page, as wide as the sidebar. It is a `select` of the shared
+/// `.tab-bar`, so it looks like the other dropdown of the picker.
+fn theme_html() -> &'static str {
+    r#"<p class="wg-side-label"><label for="wg-theme">Theme</label></p>
+          <div class="tab-bar wg-theme">
+            <select id="wg-theme">
+              <option value="flora" selected>Flora</option>
+              <option value="flat">Flat</option>
+            </select>
+          </div>"#
 }
 
 /// The whole page.
@@ -279,17 +325,16 @@ pub fn page(
     </section>
     <section class="docs-body">
       <div class="container">
-        <div class="wg-toolbar">
-          <div class="wg-style" role="group" aria-label="Style">
-            <button type="button" data-style="flora" aria-pressed="true">Flora</button>
-            <button type="button" data-style="flat" aria-pressed="false">Flat</button>
-          </div>
-        </div>
         <div class="wg-layout">
+          <aside class="wg-side" aria-label="Theme, language and widget groups">
+          {theme}
+          <p class="wg-side-label">Language</p>
+          {picker}
           <nav class="wg-nav" aria-label="Widget groups">
             <ul>
 {nav}            </ul>
           </nav>
+          </aside>
           <div class="wg-sections" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
 {body}          </div>
         </div>
@@ -298,6 +343,8 @@ pub fn page(
     <script type="application/json" id="wg-langs">{langs_json}</script>
     <script>{js}</script>"##,
         langs_json = languages_json(langs),
+        theme = theme_html(),
+        picker = picker_html(langs),
     );
     azlin_page(
         &AzlinPage {

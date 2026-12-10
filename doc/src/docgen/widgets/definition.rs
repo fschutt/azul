@@ -27,6 +27,7 @@ pub fn languages() -> Vec<Language> {
             name: name.to_string(),
             highlight: highlight.to_string(),
             dom: true,
+            format: true,
             note: String::new(),
         })
         .collect()

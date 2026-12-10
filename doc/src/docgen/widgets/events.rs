@@ -6,6 +6,10 @@
 //! `doc/widgets/events.toml`: an entry is the name of a variant and stands for the variant of
 //! every enum that has it (`MouseDown` is a hover, a focus and a window event). A variant that is
 //! in no group, or in two, fails the build, so a new event has to be placed.
+//!
+//! The page prints a bullet list. A filter is `Enum::Variant` with its own description. Filters
+//! of one group that share a description are one bullet: the first in full, the next ones as
+//! `::Variant` while the enum stays the same.
 
 use std::path::{Path, PathBuf};
 
@@ -31,29 +35,73 @@ struct File {
 /// The enum of the events a callback can listen to.
 const ROOT: &str = "EventFilter";
 
-/// An enum that has a variant of the name.
+/// One event filter: a variant of an enum, with its own description.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Scope {
+pub struct Filter {
     /// The api.json class, `HoverEventFilter`.
     pub class: String,
-    /// The word on the link: `Hover`.
-    pub label: String,
-}
-
-/// One entry of the page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Row {
-    pub name: String,
-    pub scopes: Vec<Scope>,
+    /// The variant, `MouseOver`.
+    pub variant: String,
     /// The first sentence of the docs of the variant in api.json; empty if it has none.
     pub doc: String,
+}
+
+/// The filters of one group that say the same, as one bullet of the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bullet {
+    /// In the order of the group; never empty.
+    pub filters: Vec<Filter>,
+    /// The description they share; empty if they have none.
+    pub doc: String,
+}
+
+impl Bullet {
+    /// The name of each filter as the bullet prints it, with the class it links to: the first in
+    /// full (`EventFilter::Hover`), the next ones as `::Focus` while the class is the one before.
+    #[must_use]
+    pub fn names(&self) -> Vec<(&str, String)> {
+        let mut out = Vec::with_capacity(self.filters.len());
+        let mut before: Option<&str> = None;
+        for f in &self.filters {
+            let text = if before == Some(f.class.as_str()) {
+                format!("::{}", f.variant)
+            } else {
+                format!("{}::{}", f.class, f.variant)
+            };
+            out.push((f.class.as_str(), text));
+            before = Some(f.class.as_str());
+        }
+        out
+    }
 }
 
 /// One group of the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     pub title: String,
-    pub rows: Vec<Row>,
+    pub bullets: Vec<Bullet>,
+}
+
+/// One bullet for each distinct description, in the order of the first filter that has it. A
+/// filter without a description is a bullet of its own: nothing is said twice there.
+#[must_use]
+pub fn bullets(filters: Vec<Filter>) -> Vec<Bullet> {
+    let mut out: Vec<Bullet> = Vec::new();
+    for f in filters {
+        let shared = if f.doc.is_empty() {
+            None
+        } else {
+            out.iter().position(|b| b.doc == f.doc)
+        };
+        match shared {
+            Some(i) => out[i].filters.push(f),
+            None => out.push(Bullet {
+                doc: f.doc.clone(),
+                filters: vec![f],
+            }),
+        }
+    }
+    out
 }
 
 /// The list of the groups.
@@ -89,42 +137,28 @@ fn enums(version: &VersionData) -> Vec<String> {
     out
 }
 
-/// Every variant name of the enums, with the enums that have it and the docs of the first.
-fn variants(version: &VersionData) -> IndexMap<String, (Vec<Scope>, String)> {
-    let mut out: IndexMap<String, (Vec<Scope>, String)> = IndexMap::new();
+/// Every variant name of the enums, with the filter of each enum that has it, in the order of
+/// api.json.
+fn variants(version: &VersionData) -> IndexMap<String, Vec<Filter>> {
+    let mut out: IndexMap<String, Vec<Filter>> = IndexMap::new();
     for class_name in enums(version) {
         let Some((_, _, class)) = version.find_class(&class_name) else {
             continue;
         };
-        let label = if class_name == ROOT {
-            class_name.clone()
-        } else {
-            class_name
-                .strip_suffix("EventFilter")
-                .unwrap_or(&class_name)
-                .to_string()
-        };
         for variants in class.enum_fields.iter().flatten() {
             for (name, data) in variants {
-                let entry = out
-                    .entry(name.clone())
-                    .or_insert_with(|| (Vec::new(), String::new()));
-                entry.0.push(Scope {
+                out.entry(name.clone()).or_default().push(Filter {
                     class: class_name.clone(),
-                    label: label.clone(),
+                    variant: name.clone(),
+                    doc: data.doc.as_deref().map(first_sentence).unwrap_or_default(),
                 });
-                if entry.1.is_empty() {
-                    if let Some(doc) = &data.doc {
-                        entry.1 = first_sentence(doc);
-                    }
-                }
             }
         }
     }
     out
 }
 
-/// The sections of the page: the groups of `groups` with the variants of api.json in them.
+/// The sections of the page: the groups of `groups` with the filters of api.json in them.
 ///
 /// # Errors
 /// A variant is in no group or in two groups, or a group names a variant that does not exist.
@@ -168,17 +202,14 @@ pub fn sections(version: &VersionData, groups: &[EventGroup]) -> Result<Vec<Sect
         .iter()
         .map(|g| Section {
             title: g.title.clone(),
-            rows: g
-                .events
-                .iter()
-                .filter_map(|name| {
-                    all.get(name).map(|(scopes, doc)| Row {
-                        name: name.clone(),
-                        scopes: scopes.clone(),
-                        doc: doc.clone(),
-                    })
-                })
-                .collect(),
+            bullets: bullets(
+                g.events
+                    .iter()
+                    .filter_map(|name| all.get(name))
+                    .flatten()
+                    .cloned()
+                    .collect(),
+            ),
         })
         .collect())
 }
