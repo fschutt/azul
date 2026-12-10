@@ -43,6 +43,7 @@ use azul::{
         TimerCallbackReturn,
     },
     component::ComponentEventFilter,
+    css::WindowBackgroundMaterial,
     dom::{
         AccessibilityInfo, AccessibilityRole, AccessibilityState, DomId, DomNodeId, FocusTarget, NodeData, NodeType,
         ScrollIntoViewOptions, VirtualKeyCode,
@@ -333,7 +334,12 @@ fn popup<S: BarHost>(app: &RefAny, host: &S, ctx: Option<&Ctx<'_>>, found: Optio
         Dock::Foot => TransientAnchor::Top,
     };
     let base = if ctx.is_some() || found.is_some() { TransientWindowConfig::opened() } else { TransientWindowConfig::closed() };
-    let config = base.with_anchor(anchor).with_dismiss(TransientDismiss::OutsideOnly);
+    // The window is as wide as the bar and the panel is narrower. The panel paints its own background and its rounded corners.
+    // The rest of the window is clear, so the page shows beside the panel.
+    let config = base
+        .with_anchor(anchor)
+        .with_dismiss(TransientDismiss::OutsideOnly)
+        .with_material(WindowBackgroundMaterial::Transparent);
     let mut node = Dom::create_from_data(NodeData::create_node(NodeType::TransientWindow(config))).with_callback(
         EventFilter::Component(ComponentEventFilter::Dismissed),
         app.clone(),

@@ -577,11 +577,7 @@ strip = false
 alt = "A word typed in the bar lists the best results in a panel under it, while the folder stays open."
 data = "scripts/site_screens/samples"
 args = ["--home", "{data}/drive-home", "--open", "Home"]
-# The results are a popover: on a desktop it is a surface of its own that a picture of the window does not hold, on a phone display
-# it shows inside the window. The window of this app starts at the top edge (crop_top 48 cut the tabs of the ribbon in run 48400306480).
-preset = "pixel8"
-crop_top = 0
-crop_bottom = 24
+# The results are a popover. On a desktop it is a window of its own, and the picture of the window holds it over the page.
 steps = [
   { op = "click", selector = "#__azbar_input" },
   { op = "text_input", text = "garden" },
@@ -883,9 +879,8 @@ steps = [
 ]
 
 # ---------------------------------------------------------------------------------------------------
-# AzCalendar's Print page and its form for a new event are windows of their own on a desktop, and the picture of the main
-# window does not hold them. The two scenes put the window on a phone display first, which has one surface: both show
-# inside the window then.
+# AzCalendar's Print page and its form for a new event are windows of their own on a desktop. The picture of the main window
+# holds them over the page.
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzCalendar"
@@ -924,9 +919,6 @@ key = "print"
 strip = false
 alt = "The Print page of the File tab with a preview of a weekly agenda."
 args = ["--screen", "backstage-print"]
-preset = "pixel8"
-crop_top = 48
-crop_bottom = 58
 
 [[app.scene]]
 platform = "desktop"
@@ -934,12 +926,10 @@ name = "New event"
 key = "meeting"
 strip = false
 alt = "The small form for a new event over the week view, with a title and the button Add AzMeet link."
-preset = "pixel8"
-crop_top = 48
-crop_bottom = 24
+# The form is a window of its own on a desktop and holds the keyboard. A scenario step goes to the first window only, so the
+# title stays empty here.
 steps = [
   { op = "click", x = 810.0, y = 410.0 },
-  { op = "text_input", text = "Planning call" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
