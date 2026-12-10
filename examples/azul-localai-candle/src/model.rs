@@ -172,6 +172,11 @@ fn causal_mask(len: usize, past: usize, device: &Device) -> Result<Tensor> {
     Tensor::from_vec(data, (len, total), device)
 }
 
+/// The tensors [`Qwen3::layer_trace`] returns, in order.
+pub static LAYER_STAGES: [&str; 16] = [
+    "attn_norm", "q_proj", "k_proj", "v_proj", "q_norm", "k_norm", "ctx", "o_proj", "resid_attn", "ffn_norm", "gate", "up", "act", "ff", "down", "out",
+];
+
 impl Qwen3 {
     /// Loads a GGUF file from disk.
     ///
@@ -359,6 +364,75 @@ impl Qwen3 {
             x = self.layer(layer, &x, &cos, &sin, None, Some(mask))?;
         }
         rms_norm(&x, &self.out_norm, self.cfg.rms_eps).map(Some)
+    }
+
+    /// [`Self::forward_packed`] that keeps the state after the embedding, after every layer and after the final norm: `n_layer + 2`
+    /// tensors of `[1, len, n_embd]`, for the comparison with another implementation layer by layer (`parity_gen kev-trace`).
+    ///
+    /// # Errors
+    ///
+    /// The shapes do not agree, or a tensor operation failed.
+    pub fn forward_packed_trace(&self, ids: &[u32], positions: &[usize], mask: &Tensor) -> Result<Vec<Tensor>> {
+        if ids.is_empty() || ids.len() != positions.len() {
+            candle_core::bail!("{} tokens and {} positions", ids.len(), positions.len());
+        }
+        let (cos, sin) = self.rope_tables(positions)?;
+        let mut x = self.embed_ids(ids)?;
+        let mut stages = Vec::with_capacity(self.layers.len() + 2);
+        stages.push(x.clone());
+        for layer in &self.layers {
+            x = self.layer(layer, &x, &cos, &sin, None, Some(mask))?;
+            stages.push(x.clone());
+        }
+        stages.push(rms_norm(&x, &self.out_norm, self.cfg.rms_eps)?);
+        Ok(stages)
+    }
+
+    /// The steps inside one layer, for the comparison with another implementation (`parity_gen kev-trace-layer`): the layer `index`
+    /// reads `x` (`[1, len, n_embd]`, the state before it) with the packed form of [`Self::forward_packed`], and every tensor of
+    /// [`LAYER_STAGES`] is returned in that order. The shapes are the ones of Hugging Face (`[1, len, heads, head_dim]` for the
+    /// normalised queries and keys), so the two can be laid side by side.
+    ///
+    /// # Errors
+    ///
+    /// There is no such layer, the shapes do not agree, or a tensor operation failed.
+    pub fn layer_trace(&self, index: usize, x: &Tensor, positions: &[usize], mask: &Tensor) -> Result<Vec<Tensor>> {
+        let Some(layer) = self.layers.get(index) else { candle_core::bail!("the model has {} layers, not {index}", self.layers.len()) };
+        let c = &self.cfg;
+        let (_, len, _) = x.dims3()?;
+        if positions.len() != len {
+            candle_core::bail!("{} tokens and {} positions", len, positions.len());
+        }
+        let (cos, sin) = self.rope_tables(positions)?;
+        let h = rms_norm(x, &layer.attn_norm, c.rms_eps)?;
+        let q_raw = layer.q.forward(&h)?;
+        let k_raw = layer.k.forward(&h)?;
+        let v_raw = layer.v.forward(&h)?;
+        let q = q_raw.reshape((1, len, c.n_head, c.head_dim))?.transpose(1, 2)?.contiguous()?;
+        let k = k_raw.reshape((1, len, c.n_kv_head, c.head_dim))?.transpose(1, 2)?.contiguous()?;
+        let v = v_raw.reshape((1, len, c.n_kv_head, c.head_dim))?.transpose(1, 2)?.contiguous()?;
+        let q = rms_norm(&q, &layer.q_norm, c.rms_eps)?;
+        let k = rms_norm(&k, &layer.k_norm, c.rms_eps)?;
+        let (q_norm, k_norm) = (q.transpose(1, 2)?.contiguous()?, k.transpose(1, 2)?.contiguous()?);
+        let q = rope(&q, &cos, &sin)?;
+        let k = rope(&k, &cos, &sin)?;
+        let rep = c.n_head / c.n_kv_head;
+        let q = q.reshape((1, c.n_kv_head, rep * len, c.head_dim))?;
+        let scores = (q.matmul(&k.transpose(2, 3)?)? * (1.0 / (c.head_dim as f64).sqrt()))?;
+        let scores = scores.reshape((1, c.n_kv_head, rep, len, len))?.broadcast_add(mask)?.reshape((1, c.n_kv_head, rep * len, len))?;
+        let probs = softmax_last_dim(&scores.contiguous()?)?;
+        let ctx = probs.matmul(&v)?;
+        let ctx = ctx.reshape((1, c.n_head, len, c.head_dim))?.transpose(1, 2)?.reshape((1, len, c.n_head * c.head_dim))?;
+        let attn_out = layer.o.forward(&ctx)?;
+        let resid = (x + &attn_out)?;
+        let h2 = rms_norm(&resid, &layer.ffn_norm, c.rms_eps)?;
+        let gate = layer.gate.forward(&h2)?;
+        let up = layer.up.forward(&h2)?;
+        let act = silu(&gate)?;
+        let ff = (&act * &up)?;
+        let down = layer.down.forward(&ff)?;
+        let out = (&resid + &down)?;
+        Ok(vec![h, q_raw, k_raw, v_raw, q_norm, k_norm, ctx, attn_out, resid, h2, gate, up, act, ff, down, out])
     }
 
     /// The scores of every token of the vocabulary for the token after the last one of `hidden` (`[1, len, n_embd]`).

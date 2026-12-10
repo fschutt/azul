@@ -1,7 +1,7 @@
 use candle_core::Tensor;
 
 use crate::{
-    model::{block_causal_mask, causal_mask_for_tests, Config, KvCache, Qwen3},
+    model::{block_causal_mask, causal_mask_for_tests, Config, KvCache, Qwen3, LAYER_STAGES},
     testmodel::{tiny_gguf, tiny_model, HEAD_DIM, N_EMBD, N_HEAD, N_KV, N_LAYER, VOCAB},
 };
 
@@ -150,4 +150,40 @@ fn the_mask_lets_a_token_see_the_state_and_its_own_segment_only() {
     assert!(sees(2, 0) && sees(2, 1) && sees(2, 2) && !sees(2, 3));
     assert!(sees(3, 2) && sees(3, 3) && sees(3, 0));
     assert!(sees(4, 0) && sees(4, 1) && !sees(4, 2) && !sees(4, 3) && sees(4, 4));
+}
+
+#[test]
+fn the_trace_keeps_every_stage_and_ends_with_the_packed_result() {
+    let m = tiny_model(5);
+    let tokens = ids(12, 2);
+    let positions: Vec<usize> = (0..12).collect();
+    let mask = causal_mask_for_tests(12, 0, m.device()).unwrap();
+    let stages = m.forward_packed_trace(&tokens, &positions, &mask).unwrap();
+    assert_eq!(stages.len(), N_LAYER + 2);
+    assert!(stages.iter().all(|s| s.dims() == [1, 12, N_EMBD]));
+    let packed: Vec<f32> = m.forward_packed(&tokens, &positions, &mask).unwrap().flatten_all().unwrap().to_vec1().unwrap();
+    let last: Vec<f32> = stages[N_LAYER + 1].flatten_all().unwrap().to_vec1().unwrap();
+    assert_eq!(packed, last);
+    let first: Vec<f32> = stages[0].flatten_all().unwrap().to_vec1().unwrap();
+    assert_ne!(first, last);
+    assert!(m.forward_packed_trace(&tokens, &positions[..3], &mask).is_err());
+}
+
+#[test]
+fn the_steps_of_a_layer_end_with_the_output_of_that_layer() {
+    let m = tiny_model(6);
+    let tokens = ids(10, 7);
+    let positions: Vec<usize> = (0..10).collect();
+    let mask = block_causal_mask(&[0, 0, 0, 0, 1, 1, 1, 2, 2, 2], m.device()).unwrap();
+    let stages = m.forward_packed_trace(&tokens, &positions, &mask).unwrap();
+    for layer in 0..N_LAYER {
+        let steps = m.layer_trace(layer, &stages[layer], &positions, &mask).unwrap();
+        assert_eq!(steps.len(), LAYER_STAGES.len());
+        let out: Vec<f32> = steps[LAYER_STAGES.len() - 1].flatten_all().unwrap().to_vec1().unwrap();
+        let expected: Vec<f32> = stages[layer + 1].flatten_all().unwrap().to_vec1().unwrap();
+        assert!(max_diff(&out, &expected) < 1e-5, "layer {layer}");
+    }
+    assert_eq!(LAYER_STAGES[LAYER_STAGES.len() - 1], "out");
+    assert!(m.layer_trace(N_LAYER, &stages[0], &positions, &mask).is_err());
+    assert!(m.layer_trace(0, &stages[0], &positions[..4], &mask).is_err());
 }

@@ -10,6 +10,11 @@
 //! * `parity_gen kev <kev.gguf> <ref.json> <out.json> <tokenizer.json>`: the scores of Kev at the option ends of every sequence of
 //!   `ref.json` (`{"prompts": [{"name", "state", "questions", "ids", "groups"}]}`); it also lays each sequence out itself and says
 //!   whether its ids and groups are the reference's.
+//! * `parity_gen kev-trace <kev.gguf> <ref.json> <prompt index> <out.bin> <tokenizer.json>`: the hidden states after the embedding, after
+//!   every layer and after the final norm for one sequence of `ref.json`, as little-endian f32 `[stages, tokens, n_embd]`
+//!   (`py/kev_layers.py` compares them with the same stages of Hugging Face, layer by layer).
+//! * `parity_gen kev-trace-layer <kev.gguf> <ref.json> <prompt index> <layer> <out.bin> <tokenizer.json>`: the steps inside one layer
+//!   (`azul_localai_candle::model::LAYER_STAGES`) as little-endian f32, each flattened, one after the other.
 //! * `parity_gen kev-mail <kev.gguf> <tokenizer.json> <mails.jsonl> <rules.json> <out.json> [limit]`: the chance of "yes" of every
 //!   rule for every mail, through the `Classifier`, for the AUC per rule.
 //! * `parity_gen kev-speed <kev.gguf> <tokenizer.json> <mails.jsonl> <rules.json> <mails> <repeat>`: load time, memory and the time
@@ -24,8 +29,8 @@ use azul_localai::{
 };
 use azul_localai_candle::{
     generator::{CandleGenerator, GeneratorConfig},
-    kev_model::CandleKev,
-    model::{KvCache, Qwen3, PREFILL_CHUNK},
+    kev_model::{layout_of, CandleKev},
+    model::{block_causal_mask, KvCache, Qwen3, LAYER_STAGES, PREFILL_CHUNK},
     pack::{pack, Scheme},
 };
 use serde::Deserialize;
@@ -247,6 +252,49 @@ fn kev_scores(args: &[String]) -> Result<(), String> {
     std::fs::write(out, report.to_string()).map_err(|e| e.to_string())
 }
 
+fn kev_trace(args: &[String]) -> Result<(), String> {
+    let [model, reference, index, out, tokenizer] = &args[..5] else { return Err("kev-trace needs 5 arguments".to_string()) };
+    let reference: KevRef = read_json(reference)?;
+    let index: usize = index.parse().map_err(|_| "the prompt index is a number".to_string())?;
+    let p = reference.prompts.get(index).ok_or("the prompt index is outside the reference")?;
+    let c = CandleKev::load(Path::new(model), Path::new(tokenizer), "trace").map_err(|e| format!("{e:?}"))?;
+    let layout = layout_of(&p.ids, &c.model().delimiters());
+    let backbone = c.model().backbone();
+    let mask = block_causal_mask(&layout.segments, backbone.device()).map_err(|e| e.to_string())?;
+    let stages = backbone.forward_packed_trace(&p.ids, &layout.positions, &mask).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    for stage in &stages {
+        let values: Vec<f32> = stage.flatten_all().and_then(|t| t.to_vec1()).map_err(|e| e.to_string())?;
+        bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    std::fs::write(out, bytes).map_err(|e| e.to_string())?;
+    println!("{}", serde_json::json!({"trace": out, "prompt": p.name, "stages": stages.len(), "tokens": p.ids.len(), "n_embd": backbone.config().n_embd}));
+    Ok(())
+}
+
+fn kev_trace_layer(args: &[String]) -> Result<(), String> {
+    let [model, reference, index, layer, out, tokenizer] = &args[..6] else { return Err("kev-trace-layer needs 6 arguments".to_string()) };
+    let reference: KevRef = read_json(reference)?;
+    let index: usize = index.parse().map_err(|_| "the prompt index is a number".to_string())?;
+    let layer: usize = layer.parse().map_err(|_| "the layer is a number".to_string())?;
+    let p = reference.prompts.get(index).ok_or("the prompt index is outside the reference")?;
+    let c = CandleKev::load(Path::new(model), Path::new(tokenizer), "trace").map_err(|e| format!("{e:?}"))?;
+    let layout = layout_of(&p.ids, &c.model().delimiters());
+    let backbone = c.model().backbone();
+    let mask = block_causal_mask(&layout.segments, backbone.device()).map_err(|e| e.to_string())?;
+    let stages = backbone.forward_packed_trace(&p.ids, &layout.positions, &mask).map_err(|e| e.to_string())?;
+    let input = stages.get(layer).ok_or("the layer is outside the model")?;
+    let steps = backbone.layer_trace(layer, input, &layout.positions, &mask).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    for step in &steps {
+        let values: Vec<f32> = step.flatten_all().and_then(|t| t.to_vec1()).map_err(|e| e.to_string())?;
+        bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    std::fs::write(out, bytes).map_err(|e| e.to_string())?;
+    println!("{}", serde_json::json!({"trace": out, "prompt": p.name, "layer": layer, "stages": LAYER_STAGES, "tokens": p.ids.len()}));
+    Ok(())
+}
+
 fn kev_mail(args: &[String]) -> Result<(), String> {
     let [model, tokenizer, mails, rules, out] = &args[..5] else { return Err("kev-mail needs 5 arguments".to_string()) };
     let limit: usize = args.get(5).map_or(Ok(0), |l| l.parse()).map_err(|e| format!("{e}"))?;
@@ -312,9 +360,11 @@ fn main() {
         Some("forced") if args.len() >= 6 => forced(&args[1..]),
         Some("kev-pack") if args.len() >= 4 => kev_pack(&args[1..]),
         Some("kev") if args.len() >= 5 => kev_scores(&args[1..]),
+        Some("kev-trace") if args.len() >= 6 => kev_trace(&args[1..]),
+        Some("kev-trace-layer") if args.len() >= 7 => kev_trace_layer(&args[1..]),
         Some("kev-mail") if args.len() >= 6 => kev_mail(&args[1..]),
         Some("kev-speed") if args.len() >= 7 => kev_speed(&args[1..]),
-        _ => Err("usage: parity_gen parity|forced|speed|kev-pack|kev|kev-mail|kev-speed ... (see the top of the file)".to_string()),
+        _ => Err("usage: parity_gen parity|forced|speed|kev-pack|kev|kev-trace|kev-trace-layer|kev-mail|kev-speed ... (see the top of the file)".to_string()),
     };
     if let Err(e) = result {
         eprintln!("parity_gen: {e}");
