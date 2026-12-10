@@ -282,6 +282,7 @@ fn a_registry_that_does_not_name_the_seller_is_told_as_your_registrar() {
 
 #[test]
 fn the_expiry_of_a_receipt_stands_in_for_a_registry_that_does_not_say() {
+    let _words = crate::l10n::in_english();
     let mut ws = window("test-expiry-receipt");
     let limits = ws.limits.clone();
     assert!(ws.workspace.add_domain("fresh-start.com", &limits).is_ok());

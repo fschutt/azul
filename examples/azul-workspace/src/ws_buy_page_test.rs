@@ -243,3 +243,9 @@ fn the_limits_card_has_two_fields_and_a_save_button_on_every_state_of_the_start(
         assert_ids(&dom, &["workspace-buy-limits", "workspace-buy-limit-one", "workspace-buy-limit-day", "workspace-buy-limits-save"], &[], name);
     }
 }
+
+#[test]
+fn the_title_of_the_offer_says_which_name_is_on_offer() {
+    let _words = crate::l10n::in_english();
+    assert_eq!(offer_title("fresh-start.com"), "Buy fresh-start.com");
+}

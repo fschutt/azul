@@ -132,6 +132,11 @@ fn limits_card(ws: &Ws, app: &RefAny) -> Dom {
     )
 }
 
+/// The title of the offer: it says which name is on offer.
+fn offer_title(name: &str) -> String {
+    t_args("azworkspace-buy-title", &[("name", Arg::from(name))])
+}
+
 /// "Buy it here": who sells the name, the key of the seller, and the price the seller gives. For a
 /// name that looks free. The seller has the last word.
 pub(crate) fn offer(m: &Manager, app: &RefAny, name: &str) -> Vec<Dom> {
@@ -141,7 +146,7 @@ pub(crate) fn offer(m: &Manager, app: &RefAny, name: &str) -> Vec<Dom> {
         .iter()
         .map(|each| toggle(app, each.name(), &format!("workspace-buy-seller-{}", each.id()), BuyAct::Seller(*each), *each == seller))
         .collect();
-    let mut inside = vec![heading(&t("azworkspace-buy-title")), muted(&t_args("azworkspace-buy-lead", &[("name", Arg::from(name))])), controls(toggles)];
+    let mut inside = vec![heading(&offer_title(name)), muted(&t_args("azworkspace-buy-lead", &[("name", Arg::from(name))])), controls(toggles)];
     inside.extend(key_part(ws, app, seller, name));
     if let Some((quoted, quote)) = &ws.buy.quote {
         if *quoted == seller && quote.name == name {
