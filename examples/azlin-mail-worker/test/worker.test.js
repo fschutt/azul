@@ -3,7 +3,14 @@ import { test } from "node:test";
 
 import { bytesToHex, openDrop } from "../src/azd1.js";
 import { amzDate, objectName } from "../src/mailname.js";
-import worker, { deliver, dropKey, folderOf, MAX_MESSAGE_BYTES } from "../src/worker.js";
+import worker, {
+  deliver,
+  dropKey,
+  folderOf,
+  MAX_HYBRID_MESSAGE_BYTES,
+  MAX_MESSAGE_BYTES,
+  messageLimit,
+} from "../src/worker.js";
 
 const encoder = new TextEncoder();
 const NOW = Date.UTC(2026, 9, 10, 8, 0, 0);
@@ -260,4 +267,29 @@ test("a Worker without the suite 5 module fails closed for a hybrid drive and se
     /the suite 5 module is missing/,
   );
   assert.equal(puts.length, 0);
+});
+
+test("a hybrid drive's Worker takes less than Email Routing does, and the limit can be set", async () => {
+  assert.equal(messageLimit({}), MAX_MESSAGE_BYTES);
+  assert.equal(messageLimit({ AZLIN_DROP_PUBLIC_KEY: "11".repeat(32) }), MAX_MESSAGE_BYTES);
+  assert.equal(messageLimit({ AZLIN_DROP_PUBLIC_KEY: RECORD }), MAX_HYBRID_MESSAGE_BYTES);
+  assert.ok(MAX_HYBRID_MESSAGE_BYTES < MAX_MESSAGE_BYTES);
+  assert.equal(messageLimit({ AZLIN_DROP_PUBLIC_KEY: RECORD, AZLIN_MAX_MESSAGE_BYTES: " 4096 " }), 4096);
+  assert.equal(
+    messageLimit({ AZLIN_MAX_MESSAGE_BYTES: String(MAX_MESSAGE_BYTES * 4) }),
+    MAX_MESSAGE_BYTES,
+    "never over what Email Routing takes",
+  );
+  for (const bad of ["0", "-5", "1.5", "ten", "1e3", "0x10"]) {
+    assert.throws(() => messageLimit({ AZLIN_MAX_MESSAGE_BYTES: bad }), /whole number of bytes/, bad);
+  }
+  let rejected = null;
+  const message = {
+    rawSize: MAX_HYBRID_MESSAGE_BYTES + 1,
+    setReject: (why) => {
+      rejected = why;
+    },
+  };
+  await worker.email(message, { ...S3, AZLIN_DROP_PUBLIC_KEY: RECORD });
+  assert.equal(rejected, "Message too large");
 });

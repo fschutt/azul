@@ -20,6 +20,9 @@ AZLIN_DRIVE_ID = "your-drive-id"
 # key below, the Worker refuses to file any mail unless this says "yes", in so many words. Mail
 # then lands as plain .eml objects in the bucket, which its operator can read.
 # AZLIN_PLAIN_DRIVE = "yes"
+# The most bytes of one message this Worker files. Left out: 25 MiB (what Email Routing takes), or
+# 10 MiB for a drive with a hybrid drop key, whose sealing holds the message in memory three times.
+# AZLIN_MAX_MESSAGE_BYTES = "10485760"
 
 # Secrets (never in this file):
 #   S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY   the drive's write credentials for incoming mail

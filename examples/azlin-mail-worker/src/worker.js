@@ -29,6 +29,15 @@ import { putObject } from "./s3.js";
 /** Cloudflare Email Routing takes messages up to 25 MiB. */
 export const MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
 
+/**
+ * The most a Worker seals for a drive with a hybrid drop key: 10 MiB. The module holds the
+ * plaintext and the sealed file in its memory beside the message, and a Worker has 128 MB in all
+ * (README: "Limits of suite 5"). A bigger message is refused with a reason instead of failing the
+ * Worker with no word. `AZLIN_MAX_MESSAGE_BYTES` in `wrangler.toml` changes it, up to the 25 MiB
+ * that Email Routing takes.
+ */
+export const MAX_HYBRID_MESSAGE_BYTES = 10 * 1024 * 1024;
+
 /** The folder of a message: Spam when an upstream filter flagged it, else Inbox. */
 export function folderOf(headers) {
   const flag = (headers.get("x-spam-flag") || "").trim().toUpperCase();
@@ -69,6 +78,26 @@ export function dropKey(env) {
     throw new Error("AZLIN_DRIVE_ID is missing (an encrypted drive's drops name their drive)");
   }
   return { suite: 1, key: hexToBytes(text) };
+}
+
+/**
+ * The most bytes of one message this Worker files: [`MAX_MESSAGE_BYTES`], or
+ * [`MAX_HYBRID_MESSAGE_BYTES`] for a drive with a hybrid drop key, or the number in
+ * `AZLIN_MAX_MESSAGE_BYTES` (never over [`MAX_MESSAGE_BYTES`]). A value that is not a whole
+ * number of at least 1 throws: the delivery fails and nothing is filed.
+ */
+export function messageLimit(env) {
+  const text = String(env.AZLIN_MAX_MESSAGE_BYTES ?? "").trim();
+  if (text !== "") {
+    const wanted = Number(text);
+    if (!/^[0-9]+$/.test(text) || !Number.isSafeInteger(wanted) || wanted < 1) {
+      throw new Error("AZLIN_MAX_MESSAGE_BYTES is not a whole number of bytes (1 or more)");
+    }
+    return Math.min(wanted, MAX_MESSAGE_BYTES);
+  }
+  // Only the shape of the variable is read here; `dropKey` checks the key when the message is filed.
+  const hybrid = String(env.AZLIN_DROP_PUBLIC_KEY ?? "").trim().startsWith("{");
+  return hybrid ? MAX_HYBRID_MESSAGE_BYTES : MAX_MESSAGE_BYTES;
 }
 
 /**
@@ -121,7 +150,7 @@ export async function deliver({ raw, headers, env, dropWasm, now = Date.now(), f
 export function handler({ dropWasm } = {}) {
   return {
     async email(message, env) {
-      if (message.rawSize > MAX_MESSAGE_BYTES) {
+      if (message.rawSize > messageLimit(env)) {
         message.setReject("Message too large");
         return;
       }

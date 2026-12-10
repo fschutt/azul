@@ -59,9 +59,25 @@ the module must give the bytes of its sealed file from its three random draws.
 
 ## Limits of suite 5
 
-- The module is about as fast as the Rust code is in WebAssembly. A Worker on the free plan has
-  10 ms of CPU time per message; sealing is fast for a mail of ordinary size and slower for a
-  big one (the cipher runs over every byte). A drive whose mail is big needs the paid plan.
-- A new module instance is made for each message, and its memory is freed with it. A message
-  of 25 MiB (the most Email Routing takes) is held three times at once (the message, the
-  plaintext in the module's memory, the sealed file).
+Measured on the CI runner (Node 22) with the module `build-wasm.sh` makes:
+
+| what | measured |
+|---|---|
+| the module | 350,727 bytes, 151,380 gzipped; imports nothing |
+| sealing a message of 2 KB | 0.8 ms |
+| 100 KB | 1.4 ms |
+| 1 MB | 6.2 ms |
+| 10 MB | 54 ms |
+| 25 MB | 134 ms |
+| the memory of Node at 10 MB / 25 MB | 122 MiB / 218 MiB, of which about 55 MiB is Node's own |
+
+- The module fits the script size of a Worker (3 MB compressed on the free plan, 10 MB on the
+  paid one). A Worker on the free plan has 10 ms of CPU time per message: a message of up to
+  about 1 MB seals inside it, with the rest of the Worker's work (the upload) on top. A drive
+  whose mail is bigger needs the paid plan.
+- A Worker has 128 MB of memory. The message is held in the Worker, in the module's memory as
+  the plaintext, and as the sealed file, so a message of 25 MiB does not fit. A Worker with a
+  hybrid drop key refuses a message over 10 MiB (`Message too large`; the sending server tells
+  its user). `AZLIN_MAX_MESSAGE_BYTES` in `wrangler.toml` changes the limit, up to the 25 MiB
+  that Email Routing takes.
+- A new module instance is made for each message, and its memory is freed with it.
