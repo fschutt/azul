@@ -1079,6 +1079,59 @@ impl World {
         }
     }
 
+    // ---------------------------------------------------------------------------------------
+    // What a step could do now (the generator reads these; a step that cannot apply is not drawn)
+    // ---------------------------------------------------------------------------------------
+
+    /// Whether a message is due now and not held by a partition.
+    pub(crate) fn can_deliver(&self) -> bool {
+        self.net
+            .next_deliverable()
+            .is_some_and(|at| at <= self.clocks.global())
+    }
+
+    /// Whether the leader is running and its disk is sound enough to work.
+    pub(crate) fn leader_works(&self) -> bool {
+        self.leader.up && !self.leader.faulted
+    }
+
+    /// Whether an off-site copy may be taken. A copy taken while a restore is open would be the
+    /// state the restore is replacing.
+    pub(crate) fn can_offsite(&self) -> bool {
+        self.leader_works() && !self.leader.restoring
+    }
+
+    /// Whether a restore may begin: a copy exists, none is open, and the counter has room.
+    pub(crate) fn can_restore(&self) -> bool {
+        self.ledger.restores < MAX_RESTORES
+            && !self.leader.offsite.is_empty()
+            && !self.leader.restoring
+    }
+
+    /// The nodes that are up and hold a record that is written but not yet durable: a crash of
+    /// one of them can keep a record that was being written, and tear it.
+    pub(crate) fn unsynced_nodes(&self) -> Vec<usize> {
+        let mut nodes = Vec::new();
+        if self.leader.up && self.leader.wal.len() > self.leader.wal.synced_len() {
+            nodes.push(0);
+        }
+        for dev in &self.devices {
+            if dev.up && dev.wal.len() > dev.wal.synced_len() {
+                nodes.push(dev.node);
+            }
+        }
+        nodes
+    }
+
+    /// The devices that are up and hold an entry to send again.
+    pub(crate) fn resend_devices(&self) -> Vec<usize> {
+        self.devices
+            .iter()
+            .filter(|d| d.up && d.resend.iter().any(|i| !d.resent.contains(&i.original)))
+            .map(|d| d.idx)
+            .collect()
+    }
+
     fn do_deliver(&mut self, n: u8) -> bool {
         let mut any = false;
         for _ in 0..n.max(1) {
@@ -1208,7 +1261,7 @@ impl World {
     }
 
     fn do_checkpoint(&mut self, chain: u8) -> bool {
-        if !self.leader.up || self.leader.faulted {
+        if !self.leader_works() {
             return false;
         }
         let ids: Vec<ChainId> = self.chains.iter().map(|c| c.id).collect();
@@ -1221,8 +1274,7 @@ impl World {
     }
 
     fn do_offsite(&mut self) -> bool {
-        // A copy taken while a restore is open would be the state the restore is replacing.
-        if !self.leader.up || self.leader.faulted || self.leader.restoring {
+        if !self.can_offsite() {
             return false;
         }
         let job = Job::new(JobKind::LOffsite, 0);
@@ -1230,10 +1282,7 @@ impl World {
     }
 
     fn do_disaster(&mut self, copy: u8, sig: SigChoice, announce: bool) -> bool {
-        if self.ledger.restores >= MAX_RESTORES || self.leader.offsite.is_empty() {
-            return false;
-        }
-        if self.leader.restoring {
+        if !self.can_restore() {
             return false;
         }
         if !self.leader.up {

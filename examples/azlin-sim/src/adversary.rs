@@ -431,6 +431,12 @@ pub(crate) fn attack(w: &mut World, kind: AttackKind, dev: u8, chain: u8) -> boo
     let Some(chain_id) = w.chain_of(di, chain) else {
         return false;
     };
+    // The stale head is shown to a device that a peer is ahead of: the step names where to start
+    // looking, the world says which device that is.
+    let (di, chain_id) = match kind {
+        AttackKind::StaleHeadToOne => behind_a_peer(w, di).unwrap_or((di, chain_id)),
+        _ => (di, chain_id),
+    };
     if !w.devices.get(di).is_some_and(|d| d.up) {
         return false;
     }
@@ -459,6 +465,34 @@ pub(crate) fn attack(w: &mut World, kind: AttackKind, dev: u8, chain: u8) -> boo
         expectation: result.expectation,
     });
     true
+}
+
+/// The first device, from `first` on, that is up and pins a chain of its account lower than a
+/// peer of the account does, with the chain. The peer is up and not cut off from it.
+fn behind_a_peer(w: &World, first: usize) -> Option<(usize, azlin_chain::ChainId)> {
+    let count = w.devices.len();
+    for offset in 0..count {
+        let di = first.saturating_add(offset) % count;
+        let Some(dev) = w.devices.get(di).filter(|d| d.up) else {
+            continue;
+        };
+        for chain in w.account_chain_ids(dev.account) {
+            let Some(mine) = dev.pin.head(&chain).map(|h| h.seq) else {
+                continue;
+            };
+            let peer_ahead = w.devices.iter().any(|p| {
+                p.idx != di
+                    && p.up
+                    && p.account == dev.account
+                    && !w.net.is_cut(p.node, di + 1)
+                    && p.pin.head(&chain).is_some_and(|h| h.seq > mine)
+            });
+            if peer_ahead {
+                return Some((di, chain));
+            }
+        }
+    }
+    None
 }
 
 /// A held entry of this chain from the log of what the leader acknowledged, by position.

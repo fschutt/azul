@@ -268,11 +268,19 @@ impl Scenario {
                 Step::Jump { node, shift, salt }
             };
         }
+        // A node with a record that is written and not yet durable is where a crash can tear a write.
+        let unsynced = world.unsynced_nodes();
         for _ in 0..3 {
             if rates.crash.hit(rng) {
                 let busy = world.sched.busy_nodes();
-                let node = match (below(rng, 10) < 7, rng.pick(&busy)) {
-                    (true, Some(node)) => *node as u8,
+                let node = match (
+                    rates.torn.get() > 0 && below(rng, 10) < 5,
+                    rng.pick(&unsynced),
+                    below(rng, 10) < 7,
+                    rng.pick(&busy),
+                ) {
+                    (true, Some(node), _, _) => *node as u8,
+                    (_, _, true, Some(node)) => *node as u8,
                     _ => below(rng, nodes) as u8,
                 };
                 return Step::Crash { node, salt };
@@ -325,8 +333,13 @@ impl Scenario {
             };
         }
         if rates.torn.get() > 0 && below(rng, 100) < 2 {
+            // A tear is armed where a record is being written; else anywhere.
+            let node = match rng.pick(&unsynced) {
+                Some(node) => *node as u8,
+                None => below(rng, nodes) as u8,
+            };
             return Step::Disk {
-                node: below(rng, nodes) as u8,
+                node,
                 fault: DiskFault::Tear,
                 salt,
             };
@@ -334,12 +347,19 @@ impl Scenario {
         if world.net.cut_mask() != 0 && below(rng, 100) < 12 {
             return Step::Heal { mask: 0xffff, salt };
         }
-        let restore_weight = match profile {
-            Profile::Calm => 0,
-            Profile::Chaos => 2,
-            Profile::RestoreHeavy => 8,
-            Profile::Adversarial => 2,
-        };
+        // A verb that cannot apply now is not drawn: its weight is nil (the generator reads the world
+        // for this, as it does for the targets). The time it would have had goes to `tick`, so that a
+        // run with nothing due still moves on.
+        let can = |ok: bool, weight: u32| if ok { weight } else { 0 };
+        let restore_weight = can(
+            world.can_restore(),
+            match profile {
+                Profile::Calm => 0,
+                Profile::Chaos => 2,
+                Profile::RestoreHeavy => 8,
+                Profile::Adversarial => 2,
+            },
+        );
         let attack_weight = match profile {
             Profile::Calm => 1,
             Profile::Chaos => 3,
@@ -347,18 +367,20 @@ impl Scenario {
             Profile::Adversarial => 30,
         };
         let busy = world.sched.busy_nodes();
+        let resend_devices = world.resend_devices();
+        let deliver_weight = can(world.can_deliver(), 20);
         let table: [(u32, StepKind); 14] = [
-            (22, StepKind::Append),
-            (20, StepKind::Deliver),
-            (16, StepKind::Poll),
-            (8, StepKind::Tick),
-            (6, StepKind::HeadTick),
-            (3, StepKind::Fetch),
-            (6, StepKind::Meet),
-            (2, StepKind::Checkpoint),
-            (3, StepKind::Offsite),
+            (can(!up_devices.is_empty(), 22), StepKind::Append),
+            (deliver_weight, StepKind::Deliver),
+            (can(!busy.is_empty(), 16), StepKind::Poll),
+            (8 + (20 - deliver_weight), StepKind::Tick),
+            (can(world.leader.up, 6), StepKind::HeadTick),
+            (can(!up_devices.is_empty(), 3), StepKind::Fetch),
+            (can(up_devices.len() >= 2, 6), StepKind::Meet),
+            (can(world.leader_works(), 2), StepKind::Checkpoint),
+            (can(world.can_offsite(), 3), StepKind::Offsite),
             (restore_weight, StepKind::Disaster),
-            (3, StepKind::Resend),
+            (can(!resend_devices.is_empty(), 3), StepKind::Resend),
             (attack_weight, StepKind::Attack),
             (5, StepKind::Policy),
             (1, StepKind::Quiesce),
@@ -379,7 +401,7 @@ impl Scenario {
                 salt,
             },
             StepKind::Poll => {
-                let node = match (below(rng, 10) < 7, rng.pick(&busy)) {
+                let node = match (below(rng, 10) < 9, rng.pick(&busy)) {
                     (true, Some(node)) => *node as u8,
                     _ => below(rng, nodes) as u8,
                 };
@@ -402,11 +424,19 @@ impl Scenario {
                 chain: below(rng, 256) as u8,
                 salt,
             },
-            StepKind::Meet => Step::Meet {
-                a: pick_dev(rng),
-                b: pick_dev(rng),
-                salt,
-            },
+            StepKind::Meet => {
+                let a = pick_dev(rng);
+                let others: Vec<usize> = up_devices
+                    .iter()
+                    .copied()
+                    .filter(|d| *d != usize::from(a))
+                    .collect();
+                let b = match rng.pick(&others) {
+                    Some(other) => *other as u8,
+                    None => pick_dev(rng),
+                };
+                Step::Meet { a, b, salt }
+            }
             StepKind::Checkpoint => Step::Checkpoint {
                 chain: below(rng, 256) as u8,
                 salt,
@@ -424,7 +454,10 @@ impl Scenario {
                 salt,
             },
             StepKind::Resend => Step::Resend {
-                dev: pick_dev(rng),
+                dev: match rng.pick(&resend_devices) {
+                    Some(dev) => *dev as u8,
+                    None => pick_dev(rng),
+                },
                 salt,
             },
             StepKind::Attack => Step::Attack {

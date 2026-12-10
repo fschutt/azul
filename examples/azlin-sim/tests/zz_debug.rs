@@ -348,3 +348,70 @@ fn zz_x06() {
         println!("X06 {line}");
     }
 }
+
+#[test]
+fn zz_minimal_late() {
+    use azlin_sim::{shrink, Defect, Verdict};
+    let d = directed_named("restore_late_record_after_progress").expect("directed");
+    let base = (d.steps)();
+    for (label, n, tick) in [("n255", 255u8, 0u32), ("n255 tick60", 255, 60), ("n255 tick300", 255, 300), ("n12 tick60", 12, 60), ("n255 tick10", 255, 10)] {
+        let steps: Vec<Step> = base
+            .iter()
+            .map(|s| match *s {
+                Step::Poll { node, salt, .. } => Step::Poll { node, n, salt },
+                Step::Deliver { salt, .. } => Step::Deliver { n, salt },
+                Step::Tick { salt, .. } if tick > 0 => Step::Tick { secs: tick, salt },
+                other => other,
+            })
+            .collect();
+        let sc = Scenario::new(azlin_sim::DIRECTED_SEED, azlin_sim::small_world()).expect("cfg").with_defect(Defect::LateRecordRebuildsAll);
+        let honest = Scenario::new(azlin_sim::DIRECTED_SEED, azlin_sim::small_world()).expect("cfg");
+        let outcome = sc.replay(&steps);
+        let h = honest.replay(&steps);
+        match (&outcome.verdict, &h.verdict) {
+            (Verdict::Red(f), Verdict::Green) => {
+                let shrunk = shrink(&sc, outcome.steps.clone(), f);
+                let honest_shrunk = matches!(honest.replay(&shrunk).verdict, Verdict::Green);
+                println!("MIN {label}: red {} shrunk to {} honest-green {}", f.invariant.name(), shrunk.len(), honest_shrunk);
+                if shrunk.len() <= 12 {
+                    for s in &shrunk {
+                        println!("MIN   {}", s.to_line());
+                    }
+                }
+            }
+            (a, b) => println!("MIN {label}: plant {} honest {}", matches!(a, Verdict::Red(_)), matches!(b, Verdict::Red(_))),
+        }
+    }
+}
+
+#[test]
+fn zz_crash_cases() {
+    use azlin_sim::sched::JobKind;
+    use azlin_sim::{crash_cases, Steps, DIRECTED_SEED};
+    let sc = || Scenario::new(DIRECTED_SEED, azlin_sim::small_world()).expect("cfg");
+    for case in crash_cases() {
+        let o = sc().replay(&case.steps);
+        let n = o.coverage.crash_points.get(&(case.kind, case.phase)).copied().unwrap_or(0);
+        let red = match &o.verdict { Verdict::Red(f) => f.invariant.name(), Verdict::Green => "green" };
+        println!("CASE {} after {}: {} ({})", case.kind.handler().name, case.phase, n, red);
+    }
+    let base = || Steps::new().append(0, 0, 1).append(1, 1, 2).quiesce().offsite().quiesce();
+    let count = |steps: Vec<Step>, kind: JobKind, phase: u8| {
+        let mut all = Vec::new();
+        for _ in 0..3 {
+            all.extend(steps.clone());
+        }
+        let o = sc().replay(&all);
+        (o.coverage.crash_points.get(&(kind, phase)).copied().unwrap_or(0), match &o.verdict { Verdict::Red(f) => f.invariant.name(), Verdict::Green => "green" })
+    };
+    // L.fetch after 3
+    for pause in [0u32, 25, 30, 60] {
+        let steps = base().tick(pause).fetch(0, 0).tick(3).deliver(1).polls(0, 2).crash(0).restart(0, false).quiesce().build();
+        println!("TRY fetch pause {pause}: {:?}", count(steps, JobKind::LFetch, 3));
+    }
+    // D.propose after 4
+    for (d1, d2, p) in [(1u8, 1u8, 2u8), (12, 12, 2), (1, 12, 2), (12, 1, 2), (12, 12, 3), (12, 12, 4)] {
+        let steps = base().append(0, 0, 7).poll(1, 1).tick(3).deliver(d1).poll(0, 5).tick(3).deliver(d2).poll(1, p).crash(1).restart(1, false).quiesce().build();
+        println!("TRY propose d1 {d1} d2 {d2} polls {p}: {:?}", count(steps, JobKind::DPropose, 4));
+    }
+}
