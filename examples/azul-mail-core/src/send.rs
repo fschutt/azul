@@ -165,6 +165,11 @@ pub struct DkimSettings {
     pub public_key: String,
 }
 
+/// For `skip_serializing_if`: a switch that is off is not written.
+fn is_off(on: &bool) -> bool {
+    !*on
+}
+
 /// How AzMail sends for one account. `Default` is direct delivery with TLS required, no
 /// DKIM. Stored as `sending.json` in the account's folder ([`SendSettings::load`] /
 /// [`SendSettings::save`]); the runtime-only DKIM key is never stored.
@@ -206,6 +211,12 @@ pub struct SendSettings {
     /// saved.
     #[serde(skip)]
     pub sign_in: Option<Secret>,
+    /// An Azlin account that sends through its mail server's submission (mode B: the mail is read from the
+    /// drive, `server_settings`). The password of that server is not the drive's session: it is the
+    /// mailbox password, kept where a relay's key is kept ([`relay_keyring_key`]) and handed in as
+    /// [`SendSettings::relay_secret`]. Off: an Azlin account sends from this computer.
+    #[serde(skip_serializing_if = "is_off")]
+    pub azlin_submission: bool,
     /// The key of the relay service, for [`SendRoute::Relay`]: read from the OS keyring by the caller
     /// ([`relay_keyring_key`]). Never saved.
     #[serde(skip)]

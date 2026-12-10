@@ -2161,6 +2161,7 @@ dependencies = [
  "azul-core",
  "azul-pim",
  "azul-storage",
+ "azul-workspace-core",
  "base64 0.22.1",
  "chrono",
  "lettre",

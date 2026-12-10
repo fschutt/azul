@@ -436,6 +436,32 @@ pub fn file_drop(drive: &dyn Drive, dropped: &Dropped) -> Result<(), DriveError>
     Ok(())
 }
 
+/// The drive's file about its mail server ([`crate::server_settings`], mode B), read from the bucket as it is stored: plain
+/// JSON without a secret, put into the drive's own `.azlin/` by the Workspace app, like the drop keys. `Ok(None)`: the
+/// drive names no server. One small read; the text of the reason when the file cannot be used or the bucket cannot be asked.
+///
+/// # Errors
+///
+/// The reason in plain words.
+pub fn read_server_settings(
+    session: &AzlinSession,
+    endpoint_override: Option<&str>,
+    transport: Box<dyn Transport>,
+) -> Result<Option<crate::server_settings::ServerSettings>, String> {
+    #[cfg(feature = "encryption")]
+    {
+        let bucket = session
+            .open_bucket(endpoint_override, transport)
+            .map_err(|e| e.to_string())?;
+        crate::server_settings::read(bucket.bytes().as_ref())
+    }
+    #[cfg(not(feature = "encryption"))]
+    {
+        let _ = (session, endpoint_override, transport);
+        Ok(None)
+    }
+}
+
 /// The mail's drive of `session` (its bucket at `endpoint_override` when one is configured),
 /// its requests through `transport`, the drive's key (if it is encrypted) from `keyring`.
 /// Sends nothing.

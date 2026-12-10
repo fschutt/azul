@@ -263,9 +263,11 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "examples/azul-mail-core/src/mail_drive.rs",
         PLAIN_OPENED,
-        2,
-        "`receive_drops` (the drive's key and drop files, read in the plain bucket and filed into the encrypted drive) and \
-         `open` (the bucket goes under the encryption's gate in the same statement)",
+        3,
+        "`receive_drops` (the drive's key and drop files, read in the plain bucket and filed into the encrypted drive), \
+         `read_server_settings` (the one file `.azlin/mail/settings/server.json`, read in the plain bucket: it holds no secret \
+         and the Workspace app puts it there with the drive's credentials; nothing is written) and `open` (the bucket goes \
+         under the encryption's gate in the same statement)",
     ),
     Allow::exactly(
         "examples/azul-mail/src/lib.rs",

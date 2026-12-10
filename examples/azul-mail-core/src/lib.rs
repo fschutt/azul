@@ -20,6 +20,8 @@
 //! - [`mutf7`]: IMAP's modified UTF-7 mailbox names.
 //! - [`pending_code`]: the marker of a new drive whose recovery code may not have been shown (the
 //!   order of "Create a new drive": record first, publish after).
+//! - [`server_settings`]: the mail server a team drive names (`.azlin/mail/settings/server.json`) and what an Azlin
+//!   account becomes under it: read from the drive, sent through the server's submission.
 //! - [`search`]: searching the files of an account (the senders, the subjects and the text of the messages).
 //! - [`send`]: sending: the outbox, the route, DKIM, the per-domain policy, the Sent folder.
 //! - [`store`]: the mail store's files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`).
@@ -51,6 +53,7 @@ pub mod relay;
 pub mod rules;
 pub mod search;
 pub mod send;
+pub mod server_settings;
 pub mod spam;
 pub mod store;
 pub mod submit;
