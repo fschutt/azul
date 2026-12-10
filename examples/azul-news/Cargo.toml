@@ -35,7 +35,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The feeds' XML (RSS, Atom, OPML), read leniently - a bare `&`, a mismatched end tag or a
 # truncated feed keeps what was read. Already in Cargo.lock (ooxml-common, plist, opendal).
-quick-xml = { version = "0.41", default-features = false }
+quick-xml = { version = "0.42", default-features = false }
 # A feed in ISO-8859-1 / Windows-1252 / Shift_JIS. Already in Cargo.lock (mail-parser, lopdf).
 encoding_rs = "0.8"
 # Relative links and pictures against the feed's / article's address; tracking parameters.
