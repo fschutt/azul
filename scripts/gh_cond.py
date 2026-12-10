@@ -6,6 +6,9 @@ polling an unchanged run or list costs nothing. The ETag and the body are kept i
 (no bash string operations: macOS has bash 3.2, where splitting a 400 KB answer is quadratic and burned a CPU for minutes).
 
   gh_cond.py state <endpoint> <cache-name>              queued | in_progress | <the conclusion of a finished run>   (endpoint: repos/<repo>/actions/runs/<id>)
+  gh_cond.py command <endpoint> <cache-name>            queued | in_progress | success | failure | <conclusion>: the verdict of the COMMAND of a remote.yml run
+                                                        as soon as its files are uploaded (the runner still saves its cache for a minute after that)
+                                                        (endpoint: repos/<repo>/actions/runs/<id>/jobs)
   gh_cond.py find-tag <endpoint> <cache-name> <tag>      the id of the run whose display_title ends with <tag> (endpoint: .../workflows/remote.yml/runs?per_page=30)
   gh_cond.py runs <endpoint> <cache-name>                one line per run: <id> <status>/<conclusion> <sha10> <name> | <title>
   gh_cond.py body <endpoint> <cache-name>                the JSON body
@@ -78,6 +81,23 @@ def main(argv):
         return 1
     if mode == "state":
         print(data.get("conclusion") if data.get("status") == "completed" else data.get("status", ""))
+        return 0
+    if mode == "command":
+        jobs = data.get("jobs", [])
+        if not jobs:
+            print("queued")
+            return 0
+        job = jobs[0]
+        if job.get("status") == "completed":
+            print(job.get("conclusion"))
+            return 0
+        steps = {st.get("name"): st for st in job.get("steps", [])}
+        uploaded = steps.get("Upload the log and the files asked for")
+        ran = steps.get("Run the command")
+        if uploaded and uploaded.get("status") == "completed" and ran and ran.get("status") == "completed":
+            print("success" if ran.get("conclusion") == "success" else (ran.get("conclusion") or "failure"))
+            return 0
+        print(job.get("status", ""))
         return 0
     if mode == "find-tag":
         tag = argv[4] if len(argv) > 4 else ""
