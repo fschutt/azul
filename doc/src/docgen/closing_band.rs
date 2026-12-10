@@ -79,7 +79,7 @@ pub fn validate(text: &str) -> Vec<String> {
 
 /// The closing line of a product, from the compiled-in file.
 pub fn title_of(product: &str) -> Option<String> {
-    parse(CONTENT).ok()?.into_iter().find(|l| l.product == product).map(|l| l.cta_title)
+    parse(&crate::live_templates::data("page_cta.toml", CONTENT)).ok()?.into_iter().find(|l| l.product == product).map(|l| l.cta_title)
 }
 
 fn esc(s: &str) -> String {
