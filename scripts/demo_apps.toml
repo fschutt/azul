@@ -779,14 +779,6 @@ mime = ["text/csv", "text/tab-separated-values"]
 uti = "public.comma-separated-values-text"
 
 [[app]]
-package = "AzShells"
-status = "demo"
-dir = "examples/azul-shells"
-description = "the eleven app shells with placeholder content, flat and flora, light and dark"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
-weight = 1
-
-[[app]]
 package = "AzShow"
 status = "demo"
 dir = "examples/azul-show"

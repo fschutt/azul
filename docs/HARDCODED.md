@@ -154,7 +154,7 @@ by those agents (listed, not edited here) - **AZCLOUD15** being done in the endp
 | azul-news/src/jobs.rs:33-41; fetch.rs:22, 149-162 | feeds 30 s, pictures 20 s, UA `AzNews/0.1`; a bare host becomes `https://` | feed downloads | low: `127.0.0.1:8790/feed.xml` typed without a scheme fails | type the scheme | DESIGN |
 | azul-music/src/scan.rs:44-50; app.rs:87, 235-243 | `$HOME/Music` | the music library | low: a test root still scans the user's library | `--music-dir` / `AZMUSIC_DIR` | OPEN |
 | azul-player/src/app.rs:106-139; ui.rs:1244-1245 | the OS media folders; the sample URL `https://test-videos.co.uk/...` | media folders, the address dialog's sample | low | `--music-dir` ... exist; `player.sample_url` | DESIGN |
-| azul-shells/scripts/shells_e2e.py:155; azul-meet/scripts/meet-e2e.mjs:174-181 | no `AZLIN_CONFIG` | e2e environments | low: they read the user's shared look | `AZLIN_CONFIG=off` | OPEN |
+| azul-meet/scripts/meet-e2e.mjs:174-181 | no `AZLIN_CONFIG` | e2e environments | low: they read the user's shared look | `AZLIN_CONFIG=off` | OPEN |
 | examples/azul-{maps,meet,paint,widgets,writer}/Dockerfile:13 | `AZ_BACKEND="web://0.0.0.0:8080..."` | the web demos | low: the stack's sqld port inside one container | another port | DESIGN |
 
 ## 8. The engine (layout, dll, core) under the apps
@@ -175,7 +175,7 @@ by those agents (listed, not edited here) - **AZCLOUD15** being done in the endp
 - **The kit rule** (`--data-dir` > `AZLIN_DATA` > `<user data dir>/Azlin`, a folder per app):
   AzCalculator, AzClock, AzCode, AzContacts, AzDashboard, AzErp, AzPasswordManager (its device secret is a
   keyring entry), AzMaps, AzMonitor, AzNews, AzNotes, AzPaint, AzPdf, AzPhoto, AzReader, AzReview,
-  AzSetup, AzSheets, AzShells, AzShow, AzTerm, AzVideoCut, AzWriter; AzMeet (a headless run without
+  AzSetup, AzSheets, AzShow, AzTerm, AzVideoCut, AzWriter; AzMeet (a headless run without
   either uses `<tmp>/azmeet-<pid>`); AzMusic and AzPlayer for their data (their media folders are
   their own settings).
 - **The kit rule plus folders of their own**: AzMail (`AZMAIL_DATA`, else `<root>/mail`, with the

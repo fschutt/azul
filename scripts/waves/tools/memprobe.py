@@ -20,7 +20,7 @@ DYLIB = LIBDIR + "/libazul.dylib"
 OUT = os.environ.get("AZ_MEASURE_OUT", os.path.join(os.environ.get("AZ_WORK", os.path.expanduser("~/Development/azul-work")), "memprobe"))
 os.makedirs(OUT, exist_ok=True)
 APPS = ["AzBuilder", "AzCalculator", "AzCalendar", "AzContacts", "AzDrive", "AzMail", "AzMaps", "AzMeet",
-        "AzNotes", "AzPaint", "AzPhoto", "AzReview", "AzSetup", "AzSheets", "AzShells", "AzShow", "AzTasks",
+        "AzNotes", "AzPaint", "AzPhoto", "AzReview", "AzSetup", "AzSheets", "AzShow", "AzTasks",
         "AzVideoCut", "AzWidgets", "AzWriter"]
 PER_APP_CAP_MB = 1500
 TOTAL_CAP_MB = 4500

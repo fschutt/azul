@@ -59,7 +59,6 @@ tested: azul-localai         # dll_tests (the model catalog and store with a sta
 tested: azul-workspace-testbeds # workspace_testbeds, app_tests (the simulators: a DNS server, the Cloudflare API, Domain Connect providers, the loopback client and the local stack; no libazul)
 tested: azul-workspace-signer # workspace_testbeds (the signing service of the Domain Connect links: RS256, the allow-list, the key records, the return page; no libazul)
 tested: azul-bridge          # dll_tests (IMAP / SMTP / WebDAV sessions on an in-memory drive, the mail store, UIDs, MIME, the limits; no libazul)
-tested: AzShells             # dll_tests (the shell table: every shell's slot ids, the picker)
 tested: azul-appkit          # dll_tests (switches, data layout, settings file, shortcuts, file jobs)
 tested: AzCalculator         # dll_tests (decimals, the expression engine, programmer ops, units, dates, history, the key model)
 tested: AzContacts           # dll_tests (the photo, the window's ids)

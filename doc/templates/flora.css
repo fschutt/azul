@@ -4413,7 +4413,6 @@ html[data-tile="app-reader"] { --fl-tile: url("/ui/patterns/app-reader.svg"); }
 html[data-tile="app-review"] { --fl-tile: url("/ui/patterns/app-review.svg"); }
 html[data-tile="app-setup"] { --fl-tile: url("/ui/patterns/app-setup.svg"); }
 html[data-tile="app-sheets"] { --fl-tile: url("/ui/patterns/app-sheets.svg"); }
-html[data-tile="app-shells"] { --fl-tile: url("/ui/patterns/app-shells.svg"); }
 html[data-tile="app-tasks"] { --fl-tile: url("/ui/patterns/app-tasks.svg"); }
 html[data-tile="app-term"] { --fl-tile: url("/ui/patterns/app-term.svg"); }
 html[data-tile="app-videocut"] { --fl-tile: url("/ui/patterns/app-videocut.svg"); }

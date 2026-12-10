@@ -1105,7 +1105,7 @@ jobs:
     # The Azlin crates and the storage/support suites joined dll_tests over time;
     # on their own they fit their own job. They need the bindings and nothing that dll_tests builds,
     # so the job starts beside dll_tests (the same needs) and not behind it: on the run of 2026-12-04
-    # it started 46 minutes later than it had to. The one test that links libazul (AzShells) runs in app_tests.
+    # it started 46 minutes later than it had to.
     name: Azlin + support crate tests
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
@@ -1303,15 +1303,6 @@ jobs:
         with:
           name: azul-cabi
           path: ${{ runner.temp }}/azul-cabi
-
-      # Moved here from azlin_tests, which no longer waits for the libazul that dll_tests builds.
-      - name: Run AzShells tests
-        env:
-          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
-        run: |
-          set -o pipefail
-          cargo test -p AzShells --lib --no-fail-fast 2>&1 | tee azul-shells-tests.txt
-          ./scripts/zero_test_guard.sh --strict azul-shells-tests.txt
 
       # The fake providers of the local stacks are a feature (a build without it cannot be
       # pointed at a fake): the tests run with it, so the dev registry is tested too.
