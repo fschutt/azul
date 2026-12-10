@@ -15,9 +15,25 @@
 //! `code=<last reply code>`. [`parse_probe`] reads them and [`ProbeReport::verdict`] says in words
 //! what it means.
 //!
-//! Where it may differ from a real relay: the TLS path (`openssl s_client`) has not been run
-//! against a real relay or a simulator, because the simulator speaks no TLS. The local-VM test
-//! looks at the TLS submission port of a real Stalwart with it (ledger row WS-29d).
+//! The TLS path was read from `openssl s_client` of OpenSSL 3.0.2 (ubuntu-22.04) against the relay
+//! simulator with TLS (`azul-workspace-testbeds`, `smtp_relay_tls_test`). What the first version
+//! got wrong, and what the script does now:
+//!
+//! - `s_client -starttls smtp` prints nothing of the greeting and of the list in the clear. The
+//!   script reads both itself on a first connection (`/dev/tcp`) and only then asks for TLS. A relay
+//!   that does not list STARTTLS gets no TLS and no login (`starttls=not-offered`).
+//! - A relay that lists STARTTLS and then refuses it gives a failed handshake (`tls=failed`).
+//! - TLS is `ok` only when `s_client` says `Verification: OK` or `Verify return code: 0 (ok)` and
+//!   a cipher was chosen. The chain is checked against the authorities of the system
+//!   (`SSL_CERT_FILE` and the store of the system), and the name of the relay is checked against the
+//!   certificate (`-verify_hostname` for a name, `-verify_ip` for an address). The look has no way to
+//!   switch the check off: a certificate that is not good ends the look before the login.
+//! - A login that got no answer is `deferred`, not `refused`.
+//!
+//! The server makes its own connections to the relay, and `azworkspace-vmrelay` shows what it does
+//! with each answer on a real Stalwart (ledger row WS-29d). The look and the server agree: a
+//! certificate that the look refuses is refused by the server, and a relay without STARTTLS gets no
+//! login and no mail from either.
 
 use crate::{
     checks::Level,
@@ -138,28 +154,52 @@ if [ "$MODE" = plain ]; then
   printf 'QUIT\r\n' >&3
   exit 0
 fi
-ERR=$(mktemp); OUT=$(mktemp); trap 'rm -f "$ERR" "$OUT"' EXIT
-OPEN="-connect $HOST:$PORT -crlf -verify_return_error"
-[ "$MODE" = starttls ] && OPEN="$OPEN -starttls smtp"
+if [ "$MODE" = starttls ]; then
+  # the plain half: the greeting and the list, read before any TLS is asked for (s_client says nothing of them)
+  if ! { exec 3<>"/dev/tcp/$HOST/$PORT"; } 2>/dev/null; then out connect=failed; exit 0; fi
+  out connect=ok
+  if ! reply; then out banner=none; exit 0; fi
+  out "banner=$(code_of "$REPLY")"
+  case "$REPLY" in 220*) ;; *) exit 0 ;; esac
+  ALL=""
+  printf 'EHLO azlin-probe\r\n' >&3
+  reply || true
+  printf 'QUIT\r\n' >&3
+  exec 3<&- 3>&-
+  if printf '%s\n' "$ALL" | grep -Eiq '^250[- ]STARTTLS'; then out starttls=offered; else out starttls=not-offered; exit 0; fi
+fi
+OUT=$(mktemp); trap 'rm -f "$OUT"' EXIT
+OPEN=(-connect "$HOST:$PORT" -crlf -verify_return_error)
+case "$HOST" in
+  *:*) OPEN+=(-verify_ip "$HOST") ;;
+  *[!0-9.]*) OPEN+=(-servername "$HOST" -verify_hostname "$HOST") ;;
+  *) OPEN+=(-verify_ip "$HOST") ;;
+esac
+[ "$MODE" = starttls ] && OPEN+=(-starttls smtp)
 {
   printf 'EHLO azlin-probe\r\n'; sleep 1
   if [ -n "$USER_NAME" ]; then printf 'AUTH PLAIN %s\r\n' "$(token)"; sleep 2; fi
   printf 'QUIT\r\n'; sleep 1
-} | openssl s_client $OPEN >"$OUT" 2>"$ERR"
+} | openssl s_client "${OPEN[@]}" >"$OUT" 2>/dev/null
 ALL=$(tr -d '\r' <"$OUT")
-case "$ALL" in
-  *220*) out connect=ok; out banner=220 ;;
-  *) case "$(cat "$ERR")" in *erify*|*ertificate*|*handshake*|*SSL*) out connect=ok; out tls=failed ;; *) out connect=failed ;; esac; exit 0 ;;
-esac
-out tls=ok
-if [ "$MODE" = starttls ]; then out starttls=offered; else out starttls=na; fi
-case "$ALL" in *AUTH*) AUTH_OFFERED=yes ;; *) AUTH_OFFERED=no ;; esac
+if ! printf '%s\n' "$ALL" | grep -q '^CONNECTED('; then out connect=failed; exit 0; fi
+if [ "$MODE" = implicit ]; then
+  out connect=ok
+  BANNER=$(printf '%s\n' "$ALL" | grep -m1 -E '^[0-9]{3}[ -]' | cut -c1-3)
+  out "banner=${BANNER:-none}"
+  out starttls=na
+fi
+if printf '%s\n' "$ALL" | grep -Eq '^(Verification: OK|Verify return code: 0 \(ok\))' && ! printf '%s\n' "$ALL" | grep -q '^New, (NONE)'; then out tls=ok; else out tls=failed; exit 0; fi
+if printf '%s\n' "$ALL" | grep -Eq '^250[- ].*AUTH'; then AUTH_OFFERED=yes; else AUTH_OFFERED=no; fi
 if [ -z "$USER_NAME" ]; then out auth=untested
 elif [ "$AUTH_OFFERED" = no ]; then out auth=not-offered
 else
   CODE=$(printf '%s\n' "$ALL" | grep -E '^(235|4[0-9][0-9]|5[0-9][0-9]) ' | tail -n 1 | cut -c1-3)
-  out "code=$CODE"
-  case "$CODE" in 235) out auth=ok ;; 4*) out auth=deferred ;; *) out auth=refused ;; esac
+  if [ -z "$CODE" ]; then out auth=deferred
+  else
+    out "code=$CODE"
+    case "$CODE" in 235) out auth=ok ;; 4*) out auth=deferred ;; *) out auth=refused ;; esac
+  fi
 fi
 "#;
 
