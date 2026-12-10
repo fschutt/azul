@@ -1,0 +1,68 @@
+{
+ "schema": 1,
+ "heroes": [
+  {
+   "product": "workspace",
+   "name": "workspace",
+   "file": "workspace.webp",
+   "alt": "AzWorkspace on a desktop and on a phone: the overview with the state of the servers, the domains and the mail, and the things to look at.",
+   "width": 1200,
+   "height": 760,
+   "bytes": 51740
+  },
+  {
+   "product": "ui",
+   "name": "ui",
+   "file": "ui.webp",
+   "alt": "The widget showcase of the UI framework on a desktop and on a phone: text fields, a slider and a switch in the Flora theme.",
+   "width": 1200,
+   "height": 760,
+   "bytes": 31264
+  },
+  {
+   "product": "storage",
+   "name": "storage",
+   "file": "storage.webp",
+   "alt": "AzCtl on a desktop with the servers of a cluster and their state, and AzDrive on a phone with the drives it is connected to.",
+   "width": 1200,
+   "height": 760,
+   "bytes": 51850
+  },
+  {
+   "product": "sdk",
+   "name": "sdk",
+   "file": "sdk.webp",
+   "alt": "AzDrive on a desktop and on a phone: a folder of files, kept in sync, with the preview of the chosen file.",
+   "width": 1200,
+   "height": 760,
+   "bytes": 41166
+  },
+  {
+   "product": "ci",
+   "name": "ci",
+   "file": "ci.webp",
+   "alt": "AzWorkspace on a desktop and on a phone: the computers that build and test the programs, each with its state.",
+   "width": 1200,
+   "height": 760,
+   "bytes": 68572
+  },
+  {
+   "product": "pages",
+   "name": "pages",
+   "file": "pages.webp",
+   "alt": "AzWorkspace on a desktop and on a phone: the pages of a company, each with how it is served and its live version.",
+   "width": 1200,
+   "height": 760,
+   "bytes": 67068
+  },
+  {
+   "product": "ci",
+   "name": "ci-runs",
+   "file": "ci-runs.webp",
+   "alt": "The Actions page of a repository on a desktop and on a phone: the workflow runs, the jobs of the latest run and the log of a job.",
+   "width": 1200,
+   "height": 760,
+   "bytes": 61884
+  }
+ ]
+}
