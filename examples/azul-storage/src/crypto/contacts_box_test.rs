@@ -39,11 +39,13 @@ fn the_framing_of_a_box_is_93_bytes_and_a_tag_around_the_json() {
 #[test]
 fn a_box_made_by_hand_opens_as_a_share_and_as_nothing_else() {
     let to = MemberSecret::generate().unwrap();
-    let json = format!(r#"{{"v":1,"share":"{}","label":"Felix"}}"#, to_hex(&share().to_bytes()));
+    // One share: a split draws its polynomial at random, so a second call makes another share.
+    let wanted = share();
+    let json = format!(r#"{{"v":1,"share":"{}","label":"Felix"}}"#, to_hex(&wanted.to_bytes()));
     let text = format!("{SHARE_PREFIX}{}", to_hex(&boxed(KIND_SHARE, &to.public(), &json)));
     assert_eq!(share_recipient(&text), Some(to.public()));
     let (opened, label) = open_share(&text, &to).unwrap();
-    assert_eq!((opened, label.as_str()), (share(), "Felix"));
+    assert_eq!((opened, label.as_str()), (wanted, "Felix"));
     // Another key, and the share's text read as a reply.
     assert_eq!(open_share(&text, &MemberSecret::generate().unwrap()).unwrap_err(), CryptoError::WrongKey);
     let as_reply = format!("{REPLY_PREFIX}{}", &text[SHARE_PREFIX.len()..]);
