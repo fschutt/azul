@@ -154,3 +154,17 @@ fn the_home_page_links_the_workspace_app_from_the_hero_and_does_not_inline_it() 
     assert!(dir.path().join("apps/placeholder-mobile.svg").is_file());
     assert!(dir.path().join("apps/placeholder-desktop.svg").is_file());
 }
+
+#[test]
+fn a_site_written_without_hero_pictures_names_none_of_them_and_the_check_of_the_site_passes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    if docgen::hero_devices::input_dir(&root).is_dir() {
+        return; // a checkout that holds the pictures of the screenshot job writes them into its pages
+    }
+    let (dir, pages) = written_site();
+    for page in pages.iter().filter(|p| p.extension().is_some_and(|e| e == "html")) {
+        let text = std::fs::read_to_string(page).unwrap_or_default();
+        assert!(!text.contains("/heroes/"), "{} names a hero picture of a build that has none", page.display());
+    }
+    assert_eq!(docgen::hero_devices::verify_tree(dir.path()), Vec::<String>::new());
+}

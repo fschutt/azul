@@ -812,6 +812,14 @@ pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, ext
 /// whether or not the pages are marked planned in the site map. The flag and the file change
 /// together, and the build fails when they disagree.
 pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
+    pages_for(map, None)
+}
+
+/// [`pages`] for a build that knows its hero pictures. A block may show a hero picture (`/heroes/<file>.webp`). A build that has no hero
+/// pictures at all (`Some` with an empty list: the screenshot job did not run) leaves those block pictures out, as it leaves out the
+/// picture in the top band. A build that has some keeps every block picture: one that is missing fails the check of the finished site
+/// (`hero_devices::verify_tree`). `None` keeps everything, for a caller that does not ask.
+pub fn pages_for(map: &SiteMap, heroes: Option<&[super::hero_devices::Hero]>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for data in embedded() {
         let Some(product) = map.product(&data.product) else {
@@ -826,7 +834,7 @@ pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
             page_html_with_hero_media(
                 product,
                 data.intro.as_deref(),
-                &data.features,
+                &features_for_build(&data.features, heroes),
                 &data.buttons,
                 data.hero_title.as_deref(),
                 &data.hero_terminal,
@@ -836,6 +844,23 @@ pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
         ));
     }
     out
+}
+
+/// The blocks of a page for a build: the pictures that point into the folder of the hero pictures are taken out when the build has no hero
+/// pictures at all. A block without its picture is a block of words.
+fn features_for_build(features: &[Feature], heroes: Option<&[super::hero_devices::Hero]>) -> Vec<Feature> {
+    let none_at_all = heroes.is_some_and(<[_]>::is_empty);
+    let prefix = format!("/{}/", super::hero_devices::DIR);
+    features
+        .iter()
+        .cloned()
+        .map(|mut feature| {
+            if none_at_all && feature.image.as_ref().is_some_and(|image| image.src.starts_with(&prefix)) {
+                feature.image = None;
+            }
+            feature
+        })
+        .collect()
 }
 
 #[cfg(test)]

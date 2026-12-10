@@ -354,3 +354,50 @@ fn a_site_without_hero_pictures_and_pages_that_show_none_is_fit() {
     let site = site_with(&[("index.html", "<p>hello</p>")]);
     assert!(verify_tree(site.path()).is_empty());
 }
+
+/// The page of `ci` as the site writes it for a build that has `heroes` (`None`: a caller that does not ask).
+fn ci_page_for(heroes: Option<&[Hero]>) -> String {
+    let map = SiteMap::embedded();
+    let written = crate::docgen::product_page::pages_for(&map, heroes);
+    written.into_iter().find(|(path, _)| path == "ci").expect("the page of ci").1
+}
+
+#[test]
+fn a_build_without_hero_pictures_leaves_the_picture_of_the_runs_out_of_its_block_and_the_check_of_the_site_passes() {
+    let page = ci_page_for(Some(&[]));
+    assert!(!page.contains("/heroes/"), "no hero picture in a block of a build without pictures");
+    assert_eq!(page.matches("AzCI is integrated with AzDrive").count(), 1, "the words of the block stay, once");
+    assert!(page.contains("Integrated with AzDrive"), "the block keeps its name");
+    let site = site_with(&[("ci/index.html", &page)]);
+    assert_eq!(verify_tree(site.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_build_with_hero_pictures_keeps_every_block_picture_and_a_missing_one_fails_the_check_of_the_site() {
+    // some pictures, but not the one of the block: the page keeps naming it, and the check names it
+    let page = ci_page_for(Some(&[hero("ci")]));
+    assert!(page.contains("src=\"/heroes/ci-runs.webp\""), "the block keeps its picture");
+    let site = site_with(&[("ci/index.html", &page), ("heroes/ci.webp", "x")]);
+    let problems = verify_tree(site.path()).join("\n");
+    assert!(problems.contains("ci/index.html shows /heroes/ci-runs.webp, which is not in the site"), "{problems}");
+    // all the pictures: nothing to say about the block
+    let mut runs = hero("ci");
+    runs.name = "ci-runs".to_string();
+    runs.file = "ci-runs.webp".to_string();
+    let page = ci_page_for(Some(&[hero("ci"), runs]));
+    let site = site_with(&[("ci/index.html", &format!("{page}<img src=\"/heroes/ci.webp\">")), ("heroes/ci-runs.webp", "x"), ("heroes/ci.webp", "x")]);
+    assert_eq!(verify_tree(site.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_caller_that_does_not_ask_gets_every_picture_of_the_data_and_the_other_pages_are_the_same_in_every_case() {
+    assert!(ci_page_for(None).contains("src=\"/heroes/ci-runs.webp\""));
+    let map = SiteMap::embedded();
+    let all = crate::docgen::product_page::pages(&map);
+    let none = crate::docgen::product_page::pages_for(&map, Some(&[]));
+    assert_eq!(all.len(), none.len());
+    for ((path_a, html_a), (path_b, html_b)) in all.iter().zip(&none) {
+        assert_eq!(path_a, path_b);
+        assert_eq!(html_a == html_b, path_a != "ci", "{path_a}: only the page with a hero picture in a block differs");
+    }
+}

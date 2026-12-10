@@ -268,8 +268,11 @@ pub fn write_site(
         .and_then(|v| api_data.get_version(v))
         .map(|v| &v.installation)
         .ok_or_else(|| anyhow::anyhow!("api.json lists no version"))?;
+    // The hero pictures of this build. A build without the screenshot job has none, and then the blocks of the pages leave their hero
+    // pictures out, as the top bands do (the fill pass of `azul-doc deploy`).
+    let hero_list = docgen::hero_devices::load_for_pages(project_root, settings.require_site_screens)?;
     let product_pages = docgen::storage_pages::extend(
-        docgen::product_page::pages(&site_map),
+        docgen::product_page::pages_for(&site_map, Some(&hero_list)),
         &site_map,
         installation,
     )

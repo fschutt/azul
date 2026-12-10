@@ -207,7 +207,7 @@ pub fn load_for_pages(project_root: &Path, require: bool) -> anyhow::Result<Vec<
 pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow::Result<usize> {
     let heroes = load_for_pages(project_root, required)?;
     if heroes.is_empty() {
-        println!("  [--] no hero pictures in {}: the product pages have no picture in their top band", input_dir(project_root).display());
+        println!("  [--] no hero pictures in {}: the product pages have no picture in their top band and in their blocks", input_dir(project_root).display());
         return Ok(0);
     }
     let to = site_root.join(DIR);
@@ -337,7 +337,7 @@ pub fn markers_left(site_root: &Path) -> Vec<String> {
 }
 
 /// Holds the finished site against its hero pictures: a page that names `/heroes/<file>.webp` needs the file, and a file in the
-/// tree needs a page that shows it. A local build has no pictures in the tree, so there is nothing to hold.
+/// tree needs a page that shows it. A build without hero pictures has no page that names one, so there is nothing to hold.
 pub fn verify_tree(site_root: &Path) -> Vec<String> {
     let mut on_disk: Vec<String> = Vec::new();
     if let Ok(files) = fs::read_dir(site_root.join(DIR)) {
