@@ -34,7 +34,7 @@ const AXZ_VERSION: u8 = 1;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 const AAD_LABEL: &[u8] = b"azul-storage/blob/v1|";
-const AXZ_AAD_LABEL: &[u8] = b"azul-storage/blob/v2|";
+const AXZ_AAD_LABEL: &[u8] = b"AZB1 sealed file v2|";
 /// The key-derivation context of the id a file names its key by. The id says which key sealed the
 /// file and tells nothing of the key.
 const KEY_ID_CONTEXT: &str = "azul-storage 2026-12-10 blob: id of the sealing key";

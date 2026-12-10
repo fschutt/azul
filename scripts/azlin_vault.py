@@ -6,7 +6,7 @@ as `<drives file's folder>/period-tokens/<drive id>.json`, but sealed. A file st
 24-byte AZX header (`AZX`, the kind 5, the format version 1, the suite 3, the id of the key, a flag
 byte of zero), then a 24-byte nonce and XChaCha20-Poly1305's ciphertext. The key is a random
 256-bit one in the keyring entry `azul-storage/vault-key/<drive id>` (base64url, no padding) and
-nowhere else. The associated data is the 24 header bytes, `azul-storage/blob/v2|` and
+nowhere else. The associated data is the 24 header bytes, `AZB1 sealed file v2|` and
 `azcloud-kit/period-vault|<drive id>` (examples/azul-storage/src/crypto/blob.rs). The script does
 not check the key id in the header: that takes BLAKE3, and the tag proves the key anyway.
 
@@ -25,7 +25,7 @@ import sys
 MAGIC = b"AZB1"
 AXZ_START = b"AZX\x05"
 AAD_LABEL = b"azul-storage/blob/v1|"
-AXZ_AAD_LABEL = b"azul-storage/blob/v2|"
+AXZ_AAD_LABEL = b"AZB1 sealed file v2|"
 AXZ_HEADER_LEN = 24
 AXZ_SUITE = b"\x00\x03"
 _MASK = 0xFFFFFFFF
@@ -217,7 +217,8 @@ RUST_FILE_OLD = bytes.fromhex(
     "5e252fbf5550c41016ffa19fd75ca5f5a9a740f0c5833351ba")
 RUST_FILE_NEW = bytes.fromhex(
     "415a58050100033c55c5961b1031cda00ce64990c592a500242424242424242424242424242424242424242424242424"
-    "de7cb0170f4a38d58015646722aa79a55994e0c95e252fbf5550c4101660dd952c808001b823db3945216f5466")
+    "de7cb0170f4a38d58015646722aa79a55994e0c95e252fbf5550c410162b5cfff646468134dc85cdfb00f621c4"
+    "")
 
 
 def _self_test_rust_files():
