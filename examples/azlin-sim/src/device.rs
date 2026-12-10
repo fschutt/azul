@@ -22,7 +22,7 @@ use azlin_chain::{
 use azlin_seams::sim::Rng;
 use azlin_seams::{hash32, ChainSeq, Hash32, KeyId, RestoreEpoch};
 
-use crate::config::Defect;
+use crate::config::{Defect, MAX_RESENT_NOTES};
 use crate::disk::{DiskError, SimDisk};
 use crate::draw::below;
 use crate::keys::{record_id, Keyring, SimHeadVerifier, SimRestoreVerifier};
@@ -269,6 +269,22 @@ fn pin_views(dev: &Device) -> BTreeMap<ChainId, PinView> {
         .collect()
 }
 
+/// The restore epoch of the newest entry each chain copy holds (what the entries say, not the chain
+/// object's floor).
+fn copy_epochs(dev: &Device) -> BTreeMap<ChainId, Option<RestoreEpoch>> {
+    dev.chain_ids
+        .iter()
+        .map(|id| {
+            let newest = dev
+                .copies
+                .get(id)
+                .and_then(|c| c.entries().last())
+                .map(|e| e.epoch);
+            (*id, newest)
+        })
+        .collect()
+}
+
 fn copy_heads(dev: &Device) -> BTreeMap<ChainId, Option<Head>> {
     dev.chain_ids
         .iter()
@@ -335,6 +351,9 @@ fn oracle_head(
     }
 }
 
+/// Admits one entry. The faulty double `DeviceAdmitsUnchecked` runs the honest path first, so that
+/// its copy stays whole. It keeps in its raw store every entry the checks refuse. The invariants
+/// look there for what an unchecked device would have taken in.
 fn apply_entry(
     dev: &mut Device,
     chain: ChainId,
@@ -343,10 +362,31 @@ fn apply_entry(
     floor: RestoreEpoch,
     fx: &mut Effects,
 ) -> EntryVerdict {
-    if env.defect == Defect::DeviceAdmitsUnchecked {
-        dev.raw.entry(chain).or_default().push(e.clone());
-        return EntryVerdict::Appended;
+    let verdict = apply_entry_checked(dev, chain, e, env, floor, fx);
+    if env.defect != Defect::DeviceAdmitsUnchecked {
+        return verdict;
     }
+    match verdict {
+        EntryVerdict::AlreadyHeld => verdict,
+        EntryVerdict::Appended => {
+            dev.raw.entry(chain).or_default().push(e.clone());
+            verdict
+        }
+        _ => {
+            dev.raw.entry(chain).or_default().push(e.clone());
+            EntryVerdict::Appended
+        }
+    }
+}
+
+fn apply_entry_checked(
+    dev: &mut Device,
+    chain: ChainId,
+    e: &OpaqueEntry,
+    env: &Env<'_>,
+    floor: RestoreEpoch,
+    fx: &mut Effects,
+) -> EntryVerdict {
     let pinned = dev.pin.head(&chain);
     // An entry of another chain is the chain crate's to refuse (it names the wrong chain): the pin
     // of THIS chain says nothing of it.
@@ -463,6 +503,7 @@ fn apply_restore(
     }
     let pins_before = pin_views(dev);
     let copies_before = copy_heads(dev);
+    let copy_epochs_before = copy_epochs(dev);
     let floor_before = dev.pin.restore_epoch();
     let verifier = SimRestoreVerifier::new(env.keys);
     let result = if env.defect == Defect::GroupAloneTrust {
@@ -566,7 +607,32 @@ fn apply_restore(
                 );
             }
             for k in &reanchored.kept {
-                if env.defect == Defect::LateRecordRebuildsAll {
+                // The pin of a kept chain stays: the device follows the restored timeline there.
+                // Its copy may still be the lost timeline. The device pinned a head of the new
+                // epoch before the record reached it. Then entries of the old epoch lie beyond
+                // the survivor, or the entry at the survivor is not the listed one. They are cut
+                // away, so that the entries of the restored timeline follow the survivor. A copy
+                // that holds entries of the new epoch beyond the survivor is progress and stays.
+                let lost_tail = dev.copies.get(&k.chain).is_some_and(|copy| {
+                    let beyond = k
+                        .listed
+                        .seq
+                        .next()
+                        .and_then(|next| copy.get(next))
+                        .is_some_and(|e| e.epoch < record.epoch);
+                    let other_survivor = copy
+                        .get(k.listed.seq)
+                        .is_some_and(|e| e.hash != k.listed.hash);
+                    beyond || other_survivor
+                });
+                // A device that holds nothing of the chain (a new device, or one with a wiped disk),
+                // or whose copy ends below the survivor, starts its copy at the survivor, as the
+                // device that re-anchors does: the entries up to the survivor are of an older epoch
+                // than the floor and are refused from now on.
+                let starts_again = dev.copies.get(&k.chain).is_none_or(|copy| {
+                    copy.head().is_none_or(|head| head.seq < k.listed.seq)
+                });
+                if env.defect == Defect::LateRecordRebuildsAll || lost_tail || starts_again {
                     dev.copies.insert(
                         k.chain,
                         Chain::resume(
@@ -575,6 +641,13 @@ fn apply_restore(
                             resume_epoch,
                             Chain::<OpaqueEntry>::DEFAULT_MAX_ENTRIES,
                         ),
+                    );
+                    dev.replicas.insert(
+                        k.chain,
+                        OpaqueReplica {
+                            applied: 0,
+                            fold: Hash32::ZERO,
+                        },
                     );
                 }
             }
@@ -603,6 +676,7 @@ fn apply_restore(
                 pins_before: pins_before.clone(),
                 pins_after: pin_views(dev),
                 copies_before: copies_before.clone(),
+                copy_epochs_before: copy_epochs_before.clone(),
                 copies_after: copy_heads(dev),
                 floor_before,
                 floor_after: dev.pin.restore_epoch(),
@@ -619,6 +693,7 @@ fn apply_restore(
             pins_before: pins_before.clone(),
             pins_after: pin_views(dev),
             copies_before,
+            copy_epochs_before,
             copies_after: copy_heads(dev),
             floor_before,
             floor_after: dev.pin.restore_epoch(),
@@ -738,7 +813,7 @@ impl World {
     // ---------------------------------------------------------------------------------------
 
     /// Asks the leader for what the device lacks of a chain (at most once in twenty seconds of the
-    /// device's own clock).
+    /// device's own monotonic clock).
     pub(crate) fn dev_send_fetch(&mut self, di: usize, chain: ChainId) {
         self.dev_send_fetch_inner(di, chain, false);
     }
@@ -796,8 +871,13 @@ impl World {
         };
         let mut any = false;
         for item in items {
+            // The entries of one device on one chain are sent again one after the other, in the
+            // order the device wrote them: a proposal is built on the tip of the device's copy, and
+            // two at once would race for the same position.
             let running = self.sched.any_job(node, |j| {
-                j.kind == JobKind::DPropose && j.original == Some(item.original)
+                j.kind == JobKind::DPropose
+                    && j.original.is_some()
+                    && (j.original == Some(item.original) || j.chain == Some(item.chain))
             });
             if running {
                 continue;
@@ -813,12 +893,23 @@ impl World {
         any
     }
 
-    /// The proposal that sent an entry again is over: the entry is logged as sent again.
+    /// The proposal that sent an entry again is over: the entry is logged as sent again, and the
+    /// next entry of the device on that chain is sent.
     fn dev_mark_resent(&mut self, di: usize, original: Hash32) {
         if self.dev_log(di, DRec::Resent(original)).is_some() {
             self.dev_sync(di);
             self.dev_apply_pending(di, true);
+            self.dev_resend(di);
         }
+    }
+
+    /// Notes that the entry `entry` stands in the leader's chain for the entry `original` that a
+    /// device sent again. The notes are bounded: the oldest is dropped when there are too many.
+    pub(crate) fn note_resent_as(&mut self, entry: Hash32, original: Hash32) {
+        if self.ledger.resent_as.len() >= MAX_RESENT_NOTES {
+            self.ledger.resent_as.pop_first();
+        }
+        self.ledger.resent_as.insert(entry, original);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1171,6 +1262,7 @@ impl World {
                     pins_before: pins.clone(),
                     pins_after: pins,
                     copies_before: copies.clone(),
+                    copy_epochs_before: copy_epochs(dev),
                     copies_after: copies,
                     floor_before: floor,
                     floor_after: floor,
@@ -1223,7 +1315,13 @@ impl World {
             2 => {
                 job.waiting = false;
                 match job.answer.take() {
-                    Some(AckResult::Acked(_)) | Some(AckResult::Held(_)) => job.finished_ok = true,
+                    Some(AckResult::Acked(head)) => {
+                        if let Some(original) = job.original {
+                            self.note_resent_as(head.hash, original);
+                        }
+                        job.finished_ok = true;
+                    }
+                    Some(AckResult::Held(_)) => job.finished_ok = true,
                     Some(AckResult::Refused(refusal)) => {
                         job.resend_same = matches!(refusal, Refusal::Corrupt);
                         if matches!(refusal, Refusal::Machine(_) | Refusal::Chain(_)) {
