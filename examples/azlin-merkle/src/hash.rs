@@ -7,7 +7,7 @@
 
 use core::fmt;
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::sha256_parts;
 
 /// The length of a hash in bytes (SHA-256).
 pub const HASH_LEN: usize = 32;
@@ -48,24 +48,23 @@ pub struct LeafIndex(pub u64);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct TreeSize(pub u64);
 
+/// SHA-256 of the concatenation of `parts`, from the `hash` module of azul-crypto. RFC 9162 fixes
+/// the algorithm of this tree. It allocates nothing.
+fn sha256(parts: &[&[u8]]) -> Hash {
+    Hash(sha256_parts(parts))
+}
+
 /// The root of the tree with no leaf: `SHA-256("")` (RFC 9162 2.1.1, `MTH({})`).
 pub fn empty_root() -> Hash {
-    Hash(Sha256::digest(b"").into())
+    sha256(&[])
 }
 
 /// The hash of one leaf: `SHA-256(0x00 || data)` (RFC 9162 2.1.1, `MTH({d(0)})`).
 pub fn leaf_hash(data: &[u8]) -> Hash {
-    let mut hasher = Sha256::new();
-    hasher.update([0x00u8]);
-    hasher.update(data);
-    Hash(hasher.finalize().into())
+    sha256(&[&[0x00], data])
 }
 
 /// The hash of an inner node over its two children: `SHA-256(0x01 || left || right)` (RFC 9162 2.1.1).
 pub fn node_hash(left: &Hash, right: &Hash) -> Hash {
-    let mut hasher = Sha256::new();
-    hasher.update([0x01u8]);
-    hasher.update(left.as_bytes());
-    hasher.update(right.as_bytes());
-    Hash(hasher.finalize().into())
+    sha256(&[&[0x01], left.as_bytes(), right.as_bytes()])
 }

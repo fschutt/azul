@@ -12,17 +12,13 @@
 //!   backwards (a second, independent formulation of RFC 9162 2.1.3.2 and 2.1.4.2: the crate's verifiers
 //!   follow the RFC's iterative `fn`/`sn` text).
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::sha256_parts;
 
 use crate::Hash;
 
 /// SHA-256 over the concatenation of `parts`.
 fn sha256(parts: &[&[u8]]) -> Hash {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update(part);
-    }
-    Hash(hasher.finalize().into())
+    Hash(sha256_parts(parts))
 }
 
 /// `HASH()`: the root of the empty list.

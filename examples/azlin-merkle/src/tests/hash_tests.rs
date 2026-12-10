@@ -1,6 +1,6 @@
 //! M1, M2, M12 and M14: the hash rules, the known answers and the printing of a hash.
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::sha256_parts;
 
 use super::{hex, hex_bytes, li, ts, Rng};
 use crate::reference;
@@ -10,11 +10,7 @@ use crate::{
 };
 
 fn sha256(parts: &[&[u8]]) -> Hash {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update(part);
-    }
-    Hash(hasher.finalize().into())
+    Hash(sha256_parts(parts))
 }
 
 #[test]
