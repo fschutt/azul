@@ -2668,3 +2668,52 @@ azworkspace-rep-cards-title = Where the big providers show your reputation
 azworkspace-rep-cards-note = Azlin does not sign in there for you. You open the page and sign in yourself.
 azworkspace-rep-card-open = Open { $title }
 azworkspace-rep-card-unverified = Azlin has not read this page. The address may have changed.
+
+# ---- the copy to the drive: what the user gives, the four steps ----
+azworkspace-drive-title = Copy to your drive
+azworkspace-drive-lead = Your server needs three things to copy mail to your drive: the bucket, the region and the public key of the drive.
+azworkspace-drive-enter = Enter them
+azworkspace-drive-summary = Bucket { $bucket }, region { $region }, key { $key }.
+azworkspace-drive-run = Set up the copy
+azworkspace-drive-run-again = Run the steps again
+azworkspace-drive-change = Change
+azworkspace-drive-remove = Remove
+azworkspace-drive-open-names = Open the names
+azworkspace-drive-waiting = Not all lines of your domain are in the zone yet. Add them, then run the steps again.
+azworkspace-drive-credentials-note = The key for uploading is added later, when you sign in to your drive. Until then the copy waits.
+azworkspace-drive-not-allowed = Only admins and owners of the workspace may set up the copy.
+azworkspace-busy-drive = Setting up the copy to your drive
+azworkspace-drive-done = The copy to your drive is set up on the server.
+azworkspace-drive-wait-names = The steps stopped before the names. Add the lines of your domain, then run the steps again.
+azworkspace-drive-saved = Saved. Press "Set up the copy" to run the steps.
+azworkspace-drive-removed = The inputs are removed. What the server has stays there.
+azworkspace-drive-needs-mail = Install the mail on the server first.
+azworkspace-drive-needs-storage = Choose a drive first. The Settings page asks where your mail is kept.
+azworkspace-drive-needs-key = The public key of the drive is missing. Paste it into the form.
+azworkspace-drive-drop-bad = { $why ->
+    [empty] Nothing was pasted. Paste the public key of the drive.
+    [too-big] The text is too long to be a key.
+    [not-json] The text is not a key. Paste the record that the drive shows.
+   *[other] The text holds no key.
+}
+azworkspace-drive-list-bad = The list of programs cannot be read.
+azworkspace-drive-list-unpublished = The list of programs has files of a local build only. Update the app.
+azworkspace-drive-folder-bad = The folder is not a valid path.
+azworkspace-drive-folder-missing = The folder { $folder } does not exist on this computer.
+azworkspace-drive-names-none = The lines of your domain are not planned yet. Install the mail first.
+azworkspace-drive-sheet-form = Inputs of the copy
+azworkspace-drive-sheet-remove = Remove the inputs
+azworkspace-drive-sheet-lead = Give what the server needs to reach your drive. The key is the public one. Nothing secret is typed here.
+azworkspace-drive-bucket = Bucket
+azworkspace-drive-bucket-placeholder = for example mail-drops
+azworkspace-drive-region = Region
+azworkspace-drive-region-placeholder = auto
+azworkspace-drive-key = Public key of the drive
+azworkspace-drive-key-placeholder = Paste the key, or the text of drop.json
+azworkspace-drive-key-kept = A key is saved ({ $key }). Leave this empty to keep it.
+azworkspace-drive-folder = Folder of the drive on this computer
+azworkspace-drive-folder-placeholder = for example /home/anna/AzDrive/team
+azworkspace-drive-folder-note = Optional. The signed settings of your runners are written there.
+azworkspace-drive-save = Save
+azworkspace-drive-remove-lead = The bucket, the region, the key and the folder are forgotten here. The server keeps what it has.
+azworkspace-drive-remove-go = Remove

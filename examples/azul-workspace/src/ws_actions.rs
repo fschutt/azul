@@ -105,6 +105,8 @@ pub(crate) enum Act {
     Sync(crate::ws_sync::SyncAct),
     /// A button of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailAct),
+    /// A button of the copy to the drive (on the Sync tab).
+    Drive(crate::ws_drive::DriveAct),
     /// A button of "Get a server".
     Vm(crate::ws_vm_picker::VmAct),
     /// A button of the people sections.
@@ -546,6 +548,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Dismiss => {}
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::Mail(act) => crate::ws_mail_work::reduce(ws, act, &mut out),
+        Act::Drive(act) => crate::ws_drive::reduce(ws, act, &mut out),
         Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
         Act::Runners(act) => crate::ws_runners::reduce(ws, act, &mut out),
         Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),
@@ -900,6 +903,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::AgentName => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::PageFile | Field::PageName | Field::PageAddress | Field::PageLink => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
+        Field::Drive(field) => crate::ws_drive::enter(*field),
         Field::VmToken => Some(Act::Vm(crate::ws_vm_picker::VmAct::TokenSave)),
         Field::VmAddress => Some(Act::Vm(crate::ws_vm_picker::VmAct::Paste)),
         _ => None,

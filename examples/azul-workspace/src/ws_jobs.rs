@@ -113,6 +113,8 @@ pub(crate) enum WsJob {
     KeepShare { name: String, part: Option<SharePart>, sample: bool },
     /// Work of the Sending tab of Mail: look at port 25, keep or use the key for a ticket, send it.
     Mail(Box<crate::ws_mail_work::Job>),
+    /// The steps of the copy to the drive.
+    Drive(Box<crate::ws_drive::Job>),
     /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
     Vm(Box<crate::ws_vm_jobs::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
@@ -152,6 +154,7 @@ impl WsJob {
             WsJob::Sync(_) => "sync",
             WsJob::KeepShare { .. } => "keep-share",
             WsJob::Mail(_) => "mail",
+            WsJob::Drive(_) => "drive",
             WsJob::Vm(_) => "vm",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
@@ -215,6 +218,8 @@ pub(crate) enum WsResult {
     ShareKept { name: String, result: Result<(), Words> },
     /// What the work of the Sending tab found.
     Mail(Box<crate::ws_mail_work::Answer>),
+    /// What the steps of the copy to the drive found.
+    Drive(Box<crate::ws_drive::Answer>),
     /// What the work of "Get a server" found.
     Vm(Box<crate::ws_vm_jobs::Answer>),
     /// What the monitor found.
@@ -607,6 +612,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         }
         WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, limits))),
         WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits))),
+        WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, limits, emit))),
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
@@ -865,6 +871,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         }
         WsResult::Sync(answer) => crate::ws_sync::apply(ws, *answer),
         WsResult::Mail(answer) => crate::ws_mail_work::apply(ws, *answer),
+        WsResult::Drive(answer) => crate::ws_drive::apply(ws, *answer),
         WsResult::Vm(answer) => crate::ws_vm_picker::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {

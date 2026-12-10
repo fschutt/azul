@@ -420,6 +420,9 @@ impl SampleSsh {
     }
 }
 
+/// What the look at the host prints on the sample server: a Debian machine with an x86-64 CPU, reached as root.
+const SAMPLE_PROBE: &str = "KERNEL=Linux\nARCH=x86_64\nOS=Debian GNU/Linux 12\nRAM_KB=2035000\nDISK_KB=31457280\nIPV4=203.0.113.7\nPRIVILEGE=root\nSYSTEMD=1\nPACKAGES=apt-get\nLISTEN=0.0.0.0:22 users:((\"sshd\",pid=1,fd=3))\nINSTALLED=\nSERVICE=inactive\n";
+
 impl SshTransport for SampleSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
         Ok(HostKey {
@@ -463,6 +466,14 @@ impl SshTransport for SampleSsh {
         }
         if script.contains("AZ-P25=") {
             return crate::ws_mail_fakes::port25_answer(self.port25, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
+        }
+        if script.contains("echo 'PRIVILEGE=root'") {
+            // the look at the host that the steps of the copy to the drive start with
+            return said(SAMPLE_PROBE.to_string());
+        }
+        if script.contains("want_program") || script.contains("AZLIN_DRIVE_LINK") {
+            // the programs and the link to the drive: the server did the step
+            return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("AZ-SYNC=") {
             let held = self.held.lock().map(|h| h.clone()).unwrap_or_default();

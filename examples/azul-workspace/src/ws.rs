@@ -169,6 +169,8 @@ pub(crate) enum Field {
     VmToken,
     /// The address of a server pasted back from the order page of BuyVM.
     VmAddress,
+    /// A text of the form of the copy to the drive.
+    Drive(crate::ws_drive::DriveField),
 }
 
 /// The drafts, one per field.
@@ -208,6 +210,8 @@ pub(crate) struct Drafts {
     pub(crate) vm_address: String,
     /// What the server of the form is for (`None`: the mail server, as the first setup has it).
     pub(crate) server_role: Option<admin_model::ServerRole>,
+    /// The texts of the form of the copy to the drive (the key is the public half).
+    pub(crate) drive: crate::ws_drive::DriveDrafts,
 }
 
 impl Drafts {
@@ -239,6 +243,7 @@ impl Drafts {
             Field::Mail(field) => self.mail.get(*field),
             Field::VmToken => &self.vm_token,
             Field::VmAddress => &self.vm_address,
+            Field::Drive(field) => self.drive.get(*field),
         }
     }
 
@@ -272,6 +277,10 @@ impl Drafts {
             }
             Field::VmToken => &mut self.vm_token,
             Field::VmAddress => &mut self.vm_address,
+            Field::Drive(field) => {
+                self.drive.set(*field, text);
+                return;
+            }
         };
         *slot = text.to_string();
     }
@@ -378,6 +387,8 @@ pub(crate) enum Sheet {
     Mail(crate::ws_mail_work::MailSheet),
     /// What the (?) of a light says, or the confirmation of an order ("Get a server").
     Vm(crate::ws_vm_picker::VmSheet),
+    /// The form of the copy to the drive, or the question before its inputs are forgotten.
+    Drive(crate::ws_drive::DriveSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -518,6 +529,8 @@ pub(crate) struct Ws {
     pub(crate) pages_ui: crate::ws_pages::PagesUi,
     /// What "Get a server" holds: the offers read, the order, the key made for the server.
     pub(crate) vm: crate::ws_vm_picker::VmUi,
+    /// What the copy to the drive knows beyond the workspace file.
+    pub(crate) drive_ui: crate::ws_drive::DriveUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// The history of the numbers, the alerts, and the work that keeps them.
@@ -596,6 +609,7 @@ impl Ws {
             runners_ui: crate::ws_runners::RunnersUi::default(),
             pages_ui: crate::ws_pages::PagesUi::default(),
             vm: crate::ws_vm_picker::VmUi::default(),
+            drive_ui: crate::ws_drive::DriveUi::default(),
             unreadable,
             monitor,
         }

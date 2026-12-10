@@ -2668,3 +2668,52 @@ azworkspace-rep-cards-title = Wo die großen Anbieter deinen Ruf zeigen
 azworkspace-rep-cards-note = Azlin meldet sich dort nicht für dich an. Du öffnest die Seite und meldest dich selbst an.
 azworkspace-rep-card-open = { $title } öffnen
 azworkspace-rep-card-unverified = Azlin hat diese Seite nicht gelesen. Die Adresse kann sich geändert haben.
+
+# ---- the copy to the drive: what the user gives, the four steps ----
+azworkspace-drive-title = Kopie in dein Laufwerk
+azworkspace-drive-lead = Dein Server braucht drei Angaben, um E-Mails in dein Laufwerk zu kopieren: den Bucket, die Region und den öffentlichen Schlüssel des Laufwerks.
+azworkspace-drive-enter = Angaben eintragen
+azworkspace-drive-summary = Bucket { $bucket }, Region { $region }, Schlüssel { $key }.
+azworkspace-drive-run = Kopie einrichten
+azworkspace-drive-run-again = Schritte erneut ausführen
+azworkspace-drive-change = Ändern
+azworkspace-drive-remove = Entfernen
+azworkspace-drive-open-names = Namen öffnen
+azworkspace-drive-waiting = Nicht alle Einträge deiner Domain sind schon in der Zone. Trage sie ein und führe die Schritte dann erneut aus.
+azworkspace-drive-credentials-note = Der Schlüssel zum Hochladen kommt später dazu, wenn du dich bei deinem Laufwerk anmeldest. Bis dahin wartet die Kopie.
+azworkspace-drive-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Kopie einrichten.
+azworkspace-busy-drive = Die Kopie in dein Laufwerk wird eingerichtet
+azworkspace-drive-done = Die Kopie in dein Laufwerk ist auf dem Server eingerichtet.
+azworkspace-drive-wait-names = Die Schritte haben vor den Namen angehalten. Trage die Einträge deiner Domain ein und führe die Schritte dann erneut aus.
+azworkspace-drive-saved = Gespeichert. Drücke „Kopie einrichten“, um die Schritte auszuführen.
+azworkspace-drive-removed = Die Angaben sind entfernt. Was der Server schon hat, bleibt dort.
+azworkspace-drive-needs-mail = Installiere zuerst die E-Mail auf dem Server.
+azworkspace-drive-needs-storage = Wähle zuerst ein Laufwerk. Die Seite Einstellungen fragt, wo deine E-Mails liegen.
+azworkspace-drive-needs-key = Der öffentliche Schlüssel des Laufwerks fehlt. Füge ihn in das Formular ein.
+azworkspace-drive-drop-bad = { $why ->
+    [empty] Es wurde nichts eingefügt. Füge den öffentlichen Schlüssel des Laufwerks ein.
+    [too-big] Der Text ist zu lang für einen Schlüssel.
+    [not-json] Der Text ist kein Schlüssel. Füge den Eintrag ein, den das Laufwerk zeigt.
+   *[other] Im Text steht kein Schlüssel.
+}
+azworkspace-drive-list-bad = Die Programmliste kann nicht gelesen werden.
+azworkspace-drive-list-unpublished = Die Programmliste hat nur Dateien eines lokalen Builds. Aktualisiere die App.
+azworkspace-drive-folder-bad = Der Ordner ist kein gültiger Pfad.
+azworkspace-drive-folder-missing = Den Ordner { $folder } gibt es auf diesem Computer nicht.
+azworkspace-drive-names-none = Die Einträge deiner Domain sind noch nicht geplant. Installiere zuerst die E-Mail.
+azworkspace-drive-sheet-form = Angaben für die Kopie
+azworkspace-drive-sheet-remove = Angaben entfernen
+azworkspace-drive-sheet-lead = Gib an, was der Server braucht, um dein Laufwerk zu erreichen. Der Schlüssel ist der öffentliche. Hier wird nichts Geheimes eingegeben.
+azworkspace-drive-bucket = Bucket
+azworkspace-drive-bucket-placeholder = zum Beispiel mail-drops
+azworkspace-drive-region = Region
+azworkspace-drive-region-placeholder = auto
+azworkspace-drive-key = Öffentlicher Schlüssel des Laufwerks
+azworkspace-drive-key-placeholder = Füge den Schlüssel oder den Text von drop.json ein
+azworkspace-drive-key-kept = Ein Schlüssel ist gespeichert ({ $key }). Lass das Feld leer, um ihn zu behalten.
+azworkspace-drive-folder = Ordner des Laufwerks auf diesem Computer
+azworkspace-drive-folder-placeholder = zum Beispiel /home/anna/AzDrive/team
+azworkspace-drive-folder-note = Optional. Die signierten Einstellungen deiner Runner werden dort abgelegt.
+azworkspace-drive-save = Speichern
+azworkspace-drive-remove-lead = Bucket, Region, Schlüssel und Ordner werden hier vergessen. Was der Server schon hat, bleibt dort.
+azworkspace-drive-remove-go = Entfernen

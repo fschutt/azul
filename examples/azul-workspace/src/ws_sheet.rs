@@ -38,6 +38,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Pages(sheet) => Some(crate::ws_page_sheets::sheet(ws, app, sheet)),
         Sheet::Mail(sheet) => Some(crate::ws_mail_work::sheet(ws, app, sheet)),
         Sheet::Vm(sheet) => Some(crate::ws_vm_sheets::sheet(ws, app, sheet)),
+        Sheet::Drive(sheet) => Some(crate::ws_drive_ui::sheet(ws, app, *sheet)),
     }
 }
 

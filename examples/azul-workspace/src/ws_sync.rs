@@ -344,7 +344,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
 }
 
 /// The server the mail copy runs on, and its way in.
-fn server_target(ws: &Ws) -> Option<(String, Target)> {
+pub(crate) fn server_target(ws: &Ws) -> Option<(String, Target)> {
     let server = crate::ws_lines::mail_server(&ws.workspace)?;
     server.host_key.as_ref()?;
     let id = server.id.clone();
@@ -633,6 +633,9 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     if !linked(ws) {
         children.push(not_set_up(app));
         return frame_page("workspace-page-sync", children);
+    }
+    if crate::ws_drive_ui::shown(ws) {
+        children.push(crate::ws_drive_ui::card_of(ws, app));
     }
     let server = crate::ws_lines::mail_server(&ws.workspace).map(|s| s.id.clone()).unwrap_or_default();
     match look_of(ws, &server) {

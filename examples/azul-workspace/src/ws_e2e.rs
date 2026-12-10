@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 156] = [
+pub(crate) static SCENES: [&str; 166] = [
     "overview",
     "servers",
     "server-detail",
@@ -71,6 +71,16 @@ pub(crate) static SCENES: [&str; 156] = [
     "mail-sync-backlog",
     "mail-sync-none",
     "mail-sync-missing",
+    "drive-need",
+    "drive-set",
+    "drive-waiting",
+    "drive-done",
+    "drive-failed",
+    "drive-limited",
+    "sheet-drive",
+    "sheet-drive-refused",
+    "sheet-drive-change",
+    "sheet-drive-remove",
     "updates-apps",
     "updates-channel",
     "settings-storage",
@@ -218,6 +228,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Pages(sheet) => crate::ws_page_sheets::name(sheet),
         Sheet::Mail(sheet) => crate::ws_mail_work::name(sheet),
         Sheet::Vm(sheet) => crate::ws_vm_sheets::name(sheet),
+        Sheet::Drive(sheet) => crate::ws_drive::name(*sheet),
     }
 }
 
@@ -267,6 +278,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.runners_ui = crate::ws_runners::RunnersUi::default();
     ws.pages_ui = crate::ws_pages::PagesUi::default();
     ws.vm = crate::ws_vm_picker::VmUi::default();
+    ws.drive_ui = crate::ws_drive::DriveUi::default();
     ws.onboarding_open = false;
     ws.unreadable = None;
 }
@@ -823,6 +835,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_pages::is_scene(other) => crate::ws_e2e_pages::scene(ws, other)?,
         other if crate::ws_e2e_mail::is_scene(other) => crate::ws_e2e_mail::scene(ws, other)?,
         other if crate::ws_e2e_vm::is_scene(other) => crate::ws_e2e_vm::scene(ws, other)?,
+        other if crate::ws_e2e_drive::is_scene(other) => crate::ws_e2e_drive::scene(ws, other)?,
         other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
@@ -902,6 +915,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     });
     // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
+    crate::ws_drive::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }

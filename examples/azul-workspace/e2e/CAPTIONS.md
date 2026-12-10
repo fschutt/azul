@@ -707,3 +707,44 @@ AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora) 
 1. The Graphs tab of the Overview in the dark mode: the charts, the dials and the limit lines keep their colours
 2. The Alerts tab in the dark mode: what fires, the rules and the history
 3. Graphs under Servers in the dark mode: the server without a history timer and its Install button
+
+## workspace_desktop_drive
+
+The copy to the drive on the Sync tab of Mail on a desktop window (1280 x 800, flora). Where the copy program is not on the server the card asks for three things (the bucket, the region and the public key of the drive) and has one button. With the inputs given it shows them in one line, the four steps with where each stands, and the buttons. The steps stop before the names when the lines of the domain are not all in the zone, and say so with a button to the names. When the steps are done every one is green. A step that failed shows its reason. A member of the workspace sees every button dim, with the reason.
+
+1. Nothing given yet: the card names the three things and has one button
+2. The inputs are kept: one line with them, the four steps still to do, and the buttons
+3. The steps stop before the names: the programs are installed, the lines of the domain are not all in the zone, and the card says so with a button to the names
+4. The four steps are done: every step is green and the steps can be run again
+5. A step failed: the programs and the names are done, the link to the drive stopped with its reason, the rules wait
+6. A member of the workspace who acts: every button is there and dim, with the reason
+
+## workspace_desktop_drive_sheets
+
+The sheets of the copy to the drive on a desktop window (1280 x 800, flora): the form with the bucket, the region, the key of the drive and the folder; the same form refusing a text that is no key, with the reason in words; the form again over the inputs that are kept, with the note that an empty key field keeps the key; and the question before the inputs are forgotten.
+
+1. The form: the bucket, the region, the key of the drive and the folder, and Save
+2. A text that is no key was pasted: the form says so in words and keeps nothing
+3. The form over the inputs that are kept: the key is not shown again, an empty field keeps it
+4. Remove the inputs: one question that says the server keeps what it has, and a red button
+
+## workspace_phone_drive
+
+The copy to the drive on the Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora). Where the copy program is not on the server the card asks for three things (the bucket, the region and the public key of the drive) and has one button. With the inputs given it shows them in one line, the four steps with where each stands, and the buttons. The steps stop before the names when the lines of the domain are not all in the zone, and say so with a button to the names. When the steps are done every one is green. A step that failed shows its reason. A member of the workspace sees every button dim, with the reason.
+
+1. Nothing given yet: the card names the three things and has one button
+2. The inputs are kept: one line with them, the four steps still to do, and the buttons
+3. The steps stop before the names: the programs are installed, the lines of the domain are not all in the zone, and the card says so with a button to the names
+4. The four steps are done: every step is green and the steps can be run again
+5. A step failed: the programs and the names are done, the link to the drive stopped with its reason, the rules wait
+6. A member of the workspace who acts: every button is there and dim, with the reason
+
+## workspace_phone_drive_sheets
+
+The sheets of the copy to the drive on the phone's layout (Pixel 8, 412 x 915, flora): the form with the bucket, the region, the key of the drive and the folder; the same form refusing a text that is no key, with the reason in words; the form again over the inputs that are kept, with the note that an empty key field keeps the key; and the question before the inputs are forgotten.
+
+1. The form: the bucket, the region, the key of the drive and the folder, and Save
+2. A text that is no key was pasted: the form says so in words and keeps nothing
+3. The form over the inputs that are kept: the key is not shown again, an empty field keeps it
+4. Remove the inputs: one question that says the server keeps what it has, and a red button
+
