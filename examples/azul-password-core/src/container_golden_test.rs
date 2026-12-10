@@ -19,9 +19,13 @@ const EARLIER_JSON: &[u8] = include_bytes!("../golden/earlier.azkv");
 
 const PASSWORD: &str = "correct horse battery staple";
 const IMAGE: &[u8] = b"golden image of a vault container, version 1: only bytes, no database";
-const DATA_KEY: &str = "f5114a90cac71ffd341ccebeaf47688e0bb4e07c600fa20b19f13c2574cd30a7";
-const DEVICE_KEY: &str = "dff7731743d8f3fdfc58f34cd325d568d0f8966826669baf9bb2c1fa937ee6b8";
-const DEVICE_SLOT: &str = "3cc1453b9f12fbfd";
+const DATA_KEY: &str = "fa49489cd2840cc10141f7c5d40063f26826bbd35843a62898748f1842c3fe2c";
+const DEVICE_KEY: &str = "7bbc82a2ea78258efa1619011de2aae1dbb8bc3794c52c36885ac17f32ca3b09";
+const DEVICE_SLOT: &str = "974dcbfab6db9ba9";
+/// The device key and the slot of the device "Laptop" of `sample_v1.azvault`.
+const SAMPLE_DEVICE_KEY: &str = "e865e385cb014cae5a0a347cf588583fcd8d23ff13c4f052c67e6a46a45d6728";
+const SAMPLE_DEVICE_SLOT: &str = "0518414bcbe575ea";
+const SAMPLE_DATA_KEY: &str = "4a810405f336c1eafbcdb26b45044b2bb70e1e702b6d94777996d5f25208fe81";
 
 /// The key with these 64 hex digits.
 fn key_of(hex: &str) -> SecretKey {
@@ -173,6 +177,7 @@ fn a_whole_vault_file_of_version_1_opens_and_the_unlock_makes_it_new() {
         file::unlock(SAMPLE_V1, Unlock::Password("master"), &limits()).expect("opens");
     assert_eq!(vault.items, sample_vault().items);
     assert_eq!(state.id, ID);
+    assert_eq!(state.data_key, key_of(SAMPLE_DATA_KEY));
     let (bytes, next) = file::upgrade(
         SAMPLE_V1,
         &state,
@@ -207,6 +212,35 @@ fn a_whole_vault_file_of_version_1_opens_and_the_unlock_makes_it_new() {
     let saved = file::save(Some(&bytes), &next, &again, NOW + 30, &limits()).expect("saved");
     let (_, after) = file::unlock(&saved.bytes, Unlock::Password("master"), &limits()).expect("opens");
     assert_eq!(after.items, sample_vault().items);
+}
+
+#[test]
+fn the_device_unlock_of_a_whole_file_of_version_1_makes_its_slot_new() {
+    let device_key = key_of(SAMPLE_DEVICE_KEY);
+    let (state, vault) =
+        file::unlock(SAMPLE_V1, Unlock::Device(&device_key), &limits()).expect("opens");
+    assert_eq!(vault.items, sample_vault().items);
+    let (bytes, next) = file::upgrade(
+        SAMPLE_V1,
+        &state,
+        UpgradeBy::Device(&device_key),
+        cheap(),
+        NOW + 10,
+        &limits(),
+    )
+    .expect("upgrades")
+    .expect("something to upgrade");
+    let header = Container::peek(&bytes, &limits()).expect("header");
+    let slot = header.device_slots().next().expect("the device slot");
+    assert_eq!((slot.id.as_str(), slot.label.as_str(), slot.binding.as_str()), (SAMPLE_DEVICE_SLOT, "Laptop", BINDING));
+    assert_eq!(header.body_binding, BINDING);
+    // The password slot waits for the password.
+    assert_eq!(header.password_slot().map(|s| s.binding.as_str()), Some(BINDING_V1));
+    assert_eq!(next.data_key, state.data_key);
+    let (_, again) = file::unlock(&bytes, Unlock::Device(&device_key), &limits()).expect("opens");
+    assert_eq!(again.items, sample_vault().items);
+    let (_, by_password) = file::unlock(&bytes, Unlock::Password("master"), &limits()).expect("opens");
+    assert_eq!(by_password.items, sample_vault().items);
 }
 
 #[test]

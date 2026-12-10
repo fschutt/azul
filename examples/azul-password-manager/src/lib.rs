@@ -36,6 +36,8 @@ pub mod session;
 pub mod store;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod store_upgrade_test;
 pub mod totp;
 pub mod ui;
 pub mod ui_item;

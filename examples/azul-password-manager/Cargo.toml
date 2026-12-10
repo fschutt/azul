@@ -34,7 +34,7 @@ azul-storage = { path = "../azul-storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The vault file, its SQLite database, the key slots, the merge and the keychain seam (no libazul;
-# its own tests run without one). Argon2id and XChaCha20-Poly1305 are its dependencies now.
+# its own tests run without one). The vault's cipher, key derivation and hashes are roles of azul-crypto there.
 azul-password-core = { path = "../azul-password-core" }
 # The hash role: the clipboard guard's digest of a copied value.
 azul-crypto = { path = "../azul-crypto" }
