@@ -392,8 +392,9 @@ pub struct DigestWriter {
     sink: Sink,
 }
 
+/// The state of version 1 is about ten times the size of the one of version 2, so it sits in a box.
 enum Sink {
-    V1(Blake3Derive),
+    V1(Box<Blake3Derive>),
     V2(Hasher),
 }
 
@@ -401,7 +402,7 @@ impl DigestWriter {
     /// A writer of `version` under `domain`.
     pub fn new(version: HashVersion, domain: &str) -> DigestWriter {
         let sink = match version {
-            HashVersion::V1 => Sink::V1(Blake3Derive::new(domain)),
+            HashVersion::V1 => Sink::V1(Box::new(Blake3Derive::new(domain))),
             HashVersion::V2 => {
                 let mut hasher = Hasher::for_role(HashRole::Id);
                 hasher.update(V2_PREFIX);
