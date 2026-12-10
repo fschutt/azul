@@ -5497,9 +5497,16 @@ fn types_that_are_their_own_external(ir: &CodegenIR, config: &CodegenConfig) -> 
             same.insert(config.apply_prefix(&alias.name));
         }
     }
+    // `*mut c_void` and `&u32` are as plain as `u32`: a pointer to a primitive is the same type on both sides
+    let plain = |type_name: &str| {
+        let bare = type_name.trim();
+        let bare = bare.trim_start_matches("*mut ").trim_start_matches("*const ");
+        let bare = bare.trim_start_matches("&mut ").trim_start_matches('&').trim();
+        is_primitive_type(bare)
+    };
     for typedef in &ir.callback_typedefs {
-        let args_plain = typedef.args.iter().all(|a| is_primitive_type(&a.type_name));
-        let ret_plain = typedef.return_type.as_deref().is_none_or(is_primitive_type);
+        let args_plain = typedef.args.iter().all(|a| plain(&a.type_name));
+        let ret_plain = typedef.return_type.as_deref().is_none_or(|r| plain(r));
         if args_plain && ret_plain {
             same.insert(config.apply_prefix(&typedef.name));
         }
