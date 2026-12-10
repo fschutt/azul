@@ -206,6 +206,62 @@ The Azlin apps encrypt every file on your computer before it uploads, and your d
 
 Servers run only images that you signed. A release reaches one test server first, then one server at a time.
 
+## Backups from the command line
+
+`azdrive` is a second program, for people who run servers. It works in shell scripts, in cron, in CI jobs and in container sidecars. It uploads files and database dumps to a drive, and it seals them on the computer before they leave it.
+
+**Who can read a backup.** A backup host holds only a public key. Every backup is sealed to that key on the host, before it leaves the computer. The host can make backups. It cannot read one. Restoring needs the secret key. The secret key stays on your own computer, not on the backup host.
+
+If you lose the secret key, nobody can read the backups. There is no second key and no recovery.
+
+A thief who takes a backup host reads no earlier backup. The thief can still use the storage credential of the host. So give the host a write-only credential, turn on versions in the bucket, and prune from another computer. This is advice. The test beds do not try it, because their S3 server has no versions and no access policies.
+
+**1. Make a key pair, and store the login on the host.** Make the key pair on your own computer. Copy `backups.pub` to each backup host, and keep `backups.key` at home. On the host, store the login. The link file says where the drive is. The credentials are a separate file with mode 0600.
+
+```bash
+azdrive keygen backups
+azdrive login --from-link ./drive.json --credentials ./credentials.json --recipient ./backups.pub
+azdrive whoami
+```
+
+**2. Back up a database.** `azdrive backup db` starts the dump tool of the database and uploads what it prints. The dump tool must be installed on the host. A password is never an argument. Give a password file, or let the tool read its own, as `.pgpass` does.
+
+```bash
+azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4
+azdrive backup list postgres-shop
+azdrive backup verify postgres-shop --secret-file backups.key
+azdrive backup prune postgres-shop --keep-last 1 --dry-run
+```
+
+`backup verify` runs on the computer that holds the secret key. It opens every chunk of the newest backup and checks the SHA-256 and the size. `backup prune` removes only objects that azdrive made, and `--dry-run` shows what would go.
+
+**3. Restore into a new database.** A restore checks the backup chunk by chunk first. It never overwrites. A database that is there is refused with exit status 73. To restore into it anyway, type its name in full.
+
+```bash
+azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups.key
+```
+
+Run again, it prints `azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample`.
+
+**4. Find the databases on a server, then schedule the backup.** `azdrive backup detect` looks at what the computer has. For each database it finds, it prints the backup line and the schedule line. It changes nothing. `azdrive hook install` puts the job on the scheduler: launchd on a Mac, systemd when it runs, and cron otherwise. Without `--yes` it only prints the files and the commands.
+
+```bash
+azdrive backup detect
+azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
+sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop
+azdrive hook status
+```
+
+**What works today.**
+
+- PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6 and SQLite each have a test against a real server in CI. Restore is built for PostgreSQL, MySQL, MariaDB, SQLite and Redis. MongoDB restores with `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Any other database goes through `azdrive backup command`.
+- systemd, cron and launchd on macOS 15 are tested with real schedulers. The snippets of `azdrive hook print` for Kubernetes, Compose and `docker run` are printed text. Their output is unit-tested, and no cluster has run them.
+- The Linux builds are static, for x86_64 and aarch64, and come with the server tools release. On macOS, build it from source. There is no Windows build.
+
+**What is not there yet.** The backup and restore of a whole folder. `login --pairing`, `login --device-code` and `link`. WAL and binlog hooks. ClickHouse, Elasticsearch and etcd as engines: use `azdrive backup command` for them. The Windows Task Scheduler. A test restore with `backup verify --restore-test`. `backup verify` works for every engine, and a test restore by hand is a restore into a new name.
+
+**What the tests cover.** The test beds run against an S3 server, versitygw, and not against Azlin storage. Their data is small, 5000 rows. There are no speed numbers, so this page quotes none.
+
 ## Interface and buckets
 
 Apps and S3 tools reach the cluster today through a part of the S3 interface. It covers objects, listing, multipart uploads and conditional writes. Presigned downloads work. Common S3 tools ran against it in tests, within these limits.
@@ -229,7 +285,7 @@ Sell storage in fixed sizes to your own customers, up to what your disks hold. A
 
 These parts are not built yet.
 
-- **Sync SDK and command line.** The [Sync SDK](/sdk/docs) will let your own app or service store encrypted data in the cluster. A command-line client with the same login is planned too.
+- **Sync SDK.** The [Sync SDK](/sdk/docs) will let your own app or service store encrypted data in the cluster.
 - **White label.** Offer Azlin's apps under your own name and domain, with the storage behind them.
 - **AzCtl for macOS.** A build for Apple silicon.
 - **A home PC.** One PC with a few disks, set up from a USB stick.

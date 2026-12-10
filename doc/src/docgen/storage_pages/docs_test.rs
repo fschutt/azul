@@ -22,7 +22,7 @@ fn content_part(html: &str) -> &str {
 }
 
 #[test]
-fn the_storage_docs_have_the_sections_of_the_owner_in_order() {
+fn the_storage_docs_have_the_sections_of_the_owner_in_order_and_the_drive_command_line_after_the_keys() {
     let parsed = product_docs::parse(STORAGE_MD).unwrap();
     let ids: Vec<&str> = parsed.sections.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(
@@ -35,6 +35,7 @@ fn the_storage_docs_have_the_sections_of_the_owner_in_order() {
             "commands",
             "data-protection",
             "security-and-keys",
+            "backups-from-the-command-line",
             "interface-and-buckets",
             "selling-storage",
             "planned"
@@ -286,6 +287,54 @@ fn the_storage_docs_hold_the_long_material_in_the_words_without_cli_and_without_
     for cut in ["stage0", "EUR ", "192 TB", "Gbit", "azlin/1", "5 to 31 hours", "preliminary"] {
         assert!(!content.contains(cut), "`{cut}` is internal and is not on the docs page");
     }
+}
+
+#[test]
+fn the_drive_command_line_section_says_the_rule_and_claims_only_what_exists_today() {
+    let html = storage_page();
+    let content = content_part(&html);
+    for held in [
+        "A backup host holds only a public key.",
+        "The host can make backups. It cannot read one.",
+        "Restoring needs the secret key.",
+        "nobody can read the backups",
+        "PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6 and SQLite",
+        "mongorestore --archive",
+        "static, for x86_64 and aarch64",
+        "There is no Windows build.",
+        "not against Azlin storage",
+        "opens every chunk of the newest backup and checks the SHA-256 and the size",
+    ] {
+        assert!(content.contains(held), "`{held}` is not on the docs page");
+    }
+    // what is not there yet is said once, in the sentence that says it is not there
+    let section = STORAGE_MD
+        .split("## Backups from the command line")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .expect("the section");
+    let (works, not_yet) = section.split_once("**What is not there yet.**").expect("a paragraph of what is missing");
+    for missing in ["--pairing", "--device-code", "--restore-test", "backup dir", "Windows Task Scheduler"] {
+        assert!(!works.contains(missing), "`{missing}` is named before the paragraph that says it is missing");
+    }
+    assert!(not_yet.contains("--pairing") && not_yet.contains("--restore-test") && not_yet.contains("Windows Task Scheduler"));
+    // every command of the code blocks is a subcommand of azdrive that exists
+    let known = ["put", "get", "ls", "rm", "backup", "restore", "hook", "login", "logout", "whoami", "keygen", "completions", "man", "help"];
+    let mut seen = 0;
+    for line in section.lines() {
+        let line = line.trim();
+        let command = line.strip_prefix("sudo ").unwrap_or(line);
+        let Some(rest) = command.strip_prefix("azdrive ") else {
+            continue;
+        };
+        let word = rest.split_whitespace().next().unwrap();
+        assert!(known.contains(&word), "`{line}`: `{word}` is not a command of azdrive");
+        for gone in ["--pairing", "--device-code", "--restore-test", "backup dir", "--password "] {
+            assert!(!line.contains(gone), "`{line}` uses `{gone}`");
+        }
+        seen += 1;
+    }
+    assert!(seen >= 8, "the code blocks show the commands: {seen}");
 }
 
 #[test]
