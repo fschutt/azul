@@ -631,6 +631,11 @@ impl GithubProvider {
         (&mut self.session, &mut self.notes)
     }
 
+    /// The name the account is known by.
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
     pub(crate) fn base(repo: &RepoPath) -> String {
         format!("repos/{}/{}", encode_path(&repo.owner), encode_component(&repo.name))
     }
