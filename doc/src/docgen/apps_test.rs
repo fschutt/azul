@@ -541,7 +541,7 @@ fn the_template_of_the_front_page_holds_no_hand_written_cards_and_no_coming_soon
     ] {
         assert!(!template.contains(old), "the template still has `{old}`");
     }
-    assert!(template.contains("<p>Partly - Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail and more) are in beta"));
+    assert!(template.contains("<p>Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail, and more) are in beta on the"));
     assert!(!include_str!("../../templates/flora.css").contains(".pill-soon"));
 }
 
