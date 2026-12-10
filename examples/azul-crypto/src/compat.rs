@@ -412,6 +412,10 @@ pub use azlin_boxes::{
     AZLIN_CONTACT_BOX_V1_NONCE_BYTES, AZLIN_DROP_V1_KEY_ID_BYTES, AZLIN_DROP_V1_NONCE_BYTES,
 };
 
+#[path = "compat_azlin_claim.rs"]
+mod azlin_claim;
+pub use azlin_claim::{legacy_seal_azlin_claim_v1, open_azlin_claim_v1, AZLIN_CLAIM_V1_MIN_BYTES, AZLIN_CLAIM_V1_NONCE_BYTES};
+
 #[cfg(test)]
 #[path = "compat_test.rs"]
 mod compat_test;
