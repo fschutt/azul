@@ -110,3 +110,55 @@ pane-right = Rechter Bereich
 section-datetime = Datum & Uhrzeit
 label-datepicker = Datumsauswahl
 label-timepicker = Zeitauswahl (24 Std.)
+
+# Die Überschriften und Zeilen des Abschnitts "Display settings": was die Seite über die Einstellungen des Systems sagt.
+caption-display-reads = Aktive Bedienungshilfen-Einstellungen des Systems
+caption-display-text = Textgröße des Systems
+caption-display-transparency = Transparenzeffekte
+caption-display-contrast = Kontrastreiche Ränder und Bedienelemente
+caption-display-chips = Farbunabhängige Anzeigen (Unterscheiden ohne Farbe)
+caption-display-language = Systemsprache
+display-reads-none = Alle Einstellungen haben ihre Standardwerte.
+display-reads-text-larger = Textgröße: größer als der Standard
+display-reads-text-1-3 = Textgröße: 1,3 oder mehr
+display-reads-text-2 = Textgröße: 2,0 oder mehr
+display-reads-bold = Fetter Text
+display-reads-contrast = Erhöhter Kontrast
+display-reads-forced-colors = Kontrastreiches Farbschema (erzwungene Farben)
+display-reads-motion = Reduzierte Bewegung
+display-reads-transparency = Reduzierte Transparenz
+display-reads-differentiate = Unterscheiden ohne Farbe
+display-reads-screen-reader = Ein Bildschirmleser läuft
+
+# Die Zustandszeilen und Überschriften der Abschnitte, die zeigen, was der Nutzer getan hat: Dialoge, Formulare, Benachrichtigungen, Klänge, Dateien.
+dialogs-no-result = Noch kein Dialogergebnis.
+dialogs-last-reported = Zuletzt gemeldet: { $status }
+forms-not-submitted = Noch nicht gesendet.
+forms-submitted-passed = { $count } Wert(e) gesendet; alle haben die Prüfung bestanden.
+forms-submitted-failed = { $count } Wert(e) gesendet; bei { $failed } schlug die Prüfung fehl ({ $names }), sie erscheinen als ungültig markiert. Anders als ein Browser übergibt azul die Werte und überlässt dem Programm die Entscheidung.
+notifications-none = Noch keine Benachrichtigung gesendet.
+notifications-sent = Benachrichtigung gesendet — klicken Sie darauf, drücken Sie ihre Schaltfläche oder schließen Sie sie.
+notifications-withdrawn = Benachrichtigung zurückgezogen.
+sounds-caption-device = Dieses Gerät
+sounds-caption-sounds = Systemklänge und Wiedergabeweg auf diesem Gerät
+sounds-caption-android = Welcher Klang unter Android welcher ist
+sounds-caption-haptics = Haptische Muster
+sounds-caption-last = Letzte Schaltfläche
+sounds-caption-log = Letzte Klanganfragen (Weg, Ergebnis und etwaige Fehler)
+sounds-press-a-button = Drücken Sie eine Schaltfläche.
+sounds-none-yet = Noch kein Klang abgespielt.
+files-none-yet = (noch keine Dateien abgelegt)
+
+# Der Abschnitt "Tab looks".
+tab-looks-title = Tab-Stile
+tab-looks-caption-auto = Auto - die Schaltflächen auf dem Leder
+tab-looks-caption-rectangular = Rechteckig - eckige Tabs
+tab-looks-caption-pills = Pillen - was Auto auf dem Desktop ist
+tab-looks-caption-wide-pills = Pillen - zwölf Tabs in einem 360-px-Feld: die Reihe scrollt
+tab-looks-caption-panel = Das Feld gleitet von der Seite des Wechsels herein
+tab-looks-caption-leather-ribbon = Ein Ribbon auf dem Leder
+tab-looks-caption-wide-ribbon = Ein Ribbon mit zwölf Tabs in einem 360-px-Feld: seine Reihe scrollt
+tab-looks-caption-touch-pills = Touch-Pillen - drei Tabs passen auf ein Telefon
+tab-looks-caption-touch-row = Touch-Pillen - 32 px in einer Reihe von 48 px: Reihe ziehen, die gewählte Pille kommt ins Bild
+tab-looks-caption-swipe = Wischen Sie senkrecht über das Feld, um die Tabs zu wechseln
+tab-looks-caption-phone = Ein Telefon zum Ausprobieren

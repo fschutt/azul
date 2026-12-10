@@ -17,7 +17,7 @@ use azul::{
     widgets::*,
 };
 
-use crate::{captioned, section, strs, Showcase};
+use crate::{captioned, section, strs, words::Words, Showcase};
 
 /// The status line.
 const NOTE_CSS: &str = "font-size: 12px; color: system:secondary-text; margin: 0px;";
@@ -54,6 +54,7 @@ pub(crate) struct DialogsDemo {
     find: AzString,
     match_case: bool,
     whole_word: bool,
+    /// What the last dialog reported (the event, as the demo echoes it); empty until one has.
     status: AzString,
 }
 
@@ -143,7 +144,7 @@ impl DialogsDemo {
             find: "azul".into(),
             match_case: false,
             whole_word: false,
-            status: "No dialog result yet.".into(),
+            status: AzString::default(),
         }
     }
 }
@@ -168,7 +169,7 @@ fn side_by_side(a: Dom, b: Dom) -> Dom {
 }
 
 /// The "Dialogs" section.
-pub(crate) fn dialogs_section(data: &RefAny, d: &DialogsDemo, theme: UiTheme) -> Dom {
+pub(crate) fn dialogs_section(data: &RefAny, d: &DialogsDemo, theme: UiTheme, w: &Words) -> Dom {
     let steps = StringVec::from_vec(strs(&[
         "Welcome",
         "License",
@@ -341,7 +342,12 @@ pub(crate) fn dialogs_section(data: &RefAny, d: &DialogsDemo, theme: UiTheme) ->
             captioned("MessageBox, AboutDialog", side_by_side(boxed(message), boxed(about))),
             captioned("ProgressDialog, LoginDialog", side_by_side(boxed(copying), boxed(login))),
             captioned("FindReplaceDialog", boxed(find)),
-            Dom::create_p_with_text(format!("Last reported: {}", d.status.as_str()).as_str()).with_css(NOTE_CSS),
+            Dom::create_p_with_text(if d.status.as_str().is_empty() {
+                w.say("dialogs-no-result")
+            } else {
+                w.say_texts("dialogs-last-reported", &[("status", d.status.as_str())])
+            })
+            .with_css(NOTE_CSS),
         ],
     )
 }

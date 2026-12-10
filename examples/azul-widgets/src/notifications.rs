@@ -19,7 +19,7 @@ use azul::{
     window::PlatformCapability,
 };
 
-use crate::{labelled, section, Showcase};
+use crate::{labelled, section, words::Words, Showcase};
 
 /// The demo's one notification. Posting again REPLACES the one showing.
 const DEMO_NOTIFICATION: &str = "azul-widgets-demo";
@@ -30,13 +30,26 @@ const OPEN_ACTION: &str = "show-me";
 /// how an app tells WHAT a click was about - a document, a chat, a download.
 const DEMO_PAYLOAD: &str = "azul-widgets-demo:show";
 
+/// What the "Last event" line says: what the demo did, or what the notification reported.
+#[derive(Debug, Clone)]
+enum LastEvent {
+    /// No notification was sent yet.
+    NotSent,
+    /// The notification was sent.
+    Sent,
+    /// The notification was taken down.
+    Withdrawn,
+    /// What the platform reported of it (its own words: the kind, the button, the payload).
+    Reported(String),
+}
+
 /// What the section shows. Lives in `Showcase::notifications`.
 #[derive(Debug, Clone)]
 pub(crate) struct NotificationsDemo {
     /// `PlatformCapability::notifications()`, as one line.
     capability: String,
     /// The last event the notification reported (or what the demo did).
-    last_event: String,
+    last_event: LastEvent,
 }
 
 impl NotificationsDemo {
@@ -59,7 +72,7 @@ impl NotificationsDemo {
         };
         Self {
             capability,
-            last_event: "No notifications sent yet.".to_string(),
+            last_event: LastEvent::NotSent,
         }
     }
 }
@@ -89,10 +102,10 @@ fn describe_kind(event: &NotificationEvent) -> String {
     }
 }
 
-fn set_last_event(data: &mut RefAny, text: String) -> Update {
+fn set_last_event(data: &mut RefAny, event: LastEvent) -> Update {
     match data.downcast_mut::<Showcase>() {
         Some(mut s) => {
-            s.notifications.last_event = text;
+            s.notifications.last_event = event;
             s.interactions += 1;
             Update::RefreshDom
         }
@@ -103,7 +116,7 @@ fn set_last_event(data: &mut RefAny, text: String) -> Update {
 /// The notification's own callback: every event it reports lands here.
 extern "C" fn on_notification_event(mut data: RefAny, info: CallbackInfo) -> Update {
     match info.get_notification_event().into_option() {
-        Some(event) => set_last_event(&mut data, describe(&event)),
+        Some(event) => set_last_event(&mut data, LastEvent::Reported(describe(&event))),
         None => Update::DoNothing,
     }
 }
@@ -116,18 +129,12 @@ extern "C" fn on_post(mut data: RefAny, mut info: CallbackInfo) -> Update {
             .with_payload(DEMO_PAYLOAD)
             .with_callback(data.clone(), on_notification_event),
     );
-    set_last_event(
-        &mut data,
-        "Notification sent — click it, press its button, or dismiss it.".to_string(),
-    )
+    set_last_event(&mut data, LastEvent::Sent)
 }
 
 extern "C" fn on_withdraw(mut data: RefAny, mut info: CallbackInfo) -> Update {
     info.withdraw_notification(DEMO_NOTIFICATION);
-    set_last_event(
-        &mut data,
-        "Notification withdrawn.".to_string(),
-    )
+    set_last_event(&mut data, LastEvent::Withdrawn)
 }
 
 /// `theme` is the page's widget theme (the toolbar's Flat / Flora).
@@ -135,7 +142,14 @@ pub(crate) fn notifications_section(
     data: &RefAny,
     state: &NotificationsDemo,
     theme: UiTheme,
+    w: &Words,
 ) -> Dom {
+    let last_event = match &state.last_event {
+        LastEvent::NotSent => w.say("notifications-none"),
+        LastEvent::Sent => w.say("notifications-sent"),
+        LastEvent::Withdrawn => w.say("notifications-withdrawn"),
+        LastEvent::Reported(text) => text.clone(),
+    };
     let buttons = Dom::create_div()
         .with_css("display: flex; flex-direction: row;")
         .with_child(
@@ -157,7 +171,7 @@ pub(crate) fn notifications_section(
             labelled("Native notification (one action button)", buttons),
             labelled(
                 "Last event",
-                Dom::create_span_with_text(state.last_event.as_str())
+                Dom::create_span_with_text(last_event.as_str())
                     .with_css("color: system:text;"),
             ),
             labelled(
