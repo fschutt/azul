@@ -29,6 +29,11 @@
 //!    say Ready, a wrong login WrongPassword, a certificate nobody trusts TlsFailed, a relay without
 //!    STARTTLS NoTls, a port where nothing listens PortBlocked.
 //!
+//! 6. The DMARC reports: one aggregate report is mailed to `postmaster@<domain>` (the address the DNS
+//!    line of the app names, which the server watches by default), and the script of
+//!    `rep_dmarc_server` reads it back through the tool of the server. The answer of the tool is
+//!    printed as the server writes it.
+//!
 //! What this program does on purpose that the app does not:
 //!
 //! - The entry of the relay is made by hand, because `RelayEntry::new` refuses a loopback host and a
@@ -68,6 +73,7 @@ use azworkspace_core::{
     mail_relay_apply::{look_at_relay, switch_off, switch_on, Active, Switch},
     mail_relay_probe::RelayVerdict,
     mail_settings::Security,
+    rep_dmarc_server::{dmarc_script, parse_reports},
     reputation::{delivery_script, parse_delivery},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
     ssh_keys::generate_and_store,
@@ -249,6 +255,43 @@ impl Server<'_> {
              rm -f \"$C\"\n"
         );
         self.run(&script, 60).1
+    }
+
+    /// One DMARC aggregate report of `reporter.example` about `domain`, mailed to `postmaster@domain`
+    /// through the port of the other servers, as a gzip file in the mail (the usual form). It says that
+    /// `ip` sent `count` mails that failed both checks.
+    fn send_dmarc_report(&self, domain: &str, ip: &str, count: u32) -> String {
+        let script = format!(
+            "X=$(mktemp); Z=$(mktemp); M=$(mktemp)\n\
+             NOW=$(date +%s); BEGIN=$((NOW-86400)); END=$((NOW-1))\n\
+             cat > \"$X\" <<EOF\n\
+             <?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n\
+             <feedback><report_metadata><org_name>reporter.example</org_name><email>noreply-dmarc@reporter.example</email><report_id>azvmrelay-$NOW</report_id><date_range><begin>$BEGIN</begin><end>$END</end></date_range></report_metadata>\n\
+             <policy_published><domain>{domain}</domain><adkim>r</adkim><aspf>r</aspf><p>none</p><sp>none</sp><pct>100</pct></policy_published>\n\
+             <record><row><source_ip>{ip}</source_ip><count>{count}</count><policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated></row><identifiers><header_from>{domain}</header_from></identifiers><auth_results><spf><domain>{domain}</domain><result>fail</result></spf></auth_results></record></feedback>\n\
+             EOF\n\
+             gzip -c \"$X\" | base64 > \"$Z\"\n\
+             {{\n\
+             printf 'From: noreply-dmarc@reporter.example\\r\\nTo: postmaster@{domain}\\r\\nSubject: Report Domain: {domain} Submitter: reporter.example Report-ID: azvmrelay-%s\\r\\nMessage-ID: <azvmrelay-dmarc-%s@reporter.example>\\r\\nDate: %s\\r\\nMIME-Version: 1.0\\r\\nContent-Type: multipart/mixed; boundary=\"AZB\"\\r\\n\\r\\n' \"$NOW\" \"$NOW\" \"$(date -R)\"\n\
+             printf -- '--AZB\\r\\nContent-Type: text/plain\\r\\n\\r\\nThis is a DMARC aggregate report.\\r\\n'\n\
+             printf -- '--AZB\\r\\nContent-Type: application/gzip; name=\"reporter.example!{domain}!%s!%s.xml.gz\"\\r\\nContent-Disposition: attachment; filename=\"reporter.example!{domain}!%s!%s.xml.gz\"\\r\\nContent-Transfer-Encoding: base64\\r\\n\\r\\n' \"$BEGIN\" \"$END\" \"$BEGIN\" \"$END\"\n\
+             cat \"$Z\"\n\
+             printf -- '\\r\\n--AZB--\\r\\n'\n\
+             }} > \"$M\"\n\
+             curl -sS --url smtp://127.0.0.1:25 --mail-from noreply-dmarc@reporter.example --mail-rcpt 'postmaster@{domain}' -T \"$M\" 2>&1 && echo SENT=yes || echo SENT=no\n\
+             rm -f \"$X\" \"$Z\" \"$M\"\n"
+        );
+        self.run(&script, 60).1
+    }
+
+    /// The ids of the DMARC reports the server keeps, as the tool prints them.
+    fn dmarc_ids(&self) -> Vec<String> {
+        let (_, said) = self.cli("cli query DmarcExternalReport --json 2>&1 | head -c 200000\n", 60);
+        said.split("\"id\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').nth(1).map(str::to_string))
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
+            .collect()
     }
 
     /// A mail to the mailbox itself through the port of the other servers (delivered locally).
@@ -696,6 +739,39 @@ fn run(options: &Options) -> Result<bool, String> {
         v.say(found.deferred >= 4, format!("the real log counts the attempts that wait for another try: the 454, the certificate, the login and the 451 ({} deferred)", found.deferred));
         v.say(found.bounced >= 3, format!("the real log counts the mail that was refused for good: no STARTTLS, the 554 and the address that does not exist ({} bounced)", found.bounced));
         v.say(found.plain >= 1, format!("the real log counts the mail that went out without TLS ({} plain)", found.plain));
+    }
+
+    // ---- 6. the DMARC reports the server has read ----
+    println!("--- 6. a DMARC report that comes in at postmaster@{} is read back", options.domain);
+    let known_before = server.dmarc_ids().len();
+    let (_, settings) = server.cli("cli get ReportSettings --json 2>&1 | head -c 1500\n", 60);
+    v.show("the settings of the reports (ReportSettings)", &settings);
+    let reporter_ip = "198.51.100.23";
+    let sent = server.send_dmarc_report(&options.domain, reporter_ip, 7);
+    v.show("what the server said to the mail with the report", &sent);
+    v.say(sent.contains("SENT=yes"), "postmaster@ takes the mail with the report");
+    let came = wait_until(40, || server.dmarc_ids().len() > known_before);
+    v.say(came, "the server keeps the report as an object (DmarcExternalReport)");
+    let ids = server.dmarc_ids();
+    if let Some(id) = ids.first() {
+        let (_, plain) = server.cli(&format!("cli get DmarcExternalReport '{id}' 2>&1 | head -c 2500\n"), 60);
+        v.show("cli get DmarcExternalReport (as text)", &plain);
+        let (_, json) = server.cli(&format!("cli get DmarcExternalReport '{id}' --json 2>&1 | head -c 2500\n"), 60);
+        v.show("cli get DmarcExternalReport --json", &json);
+    }
+    match dmarc_script(&options.domain) {
+        Some(script) => {
+            let (code, answer) = server.run(&script, 120);
+            let cut: String = answer.chars().take(2500).collect();
+            v.show("the answer of dmarc_script", &cut);
+            let read = parse_reports(&answer, &options.domain, &limits);
+            v.say(code == 0 && read.asked, format!("the script runs and the tool answered the question (exit {code}, asked {})", read.asked));
+            v.say(!read.reports.is_empty(), format!("the report is read back ({} reports, {} unreadable)", read.reports.len(), read.unreadable));
+            v.say(read.unreadable == 0, "no answer of the tool is left unread");
+            let row = read.reports.iter().flat_map(|r| r.rows.iter()).find(|row| row.source_ip == reporter_ip);
+            v.say(row.is_some_and(|row| row.count == 7 && !row.dkim_pass && !row.spf_pass), format!("the row of the sending address has its count and both checks failed ({row:?})"));
+        }
+        None => v.say(false, "the domain of the test makes a script"),
     }
     server.clear_queue();
     Ok(v.ok)
