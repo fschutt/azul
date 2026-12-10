@@ -260417,24 +260417,6 @@
                         ],
                         "repr": "C, u8"
                     },
-                    "ResultStorageLogSyncError": {
-                        "external": "azul_storage_sdk::handles::ResultStorageLogSyncError",
-                        "derive": [
-                            "Debug",
-                            "Clone"
-                        ],
-                        "enum_fields": [
-                            {
-                                "Ok": {
-                                    "type": "StorageLog"
-                                },
-                                "Err": {
-                                    "type": "SyncError"
-                                }
-                            }
-                        ],
-                        "repr": "C, u8"
-                    },
                     "ResultStorageObjectInfoSyncError": {
                         "external": "azul_storage_sdk::types::ResultStorageObjectInfoSyncError",
                         "derive": [
@@ -299491,30 +299473,6 @@
                                 },
                                 "fn_body": "object.get_file(path, local_path).into()"
                             },
-                            "grant": {
-                                "doc": [
-                                    "Gives `principal` the role `role` in this space. Planned.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "Always `Unsupported` in version 1."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "principal": "String"
-                                    },
-                                    {
-                                        "role": "StorageSpaceRole"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultVoidSyncError"
-                                },
-                                "fn_body": "object.grant(principal, role).into()"
-                            },
                             "head": {
                                 "doc": [
                                     "What the space says of the file or folder at `path`. A folder ends with `/`.",
@@ -299617,27 +299575,6 @@
                                     "type": "String"
                                 },
                                 "fn_body": "object.name().into()"
-                            },
-                            "open_log": {
-                                "doc": [
-                                    "Opens the log `name`. Planned.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "Always `Unsupported` in version 1."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "name": "String"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultStorageLogSyncError"
-                                },
-                                "fn_body": "object.open_log(name).into()"
                             },
                             "put": {
                                 "doc": [
@@ -299819,27 +299756,6 @@
                                 },
                                 "fn_body": "object.restore_version(path, version_id).into()"
                             },
-                            "revoke": {
-                                "doc": [
-                                    "Takes the role of `principal` away. Planned.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "Always `Unsupported` in version 1."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "principal": "String"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultVoidSyncError"
-                                },
-                                "fn_body": "object.revoke(principal).into()"
-                            },
                             "revoke_link": {
                                 "doc": [
                                     "Revokes the link `id`.",
@@ -299957,63 +299873,6 @@
                                 ]
                             }
                         }
-                    },
-                    "StorageLog": {
-                        "doc": [
-                            "An append-only log in a space. Planned: `open_log` answers `Unsupported` in version 1."
-                        ],
-                        "external": "azul_storage_sdk::handles::StorageLog",
-                        "custom_impls": [
-                            "Clone",
-                            "Default",
-                            "Drop",
-                            "Send",
-                            "Sync"
-                        ],
-                        "derive": [
-                            "Debug"
-                        ],
-                        "struct_fields": [
-                            {
-                                "ptr": {
-                                    "type": "c_void",
-                                    "ref_kind": "mutptr",
-                                    "doc": [
-                                        "The engine value, as an `Arc` turned into a pointer. Null for a default handle."
-                                    ]
-                                },
-                                "run_destructor": {
-                                    "type": "bool",
-                                    "doc": [
-                                        "Whether dropping this handle gives up its share of the value."
-                                    ]
-                                }
-                            }
-                        ],
-                        "functions": {
-                            "append": {
-                                "doc": [
-                                    "Appends a line to the log.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "Always `Unsupported` in version 1."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "line": "String"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultVoidSyncError"
-                                },
-                                "fn_body": "object.append(line).into()"
-                            }
-                        },
-                        "repr": "C"
                     },
                     "StorageBytes": {
                         "doc": [
@@ -300279,40 +300138,6 @@
                                     "type": "StringVec",
                                     "doc": [
                                         "The paths that were left, with why."
-                                    ]
-                                }
-                            }
-                        ],
-                        "repr": "C"
-                    },
-                    "StorageSpaceRole": {
-                        "doc": [
-                            "What a member may do in a space."
-                        ],
-                        "external": "azul_storage_sdk::types::StorageSpaceRole",
-                        "derive": [
-                            "Debug",
-                            "Clone",
-                            "Copy",
-                            "PartialEq",
-                            "Eq",
-                            "Hash"
-                        ],
-                        "enum_fields": [
-                            {
-                                "Reader": {
-                                    "doc": [
-                                        "Reads."
-                                    ]
-                                },
-                                "Writer": {
-                                    "doc": [
-                                        "Reads and writes."
-                                    ]
-                                },
-                                "Admin": {
-                                    "doc": [
-                                        "Reads, writes and manages members."
                                     ]
                                 }
                             }
