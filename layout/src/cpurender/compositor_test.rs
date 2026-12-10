@@ -1257,6 +1257,26 @@ mod a_scrollbar_whose_thumb_changed {
         assert!(!touches(&damage, rect(180.0, 50.0, 12.0, 20.0)), "{damage:?}");
     }
 
+    fn info_of(item: DisplayListItem) -> ScrollbarDrawInfo {
+        match item {
+            DisplayListItem::ScrollBarStyled { info } => *info,
+            other => panic!("a bar: {other:?}"),
+        }
+    }
+
+    /// A fade that moves the opacity by less than a step of the 8-bit alpha paints the pixels it
+    /// painted; one that crosses a step, or the opacity at which the bar is not drawn, does not.
+    #[test]
+    fn a_fade_by_less_than_a_step_of_alpha_is_the_same_picture() {
+        let info = info_of(bar(rect(180.0, 30.0, 12.0, 30.0), 0.0));
+        assert!(!bar_paints_another_alpha(&info, Some(0.5), Some(0.5019)));
+        assert!(!bar_paints_another_alpha(&info, Some(0.0), Some(0.0005)));
+        assert!(!bar_paints_another_alpha(&info, None, Some(1.0)));
+        assert!(bar_paints_another_alpha(&info, Some(0.5), Some(0.51)));
+        assert!(bar_paints_another_alpha(&info, Some(0.0), Some(0.01)));
+        assert!(bar_paints_another_alpha(&info, None, Some(0.9)));
+    }
+
     /// A thumb of another colour is no thumb-only change of its place: the whole bar is damaged.
     #[test]
     fn a_thumb_of_another_colour_is_damaged_with_the_whole_bar() {
@@ -1267,5 +1287,112 @@ mod a_scrollbar_whose_thumb_changed {
         }
         let damage = damage_of(&old, &new);
         assert!(touches(&damage, rect(180.0, 30.0, 12.0, 30.0)), "{damage:?}");
+    }
+}
+
+mod a_z_index_that_swapped_fills {
+    use azul_css::props::basic::color::ColorU;
+
+    use super::*;
+    use crate::solver3::display_list::{BorderRadius, DisplayList, DisplayListItem, WindowLogicalRect};
+
+    const BLUE: ColorU = ColorU { r: 0, g: 0, b: 255, a: 255 };
+    const RED: ColorU = ColorU { r: 255, g: 0, b: 0, a: 128 };
+    const GREEN: ColorU = ColorU { r: 0, g: 255, b: 0, a: 255 };
+
+    fn fill(r: LogicalRect, color: ColorU) -> DisplayListItem {
+        DisplayListItem::Rect {
+            bounds: WindowLogicalRect(r),
+            color,
+            border_radius: BorderRadius::default(),
+        }
+    }
+
+    /// The boxes in stacking order, each in a stacking context of its own.
+    fn stack(boxes: &[(LogicalRect, ColorU)]) -> DisplayList {
+        let page = fill(rect(0.0, 0.0, 400.0, 300.0), ColorU { r: 255, g: 255, b: 255, a: 255 });
+        let mut items = vec![page];
+        for (z, (r, color)) in boxes.iter().enumerate() {
+            items.push(DisplayListItem::PushStackingContext {
+                z_index: i32::try_from(z).unwrap_or(0),
+                bounds: WindowLogicalRect(*r),
+            });
+            items.push(fill(*r, *color));
+            items.push(DisplayListItem::PopStackingContext);
+        }
+        DisplayList { items, ..Default::default() }
+    }
+
+    fn damage_of(old: &DisplayList, new: &DisplayList) -> Vec<LogicalRect> {
+        let at_rest = ScrollOffsetMap::new();
+        compute_display_list_damage_live(old, new, &at_rest, &at_rest, None, FrameValues::default())
+            .expect("a bounded patch")
+            .0
+    }
+
+    fn touches(damage: &[LogicalRect], r: LogicalRect) -> bool {
+        damage.iter().any(|d| {
+            d.origin.x < r.origin.x + r.size.width
+                && r.origin.x < d.origin.x + d.size.width
+                && d.origin.y < r.origin.y + r.size.height
+                && r.origin.y < d.origin.y + d.size.height
+        })
+    }
+
+    /// Two boxes that overlap and swap their stacking order change the pixels where they overlap:
+    /// the part of each box that the other does not cover is the pixels it had.
+    #[test]
+    fn two_boxes_that_swapped_are_damaged_where_they_overlap() {
+        let (a, b) = (rect(20.0, 20.0, 150.0, 100.0), rect(80.0, 60.0, 150.0, 100.0));
+        let old = stack(&[(b, RED), (a, BLUE)]);
+        let new = stack(&[(a, BLUE), (b, RED)]);
+        let damage = damage_of(&old, &new);
+        assert!(touches(&damage, rect(100.0, 80.0, 40.0, 20.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(20.0, 20.0, 40.0, 30.0)), "a alone: {damage:?}");
+        assert!(!touches(&damage, rect(190.0, 130.0, 40.0, 30.0)), "b alone: {damage:?}");
+        let area: f32 = damage.iter().map(|d| d.size.width * d.size.height).sum();
+        assert!(area < 6000.0, "the overlap is 90 x 60, its fringe 2 px: {area}");
+    }
+
+    /// The same two boxes in the order they were: nothing changed.
+    #[test]
+    fn boxes_that_kept_their_order_are_not_damaged() {
+        let (a, b) = (rect(20.0, 20.0, 150.0, 100.0), rect(80.0, 60.0, 150.0, 100.0));
+        let list = stack(&[(b, RED), (a, BLUE)]);
+        assert!(damage_of(&list, &list.clone()).is_empty());
+    }
+
+    /// Two boxes that do not overlap look the same in either order.
+    #[test]
+    fn two_boxes_that_swapped_without_touching_paint_the_same_pixels() {
+        let (a, b) = (rect(20.0, 20.0, 50.0, 50.0), rect(200.0, 200.0, 50.0, 50.0));
+        let damage = damage_of(&stack(&[(b, RED), (a, BLUE)]), &stack(&[(a, BLUE), (b, RED)]));
+        assert!(damage.is_empty(), "{damage:?}");
+    }
+
+    /// A box between two that swap is under one of them before and over it after: it is damaged
+    /// where it overlaps either.
+    #[test]
+    fn a_box_between_two_that_swapped_is_damaged_where_it_meets_them() {
+        let a = rect(20.0, 20.0, 100.0, 100.0);
+        let c = rect(100.0, 20.0, 100.0, 40.0);
+        let b = rect(180.0, 20.0, 100.0, 100.0);
+        let damage = damage_of(
+            &stack(&[(a, BLUE), (c, GREEN), (b, RED)]),
+            &stack(&[(b, RED), (c, GREEN), (a, BLUE)]),
+        );
+        // a over c's left end, c over b's right end, a and b do not meet.
+        assert!(touches(&damage, rect(100.0, 30.0, 20.0, 20.0)), "{damage:?}");
+        assert!(touches(&damage, rect(180.0, 30.0, 20.0, 20.0)), "{damage:?}");
+        assert!(!touches(&damage, rect(20.0, 80.0, 60.0, 30.0)), "a alone: {damage:?}");
+        assert!(!touches(&damage, rect(230.0, 80.0, 40.0, 30.0)), "b alone: {damage:?}");
+    }
+
+    /// A fill that is no one of the old ones is no reorder: the changed fill is damaged whole.
+    #[test]
+    fn a_fill_of_another_colour_is_no_reorder() {
+        let (a, b) = (rect(20.0, 20.0, 150.0, 100.0), rect(80.0, 60.0, 150.0, 100.0));
+        let damage = damage_of(&stack(&[(a, BLUE), (b, RED)]), &stack(&[(a, GREEN), (b, RED)]));
+        assert!(touches(&damage, rect(20.0, 20.0, 40.0, 30.0)), "{damage:?}");
     }
 }

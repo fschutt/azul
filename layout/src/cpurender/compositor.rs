@@ -1224,6 +1224,21 @@ impl CompositorState {
                 None
             };
 
+            // A layer is blended into the pixels below at its composite when its opacity or
+            // one of a layer around it is under 1.
+            let blended = {
+                let mut at = Some(*layer_id);
+                let mut blended = false;
+                while let Some(id) = at {
+                    if self.layers.get(&id).is_some_and(|l| l.opacity < 1.0) {
+                        blended = true;
+                        break;
+                    }
+                    at = parent_of.get(&id).copied();
+                }
+                blended
+            };
+
             let layer = self.layers.get_mut(layer_id).unwrap();
             layer.scroll_offset = soff;
             layer.inherited_offset = inherited;
@@ -1255,20 +1270,6 @@ impl CompositorState {
                 layer.pixbuf.fill(0, 0, 0, 0);
             }
 
-            // A layer is blended into the pixels below at its composite when its opacity or
-            // one of a layer around it is under 1.
-            let blended = {
-                let mut at = Some(*layer_id);
-                let mut blended = false;
-                while let Some(id) = at {
-                    if self.layers.get(&id).is_some_and(|l| l.opacity < 1.0) {
-                        blended = true;
-                        break;
-                    }
-                    at = parent_of.get(&id).copied();
-                }
-                blended
-            };
             // Seed = layer origin (for pixbuf-local placement) + scroll offset.
             let offset_x = layer_bounds.origin.x + soff.0;
             let offset_y = layer_bounds.origin.y + soff.1;
@@ -2838,8 +2839,32 @@ pub fn gpu_value_damage(
         &changed_keys(old_opacities, new_opacities),
         old_transforms,
         new_transforms,
+        old_opacities,
+        new_opacities,
         scroll_offsets,
     )
+}
+
+/// Whether a scrollbar at opacity `was` and at opacity `is` (`None`: no value, painted at 1) paint
+/// other pixels. Each colour of the bar is drawn at its alpha scaled by the opacity and rounded
+/// to a whole 8-bit alpha, and a bar below 0.001 is not drawn: a fade that moves the opacity by
+/// less than a step of the alpha is a frame of the same picture.
+fn bar_paints_another_alpha(
+    info: &crate::solver3::display_list::ScrollbarDrawInfo,
+    was: Option<f32>,
+    is: Option<f32>,
+) -> bool {
+    let (was, is) = (was.unwrap_or(1.0), is.unwrap_or(1.0));
+    if (was > 0.001) != (is > 0.001) {
+        return true;
+    }
+    if was <= 0.001 {
+        return false;
+    }
+    let alpha = |color: ColorU, opacity: f32| (f32::from(color.a) * opacity.clamp(0.0, 1.0)).round() as u8;
+    [info.track_color, info.button_color, info.thumb_color]
+        .into_iter()
+        .any(|color| alpha(color, was) != alpha(color, is))
 }
 
 /// The keys whose value differs between two frames: changed, new or gone.
@@ -2896,6 +2921,8 @@ fn gpu_value_damage_of(
     changed_o: &std::collections::HashSet<usize>,
     old_transforms: &HashMap<usize, azul_core::transform::ComputedTransform3D>,
     new_transforms: &HashMap<usize, azul_core::transform::ComputedTransform3D>,
+    old_opacities: &HashMap<usize, f32>,
+    new_opacities: &HashMap<usize, f32>,
     scroll_offsets: &ScrollOffsetMap,
 ) -> GpuValueDamage {
     let mut out = GpuValueDamage::default();
@@ -3009,7 +3036,14 @@ fn gpu_value_damage_of(
                 let thumb_moved = info
                     .thumb_transform_key
                     .is_some_and(|k| changed_t.contains(&k.id));
-                let faded = info.opacity_key.is_some_and(|k| changed_o.contains(&k.id));
+                let faded = info.opacity_key.is_some_and(|k| {
+                    changed_o.contains(&k.id)
+                        && bar_paints_another_alpha(
+                            info,
+                            old_opacities.get(&k.id).copied(),
+                            new_opacities.get(&k.id).copied(),
+                        )
+                });
                 if thumb_moved || faded {
                     // The whole bar bounds cover the thumb's old AND new
                     // position — precise and cheap.
@@ -3198,6 +3232,8 @@ fn list_value_damage(
         &changed.opacities,
         &old.transforms,
         &new.transforms,
+        &old.opacities,
+        &new.opacities,
         scroll_offsets,
     );
     let colors = color_value_damage_of(list, &changed.colors, &new.transforms, scroll_offsets);
@@ -5931,6 +5967,132 @@ fn span_of_scroll_frames(items: &[DisplayListItem], moved: &[LocalScrollId]) -> 
     (first, last_pop.map_or(0, |at| items.len() - 1 - at))
 }
 
+/// The damage of two lists that differ in the paint order of some plain fills and in nothing else
+/// (a `z-index` that put one box over another): where two fills of a pair that swapped both paint.
+///
+/// A pixel is painted by the fills that cover it, in list order. It changes when the order of
+/// two of them that cover it changes, so the pixels that change lie in the overlaps of the
+/// pairs whose order is inverted, and nowhere else. The box that went under another is not
+/// damaged where it shows on its own. `None`: the lists differ in something else, or what lies
+/// between the first and the last change is more than fills and the stacking contexts around
+/// them (a clip, a frame, a run of text), and the item diff damages each change as it is.
+#[allow(clippy::too_many_lines)]
+fn reordered_fills_damage(
+    old: &DisplayList,
+    new: &DisplayList,
+    new_offsets: &ScrollOffsetMap,
+) -> Option<Vec<LogicalRect>> {
+    /// The fills a reorder is looked for among, first change to last.
+    const MAX_SPAN: usize = 64;
+    let (o, n) = (&old.items, &new.items);
+    if o.len() != n.len() {
+        return None;
+    }
+    // The place and the z index of a stacking context paint nothing by themselves.
+    let same = |a: &DisplayListItem, b: &DisplayListItem| match (a, b) {
+        (
+            DisplayListItem::PushStackingContext { .. },
+            DisplayListItem::PushStackingContext { .. },
+        ) => true,
+        _ => a.is_visually_equal(b),
+    };
+    let lo = (0..n.len()).find(|&i| !same(&o[i], &n[i]))?;
+    let hi = (lo..n.len()).rev().find(|&i| !same(&o[i], &n[i]))?;
+    if hi - lo >= MAX_SPAN {
+        return None;
+    }
+    let is_fill = |item: &DisplayListItem| matches!(item, DisplayListItem::Rect { .. });
+    let plain = |item: &DisplayListItem| {
+        is_fill(item)
+            || matches!(
+                item,
+                DisplayListItem::PushStackingContext { .. } | DisplayListItem::PopStackingContext
+            )
+    };
+    if !(lo..=hi).all(|i| plain(&o[i]) && plain(&n[i])) {
+        return None;
+    }
+    // Where each item of the new list stood in the old one: the place of the equal ones, and
+    // for each fill that is not, the first still unclaimed fill of the old list that is equal.
+    let changed: Vec<usize> = (lo..=hi).filter(|&i| !same(&o[i], &n[i])).collect();
+    if !changed.iter().all(|&i| is_fill(&o[i]) && is_fill(&n[i])) {
+        return None;
+    }
+    let mut was: Vec<usize> = (lo..=hi).collect();
+    let mut claimed = vec![false; hi - lo + 1];
+    for &i in &changed {
+        let from = changed
+            .iter()
+            .copied()
+            .find(|&j| !claimed[j - lo] && o[j].is_visually_equal(&n[i]))?;
+        claimed[from - lo] = true;
+        was[i - lo] = from;
+    }
+    // What is open around the first change: the offset the fills are painted at, the clips that
+    // cut them. A frame with a matrix of its own is no place for this.
+    let mut offsets: Vec<(f32, f32)> = vec![(0.0, 0.0)];
+    let mut clips: Vec<LogicalRect> = Vec::new();
+    for item in &n[..lo] {
+        match item {
+            DisplayListItem::PushClip { bounds, .. } => {
+                push_clip(&mut clips, *bounds.inner(), *offsets.last().unwrap_or(&(0.0, 0.0)));
+            }
+            DisplayListItem::PopClip => {
+                clips.pop();
+            }
+            DisplayListItem::PushScrollFrame { scroll_id, .. } => {
+                let (ax, ay) = *offsets.last().unwrap_or(&(0.0, 0.0));
+                let (sx, sy) = new_offsets.get(scroll_id).copied().unwrap_or((0.0, 0.0));
+                offsets.push((ax + sx, ay + sy));
+            }
+            DisplayListItem::PopScrollFrame => {
+                if offsets.len() > 1 {
+                    offsets.pop();
+                }
+            }
+            DisplayListItem::PushReferenceFrame { .. } | DisplayListItem::PopReferenceFrame => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    let at = *offsets.last().unwrap_or(&(0.0, 0.0));
+    let fills: Vec<(usize, LogicalRect)> = (lo..=hi)
+        .filter_map(|i| match &n[i] {
+            DisplayListItem::Rect { bounds, .. } => Some((i, *bounds.inner())),
+            _ => None,
+        })
+        .collect();
+    let mut damage = Vec::new();
+    for (a, (p, p_bounds)) in fills.iter().enumerate() {
+        for (q, q_bounds) in &fills[a + 1..] {
+            if was[*p - lo] < was[*q - lo] {
+                continue;
+            }
+            // The two fills swapped: where both paint, with the fringe of the edges.
+            let both = intersect_logical_rects(*p_bounds, *q_bounds);
+            if both.size.width <= 0.0 || both.size.height <= 0.0 {
+                continue;
+            }
+            let mut shown = LogicalRect {
+                origin: LogicalPosition {
+                    x: both.origin.x - at.0 - 1.0,
+                    y: both.origin.y - at.1 - 1.0,
+                },
+                size: LogicalSize { width: both.size.width + 2.0, height: both.size.height + 2.0 },
+            };
+            if let Some(clip) = clips.last() {
+                shown = intersect_logical_rects(shown, *clip);
+                if shown.size.width <= 0.0 || shown.size.height <= 0.0 {
+                    continue;
+                }
+            }
+            damage.push(shown);
+        }
+    }
+    Some(damage)
+}
+
 /// [`compute_display_list_damage`] + the translate hint. Returns
 /// `(damage, moved_union)`; `moved_union` is `None` when nothing matched
 /// the hint (caller falls back to plain damage).
@@ -6446,6 +6608,13 @@ fn compute_display_list_damage_impl(
         !(frame_in_the_way || clip_in_the_way) || bisect_off("hintframe")
     });
 
+    // Fills that swapped their paint order (a `z-index`): damaged where the pairs that swapped overlap.
+    if hint.is_none() && values.switches.dl_diff_refine {
+        if let Some(damage) = reordered_fills_damage(old, new, new_offsets) {
+            return Some((damage, None));
+        }
+    }
+
     let mut damage = Vec::new();
     let mut moved_union: Option<LogicalRect> = None;
 
@@ -6517,7 +6686,7 @@ fn compute_display_list_damage_impl(
                 // origin, its key and its matrix paints its content where it did. The size of
                 // its box is of no use to the paint then: a sticky header whose box grew with
                 // the window changes where its own items changed, not as a whole.
-                let only_the_box_grew = refine
+                let only_the_box_grew = values.switches.dl_diff_refine
                     && ok == nk
                     && live_old.m == live_new.m
                     && ob.inner().origin == nb.inner().origin

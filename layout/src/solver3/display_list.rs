@@ -7464,8 +7464,13 @@ where
         node_index: usize,
         phase: EmitPhase,
     ) -> bool {
-        // The runs of the list before hold no outline, which waits for the end of its context.
-        if self.document_has_outline {
+        // An outline waits for the end of its stacking context, outside the run of its box: the
+        // run of the list before holds none. A box that has one is painted again, which holds
+        // it for the end of the context.
+        if self.document_has_outline
+            && phase == EmitPhase::BgBorder
+            && self.paints_an_outline(node_index)
+        {
             return false;
         }
         let Some(patch) = self.patch.as_mut() else {
@@ -10389,6 +10394,29 @@ where
                 None => builder.push_outline(border_box, radius, &outline),
             }
         }
+    }
+
+    /// Whether the box of `node_index` has an outline now (CSS UI 4 s4): one that paints.
+    fn paints_an_outline(&self, node_index: usize) -> bool {
+        let Some(dom_id) = self
+            .positioned_tree
+            .tree
+            .get(LayoutNodeId::new(node_index))
+            .and_then(|node| node.dom_node_id)
+        else {
+            return false;
+        };
+        let viewport = azul_css::props::basic::PhysicalSize::new(
+            self.ctx.viewport_size.width,
+            self.ctx.viewport_size.height,
+        );
+        super::getters::get_outline_info(
+            self.ctx.styled_dom,
+            dom_id,
+            &self.get_styled_node_state(dom_id),
+            viewport,
+        )
+        .is_some()
     }
 
     /// Whether the outline of the box painted now waits for the end of its stacking context:

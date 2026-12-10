@@ -368,6 +368,23 @@ extern "C" fn label_page(mut data: RefAny, _info: VirtualViewCallbackInfo) -> Vi
         .downcast_ref::<Labels>()
         .map(|labels| labels.0)
         .expect("the view's data");
+    label_view(count, "")
+}
+
+/// [`label_page`] with an outline round every odd label.
+extern "C" fn outlined_label_page(
+    mut data: RefAny,
+    _info: VirtualViewCallbackInfo,
+) -> VirtualViewReturn {
+    let count = data
+        .downcast_ref::<Labels>()
+        .map(|labels| labels.0)
+        .expect("the view's data");
+    label_view(count, "outline: 2px solid #cc0000; outline-offset: 1px;")
+}
+
+/// The view of `count` labels, `style` added to the style of each odd one.
+fn label_view(count: usize, style: &str) -> VirtualViewReturn {
     let mut layer = Dom::create_div();
     for i in 0..count {
         let own = match i % 3 {
@@ -375,9 +392,10 @@ extern "C" fn label_page(mut data: RefAny, _info: VirtualViewCallbackInfo) -> Vi
             2 => "transform-origin: 0px 9px; transform: rotate(12deg);",
             _ => "",
         };
+        let style = if i % 2 == 1 { style } else { "" };
         layer = layer.with_child(Dom::create_span_with_text(format!("Label {i}")).with_css(&format!(
             "position: absolute; left: {}px; top: {}px; width: 60px; height: 12px; font-size: \
-             12px; line-height: 1; white-space: pre; cursor: pointer; {own} :hover {{ \
+             12px; line-height: 1; white-space: pre; cursor: pointer; {own} {style} :hover {{ \
              background: rgba(66, 134, 244, 0.35); }}",
             10 + (i % 8) * 70,
             10 + (i / 8) * 16,
@@ -407,8 +425,17 @@ fn label_window_under(
     count: usize,
     switches: crate::window::WindowSwitches,
 ) -> (LayoutWindow, DomId) {
+    label_window_of(count, switches, label_page)
+}
+
+/// [`label_window_under`] for the view `page` draws.
+fn label_window_of(
+    count: usize,
+    switches: crate::window::WindowSwitches,
+    page: extern "C" fn(RefAny, VirtualViewCallbackInfo) -> VirtualViewReturn,
+) -> (LayoutWindow, DomId) {
     let mut dom = Dom::create_body().with_css("margin: 0px;").with_child(
-        Dom::create_virtual_view(RefAny::new(Labels(count)), VirtualViewCallback::create(label_page))
+        Dom::create_virtual_view(RefAny::new(Labels(count)), VirtualViewCallback::create(page))
             .with_css("position: absolute; left: 0px; top: 0px; width: 600px; height: 400px;"),
     );
     let styled = StyledDom::create(&mut dom, azul_css::css::Css::empty());
@@ -508,6 +535,66 @@ fn a_hover_colour_patched_into_the_list_is_the_list_a_build_gives() {
                 assert_eq!(p, b, "label {label}, enters {enters}: item {index}");
             }
         }
+    }
+}
+
+/// A document with outlines: the hover colour of a label without one is patched into the list
+/// as it is, with every ring of the list where it was; a label with one is built with its
+/// list, since a build paints its ring at the end of the box's stacking context, outside the
+/// run of the label's decorations.
+#[test]
+fn a_hover_colour_is_patched_into_a_list_with_outlines_for_the_labels_without_one() {
+    let mut switches = crate::window::WindowSwitches::default();
+    switches.set_state_colors_from_the_build(Some(false));
+    let (mut lw, child) = label_window_of(12, switches, outlined_label_page);
+    let list = |lw: &LayoutWindow| lines(&lw.layout_results[&child].display_list);
+    let rings = |lw: &LayoutWindow| {
+        lw.layout_results[&child]
+            .display_list
+            .items
+            .iter()
+            .filter(|item| matches!(item, DisplayListItem::Border { .. }))
+            .count()
+    };
+    let before = rings(&lw);
+    assert!(before >= 6, "harness: a ring for every odd label of 12 ({before})");
+    // The even labels have none: patched, and the list is what a build gives.
+    for label in [0_usize, 2, 10] {
+        for enters in [true, false] {
+            let patched = hover(&mut lw, child, label, enters);
+            assert_eq!(rings(&lw), before, "label {label}, enters {enters}: no ring is lost or added");
+            lw.regenerate_display_list_for_dom(child);
+            let built = list(&lw);
+            assert_eq!(patched.len(), built.len(), "label {label}, enters {enters}: the items of a build");
+            for (index, (p, b)) in patched.iter().zip(&built).enumerate() {
+                assert_eq!(p, b, "label {label}, enters {enters}: item {index}");
+            }
+        }
+    }
+    // The odd ones are not patched: the list stays as it is for the caller to build.
+    for label in [1_usize, 9, 11] {
+        let held = list(&lw);
+        let restyle = lw
+            .layout_results
+            .get_mut(&child)
+            .expect("the view's document")
+            .styled_dom
+            .restyle_on_state_change(
+                None,
+                Some(HoverChange { left_nodes: Vec::new(), entered_nodes: label_nodes(label) }),
+                None,
+            );
+        assert!(
+            restyle.changed_nodes.contains_key(&NodeId::new(1 + 2 * label)),
+            "harness: the span of label {label} restyled"
+        );
+        assert!(
+            !lw.patch_restyled_decorations(child, &restyle.changed_nodes),
+            "label {label} has a ring: its hover is built with the list"
+        );
+        assert_eq!(list(&lw), held, "label {label}: nothing was written");
+        lw.regenerate_display_list_for_dom(child);
+        assert_eq!(rings(&lw), before, "label {label}: the build paints each ring once");
     }
 }
 
