@@ -376,6 +376,8 @@ fn serve(stream: TcpStream, shared: &Mutex<Shared>) {
             wire.say(&list.join("\r\n"))
         } else if upper.starts_with("STARTTLS") {
             match &cfg.tls {
+                // a relay that does not list STARTTLS refuses the command, as a real one does
+                Some(_) if !cfg.offers_starttls => wire.say("502 5.5.1 STARTTLS is not offered"),
                 Some(tls) if !secured => {
                     if !wire.say("220 2.0.0 Ready to start TLS") {
                         return;

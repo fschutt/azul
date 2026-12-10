@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! azworkspace-vmrelay USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-//!                               [--mailbox test] [--accept-host-key]
+//!                               [--mailbox relay] [--accept-host-key]
 //! ```
 //!
 //! It signs in with the app's own SSH code, installs the mail server (the install is a no-op on a
@@ -67,7 +67,7 @@ use azworkspace_testbeds::{
 
 const HELP: &str = "usage:
   azworkspace-vmrelay USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-                                [--mailbox test] [--accept-host-key]";
+                                [--mailbox relay] [--accept-host-key]";
 
 /// The login of every relay of the test, and the password the relay wants.
 const RELAY_USER: &str = "relay-user";
@@ -99,7 +99,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         work: PathBuf::from("azworkspace-vmrelay-work"),
         key: None,
         domain: "example.test".to_string(),
-        mailbox: "test".to_string(),
+        mailbox: "relay".to_string(),
         accept_host_key: false,
     };
     while let Some(flag) = iter.next() {
@@ -163,6 +163,9 @@ struct Server<'a> {
     target: &'a Target,
 }
 
+/// The ids of the queued messages, from the tool's own JSON (`RAW` holds the whole answer).
+const QUEUE_IDS: &str = "RAW=$(cli query QueuedMessage --json 2>&1 | head -c 200000)\nIDS=$(printf '%s' \"$RAW\" | grep -o '\"id\" *: *\"[^\"]*\"' | sed 's/^\"id\" *: *\"//; s/\"$//' | tr '\\n' ' ')\n";
+
 const PRELUDE: &str = "SUDO=''; [ \"$(id -u)\" -ne 0 ] && SUDO='sudo -n'\n";
 
 impl Server<'_> {
@@ -189,19 +192,23 @@ impl Server<'_> {
 
     /// Every message in the queue with what the server keeps of it.
     fn queue(&self) -> String {
-        let body = "echo QUEUE-BEGIN\n\
-                    IDS=$(cli query QueuedMessage --json --fields id 2>&1 | grep -o '\"id\" *: *\"[A-Za-z0-9]*\"' | sed 's/^.*: *\"//; s/\"$//')\n\
-                    echo \"QUEUED-IDS=$(echo $IDS | wc -w)\"\n\
-                    for ID in $IDS; do echo \"MESSAGE $ID\"; cli get QueuedMessage \"$ID\" --json 2>&1 | head -c 6000; echo; done\n\
-                    echo QUEUE-END\n";
-        self.cli(body, 90).1
+        let body = format!(
+            "{QUEUE_IDS}echo QUEUE-BEGIN\n\
+             echo \"QUERY-RAW=$(printf '%s' \"$RAW\" | head -c 1500)\"\n\
+             echo \"QUEUED-IDS=$(echo $IDS | wc -w)\"\n\
+             for ID in $IDS; do echo \"MESSAGE $ID\"; cli get QueuedMessage \"$ID\" --json 2>&1 | head -c 6000; echo; done\n\
+             echo QUEUE-END\n"
+        );
+        self.cli(&body, 90).1
     }
 
     /// Takes every message out of the queue.
     fn clear_queue(&self) {
-        let body = "IDS=$(cli query QueuedMessage --json --fields id 2>&1 | grep -o '\"id\" *: *\"[A-Za-z0-9]*\"' | sed 's/^.*: *\"//; s/\"$//' | tr '\\n' ' ')\n\
-                    if [ -n \"$IDS\" ]; then cli delete QueuedMessage --ids $(echo $IDS | tr ' ' ',') 2>&1 | head -c 400; fi\n";
-        let _ = self.cli(body, 60);
+        let body = format!("{QUEUE_IDS}if [ -n \"$IDS\" ]; then cli delete QueuedMessage --ids $(echo $IDS | tr ' ' ',') 2>&1 | head -c 400; fi\n");
+        let (_, said) = self.cli(&body, 60);
+        if !said.trim().is_empty() {
+            println!("  | clear queue: {}", said.trim());
+        }
     }
 
     /// The mailbox sends one mail to an outside address through the submission port.
@@ -289,11 +296,6 @@ fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits) -
     Ok(Run { domain_id: installed.domain_id.clone() })
 }
 
-/// The text of a verdict, for the lines.
-fn verdict_name(verdict: &RelayVerdict) -> String {
-    format!("{verdict:?}")
-}
-
 fn run(options: &Options) -> Result<bool, String> {
     let limits = Limits::default();
     fs::create_dir_all(&options.work).map_err(|e| format!("cannot make {}: {e}", options.work.display()))?;
@@ -340,6 +342,8 @@ fn run(options: &Options) -> Result<bool, String> {
 
     // ---- 1. the plan is taken by the real tool ----
     println!("--- 1. the plan on the real server");
+    let (_, help) = server.cli("cli --help 2>&1 | head -n 40; for c in get query delete apply; do echo \"== $c\"; cli $c --help 2>&1 | head -n 25; done\n", 60);
+    v.show("what the tool of the server says about itself", &help);
     let sim_plain = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
     sim_plain.offer_starttls(false);
     let entry_plain = entry_for(&options.domain, sim_plain.port(), Security::Starttls);
@@ -546,7 +550,7 @@ fn run(options: &Options) -> Result<bool, String> {
         v.say(found.deferred >= 1, format!("the real log counts the delayed attempts ({} deferred)", found.deferred));
         v.say(found.bounced >= 1, format!("the real log counts the refused mail ({} bounced)", found.bounced));
     }
-    let _ = server.clear_queue();
+    server.clear_queue();
     Ok(v.ok)
 }
 

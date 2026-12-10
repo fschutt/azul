@@ -138,28 +138,52 @@ if [ "$MODE" = plain ]; then
   printf 'QUIT\r\n' >&3
   exit 0
 fi
-ERR=$(mktemp); OUT=$(mktemp); trap 'rm -f "$ERR" "$OUT"' EXIT
-OPEN="-connect $HOST:$PORT -crlf -verify_return_error"
-[ "$MODE" = starttls ] && OPEN="$OPEN -starttls smtp"
+if [ "$MODE" = starttls ]; then
+  # the plain half: the greeting and the list, read before any TLS is asked for (s_client says nothing of them)
+  if ! { exec 3<>"/dev/tcp/$HOST/$PORT"; } 2>/dev/null; then out connect=failed; exit 0; fi
+  out connect=ok
+  if ! reply; then out banner=none; exit 0; fi
+  out "banner=$(code_of "$REPLY")"
+  case "$REPLY" in 220*) ;; *) exit 0 ;; esac
+  ALL=""
+  printf 'EHLO azlin-probe\r\n' >&3
+  reply || true
+  printf 'QUIT\r\n' >&3
+  exec 3<&- 3>&-
+  if printf '%s\n' "$ALL" | grep -Eiq '^250[- ]STARTTLS'; then out starttls=offered; else out starttls=not-offered; exit 0; fi
+fi
+OUT=$(mktemp); trap 'rm -f "$OUT"' EXIT
+OPEN=(-connect "$HOST:$PORT" -crlf -verify_return_error)
+case "$HOST" in
+  *:*) OPEN+=(-verify_ip "$HOST") ;;
+  *[!0-9.]*) OPEN+=(-servername "$HOST" -verify_hostname "$HOST") ;;
+  *) OPEN+=(-verify_ip "$HOST") ;;
+esac
+[ "$MODE" = starttls ] && OPEN+=(-starttls smtp)
 {
   printf 'EHLO azlin-probe\r\n'; sleep 1
   if [ -n "$USER_NAME" ]; then printf 'AUTH PLAIN %s\r\n' "$(token)"; sleep 2; fi
   printf 'QUIT\r\n'; sleep 1
-} | openssl s_client $OPEN >"$OUT" 2>"$ERR"
+} | openssl s_client "${OPEN[@]}" >"$OUT" 2>/dev/null
 ALL=$(tr -d '\r' <"$OUT")
-case "$ALL" in
-  *220*) out connect=ok; out banner=220 ;;
-  *) case "$(cat "$ERR")" in *erify*|*ertificate*|*handshake*|*SSL*) out connect=ok; out tls=failed ;; *) out connect=failed ;; esac; exit 0 ;;
-esac
-out tls=ok
-if [ "$MODE" = starttls ]; then out starttls=offered; else out starttls=na; fi
-case "$ALL" in *AUTH*) AUTH_OFFERED=yes ;; *) AUTH_OFFERED=no ;; esac
+if ! printf '%s\n' "$ALL" | grep -q '^CONNECTED('; then out connect=failed; exit 0; fi
+if [ "$MODE" = implicit ]; then
+  out connect=ok
+  BANNER=$(printf '%s\n' "$ALL" | grep -m1 -E '^[0-9]{3}[ -]' | cut -c1-3)
+  out "banner=${BANNER:-none}"
+  out starttls=na
+fi
+if printf '%s\n' "$ALL" | grep -Eq '^(Verification: OK|Verify return code: 0 \(ok\))' && ! printf '%s\n' "$ALL" | grep -q '^New, (NONE)'; then out tls=ok; else out tls=failed; exit 0; fi
+if printf '%s\n' "$ALL" | grep -Eq '^250[- ].*AUTH'; then AUTH_OFFERED=yes; else AUTH_OFFERED=no; fi
 if [ -z "$USER_NAME" ]; then out auth=untested
 elif [ "$AUTH_OFFERED" = no ]; then out auth=not-offered
 else
   CODE=$(printf '%s\n' "$ALL" | grep -E '^(235|4[0-9][0-9]|5[0-9][0-9]) ' | tail -n 1 | cut -c1-3)
-  out "code=$CODE"
-  case "$CODE" in 235) out auth=ok ;; 4*) out auth=deferred ;; *) out auth=refused ;; esac
+  if [ -z "$CODE" ]; then out auth=deferred
+  else
+    out "code=$CODE"
+    case "$CODE" in 235) out auth=ok ;; 4*) out auth=deferred ;; *) out auth=refused ;; esac
+  fi
 fi
 "#;
 
