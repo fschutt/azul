@@ -313,23 +313,6 @@ impl CppDialect for Cpp17Generator {
                 class_name, c_fn_name, call_args
             ));
             code.push_str("}\r\n\r\n");
-
-            if func_takes_string_arg(func, ir) {
-                let sv_args = generate_args_signature_sv_overload(
-                    &func.args, ir, config, false, class_name, substitute,
-                );
-                let sv_call_args =
-                    generate_call_args_sv_overload(&func.args, ir, false, class_name);
-                code.push_str(&format!(
-                    "inline {} {}::{}({}) {{\r\n",
-                    class_name, class_name, cpp_fn_name, sv_args
-                ));
-                code.push_str(&format!(
-                    "    return {}::{}({});\r\n",
-                    class_name, cpp_fn_name, sv_call_args
-                ));
-                code.push_str("}\r\n\r\n");
-            }
         }
 
         // Factory methods
@@ -362,23 +345,6 @@ impl CppDialect for Cpp17Generator {
                 code.push_str(&format!("    return {}({});\r\n", c_fn_name, call_args));
             }
             code.push_str("}\r\n\r\n");
-
-            if func_takes_string_arg(func, ir) {
-                let sv_args = generate_args_signature_sv_overload(
-                    &func.args, ir, config, false, class_name, substitute,
-                );
-                let sv_call_args =
-                    generate_call_args_sv_overload(&func.args, ir, false, class_name);
-                code.push_str(&format!(
-                    "inline {} {}::{}({}) {{\r\n",
-                    cpp_return_type, class_name, cpp_fn_name, sv_args
-                ));
-                code.push_str(&format!(
-                    "    return {}::{}({});\r\n",
-                    class_name, cpp_fn_name, sv_call_args
-                ));
-                code.push_str("}\r\n\r\n");
-            }
         }
 
         // Instance methods
@@ -453,29 +419,6 @@ impl CppDialect for Cpp17Generator {
                 }
             }
             code.push_str("}\r\n\r\n");
-
-            if func_takes_string_arg(func, ir) {
-                let sv_args = generate_args_signature_sv_overload(
-                    &func.args, ir, config, true, class_name, substitute,
-                );
-                let sv_call_args = generate_call_args_sv_overload(&func.args, ir, true, class_name);
-
-                code.push_str(&format!(
-                    "inline {} {}::{}({}){} {{\r\n",
-                    cpp_return_type, class_name, cpp_fn_name, sv_args, const_suffix
-                ));
-                let static_or_method_call = if has_self {
-                    format!("this->{}({})", cpp_fn_name, sv_call_args)
-                } else {
-                    format!("{}::{}({})", class_name, cpp_fn_name, sv_call_args)
-                };
-                if cpp_return_type == "void" {
-                    code.push_str(&format!("    {};\r\n", static_or_method_call));
-                } else {
-                    code.push_str(&format!("    return {};\r\n", static_or_method_call));
-                }
-                code.push_str("}\r\n\r\n");
-            }
         }
 
         code.push_str(&generate_field_accessor_impls(struct_def, ir, config, self.standard()));
@@ -646,6 +589,10 @@ impl CppDialect for Cpp17Generator {
         );
         code.push_str("    size_t length() const { return inner_.vec.len; }\r\n");
         code.push_str(
+            "    static std::string str(const AzString& s) { return std::string(reinterpret_cast<const \
+             char*>(s.vec.ptr), s.vec.len); }\r\n",
+        );
+        code.push_str(
             "    std::string toStdString() const { return std::string(c_str(), length()); }\r\n",
         );
         code.push_str("    operator std::string() const { return toStdString(); }\r\n");
@@ -715,7 +662,7 @@ impl CppDialect for Cpp17Generator {
         &self,
         code: &mut String,
         struct_def: &StructDef,
-        _ir: &CodegenIR,
+        ir: &CodegenIR,
         config: &CodegenConfig,
     ) {
         let c_type_name = config.apply_prefix(&struct_def.name);
@@ -730,6 +677,7 @@ impl CppDialect for Cpp17Generator {
             c_type_name
         ));
         code.push_str("    explicit operator bool() const { return isOk(); }\r\n");
+        emit_result_unwrap(code, &struct_def.name, ir, config, CppStandard::Cpp17);
     }
 }
 
@@ -771,15 +719,6 @@ impl Cpp17Generator {
                     "    [[nodiscard]] static {} {}({});\r\n",
                     class_name, cpp_fn_name, cpp_args
                 ));
-                if func_takes_string_arg(func, ir) {
-                    let sv_args = generate_args_signature_sv_overload(
-                        &func.args, ir, config, false, class_name, substitute,
-                    );
-                    code.push_str(&format!(
-                        "    [[nodiscard]] static {} {}({});\r\n",
-                        class_name, cpp_fn_name, sv_args
-                    ));
-                }
             }
         }
 
@@ -801,15 +740,6 @@ impl Cpp17Generator {
                 "    [[nodiscard]] static {} {}({});\r\n",
                 cpp_return_type, cpp_fn_name, cpp_args
             ));
-            if func_takes_string_arg(func, ir) {
-                let sv_args = generate_args_signature_sv_overload(
-                    &func.args, ir, config, false, class_name, substitute,
-                );
-                code.push_str(&format!(
-                    "    [[nodiscard]] static {} {}({});\r\n",
-                    cpp_return_type, cpp_fn_name, sv_args
-                ));
-            }
         }
     }
 
@@ -854,15 +784,6 @@ impl Cpp17Generator {
                     "    {}{} {}({}){};\r\n",
                     static_prefix, cpp_return_type, cpp_fn_name, cpp_args, const_suffix
                 ));
-                if func_takes_string_arg(func, ir) {
-                    let sv_args = generate_args_signature_sv_overload(
-                        &func.args, ir, config, true, class_name, substitute,
-                    );
-                    code.push_str(&format!(
-                        "    {}{} {}({}){};\r\n",
-                        static_prefix, cpp_return_type, cpp_fn_name, sv_args, const_suffix
-                    ));
-                }
             }
         }
     }

@@ -774,17 +774,19 @@ fn emit_data_enum_wrapper(out: &mut String, ir: &CodegenIR, e: &EnumDef) {
     // AzResult<T,E>:unwrap() / is_ok / is_err — Lua mirror of the
     // Java/Kotlin/C#/Ruby helpers.
     if e.variants.len() == 2 {
-        let ok_payload = e
-            .variants
-            .iter()
-            .find(|v| v.name == "Ok")
-            .and_then(|v| match &v.kind {
-                EnumVariantKind::Tuple(t) if t.len() == 1 => Some(&t[0].0),
-                _ => None,
-            });
+        let ok_kind = e.variants.iter().find(|v| v.name == "Ok").map(|v| &v.kind);
+        let ok_payload = match ok_kind {
+            Some(EnumVariantKind::Tuple(t)) if t.len() == 1 => Some(Some(&t[0].0)),
+            // `Result<(), E>` has an `Ok` that carries nothing.
+            Some(EnumVariantKind::Unit) => Some(None),
+            _ => None,
+        };
         let has_err = e.variants.iter().any(|v| v.name == "Err");
-        if let (Some(payload_ty), true) = (ok_payload, has_err) {
-            emit_lua_unwrap_body(out, class, payload_ty, ir);
+        if let (Some(payload), true) = (ok_payload, has_err) {
+            match payload {
+                Some(payload_ty) => emit_lua_unwrap_body(out, class, payload_ty, ir),
+                None => emit_lua_unwrap_void_body(out, class, ir),
+            }
             out.push_str(&format!(
                 "    function {}_methods:is_ok() return self.Ok.tag == 0 end\n",
                 class
@@ -1412,6 +1414,25 @@ fn emit_lua_to_opt_body(out: &mut String, class: &str, payload_ty: &str, ir: &Co
         out.push_str("        return __val\n");
     }
 
+    out.push_str("    end\n");
+}
+
+/// The `unwrap` of an `AzResult<(), E>`: nothing on Ok, an error on Err. The wrappers of every
+/// function that returns a Result call it, so a Result without a value needs it too.
+fn emit_lua_unwrap_void_body(out: &mut String, class: &str, ir: &CodegenIR) {
+    out.push_str(&format!("    function {}_methods:unwrap()\n", class));
+    out.push_str("        if self.Ok.tag ~= 0 then\n");
+    out.push_str(&format!(
+        "            error('{} unwrap on Err: ' .. tostring(self.Err.payload))\n",
+        class
+    ));
+    out.push_str("        end\n");
+    if lua_has_delete(class, ir) {
+        out.push_str(&format!(
+            "        C.Az{}_delete(self)\n        azul._consume(self)\n",
+            class
+        ));
+    }
     out.push_str("    end\n");
 }
 

@@ -1328,6 +1328,80 @@ pub fn emit_option_std_optional_aliases(
     }
 }
 
+/// Emit `unwrap()` on a Result wrapper: the Ok payload, or a report of the error on `stderr` and
+/// an abort (the same contract as `Option::value()`: these headers never throw).
+///
+/// The Ok payload moves out of the Result into its wrapper class, a plain value, or nothing for a
+/// Result that carries no value. The error is written with the debug text of its type, when the
+/// type has one.
+pub fn emit_result_unwrap(
+    code: &mut String,
+    result_name: &str,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+    standard: CppStandard,
+) {
+    let Some(enum_def) = ir.enums.iter().find(|e| e.name == result_name) else {
+        return;
+    };
+    let payload = |name: &str| -> Option<String> {
+        let v = enum_def.variants.iter().find(|v| v.name == name)?;
+        match &v.kind {
+            EnumVariantKind::Tuple(p) => p.first().map(|(t, _)| t.clone()),
+            _ => None,
+        }
+    };
+    let Some(err_t) = payload("Err") else {
+        return;
+    };
+    let c_of = |t: &str| {
+        if is_primitive(t) {
+            primitive_to_c(t)
+        } else {
+            config.apply_prefix(t)
+        }
+    };
+    let (abort_fn, puts_fn, putc_fn) = if standard.has_move_semantics() {
+        ("std::abort", "std::fputs", "std::fputc")
+    } else {
+        ("abort", "fputs", "fputc")
+    };
+    let move_qualifier = if standard.has_move_semantics() { " &&" } else { "" };
+    // The payload leaves the Result: C++11 and later clear the flag of the owner, C++03 zeroes the
+    // value, as its `release()` does.
+    let release = if standard.has_move_semantics() {
+        "owned_ = false;"
+    } else {
+        "memset(&inner_, 0, sizeof(inner_));"
+    };
+    let (return_type, take) = match payload("Ok") {
+        None => ("void".to_string(), String::new()),
+        Some(ok_t) if type_has_wrapper(&ok_t, ir) => (
+            ok_t.clone(),
+            format!("{ok_t} out(inner_.Ok.payload); {release} return out;"),
+        ),
+        Some(ok_t) => {
+            let c = c_of(&ok_t);
+            (c.clone(), format!("{c} out = inner_.Ok.payload; {release} return out;"))
+        }
+    };
+    let mut report = format!("{puts_fn}(\"azul: unwrap() on an Err result: \", stderr); ");
+    if ir.find_struct(&err_t).is_some_and(|s| s.traits.is_debug) {
+        report.push_str(&format!(
+            "AzString s = {c}_toDbgString(&inner_.Err.payload); \
+             AzU8Vec text = AzString_toCStr(&s); \
+             {puts_fn}((const char*)text.ptr, stderr); \
+             AzU8Vec_delete(&text); AzString_delete(&s); ",
+            c = c_of(&err_t),
+        ));
+    }
+    report.push_str(&format!("{putc_fn}('\\n', stderr); {abort_fn}();"));
+    code.push_str("    // unwrap(): the Ok value, or the error on stderr and an abort\r\n");
+    code.push_str(&format!(
+        "    {return_type} unwrap(){move_qualifier} {{ if (!isOk()) {{ {report} }} {take} }}\r\n"
+    ));
+}
+
 /// C++23 feature gate for the deducing-`this` builder form.
 /// `__cpp_explicit_this_parameter` (P0847, value 202110L) is defined by
 /// clang 18+, gcc 14+ and MSVC 19.32+; an older compiler driven with
@@ -1955,106 +2029,6 @@ pub fn generate_call_args(
     generate_call_args_ex(args, ir, config, is_method, class_name, false)
 }
 
-/// Is `arg` an OWNED value of the API's string class — the shape a
-/// `std::string_view` overload can construct on the caller's behalf?
-///
-/// The class is identified by its IR category (`TypeCategory::String`, which
-/// `IrBuilder` assigns from the api.json shape), never by its name: which
-/// class is "the string" is api.json's decision, and a rename must not turn
-/// the `std::string_view` overloads off silently.
-///
-/// A borrowed string argument (`&String`) is excluded: the overload builds a
-/// temporary, and the temporary would die at the end of the full expression
-/// while the callee kept the borrow.
-pub fn is_owned_api_string_arg(arg: &FunctionArg, ir: &CodegenIR) -> bool {
-    matches!(arg.ref_kind, ArgRefKind::Owned)
-        && ir.find_struct(&arg.type_name).is_some_and(is_string_type)
-}
-
-/// Returns true when the function has at least one owned string-class argument
-/// and is eligible for a `std::string_view` sibling overload (C++17+).
-///
-/// Trait-generated functions (`_deepCopy`, `_partialEq`, etc.) are excluded —
-/// they aren't user-facing and don't get callback substitution either.
-pub fn func_takes_string_arg(func: &FunctionDef, ir: &CodegenIR) -> bool {
-    if !should_substitute_callbacks(func) {
-        return false;
-    }
-    func.args.iter().enumerate().any(|(i, arg)| {
-        if i == 0 && is_self_arg(arg, &func.class_name) {
-            return false;
-        }
-        is_owned_api_string_arg(arg, ir)
-    })
-}
-
-/// Generate the parameter list for a `std::string_view` overload — every
-/// owned string-class argument becomes `std::string_view`; everything else
-/// keeps its original C++ type.
-pub fn generate_args_signature_sv_overload(
-    args: &[FunctionArg],
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-    is_method: bool,
-    class_name: &str,
-    substitute_callbacks: bool,
-) -> String {
-    let mut result = Vec::new();
-    for (i, arg) in args.iter().enumerate() {
-        if is_method && i == 0 && is_self_arg(arg, class_name) {
-            continue;
-        }
-        let escaped_name = escape_cpp_keyword(&arg.name);
-        let cpp_type = if is_owned_api_string_arg(arg, ir) {
-            "std::string_view".to_string()
-        } else if is_array_ptr_arg(arg, args) {
-            array_ptr_cpp_type(arg, config)
-        } else {
-            arg_to_cpp_type_ex(arg, ir, config, substitute_callbacks)
-        };
-        result.push(format!("{} {}", cpp_type, escaped_name));
-    }
-    result.join(", ")
-}
-
-/// Generate the call-forwarding arguments for the `std::string_view` overload
-/// body — wraps every string_view argument into the string wrapper class the
-/// underlying overload declares (`String(sv)`), spelled from the argument's
-/// own IR type so the emitter never has to know that class by name; every
-/// other argument keeps its original call-arg shape.
-pub fn generate_call_args_sv_overload(
-    args: &[FunctionArg],
-    ir: &CodegenIR,
-    is_method: bool,
-    class_name: &str,
-) -> String {
-    let mut result = Vec::new();
-    for (i, arg) in args.iter().enumerate() {
-        if is_method && i == 0 && is_self_arg(arg, class_name) {
-            continue;
-        }
-        let escaped_name = escape_cpp_keyword(&arg.name);
-        if is_owned_api_string_arg(arg, ir) {
-            result.push(format!("{}({})", arg.type_name, escaped_name));
-        } else if is_array_ptr_arg(arg, args) {
-            result.push(escaped_name);
-        } else if type_has_wrapper(&arg.type_name, ir) {
-            let is_pointer = matches!(
-                arg.ref_kind,
-                ArgRefKind::Ptr | ArgRefKind::PtrMut | ArgRefKind::Ref | ArgRefKind::RefMut
-            );
-            if is_pointer {
-                result.push(escaped_name.to_string());
-            } else {
-                result.push(format!("std::move({})", escaped_name));
-            }
-        } else {
-            result.push(escaped_name);
-        }
-    }
-    result.join(", ")
-}
-
 /// Generate C++ function call arguments with optional callback substitution
 pub fn generate_call_args_ex(
     args: &[FunctionArg],
@@ -2250,6 +2224,7 @@ pub fn generate_includes(standard: CppStandard) -> String {
         code.push_str("#include <stdlib.h>\r\n"); // abort in Option::value()
         code.push_str("#include <stdio.h>\r\n"); // fprintf(stderr) in the AZ_REFLECT guard
         code.push_str("#include <exception>\r\n"); // std::exception in the same guard
+        code.push_str("#include <string>\r\n"); // String::str
     }
 
     if standard.has_optional() {

@@ -959,7 +959,22 @@ fn emit_rb_each_if_vec(
             // Clone via the C export. `Native.az_<elem>_clone`
             // returns a fresh FFI::Struct whose internal heap
             // allocations are independent of the Vec's buffer.
-            builder.line(&format!("yield Native.{}(buf + i * elem_size)", clone_rb));
+            // A class with a wrapper (it frees what it holds) is yielded as that class, so that
+            // the readers of its fields (`item.path`) are there.
+            let wrapped = ir.structs.iter().any(|st| {
+                st.name == elem_rust
+                    && should_emit_struct(st, config)
+                    && !matches!(st.category, TypeCategory::String)
+                    && class_fn_rb(ir, &elem_rust, FunctionKind::Delete).is_some()
+            });
+            if wrapped {
+                builder.line(&format!(
+                    "yield {}.new(Native.{}(buf + i * elem_size))",
+                    elem_rust, clone_rb
+                ));
+            } else {
+                builder.line(&format!("yield Native.{}(buf + i * elem_size)", clone_rb));
+            }
         } else {
             // No _clone available — fall back to the borrowed
             // overlay shape and rely on the user not retaining
