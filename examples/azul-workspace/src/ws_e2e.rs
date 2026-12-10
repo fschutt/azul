@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 174] = [
+pub(crate) static SCENES: [&str; 177] = [
     "overview",
     "servers",
     "server-detail",
@@ -136,6 +136,9 @@ pub(crate) static SCENES: [&str; 174] = [
     "sheet-offboard",
     "groups-pilot",
     "sheet-group-delete",
+    "groups-guests-up",
+    "groups-guests-stay",
+    "groups-guests-limited",
     "runners",
     "runners-empty",
     "runners-limited",
@@ -925,6 +928,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);
+    state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }

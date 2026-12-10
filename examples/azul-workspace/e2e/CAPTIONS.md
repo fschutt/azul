@@ -784,3 +784,19 @@ Publishing the settings of the runners on the phone's layout (Pixel 8, 412 x 915
 5. The folder is gone: nothing is written, nothing is signed, and the words say which folder
 6. A member of the workspace: the button is there and dim, and one line says why
 
+## workspace_desktop_group_guests
+
+The switch for guests on the Groups tab on a desktop window (1280 x 800, flora). By default a guest of a project counts for the groups above it, as every other person does, so Emil, a guest of Release 2.0, is among the people of the Docs team. An owner of the workspace can turn that off: then a guest is only in the groups it was put into, and the people of the team do not list the guest. A member of the workspace sees the switch dim, with the reason in one line.
+
+1. The default: the switch is on and Emil, a guest of Release 2.0, is among the people of the Docs team
+2. The owner turned the switch off: a guest is only in its own groups, and the Docs team no longer lists Emil
+3. A member of the workspace: the switch is there and dim, and one line says who may change it
+
+## workspace_phone_group_guests
+
+The switch for guests on the Groups tab on the phone's layout (Pixel 8, 412 x 915, flora). By default a guest of a project counts for the groups above it, as every other person does, so Emil, a guest of Release 2.0, is among the people of the Docs team. An owner of the workspace can turn that off: then a guest is only in the groups it was put into, and the people of the team do not list the guest. A member of the workspace sees the switch dim, with the reason in one line.
+
+1. The default: the switch is on and Emil, a guest of Release 2.0, is among the people of the Docs team
+2. The owner turned the switch off: a guest is only in its own groups, and the Docs team no longer lists Emil
+3. A member of the workspace: the switch is there and dim, and one line says who may change it
+

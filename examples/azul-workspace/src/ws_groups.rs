@@ -93,6 +93,8 @@ pub(crate) enum PeopleAct {
     Offboard(String),
     /// Deletes an empty group (after the question).
     DeleteGroup(String),
+    /// Whether a guest counts for the groups above the project it was put into.
+    GuestsUp(bool),
 }
 
 /// What the people sections have open and what their forms hold.
@@ -443,6 +445,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
             let result = ws.workspace.set_group_state(&c, &group, state).map(|()| Vec::new());
             worked(ws, result, out);
         }
+        PeopleAct::GuestsUp(up) => {
+            let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
+            let result = ws.workspace.set_guest_membership_goes_up(&c, up).map(|()| vec![Words::new(if up { "azworkspace-groups-guests-set-up" } else { "azworkspace-groups-guests-set-stay" })]);
+            worked(ws, result, out);
+        }
         PeopleAct::SetEnd { group, days } => {
             let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
             let end = days.map(|days| today.saturating_add(days));
@@ -540,3 +547,7 @@ mod ws_groups_test;
 #[cfg(test)]
 #[path = "ws_groups_delete_test.rs"]
 mod ws_groups_delete_test;
+
+#[cfg(test)]
+#[path = "ws_groups_guests_test.rs"]
+mod ws_groups_guests_test;

@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 18] = [
+const SCENES: [&str; 21] = [
     "people",
     "people-role-ask",
     "people-empty",
@@ -37,6 +37,9 @@ const SCENES: [&str; 18] = [
     "sheet-offboard",
     "groups-pilot",
     "sheet-group-delete",
+    "groups-guests-up",
+    "groups-guests-stay",
+    "groups-guests-limited",
 ];
 
 /// Whether `name` is one of them.
@@ -113,6 +116,26 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "groups-limited" => {
             // a member of the workspace who is admin of one project: on the team above, every button is off
+            start(ws, 1);
+            ws.groups_ui.actor = Some(address(ws, "clara"));
+            let docs = group(ws, "Docs team");
+            show_group(ws, docs);
+        }
+        "groups-guests-up" => {
+            // the default: Emil, a guest of Release 2.0, is among the people of the Docs team above it
+            start(ws, 1);
+            let docs = group(ws, "Docs team");
+            show_group(ws, docs);
+        }
+        "groups-guests-stay" => {
+            // the owner turned the switch off: Emil is only in Release 2.0
+            start(ws, 1);
+            press(ws, Act::People(PeopleAct::GuestsUp(false)));
+            let docs = group(ws, "Docs team");
+            show_group(ws, docs);
+        }
+        "groups-guests-limited" => {
+            // a member of the workspace: the switch is there and off, and one line says why
             start(ws, 1);
             ws.groups_ui.actor = Some(address(ws, "clara"));
             let docs = group(ws, "Docs team");

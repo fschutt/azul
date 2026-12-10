@@ -2747,3 +2747,12 @@ azworkspace-publish-done = { $count ->
 azworkspace-busy-publish = Die Einstellungen werden signiert und geschrieben
 azworkspace-runners-publish-failed = Die Einstellungen konnten nicht nach { $folder } geschrieben werden. Grund: { $why }.
 azworkspace-runners-publish-folder-missing = Der Ordner { $folder } ist nicht da.
+
+# ---- Gäste in Gruppen (ws_groups_ui.rs) ----
+azworkspace-groups-guests-title = Gäste in Gruppen
+azworkspace-groups-guests-switch = Ein Gast zählt zu den Gruppen über seinem Projekt
+azworkspace-groups-guests-on = Ein Gast eines Projekts ist auch im Team und in der Abteilung, die es enthalten, wie jede andere Person.
+azworkspace-groups-guests-off = Ein Gast ist nur in den Gruppen, in die er aufgenommen wurde, und in keiner darüber.
+azworkspace-groups-guests-owner-only = Nur Inhaber des Arbeitsbereichs dürfen das ändern.
+azworkspace-groups-guests-set-up = Ein Gast zählt jetzt zu den Gruppen über seinem Projekt.
+azworkspace-groups-guests-set-stay = Ein Gast bleibt jetzt in den Gruppen, in die er aufgenommen wurde.

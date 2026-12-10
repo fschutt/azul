@@ -1,0 +1,351 @@
+[
+  {
+    "name": "azworkspace_desktop_group_guests",
+    "description": "The switch for guests on the Groups tab on a desktop window (1280 x 800, flora). By default a guest of a project counts for the groups above it, as every other person does, so Emil, a guest of Release 2.0, is among the people of the Docs team. An owner of the workspace can turn that off: then a guest is only in the groups it was put into, and the people of the team do not list the guest. A member of the workspace sees the switch dim, with the reason in one line.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "groups-guests-up"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-groups"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests-up"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests-note"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "people"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "groups"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.group_open",
+        "equals": "grp-2"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Guests in groups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A guest counts for the groups above its project"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A guest of a project is also in the team and the department that hold it, as every other person is."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Emil Partner"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-guests-not-allowed"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guests_up",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT The default: the switch is on and Emil, a guest of Release 2.0, is among the people of the Docs team"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "groups-guests-stay"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-groups"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests-up"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests-note"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "people"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "groups"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.group_open",
+        "equals": "grp-2"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A guest is only in the groups it was put into, and in none above them."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Emil Partner"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-guests-not-allowed"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guests_up",
+        "equals": false
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "equals": "azworkspace-groups-guests-set-stay"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The owner turned the switch off: a guest is only in its own groups, and the Docs team no longer lists Emil"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "groups-guests-limited"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-groups"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests-up"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests-note"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "people"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "groups"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.group_open",
+        "equals": "grp-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guests-not-allowed"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Only owners of the workspace may change this."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.actor",
+        "equals": "clara@example.org"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guests_up",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT A member of the workspace: the switch is there and dim, and one line says who may change it"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

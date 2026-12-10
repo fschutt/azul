@@ -11,6 +11,7 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
+    admin_model::Role,
     group_policy::Source,
     groups::{Closure, Group, GroupAction, GroupKind, GroupRole, GroupState},
 };
@@ -19,7 +20,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_groups::{self, group_name, person_name, GroupSheet, PeopleAct},
-    ws_look::{self, button, button_text, card, controls, idle_button, muted, plain, pressable, primary_text},
+    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, plain, pressable, primary_text},
     Manager,
 };
 
@@ -432,6 +433,24 @@ pub(crate) fn detail(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     card("workspace-group-detail", children)
 }
 
+// ---- the guests ----
+
+/// The switch for guests: whether a guest of a project counts for the groups above it. Everybody
+/// sees it; only an owner of the workspace may turn it, and the others are told so.
+fn guests_card(ws: &Ws, app: &RefAny) -> Dom {
+    let up = ws.workspace.groups.guest_membership_goes_up;
+    let owner = ws.actor_role() == Some(Role::Owner);
+    let mut rows = vec![
+        heading(&t("azworkspace-groups-guests-title")),
+        crate::ws_runners_ui::switch(app, "workspace-guests-up", &t("azworkspace-groups-guests-switch"), up, act(PeopleAct::GuestsUp(!up)), owner),
+        muted(&t(if up { "azworkspace-groups-guests-on" } else { "azworkspace-groups-guests-off" })).with_id("workspace-guests-note"),
+    ];
+    if !owner {
+        rows.push(muted(&t("azworkspace-groups-guests-owner-only")).with_id("workspace-guests-not-allowed"));
+    }
+    card("workspace-guests", rows)
+}
+
 // ---- the page ----
 
 /// The Groups tab.
@@ -444,6 +463,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     if ws.workspace.groups.groups.len() <= 1 {
         children.push(muted(&t("azworkspace-groups-none-yet")));
     }
+    children.push(guests_card(ws, app));
     let tree = tree(ws, app, open.as_deref());
     if ws.phone {
         children.push(tree);
