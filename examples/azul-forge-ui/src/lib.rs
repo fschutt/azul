@@ -7,6 +7,8 @@
 //! - [`ago`]: "2 hours ago", "yesterday", "3 weeks ago", from two times.
 //! - [`change`]: the inner tabs of a pull request: commits, checks, files with diffs.
 //! - [`code`]: the Code tab (branch, latest commit, files, README, About).
+//! - [`compose`]: the form for a new issue or pull request, and its creation through the provider's
+//!   writes.
 //! - [`commits`], [`commit`] and [`day`]: the commits of a branch with their filters, one commit
 //!   with its diffs, and the calendar days of the list's headers.
 //! - [`errors`]: the sentence for each way a call can fail.
@@ -34,6 +36,7 @@ pub mod add;
 pub mod ago;
 pub mod change;
 pub mod code;
+pub mod compose;
 pub mod commit;
 pub mod commits;
 pub mod day;

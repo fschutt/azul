@@ -27,6 +27,14 @@ pub enum Field {
     CommitSearch,
     /// The comment being written on an item's page.
     Comment,
+    /// The title of the new issue or pull request.
+    NewTitle,
+    /// The text of the new issue or pull request.
+    NewBody,
+    /// The branch with the work of a new pull request.
+    NewHead,
+    /// The branch a new pull request goes into.
+    NewBase,
 }
 
 /// A thing the person asked for.
@@ -131,6 +139,12 @@ pub enum Action {
     Write(WriteOp),
     /// Change the selected run of the Actions tab: run it again, run the failed jobs again, stop it.
     RunOp(RunOp),
+    /// Create the issue or the pull request the form describes.
+    SubmitCompose,
+    /// Close the form without creating anything.
+    CancelCompose,
+    /// A pull request opens as a draft, or does not.
+    ToggleComposeDraft,
     /// Look again at what failed.
     Retry,
     /// Open the sign-in of the account the source strip names.
@@ -230,7 +244,14 @@ impl Bound {
     /// bullets and its text is a secret in the widget as well.
     #[must_use]
     pub fn text_input(&self, field: Field, password: bool, placeholder: &str) -> Dom {
+        self.text_input_with(field, password, placeholder, "")
+    }
+
+    /// As [`Bound::text_input`], with `text` in the field when it is built.
+    #[must_use]
+    pub fn text_input_with(&self, field: Field, password: bool, placeholder: &str, text: &str) -> Dom {
         let base = if password { TextInput::create_password() } else { TextInput::create() };
+        let base = if text.is_empty() { base } else { base.with_text(AzString::from(text)) };
         let typing = RefAny::new(Typing {
             bound: self.clone(),
             field,

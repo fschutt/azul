@@ -519,7 +519,7 @@ fn handle(app: &mut RefAny, action: Action, info: &mut CallbackInfo) -> Update {
             Field::Token => preview.token = text,
             Field::CommitSearch => preview.commit_search = text.expose().to_string(),
             // The preview's data is a stand-in that takes no writes.
-            Field::Comment => {}
+            Field::Comment | Field::NewTitle | Field::NewBody | Field::NewHead | Field::NewBase => {}
         }
         return Update::DoNothing;
     }

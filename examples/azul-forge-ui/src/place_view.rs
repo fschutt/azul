@@ -13,12 +13,13 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azul_forge::accounts::AccountId;
+use azul_forge::{accounts::AccountId, model::ItemKind};
 
 use crate::{
     action::{Action, Bound},
     actions::actions_dom,
     code::{card_css, code_dom, muted, notice},
+    compose::compose_dom,
     commit::commit_dom,
     commits::commits_dom,
     errors::error_text,
@@ -119,7 +120,13 @@ pub fn place_dom(place: &Place, now_ms: i64, wide: bool, bound: &Bound) -> Dom {
             Screen::Code => code_dom(&place.code, now_ms, wide, bound),
             Screen::Commits => commits_dom(&place.commits, now_ms, wide, bound),
             Screen::Commit => commit_dom(&place.commit, now_ms, wide, bound),
-            Screen::Issues | Screen::Pulls => items_dom(&place.items, now_ms, wide, bound),
+            Screen::Issues | Screen::Pulls => {
+                let here = if matches!(place.screen, Screen::Issues) { ItemKind::Issue } else { ItemKind::Change };
+                match &place.compose {
+                    Some(form) if form.kind == here => compose_dom(form, &place.source, now_ms, bound),
+                    _ => items_dom(&place.items, now_ms, wide, bound),
+                }
+            }
             Screen::Issue(_) | Screen::Pull(_) => page_dom(&place.page, now_ms, wide, bound),
             Screen::Actions => actions_dom(&place.actions, now_ms, wide, bound),
         }

@@ -36,6 +36,7 @@ use crate::{
     actions::{load_actions, ActionsRequest, ActionsView, LogState},
     change::{ChangeParts, PrTab},
     code::{parent_of, CodeView},
+    compose::{create_then_load, Composer, CreateRequest, Created},
     commit::{load_commit, CommitRequest, CommitView},
     commits::{load_commits, CommitsRequest, CommitsView, Since},
     items::{load_items, ItemsRequest, ItemsView},
@@ -108,6 +109,8 @@ enum Request {
     Write(WriteRequest),
     /// A change to a run, then the runs again.
     RunOp(RunWrite),
+    /// A new issue or pull request, then its page.
+    Create(CreateRequest),
 }
 
 /// What a job found.
@@ -125,6 +128,10 @@ enum Loaded {
     Wrote(PageView),
     /// The runs after a change to one: the error says what the host refused.
     Ran(ActionsView),
+    /// The item that was created, with its page.
+    Created(Box<Created>),
+    /// The host did not create the item; the form says why.
+    Refused(ForgeError),
 }
 
 /// Work for a thread: connect, ask, give the connection back. Made by [`Place::act`].
@@ -201,6 +208,10 @@ fn fetch(provider: &mut dyn Provider, request: &Request) -> Loaded {
         Request::Actions(r) => Loaded::Actions(load_actions(provider, r)),
         Request::Write(r) => Loaded::Wrote(write_then_load(provider, r)),
         Request::RunOp(r) => Loaded::Ran(run_then_load(provider, r)),
+        Request::Create(r) => match create_then_load(provider, r) {
+            Ok(created) => Loaded::Created(Box::new(created)),
+            Err(error) => Loaded::Refused(error),
+        },
     }
 }
 
@@ -213,6 +224,10 @@ fn stamp_offers(loaded: &mut Loaded, reach: &mut Reach) {
         }
         Loaded::Actions(view) | Loaded::Ran(view) => {
             view.offers = Offers::of(reach.forge, &view.source, reach.provider.writer().is_some());
+        }
+        Loaded::Created(created) => {
+            let page = &mut created.page;
+            page.offers = Offers::of(reach.forge, &page.source, reach.provider.writer().is_some());
         }
         _ => {}
     }
@@ -228,6 +243,7 @@ fn with_source(request: &mut Request, source: &Source) {
         Request::Actions(r) => &mut r.source,
         Request::Write(r) => &mut r.page.source,
         Request::RunOp(r) => &mut r.actions.source,
+        Request::Create(r) => &mut r.page.source,
     };
     *slot = source.clone();
 }
@@ -385,6 +401,10 @@ pub struct Place {
     pub commit_search: String,
     /// The comment being written on the page of an item.
     pub comment: String,
+    /// The form for a new issue or pull request, while one is open.
+    pub compose: Option<Composer>,
+    /// What the connection of the last answer allows: whether the list's button opens a form.
+    pub offers: Offers,
     pub items: ItemsView,
     pub page: PageView,
     pub actions: ActionsView,
@@ -462,6 +482,8 @@ impl Place {
             commit_sha: String::new(),
             commit_search: String::new(),
             comment: String::new(),
+            compose: None,
+            offers: Offers::default(),
             items: ItemsView {
                 source: source.clone(),
                 kind: ItemKind::Issue,
@@ -632,6 +654,11 @@ impl Place {
                 self.comment = text.expose().to_string();
                 return Step::default();
             }
+            if let Some(form) = self.compose.as_mut() {
+                if form.set(*field, text.expose()) {
+                    return Step::default();
+                }
+            }
             return Step {
                 outward: Some(action),
                 ..Step::default()
@@ -654,6 +681,63 @@ impl Place {
             Action::ToggleGroup(group) => {
                 self.actions.toggle(*group);
                 return Step::draw();
+            }
+            Action::NewItem => {
+                let kind = match self.screen {
+                    Screen::Issues => ItemKind::Issue,
+                    Screen::Pulls => ItemKind::Change,
+                    _ => return Step::default(),
+                };
+                let allowed = match kind {
+                    ItemKind::Issue => self.offers.create_issue,
+                    ItemKind::Change => self.offers.create_change,
+                };
+                // A host or a sign-in that cannot write: the website's own form.
+                if !allowed {
+                    return Step {
+                        outward: Some(Action::NewItem),
+                        ..Step::default()
+                    };
+                }
+                if self.compose.as_ref().is_none_or(|form| form.kind != kind) {
+                    self.compose = Some(Composer::new(kind, &self.code.repo.default_branch));
+                }
+                return Step::draw();
+            }
+            Action::CancelCompose => {
+                self.compose = None;
+                return Step::draw();
+            }
+            Action::ToggleComposeDraft => {
+                if let Some(form) = self.compose.as_mut() {
+                    form.draft = !form.draft;
+                }
+                return Step::draw();
+            }
+            Action::SubmitCompose => {
+                let Some(form) = self.compose.as_mut().filter(|form| form.ready() && !form.busy) else {
+                    return Step::default();
+                };
+                form.busy = true;
+                form.error = None;
+                let request = Request::Create(CreateRequest {
+                    page: PageRequest {
+                        repo: self.repo.clone(),
+                        kind: form.kind,
+                        number: 0,
+                        tab: PrTab::Conversation,
+                        file: None,
+                        viewed: Vec::new(),
+                        source: self.source.clone(),
+                        now_ms,
+                    },
+                    form: form.clone(),
+                });
+                return Step {
+                    redraw: true,
+                    job: Some(self.job_for(request, env, now_ms)),
+                    ..Step::default()
+                };
             }
             Action::Write(op) => {
                 let (kind, number) = match self.screen {
@@ -876,6 +960,9 @@ impl Place {
                 if let Some(source) = done.source {
                     self.source = source;
                 }
+                if let Some(reach) = self.link.as_mut() {
+                    self.offers = Offers::of(reach.forge, &self.source, reach.provider.writer().is_some());
+                }
                 self.apply(loaded);
             }
             Err(Blocked::Ask(ids)) => {
@@ -899,6 +986,9 @@ impl Place {
         self.items.loading = false;
         self.page.loading = false;
         self.actions.loading = false;
+        if let Some(form) = self.compose.as_mut() {
+            form.busy = false;
+        }
     }
 
     fn apply(&mut self, loaded: Loaded) {
@@ -928,6 +1018,25 @@ impl Place {
                 // The folds the person flipped stay while the same job is shown.
                 view.toggled = std::mem::take(&mut self.actions.toggled);
                 self.actions = view;
+            }
+            Loaded::Created(created) => {
+                let created = *created;
+                self.compose = None;
+                self.comment = String::new();
+                self.pr_tab = PrTab::Conversation;
+                self.file = None;
+                self.viewed = Vec::new();
+                self.screen = match created.kind {
+                    ItemKind::Issue => Screen::Issue(created.number),
+                    ItemKind::Change => Screen::Pull(created.number),
+                };
+                self.page = created.page;
+            }
+            Loaded::Refused(error) => {
+                if let Some(form) = self.compose.as_mut() {
+                    form.busy = false;
+                    form.error = Some(error);
+                }
             }
         }
     }
