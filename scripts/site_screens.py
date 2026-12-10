@@ -3,11 +3,15 @@
 
     site_screens.py list                          the scenes, one per line
     site_screens.py check-data                    the scene data and scripts/demo_apps.toml agree
+    site_screens.py features                      the cargo features some binary needs (package/feature, comma separated)
     site_screens.py scenarios <dir>               one scenario file per scene in <dir>/<slug>/, and <dir>/plan.json
     site_screens.py run <bins> <dir> <shots>      every scenario of <dir> in its app (<bins>/<package>); the pictures land in <shots>
     site_screens.py pack <shots> <out>            the pictures of a run into <out>/<slug>/<platform>-<n>.webp and screens.json
     site_screens.py check <out>                   the packed tree: sizes, structure, bytes, manifest and files agree
     site_screens.py contact <out> <dir>           one PNG per app in <dir>: its phone pictures, then its desktop pictures, side by side
+    site_screens.py heroes <shots> <out>          the hero pictures of the products: one WebP per product in <out> (site-screens/heroes), a desktop window
+                                                  and a phone composed from the pictures of the run, and heroes.json
+    site_screens.py check-heroes <out>            the hero folder: files, sizes, bytes, manifest and data agree
     site_screens.py explore <dir> <packages>      scenarios that look at apps with no scenes yet (AzMail,AzNotes): the first picture of each
                                                   platform, and the HTML and the accessibility tree of the window in the log. Run them with
                                                   `run`. The log names the ids, classes and texts a scene can click.
@@ -17,11 +21,18 @@ into screens.json. The file names are positional and can change when scenes are 
 A scene with `strip = false` is for a feature section only: the front strip of the app leaves it out.
 A scene may name `open` (a file the system hands to the app), `args` (more switches) and `data` (a folder of the repository
 whose files are copied into the fresh data folder of the run, in the layout the app keeps its data in).
-An app that shows the desktop only says `platforms = ["desktop"]`.
+An app that shows the desktop only says `platforms = ["desktop"]`. An app that no page of /apps shows says `platforms = []`: it has
+hero scenes only. It may name its binary (`bin`) and the features of its package that the binary needs (`features`).
+A `[[app.hero_scene]]` is a scene for a hero picture only. It is run like a scene and leaves no picture in the folder of the app, so
+the pages of the app do not change. It may be on a platform the app does not show. Its id is hero-<platform>-<key>.
+A `[[hero]]` names the product, the alt text and the two scenes (`desktop` and `phone`, each `<slug>:<key>`) or files of the
+repository (`desktop_file`, `phone_file`) that the picture of the product is composed from. `[heroes]` holds its size and budgets.
+A product has one hero without a `name`. A picture for a block further down its page has a `name` that starts with the product and a dash.
 
 Options of scenarios, run, pack and check:
     --only <scenes>    only these scenes. A comma separated list of <slug>, <slug>/<platform> or <slug>/<id>,
-                       for example docs,sheets/desktop,present/mobile-2. SITE_SCREENS_ONLY is the same.
+                       for example docs,sheets/desktop,present/mobile-2. The word `heroes` names every scene that a hero picture
+                       is composed from. SITE_SCREENS_ONLY is the same.
                        A packed folder keeps the pictures of the other scenes. Its screens.json is written when
                        the folder holds a picture of every scene.
 Option of scenarios:
@@ -87,7 +98,15 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
 SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom"}
-APP_KEYS = {"package", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene"}
+APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
+# The name of a binary of a package: `bin` of an app.
+BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
+# The products of the site that have a hero picture (doc/site_map.toml), the keys of a [[hero]] and of [heroes].
+HERO_PRODUCTS = ("workspace", "ui", "storage", "sdk", "ci", "pages")
+HERO_KEYS = {"product", "name", "alt", "desktop", "phone", "desktop_file", "phone_file"}
+HEROES_KEYS = {"width", "height", "max_bytes", "total_bytes"}
+# The most words of the alt text of a hero picture: one sentence.
+HERO_ALT_WORDS = 32
 PLATFORM_KEYS = {"width", "height", "scale", "preset", "under_bars", "crop_top", "crop_bottom", "quality", "max_bytes"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
 PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button", "corner_hole", "double_hole")
@@ -156,6 +175,8 @@ def load(path=SCENES):
             errors.append("%s: the slug %r is not lowercase words joined by dashes" % (where, slug))
         if slug in seen_slugs:
             errors.append("%s: the slug %s is used twice" % (where, slug))
+        if slug == HERO_DIR:
+            errors.append("%s: the slug %s is the folder of the hero pictures" % (where, slug))
         if package in seen_packages:
             errors.append("%s is listed twice" % where)
         seen_slugs.add(slug)
@@ -175,28 +196,44 @@ def load(path=SCENES):
         # An app shows the platforms it names, both unless it says otherwise (`platforms = ["desktop"]`: an app
         # with no phone build, or a phone layout that has not landed).
         shown = app.get("platforms", list(PLATFORMS))
-        if not isinstance(shown, list) or not shown or not all(p in PLATFORMS for p in shown):
+        if not isinstance(shown, list) or not all(p in PLATFORMS for p in shown):
             errors.append("%s: platforms is a list of mobile and desktop" % where)
             shown = list(PLATFORMS)
+        elif not shown:
+            # No page of /apps shows this app: it is the source of pictures for the product pages, and nothing else.
+            if app.get("scene"):
+                errors.append("%s: platforms is empty and the app has scenes for the pages" % where)
+            elif not app.get("hero_scene"):
+                errors.append("%s: platforms is empty and the app has no hero scene" % where)
+        if "bin" in app and not (isinstance(app["bin"], str) and BIN_NAME.match(app["bin"])):
+            errors.append("%s: bin is the name of a binary of the package" % where)
+        if "features" in app and not (isinstance(app["features"], list) and app["features"] and all(isinstance(f, str) and BIN_NAME.match(f) for f in app["features"])):
+            errors.append("%s: features is a list of names of features of the package" % where)
         counts = {p: 0 for p in PLATFORMS}
         seen_keys = set()
-        for scene in app.get("scene", []):
+        # The scenes of the pages, then the scenes of the hero pictures. A hero scene is run like the others and leaves no picture in the
+        # folder of the app, so it may be on a platform the app does not show and it has no place in the order of the screens.
+        entries = [(False, s) for s in app.get("scene", [])] + [(True, s) for s in app.get("hero_scene", [])]
+        for is_hero, scene in entries:
             platform = scene.get("platform")
             if platform not in PLATFORMS:
                 errors.append("%s: a scene has the platform %r (mobile or desktop)" % (where, platform))
                 continue
-            if platform not in shown:
-                errors.append("%s: a %s scene, and the app shows only %s" % (where, platform, " and ".join(shown)))
-                continue
-            if platform == "mobile" and counts["desktop"]:
-                errors.append("%s: a phone scene after a desktop scene (the site lists the phone screens first)" % where)
-            counts[platform] += 1
-            n = counts[platform]
-            sid = "%s-%d" % (platform, n)
-            at = "%s, scene %s" % (where, sid)
+            if is_hero:
+                sid = "hero-%s-%s" % (platform, scene.get("key"))
+            else:
+                if platform not in shown:
+                    errors.append("%s: a %s scene, and the app shows only %s" % (where, platform, " and ".join(shown)))
+                    continue
+                if platform == "mobile" and counts["desktop"]:
+                    errors.append("%s: a phone scene after a desktop scene (the site lists the phone screens first)" % where)
+                counts[platform] += 1
+                sid = "%s-%d" % (platform, counts[platform])
+            at = "%s, %sscene %s" % (where, "hero " if is_hero else "", sid)
             for key in sorted(set(scene) - SCENE_KEYS):
                 errors.append("%s has the unknown key %s" % (at, key))
-            for key in ("name", "alt"):
+            # The alt text of a hero picture is the hero's own: its scenes need a name and a key only.
+            for key in (("name",) if is_hero else ("name", "alt")):
                 if not scene.get(key):
                     errors.append("%s needs a %s" % (at, key))
             if not isinstance(scene.get("key"), str) or not SLUG.match(scene["key"]):
@@ -232,7 +269,8 @@ def load(path=SCENES):
                 errors.append("%s: crops the bands of a preset, and the scene has none" % at)
             scene["id"] = sid
             scene["file"] = sid + ".webp"
-            scene["strip"] = scene.get("strip", True)
+            scene["hero_only"] = is_hero
+            scene["strip"] = scene.get("strip", True) and not is_hero
             # The window, and the picture: the window without the bands of its preset (the status bar and the gesture bar
             # are the system's, the engine leaves them empty). The page shows the picture at its size in points.
             scene["scale"] = spec.get("scale", 1)
@@ -255,9 +293,77 @@ def load(path=SCENES):
         for p in shown:
             if counts[p] == 0:
                 errors.append("%s has no %s scene" % (where, p))
+        # The two lists are told apart from here on: `scene` is what the pages show, `hero_scene` what the heroes are composed from.
+        app["hero_scene"] = [s for is_hero, s in entries if is_hero]
+        app.setdefault("scene", [])
+    errors += check_heroes_data(raw)
     if errors:
         raise DataError("\n".join(errors))
     return raw
+
+
+def hero_scene_of(m, slug, platform, key):
+    """The scene of an app with a platform and a key, whether the pages show it or only a hero. `None` when there is none."""
+    for app in m["app"]:
+        if app["slug"] == slug:
+            for scene in app.get("scene", []) + app.get("hero_scene", []):
+                if scene["platform"] == platform and scene["key"] == key:
+                    return app, scene
+    return None
+
+
+def check_heroes_data(raw):
+    """The problems of the `[heroes]` table and the `[[hero]]` list: one hero for each product of the site, and each of its two
+    pictures a scene (`<slug>:<key>`) or a file of the repository."""
+    if "heroes" not in raw and "hero" not in raw:
+        return []
+    errors = []
+    spec = raw.get("heroes", {})
+    for key in sorted(set(spec) - HEROES_KEYS):
+        errors.append("[heroes] has the unknown key %s" % key)
+    for key in sorted(HEROES_KEYS):
+        if not isinstance(spec.get(key), int) or isinstance(spec.get(key), bool) or spec[key] <= 0:
+            errors.append("[heroes] needs a positive whole number %s" % key)
+    heroes = raw.get("hero", [])
+    if not heroes:
+        errors.append("no [[hero]]")
+    seen = set()
+    for hero in heroes:
+        product = hero.get("product")
+        name = hero.get("name", product)
+        at = "hero %s" % name
+        for key in sorted(set(hero) - HERO_KEYS):
+            errors.append("%s has the unknown key %s" % (at, key))
+        if product not in HERO_PRODUCTS:
+            errors.append("%s: the product is one of %s" % (at, ", ".join(HERO_PRODUCTS)))
+        if "name" in hero and not (isinstance(name, str) and SLUG.match(name) and name.startswith("%s-" % product)):
+            errors.append("%s: the name of a picture besides the hero of a product starts with the product and a dash" % at)
+        if name in seen:
+            errors.append("%s is listed twice" % at)
+        seen.add(name)
+        alt = hero.get("alt", "")
+        if not isinstance(alt, str) or not alt.strip():
+            errors.append("%s needs an alt text" % at)
+        elif len(alt.split()) > HERO_ALT_WORDS or "\n" in alt:
+            errors.append("%s: the alt text is one sentence of at most %d words" % (at, HERO_ALT_WORDS))
+        for side, platform in (("desktop", "desktop"), ("phone", "mobile")):
+            ref, file = hero.get(side), hero.get(side + "_file")
+            if (ref is None) == (file is None):
+                errors.append("%s: the %s picture is a scene (%s) or a file (%s_file), one of them" % (at, side, side, side))
+            elif ref is not None:
+                slug, _, key = str(ref).partition(":")
+                found = None
+                for app in raw.get("app", []):
+                    if app.get("slug") == slug:
+                        found = [s for s in app.get("scene", []) + app.get("hero_scene", []) if s.get("platform") == platform and s.get("key") == key]
+                if not found:
+                    errors.append("%s: %s = %r names no %s scene of an app (<slug>:<key>)" % (at, side, ref, platform))
+            elif not (ROOT / str(file)).is_file():
+                errors.append("%s: %s_file names %s, which is not a file of the repository" % (at, side, file))
+    for product in HERO_PRODUCTS:
+        if heroes and product not in seen:
+            errors.append("the product %s has no [[hero]] of its own (one without a name)" % product)
+    return errors
 
 
 def demo_apps():
@@ -292,6 +398,9 @@ def check_data(m):
     listed = demo_apps()
     errors = []
     for app in m["app"]:
+        if app.get("platforms") == []:
+            # an app that no page of /apps shows (the forge views): a preview of a package, not a product of the demo list
+            continue
         entry = listed.get(app["package"])
         if entry is None:
             errors.append("%s is not in scripts/demo_apps.toml" % app["package"])
@@ -299,6 +408,8 @@ def check_data(m):
             errors.append("%s is not built for linux, where the pictures are taken" % app["package"])
         elif "mobile" in app.get("platforms", PLATFORMS) and not any(p in entry.get("platforms", []) for p in ("android", "ios")):
             errors.append("%s has no phone build, and the scenes show a phone" % app["package"])
+        elif any(s["platform"] == "mobile" for s in app.get("hero_scene", [])) and not any(p in entry.get("platforms", []) for p in ("android", "ios")):
+            errors.append("%s has no phone build, and a hero scene shows a phone" % app["package"])
     schema = op_schema()
     if schema is not None:
         errors += lint_steps(m, schema)
@@ -313,17 +424,22 @@ def parse_only(m, text):
     apps = {app["slug"]: app for app in m["app"]}
     wanted, errors = set(), []
     for token in tokens:
+        if token == "heroes":
+            # every scene a hero picture is composed from, and every hero scene
+            wanted |= hero_scene_ids(m)
+            continue
         slug, _, rest = token.partition("/")
         app = apps.get(slug)
         if app is None:
             errors.append("--only: no app has the slug %r" % slug)
             continue
+        everything = app["scene"] + app.get("hero_scene", [])
         if rest == "":
-            picked = app["scene"]
+            picked = everything
         elif rest in PLATFORMS:
-            picked = [s for s in app["scene"] if s["platform"] == rest]
+            picked = [s for s in everything if s["platform"] == rest]
         else:
-            picked = [s for s in app["scene"] if s["id"] == rest]
+            picked = [s for s in everything if s["id"] == rest]
         if not picked:
             errors.append("--only: %r names no scene" % token)
         wanted |= {(slug, s["id"]) for s in picked}
@@ -411,7 +527,7 @@ def lint_steps(m, schema):
         for key in ("prelude_mobile", "prelude_desktop"):
             for n, step in enumerate(app.get(key, []), 1):
                 errors += ["%s: step %d of %s: %s" % (app["slug"], n, key, p) for p in lint_step(step, schema)]
-        for scene in app["scene"]:
+        for scene in app["scene"] + app.get("hero_scene", []):
             for n, step in enumerate(scene.get("steps", []), 1):
                 errors += ["%s %s: step %d: %s" % (app["slug"], scene["id"], n, p) for p in lint_step(step, schema)]
             # the steps the script adds itself: the scenario of the scene without the steps of the data
@@ -421,14 +537,28 @@ def lint_steps(m, schema):
     return errors
 
 
-def scenes_of(m, only=None):
-    """Every scene as (app, scene), in the order of the data. `only` is the set of (slug, id) a filter names."""
+def scenes_of(m, only=None, heroes=False):
+    """Every scene as (app, scene), in the order of the data. `only` is the set of (slug, id) a filter names. The scenes of the hero
+    pictures follow those of the pages when `heroes` is true: they are run, and they are not packed."""
     return [
         (app, scene)
         for app in m["app"]
-        for scene in app.get("scene", [])
+        for scene in app.get("scene", []) + (app.get("hero_scene", []) if heroes else [])
         if only is None or (app["slug"], scene["id"]) in only
     ]
+
+
+def hero_scene_ids(m):
+    """The (slug, id) of every scene a hero picture is composed from, and of every hero scene."""
+    ids = {(app["slug"], scene["id"]) for app in m["app"] for scene in app.get("hero_scene", [])}
+    for hero in m.get("hero", []):
+        for side, platform in (("desktop", "desktop"), ("phone", "mobile")):
+            if side in hero:
+                slug, _, key = hero[side].partition(":")
+                found = hero_scene_of(m, slug, platform, key)
+                if found:
+                    ids.add((slug, found[1]["id"]))
+    return ids
 
 
 DUMPS = ("end", "steps")
@@ -495,13 +625,14 @@ def app_args(m, app, scene):
 def cmd_scenarios(m, out, only=None, dump=None):
     out = pathlib.Path(out)
     plan = []
-    for app, scene in scenes_of(m, only):
+    for app, scene in scenes_of(m, only, heroes=True):
         folder = out / app["slug"]
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / (scene["id"] + ".json")
         path.write_text(json.dumps(scenario(m, app, scene, dump), indent=1) + "\n", encoding="utf-8")
         plan.append({
             "package": app["package"],
+            "bin": app.get("bin", app["package"]),
             "slug": app["slug"],
             "scene": scene["id"],
             "scenario": str(path.relative_to(out)),
@@ -617,7 +748,7 @@ def data_folder():
 
 def run_once(item, bins, out, shots):
     """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
-    binary = bins / item["package"]
+    binary = bins / item.get("bin", item["package"])
     if not binary.is_file():
         return {"item": item, "code": None, "problem": "no binary %s" % binary, "text": "", "seconds": 0.0, "pictures": 0}
     folder = shots / item["slug"] / item["scene"]
@@ -986,7 +1117,7 @@ def cmd_check(m, out, only=None):
     Image = need_pillow()
     out = pathlib.Path(out)
     errors = []
-    expected_dirs = {app["slug"] for app in m["app"]}
+    expected_dirs = {app["slug"] for app in m["app"]} | {HERO_DIR}
     if out.is_dir() and only is None:
         for extra in sorted(p.name for p in out.iterdir() if p.is_dir() and p.name not in expected_dirs):
             errors.append("%s/ is in the tree but in no [[app]]" % extra)
@@ -1080,6 +1211,225 @@ def cmd_contact(m, out, dest):
     return 0
 
 
+# ---------------------------------------------------------------------------------------------------
+# The hero pictures: a desktop window and a phone, composed from the pictures of the run
+# ---------------------------------------------------------------------------------------------------
+
+# The geometry of a hero picture, as shares of its canvas. The desktop window is wide and stands behind. The phone is in front and
+# overlaps the right edge of the desktop window. The two do not share a top or a bottom, and a product moves both a little.
+HERO_MARGIN = 0.02          # the empty edge of the canvas, as a share of its width
+HERO_DESKTOP_SHARE = 0.80   # the width of the desktop window
+HERO_PHONE_SHARE = 0.84     # the height of the phone
+HERO_DESKTOP_TOP = 0.065    # the top of the desktop window, as a share of the canvas height
+HERO_JITTER = 0.012         # how far a product moves the two, as a share of the canvas width
+HERO_RADIUS_DESKTOP = 10    # the corners, in pixels of the canvas (the page shows the picture at half its size: 5 px as on the app pages)
+HERO_RADIUS_PHONE = 30
+HERO_BORDER = 2
+HERO_QUALITY_START = 92
+HERO_QUALITY_FLOOR = 34
+HERO_MANIFEST = "heroes.json"
+# The folder of the hero pictures inside the tree of the pictures of the apps. No app has this slug.
+HERO_DIR = "heroes"
+
+
+def hero_name(hero):
+    """The name of a picture, which is the name of its file: the product of the hero of a product, else the `name` of the entry."""
+    return hero.get("name", hero["product"])
+
+
+def hero_jitter(product):
+    """Two numbers in -1..1, the same on every build, from the name of the picture."""
+    import hashlib
+    digest = hashlib.sha256(("hero-" + product).encode("utf-8")).digest()
+    return (digest[0] / 127.5 - 1.0, digest[1] / 127.5 - 1.0)
+
+
+def hero_layout(product, canvas, desktop_size, phone_size):
+    """Where the two windows go: ((x, y, width, height) of the desktop, the same of the phone), in pixels of the canvas.
+    The windows keep the proportion of their pictures. The phone overlaps the desktop window, and it is lower than it."""
+    width, height = canvas
+    margin = round(width * HERO_MARGIN)
+    dx, dy = hero_jitter(product)
+    desk_w = round(width * HERO_DESKTOP_SHARE)
+    desk_h = round(desk_w * desktop_size[1] / desktop_size[0])
+    phone_h = round(height * HERO_PHONE_SHARE)
+    phone_w = round(phone_h * phone_size[0] / phone_size[1])
+    shift = round(width * HERO_JITTER)
+    desk_x = margin + round(dx * shift)
+    desk_y = round(height * HERO_DESKTOP_TOP) + round(dy * shift)
+    phone_x = width - margin - phone_w - round(dy * shift)
+    phone_y = height - margin - phone_h + round(dx * shift)
+    return (desk_x, desk_y, desk_w, desk_h), (phone_x, phone_y, phone_w, phone_h)
+
+
+def rounded_window(img, size, radius, Image):
+    """The picture scaled to `size`, with rounded corners (the alpha of the result) and a thin border."""
+    from PIL import ImageChops, ImageDraw
+    scaled = img.convert("RGB").resize(size, Image.LANCZOS)
+    # The edge of a corner is drawn at four times the size and scaled down: it has no steps.
+    grow = 4
+
+    def rounded(inset, corner):
+        shape = Image.new("L", (size[0] * grow, size[1] * grow), 0)
+        far = (size[0] - inset) * grow - 1, (size[1] - inset) * grow - 1
+        ImageDraw.Draw(shape).rounded_rectangle((inset * grow, inset * grow) + far, radius=corner * grow, fill=255)
+        return shape.resize(size, Image.LANCZOS)
+
+    outer = rounded(0, radius)
+    window = scaled.convert("RGBA")
+    window.putalpha(outer)
+    ring = ImageChops.subtract(outer, rounded(HERO_BORDER, max(1, radius - HERO_BORDER)))
+    line = Image.new("RGBA", size, (62, 58, 50, 255))
+    line.putalpha(ring.point(lambda v: v * 115 // 255))
+    window.alpha_composite(line)
+    return window
+
+
+def compose_hero(product, desktop, phone, canvas):
+    """One RGBA picture: the desktop window, and over it the phone. `desktop` and `phone` are Pillow images."""
+    Image = need_pillow()
+    d_box, p_box = hero_layout(product, canvas, desktop.size, phone.size)
+    out = Image.new("RGBA", canvas, (0, 0, 0, 0))
+    out.alpha_composite(rounded_window(desktop, d_box[2:], HERO_RADIUS_DESKTOP, Image), d_box[:2])
+    out.alpha_composite(rounded_window(phone, p_box[2:], HERO_RADIUS_PHONE, Image), p_box[:2])
+    return out
+
+
+def save_hero(img, target, max_bytes):
+    """Writes the picture as lossy WebP at the best quality that fits `max_bytes`. Returns (bytes, quality), or (bytes, None) when
+    even the lowest quality is over the budget (the file is left at that lowest quality)."""
+    quality = HERO_QUALITY_START
+    while True:
+        img.save(target, "WEBP", quality=quality, alpha_quality=quality, method=6)
+        size = pathlib.Path(target).stat().st_size
+        if size <= max_bytes:
+            return size, quality
+        if quality <= HERO_QUALITY_FLOOR:
+            return size, None
+        quality -= 4
+
+
+def hero_source(m, hero, side, shots):
+    """The picture one side of a hero is made from, as an RGB Pillow image, or a message that says what is missing."""
+    Image = need_pillow()
+    file = hero.get(side + "_file")
+    if file is not None:
+        with Image.open(ROOT / file) as raw:
+            return flat_rgb(raw), None
+    slug, _, key = hero[side].partition(":")
+    platform = "desktop" if side == "desktop" else "mobile"
+    app, scene = hero_scene_of(m, slug, platform, key)
+    who = "hero %s: %s %s (%s)" % (hero_name(hero), slug, scene["id"], scene["name"])
+    found = shots_of(shots, app, scene)
+    if len(found) != 1:
+        return None, "%s: %d pictures in the run, one expected" % (who, len(found))
+    with Image.open(found[0]) as raw:
+        img = flat_rgb(raw)
+    cropped = crop_bands(img, scene)
+    if cropped is None:
+        return None, "%s: the picture is %dx%d pixels, the window of the scene is %dx%d" % ((who,) + img.size + window_size(scene))
+    problems = check_picture(cropped, scene)
+    if problems:
+        return None, "%s: the picture %s" % (who, "; ".join(problems))
+    return cropped, None
+
+
+def cmd_heroes(m, shots, out):
+    """The hero pictures of the data from the pictures of the run: <out>/<product>.webp and <out>/heroes.json."""
+    need_pillow()
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    spec = m["heroes"]
+    canvas = (spec["width"], spec["height"])
+    failures, entries = [], []
+    for hero in m["hero"]:
+        product = hero_name(hero)
+        pictures, problems = {}, []
+        for side in ("desktop", "phone"):
+            picture, problem = hero_source(m, hero, side, shots)
+            if problem:
+                problems.append(problem)
+            else:
+                pictures[side] = picture
+        if problems:
+            failures += problems
+            continue
+        img = compose_hero(product, pictures["desktop"], pictures["phone"], canvas)
+        target = out / (product + ".webp")
+        size, quality = save_hero(img, target, spec["max_bytes"])
+        print("hero %s: %d bytes at quality %s" % (product, size, quality if quality is not None else "%d (over the budget)" % HERO_QUALITY_FLOOR), flush=True)
+        entries.append({"product": hero["product"], "name": product, "file": target.name, "alt": hero["alt"], "width": canvas[0], "height": canvas[1], "bytes": size})
+    if failures:
+        print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
+        return 1
+    manifest = {"schema": SCHEMA, "heroes": entries}
+    (out / HERO_MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    return cmd_check_heroes(m, out)
+
+
+def cmd_check_heroes(m, out):
+    """The folder of the hero pictures against the data: every product has its file, the manifest tells the truth, no file is over
+    its budget, all of them together are not over theirs, and no picture is blank."""
+    Image = need_pillow()
+    out = pathlib.Path(out)
+    spec = m["heroes"]
+    errors = []
+    manifest_path = out / HERO_MANIFEST
+    listed = {}
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("schema") != SCHEMA:
+            errors.append("%s has the schema %r" % (HERO_MANIFEST, manifest.get("schema")))
+        listed = {e.get("name"): e for e in manifest.get("heroes", [])}
+        if [e.get("name") for e in manifest.get("heroes", [])] != [hero_name(h) for h in m["hero"]]:
+            errors.append("%s lists %s, the data has %s" % (HERO_MANIFEST, [e.get("name") for e in manifest.get("heroes", [])], [hero_name(h) for h in m["hero"]]))
+    else:
+        errors.append("%s is missing" % HERO_MANIFEST)
+    total = 0
+    for hero in m["hero"]:
+        product = hero_name(hero)
+        path = out / (product + ".webp")
+        if not path.is_file():
+            errors.append("hero %s: no picture" % product)
+            continue
+        size = path.stat().st_size
+        total += size
+        if size > spec["max_bytes"]:
+            errors.append("hero %s: %d bytes, the budget of a hero picture is %d" % (product, size, spec["max_bytes"]))
+        entry = listed.get(product)
+        want = {"product": hero["product"], "file": path.name, "alt": hero["alt"], "width": spec["width"], "height": spec["height"], "bytes": size}
+        if entry is not None:
+            for key, value in want.items():
+                if entry.get(key) != value:
+                    errors.append("hero %s: %s says %s = %r, the file and the data say %r" % (product, HERO_MANIFEST, key, entry.get(key), value))
+        try:
+            with Image.open(path) as img:
+                img.load()
+                if img.format != "WEBP":
+                    errors.append("hero %s: the file is %s, not WebP" % (product, img.format))
+                if img.size != (spec["width"], spec["height"]):
+                    errors.append("hero %s: the picture is %dx%d, the data says %dx%d" % (product, img.width, img.height, spec["width"], spec["height"]))
+                elif img.convert("RGBA").getchannel("A").getextrema()[0] > 16:
+                    errors.append("hero %s: the picture has no transparent corner" % product)
+                else:
+                    colors, share = structure(flat_rgb(img))
+                    if colors < MIN_COLORS or share < MIN_STRUCTURE:
+                        errors.append("hero %s: the picture is blank (%d colors)" % (product, colors))
+        except (OSError, ValueError) as e:
+            errors.append("hero %s: %s is not a picture (%s)" % (product, path.name, e))
+    expected = {hero_name(h) + ".webp" for h in m["hero"]} | {HERO_MANIFEST}
+    if out.is_dir():
+        for extra in sorted({p.name for p in out.iterdir()} - expected):
+            errors.append("%s/%s is in the folder but in no hero" % (out.name, extra))
+    if total > spec["total_bytes"]:
+        errors.append("the hero pictures are %d bytes together, the budget is %d" % (total, spec["total_bytes"]))
+    if errors:
+        print("\n".join("FAIL " + e for e in errors), file=sys.stderr)
+        return 1
+    print("site heroes ok: %d pictures, %d bytes" % (len(m["hero"]), total))
+    return 0
+
+
 def take_option(argv, name, env=None):
     """Removes `name <value>` from argv and returns the value, else the environment's, else None."""
     if name in argv:
@@ -1116,15 +1466,20 @@ def main(argv):
     if jobs < 1:
         sys.exit("--jobs takes a number of 1 or more")
     if cmd == "list":
-        for app, scene in scenes_of(m, only):
+        for app, scene in scenes_of(m, only, heroes=True):
             print("%s\t%s\t%s\t%dx%d@%dx\t%s" % (app["package"], app["slug"], scene["id"], scene["width"], scene["height"], scene["scale"], scene["name"]))
+        return 0
+    if cmd == "features":
+        # the features some package needs for its binary, as cargo takes them: package/feature,package/feature
+        wanted = {(app["package"], f) for app, _ in scenes_of(m, only, heroes=True) for f in app.get("features", [])}
+        print(",".join("%s/%s" % pair for pair in sorted(wanted)))
         return 0
     if cmd == "check-data":
         errors = check_data(m)
         if errors:
             print("\n".join("FAIL " + e for e in errors), file=sys.stderr)
             return 1
-        print("site screens data ok: %d scenes of %d apps" % (len(scenes_of(m)), len(m["app"])))
+        print("site screens data ok: %d scenes and %d hero scenes of %d apps, %d heroes" % (len(scenes_of(m)), len(scenes_of(m, heroes=True)) - len(scenes_of(m)), len(m["app"]), len(m.get("hero", []))))
         return 0
     if cmd == "scenarios" and len(argv) == 3:
         cmd_scenarios(m, argv[2], only, dump)
@@ -1139,6 +1494,10 @@ def main(argv):
         return cmd_explore(m, argv[2], [p for p in argv[3].split(",") if p])
     if cmd == "contact" and len(argv) == 4:
         return cmd_contact(m, argv[2], argv[3])
+    if cmd == "heroes" and len(argv) == 4:
+        return cmd_heroes(m, argv[2], argv[3])
+    if cmd == "check-heroes" and len(argv) == 3:
+        return cmd_check_heroes(m, argv[2])
     print(__doc__, file=sys.stderr)
     return 2
 
