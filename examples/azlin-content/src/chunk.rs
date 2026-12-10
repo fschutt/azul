@@ -445,8 +445,10 @@ pub fn open_chunk(
     }
 
     // 5. The plaintext, within the declared length.
+    // A stored chunk is copied into a buffer of exactly its length: the AEAD role hands back a buffer
+    // that also had room for the tag, and the capacity of the buffer is what a caller can rely on.
     let plaintext = match codec {
-        Codec::Stored => stored,
+        Codec::Stored => Zeroizing::new(stored.to_vec()),
         other => c.decompress(other, &stored, raw_len)?,
     };
     if plaintext.len() != raw_len.as_usize() {
