@@ -23,6 +23,7 @@ use azlin_content::pointer::{
 };
 use azlin_keys::sign::{signing_input, verify as keys_verify, POINTER_V2};
 use azlin_keys::VerifyAt;
+use azul_crypto::hash::blake3_256;
 use pointer_common::*;
 
 /// The smallest pointer, derived BY HAND from the layout of the module documentation: a map of eight
@@ -338,7 +339,7 @@ fn c1_chunk_list_golden_vectors() {
     );
     assert_eq!(
         list.name,
-        *blake3::hash(&sealed).as_bytes(),
+        blake3_256(&sealed),
         "the name is the BLAKE3 of the sealed bytes"
     );
     assert_eq!(list.name, object_name(&sealed));
@@ -350,7 +351,7 @@ fn c1_chunk_list_golden_vectors() {
         list.count,
         list.total_raw.get(),
         plaintext.len(),
-        to_hex(blake3::hash(&plaintext).as_bytes()),
+        to_hex(&blake3_256(&plaintext)),
         sealed.len(),
         to_hex(&list.name),
         to_hex(&plaintext[..96]),
@@ -416,7 +417,7 @@ fn c1_chunk_list_golden_vectors() {
             assert_eq!(field(row, "object_name"), to_hex(&list.name));
             assert_eq!(
                 field(row, "plaintext_blake3"),
-                to_hex(blake3::hash(&plaintext).as_bytes())
+                to_hex(&blake3_256(&plaintext))
             );
         }
     }
