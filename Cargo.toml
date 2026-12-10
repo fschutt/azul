@@ -35,6 +35,7 @@ members = [
     "examples/azlin-groupkeys", # azlin-groupkeys: the key tree of nested groups: a key per group and epoch, wrapped to members and to child group keys, a removal rekeys the path; all sealing through azul-crypto
     "examples/azlin-keys", # Azlin keys: typed ids, secrets, entropy and clock seams, key derivation, signatures, envelopes, key hierarchy, recovery (W1-S15a)
     "examples/azlin-drop", # azlin-drop: the sealed drop (AZX header, suite 5 hybrid X25519 + ML-KEM-1024, the drop plain text, the spool hand-over files); no libazul, no I/O
+    "examples/azlin-drop-wasm", # azlin-drop-wasm: the sealing half of azlin-drop as a wasm32 module for the Email Worker (suite 5); the caller supplies the random bytes, the module imports nothing
     "examples/azlin-deliver", # azlin-deliver: the deliver side of azdrive (JMAP reader, sealer, journal, the delete rule); a library, plain Rust, no libazul
     "examples/azdrive-cli", # azdrive-cli: the one program of the mail server, `azdrive deliver` and `azdrive sync` (the sync side: spool folder, resumable upload to .azlin/drop/<name> with azul-storage, read-back, ack); static musl, no libazul
     "examples/azlin-metrics", # azlin-metrics: the metrics of AzWorkspace (series, store with three tiers, the ring file, the query, the dump text, the parsers of /proc, df, systemctl, ss); serde only, shared by `azdrive monitor` on the server and the desktop app
