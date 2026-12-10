@@ -345,10 +345,10 @@ class PlanTests(unittest.TestCase):
         plan = tool.commands([('azul-appkit', 'azul'), ('AzNotes', '')])
         labels = [label for label, _ in plan]
         self.assertEqual(labels, ['azul-appkit check', 'azul-appkit clippy', 'AzNotes check', 'AzNotes clippy'])
-        self.assertEqual(plan[0][1], ['cargo', 'check', '-p', 'azul-appkit', '--features', 'azul', '--lib', '--tests'])
-        self.assertEqual(plan[1][1], ['cargo', 'clippy', '-p', 'azul-appkit', '--features', 'azul', '--all-targets', '--no-deps', '--', '-D', 'warnings',
+        self.assertEqual(plan[0][1], ['cargo', 'check', '-p', 'azlin-appkit', '--features', 'azul', '--lib', '--tests'])
+        self.assertEqual(plan[1][1], ['cargo', 'clippy', '-p', 'azlin-appkit', '--features', 'azul', '--all-targets', '--no-deps', '--', '-D', 'warnings',
                                       '-A', 'improper_ctypes_definitions', '-A', 'improper_ctypes'])
-        self.assertEqual(plan[2][1], ['cargo', 'check', '-p', 'AzNotes', '--lib', '--tests'])
+        self.assertEqual(plan[2][1], ['cargo', 'check', '-p', 'azlin-notes', '--lib', '--tests'])
 
     def test_a_package_that_is_not_to_be_linted_is_checked_only(self):
         plan = tool.commands([('azul-appkit', 'azul'), ('AzNotes', '')], no_clippy=['azul-appkit'])
@@ -357,7 +357,7 @@ class PlanTests(unittest.TestCase):
     def test_a_target_adds_a_library_check_of_that_platform_before_clippy(self):
         plan = tool.commands([('AzNotes', '')], ['x86_64-linux-android'])
         self.assertEqual([label for label, _ in plan], ['AzNotes check', 'AzNotes check x86_64-linux-android', 'AzNotes clippy'])
-        self.assertEqual(plan[1][1], ['cargo', 'check', '-p', 'AzNotes', '--lib', '--target', 'x86_64-linux-android'])
+        self.assertEqual(plan[1][1], ['cargo', 'check', '-p', 'azlin-notes', '--lib', '--target', 'x86_64-linux-android'])
 
     def test_every_command_runs_even_after_a_failure_and_the_summary_names_the_failed(self):
         seen = []
@@ -380,18 +380,18 @@ class PlanTests(unittest.TestCase):
             'warning: unused variable: `x`',
             ' --> src/lib.rs:3:9',
             'error[E0599]: no method named `with_detail` found for struct `AzLocationBar` in the current scope',
-            '   --> examples/azul-notes/src/ui_location.rs:101:14',
+            '   --> apps/notes/src/ui_location.rs:101:14',
             'error[E0599]: no method named `with_detail` found for struct `AzLocationBar` in the current scope',
-            '   --> examples/azul-notes/src/ui_location.rs:101:14',
+            '   --> apps/notes/src/ui_location.rs:101:14',
             'error: this function takes 2 arguments but 3 arguments were supplied',
-            '    --> examples/azul-notes/src/ui.rs:12:5',
+            '    --> apps/notes/src/ui.rs:12:5',
             'error: aborting due to 3 previous errors',
             'error: could not compile `AzNotes` (lib) due to 3 previous errors',
         ]
         digest = tool.error_digest(log)
         self.assertEqual(digest, [
-            'examples/azul-notes/src/ui_location.rs:101:14: no method named `with_detail` found for struct `AzLocationBar` in the current scope',
-            'examples/azul-notes/src/ui.rs:12:5: this function takes 2 arguments but 3 arguments were supplied',
+            'apps/notes/src/ui_location.rs:101:14: no method named `with_detail` found for struct `AzLocationBar` in the current scope',
+            'apps/notes/src/ui.rs:12:5: this function takes 2 arguments but 3 arguments were supplied',
         ])
         self.assertEqual(tool.error_digest(log, limit=1), digest[:1])
 

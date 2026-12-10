@@ -8,7 +8,7 @@ use azul_layout::cpurender::hvif::render_hvif_to_raw_image;
 
 fn icon(name: &str) -> Vec<u8> {
     let path = format!(
-        "{}/../examples/azul-icons-haiku/icons/{name}.hvif",
+        "{}/../libs/icons-haiku/icons/{name}.hvif",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
@@ -56,7 +56,7 @@ fn an_icon_is_drawn_at_any_size() {
 
 #[test]
 fn every_icon_azul_icons_haiku_ships_draws() {
-    let dir = format!("{}/../examples/azul-icons-haiku/icons", env!("CARGO_MANIFEST_DIR"));
+    let dir = format!("{}/../libs/icons-haiku/icons", env!("CARGO_MANIFEST_DIR"));
     let mut count = 0;
     for entry in std::fs::read_dir(&dir).expect("the icons") {
         let path = entry.expect("an entry").path();

@@ -86,7 +86,7 @@ azchaos.py slow-dns --name NAME=IP [--delay S] [--port P]
 """
 
 # An Azlin node's errors (x-azlin-error): (HTTP status, S3 code, Retry-After), the contract
-# crate's (examples/azlin-contract/fixtures/azlin_errors.json).
+# crate's (libs/contract/fixtures/azlin_errors.json).
 AZLIN_ERRORS = azlin_contract.azlin_errors()
 
 # How far a request's x-amz-date may be off the node's clock (S3's 15 minutes).

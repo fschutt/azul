@@ -1,8 +1,8 @@
-//! The pure logic of AzMeet rooms, free of azul types so `cargo test -p AzMeet` checks it without
+//! The pure logic of AzMeet rooms, free of azul types so `cargo test -p azlin-meet` checks it without
 //! a window: reading a meeting link (and the invite secret in its fragment), choosing which side
 //! of a pair dials, diffing the peers list between two polls, planning the dials, choosing the
 //! iroh relays and the meeting server, and reading a typed start time. AzMeet says a meeting's
-//! times in `times.rs`: azul-calendar-core compiles this file too, without the kit's words.
+//! times in `times.rs`: azlin-calendar-core compiles this file too, without the kit's words.
 //!
 //! The meeting server is the `meet` Worker (azul-apps `cf-workers/meet`). AzMeet mints a room id
 //! (the credential) and an invite secret itself and registers the room with the Worker, which

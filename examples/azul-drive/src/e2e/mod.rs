@@ -38,7 +38,7 @@ mod b_files;
 mod b_tamper;
 mod b_checks;
 
-// The stand-in remote under azcloud-kit's real folder sync.
+// The stand-in remote under azlin-cloud-kit's real folder sync.
 #[cfg(test)]
 mod remote_tests;
 // The hostile server's and network's faults on the stand-in remote's requests.

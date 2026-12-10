@@ -1302,12 +1302,12 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("name: demoapps-ios-sim", jobs["smoke_ios"])
 
     def test_the_transport_test_step_of_the_companion_names_a_feature_the_crate_has(self):
-        # `cargo test -p azul-review-link --features <f>` fails with "the package does not have that feature" when it has none: the
+        # `cargo test -p azlin-review-link --features <f>` fails with "the package does not have that feature" when it has none: the
         # step may only land together with (or after) the feature, which the companion agent's commit adds
         rust = (demo_apps.ROOT / ".github" / "workflows" / "rust.yml").read_text(encoding="utf-8")
-        steps = re.findall(r"cargo test -p azul-review-link --lib --features (\S+)", rust)
+        steps = re.findall(r"cargo test -p azlin-review-link --lib --features (\S+)", rust)
         self.assertEqual(len(steps), 1, "the dll_tests job runs the transport tests of the companion once")
-        crate = tomllib_loads((demo_apps.ROOT / "examples" / "azul-review-link" / "Cargo.toml").read_text(encoding="utf-8"))
+        crate = tomllib_loads((demo_apps.ROOT / "libs" / "review-link" / "Cargo.toml").read_text(encoding="utf-8"))
         self.assertIn(steps[0], crate["features"])
         step = rust[rust.index("Run azul-review-link transport tests"):]
         step = step[:step.index("\n      - name:")]
@@ -1545,7 +1545,7 @@ class IrohLibraryTest(unittest.TestCase):
         for name in ("AzWidgets", "AzMaps", "AzPaint", "AzWriter"):
             self.assertIsNone(demo_apps.iroh_use(self.app(name)), name)
         # AzCompanion reaches iroh through the link crate, not in its own sources: it says so
-        self.assertIsNone(demo_apps.iroh_use_in("examples/azul-companion"))
+        self.assertIsNone(demo_apps.iroh_use_in("apps/companion"))
         self.assertEqual(demo_apps.iroh_use(self.app("AzCompanion")), "scripts/demo_apps.toml (iroh = true)")
 
     def test_an_app_that_uses_iroh_and_links_the_lean_library_fails_the_check_and_names_the_file(self):
@@ -1659,7 +1659,7 @@ class WorkspacePhoneBuildTest(unittest.TestCase):
 
     def test_the_android_entry_is_there_and_an_app_without_it_fails_the_check(self):
         self.assertEqual(demo_apps.android_entry_missing(self.app), "")
-        broken = dict(self.app, dir="examples/azul-monitor")           # a desktop app: no ctor function and no dependency
+        broken = dict(self.app, dir="apps/monitor")           # a desktop app: no ctor function and no dependency
         why = demo_apps.android_entry_missing(broken)
         self.assertIn("#[ctor::ctor]", why)
         self.assertIn("`ctor` dependency", why)

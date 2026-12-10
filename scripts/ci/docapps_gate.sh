@@ -9,11 +9,11 @@
 # DOCAPPS_APPS names the apps the gate steps use (default: AzWriter AzSheets AzShow; AzCode too); DOCAPPS_STEMS limits the scenario files the
 # pictures run (a shell pattern such as code_nav_*); DOCAPPS_ONLY names the steps (none named = all of them):
 #   appkit    azul-appkit's plain unit tests (no libazul, no codegen: docs, flow_rules, the localization check)
-#   check     the apps over the generated bindings: `cargo check --lib --tests` (a stub libazul: a check links nothing) and azul-appkit with
+#   check     the apps over the generated bindings: `cargo check --lib --tests` (a stub libazul: a check links nothing) and azlin-appkit with
 #             its `azul` feature (docs_ui, flow)
-#   clippy    `cargo clippy --all-targets --no-deps -D warnings` of the apps; azul-appkit fails only on warnings in the modules the document
+#   clippy    `cargo clippy --all-targets --no-deps -D warnings` of the apps; azlin-appkit fails only on warnings in the modules the document
 #             apps added (the rest of appkit is the lint sweep's after the landings)
-#   srcgate   the repository's source rules (cargo test -p azul-srcgate): no libazul, no codegen
+#   srcgate   the repository's source rules (cargo test -p azlin-srcgate): no libazul, no codegen
 #   demo      scripts/demo_apps.py check + scripts/test_demo_apps.py (the manifest's phone entries)
 #   lib       the real libazul with the debug server, the E2E scripting and the test hooks (`build-dll,test-hooks`), kept in docapps-link/
 #   tests     the apps' unit tests and azul-appkit's (with its `azul` feature) over that libazul
@@ -63,7 +63,7 @@ stub_link() {
 }
 
 appkit() {
-  cargo test -p azul-appkit --lib --no-fail-fast 2>&1 | tee appkit-tests.txt
+  cargo test -p azlin-appkit --lib --no-fail-fast 2>&1 | tee appkit-tests.txt
   local code="${PIPESTATUS[0]}"
   ./scripts/zero_test_guard.sh --strict appkit-tests.txt || code=1
   return "$code"
@@ -77,7 +77,7 @@ check() {
   awk '/^error/ {p=1} p' check.txt | head -400
   echo "=== warnings that point into the apps or the kit"
   grep -B2 -A8 -E '^\s+--> examples/azul-(writer|sheets|show|appkit)/' check.txt | head -200
-  AZ_LINK_PATH="$(stub_link)" cargo check -p azul-appkit --features azul --lib --tests > check-appkit.txt 2>&1 || code=1
+  AZ_LINK_PATH="$(stub_link)" cargo check -p azlin-appkit --features azul --lib --tests > check-appkit.txt 2>&1 || code=1
   awk '/^error/ {p=1} p' check-appkit.txt | head -200
   return "$code"
 }
@@ -92,9 +92,9 @@ clippy() {
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   # azul-appkit as a whole is the lint sweep's after the app landings: the warnings that point into the modules the document apps
   # added (docs, docs_ui, flow, flow_rules, job, job_ui and their tests) are ours and fail this step
-  cargo clippy -p azul-appkit --features azul --all-targets --no-deps > appkit-clippy.txt 2>&1
+  cargo clippy -p azlin-appkit --features azul --all-targets --no-deps > appkit-clippy.txt 2>&1
   echo "=== clippy warnings of azul-appkit: $(grep -c '^warning' appkit-clippy.txt) in all"
-  if grep -B2 -A12 -E '^\s+--> examples/azul-appkit/src/(docs|docs_ui|flow|flow_rules|job|job_ui)(_test)?\.rs' appkit-clippy.txt; then
+  if grep -B2 -A12 -E '^\s+--> libs/appkit/src/(docs|docs_ui|flow|flow_rules|job|job_ui)(_test)?\.rs' appkit-clippy.txt; then
     echo "clippy: warnings in the document apps' modules of azul-appkit"
     code=1
   fi
@@ -107,7 +107,7 @@ clippy() {
 run clippy clippy
 
 srcgate() {
-  cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
+  cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
   return "${PIPESTATUS[0]}"
 }
 run srcgate srcgate
@@ -193,14 +193,14 @@ before() {
   fi
   # master's example folders put back over the tree (the scenario files, which master has not, stay)
   git fetch --depth=1 origin "$DOCAPPS_BEFORE" || return 1
-  git checkout "$DOCAPPS_BEFORE" -- examples/azul-appkit examples/azul-writer examples/azul-sheets examples/azul-show || return 1
+  git checkout "$DOCAPPS_BEFORE" -- libs/appkit examples/azul-writer apps/sheets apps/show || return 1
   build_apps before || status=1
   for app in $apps; do
     shoot before-sample before "$app" "$(folder_of "$app")" first-look --sample || status=1
     shoot before-empty before "$app" "$(folder_of "$app")" first-look || status=1
   done
   # the folders of the commit this run checked out again: the steps after this one test and shoot the NEW apps
-  git checkout HEAD -- examples/azul-appkit examples/azul-writer examples/azul-sheets examples/azul-show || status=1
+  git checkout HEAD -- libs/appkit examples/azul-writer apps/sheets apps/show || status=1
   return "$status"
 }
 run before before
@@ -215,7 +215,7 @@ tests() {
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
     ./scripts/zero_test_guard.sh --strict "tests-$app.txt" || code=1
   done
-  cargo test -p azul-appkit --features azul --lib --no-fail-fast 2>&1 | tee tests-appkit-azul.txt
+  cargo test -p azlin-appkit --features azul --lib --no-fail-fast 2>&1 | tee tests-appkit-azul.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   return "$code"
 }

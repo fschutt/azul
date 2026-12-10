@@ -147,7 +147,7 @@ def staged_name(app, column, e2e=False):
 def iroh_use_in(app_dir):
     """The first file (relative to the repository) in the non-test sources of the app's own crate that uses the engine's iroh API (a line
     comment does not count); None when none does. Only the app's own crate is read: whether a crate it depends on compiles a module that
-    uses iroh depends on cargo features (azul-storage has an S3-over-iroh transport behind `azul` that AzMaps never turns on), which a
+    uses iroh depends on cargo features (azlin-storage has an S3-over-iroh transport behind `azul` that AzMaps never turns on), which a
     scan of the sources cannot tell: an app that reaches iroh only through a library crate says so in the manifest (`iroh = true`)."""
     hits = []
     for f in sorted((ROOT / app_dir / "src").rglob("*.rs")):

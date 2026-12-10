@@ -4,7 +4,7 @@
 # of the docs page are printed from it too. A new function, a renamed type or a changed argument
 # is one edit here. The build fails when a use case calls something that is not listed.
 #
-# The names follow the Rust crate examples/azul-storage-sdk, which is the one list of names (its
+# The names follow the Rust crate libs/storage-sdk, which is the one list of names (its
 # types and methods are what the bindings are made from). A call that the crate does not have yet
 # does not belong here.
 #

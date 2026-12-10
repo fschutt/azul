@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # wp_a_phone_job.sh <android|ios> <App> <e2e lib> "<scenario file>" [audit]: ONE runner job of the phone pictures of an app of WP-A.
 #
-#   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/wp_a_phone_job.sh android AzCalendar mobile-e2e examples/azul-calendar/e2e/calendar_phone.json audit' --codegen \
+#   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/wp_a_phone_job.sh android AzCalendar mobile-e2e apps/calendar/e2e/calendar_phone.json audit' --codegen \
 #       --artifacts $'demo-out/qa-*/**\n!demo-out/qa-*/**/*.mp4\ndemo-out/results/*'
 #   scripts/remote.sh run <full sha> macos-15 'bash scripts/ci/wp_a_phone_job.sh ios AzMeet mobile-e2e-iroh examples/azul-meet/e2e/meet_phone.json' --codegen --artifacts '...'
 #

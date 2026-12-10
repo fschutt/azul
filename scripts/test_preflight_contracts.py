@@ -153,13 +153,13 @@ class CheckTest(unittest.TestCase):
         self.assertIn("['azwriter']", fails[0])
 
     def test_one_bin_named_after_the_package_is_enough_for_an_app_with_helpers(self):
-        self.tree([("AzMail", "examples/azul-mail", cargo("AzMail", ["AzMail", "azmail-sanitize", "azmail-send"]), False)])
+        self.tree([("AzMail", "apps/mail", cargo("AzMail", ["AzMail", "azmail-sanitize", "azmail-send"]), False)])
         self.assertEqual(self.failures(), [])
 
     def test_an_app_whose_build_is_a_known_failure_is_not_held_to_a_binary_it_lacks(self):
-        self.tree([("AzCompanion", "examples/azul-companion", cargo("AzCompanion", ["companion_sim"]), True)])
+        self.tree([("AzCompanion", "apps/companion", cargo("AzCompanion", ["companion_sim"]), True)])
         self.assertEqual(self.failures(), [])
-        self.tree([("AzCompanion", "examples/azul-companion", cargo("AzCompanion", ["companion_sim"]), False)])
+        self.tree([("AzCompanion", "apps/companion", cargo("AzCompanion", ["companion_sim"]), False)])
         self.assertEqual(len(self.failures()), 1)
 
     def test_a_package_that_differs_from_the_manifest_fails(self):

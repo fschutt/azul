@@ -166,7 +166,7 @@ dll_check() {
   # that grew (WindowFlags) must be the same size on both sides
   cargo run -r -p azul-doc -- codegen all || return 1
   cargo check -p azul-dll || code=1
-  cargo test -p azul-srcgate --no-fail-fast || code=1
+  cargo test -p azlin-srcgate --no-fail-fast || code=1
   return "$code"
 }
 run dll_check dll_check
@@ -184,7 +184,7 @@ dll_tests() {
 run dll_tests dll_tests
 
 # AzWidgets over the C ABI: the page of this work builds against the bindings of the api.json as it stands. Not
-# `cargo check -p AzWidgets`: azul-dll refuses the `link-dynamic` feature the example asks for without the shipped library, which
+# `cargo check -p azlin-widgets`: azul-dll refuses the `link-dynamic` feature the example asks for without the shipped library, which
 # is what the QA build makes (the same build the pictures job runs).
 widgets_check() {
   cargo run -r -p azul-doc -- codegen all || return 1

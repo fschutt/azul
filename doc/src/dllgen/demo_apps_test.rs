@@ -1291,7 +1291,7 @@ fn the_release_page_and_the_deploy_keep_no_list_of_apps_of_their_own() {
 /// The real manifest with one more `[[app]]` that says `qa_only = true`, what AzSelfTest is: built only as a QA build, never a page row.
 fn manifest_text_with_a_qa_only_app() -> String {
     format!(
-        "{MANIFEST_TOML}\n[[app]]\npackage = \"AzSelfTestStandIn\"\ndir = \"examples/azul-selftest\"\n\
+        "{MANIFEST_TOML}\n[[app]]\npackage = \"AzSelfTestStandIn\"\ndir = \"apps/selftest\"\n\
          description = \"every device capability, one probe each\"\nplatforms = [\"android\", \"ios\"]\n\
          mobile_lib = \"mobile-e2e\"\nqa_only = true\n"
     )

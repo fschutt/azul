@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# azcode_phone_check.sh: does AzCode COMPILE for the phone targets? `cargo check` of the app's library (and the crates it brings: azul-termkit's
+# azcode_phone_check.sh: does AzCode COMPILE for the phone targets? `cargo check` of the app's library (and the crates it brings: azlin-termkit's
 # PTY, azul-search, azul-storage, syntect) for Android x86_64 and the iOS Simulator and device, on a machine without the NDK or an Apple SDK: a
 # check links nothing, and the C compilers the build scripts of dependencies would call are replaced by /bin/true (the way
 # scripts/ci/ios_cross_check.sh does it). The failures it finds are the ones that cost a 25-minute library build and a macOS slot to reach.

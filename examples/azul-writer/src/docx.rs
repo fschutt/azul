@@ -1,4 +1,4 @@
-//! Word (.docx) import: `azul-office-core` checks the package (size, entries, zip bombs) and reads it into its Word model, `office.rs` maps
+//! Word (.docx) import: `azlin-office-core` checks the package (size, entries, zip bombs) and reads it into its Word model, `office.rs` maps
 //! that to the editor's `RichTextDoc`. What the file has and the editor does not keep (notes, comments, headers, text boxes, charts, equations)
 //! is counted from the package and told to the person in a sentence.
 
