@@ -16,10 +16,11 @@
 //!   entries of the lost timeline, signed before the restore in an older epoch, can no longer move a
 //!   re-anchored chain forward again (X-DELTA-W1S17A-3, the coordinator's decision: a position alone
 //!   cannot tell the restored timeline from the lost one, the epoch can);
-//! - a chain whose pinned signed head was signed AFTER the record (`signed_at` above the record's
-//!   `at`) is KEPT, not re-anchored: the device already follows the restored timeline there, and a
-//!   record that arrives late must not take it back behind progress made after the restore
-//!   ([`Reanchored::kept`]);
+//! - a chain whose pinned signed head is of the restored timeline (its restore epoch is the
+//!   record's or above it) is KEPT, not re-anchored: the device already follows the restored
+//!   timeline there, and a record that arrives late must not take it back behind progress made
+//!   after the restore ([`Reanchored::kept`]). The epoch decides, never the stamp: stamps are whole
+//!   seconds, so a head of the restored timeline can carry the record's own stamp;
 //! - the device learns which positions it holds beyond the survivors and must send again
 //!   ([`Reanchored::resend_ranges`]);
 //! - a chain the record does not list is never touched.
@@ -97,7 +98,8 @@ pub struct RestoreSig {
 /// survived the restore, and its signatures. The byte-exact signed format is S43's.
 ///
 /// `epoch` is the restore epoch the restore starts: one above the last, counted from 1. `at` is the
-/// leader's stamp of the record: a pinned head signed after it belongs to the restored timeline.
+/// leader's stamp of the record. A head belongs to the restored timeline by its restore epoch, not by
+/// its stamp.
 ///
 /// Implements planning/architecture.md section 2.17 (the positions that survived, per account) and
 /// section 6.10 V3 (a restore epoch the metadata group signs).
@@ -331,10 +333,10 @@ impl VerifiedRestore {
     }
 
     /// Re-anchors `pin` to this record: every listed chain is SET to its surviving position (the
-    /// only way a pin goes back) unless its pinned signed head was signed after the record (then it
-    /// is kept, see [`Reanchored::kept`]); the pin's floor becomes the record's epoch; and the
-    /// returned [`Reanchored`] says which positions the device holds beyond the survivors. A record
-    /// whose epoch is not above the pin's is `Replayed`; a refusal leaves the pin as it was.
+    /// only way a pin goes back) unless its pinned signed head is of this restore epoch or a later
+    /// one (then it is kept, see [`Reanchored::kept`]); the pin's floor becomes the record's epoch;
+    /// and the returned [`Reanchored`] says which positions the device holds beyond the survivors. A
+    /// record whose epoch is not above the pin's is `Replayed`; a refusal leaves the pin as it was.
     pub fn apply(&self, pin: &mut HeadPin) -> Result<Reanchored, RestoreRefusal> {
         let accepted = pin.restore_epoch();
         if self.epoch <= accepted && !mutant!("chain_restore_replay_check_off") {
@@ -354,10 +356,11 @@ impl VerifiedRestore {
         let mut moved = Vec::with_capacity(self.positions.len());
         let mut kept = Vec::new();
         for head in &self.positions {
-            // A pin whose signed head was signed AFTER this record already follows the restored
-            // timeline: a record that arrives late does not take it back behind that progress.
+            // A pin whose signed head is of this restore epoch (or a later one) already follows the
+            // restored timeline: a record that arrives late does not take it back behind that
+            // progress. A head of an older epoch is of the lost timeline, whatever its stamp says.
             if let Some(signed) = pin.signed_head(&head.chain) {
-                if signed.signed_at > self.at && !mutant!("chain_restore_late_record_check_off") {
+                if signed.epoch >= self.epoch && !mutant!("chain_restore_late_record_check_off") {
                     kept.push(Kept {
                         chain: head.chain,
                         pinned: signed.head,
@@ -427,18 +430,22 @@ pub struct Moved {
     pub after: Head,
 }
 
-/// One chain that a restore record lists and that was NOT re-anchored: its pinned signed head was
-/// signed after the record, so the device already follows the restored timeline there.
+/// One chain that a restore record lists and that was NOT re-anchored: its pinned signed head is of
+/// the record's restore epoch or a later one, so the device already follows the restored timeline
+/// there.
 ///
 /// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
 /// V3 (a restore epoch the metadata group signs).
 ///
-/// Caller: `Reanchored::kept`, the device's restore handler (it keeps the chain's local state).
+/// Caller: `Reanchored::kept`, the device's restore handler. The pin stays. The copy of the chain
+/// stays when it holds entries of the restored timeline. A copy that still ends on the lost
+/// timeline is cut back to `listed`, because the entries of the restored timeline follow that
+/// position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Kept {
     /// The chain.
     pub chain: ChainId,
-    /// The head the device has pinned, which was signed after the record.
+    /// The head the device has pinned, which is of the restored timeline.
     pub pinned: Head,
     /// The surviving position the record lists for the chain.
     pub listed: Head,
