@@ -2344,7 +2344,7 @@ jobs:
           path: |
             target/${{ matrix.target }}/prod-release
             target/codegen
-          key: cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-
             cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-
@@ -3317,7 +3317,7 @@ jobs:
         with:
           path: |
             target/prod-release
-          key: build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -3573,7 +3573,7 @@ jobs:
         with:
           path: |
             target/azuldbg/prod-release
-          key: build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -3689,7 +3689,7 @@ jobs:
         with:
           path: |
             target/pyext/pyext
-          key: build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -4081,7 +4081,7 @@ jobs:
           path: |
             target/e2e-dll
             target/pyext-e2e/pyext-e2e
-          key: e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-
             e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -5185,7 +5185,7 @@ jobs:
         with:
           path: |
             target/${{ matrix.target }}/prod-release
-          key: mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs') }}
+          key: mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-
             mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-
