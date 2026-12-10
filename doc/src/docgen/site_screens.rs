@@ -5,6 +5,8 @@
 //! and the images `<slug>/<platform>-<n>.webp`. It uploads the folders as an artifact.
 //! The website job unpacks the artifact into `doc/target/site-screens/` before `azul-doc deploy` runs.
 //!
+//! The hero pictures of the products are in the same artifact, in `heroes/` (`hero_devices`).
+//!
 //! The pages read the same files. A page never names an image by hand. It asks for the screens of
 //! an app and gets them in order: the phone screens first, then the desktop screens.
 //! A feature section asks for a screen by its key. A screen with `strip` false is not in the strip.
@@ -33,7 +35,7 @@ use serde_derive::Deserialize;
 pub const SCHEMA: u32 = 1;
 
 /// `scripts/site_screens.toml`, compiled in.
-static DATA_TOML: &str = include_str!("../../../scripts/site_screens.toml");
+pub(crate) static DATA_TOML: &str = include_str!("../../../scripts/site_screens.toml");
 
 /// The kind of window of a screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -400,7 +402,8 @@ pub fn load(root: &Path) -> Result<Vec<AppScreens>, Vec<String>> {
             .collect();
         names.sort();
         for n in names {
-            if !spec.apps.iter().any(|a| a.slug == n) {
+            // The folder of the hero pictures rides in the same artifact: `hero_devices` reads it.
+            if n != super::hero_devices::DIR && !spec.apps.iter().any(|a| a.slug == n) {
                 problems.push(format!("{n}/ is in {} but in no [[app]] of scripts/site_screens.toml", root.display()));
             }
         }
