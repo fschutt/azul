@@ -1561,8 +1561,9 @@ fn a2_cpu_26_a_translucent_box_covers_the_columns_the_opaque_box_covers() {
 /// built with `translate(50, 0)`. The lists pair from the end (pop, B, A are equal: the suffix),
 /// so the changed window is F's push alone (and the new item). The push was damaged by its
 /// box: (10, 10) 20 x 20 and (60, 10) 20 x 20. B, painted at (10, 40) before and at (60, 40)
-/// now, was in no rect. Expected: F's extent (10, 10) 20 x 50 at both places: (10, 10) 20 x 50
-/// and (60, 10) 20 x 50.
+/// now, was in no rect. Expected: each of A and B at both places: (10, 10), (10, 40), (60, 10)
+/// and (60, 40), each 20 x 20. The window's pixels are read, so the page's white between A and B
+/// is not damaged.
 ///
 /// mutation: `reference_frame_extent_walked(all, at)` -> `item.bounds()` for a frame in
 /// `windowed_structural_damage` fails here.
@@ -1601,14 +1602,18 @@ fn a2_cpu_28_a_frame_whose_matrix_changed_in_a_structural_diff_is_damaged_by_wha
                 && r.origin.y + r.size.height >= want.origin.y + want.size.height - 0.01
         })
     };
-    assert!(
-        covers(lr(10.0, 10.0, 20.0, 50.0)),
-        "where the frame painted A and B before: {damage:?}"
-    );
-    assert!(
-        covers(lr(60.0, 10.0, 20.0, 50.0)),
-        "where it paints them now, 50 px to the right: {damage:?}"
-    );
+    // Where the frame painted A and B before, and where it paints them now, 50 px to the right.
+    // B lies past the box of the frame. The gap between the two boxes is the page's white in both
+    // lists, so the rects hold each box and need not hold the gap. (Before: one rect of
+    // (10, 10) 20 x 50 at each place, the extent of the frame.)
+    for (name, want) in [
+        ("A before", lr(10.0, 10.0, 20.0, 20.0)),
+        ("B before", lr(10.0, 40.0, 20.0, 20.0)),
+        ("A now", lr(60.0, 10.0, 20.0, 20.0)),
+        ("B now", lr(60.0, 40.0, 20.0, 20.0)),
+    ] {
+        assert!(covers(want), "{name}: {damage:?}");
+    }
     assert!(covers(lr(200.0, 5.0, 4.0, 4.0)), "the item that came: {damage:?}");
 }
 
