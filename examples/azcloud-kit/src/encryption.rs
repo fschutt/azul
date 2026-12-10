@@ -18,12 +18,14 @@
 //!   afterwards (recommended after a compromise).
 //! - [`Account::serve_git_remote`]: git's remote helper over the drive index in the bucket
 //!   (`git clone azlin::drive://<drive id>`, through `azcloud git-remote`).
-//! - [`Account::enable_mail_drop`]: incoming mail for the encrypted drive - its drop key
-//!   (azul-storage's `crypto::drops`), whose public half the customer's mail Worker seals to
-//!   (set there with the customer's own Cloudflare token: [`crate::cloudflare`]).
-//! - [`Account::enable_server_mail_drop`]: the same for the drive's own mail server - its hybrid
-//!   drop key (azul-storage's `crypto::hybrid_drop`), whose public half goes into the server's
-//!   `drop.json`.
+//! - [`Account::enable_worker_mail_drop`]: incoming mail for the encrypted drive through the
+//!   customer's mail Worker - the drive's hybrid drop key (suite 5), whose public record the
+//!   Worker seals to (set there with the customer's own Cloudflare token: [`crate::cloudflare`]).
+//!   [`Account::enable_mail_drop`] is the older AZD1 key (X25519 only), for a Worker that does not
+//!   read the record.
+//! - [`Account::enable_server_mail_drop`]: incoming mail for the drive's own mail server - the same
+//!   hybrid drop key (azul-storage's `crypto::hybrid_drop`), whose public half goes into the
+//!   server's `drop.json`.
 //!
 //! `keyring` is the OS keyring in the apps (azul-storage's `AzulKeyring`) and the state
 //! folder's secrets file on the command line ([`crate::secrets::FileSecrets`]). Blocking: call
@@ -67,6 +69,39 @@ pub struct NewKeys<'k> {
     pub s3_endpoint: Option<&'k str>,
     /// The recovery code's key derivation.
     pub kdf: RecoveryKdf,
+}
+
+/// What the variable `AZLIN_DROP_PUBLIC_KEY` of a customer's mail Worker holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerDropKey {
+    /// The drive's hybrid drop key (suite 5): the record of the `drop` member of `drop.json`, as JSON.
+    Record(DropPublicRecord),
+    /// The AZD1 key (X25519 only): 64 hexadecimal digits.
+    Classic(DropPublic),
+}
+
+impl WorkerDropKey {
+    /// The text to set as the variable: the record's JSON (it starts with `{`, which is how the Worker
+    /// tells it from the 64 hex digits), or the hex of the AZD1 key.
+    #[must_use]
+    pub fn value(&self) -> String {
+        match self {
+            WorkerDropKey::Record(record) => {
+                serde_json::json!({"suite": record.suite, "key_id": record.key_id, "public": record.public})
+                    .to_string()
+            }
+            WorkerDropKey::Classic(public) => public.to_hex(),
+        }
+    }
+
+    /// The suite the Worker seals with: 5, or 1 for the AZD1 key.
+    #[must_use]
+    pub fn suite(&self) -> u16 {
+        match self {
+            WorkerDropKey::Record(record) => record.suite,
+            WorkerDropKey::Classic(_) => 1,
+        }
+    }
 }
 
 impl Account {
@@ -484,10 +519,11 @@ impl Account {
         Ok(provider.purge_confirmed(&self.record().id, bucket, &drive_key, &confirmation)?)
     }
 
-    /// Turns incoming mail on for the encrypted drive: its drop key (the bucket's, else a new
-    /// one sealed with the drive key). Returns the public half for the customer's mail Worker
-    /// ([`crate::cloudflare::Cloudflare::set_worker_secret`] with
-    /// [`crate::cloudflare::DROP_KEY_VARIABLE`]).
+    /// Turns incoming mail on for the encrypted drive: its AZD1 drop key (X25519 only; the bucket's,
+    /// else a new one sealed with the drive key). Returns the public half for a customer's mail Worker
+    /// that does not read the hybrid record ([`Account::enable_worker_mail_drop`] is the default
+    /// way; [`crate::cloudflare::Cloudflare::set_worker_secret`] with
+    /// [`crate::cloudflare::DROP_KEY_VARIABLE`] sets either).
     ///
     /// The key permit's `DropKey` cell asks first (X-DELTA-KEYS3-2): a key change that is not over, or a drop
     /// key file sealed under another drive key than this device holds - its key was replaced - refuses, and
@@ -532,8 +568,8 @@ impl Account {
     ///
     /// The key permit's `DropKey` cell asks first, as for [`Account::enable_mail_drop`]: a key change
     /// that is not over, or a hybrid drop key file sealed under another drive key than this device holds,
-    /// refuses, and nothing is written. The Worker's drop key and this key are two files and do not
-    /// depend on each other.
+    /// refuses, and nothing is written. The AZD1 key of [`Account::enable_mail_drop`] is another file and
+    /// is not made here.
     ///
     /// # Errors
     ///
@@ -550,6 +586,29 @@ impl Account {
         let bucket = self.bucket_drive()?;
         let permit = device::drop_key_permit(&bucket, keyring, &drive, &drive_key)?;
         Ok(hybrid_drop::enable(&permit, &bucket, &drive_key, &drive)?)
+    }
+
+    /// Turns incoming mail on for the customer's mail Worker and returns what its variable
+    /// [`crate::cloudflare::DROP_KEY_VARIABLE`] holds. By default it is the drive's hybrid drop key
+    /// (suite 5: the bucket's, else a new one sealed with the drive key), as the record that
+    /// `drop.json` holds. `classic` asks for the AZD1 key instead (X25519 only, no post-quantum
+    /// part): for a Worker that was installed before it read the record.
+    ///
+    /// The hybrid key is the one the drive's own mail server uses
+    /// ([`Account::enable_server_mail_drop`]), and the app opens the drops of both keys.
+    ///
+    /// # Errors
+    ///
+    /// As [`Account::enable_server_mail_drop`], or [`Account::enable_mail_drop`] when `classic`.
+    pub fn enable_worker_mail_drop(
+        &self,
+        keyring: &dyn KeyringStore,
+        classic: bool,
+    ) -> CloudResult<WorkerDropKey> {
+        if classic {
+            return Ok(WorkerDropKey::Classic(self.enable_mail_drop(keyring)?));
+        }
+        Ok(WorkerDropKey::Record(self.enable_server_mail_drop(keyring)?))
     }
 
     /// The public half of the drive's hybrid drop key when the drive's own mail server's incoming mail is

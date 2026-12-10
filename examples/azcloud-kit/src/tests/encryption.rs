@@ -10,7 +10,7 @@ use std::sync::{
 use serde_json::Value;
 
 use azul_storage::{
-    crypto::{device, keys::RecoveryKdf, DriveKey},
+    crypto::{device, hybrid_drop::DropPublicRecord, keys::RecoveryKdf, DriveKey},
     encrypted::{IndexProvider, MemoryIndex, NameIndex, OpenRefusal},
     keyring::{KeyringStore, MemoryKeyring},
     testing::TempDir,
@@ -23,6 +23,7 @@ use crate::{
     account::{Account, AccountFile, JoinCode},
     cloudflare::{Cloudflare, DEFAULT_WORKER, DROP_KEY_VARIABLE},
     drive::TransportFactory,
+    encryption::WorkerDropKey,
     error::CloudError,
     state::StateDir,
 };
@@ -582,6 +583,69 @@ fn the_mail_server_gets_a_hybrid_drop_key_whose_public_half_goes_into_its_drop_j
         !s3.keys().iter().any(|k| k == ".azlin/keys/_drop.key"),
         "the Worker's key is another file and is not made"
     );
+}
+
+/// What the customer's mail Worker is given: the hybrid key's record by default (the Worker reads a value that
+/// starts with `{` and seals suite 5 to it), the 64 hex digits of the AZD1 key only when asked for.
+#[test]
+fn the_customers_worker_gets_the_hybrid_drop_key_record_and_the_classic_key_only_when_asked_for() {
+    let s3 = FakeS3::new();
+    let transports = cloud(&s3);
+    let dir = TempDir::new("azcloud-enc-worker-drop");
+    let a = signed_up(&transports, &dir);
+    let keys = MemoryKeyring::new();
+    assert!(
+        matches!(a.enable_worker_mail_drop(&keys, false), Err(CloudError::Failed(_))),
+        "a plain drive gets its mail as it is"
+    );
+    a.setup_encryption(&keys, cheap()).unwrap();
+
+    let key = a.enable_worker_mail_drop(&keys, false).unwrap();
+    assert_eq!(key.suite(), 5);
+    let text = key.value();
+    assert!(text.starts_with('{'), "{text}");
+    let record: DropPublicRecord = serde_json::from_str(&text).unwrap();
+    assert_eq!(WorkerDropKey::Record(record.clone()), key);
+    record.to_public().expect("the key id is the bundle's and the bundle is a valid key");
+    assert_eq!(
+        a.server_mail_drop_record(&keys).unwrap(),
+        Some(record),
+        "the Worker and the drive's own mail server seal to the same key"
+    );
+    assert_eq!(a.enable_worker_mail_drop(&keys, false).unwrap(), key, "the same key again");
+    assert!(s3.keys().iter().any(|k| k == ".azlin/keys/_drop-hybrid.key"));
+    assert!(
+        !s3.keys().iter().any(|k| k == ".azlin/keys/_drop.key"),
+        "the AZD1 key is not made unless it is asked for"
+    );
+
+    // The older Worker, by name: the AZD1 key, 64 hex digits, X25519 only.
+    let classic = a.enable_worker_mail_drop(&keys, true).unwrap();
+    assert_eq!(classic.suite(), 1);
+    let hex = classic.value();
+    assert_eq!(hex.len(), 64, "{hex}");
+    assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "{hex}");
+    assert_eq!(hex, a.mail_drop_key(&keys).unwrap().unwrap().to_hex());
+    assert!(s3.keys().iter().any(|k| k == ".azlin/keys/_drop.key"));
+    assert_eq!(a.enable_worker_mail_drop(&keys, false).unwrap(), key, "the record is still the default");
+
+    // Through the customer's own token the record reaches the variable as it is.
+    let fake = Fake::new(|_, _| Ok(json(200, r#"{"success": true, "errors": [], "result": {}}"#)));
+    let cloudflare = Cloudflare::new(
+        Box::new(Shared(fake.clone())),
+        "0123456789ABCDEF0123456789abcdef",
+        "cf-token",
+    )
+    .unwrap()
+    .with_base("https://cf.test/client/v4/");
+    cloudflare.set_worker_secret(DEFAULT_WORKER, DROP_KEY_VARIABLE, &key.value()).unwrap();
+    let calls = fake.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    let body: Value = serde_json::from_slice(&calls[0].body).unwrap();
+    assert_eq!(body["name"], DROP_KEY_VARIABLE);
+    assert_eq!(body["text"], key.value());
+    let sent: Value = serde_json::from_str(body["text"].as_str().unwrap()).unwrap();
+    assert_eq!(sent["suite"], 5);
 }
 
 #[test]

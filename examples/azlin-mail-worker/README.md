@@ -35,13 +35,15 @@ the sending server tries again later.
    `src/azlin_drop.wasm` and is not kept in git.
 2. `npx wrangler secret put S3_ACCESS_KEY_ID` and `... S3_SECRET_ACCESS_KEY`: the drive's
    credentials for incoming mail.
-3. For an encrypted drive (every Azlin drive), turn on incoming mail in the app **before** any
-   mail is routed here: it makes the drive's drop key and sets `AZLIN_DROP_PUBLIC_KEY` on this
-   Worker with **your own** Cloudflare API token (a token with "Workers Scripts: Edit" on your
-   account; it goes from your computer to Cloudflare only). Until it is set the Worker files
-   nothing (mail waits at the sender, which tries again). For the hybrid drop key, set the
-   variable to the key record: `npx wrangler secret put AZLIN_DROP_PUBLIC_KEY` and paste the
-   JSON of the `drop` member of `drop.json`.
+3. For an encrypted drive (every Azlin drive), turn on incoming mail **before** any mail is
+   routed here: `azcloud mail-drop` makes the drive's hybrid drop key and, with `--cloudflare-account`
+   and `--cloudflare-token-file`, sets `AZLIN_DROP_PUBLIC_KEY` on this Worker to its key record.
+   The token is **your own** Cloudflare API token ("Workers Scripts: Edit" on your account); it
+   goes from your computer to Cloudflare only. Without them the command prints the record, and
+   `npx wrangler secret put AZLIN_DROP_PUBLIC_KEY` takes it. It is the JSON of the `drop` member
+   of `drop.json`. Until the variable is set the Worker files nothing (mail waits at the sender,
+   which tries again). `azcloud mail-drop --classic` gives the 64 hex digits of the AZD1 key
+   instead, for a Worker that was installed before it read the record.
 4. Cloudflare dashboard -> your domain -> Email -> Email Routing -> Routing rules: send the
    addresses you want (or the catch-all) to the Worker `azlin-mail-worker`.
 
