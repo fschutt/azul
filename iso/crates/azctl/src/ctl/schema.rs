@@ -35,7 +35,10 @@ use azlin_proto::backup::Export;
 use azlin_proto::hrana::{split_sql, table_of, ColumnError, HranaError, Stmt, StmtKind, Value};
 use azlin_proto::q::{self, Checked, Col, Db, FromRow, Kind, Select, Strict, TrustedCol};
 
-use super::control::{Ctl, SCHEMA_SQL};
+use super::control::Ctl;
+// the tests of this module and its gap tests take it from here
+#[cfg(test)]
+use super::control::SCHEMA_SQL;
 
 /// The schema this build writes and expects, one for the whole set of databases. Bump it with every change of a schema
 /// file, add `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs

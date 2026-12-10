@@ -1173,6 +1173,40 @@ pub fn node_export_row(found: &NodeExport) -> azlin_proto::hwcheck::Row {
     }
 }
 
+/// The refusal of a restore whose file holds other bytes than its plan opened.
+#[must_use]
+pub fn changed_since_plan(file: &std::path::Path, want: &str, digest: &str) -> anyhow::Error {
+    super::out::err(
+        super::out::REFUSED,
+        format!(
+            "{} changed since its plan (SHA-256 {want}, now {digest}): plan the restore again",
+            file.display()
+        ),
+    )
+}
+
+/// A confirmed restore names the file its plan opened and that file's SHA-256. The same name
+/// holding other bytes since is refused here, before the control database is asked anything: the
+/// lease of the restore comes after. A file that cannot be read is left to the restore, which says
+/// why. Nothing is refused when the plan named no digest or no file.
+///
+/// # Errors
+/// The file holds other bytes than the plan's SHA-256 names (`refused`).
+pub fn refuse_changed(file: Option<&std::path::Path>, sha256: Option<&str>) -> anyhow::Result<()> {
+    let (Some(file), Some(want)) = (file, sha256) else {
+        return Ok(());
+    };
+    let Ok(data) = std::fs::read(file) else {
+        return Ok(());
+    };
+    let digest = azlin_proto::sigv4::sha256_hex(&data);
+    if want == digest {
+        Ok(())
+    } else {
+        Err(changed_since_plan(file, want, &digest))
+    }
+}
+
 /// The newest export of `env` in the scheduled exports' folder.
 #[must_use]
 pub fn newest_here(env: &str) -> Option<std::path::PathBuf> {

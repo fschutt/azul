@@ -402,6 +402,10 @@ pub fn golive_backup_restore(
     // golive_tests.rs:56); nor the same name holding other bytes since (prices_tests.rs:457)
     let named = file.map(Path::to_path_buf);
     let expected = sha256.map(str::to_string);
+    // the file the plan opened is checked before anything is asked of the database: the lease of
+    // the restore is taken after (the check below holds the bytes that are read)
+    super::backup::refuse_changed(named.as_deref(), expected.as_deref())
+        .map_err(|e| Failure::of(&e))?;
     call(
         io,
         env,
@@ -422,13 +426,7 @@ pub fn golive_backup_restore(
                 std::fs::read(&file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
             let digest = azlin_proto::sigv4::sha256_hex(&data);
             if let Some(want) = expected.as_deref().filter(|w| *w != digest) {
-                return Err(super::out::err(
-                super::out::REFUSED,
-                format!(
-                    "{} changed since its plan (SHA-256 {want}, now {digest}): plan the restore again",
-                    file.display()
-                ),
-            ));
+                return Err(super::backup::changed_since_plan(&file, want, &digest));
             }
             let ex = super::backup::decode(&super::secrets::decrypt(&data)?)?;
             let drill = super::backup::drill(&ex)?;

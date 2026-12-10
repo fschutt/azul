@@ -107,7 +107,7 @@ pub mod kinds {
 }
 
 impl Failure {
-    fn of(e: &anyhow::Error) -> Failure {
+    pub(super) fn of(e: &anyhow::Error) -> Failure {
         let body = super::out::error_body(e).error;
         // a change that was asked to stop and ended itself at a checkpoint (`ctx::checkpoint`) is
         // a stop, with the record of what it did in `completed` and `next` (OPS-CMD-2)

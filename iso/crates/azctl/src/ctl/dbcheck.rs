@@ -58,7 +58,7 @@ pub fn descriptors(cfg: &CtlConfig, env: &str) -> anyhow::Result<Vec<Descriptor>
         described: true,
     }];
     let providers = configured::able(cfg, env, Capability::Database);
-    for db in [Db::Ops, Db::Accounts, Db::Biz] {
+    for db in SET.into_iter().filter(|db| *db != Db::Ctl) {
         let own = providers
             .iter()
             .find(|p| p.field("database").as_deref() == Some(db.name()));
