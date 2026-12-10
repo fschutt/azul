@@ -4193,7 +4193,6 @@ body.nav-open .fl-beta { visibility: hidden; }
     border-radius: var(--fl-r2);
 }
 .app-point > :last-child { margin-bottom: 0; }
-.app-planned { margin: 28px 0 0; color: var(--color-text-light); }
 /* Room between the parts of an app page. */
 .app-section .shots { margin: 24px 0 28px; }
 .app-section .app-actions { margin: 4px 0 0; }

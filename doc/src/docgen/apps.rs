@@ -402,13 +402,12 @@ fn suite_section_with(suite: &FrontApp, app: &App, screens: &[Screen], version: 
     format!(
         "<section class=\"app-section suite-section\" aria-label=\"{name}\">\n<div class=\"container\">\n\
          <h2 class=\"suite-title\"><a href=\"/apps/{slug}\">{name}</a> <span class=\"pill\">Beta</span></h2>\n\
-         {}{}{}{}{}{}</div>\n</section>\n",
+         {}{}{}{}{}</div>\n</section>\n",
         app_copy::description_html(copy),
         main_button_html(app, &web),
         app_links_html(&suite.slug),
         downloads_section_html(version, app),
         app_copy::sections_html(copy, &suite.slug, screens),
-        app_copy::planned_html(copy),
         name = esc(&suite.name),
         slug = suite.slug,
     )
@@ -564,8 +563,7 @@ pub fn index_html(
 /// `/apps/<slug>`, from the top: the title, the short description, the main button (`Download for
 /// <system>`) and the `Web` link; then the links to the releases and the documentation; then the
 /// full list of downloads; then the feature sections (a picture only where the screenshot job made
-/// one), or else the strip and the points of the app; and the planned things in one paragraph at
-/// the end. The words are the copy of the app in api.json.
+/// one), or else the strip and the points of the app. The words are the copy of the app in api.json.
 pub fn app_html(
     map: &SiteMap,
     app: &App,
@@ -584,10 +582,9 @@ pub fn app_html(
         sections
     };
     let body = format!(
-        "{}{}{features}{}",
+        "{}{}{features}",
         app_links_html(&slug),
         downloads_section_html(version, app),
-        app_copy::planned_html(copy),
     );
     let top = top_html(name, app_copy::intro_text(copy).as_deref(), &main_button_html(app, &web_of(name, copy)), "");
     app_shell(map, app, &format!("{name} - Azlin"), &format!("{top}{}", section(&body)))

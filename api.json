@@ -7868,8 +7868,7 @@
                     "- Room list with unread message counts.",
                     "- Direct peer-to-peer calls by address.",
                     "- End-to-end encrypted audio, video, and chat.",
-                    "- On-device speech transcription (with participant consent) and post-call notes.",
-                    "- Status: planned. Meeting recording and emailed meeting summaries."
+                    "- On-device speech transcription (with participant consent) and post-call notes."
                 ],
                 "sections": [
                     {
@@ -7987,7 +7986,7 @@
                     "",
                     "Mute audio, toggle video, share your screen, deafen playback, or leave from the bottom control bar. Switch between Speaker view and Gallery view, or open the side panel for participants, call chat, and network stats. Settings also offers direct peer-to-peer calls by address.",
                     "",
-                    "You can request a local call transcript or generate summary notes afterward with Write notes. Call recording and emailed summaries are planned.",
+                    "You can request a local call transcript or generate summary notes afterward with Write notes.",
                     "",
                     "## Transcripts and notes",
                     "",
@@ -10781,10 +10780,7 @@
                     "- Block users or record local abuse reports on your device.",
                     "- Launch AzMeet video calls directly from any conversation.",
                     "- Keeps chat history encrypted on-device with optional encrypted backups in a team drive.",
-                    "- Available in English and German.",
-                    "- Status: planned. Push notifications on phones while the app is closed.",
-                    "- Status: planned. Custom channel names visible when joining by link.",
-                    "- Status: planned. Team member directory lookup."
+                    "- Available in English and German."
                 ],
                 "docs": [
                     "## Starting a conversation",
