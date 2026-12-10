@@ -28,13 +28,13 @@
 //! A drive's recovery code can be split 2-of-3 to trusted contacts: Shamir's secret sharing over
 //! GF(256) ([`shamir`]), the shares sealed to each contact's X25519 key ([`contacts`]).
 //!
-//! No primitive is made here; each comes from its crate: XChaCha20-Poly1305 and aead's STREAM
-//! (`chacha20poly1305`), X25519 (`x25519-dalek`), BLAKE3's hash, keyed hash and key derivation
-//! (`blake3`), Argon2id (`argon2`), AES-256-GCM (`aes-gcm`), HKDF (`hkdf`) and SHA-256
-//! (`sha2`) for the drops, the OS random source (`getrandom`). Every key derived from
-//! another one goes through BLAKE3's `derive_key` with a context string of its own (the
-//! `*_CONTEXT` constants): one key, one purpose. Secrets wipe themselves when dropped
-//! (`zeroize`) and print as `***`; nothing here logs.
+//! No primitive is named here. Every cipher, hash, key derivation and key exchange is a role of
+//! `azul-crypto`: the aead role (XChaCha20-Poly1305), BLAKE3's keyed hash and key derivation, the
+//! compare in constant time. Argon2id (`argon2`) and the recovery wrap's cipher stay in `keys` (the
+//! recovery wrap is symmetric). The OS random source comes from `getrandom`. Every key derived from
+//! another one goes through a key derivation with a context string of its own (the `*_CONTEXT`
+//! constants): one key, one purpose. Secrets wipe themselves when dropped (`zeroize`) and print as
+//! `***`; nothing here logs.
 
 // panic = "abort" in every shipped profile, and this module reads bytes other people wrote: no
 // unwrap, expect, panic, todo or unreachable in its shipped code (ARCH28 RF50).
@@ -67,9 +67,10 @@ pub mod shamir;
 
 use std::fmt;
 
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    Key, KeyInit, XChaCha20Poly1305, XNonce,
+use azul_crypto::{
+    aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
+    ct::ct_eq,
+    kdf::blake3_derive_key,
 };
 use zeroize::Zeroize;
 /// The wiped-when-dropped buffer the secrets here come back in (a recovery code's text, an
@@ -247,10 +248,10 @@ pub fn random_bytes(buf: &mut [u8]) -> Result<(), CryptoError> {
     getrandom::getrandom(buf).map_err(|_| CryptoError::Random)
 }
 
-/// Whether two secrets are equal, in constant time: blake3's `Hash` compares with
-/// `constant_time_eq`, which never stops at the first differing byte.
+/// Whether two secrets are equal, in constant time: the compare of `azul-crypto` never stops at
+/// the first differing byte.
 fn same_secret(a: &[u8; KEY_LEN], b: &[u8; KEY_LEN]) -> bool {
-    blake3::Hash::from_bytes(*a) == *b
+    ct_eq(a, b)
 }
 
 /// A 256-bit secret key type: wiped when dropped, printed as `Name(***)`, compared in
@@ -346,7 +347,7 @@ pub struct KeyId(pub [u8; KEY_ID_LEN]);
 impl KeyId {
     /// The id of `key` under `context` (the key kind's id context).
     fn derive(context: &str, key: &[u8; KEY_LEN]) -> KeyId {
-        let full = Zeroizing::new(blake3::derive_key(context, key));
+        let full = blake3_derive_key(context, key);
         let mut id = [0u8; KEY_ID_LEN];
         id.copy_from_slice(&full[..KEY_ID_LEN]);
         KeyId(id)
@@ -514,15 +515,14 @@ fn wrap_with(
     let mut nonce = [0u8; NONCE_LEN];
     random_bytes(&mut nonce)?;
     let aad = file_key_aad(object, &key_id);
-    let sealed = XChaCha20Poly1305::new(Key::from_slice(wrapping_key))
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: file_key.as_bytes(),
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CryptoError::Damaged(String::from("the cipher refused to seal a key")))?;
+    let sealed = aead_seal_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        wrapping_key,
+        &nonce,
+        &aad,
+        file_key.as_bytes(),
+    )
+    .map_err(|_| CryptoError::Damaged(String::from("the cipher refused to seal a key")))?;
     let sealed: [u8; KEY_LEN + TAG_LEN] = sealed
         .as_slice()
         .try_into()
@@ -546,20 +546,18 @@ fn unwrap_with(
         return Err(CryptoError::WrongKey);
     }
     let aad = file_key_aad(object, &key_id);
-    let plain = XChaCha20Poly1305::new(Key::from_slice(wrapping_key))
-        .decrypt(
-            XNonce::from_slice(&wrapped.nonce),
-            Payload {
-                msg: &wrapped.sealed,
-                aad: &aad,
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| {
-            CryptoError::Damaged(String::from(
-                "the wrapped file key does not authenticate for this object",
-            ))
-        })?;
+    let plain = aead_open_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        wrapping_key,
+        &wrapped.nonce,
+        &aad,
+        &wrapped.sealed,
+    )
+    .map_err(|_| {
+        CryptoError::Damaged(String::from(
+            "the wrapped file key does not authenticate for this object",
+        ))
+    })?;
     FileKey::from_slice(&plain)
         .ok_or_else(|| CryptoError::Damaged(String::from("a wrapped file key is not 32 bytes")))
 }
@@ -575,7 +573,7 @@ impl DriveKey {
     /// key material): every use of the drive key goes through a key of its own.
     #[must_use]
     pub(crate) fn derive(&self, context: &str) -> Zeroizing<[u8; KEY_LEN]> {
-        Zeroizing::new(blake3::derive_key(context, &self.0))
+        blake3_derive_key(context, &self.0)
     }
 
     /// `file_key` wrapped for `object` with a fresh random nonce: what the object's header
@@ -620,7 +618,7 @@ impl ShareKey {
     /// is sealed with one ([`share`]).
     #[must_use]
     pub(crate) fn derive(&self, context: &str) -> Zeroizing<[u8; KEY_LEN]> {
-        Zeroizing::new(blake3::derive_key(context, &self.0))
+        blake3_derive_key(context, &self.0)
     }
 
     /// `file_key` wrapped for `object` under this share key (the drive key stays out of the
@@ -630,7 +628,7 @@ impl ShareKey {
         file_key: &FileKey,
         object: &ObjectId,
     ) -> Result<WrappedKey, CryptoError> {
-        let wrapping_key = Zeroizing::new(blake3::derive_key(SHARE_KEY_WRAP_CONTEXT, &self.0));
+        let wrapping_key = blake3_derive_key(SHARE_KEY_WRAP_CONTEXT, &self.0);
         wrap_with(&wrapping_key, self.id(), file_key, object)
     }
 
@@ -641,7 +639,7 @@ impl ShareKey {
         wrapped: &WrappedKey,
         object: &ObjectId,
     ) -> Result<FileKey, CryptoError> {
-        let wrapping_key = Zeroizing::new(blake3::derive_key(SHARE_KEY_WRAP_CONTEXT, &self.0));
+        let wrapping_key = blake3_derive_key(SHARE_KEY_WRAP_CONTEXT, &self.0);
         unwrap_with(&wrapping_key, self.id(), wrapped, object)
     }
 }

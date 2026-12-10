@@ -119,7 +119,7 @@ const NEEDLES: &[(&str, &[&str])] = &[
     ("RecoveryWrap", &["seal"]),
     ("MemberWrap", &["seal"]),
     ("DropKeyFile", &["seal"]),
-    ("azl1", &["encrypt", "decrypt"]),
+    ("azl1", &["encrypt", "encrypt_in", "decrypt"]),
     ("DriveKey", &["derive", "wrap_file_key", "unwrap_file_key"]),
     ("store_key_chain", &[""]),
 ];

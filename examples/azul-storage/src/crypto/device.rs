@@ -2090,11 +2090,9 @@ pub fn add_recovery_code(
 /// before had a random name, known only to the computer that made them.
 #[must_use]
 pub fn recovery_code_file_for(public_key: &str) -> String {
-    let hash = blake3::hash(public_key.trim().as_bytes());
-    format!(
-        "{EXTRA_RECOVERY_PREFIX}{}.key",
-        to_hex(&hash.as_bytes()[..8])
-    )
+    // The name is the id that kits made before already carry: BLAKE3 of the text, so it stays.
+    let hash = azul_crypto::hash::blake3_256(public_key.trim().as_bytes());
+    format!("{EXTRA_RECOVERY_PREFIX}{}.key", to_hex(&hash[..8]))
 }
 
 /// [`add_recovery_code`] whose file is named by the code's key at the token server
