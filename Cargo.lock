@@ -1349,8 +1349,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-seams",
- "blake3",
- "ed25519-dalek 2.2.0",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -1441,7 +1439,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-policy",
  "azlin-seams",
- "blake3",
+ "azul-crypto",
  "thiserror 2.0.20",
 ]
 
@@ -1550,7 +1548,6 @@ dependencies = [
  "azlin-links",
  "azlin-seams",
  "base64 0.22.1",
- "blake3",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -1572,7 +1569,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-policy",
  "azlin-seams",
- "blake3",
  "subtle",
  "thiserror 2.0.20",
 ]
@@ -1692,7 +1688,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-chain",
  "azlin-seams",
- "blake3",
  "thiserror 2.0.20",
 ]
 

@@ -13,5 +13,4 @@ publish = false
 [dependencies]
 azlin-seams = { path = "../azlin-seams" }
 azlin-chain = { path = "../azlin-chain" }
-blake3 = "1.8"
 thiserror = "2"
