@@ -59,7 +59,7 @@ use crate::{
     memory::MemoryDrive,
     net,
     pim::{self, Names, Pim},
-    secrets::{self, FileKeyring, KeyringChoice, KeyringStore, PASSWORD_ENTRY},
+    secrets::{self, KeyringChoice, KeyringStore, PASSWORD_ENTRY},
     sender::AzMailSubmitter,
     sent::SentRegistry,
     smtp::{self, Smtp},
@@ -859,11 +859,12 @@ fn serve(
         pim_port,
     ));
     let dav = Arc::new(Dav::new(drive, credentials, gate, limits, dav_port, swaps));
-    let mut threads = Vec::new();
-    threads.push(std::thread::spawn(move || imap::serve(imap, imap_listener)));
-    threads.push(std::thread::spawn(move || smtp::serve(smtp, smtp_listener)));
-    threads.push(std::thread::spawn(move || dav::serve(dav, dav_listener)));
-    threads.push(std::thread::spawn(move || dav::serve(pim, pim_listener)));
+    let threads = vec![
+        std::thread::spawn(move || imap::serve(imap, imap_listener)),
+        std::thread::spawn(move || smtp::serve(smtp, smtp_listener)),
+        std::thread::spawn(move || dav::serve(dav, dav_listener)),
+        std::thread::spawn(move || dav::serve(pim, pim_listener)),
+    ];
     std::thread::spawn(move || loop {
         std::thread::sleep(RETRY_EVERY);
         submitter.retry();
@@ -886,6 +887,7 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secrets::FileKeyring;
 
     fn args(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_string).collect()

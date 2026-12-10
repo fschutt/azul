@@ -119,7 +119,7 @@ mod tests {
             pim: 1181,
             started: 1_790_843_400,
         });
-        let second = claim(&dir.0).err().expect("the second is refused");
+        let second = claim(&dir.0).expect_err("the second is refused");
         assert!(second.contains("4242") && second.contains("1143"), "{second}");
         assert_eq!(running(&dir.0).map(|r| r.pid), Some(4242));
         drop(first);

@@ -343,10 +343,10 @@ pub fn place_of(target: &str) -> Result<Option<Place>, Status> {
         ["principal"] => Some(Place::Principal),
         ["calendars"] => Some(Place::CalendarHome),
         ["calendars", segment] => Some(Place::Calendar((*segment).to_string())),
-        ["calendars", segment, file] => named(*file, ".ics").map(|name| Place::Event((*segment).to_string(), name)),
+        ["calendars", segment, file] => named(file, ".ics").map(|name| Place::Event((*segment).to_string(), name)),
         ["addressbooks"] => Some(Place::BookHome),
         ["addressbooks", BOOK] => Some(Place::Book),
-        ["addressbooks", BOOK, file] => named(*file, ".vcf").map(Place::Card),
+        ["addressbooks", BOOK, file] => named(file, ".vcf").map(Place::Card),
         _ => None,
     })
 }

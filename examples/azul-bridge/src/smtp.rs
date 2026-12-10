@@ -305,7 +305,7 @@ impl<'s, C: Conn> Session<'s, C> {
         if let Some((_, size)) = params.iter().find(|(k, _)| k == "SIZE") {
             let too_big = size
                 .parse::<usize>()
-                .map_or(false, |n| n > self.smtp.limits.message_bytes);
+                .is_ok_and(|n| n > self.smtp.limits.message_bytes);
             if too_big {
                 return self.reply("552 5.3.4 The message is bigger than the bridge takes");
             }

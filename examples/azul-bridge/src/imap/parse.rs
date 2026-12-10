@@ -1,5 +1,5 @@
-//! IMAP commands (RFC 3501's grammar, with the extensions the bridge offers): a whole command
-//! - its lines and its literals, as [`super::session`] reads them - becomes a [`Command`]. The
+//! IMAP commands (RFC 3501's grammar, with the extensions the bridge offers): a whole command,
+//! its lines and its literals as [`super::session`] reads them, becomes a [`Command`]. The
 //! parser is strict (anything outside the grammar is an error the session answers with BAD)
 //! and never recurses without a bound (SEARCH's parentheses and NOT / OR nest at most
 //! [`MAX_SEARCH_DEPTH`] deep).

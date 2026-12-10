@@ -283,7 +283,7 @@ impl Pim {
             let name = task::unnamed_list_name(&id).to_string();
             lists.push(TaskList::new(id, name, next));
         }
-        lists.sort_by(|a, b| (a.order, a.name.to_lowercase()).cmp(&(b.order, b.name.to_lowercase())));
+        lists.sort_by_key(|list| (list.order, list.name.to_lowercase()));
         self.lock_tasks().retain(|key, _| keys.contains(key));
         self.names.keep_only(Kind::Todo, &ids);
         Ok(TaskStore {

@@ -605,7 +605,7 @@ pub fn resolve<'a>(root: &'a Node, path: &[u32]) -> Option<&'a Node> {
         let container: &Node = if is_message {
             current
         } else if let Kind::Message(inner) = &current.kind {
-            &**inner
+            inner
         } else {
             current
         };

@@ -827,9 +827,9 @@ mod tests {
         assert!(store.messages("Inbox").unwrap().is_empty());
         assert_eq!(store.messages("Trash").unwrap()[0].name, m.name);
         assert_eq!(store.messages("Archive").unwrap()[0].name, m.name);
-        store.expunge("Trash", &[m.name.clone()]).unwrap();
+        store.expunge("Trash", std::slice::from_ref(&m.name)).unwrap();
         assert!(store.marks().unwrap()[&m.id].seen, "Archive still holds it");
-        store.expunge("Archive", &[m.name.clone()]).unwrap();
+        store.expunge("Archive", std::slice::from_ref(&m.name)).unwrap();
         assert!(store.marks().unwrap().is_empty());
         assert!(drive.keys().iter().all(|k| !k.contains(&m.id)), "{:?}", drive.keys());
     }
@@ -856,7 +856,7 @@ mod tests {
         );
         // A copy elsewhere keeps the labels but not the deleted mark of the expunged one.
         store.copy("Inbox", &m.name, "Archive").unwrap();
-        store.expunge("Inbox", &[m.name.clone()]).unwrap();
+        store.expunge("Inbox", std::slice::from_ref(&m.name)).unwrap();
         let all = store.marks().unwrap();
         let kept = &all[&m.id];
         assert!(!kept.deleted && kept.labels.contains("Work"), "{kept:?}");

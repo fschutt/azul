@@ -305,7 +305,7 @@ impl AzMailSubmitter {
             if failures.is_empty() {
                 continue;
             }
-            let others = after.get(&id).map_or(true, |entry| {
+            let others = after.get(&id).is_none_or(|entry| {
                 entry
                     .recipients
                     .iter()

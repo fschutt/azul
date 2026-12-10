@@ -507,7 +507,7 @@ mod tests {
             content_type: String::new(),
             limits: azul_storage::CallLimits::json(),
         };
-        let only_a = UreqTransport::trusting(&[a.cert_pem.clone()]).expect("a");
+        let only_a = UreqTransport::trusting(std::slice::from_ref(&a.cert_pem)).expect("a");
         assert!(only_a.send(&call).is_err(), "b's server is outside the set");
         assert!(seen.recv().expect("seen").is_err(), "refused in the handshake");
         // The shared config's set "a and b, b distrusted", as the CLI hands it over.
@@ -519,7 +519,7 @@ mod tests {
         .expect("the set");
         assert!(UreqTransport::trusting(&pems).expect("set").send(&call).is_err());
         assert!(seen.recv().expect("seen").is_err(), "b is distrusted");
-        let only_b = UreqTransport::trusting(&[b.cert_pem.clone()]).expect("b");
+        let only_b = UreqTransport::trusting(std::slice::from_ref(&b.cert_pem)).expect("b");
         assert_eq!(only_b.send(&call).expect("trusted").status, 200);
     }
 
@@ -541,7 +541,7 @@ mod tests {
             content_type: String::new(),
             limits: azul_storage::CallLimits::json(),
         };
-        let transport = UreqTransport::trusting(&[ca.cert_pem.clone()]).expect("the root");
+        let transport = UreqTransport::trusting(std::slice::from_ref(&ca.cert_pem)).expect("the root");
         for round in 0..3 {
             assert_eq!(transport.send(&call).expect("the host answers").status, 200);
             assert_eq!(group.recv().expect("group"), X25519_MLKEM768, "round {round}");
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(group.recv().expect("group"), X25519_MLKEM768);
         assert!(!retried.recv().expect("retry"), "the copy remembers too");
         // Another transport has an agent of its own: it knows nothing of the host.
-        let other = UreqTransport::trusting(&[ca.cert_pem.clone()]).expect("the root");
+        let other = UreqTransport::trusting(std::slice::from_ref(&ca.cert_pem)).expect("the root");
         assert_eq!(other.send(&call).expect("answers").status, 200);
         assert_eq!(group.recv().expect("group"), X25519_MLKEM768);
         assert!(retried.recv().expect("retry"), "a new transport starts without the memory");

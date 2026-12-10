@@ -2012,8 +2012,6 @@ pub(crate) fn drive_answer(e: DriveError) -> Response {
 /// Answers with `response` and closes - after reading for a moment what the client still sends
 /// (a body the bridge refused), so it sees the answer instead of a reset (a lingering close).
 fn refuse_and_close<C: Conn>(conn: &mut C, response: &Response) {
-    use std::io::Read;
-
     if http::write_response(conn, response, false, false).is_err() {
         return;
     }

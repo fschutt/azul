@@ -196,14 +196,14 @@ fn special_use(role: Role) -> Option<&'static str> {
 /// LIST's wildcards: `*` matches anything, `%` anything but the hierarchy delimiter `/`.
 fn wildcard(pattern: &[u8], name: &[u8]) -> bool {
     // Positions of `pattern` that can stand at each position of `name` (a small DP).
-    let (p, n) = (pattern.len(), name.len());
+    let n = name.len();
     let mut row = vec![false; n + 1];
     row[0] = true;
-    for i in 0..p {
+    for &token in pattern {
         let mut next = vec![false; n + 1];
-        match pattern[i] {
+        match token {
             b'*' | b'%' => {
-                let stop_at_slash = pattern[i] == b'%';
+                let stop_at_slash = token == b'%';
                 let mut reachable = false;
                 for j in 0..=n {
                     reachable = reachable || row[j];
@@ -1300,22 +1300,24 @@ impl<'s, C: Conn> Session<'s, C> {
             let mut flags = msg.flags.clone();
             let mut show_flags = atts.contains(&FetchAtt::Flags);
             let mut flag_modseq = None;
-            if marks_seen && !read_only && !flags.seen {
-                if self.imap.store.set_mark(&msg.id, Mark::Seen, true).is_ok() {
-                    self.imap.marks_changed();
-                    flags.seen = true;
-                    show_flags = true;
-                    if let Some(modseq) = self.imap.uids.record(&path, &msg.name, &flags.render()) {
-                        msg.modseq = modseq;
-                        if condstore {
-                            flag_modseq = Some(modseq);
-                        }
+            if marks_seen
+                && !read_only
+                && !flags.seen
+                && self.imap.store.set_mark(&msg.id, Mark::Seen, true).is_ok()
+            {
+                self.imap.marks_changed();
+                flags.seen = true;
+                show_flags = true;
+                if let Some(modseq) = self.imap.uids.record(&path, &msg.name, &flags.render()) {
+                    msg.modseq = modseq;
+                    if condstore {
+                        flag_modseq = Some(modseq);
                     }
-                    if let State::Selected(selected) = &mut self.state {
-                        if let Some(m) = selected.msgs.get_mut(i) {
-                            m.flags.seen = true;
-                            m.modseq = msg.modseq;
-                        }
+                }
+                if let State::Selected(selected) = &mut self.state {
+                    if let Some(m) = selected.msgs.get_mut(i) {
+                        m.flags.seen = true;
+                        m.modseq = msg.modseq;
                     }
                 }
             }
@@ -1327,6 +1329,8 @@ impl<'s, C: Conn> Session<'s, C> {
         self.ok(tag, "FETCH completed")
     }
 
+    // One argument per part of a FETCH answer; a struct would only move the same list.
+    #[allow(clippy::too_many_arguments)]
     fn fetch_response(
         &self,
         seq: usize,
@@ -1442,6 +1446,8 @@ impl<'s, C: Conn> Session<'s, C> {
         out
     }
 
+    // One argument per part of the STORE command; a struct would only move the same list.
+    #[allow(clippy::too_many_arguments)]
     fn store(
         &mut self,
         tag: &str,

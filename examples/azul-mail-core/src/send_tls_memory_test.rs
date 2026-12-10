@@ -12,16 +12,17 @@ use crate::tls::TlsMemory;
 
 const X25519_MLKEM768: u16 = 0x11EC;
 
-/// A relay that knows `X25519MLKEM768` only: its port, what it saw of each connection, the group
-/// of each handshake, and whether each needed a retry.
-fn relay(
-    ca: &TestCa,
-) -> (
+/// What a relay reports: its port, what it saw of each connection, the group of each handshake,
+/// and whether each needed a retry.
+type RelayView = (
     u16,
     std::sync::mpsc::Receiver<Result<String, String>>,
     std::sync::mpsc::Receiver<u16>,
     std::sync::mpsc::Receiver<bool>,
-) {
+);
+
+/// A relay that knows `X25519MLKEM768` only.
+fn relay(ca: &TestCa) -> RelayView {
     serve_tls_group_only_with(ca.server_for_loopback(), X25519_MLKEM768, Protocol::SmtpStartTls)
 }
 

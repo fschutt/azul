@@ -181,7 +181,7 @@ impl AccountDrive {
             bucket: record.bucket.clone(),
             path_style: record.path_style,
         };
-        let failover = self.failover_for(&config.endpoint, &record);
+        let failover = self.failover_for(&config.endpoint, record);
         let drive =
             Arc::new(S3Drive::new(config, credentials, (self.transports)())?.with_router(failover));
         *bucket = Some((key.clone(), drive.clone()));

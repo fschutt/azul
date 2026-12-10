@@ -143,6 +143,9 @@ impl Flags {
     }
 }
 
+/// The marks of every message, read from the drive and the time they were read.
+type MarksCache = Option<(Instant, Arc<HashMap<String, Marks>>)>;
+
 /// The IMAP server: what every session shares.
 pub struct Imap {
     pub store: Arc<dyn MailStore>,
@@ -151,7 +154,7 @@ pub struct Imap {
     pub gate: Arc<FailureGate>,
     pub limits: Limits,
     pub sent: Arc<SentRegistry>,
-    marks: Mutex<Option<(Instant, Arc<HashMap<String, Marks>>)>>,
+    marks: Mutex<MarksCache>,
     /// The copies a client of this process flagged `\Deleted`: (mailbox path, message id). The
     /// drive keeps ONE `deleted` marker per message id, which every copy shares, so the marker alone
     /// cannot say which copy a client meant - and an EXPUNGE of a mailbox that merely holds another
