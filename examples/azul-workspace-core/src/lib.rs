@@ -54,6 +54,9 @@
 //! | [`group_policy`] | the rules a group may make stricter, and what holds for a group in the end |
 //! | [`groups_directory`] | the people and groups as the company directory the other apps read |
 //! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
+//! | [`secret_stores`] | the seam to the shared library of secrets: stores, scopes, the secrets in a store, the library's refusals as words, and the question to the person before a value is shown |
+//! | [`secret_stores_fake`] | the stores in memory for the tests and the sample run, with the same kinds of refusal as the library, and the stand-ins of a build without it |
+//! | [`secrets_flow`] | what the window does with them: connect with the checks of what was typed, the user check before a value, Edit with its conflict, Rotate, and the delete that takes a name away from the runners and puts it back when the library does not delete |
 //! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
 //! | [`rep_dmarc`] | the DMARC aggregate reports: one report read from its XML, the sum by sending address, the findings |
 //! | [`rep_dmarc_server`] | the DMARC reports that the mail server has read itself: the script that asks for them and the reader of what the tool prints |
@@ -129,6 +132,9 @@ pub mod runner_publish;
 pub mod runner_settings;
 pub mod runners;
 pub mod runners_sample;
+pub mod secret_stores;
+pub mod secret_stores_fake;
+pub mod secrets_flow;
 pub mod server_files;
 pub mod signer_client;
 pub mod ssh;
