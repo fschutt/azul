@@ -654,20 +654,36 @@ pub fn ocaml(api: &Api, case: &Case) -> String {
 // ---------------------------------------------------------------------------------------------
 // Zig
 
+fn zig_ident(name: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "addrspace", "align", "allowzero", "and", "anyframe", "anytype", "asm", "async", "await",
+        "break", "callconv", "catch", "comptime", "const", "continue", "defer", "else", "enum",
+        "errdefer", "error", "export", "extern", "fn", "for", "if", "inline", "linksection",
+        "noalias", "noinline", "nosuspend", "opaque", "or", "orelse", "packed", "pub", "resume",
+        "return", "struct", "suspend", "switch", "test", "threadlocal", "try", "type", "union",
+        "unreachable", "usingnamespace", "var", "volatile", "while",
+    ];
+    if KEYWORDS.contains(&name) {
+        format!("@\"{name}\"")
+    } else {
+        name.to_string()
+    }
+}
+
 fn zig_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => dq(s),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("azul.{ty}.{variant}"),
+        Arg::Enum { ty, variant } => format!("azul.{}.{}", zig_ident(ty), zig_ident(variant)),
     }
 }
 
 fn zig_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(zig_arg).collect();
-    let name = camel(&call.method);
+    let name = zig_ident(&camel(&call.method));
     let text = match &call.recv {
-        Recv::Static(t) => format!("azul.{t}.{name}({})", args.join(", ")),
-        Recv::Var(v) => format!("{v}.{name}({})", args.join(", ")),
+        Recv::Static(t) => format!("azul.{}.{name}({})", zig_ident(t), args.join(", ")),
+        Recv::Var(v) => format!("{}.{name}({})", zig_ident(v), args.join(", ")),
     };
     if call.fallible {
         format!("try {text}")

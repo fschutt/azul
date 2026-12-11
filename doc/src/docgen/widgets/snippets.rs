@@ -199,14 +199,15 @@ pub fn page_text(lang: &str, part: &str) -> String {
     let mut top = 0;
     while top < lines.len() {
         let line = lines[top];
-        if line.trim().is_empty() || line.contains(BANNER) || starts(line, lead) {
-            top += 1;
-        } else if lang == "go" && line.trim() == "import (" {
-            // a block of imports ends with a line of its own
+        if lang == "go" && line.trim() == "import (" {
+            // a block of imports ends with a line of its own; check before `starts(line, lead)`
+            // because `import (` also starts with `"import "`
             top += lines[top..]
                 .iter()
                 .position(|l| l.trim() == ")")
                 .map_or(1, |n| n + 1);
+        } else if line.trim().is_empty() || line.contains(BANNER) || starts(line, lead) {
+            top += 1;
         } else {
             break;
         }

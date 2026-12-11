@@ -65,7 +65,7 @@ const IMPORT_WORDS: &[(&str, &[&str])] = &[
 /// How the first line of the function starts in each language.
 const FUNCTION_STARTS: &[(&str, &[&str])] = &[
     ("c", &["AzDom ", "static AzDom "]),
-    ("cpp", &["Dom ", "inline Dom ", "static Dom ", "azul::Dom "]),
+    ("cpp", &["inline AzDom ", "Dom ", "inline Dom ", "static Dom ", "azul::Dom ", "// "]),
     ("rust", &["pub fn ", "/// "]),
     ("csharp", &["public static Dom ", "/// "]),
     ("java", &["public static ", "/** ", "/// ", "// "]),
@@ -79,7 +79,7 @@ const FUNCTION_STARTS: &[(&str, &[&str])] = &[
     ("pascal", &["function ", "procedure "]),
     ("scala", &["def ", "// ", "/** "]),
     ("fortran", &["function ", "type(", "! "]),
-    ("haskell", &["-- ", "button", "widget"]),
+    ("haskell", &["-- ", "render", "button", "widget"]),
     ("python", &["def ", "# "]),
     ("d", &["Dom ", "auto ", "// ", "/// "]),
     ("crystal", &["def ", "# "]),

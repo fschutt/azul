@@ -577,10 +577,11 @@ fn the_three_tools_are_pages_of_their_product_in_the_group_about() {
         let html = written(&page.href);
         assert!(html.contains(&format!("<h1 id=\"hero-heading\">{page_name}</h1>")), "{id}");
         assert!(html.contains(&format!("<title>{page_name} - Azlin</title>")), "{id}");
-        // the words of the page, not the menu above it
+        // the words of the page, not the menu above it (filenames of the release keep their own prefix)
         let main = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
+        let prose = main.replace("AzPageProxy-", "");
         for gone in ["AzCtl is", "AzCI is", "AzPageProxy", "Control Plane", "PageProxy"] {
-            assert!(!main.contains(gone), "{id}: `{gone}` is not the name of the tool on its page");
+            assert!(!prose.contains(gone), "{id}: `{gone}` is not the name of the tool on its page");
         }
     }
     // no group "Server tools" in the map and none in any menu

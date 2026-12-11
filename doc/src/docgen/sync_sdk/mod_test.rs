@@ -363,3 +363,11 @@ fn write_all_writes_a_file_for_each_language_and_use_case() {
     let file = dir.join(lang).join(format!("{}.{ext}", s.cases[0].id.replace('-', "_")));
     assert_eq!(std::fs::read_to_string(file).unwrap(), programs[0]);
 }
+
+#[test]
+fn zig_escapes_keyword_method_names() {
+    let s = embedded().unwrap();
+    let idx = s.cases.iter().position(|c| c.id == "pause-resume").unwrap();
+    let (_, _, programs) = s.rows.iter().find(|r| r.0 == "zig").unwrap();
+    assert!(programs[idx].contains("folder.@\"resume\"();"), "{}", programs[idx]);
+}
