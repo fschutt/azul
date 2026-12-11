@@ -61,6 +61,9 @@ pub struct Feature {
     pub flag: Option<String>,
     #[serde(default)]
     pub image: Option<Image>,
+    /// A phone and a desktop screenshot shown together in the picture column.
+    #[serde(default)]
+    pub image_pair: Option<ImagePair>,
     /// Code that is already rendered as HTML.
     #[serde(default)]
     pub code: Option<String>,
@@ -83,6 +86,14 @@ pub struct Image {
     pub alt: String,
     pub width: u32,
     pub height: u32,
+}
+
+/// The two device pictures of one feature.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePair {
+    pub mobile: Image,
+    pub desktop: Image,
 }
 
 /// A button under the title of a page. The first is the main one.
@@ -382,7 +393,11 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
                     problems.push(format!("{what}: the flag of `{name}` is one or two words"));
                 }
             }
-            if let Some(image) = &feature.image {
+            if feature.image.is_some() && feature.image_pair.is_some() {
+                problems.push(format!("{what}: `{name}` has one of image and image_pair"));
+            }
+            let pair_images = feature.image_pair.as_ref().map(|pair| [&pair.mobile, &pair.desktop]);
+            for image in feature.image.iter().chain(pair_images.into_iter().flatten()) {
                 if image.alt.trim().is_empty() || image.width == 0 || image.height == 0 {
                     problems.push(format!(
                         "{what}: the picture of `{name}` needs a description and a size"
@@ -405,7 +420,7 @@ fn esc(s: &str) -> String {
 /// /ui do: the words on one side, the picture or the code on the other. On a phone the parts stand
 /// one below the other.
 fn is_pair(feature: &Feature) -> bool {
-    feature.image.is_some() || feature.placeholder || right_column(feature).is_some()
+    feature.image.is_some() || feature.image_pair.is_some() || feature.placeholder || right_column(feature).is_some()
 }
 
 /// The right column of a block: its code as it is, or the panels of its terminal session.
@@ -448,6 +463,23 @@ fn image_html(image: &Image) -> String {
         esc(&image.alt),
         image.width,
         image.height
+    )
+}
+
+fn image_pair_html(pair: &ImagePair) -> String {
+    let shot = |image: &Image, platform: &str| {
+        format!(
+            "<img class=\"app-feature-shot app-feature-shot-{platform}\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
+            esc(&image.src),
+            esc(&image.alt),
+            image.width,
+            image.height
+        )
+    };
+    format!(
+        "<div class=\"app-feature-shots app-feature-shots-pair\">\n{}{}</div>\n",
+        shot(&pair.mobile, "mobile"),
+        shot(&pair.desktop, "desktop")
     )
 }
 
@@ -503,6 +535,11 @@ pub fn pair_section_html(feature: &Feature) -> String {
         out.push_str(&format!(
             "<div class=\"feature-image\">\n<div class=\"screenshot-wrapper\">\n{}</div>\n</div>\n",
             image_html(image)
+        ));
+    } else if let Some(pair) = &feature.image_pair {
+        out.push_str(&format!(
+            "<div class=\"feature-image feature-image-pair\">\n{}</div>\n",
+            image_pair_html(pair)
         ));
     } else if feature.placeholder {
         out.push_str(&format!(
@@ -874,6 +911,32 @@ fn features_for_build(features: &[Feature], heroes: Option<&[super::hero_devices
             feature
         })
         .collect()
+}
+
+/// Publishes the source pictures named by feature image pairs. They are real app screenshots,
+/// kept with the product-page data rather than added to the app's screenshot-strip manifest.
+pub fn write_assets(project_root: &std::path::Path, site_root: &std::path::Path) -> anyhow::Result<()> {
+    for page in embedded() {
+        for pair in page.features.iter().filter_map(|feature| feature.image_pair.as_ref()) {
+            for image in [&pair.mobile, &pair.desktop] {
+                let relative = image.src.strip_prefix('/').ok_or_else(|| {
+                    anyhow::anyhow!("product picture {} is not a root-relative site path", image.src)
+                })?;
+                let name = std::path::Path::new(relative).file_name().ok_or_else(|| {
+                    anyhow::anyhow!("product picture {} has no file name", image.src)
+                })?;
+                let from = project_root.join("doc").join("product_pages").join("img").join(name);
+                let to = site_root.join(relative);
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(&from, &to).map_err(|error| {
+                    anyhow::anyhow!("product picture {}: {error}", from.display())
+                })?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

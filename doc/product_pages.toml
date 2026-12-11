@@ -133,3 +133,7 @@ href = "/pages/proxy"
 [[page.feature]]
 name = "Publish a folder, roll back anytime"
 text = "Drop a site or .sdt app into AzDrive, or deploy from WASM CI. Visitors never see partial uploads, and you can restore any earlier version."
+
+[page.feature.image_pair]
+mobile = { src = "/pages/img/workspace-pages-mobile.webp", alt = "AzWorkspace on a phone: the pages of a company, each with how it is served and its live version.", width = 412, height = 915 }
+desktop = { src = "/pages/img/workspace-pages-desktop.webp", alt = "AzWorkspace on a desktop: the pages of a company, each with how it is served and its live version.", width = 1280, height = 800 }

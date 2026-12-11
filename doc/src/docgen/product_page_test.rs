@@ -345,20 +345,27 @@ fn the_sign_up_takes_sharedot_pages() {
     assert!(line.split('"').nth(1).unwrap().split(',').any(|id| id == "pages"), "{line}");
 }
 
-/// ShareDot Pages has one picture, in the hero band. Its features are words under it, as plain
-/// sections one below the other, with no planned label and no boxed `.pf` card grid.
+/// ShareDot Pages has its mesh in the hero band. The one feature below it carries the real
+/// Workspace Pages phone and desktop screenshots, with no planned label or boxed card grid.
 #[test]
-fn sharedot_pages_has_its_picture_in_the_hero_and_its_features_are_plain_sections() {
+fn sharedot_pages_has_its_diagram_in_the_hero_and_device_screenshots_in_the_first_section() {
     let page = data_of("pages");
     // The owner took three blocks away (2026-12-10: "less is more for now"): one block is left, and nothing stands in their place.
     let names: Vec<&str> = page.features.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["Publish a folder, roll back anytime"]);
-    assert!(page.features.iter().all(|f| !is_pair(f)), "no feature has a right column");
+    assert!(is_pair(&page.features[0]), "the first feature has its two screenshots");
+    let pair = page.features[0].image_pair.as_ref().expect("the phone and desktop screenshots");
+    assert!(pair.mobile.src.ends_with("workspace-pages-mobile.webp"));
+    assert!(pair.desktop.src.ends_with("workspace-pages-desktop.webp"));
     let html = written("pages");
     for gone in ["Encrypted links or your own domain", "Previews, passwords, and team access", "Interactive apps with private API keys"] {
         assert!(!html.contains(gone), "`{gone}` is off the page");
     }
     assert_eq!(html.matches("<section class=\"feature-section\"").count(), page.features.len());
+    assert_eq!(html.matches("class=\"app-feature-shots app-feature-shots-pair\"").count(), 1, "{html}");
+    assert!(html.contains(&pair.mobile.src) && html.contains(&pair.desktop.src), "{html}");
+    let hero = hero_of(&html);
+    assert!(hero.contains("class=\"pf-media-diagram\"") && !hero.contains("HERO_PICTURE"), "{hero}");
     assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid: {html}");
 }
 /// The mechanism stays: a product whose pages are all planned is hidden. One line on the page of
