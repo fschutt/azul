@@ -345,6 +345,79 @@ fn without_screens_there_is_no_strip() {
 }
 
 #[test]
+fn the_app_hero_uses_the_first_real_mobile_and_desktop_screens_with_their_own_metadata() {
+    let mut mobile = screen("mobile", "mobile-1.webp", "notes", false);
+    mobile.alt = "Notes on a phone".to_string();
+    let mut desktop = screen("desktop", "desktop-1.webp", "chart", false);
+    desktop.alt = "A chart on a desktop".to_string();
+    let other_desktop = screen("desktop", "desktop-2.webp", "other", true);
+    let mut screens = placeholder_screens();
+    screens.extend([desktop, mobile, other_desktop]);
+
+    let html = app_hero_html("Review", "review", &screens);
+    assert!(html.starts_with("<figure class=\"hero-devices hero-devices-pair\">\n"), "{html}");
+    assert_eq!(html.matches("<img class=\"hero-devices-img ").count(), 2, "{html}");
+    assert!(html.contains(
+        "<img class=\"hero-devices-img hero-devices-img-mobile\" src=\"/apps/review/mobile-1.webp\" alt=\"Notes on a phone\" width=\"412\" height=\"891\" loading=\"eager\" decoding=\"async\">"
+    ), "{html}");
+    assert!(html.contains(
+        "<img class=\"hero-devices-img hero-devices-img-desktop\" src=\"/apps/review/desktop-1.webp\" alt=\"A chart on a desktop\" width=\"1280\" height=\"800\" loading=\"eager\" fetchpriority=\"high\" decoding=\"async\">"
+    ), "{html}");
+    assert!(html.find("mobile-1.webp").unwrap() < html.find("desktop-1.webp").unwrap(), "the phone stands first: {html}");
+    assert!(!html.contains("placeholder-") && !html.contains("desktop-2.webp"), "{html}");
+}
+
+#[test]
+fn the_app_hero_is_desktop_only_without_a_real_mobile_screen() {
+    let mut screens = vec![placeholder_screens().remove(0)];
+    let mut desktop = screen("desktop", "desktop-1.webp", "layouts", false);
+    desktop.alt = "Drive layouts on a desktop".to_string();
+    screens.push(desktop);
+
+    let html = app_hero_html("Drive", "drive", &screens);
+    assert_eq!(html.matches("<img class=\"hero-devices-img ").count(), 1, "{html}");
+    assert!(html.contains("hero-devices-img-desktop") && html.contains("Drive layouts on a desktop"), "{html}");
+    assert!(html.contains("loading=\"eager\" fetchpriority=\"high\""), "{html}");
+    assert!(!html.contains("hero-devices-img-mobile") && !html.contains("hero-devices-empty"), "{html}");
+}
+
+#[test]
+fn the_app_hero_keeps_the_empty_panel_without_real_screens() {
+    for screens in [Vec::new(), placeholder_screens()] {
+        let html = app_hero_html("Review", "review", &screens);
+        assert_eq!(html, super::super::hero_devices::placeholder_html());
+        assert!(!html.contains("<img"), "{html}");
+    }
+}
+
+#[test]
+fn the_app_hero_falls_back_to_a_semantic_escaped_alt_text() {
+    let mut desktop = screen("desktop", "desktop.webp", "home", true);
+    desktop.alt.clear();
+    let html = app_hero_html("Review & Notes", "review", &[desktop]);
+    assert!(html.contains("alt=\"Review &amp; Notes on desktop\""), "{html}");
+}
+
+#[test]
+fn the_responsive_app_hero_stylesheet_is_loaded_and_sizes_the_pair() {
+    let map = site_map();
+    let m = manifest();
+    let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &job_screens(), None);
+    assert!(html.contains("<style>") && html.contains(".hero .hero-devices-pair"), "{html}");
+    let css = include_str!("../../templates/apps.css");
+    for rule in [
+        "display: flex",
+        "align-items: flex-end",
+        ".hero-devices-pair .hero-devices-img-mobile { flex: 489 1 0; }",
+        ".hero-devices-pair .hero-devices-img-desktop { flex: 1600 1 0; }",
+        "@media (max-width: 520px)",
+        ".hero-devices-pair .hero-devices-img-mobile:not(:only-child) { display: none; }",
+    ] {
+        assert!(css.contains(rule), "apps.css lost `{rule}`");
+    }
+}
+
+#[test]
 fn the_screens_file_of_the_job_is_read_and_a_missing_one_is_no_screens() {
     let dir = tempfile::tempdir().unwrap();
     assert!(screens_of(dir.path(), "docs").is_empty());
@@ -909,6 +982,7 @@ fn the_sections_come_last_after_the_list_of_downloads_and_take_the_place_of_the_
     assert!(at("A description of the app.") < at("app-main"), "{html}");
     assert!(at("<h2 id=\"downloads\">") < at("class=\"app-features\""), "{html}");
     assert!(at("First feature") < at("Second feature"));
+    assert!(at("<figure class=\"hero-devices hero-devices-pair\">") < at("<p class=\"app-links\">"), "the screenshots are in the top band: {html}");
     assert!(html.contains("app-feature-text-left") && html.contains("app-feature-text-right"));
     assert!(!html.contains("class=\"shots\""), "the strip is left out: {html}");
     assert!(html.contains("src=\"/apps/review/desktop-1.webp\"") && html.contains("src=\"/apps/review/mobile-1.webp\""));
@@ -916,16 +990,16 @@ fn the_sections_come_last_after_the_list_of_downloads_and_take_the_place_of_the_
 }
 
 #[test]
-fn an_app_without_sections_keeps_its_strip_and_leaves_out_the_pictures_of_the_sections() {
+fn an_app_without_sections_keeps_its_strip_and_the_hero_adds_only_the_first_screens() {
     let map = site_map();
     let m = manifest();
     let c = copy();
     let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &job_screens(), Some(&c));
     assert!(html.contains("class=\"shots\"") && !html.contains("app-features"), "{html}");
-    assert!(html.contains("desktop-3.webp"));
-    for left_out in ["desktop-1.webp", "mobile-1.webp", "desktop-2.webp"] {
-        assert!(!html.contains(left_out), "{left_out} is for a section only: {html}");
-    }
+    assert!(html.contains("<figure class=\"hero-devices hero-devices-pair\">"), "{html}");
+    assert!(html.contains("desktop-1.webp") && html.contains("mobile-1.webp"), "the first screens are the hero: {html}");
+    assert!(html.contains("desktop-3.webp"), "the strip keeps its own picture: {html}");
+    assert!(!html.contains("desktop-2.webp"), "the second desktop section picture is not added: {html}");
     let only = vec![screen("desktop", "desktop-1.webp", "chart", false)];
     assert_eq!(strip_html("A", "a", &only), "");
 }

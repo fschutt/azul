@@ -1,0 +1,43 @@
+/* App-page hero: separate phone and desktop screenshots, in the same width
+   ratio as the pairs in the feature sections. flora.css supplies the shared
+   hero panel, image display, shadow, and single-column band layout. */
+.hero .hero-devices-pair {
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    gap: clamp(8px, 1.4vw, 16px);
+    max-width: 720px;
+}
+.hero-devices-pair .hero-devices-img {
+    width: auto;
+    min-width: 0;
+}
+.hero-devices-pair .hero-devices-img-mobile { flex: 489 1 0; }
+.hero-devices-pair .hero-devices-img-desktop { flex: 1600 1 0; }
+.hero-devices-pair .hero-devices-img-desktop:only-child {
+    flex: 1 1 auto;
+    width: 100%;
+}
+.hero-devices-pair .hero-devices-img-mobile:only-child {
+    flex: 0 1 280px;
+    width: 100%;
+    margin: 0 auto;
+}
+
+@media (max-width: 768px) {
+    .hero .hero-devices-pair {
+        justify-self: center;
+        max-width: 640px;
+    }
+}
+
+/* On a narrow phone, keep the desktop screenshot readable instead of
+   shrinking both pictures into two very small columns. A mobile-only app
+   still keeps its one real picture. */
+@media (max-width: 520px) {
+    .hero-devices-pair .hero-devices-img-mobile:not(:only-child) { display: none; }
+    .hero-devices-pair .hero-devices-img-desktop {
+        flex: 1 1 100%;
+        width: 100%;
+    }
+}

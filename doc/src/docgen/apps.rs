@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 
 use super::{
     app_copy, product_docs,
-    product_page::{hero_html, shell, shell_with_head, top_html},
+    product_page::{hero_html, shell, shell_with_head, top_html_with_media},
     site_map::{AppGroup, FrontApp, Group, GroupApp, Page, SiteMap},
     UI_PATH,
 };
@@ -109,14 +109,26 @@ pub fn is_hidden_path(hidden: &[String], path: &str) -> bool {
         .any(|h| path == h || path.strip_prefix(h.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
+/// The layout of the screenshots in the top band of an app. This family stylesheet is inlined:
+/// the product shell does not copy another root stylesheet into the deployed site.
+static APP_CSS: &str = include_str!("../../templates/apps.css");
+
 /// The shell of a page of an app. A hidden demo carries `noindex` and lights the Apps entry of the
 /// menu, as it has no entry of its own.
 fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
-    if is_listed(map, app) {
-        shell(title, ACCENT, &format!("app-{}", slug(map, app)), main)
+    let css = crate::live_templates::get("apps.css", APP_CSS);
+    let (page_id, noindex) = if is_listed(map, app) {
+        (format!("app-{}", slug(map, app)), "")
     } else {
-        shell_with_head(title, ACCENT, "workspace-apps", main, NOINDEX)
-    }
+        ("workspace-apps".to_string(), NOINDEX)
+    };
+    shell_with_head(
+        title,
+        ACCENT,
+        &page_id,
+        main,
+        &format!("<style>\n{css}\n</style>\n{noindex}"),
+    )
 }
 
 /// The site map with the apps added to the Workspace: a group for each group of the demo list,
@@ -327,6 +339,50 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
     }
     out.push_str("</div>\n");
     out
+}
+
+/// The app's own first mobile and desktop screenshots for the top band. Placeholders belong to
+/// missing feature pictures, not to this hero: with no real screenshot the usual empty hero panel
+/// keeps the band's layout. The desktop picture is the largest above-the-fold resource, so it loads
+/// eagerly at high priority; the phone is eager too, but without competing for that priority.
+fn app_hero_html(name: &str, slug: &str, screens: &[Screen]) -> String {
+    let mobile = screens
+        .iter()
+        .find(|s| s.platform == "mobile" && !is_placeholder(s));
+    let desktop = screens
+        .iter()
+        .find(|s| s.platform == "desktop" && !is_placeholder(s));
+    if mobile.is_none() && desktop.is_none() {
+        return super::hero_devices::placeholder_html();
+    }
+
+    let mut images = String::new();
+    for (screen, device) in [(mobile, "mobile"), (desktop, "desktop")] {
+        let Some(screen) = screen else { continue };
+        let src = if screen.file.starts_with('/') {
+            screen.file.clone()
+        } else {
+            format!("/apps/{slug}/{}", screen.file)
+        };
+        let alt = if screen.alt.trim().is_empty() {
+            format!("{name} on {device}")
+        } else {
+            screen.alt.clone()
+        };
+        let priority = if device == "desktop" {
+            " loading=\"eager\" fetchpriority=\"high\" decoding=\"async\""
+        } else {
+            " loading=\"eager\" decoding=\"async\""
+        };
+        images.push_str(&format!(
+            "<img class=\"hero-devices-img hero-devices-img-{device}\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\"{priority}>\n",
+            esc(&src),
+            esc(&alt),
+            screen.width,
+            screen.height,
+        ));
+    }
+    format!("<figure class=\"hero-devices hero-devices-pair\">\n{images}</figure>\n")
 }
 
 /// The buttons of an app under its card: `Download` to its page, and the `Web` link to the web
@@ -591,7 +647,13 @@ pub fn app_html(
         app_links_html(&slug),
         downloads_section_html(version, app),
     );
-    let top = top_html(name, app_copy::intro_text(copy).as_deref(), &main_button_html(app, &web_of(name, copy)), "");
+    let top = top_html_with_media(
+        name,
+        app_copy::intro_text(copy).as_deref(),
+        &main_button_html(app, &web_of(name, copy)),
+        "",
+        &app_hero_html(name, &slug, screens),
+    );
     app_shell(map, app, &format!("{name} - Azlin"), &format!("{top}{}", section(&body)))
 }
 

@@ -408,7 +408,6 @@ app_bytes = 600000
 platform = "mobile"
 name = "Editor"
 key = "editor"
-strip = false
 alt = "An open note on a phone with a heading, a list and a check list."
 env = { AZNOTES_FORM = "phone" }
 
@@ -427,7 +426,6 @@ steps = [
 platform = "desktop"
 name = "Editor"
 key = "editor"
-strip = false
 alt = "An open note with a heading, a list and a check list, and the formatting bar above it."
 
 [[app.scene]]
@@ -480,7 +478,6 @@ app_bytes = 600000
 platform = "mobile"
 name = "Book"
 key = "book"
-strip = false
 alt = "Contacts on a phone with the A to Z strip and the card pane below."
 env = { AZCONTACTS_FORM = "phone" }
 
@@ -497,7 +494,6 @@ args = ["--screen", "duplicates"]
 platform = "desktop"
 name = "Book"
 key = "book"
-strip = false
 alt = "The address book with groups at the left, a list with an A to Z bar and a contact card."
 
 [[app.scene]]
@@ -558,7 +554,6 @@ steps = [
 platform = "desktop"
 name = "Layouts"
 key = "layouts"
-strip = false
 alt = "A folder in the details layout with the preview of a picture docked at the right."
 data = "scripts/site_screens/samples"
 args = ["--home", "{data}/drive-home", "--open", "Home", "--layout", "details"]
@@ -986,7 +981,6 @@ app_bytes = 500000
 platform = "mobile"
 name = "Week"
 key = "week"
-strip = false
 alt = "A week on a phone, with events in colors."
 env = { AZCAL_FORM = "phone" }
 
@@ -994,7 +988,6 @@ env = { AZCAL_FORM = "phone" }
 platform = "desktop"
 name = "Week"
 key = "week"
-strip = false
 alt = "The week view with the date navigator and the calendars at the left, and events in colors."
 
 [[app.scene]]
@@ -1046,7 +1039,6 @@ prelude_desktop = [
 platform = "mobile"
 name = "Lists"
 key = "lists"
-strip = false
 alt = "The tasks of Today on a phone, with the detail pane below."
 env = { AZTASKS_FORM = "phone" }
 
@@ -1071,7 +1063,6 @@ steps = [
 platform = "desktop"
 name = "Lists"
 key = "lists"
-strip = false
 alt = "The smart lists and the lists at the left, and the tasks of Today in sections."
 
 [[app.scene]]
