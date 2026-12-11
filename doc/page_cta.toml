@@ -1,8 +1,8 @@
 # The closing band at the bottom of the front page of a product, above the footer. It says the headline again in other words, in one
 # short line. Under the line stand the buttons of the top band, the same ones, three at most. The band has no picture.
 #
-# `cta_title` is one line of at most 8 words. The lines of storage, sdk, ci and pages are from the copy pass. The line of workspace
-# is provisional. An entry without `cta_title` (ui) has a band with the buttons only. A product without an entry here has no band.
+# `cta_title` is one line of at most 8 words. The lines of storage, sdk and ci are from the copy pass. The line of workspace
+# is provisional. An entry without `cta_title` (ui, pages) has a band with the buttons only. A product without an entry here has no band.
 # This file is apart from the texts of the pages (product_pages.toml, storage_pages/storage_server.toml) and from the headlines
 # (page_headlines.toml), so a new version of those texts does not take the lines with it.
 
@@ -27,4 +27,3 @@ cta_title = "Give your idle machines something useful to build."
 
 [[cta]]
 product = "pages"
-cta_title = "Drop a folder in AzDrive, skip the server."

@@ -633,7 +633,7 @@ fn the_tabs_keep_the_short_labels_and_the_entries_have_one_rule() {
 }
 
 #[test]
-fn the_footer_has_no_block_of_tools_and_wears_the_pattern_of_the_top_band_from_the_same_rules() {
+fn the_footer_keeps_its_paper_background_and_the_closing_band_wears_the_pattern_of_the_top_band() {
     let footer = crate::docgen::azlin_footer();
     assert!(!footer.contains("docs-footer-tools") && !footer.contains("Server tools"));
     assert!(!footer.contains("<ul") && !footer.contains("<nav"));
@@ -644,18 +644,32 @@ fn the_footer_has_no_block_of_tools_and_wears_the_pattern_of_the_top_band_from_t
         assert!(html.contains("<footer role=\"contentinfo\" class=\"docs-footer\">"), "{name}");
         assert!(!html.contains("docs-footer-tools"), "{name}");
     }
-    // the pattern is the pattern of the top band: the footer joins the rules of the band, it has no copy of its own
+    // the closing band joins the four rules of the top band; the footer has no pattern plumbing of its own
     let css = include_str!("../../templates/flora.css");
-    assert!(css.contains(".hero::before,\n.ui-hero::before,\n.docs-footer::before {"), "the figure layer");
-    assert!(css.contains("html[data-tile] .hero::before,\nhtml[data-tile] .docs-footer::before {"), "the tile layer");
-    assert!(css.contains("html[data-tile=\"rauten\"] .hero::before,\nhtml[data-tile=\"rauten\"] .docs-footer::before {"));
-    assert!(css.contains(".ui-hero::before,\nhtml:has(.ui-hero) .docs-footer::before {"));
-    assert_eq!(css.matches(".docs-footer::before").count(), 4, "the footer is named in the four rules of the band, in no rule of its own");
+    assert!(css.contains(".hero::before,\n.ui-hero::before,\n.cta-band::after {"), "the figure layer");
+    assert!(css.contains("html[data-tile] .hero::before,\nhtml[data-tile] .cta-band::after {"), "the tile layer");
+    assert!(css.contains("html[data-tile=\"rauten\"] .hero::before,\nhtml[data-tile=\"rauten\"] .cta-band::after {"));
+    assert!(css.contains(".ui-hero::before,\nhtml:has(.ui-hero) .cta-band::after {"));
+    assert_eq!(css.matches(".cta-band::after").count(), 4, "the closing band is named in the four rules of the top band");
+    assert!(!css.contains(".docs-footer::before") && !css.contains(".docs-footer .container"), "the footer has no pattern layer");
     assert!(!css.contains(".docs-footer-tools"), "the old block has no rule left");
-    // the same ground colour as the band
+    // the footer returns to its quiet paper ground and accent-coloured links
     let footer_rule = &css[css.find("\n.docs-footer {").unwrap()..];
     let footer_rule = &footer_rule[..footer_rule.find('}').unwrap()];
-    assert!(footer_rule.contains("background: var(--fl-band);"), "{footer_rule}");
+    assert!(footer_rule.contains("background-color: var(--fl-desk);"), "{footer_rule}");
+    assert!(footer_rule.contains("background-image: var(--fl-grain);"), "{footer_rule}");
+    assert!(footer_rule.contains("color: var(--fl-soft1);"), "{footer_rule}");
+    assert!(css.contains(".docs-footer a:visited { color: var(--color-accent); text-decoration: underline; }"));
+    assert!(css.contains(".docs-footer a:hover { text-decoration-color: var(--color-accent); }"));
+    // the words and actions of the closing band stand on the right; the phone rule still stacks full-width buttons
+    let band_rule = &css[css.find("\n.cta-band {").unwrap()..];
+    let band_rule = &band_rule[..band_rule.find('}').unwrap()];
+    assert!(band_rule.contains("background: var(--fl-band);") && band_rule.contains("text-align: right;"), "{band_rule}");
+    let actions_rule = &css[css.find("\n.cta-band-actions {").unwrap()..];
+    let actions_rule = &actions_rule[..actions_rule.find('}').unwrap()];
+    assert!(actions_rule.contains("justify-content: flex-end;"), "{actions_rule}");
+    let pages_cta = include_str!("../../page_cta.toml").split("[[cta]]").find(|entry| entry.contains("product = \"pages\"")).unwrap();
+    assert!(!pages_cta.contains("cta_title"), "the Pages closing band has its buttons only: {pages_cta}");
 }
 
 #[test]

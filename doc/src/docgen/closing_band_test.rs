@@ -270,7 +270,7 @@ fn the_css_has_the_rules_of_the_band_and_a_phone_rule_that_stacks_the_buttons() 
     let band = css.find(".cta-band {").expect("flora.css has no rule for the band");
     let rule = block_at(&css[band..]);
     assert!(rule.contains("var(--fl-band)"), "the band has the colour of the top band: {rule}");
-    assert!(rule.contains("text-align: center"), "{rule}");
+    assert!(rule.contains("text-align: right"), "{rule}");
     assert!(!rule.contains("background-image"), "the band has no picture: {rule}");
     assert!(css.contains(".cta-band-actions {"), "flora.css has no rule for the buttons of the band");
     // the rule for a phone follows the rules of the band: one under the other, as wide as the screen
