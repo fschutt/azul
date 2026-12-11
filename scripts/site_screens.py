@@ -20,7 +20,8 @@ A scene has a `key`: a stable word that a feature section of a page names. The k
 into screens.json. The file names are positional and can change when scenes are inserted, so a page uses the key.
 A scene with `strip = false` is for a feature section only: the front strip of the app leaves it out.
 A scene may name `open` (a file the system hands to the app), `args` (more switches) and `data` (a folder of the repository
-whose files are copied into the fresh data folder of the run, in the layout the app keeps its data in).
+whose files are copied into the fresh data folder of the run, in the layout the app keeps its data in). A scene with an
+`app_state` table instead restores that JSON object through setup.app_state / set_app_state and takes only its picture.
 An app that shows the desktop only says `platforms = ["desktop"]`. An app that no page of /apps shows says `platforms = []`: it has
 hero scenes only. It may name its binary (`bin`) and the features of its package that the binary needs (`features`).
 A `[[app.hero_scene]]` is a scene for a hero picture only. It is run like a scene and leaves no picture in the folder of the app, so
@@ -97,7 +98,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state"}
 APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
 # The name of a binary of a package: `bin` of an app.
 BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
@@ -251,6 +252,11 @@ def load(path=SCENES):
                     errors.append("%s: a step is a table with an op" % at)
                 elif step["op"] in FORBIDDEN_OPS:
                     errors.append("%s: the step %s is the scenario's own, the scene ends with one picture" % (at, step["op"]))
+            if "app_state" in scene:
+                if not isinstance(scene["app_state"], dict):
+                    errors.append("%s: app_state is the JSON object of the application's RefAny state" % at)
+                if scene.get("steps") or "open" in scene:
+                    errors.append("%s: an app_state scene sets the state, then takes its picture; it has no other steps" % at)
             if not all(isinstance(a, str) for a in scene.get("args", [])):
                 errors.append("%s: args are strings" % at)
             if "open" in scene and not (ROOT / scene["open"]).is_file():
@@ -569,9 +575,25 @@ ASKING_OPS = ("list_popups", "list_windows", "list_doms", "get_state", "get_app_
 
 
 def scenario(m, app, scene, dump=None):
-    """The scenario of one scene: the window, the look, the steps, one picture. With dump "end" the HTML and the
-    accessibility tree of the window are printed into the log before the picture, with "steps" the tree is also printed
-    after every step (a try of a new scene: the log names what the next step can click)."""
+    """The scenario of one scene: its fake app state or its window steps, then one picture. With dump "end" the HTML
+    and the accessibility tree of the window are printed into the log before the picture, with "steps" the tree is also
+    printed after every step (a try of a new scene: the log names what the next step can click)."""
+    if "app_state" in scene:
+        steps = []
+        if dump:
+            steps += [{"op": "get_html_string"}, {"op": "print_response"}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
+        steps.append({"op": "take_screenshot"})
+        return [{
+            "name": "site_%s_%s" % (app["slug"], scene["id"]),
+            "description": "%s, %s: %s" % (app["name"], scene["id"], scene["name"]),
+            "setup": {
+                "window_width": scene["window_width"],
+                "window_height": scene["window_height"],
+                "dpi": DPI_AT_1X * scene["scale"],
+                "app_state": scene["app_state"],
+            },
+            "steps": steps,
+        }]
     look = m["look"]
     theme = scene.get("theme", look["theme"])
     mode = scene.get("mode", look["mode"])

@@ -529,7 +529,7 @@ name = "Connect"
 key = "connect"
 strip = false
 alt = "The form to connect a data source, with the fields of an S3 drive filled in with sample values."
-args = ["--dialogs", "inline"]
+args = ["--dialogs", "inline", "--drives", "{data}/drives.json"]
 steps = [
   { op = "click", selector = "#__azdrive_side_add_drive" },
   { op = "click", text = "Connect data source" },
@@ -556,7 +556,7 @@ name = "Layouts"
 key = "layouts"
 alt = "A folder in the details layout with the preview of a picture docked at the right."
 data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home", "--layout", "details"]
+args = ["--home", "{data}/drive-home", "--open", "Home", "--layout", "details", "--drives", "{data}/drives.json"]
 steps = [
   { op = "wait", ms = 500 },
   { op = "click", x = 100.0, y = 298.0 },
@@ -571,7 +571,7 @@ key = "search"
 strip = false
 alt = "A word typed in the bar lists the best results in a panel under it, while the folder stays open."
 data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home"]
+args = ["--home", "{data}/drive-home", "--open", "Home", "--drives", "{data}/drives.json"]
 # The results are a popover. On a desktop it is a window of its own, and the picture of the window holds it over the page.
 steps = [
   { op = "click", selector = "#__azbar_input" },
@@ -586,7 +586,7 @@ key = "tabs"
 strip = false
 alt = "Two folder tabs and the command line at the foot with the output of a command."
 data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home"]
+args = ["--home", "{data}/drive-home", "--open", "Home", "--drives", "{data}/drives.json"]
 steps = [
   { op = "wait", ms = 500 },
   { op = "key_down", key = "t", modifiers = { ctrl = true } },
@@ -614,7 +614,7 @@ platform = "mobile"
 name = "Home"
 key = "home"
 data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home"]
+args = ["--home", "{data}/drive-home", "--open", "Home", "--drives", "{data}/drives.json"]
 env = { AZDRIVE_FORM = "phone" }
 steps = [
   { op = "wait", ms = 500 },
@@ -625,7 +625,7 @@ platform = "mobile"
 name = "Drives"
 key = "drives"
 data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home"]
+args = ["--home", "{data}/drive-home", "--open", "Home", "--drives", "{data}/drives.json"]
 env = { AZDRIVE_FORM = "phone" }
 steps = [
   { op = "wait", ms = 500 },

@@ -473,6 +473,18 @@ class DataWord(unittest.TestCase):
     def test_args_without_the_word_stay_as_they_are(self):
         self.assertEqual(ss.with_data(["--sample"], "/tmp/Azlin-x"), ["--sample"])
 
+    def test_every_azdrive_scene_has_an_empty_drives_file_of_its_own(self):
+        m = ss.load()
+        drive = next(app for app in m["app"] if app["slug"] == "drive")
+        scenes = drive["scene"] + drive["hero_scene"]
+        self.assertEqual(len(scenes), 6)
+        for scene in scenes:
+            args = scene.get("args", [])
+            self.assertEqual(args.count("--drives"), 1, scene["id"])
+            path = args[args.index("--drives") + 1]
+            self.assertEqual(path, "{data}/drives.json", scene["id"])
+            self.assertEqual(ss.with_data([path], "/tmp/Azlin-x"), ["/tmp/Azlin-x/drives.json"])
+
 
 class Dump(unittest.TestCase):
     def ops(self, dump):
@@ -601,6 +613,31 @@ class Scenarios(unittest.TestCase):
         self.assertEqual([s["op"] for s in steps].count("take_screenshot"), 1)
         # settled before the picture
         self.assertEqual(steps[-2]["op"], "wait_settled")
+
+    def test_an_app_state_scene_sets_the_refany_state_then_only_takes_a_picture(self):
+        text = SMALL.replace(
+            'alt = "A document on a phone."',
+            'alt = "A document on a phone."\napp_state = { place = "home", entries = [{ name = "fake.txt" }] }',
+        )
+        m = small(text)
+        app = m["app"][0]
+        scenario = ss.scenario(m, app, app["scene"][0])[0]
+        self.assertEqual(scenario["setup"], {
+            "window_width": 40,
+            "window_height": 88,
+            "dpi": 192,
+            "app_state": {"place": "home", "entries": [{"name": "fake.txt"}]},
+        })
+        self.assertEqual(scenario["steps"], [{"op": "take_screenshot"}])
+
+    def test_an_app_state_scene_cannot_hide_extra_steps_or_an_open_action(self):
+        text = SMALL.replace(
+            'alt = "A document on a phone."',
+            'alt = "A document on a phone."\napp_state = { place = "home" }\nsteps = [ { op = "wait", ms = 1 } ]',
+        )
+        with self.assertRaises(ss.DataError) as raised:
+            small(text)
+        self.assertIn("it has no other steps", str(raised.exception))
 
     def test_a_desktop_scene_is_at_1x_and_its_steps_settle(self):
         m = small()
