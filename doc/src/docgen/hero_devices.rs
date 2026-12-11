@@ -7,8 +7,8 @@
 //!
 //! The data is `[heroes]` and `[[hero]]` in `scripts/site_screens.toml`, compiled in: the size and the budgets, and for each
 //! product the alt text. [`check_against`] holds the folder against it. The manifest must agree with the data, every file
-//! must exist with the bytes and the pixel size the manifest says, no picture may be over its budget, and the six may not
-//! be over theirs.
+//! must exist with the bytes and the pixel size the manifest says, and no picture or the set as a
+//! whole may be over its budget.
 //!
 //! The file has [`SCALE`] times as many pixels as the page shows, so the picture stays sharp on a dense display.
 //! A page asks for the picture of its product with [`picture_html`]. A local build has no input folder, and the page then
@@ -32,8 +32,12 @@ pub const MANIFEST: &str = "heroes.json";
 /// The pixels of a file for each CSS px of the picture on the page.
 pub const SCALE: u32 = 2;
 
-/// The products that have a hero picture: the products of `doc/site_map.toml`.
-pub const PRODUCTS: [&str; 6] = ["workspace", "ui", "storage", "sdk", "ci", "pages"];
+/// The products that have a closing band, whether or not their top band has a picture.
+pub const CTA_PRODUCTS: [&str; 6] = ["workspace", "ui", "storage", "sdk", "ci", "pages"];
+
+/// The products whose top band has a composed desktop-and-phone picture.
+/// The other product pages show a release box, prices, a terminal or a diagram instead.
+pub const HERO_PICTURE_PRODUCTS: [&str; 2] = ["workspace", "storage"];
 
 /// One hero picture, as `heroes.json` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

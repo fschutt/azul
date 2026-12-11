@@ -1818,12 +1818,12 @@ steps = [
 ]
 
 # ---------------------------------------------------------------------------------------------------
-# The hero pictures: one for each product of the site. Each is composed from a desktop picture and a phone picture of a real app, and
-# stands in the top band of the page of the product. `scripts/site_screens.py heroes` makes them from the pictures of the run, and they
+# The composed pictures: top-band heroes for Workspace and Storage, plus pictures for feature blocks. Each is composed from a
+# desktop picture and a phone picture of a real app. `scripts/site_screens.py heroes` makes them from the pictures of the run, and they
 # land in site-screens/heroes/. The canvas is the size in pixels of the file. The page shows it at half that size, so it stays sharp on a
 # dense display. `desktop` and `phone` are a scene (`<slug>:<key>`) or, as `desktop_file` and `phone_file`, a file of the repository.
-# `alt` is one sentence that says what the picture shows. A product has one hero without a `name`. A picture besides it, for a block
-# further down the page, has a `name` that starts with the product and a dash: its file is `<name>.webp`.
+# `alt` is one sentence that says what the picture shows. A product with a top-band picture has one hero without a `name`. A picture
+# for a block further down a page has a `name` that starts with the product and a dash: its file is `<name>.webp`.
 [heroes]
 width = 1200
 height = 760
@@ -1838,34 +1838,10 @@ phone = "workspace:overview"
 alt = "AzWorkspace on a desktop and on a phone: the overview with the state of the servers, the domains and the mail, and the things to look at."
 
 [[hero]]
-product = "ui"
-desktop = "widgets:controls"
-phone = "widgets:controls"
-alt = "The widget showcase of the UI framework on a desktop and on a phone: text fields, a slider and a switch in the Flora theme."
-
-[[hero]]
 product = "storage"
 desktop_file = "doc/storage_pages/img/overview.webp"
 phone = "drive:drives"
 alt = "AzCtl on a desktop with the servers of a cluster and their state, and AzDrive on a phone with the drives it is connected to."
-
-[[hero]]
-product = "sdk"
-desktop = "drive:layouts"
-phone = "drive:home"
-alt = "AzDrive on a desktop and on a phone: a folder of files, kept in sync, with the preview of the chosen file."
-
-[[hero]]
-product = "ci"
-desktop = "workspace:runners"
-phone = "workspace:runners"
-alt = "AzWorkspace on a desktop and on a phone: the computers that build and test the programs, each with its state."
-
-[[hero]]
-product = "pages"
-desktop = "workspace:pages"
-phone = "workspace:pages"
-alt = "AzWorkspace on a desktop and on a phone: the pages of a company, each with how it is served and its live version."
 
 # The picture of the block "Runs, jobs and logs in AzCode" of /ci: the runs of a repository, the jobs of the latest run and the log of a job.
 [[hero]]

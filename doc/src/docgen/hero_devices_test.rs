@@ -65,12 +65,12 @@ fn problems_of(dir: &Path) -> String {
 }
 
 #[test]
-fn the_hero_data_of_the_repository_has_one_picture_for_each_product_of_the_site() {
+fn the_hero_data_of_the_repository_has_the_top_band_pictures_and_feature_pictures() {
     let (sizes, list) = data(site_screens::DATA_TOML).expect("scripts/site_screens.toml reads");
     // the hero of each product comes first, in the order of the products of the site; the pictures for a block further down follow
     let heroes: Vec<&str> = list.iter().filter(|h| h.name.is_none()).map(|h| h.product.as_str()).collect();
-    assert_eq!(heroes, PRODUCTS, "the heroes are in the order of the products of the site");
-    assert!(list.iter().take(PRODUCTS.len()).all(|h| h.name.is_none()), "the heroes of the products come before the other pictures");
+    assert_eq!(heroes, HERO_PICTURE_PRODUCTS, "the heroes are in the order of the products that use them");
+    assert!(list.iter().take(HERO_PICTURE_PRODUCTS.len()).all(|h| h.name.is_none()), "the heroes of the products come before the other pictures");
     for extra in list.iter().filter(|h| h.name.is_some()) {
         let name = extra.name().to_string();
         assert!(name.starts_with(&format!("{}-", extra.product)), "{name} starts with its product and a dash");
@@ -81,11 +81,11 @@ fn the_hero_data_of_the_repository_has_one_picture_for_each_product_of_the_site(
     unique.dedup();
     assert_eq!(unique.len(), names.len(), "a picture is listed twice: {names:?}");
     let map = SiteMap::embedded();
-    for product in PRODUCTS {
+    for product in HERO_PICTURE_PRODUCTS {
         assert!(map.product(product).is_some(), "{product} is no product of doc/site_map.toml");
     }
-    assert_eq!(map.products.len(), PRODUCTS.len(), "a product of the site has no hero picture");
-    // about 40 to 70 KB for a picture, 600 KB for the six, and the page shows the picture at half its pixels
+    assert_eq!(map.products.len(), CTA_PRODUCTS.len(), "the CTA list still covers every product of the site");
+    // about 40 to 70 KB for a picture; the page shows the picture at half its pixels
     assert_eq!((sizes.width, sizes.height), (1200, 760));
     assert_eq!(sizes.width % SCALE, 0);
     assert_eq!(sizes.height % SCALE, 0);
@@ -310,6 +310,8 @@ fn the_empty_panel_is_a_figure_of_the_class_of_the_picture_with_no_image_and_no_
 fn filled_pages(heroes: &[Hero]) -> Vec<(String, String)> {
     let map = SiteMap::embedded();
     let mut pages = crate::docgen::product_page::pages_for(&map, Some(heroes));
+    // The final /sdk page is built by storage_pages with its pricing box, not this placeholder page.
+    pages.retain(|(path, _)| path != "sdk");
     pages.push(("front".to_string(), include_str!("../../templates/azlin-index.template.html").to_string()));
     pages.push(("ui".to_string(), include_str!("../../templates/index.template.html").to_string()));
     pages
@@ -322,25 +324,33 @@ fn filled_pages(heroes: &[Hero]) -> Vec<(String, String)> {
 }
 
 #[test]
-fn a_build_without_pictures_has_the_empty_panel_in_the_top_band_of_every_page_and_with_pictures_none() {
+fn only_workspace_and_storage_have_a_picture_or_placeholder_in_the_top_band() {
     for (path, html) in filled_pages(&[]) {
-        assert_eq!(html.matches("hero-devices-empty").count(), 1, "{path}: one panel");
+        let expected = usize::from(matches!(path.as_str(), "front" | "storage"));
+        assert_eq!(html.matches("hero-devices-empty").count(), expected, "{path}: placeholder policy");
         assert!(!html.contains("hero-devices-img") && !html.contains(MARKER_START), "{path}");
-        let band_end = html.find("</section>").unwrap_or_else(|| panic!("{path}"));
-        assert!(html.find("hero-devices-empty").unwrap() < band_end, "{path}: the panel is in the top band");
+        if expected == 1 {
+            let band_end = html.find("</section>").unwrap_or_else(|| panic!("{path}"));
+            assert!(html.find("hero-devices-empty").unwrap() < band_end, "{path}: the panel is in the top band");
+        }
     }
-    let all: Vec<Hero> = PRODUCTS.iter().map(|p| hero(p)).collect();
+    // The marker/fill machinery itself can still fill any product marker. The page builders decide
+    // which pages emit one; /ci and /pages now emit their terminal/diagram instead, and /ui none.
+    let all: Vec<Hero> = CTA_PRODUCTS.iter().map(|p| hero(p)).collect();
     for (path, html) in filled_pages(&all) {
-        assert!(!html.contains("hero-devices-empty"), "{path}: the picture takes the place of the panel");
-        assert_eq!(html.matches("class=\"hero-devices-img\"").count(), 1, "{path}: one picture");
-        let band_end = html.find("</section>").unwrap();
-        assert!(html.find("hero-devices-img").unwrap() < band_end, "{path}: the picture is in the top band");
+        let expected = usize::from(matches!(path.as_str(), "front" | "storage"));
+        assert!(!html.contains("hero-devices-empty"), "{path}: no placeholder in a build with pictures");
+        assert_eq!(html.matches("class=\"hero-devices-img\"").count(), expected, "{path}: picture policy");
+        if expected == 1 {
+            let band_end = html.find("</section>").unwrap();
+            assert!(html.find("hero-devices-img").unwrap() < band_end, "{path}: the picture is in the top band");
+        }
     }
 }
 
 #[test]
 fn publishing_copies_the_pictures_to_the_heroes_folder_of_the_site() {
-    // the data of the repository is six products: a folder of six pictures that fit it
+    // a folder with the two top-band heroes and the picture of the CI feature block
     let (sizes, list) = data(site_screens::DATA_TOML).unwrap();
     let project = tempfile::tempdir().unwrap();
     let dir = input_dir(project.path());
@@ -368,7 +378,7 @@ fn publishing_copies_the_pictures_to_the_heroes_folder_of_the_site() {
     let heroes = load_for_pages(project.path(), true).unwrap();
     assert_eq!(heroes.len(), list.len());
     assert!(heroes.iter().any(|h| h.name == "ci-runs" && h.product == "ci"), "the picture of the block of /ci");
-    // the six together are in the budget of the data
+    // all the pictures together are in the budget of the data
     assert!(heroes.iter().map(|h| h.bytes).sum::<u64>() <= sizes.total_bytes);
 }
 

@@ -63,8 +63,8 @@ pub fn validate(text: &str) -> Vec<String> {
     let mut seen: Vec<&str> = Vec::new();
     for line in &lines {
         let at = format!("the closing line of `{}`", line.product);
-        if !super::hero_devices::PRODUCTS.contains(&line.product.as_str()) {
-            problems.push(format!("{at}: the product is one of {}", super::hero_devices::PRODUCTS.join(", ")));
+        if !super::hero_devices::CTA_PRODUCTS.contains(&line.product.as_str()) {
+            problems.push(format!("{at}: the product is one of {}", super::hero_devices::CTA_PRODUCTS.join(", ")));
         }
         if seen.contains(&line.product.as_str()) {
             problems.push(format!("{at} is given twice"));

@@ -27,7 +27,7 @@ A `[[app.hero_scene]]` is a scene for a hero picture only. It is run like a scen
 the pages of the app do not change. It may be on a platform the app does not show. Its id is hero-<platform>-<key>.
 A `[[hero]]` names the product, the alt text and the two scenes (`desktop` and `phone`, each `<slug>:<key>`) or files of the
 repository (`desktop_file`, `phone_file`) that the picture of the product is composed from. `[heroes]` holds its size and budgets.
-A product has one hero without a `name`. A picture for a block further down its page has a `name` that starts with the product and a dash.
+A product with a top-band hero has one entry without a `name`. A picture for a block further down a page has a `name` that starts with the product and a dash.
 
 Options of scenarios, run, pack and check:
     --only <scenes>    only these scenes. A comma separated list of <slug>, <slug>/<platform> or <slug>/<id>,
@@ -101,8 +101,10 @@ SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open"
 APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
 # The name of a binary of a package: `bin` of an app.
 BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
-# The products of the site that have a hero picture (doc/site_map.toml), the keys of a [[hero]] and of [heroes].
-HERO_PRODUCTS = ("workspace", "ui", "storage", "sdk", "ci", "pages")
+# The products whose top band has a composed hero picture. Other named pictures may illustrate a
+# feature block of these products (currently ci-runs), without putting a hero on that product page.
+HERO_PRODUCTS = ("workspace", "storage")
+HERO_BLOCK_PRODUCTS = ("ci",)
 HERO_KEYS = {"product", "name", "alt", "desktop", "phone", "desktop_file", "phone_file"}
 HEROES_KEYS = {"width", "height", "max_bytes", "total_bytes"}
 # The most words of the alt text of a hero picture: one sentence.
@@ -313,8 +315,8 @@ def hero_scene_of(m, slug, platform, key):
 
 
 def check_heroes_data(raw):
-    """The problems of the `[heroes]` table and the `[[hero]]` list: one hero for each product of the site, and each of its two
-    pictures a scene (`<slug>:<key>`) or a file of the repository."""
+    """The problems of the `[heroes]` table and the `[[hero]]` list: one top-band hero for each
+    product in HERO_PRODUCTS, and each picture's two sides a scene (`<slug>:<key>`) or a file."""
     if "heroes" not in raw and "hero" not in raw:
         return []
     errors = []
@@ -334,8 +336,8 @@ def check_heroes_data(raw):
         at = "hero %s" % name
         for key in sorted(set(hero) - HERO_KEYS):
             errors.append("%s has the unknown key %s" % (at, key))
-        if product not in HERO_PRODUCTS:
-            errors.append("%s: the product is one of %s" % (at, ", ".join(HERO_PRODUCTS)))
+        if product not in HERO_PRODUCTS + HERO_BLOCK_PRODUCTS:
+            errors.append("%s: the product is one of %s" % (at, ", ".join(HERO_PRODUCTS + HERO_BLOCK_PRODUCTS)))
         if "name" in hero and not (isinstance(name, str) and SLUG.match(name) and name.startswith("%s-" % product)):
             errors.append("%s: the name of a picture besides the hero of a product starts with the product and a dash" % at)
         if name in seen:

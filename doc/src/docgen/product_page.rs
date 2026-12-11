@@ -633,7 +633,7 @@ pub fn hero_media_block_html(media: &str) -> String {
     format!("<section class=\"pf-hero-media\">\n<div class=\"container\">\n{media}</div>\n</section>\n")
 }
 
-/// The terminal panel of a page, for the block under the top band.
+/// The terminal panel of a page, for the right column of the top band.
 fn hero_terminal_html(title: Option<&str>, lines: &[String]) -> String {
     if lines.is_empty() {
         return String::new();
@@ -653,8 +653,8 @@ pub fn sharedot_hero_svg() -> String {
     super::sharedot_hero::svg()
 }
 
-/// The diagram of a page, for the block under the top band. It stands on a panel in the color of the band: its words and lines are
-/// in the ink of the band.
+/// The diagram of a page, for the right column of the top band. Its words and lines are in the
+/// ink of the band; the landing stylesheet removes the panel used by tool-page previews.
 pub fn hero_diagram_html(kind: Option<&str>) -> String {
     match kind {
         Some("sharedot_mesh") => format!(
@@ -693,7 +693,8 @@ pub fn page_html_with_hero(
 }
 
 /// [`page_html_with_hero`] with an optional named hero architecture diagram and an optional
-/// headline, which is the title in the band in place of the name of the product.
+/// headline. A terminal or diagram is the band's right-column media; otherwise the page emits
+/// its product-picture marker.
 #[allow(clippy::too_many_arguments)]
 pub fn page_html_with_hero_media(
     product: &Product,
@@ -706,25 +707,28 @@ pub fn page_html_with_hero_media(
     headline: Option<&str>,
 ) -> String {
     let blocks = editorial_sections_html(features);
-    // The picture of the product stands in the band. What the band held before (a terminal session, a diagram) is the first block under it.
-    let under_the_band = hero_media_block_html(&if !hero_terminal.is_empty() {
+    // A terminal or architecture diagram is the right column of the band itself. Only a page
+    // without either one asks for a composed product picture.
+    let hero_media = if !hero_terminal.is_empty() {
         hero_terminal_html(hero_title, hero_terminal)
-    } else {
+    } else if hero_diagram.is_some() {
         hero_diagram_html(hero_diagram)
-    });
+    } else {
+        hero_picture_slot(&product.id)
+    };
     let script = if !hero_terminal.is_empty() || features.iter().any(|f| !f.terminal.is_empty()) {
         example_block::commands_script_html()
     } else {
         String::new()
     };
     let main = format!(
-        "{}{under_the_band}{blocks}{script}{closing}",
+        "{}{blocks}{script}{closing}",
         top_html_with_media(
             heading_of(&product.name, headline),
             intro,
             &buttons_html(buttons),
             "",
-            &hero_picture_slot(&product.id)
+            &hero_media
         ),
         closing = closing_band_slot(&product.id)
     );
@@ -798,6 +802,7 @@ pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, ext
     let landing = if main.contains("class=\"ui-example-grid")
         || main.contains("class=\"code-panel\"")
         || main.contains("class=\"feature-section\"")
+        || main.contains("class=\"pf-media-diagram\"")
     {
         LANDING_CSS_LINK
     } else {

@@ -2,7 +2,7 @@ use super::*;
 
 use std::fs;
 
-use crate::docgen::hero_devices::{self, Hero, PRODUCTS};
+use crate::docgen::hero_devices::{self, Hero, CTA_PRODUCTS};
 
 /// A finished page: the top band with two buttons and a text link, a block, the closing marker and the footer.
 fn page(product: &str) -> String {
@@ -23,7 +23,7 @@ fn page(product: &str) -> String {
 #[test]
 fn the_file_of_the_repository_has_one_short_line_for_each_product_but_the_ui_framework_which_has_the_buttons_only() {
     assert_eq!(validate(CONTENT), Vec::<String>::new());
-    for product in PRODUCTS {
+    for product in CTA_PRODUCTS {
         assert!(line_of(product).is_some(), "{product} has no entry");
         if product == "ui" {
             assert_eq!(title_of(product), None, "the owner took the line of the UI Framework away");
@@ -33,7 +33,7 @@ fn the_file_of_the_repository_has_one_short_line_for_each_product_but_the_ui_fra
         let words = title.split_whitespace().count();
         assert!((1..=TITLE_WORDS_MAX).contains(&words), "{product}: {words} words");
     }
-    assert_eq!(parse(CONTENT).unwrap().len(), PRODUCTS.len(), "a line of a product that is not on the site");
+    assert_eq!(parse(CONTENT).unwrap().len(), CTA_PRODUCTS.len(), "a line of a product that is not on the site");
     assert!(line_of("nothing").is_none() && title_of("nothing").is_none());
     assert!(!CONTENT.contains("first window"), "the line is gone from the file");
 }
@@ -168,7 +168,7 @@ fn the_marker_names_the_product() {
 }
 
 fn heroes() -> Vec<Hero> {
-    PRODUCTS
+    CTA_PRODUCTS
         .iter()
         .map(|p| Hero {
             product: p.to_string(),
@@ -297,7 +297,7 @@ fn the_css_has_the_rules_of_the_picture_and_it_stays_on_a_phone() {
         assert!(!hidden.contains("display: none"), "the picture is hidden: {hidden}");
     }
     let ui = include_str!("../../templates/ui-landing.css");
-    assert!(ui.contains(".ui-hero-side .hero-devices {"), "/ui puts the picture in the right column");
+    assert!(!ui.contains(".ui-hero-side .hero-devices"), "/ui has no product picture beside its release box");
 }
 
 /// The page has the marker of the closing band once, at the end of its main part: after the blocks, before `</main>` and the footer.
@@ -343,11 +343,12 @@ fn the_two_templates_that_are_no_product_pages_carry_the_markers_of_their_produc
     assert!(front.find(&marker("workspace")).unwrap() < front.find("</main>").unwrap());
     assert!(front.find(&hero_devices::marker("workspace")).unwrap() < front.find("</section>").unwrap(), "the picture is in the top band");
     let ui = include_str!("../../templates/index.template.html");
-    assert!(ui.contains(&hero_devices::marker("ui")) && ui.contains(&marker("ui")));
+    assert!(!ui.contains(&hero_devices::marker("ui")) && ui.contains(&marker("ui")));
     assert!(ui.find(&marker("ui")).unwrap() < ui.find("</main>").unwrap());
     let hero_end = ui.find("</section>").unwrap();
-    assert!(ui.find(&hero_devices::marker("ui")).unwrap() < hero_end, "the picture is in the top band of /ui");
-    assert!(ui.find("ui-hero-side").unwrap() < ui.find(&hero_devices::marker("ui")).unwrap(), "the picture of /ui is in its right column");
+    let release = ui.find("id=\"latestrelease\"").expect("the release box is the hero media of /ui");
+    assert!(release < hero_end, "the release box is in the top band of /ui");
+    assert!(ui.find("ui-hero-side").unwrap() < release, "the release box of /ui is in its right column");
 }
 
 #[test]

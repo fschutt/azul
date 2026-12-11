@@ -61,9 +61,7 @@ body.ui-landing {
        card down to match it optically */
     padding-top: 10px;
 }
-/* The picture of the page (a desktop window and a phone) stands over the release card. */
 .ui-hero-side { flex-direction: column; align-items: center; gap: 24px; }
-.ui-hero-side .hero-devices { margin: 0; width: 100%; max-width: 520px; }
 /* The foam retired with the band; the tiled figure is the decoration. */
 .ui-hero-foam { display: none; }
 #latestrelease {
@@ -408,6 +406,24 @@ body.ui-landing {
 /* ---- Footer ---- */
 .ui-footer a { color: var(--color-accent); }
 
+/* ---- Product-band media: the azci terminal and the ShareDot mesh ----
+   These are the right column of the band, not a separate section below it. */
+.hero .pf-media-terminal,
+.hero .pf-media-diagram {
+    order: 2;
+    justify-self: end;
+    width: 100%;
+    max-width: 600px;
+}
+.hero .pf-media-title { color: var(--fl-band-soft); }
+.hero .pf-media-diagram {
+    box-sizing: border-box;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+}
+.feature-image-pair { width: 100%; }
+
 /* ---- Responsive ---- */
 @media (max-width: 1024px) {
     .ui-example-grid {
@@ -432,6 +448,8 @@ body.ui-landing {
 }
 @media (max-width: 768px) {
     .ui-hero { padding: 104px 0 70px; }
+    .hero .pf-media-terminal,
+    .hero .pf-media-diagram { justify-self: center; max-width: 600px; }
     .feature-section { padding: 56px 0; }
     .feature-section .description { font-size: 16px; margin-bottom: 32px; }
     .ui-builder { padding: 56px 0; }

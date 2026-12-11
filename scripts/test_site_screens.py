@@ -1048,7 +1048,7 @@ class SceneOrder(unittest.TestCase):
         ss.load()
 
 
-# The heroes of the tests: two products of the data (the data of the repository has six), over the one app of SMALL.
+# The heroes of the tests: two products of the data, over the one app of SMALL.
 HEROES = SMALL + """
     [[app.hero_scene]]
     platform = "mobile"
@@ -1080,10 +1080,10 @@ def heroes_data(text=HEROES):
 
 
 class HeroData(unittest.TestCase):
-    def test_the_data_of_the_repository_has_one_hero_for_each_product_of_the_site_and_the_picture_of_ci_runs(self):
+    def test_the_data_of_the_repository_has_the_top_band_heroes_and_the_picture_of_ci_runs(self):
         m = ss.load()
-        # the six heroes of the products come first, in the order of the site; the pictures for a block further down follow
-        self.assertEqual([ss.hero_name(h) for h in m["hero"]], ["workspace", "ui", "storage", "sdk", "ci", "pages", "ci-runs"])
+        # the top-band heroes come first; the picture for a block further down follows
+        self.assertEqual([ss.hero_name(h) for h in m["hero"]], ["workspace", "storage", "ci-runs"])
         self.assertEqual([h["product"] for h in m["hero"] if "name" not in h], list(ss.HERO_PRODUCTS))
         self.assertEqual([h["product"] for h in m["hero"] if "name" in h], ["ci"])
         self.assertEqual(ss.check_data(m), [])
@@ -1093,11 +1093,11 @@ class HeroData(unittest.TestCase):
 
     def test_the_sizes_and_budgets_of_the_heroes_of_the_repository(self):
         spec = ss.load()["heroes"]
-        # about 40 to 70 KB for one picture, 600 KB for the six; the page shows the picture at half its pixels
+        # about 40 to 70 KB for one picture; the page shows the picture at half its pixels
         self.assertEqual((spec["width"], spec["height"]), (1200, 760))
         self.assertLessEqual(spec["max_bytes"], 70000)
         self.assertLessEqual(spec["total_bytes"], 600000)
-        self.assertLessEqual(spec["max_bytes"] * 6, spec["total_bytes"] + 6 * 70000 - 6 * spec["max_bytes"])
+        self.assertLessEqual(spec["max_bytes"] * 3, spec["total_bytes"] + 3 * 70000 - 3 * spec["max_bytes"])
 
     def test_every_scene_of_a_hero_exists_and_is_on_the_platform_of_its_side(self):
         m = ss.load()
@@ -1159,7 +1159,7 @@ class HeroData(unittest.TestCase):
     def test_the_scenes_of_the_heroes_of_the_repository_run_in_the_apps_the_job_builds(self):
         m = ss.load()
         slugs = {slug for slug, _ in ss.hero_scene_ids(m)}
-        self.assertEqual(slugs, {"workspace", "widgets", "drive", "forge"})
+        self.assertEqual(slugs, {"workspace", "drive", "forge"})
 
     def test_a_hero_scene_needs_a_name_and_a_key_but_no_alt_text(self):
         with self.assertRaises(ss.DataError) as raised:
@@ -1388,7 +1388,7 @@ class HeroLayout(unittest.TestCase):
     def test_a_product_moves_the_two_a_little_and_the_same_way_every_time(self):
         first = [self.boxes(p) for p in ss.HERO_PRODUCTS]
         self.assertEqual(first, [self.boxes(p) for p in ss.HERO_PRODUCTS])
-        self.assertGreater(len(set(first)), 3)
+        self.assertGreater(len(set(first)), 1)
         limit = round(self.CANVAS[0] * ss.HERO_JITTER)
         base = ss.hero_layout("none", self.CANVAS, (1280, 800), (412, 891))
         for p in ss.HERO_PRODUCTS:
