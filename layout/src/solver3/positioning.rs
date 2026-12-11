@@ -2017,10 +2017,11 @@ fn relative_offset_of<T: ParsedFontTrait>(
             // Get parent's writing mode to correctly calculate its inner (content) size.
             let parent_wm = parent_node
                 .dom_node_id
-                .map_or_default(|pid| {
+                .map(|pid| {
                     let ps = &ctx.styled_dom.styled_nodes.as_container()[pid].styled_node_state;
                     get_writing_mode(ctx.styled_dom, pid, ps).unwrap_or_default()
-                });
+                })
+                .unwrap_or_default();
             let parent_used_size = parent_node.used_size.unwrap_or_default();
             parent_node
                 .box_props
@@ -2327,27 +2328,6 @@ impl StickyConstraint {
     }
 }
 
-impl StickyConstraint {
-    /// The translation a scroll since the layout pass puts on the box: from where the pass placed
-    /// it ([`Self::baked`]) to where it sticks with its scroller at `offset`. The identity while
-    /// the scroller stands where the pass found it.
-    ///
-    /// The ONE definition of the value of the sticky channel of the GPU value cache. The channel is
-    /// written from it per frame (`GpuStateManager::refresh_scroll_driven_transforms`) and the
-    /// display list of a layout pass is built from it with the offsets of that pass, because the
-    /// channel still holds the value of the pass before when the list is built. The two lists a
-    /// patch is compared with then carry the same value.
-    #[must_use]
-    pub fn transform_at(&self, offset: LogicalPosition) -> azul_core::transform::ComputedTransform3D {
-        let now = self.shift_at(offset);
-        azul_core::transform::ComputedTransform3D::new_translation(
-            now.x - self.baked.x,
-            now.y - self.baked.y,
-            0.0,
-        )
-    }
-}
-
 /// Adjusts positions of sticky-positioned elements based on scroll offset.
 ///
 /// Sticky positioning works like relative positioning, but the element's position
@@ -2464,10 +2444,11 @@ fn shift_if_sticky<T: ParsedFontTrait>(
             let parent_size = parent_node.used_size.unwrap_or_default();
             let parent_wm = parent_node
                 .dom_node_id
-                .map_or_default(|pid| {
+                .map(|pid| {
                     let ps = &ctx.styled_dom.styled_nodes.as_container()[pid].styled_node_state;
                     get_writing_mode(ctx.styled_dom, pid, ps).unwrap_or_default()
-                });
+                })
+                .unwrap_or_default();
             let pbp = parent_node.box_props.unpack();
             let content_size = pbp.inner_size(parent_size, parent_wm);
             let content_origin = LogicalPosition::new(

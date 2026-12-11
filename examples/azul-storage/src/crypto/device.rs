@@ -4,12 +4,10 @@
 //! Keyring entries (one per drive, next to the drive's session at
 //! [`crate::config::keyring_key`]):
 //! - [`drive_key_entry`] `azul-storage/drive-key/<drive>`: the drive key;
-//! - [`member_key_entry`] `azul-storage/member-key/<drive>`: this device's member key for the
-//!   drive. There is one per drive, so a device's key links no two drives. It is a suite 3 key
-//!   ([`MemberKey`]); the bytes start with the suite's id. Until the device has rewrapped, the
-//!   X25519 key of before follows. An entry of 32 bytes is that old key alone. The entry also
-//!   keeps the member's id and the id of the drive key this device holds (its pin). Before the
-//!   device held one, the pin is the id a claim code named;
+//! - [`member_key_entry`] `azul-storage/member-key/<drive>`: this device's X25519 member secret
+//!   for the drive (one per drive, so two drives cannot be linked by a device's key), with the
+//!   id of the drive key this device holds (its pin) or, before it held one, the id a claim
+//!   code named;
 //! - [`planned_key_entry`] `azul-storage/drive-key-planned/<drive>`: a drive key made before
 //!   its drive existed, which [`setup_new_drive`] takes.
 //!
@@ -19,10 +17,7 @@
 //!   the recovery sheet; it is never stored), the recovery wrap and this device's member wrap
 //!   in the bucket, the keys in the keyring.
 //! - [`unlock`]: the drive key from the keyring, else from this device's member wrap in the
-//!   bucket (opened with its member secret); `None` when this device has no wrap. A wrap of
-//!   file version 1 is rewrapped once the device holds the key ([`unlock_reporting`]). The new
-//!   wrap is sealed to a suite 3 key of the device, under the same member id. It is read back
-//!   and opened. Only then is the X25519 key dropped from the keyring.
+//!   bucket (opened with its member secret); `None` when this device has no wrap.
 //!
 //! Anyone in control of the storage can seal a drive key of their own to a member's public key
 //! and put it in that member's key file. So a device keeps the id of the drive key it first
@@ -34,10 +29,9 @@
 //! key is checked against something the server did not hand out.
 //! - [`enroll`]: this device's member wrap, made from a drive key it holds.
 //! - [`seal_invite`] / [`adopt_invite`]: a second device gets the drive key through its join
-//!   code. The inviting device seals the drive key to a one-time key
-//!   (`.azlin/keys/invite-<id>.key`). The secret of that key is 32 bytes and rides in the join
-//!   code. The suite 3 key pair those bytes name is the one-time key. The joining device
-//!   opens the wrap, enrols itself and deletes the invite wrap, so the code opens the key once.
+//!   code. The inviting device seals the drive key to a one-time X25519 key
+//!   (`.azlin/keys/invite-<id>.key`) whose secret rides in the join code; the joining device
+//!   opens it, enrols itself and deletes the invite wrap, so the code opens the key once.
 //! - [`recover`]: the recovery code opens the recovery wrap; this device is enrolled.
 //!
 //! The record of the members is the drive index's policy (`.azlin/policy.toml` and
@@ -59,10 +53,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    from_hex, hex_array,
+    hex_array,
     keys::{
         load_member_wrap, load_member_wraps, load_recovery_wrap, member_key_file,
-        store_member_wrap, store_recovery_wrap, MemberKey, MemberSecret, MemberWrap, RecoveryCode,
+        store_member_wrap, store_recovery_wrap, MemberSecret, MemberWrap, RecoveryCode,
         RecoveryKdf, RecoveryWrap, INVITE_PREFIX, KEYS_PREFIX, RECOVERY_KEY_FILE,
     },
     keystate::{self, Keeps, KeyringFacts, Op, Read, Way},
@@ -464,10 +458,6 @@ struct StoredKey {
     /// device has not held the key yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     committed: Option<String>,
-    /// A member key's member id: the name of its key file in the bucket. A device made before suite 3
-    /// keeps the id it had, whatever its new key's id is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    member: Option<String>,
 }
 
 impl Drop for StoredKey {
@@ -476,18 +466,17 @@ impl Drop for StoredKey {
     }
 }
 
-/// A key entry read: the key's bytes, and a member key's pin, commitment and member id.
+/// A key entry read: the key's bytes, and a member key's pin and commitment.
 struct Entry {
-    bytes: Zeroizing<Vec<u8>>,
+    bytes: Zeroizing<[u8; KEY_LEN]>,
     drive_key_id: Option<KeyId>,
     committed: Option<KeyId>,
-    member: Option<String>,
 }
 
 /// This device's member key for a drive and what it knows of the drive's key: the id of the
 /// key it holds (its pin), else the id a claim code named.
 struct Member {
-    secret: MemberKey,
+    secret: MemberSecret,
     pin: Option<KeyId>,
     committed: Option<KeyId>,
 }
@@ -604,17 +593,16 @@ fn store_key(
     kind: &str,
     bytes: &[u8; KEY_LEN],
 ) -> Result<(), DriveError> {
-    store_entry(keyring, entry, kind, bytes, None, None, None)
+    store_entry(keyring, entry, kind, bytes, None, None)
 }
 
 fn store_entry(
     keyring: &dyn KeyringStore,
     entry: &str,
     kind: &str,
-    bytes: &[u8],
+    bytes: &[u8; KEY_LEN],
     drive_key_id: Option<&KeyId>,
     committed: Option<&KeyId>,
-    member: Option<&str>,
 ) -> Result<(), DriveError> {
     // Key material goes into a keyring that keeps it from the other programs of this user, or
     // into a plain file the user said may hold it (AZ-K7): the one place a key is written.
@@ -627,7 +615,6 @@ fn store_entry(
             key: to_hex(bytes),
             drive_key_id: drive_key_id.map(KeyId::to_hex),
             committed: committed.map(KeyId::to_hex),
-            member: member.map(str::to_string),
         })
         .map_err(|_| DriveError::Io(format!("the key {entry} could not be written down")))?,
     );
@@ -642,14 +629,7 @@ fn load_key(
     entry: &str,
     kind: &str,
 ) -> Result<Option<Zeroizing<[u8; KEY_LEN]>>, DriveError> {
-    let Some(stored) = load_entry(keyring, entry, kind)? else {
-        return Ok(None);
-    };
-    // A key of this kind is exactly 32 bytes (a member key is read by `load_member`).
-    let bytes: [u8; KEY_LEN] = stored.bytes.as_slice().try_into().map_err(|_| {
-        DriveError::InvalidConfig(format!("the keyring entry {entry} holds a damaged key"))
-    })?;
-    Ok(Some(Zeroizing::new(bytes)))
+    Ok(load_entry(keyring, entry, kind)?.map(|stored| stored.bytes))
 }
 
 /// The keyring entry `entry` when it holds a key of `kind`.
@@ -674,7 +654,7 @@ fn load_entry(
             stored.kind
         )));
     }
-    let bytes = from_hex(&hex).map(Zeroizing::new).ok_or_else(|| {
+    let bytes = hex_array::<KEY_LEN>(&hex).ok_or_else(|| {
         DriveError::InvalidConfig(format!("the keyring entry {entry} holds a damaged key"))
     })?;
     // A damaged id is refused, never read as no pin: that would trust the next wrap.
@@ -689,30 +669,20 @@ fn load_entry(
         .transpose()
     };
     Ok(Some(Entry {
-        bytes,
+        bytes: Zeroizing::new(bytes),
         drive_key_id: id(std::mem::take(&mut stored.drive_key_id))?,
         committed: id(std::mem::take(&mut stored.committed))?,
-        member: std::mem::take(&mut stored.member),
     }))
 }
 
 fn load_member(keyring: &dyn KeyringStore, drive: &str) -> Result<Option<Member>, DriveError> {
-    let entry = member_key_entry(drive);
-    let Some(stored) = load_entry(keyring, &entry, KIND_MEMBER_KEY)? else {
-        return Ok(None);
-    };
-    // The reason is passed on for a suite this build does not know, never for a key's bytes.
-    let secret = MemberKey::from_bytes(&stored.bytes, stored.member.as_deref()).map_err(|e| match e {
-        CryptoError::Unsupported(why) => DriveError::Unsupported(format!(
-            "the keyring entry {entry} holds a member key this build does not read: {why}"
-        )),
-        _ => DriveError::InvalidConfig(format!("the keyring entry {entry} holds a damaged key")),
-    })?;
-    Ok(Some(Member {
-        secret,
-        pin: stored.drive_key_id,
-        committed: stored.committed,
-    }))
+    Ok(
+        load_entry(keyring, &member_key_entry(drive), KIND_MEMBER_KEY)?.map(|stored| Member {
+            secret: MemberSecret::from_bytes(*stored.bytes),
+            pin: stored.drive_key_id,
+            committed: stored.committed,
+        }),
+    )
 }
 
 fn store_member(keyring: &dyn KeyringStore, drive: &str, member: &Member) -> Result<(), DriveError> {
@@ -723,7 +693,6 @@ fn store_member(keyring: &dyn KeyringStore, drive: &str, member: &Member) -> Res
         &member.secret.to_bytes(),
         member.pin.as_ref(),
         member.committed.as_ref(),
-        Some(member.secret.id()),
     )
 }
 
@@ -817,7 +786,7 @@ pub fn load_drive_key(
 pub fn load_member_secret(
     keyring: &dyn KeyringStore,
     drive: &str,
-) -> Result<Option<MemberKey>, DriveError> {
+) -> Result<Option<MemberSecret>, DriveError> {
     Ok(load_member(keyring, drive)?.map(|member| member.secret))
 }
 
@@ -835,70 +804,25 @@ fn changing<T>(
 
 /// This device's member secret for the drive: the keyring's, else a new one, kept there
 /// before it is used. The entry is held while it is made, so two enrolments at once share it.
-pub fn member_secret(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberKey, DriveError> {
+pub fn member_secret(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberSecret, DriveError> {
     changing(keyring, &member_key_entry(drive), || {
         member_secret_held(keyring, drive)
     })
 }
 
 /// [`member_secret`] by a caller that holds the member key's entry already.
-fn member_secret_held(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberKey, DriveError> {
+fn member_secret_held(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberSecret, DriveError> {
     if let Some(secret) = load_member_secret(keyring, drive)? {
         return Ok(secret);
     }
-    let secret = MemberKey::generate().map_err(|e| e.for_key(drive))?;
-    store_entry(
+    let secret = MemberSecret::generate().map_err(|e| e.for_key(drive))?;
+    store_key(
         keyring,
         &member_key_entry(drive),
         KIND_MEMBER_KEY,
         &secret.to_bytes(),
-        None,
-        None,
-        Some(secret.id()),
     )?;
     Ok(secret)
-}
-
-/// This device's member key, with a suite 3 part. The keyring's key is used when it has one.
-/// Otherwise the key of before gets a suite 3 key now. It is kept in the keyring before anything is
-/// sealed to it, and the pin and the member id stay. The entry is held while it is made.
-fn strong_member_key(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberKey, DriveError> {
-    changing(keyring, &member_key_entry(drive), || {
-        let key = member_secret_held(keyring, drive)?;
-        if key.has_strong_key() {
-            return Ok(key);
-        }
-        let key = key.with_strong_key().map_err(|e| e.for_key(drive))?;
-        let Some(mut member) = load_member(keyring, drive)? else {
-            return Err(DriveError::Io(format!(
-                "the keyring did not keep the member key of {drive}"
-            )));
-        };
-        member.secret = key;
-        store_member(keyring, drive, &member)?;
-        Ok(member.secret)
-    })
-}
-
-/// Drops the X25519 key of before from this device's member key. Its wrap in the bucket is of file
-/// version 2 and was opened with the suite 3 key, so nothing needs the old key any more. A key that
-/// has no old part is left as it is.
-fn retire_legacy_key(keyring: &dyn KeyringStore, drive: &str) -> Result<(), DriveError> {
-    changing(keyring, &member_key_entry(drive), || {
-        let Some(mut member) = load_member(keyring, drive)? else {
-            return Ok(());
-        };
-        if !member.secret.has_legacy_key() {
-            return Ok(());
-        }
-        if !member.secret.has_strong_key() {
-            return Err(DriveError::Io(format!(
-                "the member key of {drive} has no suite 3 key to keep in the old key's place"
-            )));
-        }
-        member.secret = member.secret.without_legacy_key();
-        store_member(keyring, drive, &member)
-    })
 }
 
 /// Every keyring entry a drive has on this device ([`KeyEntry::ALL`]): its session and drive
@@ -1347,16 +1271,9 @@ pub fn setup_pending(keyring: &dyn KeyringStore, drive: &str) -> Result<bool, Dr
 /// keyring. This device holds the key from now on: it is pinned first, so whatever stops the
 /// rest, no wrap of another key is taken afterwards. Returns this device's member id.
 ///
-/// The wrap is of file version 2 (suite 3). A device with the X25519 key of before gets a suite 3
-/// key first, kept in the keyring. It keeps its member id, so the policy, the roles and the grants
-/// that name it stay. The wrap of file version 1 is replaced in place. The new file is read back
-/// from the bucket and opened with the new key before the X25519 key leaves the keyring. A failure
-/// in between leaves the device able to open what the bucket holds.
-///
-/// `permit` is the permit of the flow that enrols the device: a setup's last step (`Setup`), a
-/// recovery or a join (`Recover`), a rotation's re-enrolment (`Rotate`) or `Enroll` itself. No
-/// other permit works. A function that writes the member wrap and the keyring's drive key is
-/// reached with the ask that said it may.
+/// `permit` is the permit of the flow that enrols the device: a setup's last step (`Setup`), a recovery or
+/// a join (`Recover`), a rotation's re-enrolment (`Rotate`) or `Enroll` itself - and no other: a function
+/// that writes the member wrap and the keyring's drive key is reached with the ask that said it may.
 ///
 /// # Errors
 ///
@@ -1369,9 +1286,9 @@ pub fn enroll(
     drive_key: &DriveKey,
 ) -> Result<String, DriveError> {
     permit.allows_one_of(&[Op::Setup, Op::Recover, Op::Rotate, Op::Enroll], drive)?;
-    let secret = strong_member_key(keyring, drive)?;
+    let secret = member_secret(keyring, drive)?;
     pin(keyring, drive, &drive_key.id())?;
-    let member = secret.id().to_string();
+    let member = secret.public().id();
     let wrap = MemberWrap::seal(drive_key, drive, &member, &secret.public())
         .map_err(|e| e.for_key(drive))?;
     // The record first (the index's policy), then the key file this device opens while it
@@ -1383,35 +1300,7 @@ pub fn enroll(
     record_members(bucket, drive_key, &[change])?;
     store_member_wrap(bucket, &wrap)?;
     store_drive_key(keyring, drive, drive_key)?;
-    if secret.has_legacy_key() {
-        // Make before break: the file is read back and opened with the new key, then the old key goes.
-        let written = load_member_wrap(bucket, &member)?;
-        let file = member_key_file(&member).map_err(|e| e.for_key(drive))?;
-        let opened = written.open(drive, &secret).map_err(|e| e.for_key(&file))?;
-        if written.version() != 2 || opened != *drive_key {
-            return Err(refused(
-                drive,
-                format!("{file} was not rewrapped: it does not hold the drive key under suite 3"),
-            ));
-        }
-        retire_legacy_key(keyring, drive)?;
-    }
     Ok(member)
-}
-
-/// What [`unlock_reporting`] did.
-#[derive(Debug)]
-#[must_use]
-pub struct Unlocked {
-    /// The drive key; `None` as [`unlock`] says it.
-    pub key: Option<DriveKey>,
-    /// Whether this unlock rewrapped the device's member wrap. It was of file version 1 and is now
-    /// of version 2, sealed to a suite 3 key of the device.
-    pub rewrapped: bool,
-    /// `Some`: the member wrap is still of file version 1, because the rewrap failed. The bucket
-    /// could not be reached or written, or a key change of this device is not over. The device
-    /// holds its key and works. The rewrap is tried again at the next unlock.
-    pub rewrap_failed: Option<DriveError>,
 }
 
 /// The drive key on this device: the keyring's, else the one this device's member wrap in the
@@ -1420,49 +1309,7 @@ pub struct Unlocked {
 /// whether its wrap holds the drive's key: it needs an invite ([`adopt_invite`]) or the
 /// recovery code ([`recover`]). `KeyRefused` for a wrap of another key than the one this
 /// device holds.
-///
-/// A member wrap of file version 1 is rewrapped once, as soon as the device holds the key
-/// ([`unlock_reporting`]). This form leaves out what became of it.
 pub fn unlock(
-    bucket: &dyn Drive,
-    keyring: &dyn KeyringStore,
-    drive: &str,
-) -> Result<Option<DriveKey>, DriveError> {
-    unlock_reporting(bucket, keyring, drive).map(|unlocked| unlocked.key)
-}
-
-/// [`unlock`], and it says what became of the member wrap ([`Unlocked`]). Say a device holds the
-/// key and its wrap in the bucket is still of file version 1, written before suite 3. The device
-/// seals the wrap to a suite 3 key of its own, under the same member id, and drops its X25519 key
-/// ([`enroll`], with the permit of `Enroll`).
-///
-/// A rewrap that fails is no failure of the unlock. The key is held and kept. The failure is in
-/// [`Unlocked::rewrap_failed`], and the rewrap is tried again at the next unlock. The other members
-/// keep their files of version 1 until they unlock themselves ([`members_on_version_1`]).
-pub fn unlock_reporting(
-    bucket: &dyn Drive,
-    keyring: &dyn KeyringStore,
-    drive: &str,
-) -> Result<Unlocked, DriveError> {
-    let Some(key) = unlock_key(bucket, keyring, drive)? else {
-        return Ok(Unlocked {
-            key: None,
-            rewrapped: false,
-            rewrap_failed: None,
-        });
-    };
-    let (rewrapped, rewrap_failed) = match rewrap_member_wrap(bucket, keyring, drive, &key) {
-        Ok(done) => (done, None),
-        Err(e) => (false, Some(e)),
-    };
-    Ok(Unlocked {
-        key: Some(key),
-        rewrapped,
-        rewrap_failed,
-    })
-}
-
-fn unlock_key(
     bucket: &dyn Drive,
     keyring: &dyn KeyringStore,
     drive: &str,
@@ -1476,40 +1323,6 @@ fn unlock_key(
     };
     store_drive_key(keyring, drive, &drive_key)?;
     Ok(Some(drive_key))
-}
-
-/// The rewrap of this device's member wrap, when there is one to do. The device still has the
-/// X25519 key of before, the drive's record still names it, and its key file in the bucket holds
-/// the drive key it holds. `Ok(false)` when there is nothing to do, or the file is not this
-/// device's to rewrap. A wrap of another key is [`catch_up`]'s. A removed device does not put
-/// itself back.
-fn rewrap_member_wrap(
-    bucket: &dyn Drive,
-    keyring: &dyn KeyringStore,
-    drive: &str,
-    drive_key: &DriveKey,
-) -> Result<bool, DriveError> {
-    let Some(me) = load_member(keyring, drive)? else {
-        return Ok(false);
-    };
-    if !me.secret.has_legacy_key() {
-        return Ok(false);
-    }
-    let member = me.secret.id().to_string();
-    if !is_member(bucket, drive_key, &member)? {
-        return Ok(false);
-    }
-    let wrap = match load_member_wrap(bucket, &member) {
-        Ok(wrap) => wrap,
-        Err(DriveError::NotFound { .. }) => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    if wrap.drive_key_id != drive_key.id() {
-        return Ok(false);
-    }
-    let permit = wraps_permit(Op::Enroll, keyring, drive)?;
-    enroll(&permit, bucket, keyring, drive, drive_key)?;
-    Ok(true)
 }
 
 /// [`unlock`] for a restore as of a time: the drive key a restore opens the repository with, from the
@@ -1556,7 +1369,7 @@ fn key_from_wrap(
     let Some(me) = load_member(keyring, drive)? else {
         return Ok(None);
     };
-    let member = me.secret.id().to_string();
+    let member = me.secret.public().id();
     let wrap = match load_member_wrap(bucket, &member) {
         Ok(wrap) => wrap,
         Err(DriveError::NotFound { .. }) => return Ok(None),
@@ -1654,8 +1467,7 @@ pub fn seal_invite(
     permit.allows(Op::Invite, drive)?;
     permit.allows_key(Op::Invite, drive_key.id())?;
     let invite = MemberSecret::generate().map_err(|e| e.for_key(drive))?;
-    let invite_key = MemberKey::of_invite(&invite).map_err(|e| e.for_key(drive))?;
-    let wrap = MemberWrap::seal(drive_key, drive, &invite_member(&invite), &invite_key.public())
+    let wrap = MemberWrap::seal(drive_key, drive, &invite_member(&invite), &invite.public())
         .map_err(|e| e.for_key(drive))?;
     store_member_wrap(bucket, &wrap)?;
     Ok(invite)
@@ -1957,77 +1769,38 @@ const KIND_CONTACT_KEY: &str = "contact-key";
 const KIND_REQUEST_KEY: &str = "request-key";
 
 /// A new contact key kept in the keyring; its public half (what the owner seals a share to).
-/// The key is a suite 3 key.
-pub fn new_contact_key(keyring: &dyn KeyringStore) -> Result<super::contacts::ContactPublic, DriveError> {
-    let key = MemberKey::generate().map_err(|e| e.for_key("a contact key"))?;
-    let public = contact_public_of(&key, "a contact key")?;
-    store_member_key_entry(keyring, &contact_key_entry(&public.id()), KIND_CONTACT_KEY, &key)?;
+pub fn new_contact_key(keyring: &dyn KeyringStore) -> Result<super::keys::MemberPublic, DriveError> {
+    let secret = MemberSecret::generate().map_err(|e| e.for_key("a contact key"))?;
+    let public = secret.public();
+    store_key(
+        keyring,
+        &contact_key_entry(&public.id()),
+        KIND_CONTACT_KEY,
+        &secret.to_bytes(),
+    )?;
     Ok(public)
 }
 
-/// The contact key with the id `id` (the id of [`new_contact_key`]'s public half, or of the X25519
-/// key of a box from before suite 3); `None` when this device has none. An old entry has the
-/// X25519 key only, and it opens the boxes of that time.
-pub fn load_contact_key(keyring: &dyn KeyringStore, id: &str) -> Result<Option<MemberKey>, DriveError> {
-    let key = load_member_key_entry(keyring, &contact_key_entry(id), KIND_CONTACT_KEY)?;
+/// The contact key whose public half is `public`; `None` when this device has none.
+pub fn load_contact_key(
+    keyring: &dyn KeyringStore,
+    public: &super::keys::MemberPublic,
+) -> Result<Option<MemberSecret>, DriveError> {
+    let secret = load_key(keyring, &contact_key_entry(&public.id()), KIND_CONTACT_KEY)?
+        .map(|bytes| MemberSecret::from_bytes(*bytes));
     // An entry under the id of another key is no key of this one.
-    Ok(key.filter(|key| key.id() == id))
+    Ok(secret.filter(|secret| secret.public() == *public))
 }
 
-/// The drive's recovery request key: the keyring's, else a new one kept there. It is a suite 3 key.
-/// An entry from before suite 3 has the X25519 key only. It gets a suite 3 part (the request text
-/// shows that one) and keeps the old part, which opens the replies sealed to the old request.
-pub fn request_key(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberKey, DriveError> {
+/// The drive's recovery request key: the keyring's, else a new one kept there.
+pub fn request_key(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberSecret, DriveError> {
     let entry = request_key_entry(drive);
-    if let Some(key) = load_member_key_entry(keyring, &entry, KIND_REQUEST_KEY)? {
-        if key.has_strong_key() {
-            return Ok(key);
-        }
-        let upgraded = key.with_strong_key().map_err(|e| e.for_key(drive))?;
-        store_member_key_entry(keyring, &entry, KIND_REQUEST_KEY, &upgraded)?;
-        return Ok(upgraded);
+    if let Some(bytes) = load_key(keyring, &entry, KIND_REQUEST_KEY)? {
+        return Ok(MemberSecret::from_bytes(*bytes));
     }
-    let key = MemberKey::generate().map_err(|e| e.for_key(drive))?;
-    store_member_key_entry(keyring, &entry, KIND_REQUEST_KEY, &key)?;
-    Ok(key)
-}
-
-/// The public half of the suite 3 key `key`, for the texts of the contacts.
-fn contact_public_of(key: &MemberKey, what: &str) -> Result<super::contacts::ContactPublic, DriveError> {
-    super::contacts::ContactPublic::of_key(key)
-        .ok_or_else(|| DriveError::Io(format!("{what} has no suite 3 key")))
-}
-
-/// Keeps `key` (a suite 3 key, with the X25519 key of before while it has one) in the keyring
-/// entry `entry`.
-fn store_member_key_entry(
-    keyring: &dyn KeyringStore,
-    entry: &str,
-    kind: &str,
-    key: &MemberKey,
-) -> Result<(), DriveError> {
-    store_entry(keyring, entry, kind, &key.to_bytes(), None, None, Some(key.id()))
-}
-
-/// The key of the keyring entry `entry` when it holds a key of `kind`: a suite 3 key, or the
-/// X25519 key of before suite 3.
-fn load_member_key_entry(
-    keyring: &dyn KeyringStore,
-    entry: &str,
-    kind: &str,
-) -> Result<Option<MemberKey>, DriveError> {
-    let Some(stored) = load_entry(keyring, entry, kind)? else {
-        return Ok(None);
-    };
-    // The reason is passed on for a suite this build does not know, never for a key's bytes.
-    MemberKey::from_bytes(&stored.bytes, stored.member.as_deref())
-        .map(Some)
-        .map_err(|e| match e {
-            CryptoError::Unsupported(why) => DriveError::Unsupported(format!(
-                "the keyring entry {entry} holds a key this build does not read: {why}"
-            )),
-            _ => DriveError::InvalidConfig(format!("the keyring entry {entry} holds a damaged key")),
-        })
+    let secret = MemberSecret::generate().map_err(|e| e.for_key(drive))?;
+    store_key(keyring, &entry, KIND_REQUEST_KEY, &secret.to_bytes())?;
+    Ok(secret)
 }
 
 /// Removes the drive's recovery request key (the recovery is done).
@@ -2045,7 +1818,7 @@ pub fn other_devices(
     drive: &str,
 ) -> Result<u32, DriveError> {
     let own = load_member_secret(keyring, drive)?
-        .and_then(|secret| member_key_file(secret.id()).ok());
+        .and_then(|secret| member_key_file(&secret.public().id()).ok());
     let mut request = ListRequest::recursive(KEYS_PREFIX);
     let mut count = 0u32;
     let mut pages = crate::ops::Pages::new();
@@ -2076,24 +1849,6 @@ pub fn other_devices(
         }
     }
     Ok(count)
-}
-
-/// The ids of the members whose key file in the bucket is still of file version 1. Those files
-/// are X25519 and were written before suite 3. A member rewraps its own file when it unlocks
-/// ([`unlock_reporting`]). This device cannot do it for them, because it holds no secret but its
-/// own. The list is what is left to rewrap, for an app that shows it.
-///
-/// # Errors
-///
-/// The bucket's refusal to list or read.
-pub fn members_on_version_1(bucket: &dyn Drive) -> Result<Vec<String>, DriveError> {
-    let mut old = Vec::new();
-    for (member, bytes) in load_member_wraps(bucket)? {
-        if MemberWrap::parse(&bytes).is_ok_and(|wrap| wrap.version() == 1) {
-            old.push(member);
-        }
-    }
-    Ok(old)
 }
 
 // ==== Further recovery codes (a second emergency kit, D51) ====
@@ -2129,9 +1884,11 @@ pub fn add_recovery_code(
 /// before had a random name, known only to the computer that made them.
 #[must_use]
 pub fn recovery_code_file_for(public_key: &str) -> String {
-    // The name is the id that kits made before already carry: BLAKE3 of the text, so it stays.
-    let hash = azul_crypto::hash::blake3_256(public_key.trim().as_bytes());
-    format!("{EXTRA_RECOVERY_PREFIX}{}.key", to_hex(&hash[..8]))
+    let hash = blake3::hash(public_key.trim().as_bytes());
+    format!(
+        "{EXTRA_RECOVERY_PREFIX}{}.key",
+        to_hex(&hash.as_bytes()[..8])
+    )
 }
 
 /// [`add_recovery_code`] whose file is named by the code's key at the token server
@@ -2290,7 +2047,3 @@ fn extra_recovery_files(bucket: &dyn Drive) -> Result<Vec<String>, DriveError> {
     Ok(found)
 }
 
-
-#[cfg(test)]
-#[path = "device_upgrade_test.rs"]
-mod device_upgrade_test;

@@ -62,7 +62,7 @@
     {
       "op": "assert_damage",
       "kind": "rects",
-      "max_area_ratio": 0.68
+      "max_area_ratio": 0.5
     }
   ]
 }

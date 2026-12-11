@@ -1,0 +1,55 @@
+{
+  "_source_hash": "deacafc36be5a27e",
+  "_source": "[callback/bounded] call CallbackInfo::keyring_delete from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "keyring_delete_bounded_work_simple_box_deacafc3",
+  "description": "Call CallbackInfo::keyring_delete from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "keyring_delete",
+      "key": "e2e_bounded_key"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_keyring_result"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "_source_hash": "9c8444a9105d3920",
+  "_source": "[callback/effect] call CallbackInfo::open_menu from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "open_menu_from_click_refreshes_frame_button_9c8444a9",
+  "description": "Call CallbackInfo::open_menu from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#btn { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "open_menu",
+      "menu": [
+        "Cut",
+        "Copy",
+        "Paste"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

@@ -49,16 +49,16 @@
       "node_id": "#box"
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "get_node_rect"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_node_rect"
     },
     {
       "op": "assert_damage",

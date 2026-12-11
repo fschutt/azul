@@ -1,0 +1,114 @@
+{
+  "_source_hash": "6afea81147e77175",
+  "_source": "[scroll/smooth] perform a smooth animated scroll on a 40-row vertical list, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
+  "name": "smooth_scroll_no_regen_bounded_layout_list_40_rows_6afea811",
+  "description": "Perform a smooth animated scroll on a 40-row vertical list and assert zero DOM regenerations, no event-processing pass, and at most one layout pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\" id=\"r0\">Row 0</div>",
+        "<div class=\"row\" id=\"r1\">Row 1</div>",
+        "<div class=\"row\" id=\"r2\">Row 2</div>",
+        "<div class=\"row\" id=\"r3\">Row 3</div>",
+        "<div class=\"row\" id=\"r4\">Row 4</div>",
+        "<div class=\"row\" id=\"r5\">Row 5</div>",
+        "<div class=\"row\" id=\"r6\">Row 6</div>",
+        "<div class=\"row\" id=\"r7\">Row 7</div>",
+        "<div class=\"row\" id=\"r8\">Row 8</div>",
+        "<div class=\"row\" id=\"r9\">Row 9</div>",
+        "<div class=\"row\" id=\"r10\">Row 10</div>",
+        "<div class=\"row\" id=\"r11\">Row 11</div>",
+        "<div class=\"row\" id=\"r12\">Row 12</div>",
+        "<div class=\"row\" id=\"r13\">Row 13</div>",
+        "<div class=\"row\" id=\"r14\">Row 14</div>",
+        "<div class=\"row\" id=\"r15\">Row 15</div>",
+        "<div class=\"row\" id=\"r16\">Row 16</div>",
+        "<div class=\"row\" id=\"r17\">Row 17</div>",
+        "<div class=\"row\" id=\"r18\">Row 18</div>",
+        "<div class=\"row\" id=\"r19\">Row 19</div>",
+        "<div class=\"row\" id=\"r20\">Row 20</div>",
+        "<div class=\"row\" id=\"r21\">Row 21</div>",
+        "<div class=\"row\" id=\"r22\">Row 22</div>",
+        "<div class=\"row\" id=\"r23\">Row 23</div>",
+        "<div class=\"row\" id=\"r24\">Row 24</div>",
+        "<div class=\"row\" id=\"r25\">Row 25</div>",
+        "<div class=\"row\" id=\"r26\">Row 26</div>",
+        "<div class=\"row\" id=\"r27\">Row 27</div>",
+        "<div class=\"row\" id=\"r28\">Row 28</div>",
+        "<div class=\"row\" id=\"r29\">Row 29</div>",
+        "<div class=\"row\" id=\"r30\">Row 30</div>",
+        "<div class=\"row\" id=\"r31\">Row 31</div>",
+        "<div class=\"row\" id=\"r32\">Row 32</div>",
+        "<div class=\"row\" id=\"r33\">Row 33</div>",
+        "<div class=\"row\" id=\"r34\">Row 34</div>",
+        "<div class=\"row\" id=\"r35\">Row 35</div>",
+        "<div class=\"row\" id=\"r36\">Row 36</div>",
+        "<div class=\"row\" id=\"r37\">Row 37</div>",
+        "<div class=\"row\" id=\"r38\">Row 38</div>",
+        "<div class=\"row\" id=\"r39\">Row 39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r30",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0,
+      "max_layout_passes": 1
+    }
+  ]
+}

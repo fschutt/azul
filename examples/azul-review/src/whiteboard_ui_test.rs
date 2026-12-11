@@ -117,7 +117,7 @@ fn with_cutouts(panel: &mut Panel) -> (ItemId, ItemId) {
 
 #[test]
 fn an_empty_board_says_how_to_fill_it_and_has_the_surface_that_takes_the_pointer() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let dom = host.run(|p| panel_dom(p, &host)).expect("a panel");
     assert!(texts(&dom).iter().any(|t| t.contains("Circle some code")), "{:?}", texts(&dom));
@@ -126,7 +126,7 @@ fn an_empty_board_says_how_to_fill_it_and_has_the_surface_that_takes_the_pointer
 
 #[test]
 fn the_surface_takes_the_pointer_the_double_click_and_the_wheel_and_nothing_else_does() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let dom = host.run(|p| panel_dom(p, &host)).expect("a panel");
     let surface = with_id(&dom, SURFACE_ID).expect("the surface");
@@ -147,7 +147,7 @@ fn the_surface_takes_the_pointer_the_double_click_and_the_wheel_and_nothing_else
 
 #[test]
 fn a_cutout_is_a_node_under_the_surface_with_its_label() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let dom = host
         .run(|p| {
@@ -165,7 +165,7 @@ fn a_cutout_is_a_node_under_the_surface_with_its_label() {
 
 #[test]
 fn a_frame_shows_while_a_region_is_carried_over_the_bar_and_the_surface_stays_on_top_of_it() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let made = |over: bool| {
         host.run(|p| {
@@ -187,7 +187,7 @@ fn a_frame_shows_while_a_region_is_carried_over_the_bar_and_the_surface_stays_on
 
 #[test]
 fn a_cutout_without_its_picture_shows_the_lines_it_was_made_from() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let dom = host
         .run(|p| {
@@ -225,7 +225,7 @@ fn the_pictures_are_made_once_and_kept_while_the_cutout_has_the_same_one() {
 
 #[test]
 fn a_notice_of_the_board_reaches_the_person_in_their_words() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(say(&Notice::ArrowRepeated), "There is an arrow like this one already.");
     assert!(say(&Notice::TooManyItems { limit: 500 }).contains("500"));
     let mut panel = Panel::new("/w");
@@ -240,7 +240,7 @@ fn a_notice_of_the_board_reaches_the_person_in_their_words() {
 
 #[test]
 fn a_cutouts_name_for_a_screen_reader_is_where_it_comes_from_and_what_it_says() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut panel = Panel::new("/w");
     let (a, _) = with_cutouts(&mut panel);
     let plain = panel.wb.board.cutout(a).cloned().expect("a cutout");
@@ -363,7 +363,7 @@ fn the_keys_of_the_panel_take_the_selection_off_and_let_go_and_take_a_step_back(
 
 #[test]
 fn the_text_area_of_a_label_is_over_the_surface_so_that_a_click_lands_in_it() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let (dom, a) = host
         .run(|p| {
@@ -381,7 +381,7 @@ fn the_text_area_of_a_label_is_over_the_surface_so_that_a_click_lands_in_it() {
 #[test]
 fn a_jump_to_a_file_that_is_not_as_it_was_tells_so_and_one_to_a_file_that_is_takes_it_back() {
     use crate::whiteboard_jump::Freshness;
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let target = |freshness| JumpTarget { id: 1, file: "src/lib.rs".to_string(), first_line: 20, last_line: 24, freshness };
     assert_eq!(jump_words(&target(Freshness::Fresh)), None, "nothing to say about a file that is as it was");
     assert!(jump_words(&target(Freshness::FileChanged)).expect("told").contains("file has changed"));
@@ -412,7 +412,7 @@ fn the_panels_keys_are_delete_escape_and_the_two_steps_and_nothing_else() {
 
 #[test]
 fn a_label_is_typed_in_a_text_area_under_its_cutout_while_it_is_being_edited() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let (dom, id) = host
         .run(|p| {
@@ -431,7 +431,7 @@ fn a_label_is_typed_in_a_text_area_under_its_cutout_while_it_is_being_edited() {
 
 #[test]
 fn an_arrows_label_is_shown_on_its_line_and_typed_in_a_text_area_that_takes_the_keyboard() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let arrow = host
         .run(|p| {
@@ -465,7 +465,7 @@ fn an_arrows_label_is_shown_on_its_line_and_typed_in_a_text_area_that_takes_the_
 
 #[test]
 fn what_the_board_told_is_shown_in_the_panel_until_the_next_press() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let host = host();
     let dom = host
         .run(|p| {

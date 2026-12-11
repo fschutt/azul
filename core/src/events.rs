@@ -1504,7 +1504,8 @@ pub fn hover_callbacks_along_paths<'a>(
     };
     let own = get_event_path(event.target, &parent_of, host_of);
     let pointer_path = pointer
-        .map_or_default(|p| get_event_path(p, &parent_of, host_of));
+        .map(|p| get_event_path(p, &parent_of, host_of))
+        .unwrap_or_default();
     let path = merged_event_path(&own, &pointer_path);
     hover_callbacks_on(event, filter, &path, &node_data_of)
 }
@@ -1698,8 +1699,7 @@ pub enum DefaultAction {
         direction: ScrollDirection,
         amount: ScrollAmount,
     },
-    /// Select all text (Ctrl+A / Cmd+A) when no callback consumed the key: with no focus, the selectable
-    /// text of the DOM an open text session over static text is in
+    /// Select all text in the focused text input (Ctrl+A / Cmd+A)
     SelectAllText,
     /// Enter in a contenteditable host: record a structural split-block
     /// changeset for the app to apply to its model (azul never mutates the
@@ -2540,7 +2540,8 @@ pub fn detect_lifecycle_events(
 
 fn collect_node_ids(hierarchy: Option<&crate::id::NodeHierarchy>) -> BTreeSet<NodeId> {
     hierarchy
-        .map_or_default(|h| h.as_ref().linear_iter().collect())
+        .map(|h| h.as_ref().linear_iter().collect())
+        .unwrap_or_default()
 }
 
 fn create_lifecycle_event(
@@ -5584,25 +5585,6 @@ pub fn default_post_filter(
     post_callback_filter_system_changes(prevent_default, pre_changes, old_focus, new_focus)
 }
 
-/// Whether `change`, one of the system changes a pass interpreted before its callbacks, is a default
-/// action of a press that those callbacks may veto with `prevent_default`.
-///
-/// The press places the caret and starts the selection. A callback that stops the press keeps the
-/// caret and the editing session where they were, as the toolbar of a rich-text editor needs it. The
-/// hosts leave these changes out of the pre-callback pass, and [`post_callback_filter_system_changes`]
-/// returns them after the callbacks when none stopped the press. A drag in the same pass follows its
-/// press, so it waits as well.
-#[must_use]
-pub fn is_vetoable_press_default(change: &SystemChange, pass: &[SystemChange]) -> bool {
-    match change {
-        SystemChange::TextSelectionClick { .. } => true,
-        SystemChange::TextSelectionDrag { .. } => pass
-            .iter()
-            .any(|c| matches!(c, SystemChange::TextSelectionClick { .. })),
-        _ => false,
-    }
-}
-
 // SystemChange dispatch table; a few arms incidentally push the same follow-up
 // change but are kept as distinct documented cases.
 #[allow(clippy::match_same_arms)]
@@ -5635,9 +5617,6 @@ pub fn post_callback_filter_system_changes(
 
     // Determine post-callback actions based on pre-callback system changes
     for change in pre_changes {
-        if is_vetoable_press_default(change, pre_changes) {
-            changes.push(change.clone());
-        }
         match change {
             SystemChange::TextSelectionClick { .. }
             | SystemChange::ApplySelectionOp { .. }

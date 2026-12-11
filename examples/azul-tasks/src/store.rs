@@ -8,8 +8,6 @@
 //! hands out one batch at a time: the batch in flight finishes before the next starts, so
 //! two writes of one task can never land out of order. A write that fails is kept aside
 //! for a retry (the status bar's sync button), unless a newer write of its key came since.
-// `DriveError` is the storage crate's (168 bytes): these functions only pass it on.
-#![allow(clippy::result_large_err)]
 
 use std::{
     fs,

@@ -117,7 +117,7 @@ fn buttons(dom: &Dom) -> usize {
 /// Mutation: a device mounted while idle; a window without the start button.
 #[test]
 fn nothing_is_open_in_an_idle_window_and_it_says_so_and_offers_to_start() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let (host, _tmp) = rig(quiet());
     let dom = hud_dom(&host, None);
     for id in [&ids::REC_SCREEN, &ids::REC_CAMERA, &ids::REC_MICROPHONE, &ids::REC_LEVEL] {
@@ -135,7 +135,7 @@ fn nothing_is_open_in_an_idle_window_and_it_says_so_and_offers_to_start() {
 /// Mutation: a device missing from a recording; a device left in a pause.
 #[test]
 fn a_recording_has_its_devices_in_the_window_and_a_pause_takes_them_out() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let (host, _tmp) = rig(quiet());
     assert!(start(&host));
     let dom = hud_dom(&host, None);
@@ -158,7 +158,7 @@ fn a_recording_has_its_devices_in_the_window_and_a_pause_takes_them_out() {
 /// Mutation: a preview that brings the microphone or the screen; a refused camera shown.
 #[test]
 fn the_preview_brings_the_camera_alone_and_a_refused_camera_is_not_in_the_window() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let (host, _tmp) = rig(quiet());
     host.run(|app| app.host.set_preview(true, Access::Allowed));
     let dom = hud_dom(&host, None);
@@ -174,7 +174,7 @@ fn the_preview_brings_the_camera_alone_and_a_refused_camera_is_not_in_the_window
 /// Mutation: an error that is not drawn; a note about the pause key that is dropped.
 #[test]
 fn what_the_recorder_says_is_in_the_window() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let (host, _tmp) = rig(RecorderSettings { screen_source: crate::recorder_settings::ScreenKind::Window, ..quiet() });
     assert!(!start(&host));
     let dom = hud_dom(&host, Some(String::from("the pause key is gone")));
@@ -256,7 +256,7 @@ fn until_texts(host: &Host, what: &str, want: impl Fn(&[String]) -> bool) -> Dom
 /// button left while it is exported.
 #[test]
 fn a_row_of_the_list_has_its_buttons_and_says_how_its_export_stands() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let (app, _tmp, clock) = app_rig_with_clock(quiet());
     let (host, release) = (Host { app: RefAny::new(app), with }, Arc::new(AtomicBool::new(false)));
     let r = Arc::clone(&release);

@@ -1,0 +1,89 @@
+{
+  "_source_hash": "1da652b9d6d6b543",
+  "_source": "[loop/bounded] trigger a DOM mutation that responds by returning ShouldRegenerateDom unconditionally from an event handler, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "regen_loop_reaches_fixpoint_button_label_1da652b9",
+  "description": "Drive a click plus a DOM text mutation, then assert the engine settles: relayouts stay under a small cap, the depth cap is never hit, and the window reaches no-damage idle instead of redrawing forever.",
+  "pending": "no op installs an event handler that returns ShouldRegenerateDom unconditionally; the closest honest test drives a click and a DOM mutation and checks the loop is bounded",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"btn\"><p id=\"label\">go</p></div>",
+        "  <div id=\"other\" class=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".btn { width: 100px; height: 40px; background: blue; }",
+        ".other { width: 60px; height: 40px; background: green; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#label",
+      "text": "changed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    }
+  ]
+}

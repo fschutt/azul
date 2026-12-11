@@ -2,7 +2,7 @@
   "_source_hash": "f0d223f5d6296bef",
   "_source": "[compose/3] in one timeline, resize the window, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "resize_then_smooth_scroll_into_view_damage_incremental_list_f0d223f5",
-  "description": "Resize the window, start a smooth scroll_into_view toward an off-screen node, let the animation run to a stop, and assert every repaint along the way was an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Resize the window, start a smooth scroll_into_view toward an off-screen node, let the animation run to a stop, and assert every repaint along the way was an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -112,6 +112,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }

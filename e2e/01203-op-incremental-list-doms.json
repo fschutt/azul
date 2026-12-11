@@ -1,0 +1,66 @@
+{
+  "_source_hash": "1f08f6f347405608",
+  "_source": "[op/incremental] drive the list_doms debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "list_doms_repaint_incremental_flex_row_1f08f6f3",
+  "description": "Drive the list_doms debug op against a mounted DOM and assert any repaint it causes is a Rects patch, never a Full repaint, since list_doms is not structural.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <div class=\"box\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "list_doms"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "array"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    }
+  ]
+}

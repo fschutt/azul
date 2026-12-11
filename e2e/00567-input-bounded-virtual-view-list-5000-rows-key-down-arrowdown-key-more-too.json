@@ -1,0 +1,78 @@
+{
+  "_source_hash": "bfabca8f0e080427",
+  "_source": "[input/bounded] mount a virtual-view list with 5000 virtual rows and deliver a key_down of the ArrowDown key to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "key_down_arrow_bounded_work_virtual_view_list_bfabca8f",
+  "description": "Mount a virtual-view list with 5000 rows, deliver a key_down of ArrowDown to it, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and the recursion depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width:300px; height:200px; overflow:auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size:14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#list"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "key_up",
+      "key": "ArrowDown"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ]
+}

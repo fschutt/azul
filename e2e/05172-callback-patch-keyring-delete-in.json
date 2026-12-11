@@ -1,0 +1,86 @@
+{
+  "_source_hash": "4dc8b07514c96a55",
+  "_source": "[callback/patch] call CallbackInfo::keyring_delete_in from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "keyring_delete_in_callback_patch_is_incremental_rects_4dc8b075",
+  "description": "Call CallbackInfo::keyring_delete_in from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"btn\" class=\"box\"></div>",
+        "  <div id=\"other\" class=\"box2\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: row; }",
+        ".box { width: 80px; height: 40px; background: blue; }",
+        ".box2 { width: 80px; height: 40px; background: green; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "keyring_store_in",
+      "namespace": "azul-e2e-service",
+      "key": "token",
+      "secret": "s3cret"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "keyring_delete_in",
+      "namespace": "azul-e2e-service",
+      "key": "token"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 150
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

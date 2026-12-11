@@ -1658,8 +1658,8 @@ pub fn apply_fxaa_with_config(
     );
     gl_context.draw_buffers([gl::COLOR_ATTACHMENT0][..].into());
 
-    debug_assert_eq!(
-        gl_context.check_frame_buffer_status(gl::FRAMEBUFFER), gl::FRAMEBUFFER_COMPLETE
+    debug_assert!(
+        gl_context.check_frame_buffer_status(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE
     );
 
     // 3. Create fullscreen quad VAO/VBO/IBO
@@ -2017,7 +2017,7 @@ pub fn render_node_clipmask_cpu(
     }
 
     // Extract red channel from RGBA buffer
-    let red_channel = buf.as_chunks::<4>().0.iter().map(|r| r[0]).collect::<Vec<_>>();
+    let red_channel = buf.chunks_exact(4).map(|r| r[0]).collect::<Vec<_>>();
 
     image.premultiplied_alpha = true;
     image.pixels = RawImageData::U8(red_channel.into());

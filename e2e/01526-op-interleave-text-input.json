@@ -1,0 +1,113 @@
+{
+  "_source_hash": "e5014be0e5ecf489",
+  "_source": "[op/interleave] drive the text_input debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "text_input_during_smooth_scroll_settles_scroller_editor_e5014be0",
+  "description": "Drive text_input while a wheel-started smooth scroll animation is still gliding, then assert both the scroll animation and the typed text completed and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"list\">",
+        "    <div class=\"item\" style=\"background: red;\"></div>",
+        "    <div class=\"item\" style=\"background: blue;\"></div>",
+        "    <div class=\"item\" style=\"background: green;\"></div>",
+        "    <div class=\"item\" style=\"background: orange;\"></div>",
+        "    <div class=\"item\" style=\"background: purple;\"></div>",
+        "    <div class=\"item\" style=\"background: teal;\"></div>",
+        "    <div class=\"item\" style=\"background: brown;\"></div>",
+        "    <div class=\"item\" style=\"background: gray;\"></div>",
+        "  </div>",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background: #dddddd; }",
+        ".item { width: 150px; height: 100px; flex-shrink: 0; }",
+        "#editor { width: 150px; height: 40px; background: yellow; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -240
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "text_input",
+      "text": "X"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 240,
+      "tolerance": 1.0
+    },
+    {
+      "op": "get_html_string"
+    },
+    {
+      "op": "assert_response",
+      "contains": "X"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 5,
+      "step_ms": 16
+    }
+  ]
+}

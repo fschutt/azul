@@ -47,7 +47,7 @@ fn remote_keys(store: &S3Bucket) -> Vec<String> {
 }
 
 fn service(status: u16, code: &str, azlin: Option<AzlinError>) -> CloudError {
-    CloudError::Drive(DriveError::service(ServiceError {
+    CloudError::Drive(DriveError::Service(ServiceError {
         status,
         code: code.to_string(),
         message: String::from("the service said no"),

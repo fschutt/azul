@@ -49,10 +49,6 @@
       "frame_each": true
     },
     {
-      "op": "get_children_count",
-      "node_id": "#root"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": 3

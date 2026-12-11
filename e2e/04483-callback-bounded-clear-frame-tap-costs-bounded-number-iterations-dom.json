@@ -35,16 +35,16 @@
       "op": "clear_frame_tap"
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "clear_frame_tap"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "clear_frame_tap"
     },
     {
       "op": "assert_work_bounded",

@@ -1,0 +1,62 @@
+{
+  "_source_hash": "de5a73b93e663c93",
+  "_source": "[callback/effect] call CallbackInfo::webview_reload from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "webview_reload_refreshes_frame_click_webview_de5a73b9",
+  "description": "Call CallbackInfo::webview_reload on a webview from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\">Reload</div>",
+        "  <webview id=\"wv\" src=\"about:blank\"></webview>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        "#btn { width: 100px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#wv { width: 300px; height: 200px; background: blue; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "webview_reload",
+      "node": "#wv"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

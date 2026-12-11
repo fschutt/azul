@@ -16,7 +16,6 @@ use azlin_content::limits::{
 };
 use azlin_content::{ChunkLen, CompressPolicy, PackLen, Percent};
 use azlin_keys::Secret;
-use azul_crypto::kdf::blake3_derive_key;
 
 #[test]
 fn c20_contexts_are_disjoint_from_azlin_keys() {
@@ -88,7 +87,7 @@ fn c20_a_context_derives_what_blake3_derive_key_derives() {
     // `derive` and `derive_public` are BLAKE3's `derive_key` under the context string, nothing else.
     let material = [0x5au8; 32];
     for context in CONTEXTS {
-        let want = *blake3_derive_key(context.as_str(), &material);
+        let want = blake3::derive_key(context.as_str(), &material);
         assert_eq!(context.derive_public(&material), want, "{}", context.name());
         let derived = context.derive(&Secret::from_bytes(material));
         assert_eq!(derived.expose(), &want, "{}", context.name());

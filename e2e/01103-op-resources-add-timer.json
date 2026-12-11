@@ -1,0 +1,89 @@
+{
+  "_source_hash": "65e23efdc002b188",
+  "_source": "[op/resources] drive the add_timer debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "add_timer_resources_return_baseline_after_gc_text_label_65e23efd",
+  "description": "Drive the add_timer debug op against a mounted DOM, then assert every resource counter returns to its pre-op baseline after 3 GC frames.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\"><p id=\"label\">tick</p></div>"
+      ],
+      "css": [
+        "#root { width: 200px; height: 60px; background: white; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 1,
+      "interval_ms": 100,
+      "node_id": 4,
+      "text": "tock"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "tock"
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

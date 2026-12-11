@@ -2,7 +2,7 @@
   "_source_hash": "66b277b1be7920b1",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then long-press a node and open a context menu for it with open_menu_for_node, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "tab_switch_long_press_menu_pixel_identity_subtree_replace_66b277b1",
-  "description": "Switch a tab so a whole subtree is replaced, long-press a node and open a context menu for it, then repeat on the replacing subtree, checking the damage-driven buffer against the full-repaint oracle at each checkpoint. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Switch a tab so a whole subtree is replaced, long-press a node and open a context menu for it, then repeat on the replacing subtree, checking the damage-driven buffer against the full-repaint oracle at each checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -189,6 +189,5 @@
       "vs": "cp3",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

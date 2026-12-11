@@ -1,0 +1,158 @@
+{
+  "_source_hash": "723f3d2eac8a7fb3",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then press and drag to start a text selection, then copy the selection to the clipboard, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "compose_long_press_menu_drag_select_copy_pixel_identity_text_box_723f3d2e",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, press and drag to select text, copy the selection, and check at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"t\">Hello selectable world text</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#t { width: 300px; height: 40px; margin: 0; background: lightyellow; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp1"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 20,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp2"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#t"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp3"
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 10
+    },
+    {
+      "op": "mouse_move",
+      "x": 80,
+      "y": 10
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 10
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp3",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "cp4"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "cp4",
+      "pixel_identity": true
+    }
+  ]
+}

@@ -1708,20 +1708,6 @@ review = "audited"
 reason = "expands #[self_referencing] into the builder, accessors and Drop for a self-referential struct"
 reviewed = ["0.18.5:46e051bf2bbff4369d1f5be582eac74526bc572ef37cb6f39d3e66022904acfb"]
 
-[crate."packed_struct"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "build.rs writes one source file into OUT_DIR (the bit and byte types, up to 32, 64 or 256 bytes by feature) from a loop of format! calls; it reads OUT_DIR and its own cfg features only and starts no process"
-reviewed = ["0.10.1:24c970ee43ec3b61ba8421d237bcc290dbf3b6fa8bd5cbde5613d71e874b47af"]
-
-[crate."packed_struct_codegen"]  # proc-macro
-allow = true
-risk = "low"
-review = "audited"
-reason = "proc macro deriving PackedStruct (bit-exact layouts); parses the struct with syn and writes code with quote, no filesystem, process or env use"
-reviewed = ["0.10.1:70428b1314c45c74f66c2c1b34644b97f285782ea11ebe76e9ebd6ccee192634"]
-
 [crate."parking_lot_core"]  # build-script
 allow = true
 risk = "low"
@@ -2132,8 +2118,8 @@ reviewed = ["1.0.229:2cf914245209ad1ba415d9f28e7dca5a877f8f521a1e55e345bebf828bc
 allow = true
 risk = "low"
 review = "audited"
-reason = "build.rs selects 32/64-bit limb width cfg for the float parser from target arch, and writes two small generated modules (private.rs, private_test.rs) into OUT_DIR; it reads only OUT_DIR, CARGO_PKG_VERSION_PATCH and CARGO_CFG_*"
-reviewed = ["1.0.157:370d8875a6e6b18e1d868f5620d69a83214013f2c45da8a6dc87dc2027fb4d32"]
+reason = "build.rs selects 32/64-bit limb width cfg for the float parser from target arch"
+reviewed = ["1.0.151:299064d15d127affcd8d2452afe1fa77462ed8183207b6b6fbe4c390be305066"]
 
 [crate."serde_repr"]  # proc-macro
 allow = true
@@ -2366,33 +2352,33 @@ review = "audited"
 reason = "#[instrument] rewrites fn bodies to open tracing spans; syn/quote only"
 reviewed = ["0.1.31:9db0393d52624760ac8a29f35e261a949c3da0cb6e8c7431357696ca18e6cbc0"]
 
-[crate."turso-core-azul"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "the azul fork of turso_core 0.7.4 (0.7.2 plus the macro chain); generates build metadata (cargo env, rustc -V, git HEAD, timestamp) into OUT_DIR/built.rs via built; its build.rs is byte-identical to upstream's, and the pinned digest is the same"
-reviewed = ["0.7.4:f7b8740a0a5ba96c5e853207a42bdb1f9a1e3384b0d51f78fb9d67434ad4f04a"]
-
-[crate."turso-ext-azul"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "the azul fork of turso_ext 0.7.4; emits the advapi32 link directive on Windows; library is FFI type declarations only; its build.rs is byte-identical to upstream's, and the pinned digest is the same"
-reviewed = ["0.7.4:0a977dc7bcc03afb2f373a668ae6397712e72b729c7243e3d6784c7862ff18d0"]
-
-[crate."turso-macros-azul"]  # proc-macro
-allow = true
-risk = "low"
-review = "audited"
-reason = "the azul fork of turso_macros 0.7.4: proc-macro deriving turso extension/vtab/vfs FFI glue; pure syn/quote. The one change against upstream 0.7.2 is that the generated helper functions carry #[no_mangle] only with the feature export-symbols (off): read in full, it removes an attribute and adds nothing else"
-reviewed = ["0.7.4:a984fc6dbf82c20d01681b6a3dc4d01187ba87b6edacb0ed43f8b2487b92e2c1"]
-
 [crate."turso-sdk-kit-azul"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "The azul fork of turso_sdk_kit 0.7.4 (io_uring/win_iocp and the C API as opt-in features); its build.rs is byte-identical to upstream's 0.7.2, and the pinned digest is the same. Windows-only: writes a VERSIONINFO .rc into OUT_DIR and runs rc.exe/windres on it; returns immediately on every other target"
-reviewed = ["0.7.4:f0b6e90d4258499924ed17f50a21ce45ca60a1890a4ea485fb692f124e43db0c"]
+reason = "The azul fork of turso_sdk_kit 0.7.2 (io_uring/win_iocp as opt-in features); its build.rs is byte-identical to upstream's, and the pinned digest is the same. Windows-only: writes a VERSIONINFO .rc into OUT_DIR and runs rc.exe/windres on it; returns immediately on every other target"
+reviewed = ["0.7.2:f0b6e90d4258499924ed17f50a21ce45ca60a1890a4ea485fb692f124e43db0c"]
+
+[crate."turso_core"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "generates build metadata (cargo env, rustc -V, git HEAD, timestamp) into OUT_DIR/built.rs via built"
+reviewed = ["0.7.2:f7b8740a0a5ba96c5e853207a42bdb1f9a1e3384b0d51f78fb9d67434ad4f04a"]
+
+[crate."turso_ext"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "emits the advapi32 link directive on Windows; library is FFI type declarations only"
+reviewed = ["0.7.2:0a977dc7bcc03afb2f373a668ae6397712e72b729c7243e3d6784c7862ff18d0"]
+
+[crate."turso_macros"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc-macro deriving turso extension/vtab/vfs FFI glue; pure syn/quote"
+reviewed = ["0.7.2:ecf811b48a25e8fd29214128adf7464565864e274f0f26ac0d57581a036c0d6a"]
 
 [crate."turso_sdk_kit_macros"]  # proc-macro
 allow = true
@@ -2406,7 +2392,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.12.3:a0ff970def6f71587797070bf170f0e8f8883d70cc176283ba566f1dd3fdd9b2", "0.13.0:f1c3ccf5c7d1030e0cb88e7e1f007f4083bd69e31d8e23fd7f6b4ecdfe8af5b2"]
+reviewed = ["0.12.3:a0ff970def6f71587797070bf170f0e8f8883d70cc176283ba566f1dd3fdd9b2"]
 
 [crate."typeid"]  # build-script
 allow = true
@@ -2881,8 +2867,8 @@ reviewed = ["0.11.6:c166c041bac0af6852eea4f7a0665ae22035fe6d071b2d7557ab215d632a
 allow = true
 risk = "high"
 review = "audited"
-reason = "build.rs only warns on the deflate-miniz feature; extraction is zip-slip guarded (used by ext-php-rs on Windows); 9.1.3 has no build.rs at all (the runtime dependency of ironcalc, azul-doc and azul-office-core, scanned by name)"
-reviewed = ["2.4.2:8af6cb53df7b829c83dee16d0d63dd604e0303529e4ea00eb935d2788beabb8f", "8.6.0:701aa86c6f603494759a69f6df7a5c9e03987d61665addf9b926282387b8a3b8", "9.1.3:bdf206c18016862442540f0c673770f12f3e011f44f7de7b291a8dc93fb8dd35"]
+reason = "build.rs only warns on the deflate-miniz feature; extraction is zip-slip guarded (used by ext-php-rs on Windows); 9.0.5 has no build.rs at all (ironcalc's and azul-doc's runtime dependency, scanned by name)"
+reviewed = ["2.4.2:8af6cb53df7b829c83dee16d0d63dd604e0303529e4ea00eb935d2788beabb8f", "8.6.0:701aa86c6f603494759a69f6df7a5c9e03987d61665addf9b926282387b8a3b8", "9.0.5:af28308d9cbc239b0b499156cc4103610df7f10bb072f7397db16621c0bca36d"]
 
 [crate."zlib-rs"]  # build-dependency
 allow = true

@@ -6,8 +6,6 @@
 mod asked;
 /// Reads and writes that never go through a link out of the root.
 mod beneath;
-/// The headers that hold a key stay out of the `Debug` text of a call.
-mod hidden_headers;
 /// Objects whose size the index names are asked for within it (feature `encryption`: the encrypted
 /// drive's reads).
 #[cfg(feature = "encryption")]
@@ -80,13 +78,6 @@ mod transfer;
 /// What Windows tells that std does not: a file's identity and change time, what a reparse point
 /// is, the cap of FAT, the errors that say a file is busy (the model on every host).
 mod win;
-/// The verbs of a drive (put, get, list, remove, head) on a folder on disk: their errors and their caps.
-mod verbs;
-/// Backup names and retention: the keep rules and a prune that removes only what this tool made.
-mod verbs_retention;
-/// A stream sealed to a public key and put in parts, and the way back (feature `sealed-stream`).
-#[cfg(feature = "sealed-stream")]
-mod verbs_stream;
 /// Names a Windows disk cannot hold, refused before a key becomes a path there.
 mod windows_names;
 /// Extended attributes carried with a copy on this computer.
@@ -178,9 +169,6 @@ mod encrypted_resume;
 /// The drops of incoming mail, AZD1 (feature `encryption`).
 #[cfg(feature = "encryption")]
 mod drops;
-/// The drops of the drive's own mail server, hybrid AZX (feature `encryption`).
-#[cfg(feature = "encryption")]
-mod hybrid_drop;
 /// Share manifests and links (feature `encryption`).
 #[cfg(feature = "encryption")]
 mod sharing;

@@ -4,8 +4,7 @@
 
 use super::*;
 
-/// What this machine does with H.264, found once the window is up by [`probe_now`] (until then
-/// [`VideoSupport::not_probed`]).
+/// What this machine does with H.264, found once at start by [`probe_video`].
 #[derive(Clone)]
 pub(crate) struct VideoSupport {
     /// The H.264 encoder's backend ("VideoToolbox") when it encodes here; else why JPEG is sent.
@@ -13,16 +12,6 @@ pub(crate) struct VideoSupport {
     /// This machine decodes H.264: tested with a keyframe where it also encodes, else the
     /// platform's word, judged again on the first stream (`ReceiveTrack::decoder_is_inert`).
     pub(crate) decodes_h264: bool,
-}
-
-impl VideoSupport {
-    /// Before the probe has run: JPEG, and no claim about decoding.
-    pub(crate) fn not_probed() -> VideoSupport {
-        VideoSupport {
-            encoder: Err(String::from("not probed")),
-            decodes_h264: false,
-        }
-    }
 }
 
 /// The sending side of one local video track (the camera or the screen share).
@@ -135,11 +124,9 @@ pub(crate) fn pattern_frame(index: u32, width: u32, height: u32) -> VideoFrame {
     }
 }
 
-/// Finds out what this machine does with H.264: an encoder that opens must turn a test frame
-/// into a keyframe, and a decoder must turn that keyframe back into a picture. `--video-codec
-/// jpeg` (`AZMEET_VIDEO_CODEC=jpeg`) switches H.264 off. Opens codecs, so it runs from the
-/// window's create callback ([`probe_now`]), not from the library's constructor: on Android the
-/// engine refuses a codec there (no context yet, and the linker's lock is held).
+/// Finds out once, at start, what this machine does with H.264: an encoder that opens must turn
+/// a test frame into a keyframe, and a decoder must turn that keyframe back into a picture.
+/// `--video-codec jpeg` (`AZMEET_VIDEO_CODEC=jpeg`) switches H.264 off.
 pub(crate) fn probe_video() -> VideoSupport {
     if setting("AZMEET_VIDEO_CODEC").is_some_and(|v| v.eq_ignore_ascii_case("jpeg")) {
         return VideoSupport {
@@ -206,17 +193,6 @@ pub(crate) fn probe_decode(keyframe: &[u8]) -> bool {
     let decoded = decoder.flush().into_option().is_some();
     decoder.close();
     decoded
-}
-
-/// What this machine does with H.264, found now (the window's create callback) and said in the log.
-pub(crate) fn probe_now(s: &mut MeetState) {
-    s.video = probe_video();
-    eprintln!(
-        "[azmeet] {}: {}; decodes H.264: {}",
-        s.name,
-        codec_status(s),
-        if s.video.decodes_h264 { "yes" } else { "no" }
-    );
 }
 
 /// The video settings of this run: `--test-pattern` (`AZMEET_TEST_PATTERN=1`) makes the camera a
@@ -340,7 +316,7 @@ pub(crate) fn send_h264(
     let now = now_ms(s);
     // A new peer, or one that fell behind, starts at a keyframe.
     let resync = s.remotes.iter().any(|r| {
-        peers.contains(&r.handle) && r.sent.get(&key).is_none_or(|w| w.wants_keyframe())
+        peers.contains(&r.handle) && r.sent.get(&key).map_or(true, |w| w.wants_keyframe())
     });
     let opened = {
         let Some(out) = s.video_out.get_mut(&key) else {
@@ -626,7 +602,6 @@ pub(crate) fn take_video(
     let Some(slot) = track_slot(header.track) else {
         return false;
     };
-    s.proof.video_packet(origin, header.track, header.height, header.frame_no, payload.len());
     let now = now_ms(s);
     let mine = shows(s, origin, header.track, header.height);
     let Some(remote) = s.remotes.iter_mut().find(|r| r.key == origin) else {
@@ -681,7 +656,6 @@ pub(crate) fn take_video(
         send_control_up(s, endpoint, origin, via, header.track, &control);
     }
     if let Some(picture) = picture {
-        s.proof.pictures(origin, header.track, header.height, 1, picture.width as u32, picture.height as u32);
         pictures.insert((handle, header.track), picture);
     }
     if inert && s.video.decodes_h264 {
@@ -743,7 +717,7 @@ pub(crate) fn decode_picture(
 pub(crate) fn drain_decoders(s: &mut MeetState, pictures: &mut BTreeMap<(u64, u32), RawImage>) {
     for r in s.remotes.iter_mut() {
         let handle = r.handle;
-        for ((track, rendition), input) in r.received.iter_mut() {
+        for ((track, _), input) in r.received.iter_mut() {
             if !input.shown {
                 continue;
             }
@@ -760,7 +734,6 @@ pub(crate) fn drain_decoders(s: &mut MeetState, pictures: &mut BTreeMap<(u64, u3
                 input.rules.decoded(count);
             }
             if let Some(frame) = newest {
-                s.proof.pictures(r.key, *track, *rendition, count, frame.width, frame.height);
                 pictures.insert((handle, *track), frame_image(frame));
             }
         }

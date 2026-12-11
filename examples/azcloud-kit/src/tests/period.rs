@@ -168,61 +168,6 @@ fn a_blinded_period_token_signed_by_the_issuer_finalizes_into_an_rsassa_pss_sign
     assert_ne!(second.message(), blinded.message());
 }
 
-/// The check of a token is RSASSA-PSS-VERIFY written out in the kit (the hashes are the hash role
-/// of azul-crypto), and the rsa crate's verifier is the oracle: the two agree on a good signature
-/// and on every changed one.
-#[test]
-fn a_period_token_is_accepted_and_refused_as_the_rsa_crates_verifier_does() {
-    let issuer = Issuer::new("100GB", 2026, &pem(N1)).unwrap();
-    let blinded = issuer.blind().unwrap();
-    let token = issuer
-        .finalize(&blinded, &blind_sign(N1, D1, blinded.message()))
-        .unwrap();
-    let oracle = VerifyingKey::<Sha384>::new(public_key(N1));
-    let agrees = |token: &PeriodToken| -> bool {
-        let mut prepared = STANDARD.decode(&token.randomizer).unwrap();
-        prepared.extend_from_slice(token.message().as_bytes());
-        let signature = STANDARD.decode(&token.signature).unwrap();
-        let expected = Signature::try_from(signature.as_slice())
-            .ok()
-            .is_some_and(|signature| oracle.verify(&prepared, &signature).is_ok());
-        assert_eq!(issuer.verify(token).is_ok(), expected, "{token:?}");
-        expected
-    };
-    assert!(agrees(&token));
-    let signature = STANDARD.decode(&token.signature).unwrap();
-    // Every byte of the signature changed in turn, in each of its bits.
-    for at in [0, 1, 2, 47, 100, 207, 208, 254, 255] {
-        for bit in 0..8 {
-            let mut changed = signature.clone();
-            changed[at] ^= 1 << bit;
-            let mut other = token.clone();
-            other.signature = STANDARD.encode(&changed);
-            assert!(!agrees(&other), "byte {at} bit {bit}");
-        }
-    }
-    // Another length, a value as large as the modulus, nothing at all.
-    for bad in [
-        signature[..255].to_vec(),
-        [signature.clone(), vec![0]].concat(),
-        vec![0xff; 256],
-        vec![0; 256],
-        Vec::new(),
-    ] {
-        let mut other = token.clone();
-        other.signature = STANDARD.encode(&bad);
-        assert!(!agrees(&other), "{} bytes", bad.len());
-    }
-    // Another randomizer, and a randomizer of another length.
-    let mut other = token.clone();
-    let mut randomizer = STANDARD.decode(&token.randomizer).unwrap();
-    randomizer[0] ^= 1;
-    other.randomizer = STANDARD.encode(&randomizer);
-    assert!(!agrees(&other));
-    other.randomizer = STANDARD.encode(&randomizer[..31]);
-    assert!(issuer.verify(&other).is_err());
-}
-
 #[test]
 fn a_blind_signature_by_another_key_or_of_another_size_finalizes_into_nothing() {
     let issuer = Issuer::new("100GB", 2026, &pem(N1)).unwrap();

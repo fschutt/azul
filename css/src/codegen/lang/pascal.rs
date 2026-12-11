@@ -14,14 +14,9 @@ use core::fmt::Write;
 use super::linear::{item_blocker, linear_comments, lower_to_statements, LinearSyntax};
 use crate::codegen::{
     doc::{render, Doc},
-    ir::{
-        capitalize, snake_to_lower_camel, snake_to_upper_camel, ComponentSpec, EnumShape, Expr, Ident,
-        Item, LibrarySpec, Module, Prim,
-    },
+    ir::{capitalize, snake_to_upper_camel, ComponentSpec, EnumShape, Expr, Ident, Item, LibrarySpec, Module, Prim},
     lang::{
-        dom::{
-            is_dom_item, one_line, optional_or_unit_limitation, wrapper_struct_limitation,
-        },
+        dom::{is_dom_item, one_line, wrapper_dom_limitation},
         doubled_quote, item_comments, item_doc, uses_nonfinite_float, variant_ctor_method,
         ConcatPart, ExprSyntax, MethodLayout,
     },
@@ -197,46 +192,6 @@ static FOLDED_ARGS: &[&str] = &["_with_text", "_with_title", "_with_scope"];
 /// (`create_code_with_text(code)` stays `TDom.CodeWithText`).
 static FOLD_EXCEPTIONS: &[&str] = &["code_with_text"];
 
-/// The api.json classes of the DOM lowering that have no wrapper class in the Pascal binding (it
-/// wraps only the classes with a `_delete` export): a plain record, built by the raw function.
-///
-/// A test of the docgen (`pascal_wraps_exactly_the_classes_with_a_delete_export`) keeps this list
-/// equal to the classes of the widgets that have no `_delete` export in api.json.
-pub static NO_WRAPPER_CLASSES: &[&str] = &[
-    "AdornerFrame",
-    "AdornerGuide",
-    "AdornerItem",
-    "AudioConfig",
-    "CameraConfig",
-    "CellGridCellRef",
-    "CellGridSize",
-    "ChartPoint",
-    "CodeViewPosition",
-    "ColorU",
-    "DatePickerState",
-    "DateRangePickerView",
-    "DateRepeatRule",
-    "FrameConsumer",
-    "GaugeBand",
-    "MoneyLocale",
-    "ScreenCaptureConfig",
-];
-
-/// The arguments of a raw function of the binding: a text is a Pascal string, which the raw
-/// functions take as an `AzString` (`azul_string_from`).
-fn raw_args(args: Vec<Doc>) -> Vec<Doc> {
-    args.into_iter()
-        .map(|a| {
-            let is_text = matches!(&a, Doc::Text(t) if t.starts_with('\'') || t.starts_with('#'));
-            if is_text {
-                Doc::call("azul_string_from", vec![a], false)
-            } else {
-                a
-            }
-        })
-        .collect()
-}
-
 /// Maps a static `api.json` method name to its Pascal wrapper-class constructor
 /// (`create_p_with_text` -> `P`, `create_div` -> `Div_`, `label` -> `CreateLabel`).
 fn pas_ctor(method: &str) -> String {
@@ -385,15 +340,6 @@ impl ExprSyntax for PascalDom {
     }
 
     fn call(&self, class: &str, method: &str, args: Vec<Doc>, broken: bool) -> Doc {
-        // A class without a `_delete` export has no wrapper class: the binding builds it with the
-        // raw function and passes the record (`AzColorU_fromStr`).
-        if NO_WRAPPER_CLASSES.contains(&class) {
-            return Doc::call(
-                format!("Az{class}_{}", snake_to_lower_camel(method)),
-                raw_args(args),
-                broken,
-            );
-        }
         let f = format!("T{class}.{}", pas_ctor(method));
         if args.is_empty() {
             Doc::text(f)
@@ -402,34 +348,17 @@ impl ExprSyntax for PascalDom {
         }
     }
 
-    /// An enum member of the binding's own enum type (`TAzButtonType.Primary`); an optional text
-    /// is the raw `TAzOptionString` the wrapper constructors take.
-    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, broken: bool) -> Doc {
-        match (shape, variant) {
-            (EnumShape::CLike, _) => Doc::text(format!("TAz{ty}.{variant}")),
-            (_, "Some") => Doc::call(
-                format!("Az{ty}_some"),
-                args.into_iter()
-                    .map(|a| Doc::call("azul_string_from", vec![a], false))
-                    .collect(),
-                broken,
-            ),
-            _ => Doc::text(format!("Az{ty}_none")),
-        }
+    // The next four are never reached: `limitation` rejects their nodes.
+    fn variant(&self, _ty: &str, _shape: EnumShape, _variant: &str, _args: Vec<Doc>, _broken: bool) -> Doc {
+        Doc::text("nil")
     }
 
-    // Never reached: `limitation` rejects a struct literal.
     fn strukt(&self, _ty: &str, _fields: Vec<(String, Doc)>, _broken: bool) -> Doc {
         Doc::text("nil")
     }
 
-    /// `TStringVec.FromList(['a', 'b'])`: the open array every Vec class takes.
-    fn vec(&self, ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
-        Doc::cat(vec![
-            Doc::text(format!("T{ty}.FromList(")),
-            Doc::list("[", items, ", ", "]", false, broken, false),
-            Doc::text(")"),
-        ])
+    fn vec(&self, _ty: &str, _elem: &str, _items: Vec<Doc>, _broken: bool) -> Doc {
+        Doc::text("nil")
     }
 
     fn unsupported(&self, _what: &str) -> Doc {
@@ -437,34 +366,14 @@ impl ExprSyntax for PascalDom {
     }
 
     fn limitation(&self, e: &Expr) -> Option<String> {
-        optional_or_unit_limitation(e)
-            .or_else(|| wrapper_struct_limitation(e))
-            .or_else(|| match e {
-                Expr::Variant { ty, shape, .. } if *shape != EnumShape::CLike && ty != "OptionString" => {
-                    Some(format!(
-                        "{ty}: the Pascal wrapper constructors take only an optional text as a raw \
-                         option record"
-                    ))
-                }
-                _ => None,
-            })
+        wrapper_dom_limitation(e)
     }
 
     fn dom_limitation(&self) -> Option<&'static str> {
         None
     }
 
-    fn method(&self, recv: Doc, class: &str, method: &str, args: Vec<Doc>, layout: MethodLayout) -> Doc {
-        // a record without a wrapper class has no methods: the raw function takes it first
-        if NO_WRAPPER_CLASSES.contains(&class) {
-            let mut all = vec![recv];
-            all.extend(raw_args(args));
-            return Doc::call(
-                format!("Az{class}_{}", snake_to_lower_camel(method)),
-                all,
-                layout.args_tall,
-            );
-        }
+    fn method(&self, recv: Doc, _class: &str, method: &str, args: Vec<Doc>, layout: MethodLayout) -> Doc {
         let m = format!(".{}", pas_method(method));
         let link = if args.is_empty() {
             Doc::text(m)

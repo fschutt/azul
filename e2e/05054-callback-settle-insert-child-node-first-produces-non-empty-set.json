@@ -1,0 +1,85 @@
+{
+  "_source_hash": "2c9b12bb26bda1f4",
+  "_source": "[callback/settle] call CallbackInfo::insert_child_node from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
+  "name": "insert_child_node_settles_to_idle_list_2c9b12bb",
+  "description": "Insert a child node as a click callback would, assert it first produces damage, then the window is back to zero paint damage within 5 frames and still idle 3 frames later.",
+  "pending": "no op calls CallbackInfo::insert_child_node; the timeline op insert_node is used as the closest equivalent, and no click callback is involved",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"item\" id=\"first\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { display: flex; flex-direction: column; }",
+        ".item { width: 100px; height: 40px; background: blue; flex-shrink: 0; }",
+        ".fresh { width: 200px; height: 60px; background: red; flex-shrink: 0; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#list",
+      "node_type": "div",
+      "classes": [
+        "fresh"
+      ],
+      "id": "added"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#added"
+    }
+  ]
+}

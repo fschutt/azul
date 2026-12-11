@@ -152,9 +152,10 @@ impl AndroidWindow {
         }
         // Advance easing-based scroll animations, as the desktop GL shells do before a lightweight frame.
         if let Some(lw) = self.common.layout_window.as_mut() {
-            let _ = lw
-                .scroll_manager
-                .advance_easings(azul_core::task::Instant::now);
+            let now = azul_core::task::Instant::System(std::time::Instant::now().into());
+            if lw.scroll_manager.tick(now).needs_repaint {
+                lw.scroll_manager.calculate_scrollbar_states();
+            }
         }
         let _ = gpu_renderer::submit_lightweight(&mut self.common, "Android");
     }

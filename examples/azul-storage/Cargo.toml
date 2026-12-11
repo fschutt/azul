@@ -34,13 +34,10 @@ base64 = "0.22"
 unicode-normalization = "0.1"
 # The Azlin nodes' error codes (`x-azlin-error`), one enum the apps and the services share.
 azlin-contract = { path = "../azlin-contract" }
-# The one crypto crate: the member wrap of the drive key is sealed to a member's suite 3 key with it
-# (`seal_to`, `open`), and the version 1 files of before are read through its `compat` reader. Plain Rust,
-# no libazul; already in the tree through azlin-drop.
-azul-crypto = { path = "../azul-crypto" }
-# The hybrid drop of the drive's own mail server (src/crypto/hybrid_drop.rs): the sealed envelope, the drop key
-# pair and its key file. The one crate that names the primitives for it; plain Rust, no libazul.
-azlin-drop = { path = "../azlin-drop", optional = true }
+# Only for `AzulTransport` (feature `azul`), which sends the requests through
+# azul's `HttpRequestConfig`. The apps turn it on; the unit tests need no
+# libazul.
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"], optional = true }
 
 # ---- feature `opendal`: data sources through Apache OpenDAL (OpendalDrive) ----
 # No default features: no reqwest, no HTTP transport of OpenDAL's own - its HTTP
@@ -97,12 +94,14 @@ tokio = { version = "1.52", default-features = false, optional = true, features 
 # ---- feature `encryption`: client-side encryption (src/crypto/, src/encrypted.rs) ----
 # Every crate here is in Cargo.lock already (AzPasswordManager, AzMeet, azcloud-kit, zip), but for
 # azlin-compress's lepton_jpeg (examples/azlin-compress).
-# XChaCha20-Poly1305 for the recovery wrap and the key chain (src/crypto/keys.rs: the symmetric wrap
-# of a recovery code stays) and for what the tests of the headers seal by hand. Every other cipher
-# call goes through `azul-crypto`.
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"], optional = true }
-# BLAKE3: the key chain and the hashes of the transfer code (src/checked.rs and its kin, which move to
-# `azul-crypto` with CRYPTO-37). Not optional: azul's tree has 1.8.7 already.
+# XChaCha20-Poly1305; `stream` is aead's STREAM construction (StreamBE32: nonce = prefix ||
+# segment index || last-segment flag), no further crate. Zeroizes its key on drop.
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc", "stream"], optional = true }
+# X25519: the drive key sealed to a member's key (AzMeet's features; keys from getrandom bytes).
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"], optional = true }
+# BLAKE3: the plaintext hash, the key commitment and every key derived from another; the
+# start of a file a resumable upload checks (src/multipart.rs). Not optional: azul's tree has
+# 1.8.7 already (azcloud-kit, the encryption).
 blake3 = "1.8"
 # The compression before encryption: file kinds, the whole-file transforms (Lepton for JPEG,
 # rebuilt deflate streams for PDF, Office, ZIP, PNG, gzip), zstd / brotli / dictionaries per
@@ -119,12 +118,17 @@ zeroize = { version = "1.8", features = ["alloc"], optional = true }
 toml = { version = "0.9", optional = true }
 # ---- feature `index-cache`: the drive index's local query cache (src/meta/cache.rs) ----
 # The SQLite azul's own `Db` runs on (the dll's `db-sqlite`): turso, pure Rust, as the
-# published fork `turso-azul` 0.7.4 with default features off (no mimalloc, no FTS, no
+# published fork `turso-azul` 0.7.2 with default features off (no mimalloc, no FTS, no
 # io_uring); aegis with `pure-rust`, so its build script compiles no C. Both are in
 # Cargo.lock already (through the dll). Like the dll, not for 32-bit Linux (turso's sync
 # engine does not compile there).
-turso = { package = "turso-azul", version = "0.7.4", default-features = false, optional = true }
+turso = { package = "turso-azul", version = "0.7.2", default-features = false, optional = true }
 aegis = { version = "0.9", features = ["pure-rust"], optional = true }
+# AZD1, the drops of incoming mail (src/crypto/drops.rs): the customer's Email Worker has Web
+# Crypto only, so X25519 + HKDF-SHA256 + AES-256-GCM. Both in Cargo.lock already (aes-gcm 0.10.3
+# through noq-proto, the QUIC stack; hkdf 0.12 through azcloud-kit, AzMeet, AzCalendar).
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"], optional = true }
+hkdf = { version = "0.12", optional = true }
 
 # macOS: `getattrlistbulk`, a folder's names, kinds, sizes and dates in one call per batch
 # (src/dir_read.rs); every Unix: `openat` and friends, a synced folder's files reached without
@@ -156,32 +160,41 @@ azul-srcgate = { path = "../azul-srcgate" }
 
 [features]
 default = []
-# The release gate of the Azlin TLS pins (`trust::release_the_azlin_authorities_are_pinned`, ENT27-M16): a test that is red
-# until the operator has named the issuing authorities, so it is ignored unless this is on. The release procedure runs
-# `cargo test -p azul-storage --lib --features release-gate -- release_`. In no workflow's test line.
-release-gate = []
+azul = ["dep:azul"]
 # `testing::TempDir` for the apps' tests (a dev-dependency turns it on).
 testing = []
 # A TEST build (the E2E builds): a drive's own options may name the token endpoint its refresh token
 # is sent to (`oauth::TOKEN_URL`), as a fake provider on this computer needs. A shipped build
 # refreshes at the provider's own endpoint, whatever `drives.json` says.
 test-hooks = []
+# TESTS ONLY (X-TESTFIX-AZUL2-4): `azul_keyring::azlin_keyring()` - the ONE place the Azlin apps' keyring is
+# built - answers with a keyring in this process's memory (one map per process): no SecItem, Credential Manager
+# or Secret Service call, no file, no lock folder of the user's. libazul's own stand-in (AZ_KEYRING=memory) is
+# honoured only by a libazul built with ITS `test-hooks`, and the libazul the apps' tests link is not: a test that
+# reached `azlin_keyring()` wrote the owner's real keychain. Named in the `[dev-dependencies]` of a crate whose
+# tests reach the keyring (azul-drive, azul-mail, azul-bridge) and NOWHERE else - never in a `[dependencies]` table
+# or the feature list of a build that ships (a shipped AzDrive would lose every drive key at exit):
+# `examples/azul-srcgate/tests/memory_keyring_gate.rs` reads every manifest for it. The manifests are the first
+# line of defence: `cargo build --release --all-targets` builds azul-storage once for every target and turns a
+# dev-dependency's feature on for the binaries that ship, so the artifact is the second - a build with the feature
+# holds the marker `AZLIN-BUILD-MARKER:memory-keyring:` (azul_keyring::MEMORY_KEYRING_MARKER) and
+# scripts/check_no_test_hooks.py and scripts/sign-release.sh refuse it (X-DELTA-STRUCT3-5).
+memory-keyring = []
 # Data sources through Apache OpenDAL (OpendalDrive; the catalog's OpenDAL entries).
 opendal = ["dep:opendal", "dep:http", "dep:futures", "dep:tokio"]
 # Databases browsed as files (DatabaseDrive; the catalog's database entries).
 sql = ["dep:sqlx", "dep:tokio"]
-# Sealed streams (verbs::stream, verbs::verify): a pipe or a dump sealed to a PUBLIC key, a chunk at a time
-# (azlin-drop's AZBK format). The command line `azdrive` turns it on; the library without it stays as small as before.
-sealed-stream = ["dep:azlin-drop"]
 # Client-side encryption: the AZL1 object format, the drive's keys, EncryptedDrive.
 encryption = [
     "dep:chacha20poly1305",
+    "dep:x25519-dalek",
     "dep:azlin-compress",
     "dep:argon2",
     "dep:getrandom",
     "dep:zeroize",
+    "dep:aes-gcm",
+    "dep:hkdf",
     "dep:toml",
-    "dep:azlin-drop",
 ]
 # The drive index's query cache (search, largest, recent, totals) in a local SQLite.
 index-cache = ["encryption", "dep:turso", "dep:aegis"]

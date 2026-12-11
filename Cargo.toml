@@ -13,32 +13,15 @@ members = [
     "examples/azul-writer",
     "examples/azul-builder", # AzWriter demo (office-2013-style document editor; bin azwriter)
     "examples/azul-meet", # azul-meet demo (SUPER_PLAN_2 P8 goal app: Udp + AudioSink + MicrophoneWidget)
-    "examples/azul-chat", # AzChat: the team chat of the Azlin apps (channels, direct messages, groups; sealed rooms over the meeting service; backup into the team drive)
-    "examples/azul-chat-core", # azul-chat-core: AzChat's model without azul types (the fold of a conversation, the sealed store, the drive backup, the directory seam); plain Rust
-    "examples/azul-room-core", # azul-room-core: the sealed rooms AzMeet and AzChat share (identity, room keys, the room state machine, the peer records), plain Rust
     "examples/azul-calendar", # AzCalendar test app: week view, event files, mints AzMeet links
     "examples/azul-calendar-core", # azul-calendar-core: AzCalendar's events without azul types (event files, calendars, iCalendar), shared with the Azlin Bridge's CalDAV
-    "examples/azul-office-core", # azul-office-core: the file formats of AzWriter, AzSheets and AzShow without azul types (OOXML package limits, the report of what is not kept, Word documents read and written)
     "examples/azul-storage", # azul-storage: the Drive trait (LocalDrive, S3Drive) AzDrive and AzMail share
-    "examples/azul-storage-azul", # azul-storage-azul: the azul side of azul-storage for the apps (the system keyring, azul's HTTP client, the iroh transport, the granted folders of a phone); links libazul, so it is not a dependency of azul-storage
-    "examples/azul-storage-sdk", # azul-storage-sdk: the facade of the Sync SDK (the repr(C) types and handles of libazul's storage module over azul-storage and azcloud-kit); publish = false
-    "examples/azul-codeindex", # azul-codeindex: the fast code index inside AzCode (an error-tolerant item scanner for Rust and Go, a persistent parallel index, name-based queries, the parsers of compiler diagnostics); std only
-    "examples/azul-forge", # azul-forge: the forge layer of AzDrive and AzCode (GitHub / GitLab accounts, the ApiTransport seam with the token and the gh / glab CLI doors, the neutral model, algorithm ids), no azul types
-    "examples/azul-forge-ui", # azul-forge-ui: the views of the forge layer (repository pages, the source strip, the accounts section), Dom builders over azul-forge
     "examples/azul-srcgate", # azul-srcgate: the source-gate kit (a lexer that blanks comments and test items, the files a build compiles, finders, a Budget of counted allowances) and the gates of the apps' code; dev only, nothing depends on it
-    "examples/azul-crypto", # azul-crypto: the one crypto crate (numbered suites, AZX header, hybrid seal_to/open, signature sets, AEAD, KDF, hashes, Argon2id, policy with per-peer rules, known-answer tests); callers name a role, never a primitive crate; no azul types
-    "examples/azul-directory", # azul-directory: the company directory the apps read (people, groups, nested expansion, a version and a feed of changes) behind one read-only trait; std only, no azul types
     "examples/azlin-compress", # azlin-compress: AzDrive's client-side lossless compression (detection, Lepton and deflate-rebuild transforms, per-segment zstd / brotli / dictionaries, the AZC1 container); azul-storage seals its output
     "examples/azlin-preflate", # azlin-preflate: deflate reconstruction (preflate-rs 0.7.6, Apache-2.0, vendored without its LGPL range coder) for azlin-compress
     "examples/azlin-contract", # azlin-contract: what the Azlin apps and services say to each other (contract version, client hello, ids and units, idempotency key, deadlines, error codes, golden fixtures); serde only
     "examples/azlin-cbor", # Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats (W1-S14a)
-    "examples/azlin-groupkeys", # azlin-groupkeys: the key tree of nested groups: a key per group and epoch, wrapped to members and to child group keys, a removal rekeys the path; all sealing through azul-crypto
     "examples/azlin-keys", # Azlin keys: typed ids, secrets, entropy and clock seams, key derivation, signatures, envelopes, key hierarchy, recovery (W1-S15a)
-    "examples/azlin-drop", # azlin-drop: the sealed drop (AZX header, suite 5 hybrid X25519 + ML-KEM-1024, the drop plain text, the spool hand-over files); no libazul, no I/O
-    "examples/azlin-drop-wasm", # azlin-drop-wasm: the sealing half of azlin-drop as a wasm32 module for the Email Worker (suite 5); the caller supplies the random bytes, the module imports nothing
-    "examples/azlin-deliver", # azlin-deliver: the deliver side of azdrive (JMAP reader, sealer, journal, the delete rule); a library, plain Rust, no libazul
-    "examples/azdrive-cli", # azdrive-cli: the one program of the mail server, `azdrive deliver` and `azdrive sync` (the sync side: spool folder, resumable upload to .azlin/drop/<name> with azul-storage, read-back, ack); static musl, no libazul
-    "examples/azlin-metrics", # azlin-metrics: the metrics of AzWorkspace (series, store with three tiers, the ring file, the query, the dump text, the parsers of /proc, df, systemctl, ss); serde only, shared by `azdrive monitor` on the server and the desktop app
     "examples/azlin-content", # Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index, dedup and client prune (W1-S14b)
     "examples/azlin-seams", # Azlin seams: the engine's vocabulary adapter (hashes, stamps, sizes, signature verifier seam, mutation guards, seeded simulation) (W1-S17a)
     "examples/azlin-chain", # Azlin chain: signed hash chains (team log, space chains): entries, links, pins, peers, checkpoints, restore (W1-S17a)
@@ -73,22 +56,17 @@ members = [
     "examples/azul-search-index", # azul-search-index: a drive's full-text index (tantivy) with the text of plain files, office documents, mail and PDFs
     "examples/azul-drive", # AzDrive: Explorer-like browser of Home and S3 drives (azul-storage)
     "examples/azul-mail", # AzMail: IMAP sync to files (mail/<folder>/...), folder and message view
-    "examples/azul-localai", # azul-localai: the on-device AI layer without azul types (model catalog and store, limits, Kev layout, mail sorter, meeting summary)
     "examples/azul-mail-core", # azul-mail-core: AzMail's mail logic without azul types (accounts, folders, the store, the Azlin drive's layout, sending, DKIM), shared with the Azlin Bridge
     "examples/azul-bridge", # azul-bridge: the Azlin Bridge, IMAP / SMTP submission / WebDAV on 127.0.0.1 over the drive (headless, no libazul)
     "examples/azul-shells", # AzShells: the eleven app shells (S1..S11) with placeholder content, a picker, the headless E2E
-    "examples/azul-appkit-config", # azul-appkit-config: the part of azul-appkit without a window and without libazul (the shared config file, the anchors, the data layout, the switches, the phrases); azcloud-kit links it, so libazul can contain the storage engine
     "examples/azul-appkit", # azul-appkit: the shared app skeleton (switches, data layout, settings, shortcuts, About, file jobs)
-    "examples/azul-icons-haiku", # azul-icons-haiku: Haiku's icons (HVIF, MIT) under Material names, an optional flora icon pack (azul-appkit's `haiku-icons` feature, off by default)
+    "examples/azul-icons-haiku", # azul-icons-haiku: Haiku's icons (HVIF, MIT) under Material names, the flora theme's icon pack (azul-appkit registers it)
     "examples/azul-fonts-calmet", # azul-fonts-calmet: Calmet UI, AzDrive's typeface, for an app to register at startup (AppConfig::add_font); linked by the app, not libazul
     "examples/azul-calculator", # AzCalculator: Standard / Scientific / Programmer / Date / Convert on the S9 UtilityShell (azul-appkit)
     "examples/azul-contacts", # AzContacts: the address book on the S4 PimShell, one contacts/<uuid>.vcf per contact (azul-appkit)
     "examples/azul-contacts-core", # azul-contacts-core: AzContacts' address book without azul types (vCard, the contact, the files), shared with the Azlin Bridge's CardDAV
     "examples/azul-setup", # AzSetup: a fake AzOffice installer (the wizard pages, the settings dialog, the standard dialogs), the headless E2E
-    "examples/azul-workspace", # AzWorkspace: the Azlin apps' first-run wizard and update manager (manifests, rollout cohort, revert, the apps' update banner)
-    "examples/azul-workspace-core", # azul-workspace-core: what Azlin Workspace does for a company without azul types (DNS lookups, Domain Connect, SSH keys and connections, the Stalwart install, the admin data)
-    "examples/azul-workspace-signer", # azul-workspace-signer: the signing service for the Domain Connect links of Azlin Workspace (RS256, allow-list of our three templates), the return page and the logo
-    "examples/azul-workspace-testbeds", # azul-workspace-testbeds: simulators for the Workspace tests, written from public documentation (DNS server, Domain Connect providers, the Cloudflare API)
+    "examples/azul-installmgr", # AzInstallManager: the Azlin apps' first-run wizard and update manager (manifests, rollout cohort, revert, the apps' update banner)
     "examples/azul-notes", # AzNotes: notes as Markdown files (notes/<notebook>/<uuid>.md), notebooks, tags, rich-text editor
     "examples/azul-videocut", # AzVideoCut: Premiere-like editor on TimelineShell (Mp4Demuxer/VideoDecoder, CPU compositor, VideoEncoder/Mp4Muxer export)
     "examples/azul-show", # AzShow: the PowerPoint clone (S1 shell, deck files show/<uuid>/deck.json, show + presenter)
@@ -106,7 +84,6 @@ members = [
     "examples/azul-player", # AzPlayer: the video player (VideoWidget picture + AudioPlayer sound kept in step, controls, fullscreen, resume) on the S7 MediaShell
     "examples/azul-code", # AzCode: the code editor (S8 DeveloperShell, CodeView over a piece table, syntect highlighting, file tree, tabs, find / replace)
     "examples/azul-password-manager", # AzPasswordManager: the password manager (Argon2id + XChaCha20-Poly1305 vault files keys/vaults/<uuid>.azkv, keyring / biometric unlock, TOTP, generator, import) on the S4 PimShell
-    "examples/azul-password-core", # azul-password-core: AzPasswordManager's vault without azul types (the container, the SQLite database on turso in memory, key slots, merge, keychain seam, upgrade of the JSON file), no libazul
     "examples/azul-monitor", # AzMonitor: processes (sysinfo) in the DataTable, CPU / memory / disk / network history in Charts, S6 RecordsShell
     "examples/azul-news", # AzNews: RSS / Atom / JSON Feed reader on the S4 PimShell (OPML, ETag refresh on a Thread, reader view via the HTML5-like parser)
     "examples/azul-erp", # AzERP: asset management (S6 RecordsShell, the ERP view-JSON interpreter, one erp/<kind>/<uuid>.json per record)
@@ -135,6 +112,10 @@ exclude = [
     "examples/azcloud-api",
 ]
 
+[workspace.dependencies]
+glean = "60.5.0"
+gleam = "0.15.1"
+
 [patch.crates-io]
 # NOTE: the former `libudev-sys` and `gpu-video` git patches are GONE — they are
 # now real published crates that dll/ depends on directly by a `package =` rename
@@ -151,28 +132,29 @@ exclude = [
 # there is one ParsedFont. printpdf itself now comes from crates.io (0.10.0, in
 # dll/). Must NOT be an absolute path — breaks CI / `cargo metadata`.
 azul-css = { path = "css" }
+# rustls-rustcrypto is never [patch]ed: core, layout, doc, micromail and the examples depend on our
+# published fork rustls-rustcrypto-azul by a `package =` rename (crypto-bigint 0.7.6+, no rustls-webpki 0.102).
 azul-core = { path = "core" }
 azul-layout = { path = "layout" }
 # agg-rust-azul (our fork) is never [patch]ed: publish the fork, then bump the pin in layout/Cargo.toml.
-# printpdf comes from crates.io (0.13.1, which requires azul-css/core/layout 0.0.22, all
+# printpdf comes from crates.io (0.13.0, which requires azul-css/core/layout 0.0.21, both
 # published). The azul-* path patches above redirect printpdf's azul deps to this one
 # workspace copy, so there is a single azul-layout and NO printpdf patch is needed.
-# (dll/ pins printpdf 0.13.1.)
+# (dll/ pins printpdf 0.13.)
 # rust-fontconfig: use crates.io (the vendored copy was a labelled REVERT; its
 # only functional delta was a web_lift-only hashbrown workaround). core/,
-# layout/, dll/ and doc/ all require `5.3` (5.0 = the tiered FontFallbackChain —
+# layout/, dll/ and doc/ all require `5.2` (5.0 = the tiered FontFallbackChain —
 # css groups with per-script faces, script groups, last_resort — plus the
 # FcFallbackConfig generic-family model that absorbs the system fonts.conf
 # aliases; azul's own alias parsing went away with it; 5.2 = the variable-font
 # instances of `FcFontCache::variable_instance`, which azul-layout draws every
-# variable face through; 5.3 = the faster scan: sparse table reads, shared cmap
-# coverage, manifest version 4, `scan_stats`).
+# variable face through).
 #
 # THE SINGLE-COPY RULE still applies: every dependent's range must intersect
 # on ONE version or cargo resolves TWO rust-fontconfigs into one binary — two
 # independent FcFontCaches, i.e. layout resolving a font the renderer cannot
 # find. printpdf 0.12.8+ declares `>=5.0, <6`, which intersects this
-# workspace's `5.3` (that is `>=5.3, <6`) — one copy. printpdf 0.12.7 and older
+# workspace's `5.2` (that is `>=5.2, <6`) — one copy. printpdf 0.12.7 and older
 # declare `<5` and CANNOT share a graph with this tree: the rust-fontconfig 5
 # migration, the azul-* 0.0.16 bump and dll's printpdf 0.12.8 pin land as
 # ONE atomic pair (see the 0.0.14 history: bump alone = two azul_layouts).
@@ -225,18 +207,6 @@ azul-layout = { path = "layout" }
 # by `package = "turso-azul"` — the gilrs-azul / gpu-video-azul pattern, so
 # `cargo publish` of anything here is unaffected. When upstream takes the
 # change, switch back to `turso` and drop the three crates.
-# 0.7.3 (2026-12-09), branch azul/0.7.3-c-abi-opt-in: the two sdk kits export 77 C functions (`turso_connection_close`
-# and others, `#[no_mangle] pub extern "C"` in their capi.rs) whatever the consumer asks for. libazul.a holds one copy
-# for the dll's `Db`, and an app that depends on turso itself (AzPasswordManager's vault) holds a second: rust-lld and
-# link.exe stop at the duplicates. The C API is now the feature `c-abi` (off); the Rust API (`rsapi`) is what turso-azul
-# uses, and its symbols are hashed per build, so two copies cannot collide.
-# 0.7.4 (2026-12-09), branch azul/0.7.4-no-mangle-macros: 0.7.3 was not enough. turso_core compiles its own extensions
-# (percentile, time, uuid, regexp, vector) with turso_macros, whose derives put `#[no_mangle]` on every helper they
-# generate (`Median_finalize`, `time_*`, ...): the link of 0.7.3 stopped at `Median_finalize`. The macros crate leaves the
-# attribute out unless its feature `export-symbols` is on, and five more crates travel with it under publishable names
-# (turso-macros-azul, turso-ext-azul, turso-parser-azul, turso-core-azul, turso-sync-engine-azul), so that the whole
-# chain below turso-azul is the fork. After it no crate of the Rust API defines an unmangled symbol; the crates of the
-# tree use `turso_core` by `package = "turso-core-azul"`.
 # tfd: use crates.io 0.1.2 (fork published) — the runtime-dlopen Win32 dialog
 # resolver that links on every Windows target incl. legacy i686-rust9x. layout/
 # declares tfd = "0.1", which resolves to 0.1.2.
@@ -310,19 +280,6 @@ codegen-units = 256
 [profile.pyext-e2e.package.azul-dll]
 opt-level = 0
 
-# The libazul the AZ_E2E language board loads (CI's build_dll_e2e). The board measures
-# behavior, not speed; release's -O3 with line tables spent 74 minutes on the 3-core
-# macOS runner compiling the half-million-line generated binding. The engine keeps
-# release's -O3; the generated binding in azul-dll is -O0 (the same reason as
-# pyext-e2e), the line tables are gone, and the code compiles in many units.
-[profile.e2e-dll]
-inherits = "release"
-debug = false
-codegen-units = 256
-
-[profile.e2e-dll.package.azul-dll]
-opt-level = 0
-
 # An app's end-to-end build (AzDrive's sync scenarios, examples/azul-drive/scripts/e2e_sync.sh):
 # release speed, but the app's own panics unwind. A scenario crashes a sync pass at a named
 # point by unwinding it, and the app catches that and goes on as after a restart; under
@@ -339,12 +296,7 @@ panic = "unwind"
 [profile.prod-release]
 inherits = "release"
 opt-level = 3
-# Cargo and rustc run no LTO for azul-dll: its crate types list the rlib, and a crate that is also an
-# rlib gets none (2026-12-05: no -C lto flag in its rustc call, no LTO pass in the compiler's profile).
-# The line still does something. Cargo keeps the bitcode of every crate, and `lto = false` makes
-# .text 69 KB (0.13 percent) bigger. A build without the rlib runs real thin LTO: libazul.so was
-# about 11 percent bigger.
-lto = "thin"
+lto = "thin"      # Thin LTO: good size/perf wins without full-LTO build cost.
 codegen-units = 1 # Single codegen unit for best optimization.
 strip = "symbols" # Strip symbols for smallest binary.
 # Distribution profile carries NO debuginfo. `release` sets debug=1 for local
@@ -354,129 +306,6 @@ strip = "symbols" # Strip symbols for smallest binary.
 # whole azul + webrender + deps object set un-GC'd. debug=0 is the real fix; CI
 # also runs `strip --strip-debug` on the `.a` as a belt (removes local symbols).
 debug = 0
-
-# Size of libazul.
-#
-# The library grew from 34 MB in 0.2.0 to 84 MB. The website packs the same file into about twenty
-# package files. scripts/libazul_size_by_crate.py prints the share of each crate.
-#
-# The crates below never run while a frame is laid out or painted. They are built for size with
-# opt-level "s". Cargo marks their functions `optsize`, and thin LTO keeps that mark.
-# Layout, text, CSS, webrender, image and font crates stay at opt-level 3.
-# Crypto primitives (aes, ring, curve25519) stay at 3 as well. They set the speed of a transfer.
-# Cargo ignores a package that a build does not contain, such as zbus off Linux.
-[profile.prod-release.package]
-# The `Db` API (db-sqlite): a SQL engine.
-turso-core-azul = { opt-level = "s" }
-turso-parser-azul = { opt-level = "s" }
-turso-sdk-kit-azul = { opt-level = "s" }
-
-# PDF export (pdf).
-printpdf = { opt-level = "s" }
-lopdf = { opt-level = "s" }
-
-# AT-SPI over D-Bus on Linux (a11y): talks to the screen reader.
-zbus = { opt-level = "s" }
-zvariant = { opt-level = "s" }
-accesskit_unix = { opt-level = "s" }
-async-io = { opt-level = "s" }
-accesskit_atspi_common = { opt-level = "s" }
-async-executor = { opt-level = "s" }
-async-task = { opt-level = "s" }
-zvariant_utils = { opt-level = "s" }
-event-listener = { opt-level = "s" }
-async-broadcast = { opt-level = "s" }
-zbus_names = { opt-level = "s" }
-async-process = { opt-level = "s" }
-
-# Audio and video files (audio-decode, video-native).
-gpu-video-azul = { opt-level = "s" }
-mp4 = { opt-level = "s" }
-symphonia-format-isomp4 = { opt-level = "s" }
-symphonia-metadata = { opt-level = "s" }
-symphonia-core = { opt-level = "s" }
-symphonia-format-mkv = { opt-level = "s" }
-symphonia-bundle-mp3 = { opt-level = "s" }
-ash = { opt-level = "s" }
-symphonia-codec-aac = { opt-level = "s" }
-symphonia-format-ogg = { opt-level = "s" }
-symphonia-bundle-flac = { opt-level = "s" }
-symphonia-codec-vorbis = { opt-level = "s" }
-symphonia-format-riff = { opt-level = "s" }
-h264-reader = { opt-level = "s" }
-symphonia-format-caf = { opt-level = "s" }
-symphonia-codec-pcm = { opt-level = "s" }
-symphonia-common = { opt-level = "s" }
-symphonia-codec-alac = { opt-level = "s" }
-symphonia-codec-adpcm = { opt-level = "s" }
-
-# Peer to peer (iroh), TLS, HTTP and DNS.
-"netlink-packet-route@0.33.0" = { opt-level = "s" }
-"netlink-packet-route@0.31.0" = { opt-level = "s" }
-noq-proto = { opt-level = "s" }
-iroh = { opt-level = "s" }
-rustls = { opt-level = "s" }
-regex-automata = { opt-level = "s" }
-tokio = { opt-level = "s" }
-regex-syntax = { opt-level = "s" }
-swarm-discovery = { opt-level = "s" }
-n0-dns-resolver = { opt-level = "s" }
-iroh-relay = { opt-level = "s" }
-ureq = { opt-level = "s" }
-aho-corasick = { opt-level = "s" }
-hickory-proto = { opt-level = "s" }
-hyper-util = { opt-level = "s" }
-reqwest = { opt-level = "s" }
-http = { opt-level = "s" }
-tracing = { opt-level = "s" }
-"netlink-packet-core@0.9.0" = { opt-level = "s" }
-"netlink-packet-core@0.8.2" = { opt-level = "s" }
-micromail = { opt-level = "s" }
-hyper = { opt-level = "s" }
-netwatch = { opt-level = "s" }
-noq = { opt-level = "s" }
-netlink-proto = { opt-level = "s" }
-data-encoding = { opt-level = "s" }
-acto = { opt-level = "s" }
-simple-dns = { opt-level = "s" }
-"netdev@0.46.2" = { opt-level = "s" }
-"netdev@0.45.0" = { opt-level = "s" }
-iroh-mdns-address-lookup = { opt-level = "s" }
-tracing-subscriber = { opt-level = "s" }
-ureq-proto = { opt-level = "s" }
-n0-watcher = { opt-level = "s" }
-iroh-dns = { opt-level = "s" }
-tokio-websockets = { opt-level = "s" }
-iroh-base = { opt-level = "s" }
-rustls-pki-types = { opt-level = "s" }
-tokio-rustls = { opt-level = "s" }
-tracing-core = { opt-level = "s" }
-iroh-tickets = { opt-level = "s" }
-tokio-util = { opt-level = "s" }
-n0-error = { opt-level = "s" }
-hyper-rustls = { opt-level = "s" }
-rustls-platform-verifier = { opt-level = "s" }
-noq-udp = { opt-level = "s" }
-
-# The Sync SDK (`storage`): the facade and the storage engine. A call waits for the disk or the
-# network, and no frame runs through this code. Hashing, compression and crypto stay at 3: they
-# set the speed of a transfer.
-azul-storage-sdk = { opt-level = "s" }
-azul-storage = { opt-level = "s" }
-azcloud-kit = { opt-level = "s" }
-azlin-contract = { opt-level = "s" }
-
-# CI's `build_pyext` job: the Python extension that goes into the release zip.
-# prod-release's single codegen unit plus thin LTO compiled the half-million-line
-# generated binding for 137 minutes on the 3-core macOS runner (run 47245789631);
-# this keeps the optimisation and abort-on-panic but compiles in parallel units
-# without LTO. The PyPI wheels are built by cibuildwheel and do not use this.
-# `lto = false` is thin LTO inside the crate, across its 16 units. `lto = "off"` made the layout bench
-# 13.6 percent slower, so it stays.
-[profile.pyext]
-inherits = "prod-release"
-lto = false
-codegen-units = 16
 
 # Minimum-size profile: smallest possible binary without losing functionality.
 #   cargo build --profile min-size -p azul-dll --features build-dll

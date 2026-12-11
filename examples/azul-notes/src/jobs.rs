@@ -15,15 +15,11 @@ use azul::{
     time::{Duration, SystemTimeDiff},
     vec::U8VecRef,
 };
-use azul_appkit::{
-    arrive::{file_label, Opened, Refusal},
-    l10n::{t, t_args, t_phrase, Arg},
-};
 use azul_storage::Drive;
 
 use crate::{
-    arrive, editor,
-    model::{self, Note, Scope},
+    editor,
+    model::{self, ListRow, Note, Scope},
     store::{self, Job, Outcome, SaveJob},
     AppState, Overlay, Screen, Status,
 };
@@ -87,9 +83,6 @@ pub extern "C" fn on_startup(mut data: RefAny, mut info: CallbackInfo) -> Update
     let state = &mut *guard;
     // The kit's part of the start: the `--shot` screenshot timer.
     azul_appkit::ui::on_window_created(&state.kit, &mut info);
-    // The files and texts other apps open with AzNotes or share to it (the types it opens are declared in scripts/demo_apps.toml): the request
-    // that started the app waits for this handler and arrives when it is set.
-    info.set_open_handler(app.clone(), on_open);
     let job = if state.args.app.sample {
         Job::Seed {
             files: crate::sample::sample_files(azul_storage::time::now_unix()),
@@ -149,23 +142,6 @@ pub extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> U
     if !state.loaded {
         return Update::DoNothing;
     }
-    rescan(&mut info, &app, state);
-    Update::DoNothing
-}
-
-/// Moves notebooks in storage (a rename, a notebook sent to the Trash): the drive is read again only
-/// once the answer is in.
-pub fn spawn_move(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, moves: Vec<(String, String)>) {
-    state.moving += 1;
-    spawn(info, app, state, Job::MoveTrees { moves });
-}
-
-/// Reads the drive again: the notes whose file changed, the notes that are gone, the markers. Not while
-/// a notebook moves: the drive is half changed then, and what it lists would put pages back.
-pub fn rescan(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
-    if state.moving > 0 {
-        return;
-    }
     let known = state
         .library
         .notes
@@ -173,7 +149,8 @@ pub fn rescan(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
         .filter(|n| !n.saved.is_empty())
         .map(|n| (n.key(), n.file_modified))
         .collect();
-    spawn(info, app, state, Job::Rescan { known });
+    spawn(&mut info, &app, state, Job::Rescan { known });
+    Update::DoNothing
 }
 
 /// The window is asked to close: unsaved notes are saved first (with a
@@ -190,7 +167,7 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
         // same is clean now): the close goes ahead.
         return Update::DoNothing;
     }
-    // The veto of the close (every backend honors it); the last save's
+    // The veto of the close (every backend honours it); the last save's
     // answer closes the window.
     state.closing = true;
     info.prevent_window_close();
@@ -353,123 +330,16 @@ pub fn new_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
     focus_editor_soon(info);
 }
 
-/// Text files arrive - dropped on the window, picked in File's "Import a file": each becomes a page of the shown notebook
-/// ([`open_arrivals`]).
-pub fn open_text_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, paths: &[std::path::PathBuf]) {
-    open_arrivals(info, app, state, paths, &[], Vec::new(), 0);
-}
-
-/// The system asks the app to open something (`set_open_handler`: "Open with", "Share to"): its files and shared texts become pages like a
-/// drop's, the files that did not arrive and the items the engine left out are named in the notice. A link is none of AzNotes' business (it
-/// declares no scheme).
-extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let opened = azul_appkit::arrive::opened(&info);
-    if opened.is_empty() {
-        return Update::DoNothing;
-    }
-    let app = data.clone();
-    let Some(mut guard) = data.downcast_mut::<AppState>() else {
-        return Update::DoNothing;
-    };
-    let state = &mut *guard;
-    println!(
-        "AZNOTES_OPEN_REQUEST files {} texts {} failed {} launched {}",
-        opened.files.len(),
-        opened.texts.len(),
-        opened.failed.len(),
-        u8::from(opened.launched_app)
-    );
-    if state.loaded {
-        open_opened(&mut info, &app, state, &opened);
-    } else {
-        // the request that started the app comes before the library is read: a page made now would be lost to the load
-        state.pending_open.push(opened);
-    }
-    Update::RefreshDom
-}
-
-/// The pages of one request of the system.
-fn open_opened(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, opened: &Opened) {
-    let said: Vec<String> = opened.failures().iter().map(t_phrase).collect();
-    let skipped = usize::try_from(opened.skipped).unwrap_or(usize::MAX);
-    open_arrivals(info, app, state, &opened.files, &opened.texts, said, skipped);
-}
-
-/// What arrives becomes pages of the shown notebook: the text files (`arrive.rs` decides which, how large, how many) and the texts shared to
-/// the app, each its own page, the last one opens and all are saved. `said` is what the notice says besides (the files that did not arrive),
-/// `skipped` how many items the system's request left out. What was refused is named in the notice with its reason; nothing is cut.
-fn open_arrivals(
-    info: &mut CallbackInfo,
-    app: &RefAny,
-    state: &mut AppState,
-    files: &[std::path::PathBuf],
-    texts: &[String],
-    mut said: Vec<String>,
-    skipped: usize,
-) {
-    let now = azul_storage::time::now_unix();
-    let notebook = notebook_for_new(state);
-    // a shared text with nothing in it is nothing to make a page of
-    let texts: Vec<&String> = texts.iter().filter(|text| !text.trim().is_empty()).collect();
-    let mut pages: Vec<(String, Result<arrive::Page, Refusal>)> = files
-        .iter()
-        .take(arrive::MAX_FILES)
-        .map(|path| (file_label(path), arrive::read_page(path)))
-        .collect();
-    let room = arrive::MAX_FILES.saturating_sub(pages.len());
-    pages.extend(
-        texts
-            .iter()
-            .take(room)
-            .map(|text| (t("aznotes-shared-text"), arrive::shared_text_page(text))),
-    );
-    let mut made: Vec<String> = Vec::new();
-    for (name, page) in pages {
-        match page {
-            Ok(page) => {
-                let id = new_note_id();
-                state
-                    .library
-                    .upsert(Note::arrived(&id, &notebook, &page.markdown, page.modified, now));
-                println!("AZNOTES_ARRIVED {id} {name}");
-                made.push(id);
-            }
-            Err(refusal) => {
-                eprintln!("AzNotes: {name} was not opened: {refusal:?}");
-                said.push(t_phrase(&refusal.phrase(&name)));
-            }
-        }
-    }
-    let left_out = (files.len() + texts.len()).saturating_sub(arrive::MAX_FILES) + skipped;
-    if left_out > 0 {
-        said.push(t_args(
-            "aznotes-open-left-out",
-            &[("count", Arg::from(left_out)), ("limit", Arg::from(arrive::MAX_FILES))],
-        ));
-    }
-    if let Some(last) = made.last().cloned() {
-        // The pages are in the shown notebook; a tag's list, the Pinned list or the Trash does not
-        // hold them, so the notebook is shown instead.
-        if !matches!(state.query.scope, Scope::All | Scope::Notebook(_)) {
-            state.query.scope = Scope::Notebook(notebook);
-        }
-        state.query.search.clear();
-        state.overlay = Overlay::None;
-        state.screen = Screen::Notes;
-        open_note(info, app, state, &last);
-        for id in &made {
-            save_note(info, app, state, id, false);
-        }
-        said.insert(0, t_args("aznotes-opened", &[("count", Arg::from(made.len()))]));
-    }
-    state.notice = said.join("; ");
-}
-
-/// The first page the sidebar lists for the current query.
+/// The first note the list shows for the current query.
 fn first_listed(state: &AppState) -> Option<String> {
-    crate::ui_sidebar::pages_listed(state)
-        .first()
-        .map(|&i| state.library.notes[i].id.clone())
+    state
+        .library
+        .rows(&state.query, azul_storage::time::now_unix(), AppState::utc_offset())
+        .into_iter()
+        .find_map(|row| match row {
+            ListRow::Note(i) => Some(state.library.notes[i].id.clone()),
+            ListRow::Section(_) => None,
+        })
 }
 
 // ==== Answers ====
@@ -528,10 +398,6 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                 .or_else(|| first_listed(state));
             if let Some(id) = wanted {
                 open_note(info, app, state, &id);
-            }
-            // what the system sent while the library was being read
-            for opened in std::mem::take(&mut state.pending_open) {
-                open_opened(info, app, state, &opened);
             }
             if state.screen == Screen::History {
                 crate::ui::show_history(info, app, state);
@@ -656,19 +522,6 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             }
             state.library.notes.retain(|n| n.id != id);
             Update::RefreshDom
-        }
-        Outcome::Moved { result } => {
-            state.moving = state.moving.saturating_sub(1);
-            match result {
-                Ok(_) => Update::DoNothing,
-                Err(why) => {
-                    // the memory moved and the files did not: read the drive again, which puts the pages back
-                    state.notice =
-                        azul_appkit::l10n::t_args("aznotes-move-failed", &[("why", azul_appkit::l10n::Arg::from(why))]);
-                    rescan(info, app, state);
-                    Update::RefreshDom
-                }
-            }
         }
         Outcome::Done { what, result } => match result {
             Ok(()) => Update::DoNothing,

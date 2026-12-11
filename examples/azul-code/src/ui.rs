@@ -40,7 +40,7 @@ use azul::{
     shells::{OfficeShell, ShellPane, ShellPaneKind},
     str::String as AzString,
     widgets::{
-        CodeView, CodeViewEvent, CodeViewEventKind, CodeViewView, OnTextInputReturn, SplitDirection, SplitPane,
+        CodeView, CodeViewEvent, CodeViewEventKind, OnTextInputReturn, SplitDirection, SplitPane,
         SplitPaneState, StatusBar, StatusBarSegment, TextInput, TextInputState, TextInputValid,
         Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem,
     },
@@ -52,10 +52,7 @@ use azul_appkit::l10n::{self, t, t_args, Arg};
 use crate::{
     actions::{self, Action},
     app::{doc_line, AppState, Doc, PanelTab, Side},
-    commands, explorer, find_in_files, git_panel, ids, palette, panel,
-    panes::Panes,
-    repo,
-    navigate, phone, popup_ops, popup_view, run_panel, terminal,
+    commands, explorer, find_in_files, git_panel, ids, palette, panel, phone, run_panel, terminal,
 };
 
 /// The columns between two tab stops.
@@ -90,18 +87,8 @@ pub fn with_state(
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    // The Repository page stays only while the tab it was opened over is in front: before a callback acts (a tab picked
-    // is in front when the page is judged) and after it (a file it opened).
-    settle_repo(&mut guard);
     f(&mut guard, info, &handle);
-    settle_repo(&mut guard);
     Update::RefreshDom
-}
-
-/// The Repository page goes when the file tab it was opened over is not in front any more.
-fn settle_repo(st: &mut AppState) {
-    let active = st.tabs.active().map(|d| d.ident.clone());
-    st.repo.settle(active.as_deref());
 }
 
 /// A line of text in a row (the find bar's count): a key of the resources, or words as they
@@ -189,9 +176,6 @@ pub fn window(app: &RefAny, st: &AppState) -> Dom {
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; position: relative;",
         )
         .with_child(shell.dom());
-    if let Some(overlay) = popup_view::overlay(app, st) {
-        root.add_child(overlay);
-    }
     if let Some(overlay) = palette::palette(app, st) {
         root.add_child(overlay);
     }
@@ -443,56 +427,18 @@ pub(crate) fn find_input(app: &RefAny, st: &AppState, id: AzString) -> Dom {
 /// The editor: the tabs, the path, the bars, the code view of the file in
 /// front; the welcome page while no file is open.
 fn editor(app: &RefAny, st: &AppState) -> Dom {
-    // The Repository page takes the editor's place under the tab strip.
-    if repo::visible(st) {
-        return column(vec![tab_strip(app, st), repo::page(app, st)]);
-    }
     let Some(doc) = st.tabs.active() else {
         return welcome(app, st);
     };
-    let split = if st.compact { None } else { st.other_pane() };
-    let mut children = vec![tab_strip(app, st)];
-    if split.is_none() {
-        children.push(breadcrumbs(doc, ids::BREADCRUMBS));
-    }
+    let mut children = vec![tab_strip(app, st), breadcrumbs(doc)];
     if st.find.open {
         children.push(find_bar(app, st));
     }
     if let Some(typed) = st.goto.as_ref() {
         children.push(goto_bar(app, typed, false));
     }
-    match split {
-        None => children.push(code_view(app, st, doc)),
-        Some((panes, other)) => children.push(two_panes(app, st, doc, panes, other)),
-    }
+    children.push(code_view(app, st, doc));
     column(children)
-}
-
-/// Two code views side by side: the one that has the focus (the file in front) and the other pane, each under the
-/// path of its file, a rule between them. The focused one is always `ids::EDITOR`, whichever side it is on.
-fn two_panes(app: &RefAny, st: &AppState, doc: &Doc, panes: &Panes<CodeViewView>, other: &Doc) -> Dom {
-    let mine = pane_column(
-        breadcrumbs(doc, ids::BREADCRUMBS),
-        code_view_in(app, st, doc, &doc.view, ids::EDITOR, on_code_event as CodeViewOnEventCallbackType, 0.5),
-    );
-    let theirs = pane_column(
-        breadcrumbs(other, ids::BREADCRUMBS_OTHER),
-        code_view_in(app, st, other, &panes.view, ids::EDITOR_OTHER, on_other_code_event as CodeViewOnEventCallbackType, 0.5),
-    );
-    let (left, right) = if panes.other_right { (mine, theirs) } else { (theirs, mine) };
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px;")
-        .with_child(left)
-        .with_child(Dom::create_div().with_css(format!("width: 1px; flex-shrink: 0; background: {RULE};")))
-        .with_child(right)
-}
-
-/// One pane: its path over its code view.
-fn pane_column(path: Dom, view: Dom) -> Dom {
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; min-height: 0px; min-width: 0px;")
-        .with_child(path)
-        .with_child(view)
 }
 
 /// The tabs, VSCode's way: the file's name and a close button each (a dot
@@ -503,13 +449,8 @@ fn tab_strip(app: &RefAny, st: &AppState) -> Dom {
         "display: flex; flex-direction: row; align-items: stretch; height: 35px; flex-shrink: 0; \
          min-width: 0px; overflow: hidden;",
     );
-    // The Repository page has a tab of its own, first, while it is in front; no file's tab is then.
-    let page = repo::visible(st);
-    if page {
-        strip.add_child(repo::tab(app));
-    }
     for (i, doc) in st.tabs.docs.iter().enumerate() {
-        strip.add_child(tab(app, i, doc, !page && i == st.tabs.active));
+        strip.add_child(tab(app, i, doc, i == st.tabs.active));
     }
     strip.add_child(Dom::create_div().with_css(format!(
         "flex-grow: 1; background: {RECESSED}; border-bottom: 1px solid {RULE};"
@@ -587,7 +528,7 @@ fn tab(app: &RefAny, index: usize, doc: &Doc, active: bool) -> Dom {
 }
 
 /// The path of the file in front, under the tabs (`src › main.rs`).
-fn breadcrumbs(doc: &Doc, id: AzString) -> Dom {
+fn breadcrumbs(doc: &Doc) -> Dom {
     let path = doc
         .key
         .split('/')
@@ -595,7 +536,7 @@ fn breadcrumbs(doc: &Doc, id: AzString) -> Dom {
         .collect::<Vec<_>>()
         .join("  \u{203A}  ");
     Dom::create_div()
-        .with_id(id)
+        .with_id(ids::BREADCRUMBS)
         .with_css(
             "display: flex; flex-direction: row; align-items: center; height: 22px; flex-shrink: 0; \
              padding: 0px 12px; font-size: 12px; opacity: 0.7;",
@@ -606,64 +547,35 @@ fn breadcrumbs(doc: &Doc, id: AzString) -> Dom {
 /// The code view over `doc`: it builds only the lines in its viewport (a
 /// million-line file costs a screen).
 pub(crate) fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
-    code_view_in(app, st, doc, &doc.view, ids::EDITOR, on_code_event as CodeViewOnEventCallbackType, 1.0)
-}
-
-/// A code view over `doc` showing `view` (its carets and scroll) with the node id `id`, its events going to `on_event`;
-/// `share` is the part of the editor's width it gets (the size it is built with before it is laid out).
-fn code_view_in(
-    app: &RefAny,
-    st: &AppState,
-    doc: &Doc,
-    view: &CodeViewView,
-    id: AzString,
-    on_event: CodeViewOnEventCallbackType,
-    share: f32,
-) -> Dom {
     let (width, height) = editor_size(st);
-    let aids = st.edit_aids();
     CodeView::create(doc.line_count)
         .with_font_size(phone::EDITOR_FONT * st.editor_scale)
         .with_line_height(phone::EDITOR_LINE * st.editor_scale)
-        .with_id(id)
+        .with_id(ids::EDITOR)
         .with_accessibility_name(AzString::from(doc.name.as_str()))
-        .with_view(view.clone())
+        .with_view(doc.view.clone())
         .with_tab_width(TAB_WIDTH)
-        .with_app_keys(AzString::from(format!("{} {}", st.keymap.app_keys(), st.popup.keys()).trim()))
-        .with_auto_pairs(aids)
-        .with_smart_indent(aids)
-        .with_match_brackets(aids)
-        .with_viewport(width * share, height)
+        .with_viewport(width, height)
         .with_data_source(doc.text.clone(), doc_line as CodeViewDataSourceCallbackType)
-        .with_on_event(app.clone(), on_event)
+        .with_on_event(app.clone(), on_code_event as CodeViewOnEventCallbackType)
         .dom()
 }
 
 /// What the welcome page lists under "Keyboard shortcuts" (keys of the resources).
-static WELCOME_KEYS: [(&str, &str, &str); 12] = [
-    ("azcode-welcome-open-folder", "Mod+K Mod+O", "open-folder"),
-    ("azcode-welcome-quick-open", "Mod+P", "quick-open"),
-    ("azcode-welcome-palette", "Mod+Shift+P", "command-palette"),
-    ("azcode-action-find-in-files", "Mod+Shift+F", "find-in-files"),
-    ("azcode-welcome-toggle-terminal", "Ctrl+`", "toggle-terminal"),
-    ("azcode-welcome-save", "Mod+S", "save"),
-    ("azcode-welcome-close-tab", "Mod+W", "close-editor"),
-    ("azcode-welcome-side-bar", "Mod+B", "toggle-side-bar"),
-    ("azcode-welcome-find", "Mod+F", "find"),
-    ("azcode-welcome-go-to-line", "Mod+G", "go-to-line"),
-    ("azcode-action-settings", "Mod+,", "settings"),
-    ("azcode-welcome-every-shortcut", "F1", "keyboard-shortcuts"),
+static WELCOME_KEYS: [(&str, &str); 12] = [
+    ("azcode-welcome-open-folder", "Mod+K Mod+O"),
+    ("azcode-welcome-quick-open", "Mod+P"),
+    ("azcode-welcome-palette", "Mod+Shift+P"),
+    ("azcode-action-find-in-files", "Mod+Shift+F"),
+    ("azcode-welcome-toggle-terminal", "Ctrl+`"),
+    ("azcode-welcome-save", "Mod+S"),
+    ("azcode-welcome-close-tab", "Mod+W"),
+    ("azcode-welcome-side-bar", "Mod+B"),
+    ("azcode-welcome-find", "Mod+F"),
+    ("azcode-welcome-go-to-line", "Mod+G"),
+    ("azcode-action-settings", "Mod+,"),
+    ("azcode-welcome-every-shortcut", "F1"),
 ];
-
-/// The keys the welcome page shows for command `name`, whose keys in the standard keymap are `standard`: the
-/// standard ones, or what the keymap in force binds it to.
-fn welcome_keys(st: &AppState, name: &str, standard: &str) -> String {
-    if st.keymap.preset() == crate::keymap::Preset::Standard {
-        commands::keys(standard)
-    } else {
-        commands::keys(&st.keymap.keys_of(name))
-    }
-}
 
 /// The editor while no file is open: VSCode's welcome page - the app's
 /// name, Start (Open Folder..., Open File..., the sample), Recent, the
@@ -684,7 +596,7 @@ pub(crate) fn welcome(app: &RefAny, st: &AppState) -> Dom {
             ids::WELCOME_OPEN_FOLDER,
             "create_new_folder",
             "azcode-action-open-folder",
-            &welcome_keys(st, "open-folder", "Mod+K Mod+O"),
+            &commands::keys("Mod+K Mod+O"),
             on_open_folder,
             compact,
         ))
@@ -707,11 +619,8 @@ pub(crate) fn welcome(app: &RefAny, st: &AppState) -> Dom {
     // A phone has no keyboard of shortcuts to learn: the list is the desktop's.
     if !compact {
         page.add_child(heading("azcode-welcome-shortcuts"));
-        for &(action, standard, name) in &WELCOME_KEYS {
-            let keys = welcome_keys(st, name, standard);
-            if !keys.is_empty() {
-                page.add_child(shortcut_row(action, &keys));
-            }
+        for &(action, keys) in &WELCOME_KEYS {
+            page.add_child(shortcut_row(action, &commands::keys(keys)));
         }
     }
     Dom::create_div()
@@ -762,11 +671,7 @@ pub(crate) fn link(
     .with_child(Dom::create_icon(icon).with_css("font-size: 18px; padding-right: 8px;"))
     .with_child(label(title, "font-size: 13px;"));
     if !keys.is_empty() {
-        // The keys: a key symbol with an icon (command, option, an arrow) is an icon of the icon font.
-        row.add_child(
-            Dom::create_key_hint(AzString::from(keys))
-                .with_css("font-size: 12px; opacity: 0.6; padding-left: 10px;"),
-        );
+        row.add_child(label(keys, "font-size: 12px; opacity: 0.6; padding-left: 10px;"));
     }
     row
 }
@@ -776,12 +681,10 @@ fn shortcut_row(action: &str, keys: &str) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 3px 0px;")
         .with_child(label(action, "font-size: 13px; opacity: 0.8; width: 240px; flex-shrink: 0;"))
-        .with_child(
-            // The keys: a key symbol with an icon is an icon of the icon font.
-            Dom::create_key_hint(AzString::from(keys)).with_css(format!(
-                "font-size: 12px; padding: 1px 6px; border: 1px solid {RULE}; border-radius: 3px;"
-            )),
-        )
+        .with_child(label(
+            keys,
+            &format!("font-size: 12px; padding: 1px 6px; border: 1px solid {RULE}; border-radius: 3px;"),
+        ))
 }
 
 /// The find bar: the field, "3 of 14", previous / next, the toggles, and
@@ -936,15 +839,6 @@ fn status_bar(app: &RefAny, st: &AppState) -> Dom {
     if st.is_saving() {
         segments.push(StatusBarSegment::create(l10n::label("azcode-status-saving")).with_icon(AzString::from("save")));
     }
-    if let Some(opening) = st.code.opening {
-        // The code index is being opened or brought up to date.
-        let text = if opening.total > 0 {
-            t_args("azcode-status-indexing-count", &[("done", Arg::from(opening.done)), ("total", Arg::from(opening.total))])
-        } else {
-            t_args("azcode-status-indexing", &[])
-        };
-        segments.push(StatusBarSegment::create(AzString::from(text)).with_icon(AzString::from("manage_search")));
-    }
     if !st.notice.is_empty() {
         segments.push(StatusBarSegment::create(AzString::from(st.notice.as_str())).with_marker(ids::NOTICE));
     }
@@ -961,20 +855,16 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
     // cascade and the layout of the whole workbench) was why scrolling the
     // code lagged.
     if event.kind == CodeViewEventKind::Scroll {
-        let mut popup_over = false;
         if let Some(mut st) = data.downcast_mut::<AppState>() {
             if let Some(doc) = st.tabs.active_mut() {
                 doc.view = event.view.clone();
                 // the first line and the first column shown: a pan over a long line moves the second
                 println!("AZCODE_SCROLLED {} {}", event.view.top_line, event.view.left_column);
             }
-            // The popup was set against the lines as they stood: it goes, and the window is built without it.
-            popup_over = st.popup.is_open();
-            popup_ops::after_move(&mut st);
         }
-        return if popup_over { Update::RefreshDom } else { Update::DoNothing };
+        return Update::DoNothing;
     }
-    with_state(&mut data, &mut info, |st, info, app| {
+    with_state(&mut data, &mut info, |st, _info, _app| {
         let compact = st.compact;
         let Some(doc) = st.tabs.active_mut() else {
             return;
@@ -982,7 +872,6 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
         doc.view = event.view.clone();
         if event.kind == CodeViewEventKind::Move {
             println!("AZCODE_CARET {}", doc.caret_label(TAB_WIDTH as usize));
-            popup_ops::after_move(st);
         }
         // A touch of the editor (a caret placed) or a key typed in it: on a phone the editor is being typed into.
         if compact && matches!(event.kind, CodeViewEventKind::Move | CodeViewEventKind::Edit) {
@@ -993,43 +882,17 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
         };
         match event.kind {
             CodeViewEventKind::Edit => {
-                let began = std::time::Instant::now();
                 doc.apply_edits(event.edits.as_slice());
                 println!("AZCODE_EDITED {}", doc.caret_label(TAB_WIDTH as usize));
-                let us = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
-                let lines = st.tabs.active().map_or(0, |d| d.line_count);
-                if let Some(line) = st.timing.edit(us, lines) {
-                    println!("{line}");
-                }
             }
             CodeViewEventKind::Undo => doc.undo_redo(false),
             CodeViewEventKind::Redo => doc.undo_redo(true),
             _ => return,
         }
-        // The text changed: a list is narrowed to what is typed, a card is over.
-        popup_ops::after_edit(st);
-        navigate::text_edited(st, info, app);
         if st.find.open {
             st.refresh_find();
         }
     })
-}
-
-/// An event of the code view of the pane that does not have the focus: the focus has moved there (a click, or a key
-/// typed after the focus was moved by the keyboard), so that pane is the one in front from now on, and the event is
-/// the front pane's like any other.
-pub extern "C" fn on_other_code_event(mut data: RefAny, info: CallbackInfo, event: CodeViewEvent) -> Update {
-    if let Some(mut st) = data.downcast_mut::<AppState>() {
-        if event.kind == CodeViewEventKind::Scroll {
-            // A wheel over the other pane scrolls it and moves nothing else.
-            if let Some(panes) = st.panes.as_mut() {
-                panes.view = event.view.clone();
-            }
-            return Update::DoNothing;
-        }
-        st.swap_panes();
-    }
-    on_code_event(data, info, event)
 }
 
 /// The side bar's splitter moved: its share is kept for the next build.
@@ -1168,8 +1031,6 @@ pub(crate) extern "C" fn on_tab_click(mut data: RefAny, mut info: CallbackInfo) 
     };
     with_state(&mut app, &mut info, |st, info, _| {
         if index < st.tabs.docs.len() {
-            // A file's tab brings the editor back, the one in front included.
-            st.repo.shown = false;
             st.tabs.active = index;
             st.refresh_find();
             commands::focus_soon(info, ids::EDITOR.as_str());
@@ -1315,12 +1176,7 @@ extern "C" fn on_goto_key(mut data: RefAny, mut info: CallbackInfo, state: TextI
         Some(VirtualKeyCode::Return) => {
             info.prevent_default();
             with_state(&mut data, &mut info, |st, info, _| {
-                let before = crate::navigate::place_now(st);
                 if st.go_to(&typed) {
-                    // The line the caret was on is a place to navigate back to.
-                    if let Some(place) = before {
-                        st.back.push(place);
-                    }
                     st.goto = None;
                     commands::focus_soon(info, ids::EDITOR.as_str());
                 } else {

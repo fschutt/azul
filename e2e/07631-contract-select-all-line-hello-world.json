@@ -1,0 +1,89 @@
+{
+  "_source_hash": "3562d88de3056738",
+  "_source": "[contract/select-all] mount a contenteditable div#ed holding the single line \"hello world\" (11 bytes), focus_node #ed, call inspect_select_all_changeset on #ed and keep its range, press primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} then the matching key_up), wait_frame, and assert get_node_selection_ranges on #ed is that same single range covering bytes 0..11, then call inspect_cut_changeset on #ed and assert the text it would cut is the whole original text",
+  "name": "select_all_contract_matches_preview_contenteditable_3562d88d",
+  "description": "Mount a contenteditable div#ed with 'hello world', focus it, preview select-all, press primary+a, and assert the selection ranges are the previewed range 0..11, then the cut changeset is the whole text.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">hello world</div>"
+      ],
+      "css": [
+        "#ed { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 300px; height: 40px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_select_all_changeset",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 11
+    },
+    {
+      "op": "inspect_cut_changeset",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "contains": "hello world"
+    }
+  ]
+}

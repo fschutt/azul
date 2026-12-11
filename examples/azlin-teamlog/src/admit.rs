@@ -43,8 +43,7 @@ use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::invite::{check_join, JoinArgs};
 use crate::members::{Member, MemberState};
 use crate::ops::{
-    AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op, OpName,
-    PolicyScope, UnknownOp, APP_BODY_MAX,
+    AppName, EntitlementVersion, EscrowReason, Op, OpName, PolicyScope, UnknownOp, APP_BODY_MAX,
 };
 use crate::proposal::{Proposal, RawEntry, VerifiedSigner};
 use crate::roles::{at_most, is_admin_class, needs_scope, Role};
@@ -409,41 +408,10 @@ impl<'a> Ctx<'a> {
 enum Gate {
     /// A role of the table, with its reach.
     Role(Grant),
-    /// A role in a group: an admin or an owner of a group acts on the group and every group below it
-    /// (`role_on_path`). Only the ops on groups (`is_signed_by_group_role`) come here.
-    ByGroupRole,
     /// An Active device of the subject member itself.
     Own,
     /// A delegate key.
     Delegate,
-}
-
-/// The ops a member signs by a role in a group: those whose subject is a group.
-const fn is_signed_by_group_role(op: OpName) -> bool {
-    matches!(
-        op,
-        OpName::GroupCreate
-            | OpName::GroupMember
-            | OpName::GroupMove
-            | OpName::PolicySet
-            | OpName::GroupKind
-            | OpName::GroupRename
-            | OpName::GroupState
-            | OpName::GroupRole
-    )
-}
-
-/// Whether a member signs a group op by a role in a group: it reaches the subtrees of the groups it is an
-/// admin or an owner of (`group_role`). Only a person who is no guest does, and only when the account role
-/// gave no grant already, so a state without group roles is checked exactly as before.
-///
-/// Implements planning/architecture.md section 5.9 (the group ops, signed by "an admin or an owner of the
-/// group") and section 7.2 ("Rights go down": an admin of a group acts on it and every group below).
-fn signs_by_group_role(c: &Ctx<'_>, member: &Member, op: OpName) -> bool {
-    is_signed_by_group_role(op)
-        && member.kind == MemberKind::Person
-        && member.role != Role::Guest
-        && c.state.groups().administers_any(&member.id, c.now)
 }
 
 /// The role gate: may the signer sign this op at all, and how? An Active device of the subject member
@@ -469,9 +437,6 @@ fn gate(c: &Ctx<'_>, row: &Row, subject: Option<&MemberId>) -> Result<Gate, Refu
                     role: Role::Helpdesk,
                     reach: Reach::Account,
                 }));
-            }
-            if signs_by_group_role(c, member, row.op) {
-                return Ok(Gate::ByGroupRole);
             }
             Err(c.no_role())
         }
@@ -508,13 +473,6 @@ fn reach_member(c: &Ctx<'_>, gate: &Gate, subject: &MemberId) -> bool {
                 }
             }
         },
-        Gate::ByGroupRole => match c.signer_member() {
-            Some(signer) => c
-                .state
-                .groups()
-                .member_in_administered_subtree(&signer.id, subject, c.now),
-            None => false,
-        },
     }
 }
 
@@ -537,34 +495,7 @@ fn reach_group(c: &Ctx<'_>, gate: &Gate, subject: &GroupId) -> bool {
                 }
             }
         },
-        Gate::ByGroupRole => role_on_path(c, subject).is_some_and(GroupRole::administers),
     }
-}
-
-/// The highest role the signer holds in the group or in a group above it, now. `None` for a signer that
-/// is no member and for one that holds no role there.
-fn role_on_path(c: &Ctx<'_>, group: &GroupId) -> Option<GroupRole> {
-    let signer = c.signer_member()?;
-    c.state.groups().best_role_on_path(group, &signer.id, c.now)
-}
-
-/// Whether the signer acts for the whole account or by its scope (owner, admin, group admin of a scope,
-/// a delegate key), as against a signer that acts only by a role in a group.
-fn acts_by_account_role(gate: &Gate) -> bool {
-    !matches!(gate, Gate::ByGroupRole)
-}
-
-/// Whether the signer acts by an account role that reaches the whole account (owner and admin), not by a
-/// scope, a role in a group, an own device or a delegate key.
-fn acts_account_wide(gate: &Gate) -> bool {
-    matches!(gate, Gate::Role(grant) if grant.reach == Reach::Account)
-}
-
-/// Whether the signer may act as an owner of the group: every signer that acts by its account role may
-/// (the row of the table lets it in), and a signer that acts by a role in a group must be an owner of
-/// the group or of one above it.
-fn owner_level(c: &Ctx<'_>, gate: &Gate, group: &GroupId) -> bool {
-    acts_by_account_role(gate) || role_on_path(c, group) == Some(GroupRole::Owner)
 }
 
 /// Whether the signer reaches the member, or the member belongs to no group at all (a member that is
@@ -691,26 +622,14 @@ fn args(what: &'static str) -> Refusal {
     Refusal::Invalid(Invalid::Args(what))
 }
 
-/// The keys of an op must be of a size the state can hold. A signing bundle of suite 3 has exactly
-/// [`PublicKeys::STRONG_LEN`] bytes and starts with the Ed25519 key `sign`: the key that signs the first
-/// entry of a device is the key the state names for it.
-pub(crate) fn check_keys(keys: &PublicKeys) -> Result<(), Refusal> {
+/// The keys of an op must be of a size the state can hold.
+fn check_keys(keys: &PublicKeys) -> Result<(), Refusal> {
     if keys
         .pq
         .as_ref()
         .is_some_and(|pq| pq.len() > PublicKeys::PQ_MAX_LEN)
     {
         return Err(args("a post-quantum key is too long"));
-    }
-    if let Some(strong) = &keys.strong {
-        if strong.len() != PublicKeys::STRONG_LEN {
-            return Err(args("a signing bundle of suite 3 has the wrong length"));
-        }
-        if strong.get(..32) != Some(&keys.sign[..]) {
-            return Err(args(
-                "a signing bundle of suite 3 does not start with the Ed25519 key",
-            ));
-        }
     }
     Ok(())
 }
@@ -966,15 +885,6 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
             present,
         } => group_member(c, group, member, *present),
         Op::GroupMove { group, new_parent } => group_move(c, group, new_parent),
-        Op::GroupKind { group, kind } => group_kind(c, group, *kind),
-        Op::GroupRename { group } => group_rename(c, group),
-        Op::GroupState { group, state, ends } => group_state(c, group, *state, *ends),
-        Op::GroupRole {
-            group,
-            member,
-            role,
-            ends,
-        } => group_role(c, group, member, *role, *ends),
         Op::PolicySet { scope, patch } => policy_set(c, scope, patch),
         Op::EscrowSet { holders, .. } => escrow_set(c, holders),
         Op::AuditKeySet { .. } => {
@@ -1037,7 +947,7 @@ fn device_add(
             }
             require(c, row(OpName::DeviceAdd), QuorumFacts::default(), false)
         }
-        Gate::Delegate | Gate::ByGroupRole => Err(c.no_role()),
+        Gate::Delegate => Err(c.no_role()),
     }
 }
 
@@ -1063,7 +973,7 @@ fn device_remove(c: &Ctx<'_>, device: &DeviceId) -> Result<Vec<MemberId>, Refusa
             };
             require(c, row(OpName::DeviceRemove), facts, false)
         }
-        Gate::Delegate | Gate::ByGroupRole => Err(c.no_role()),
+        Gate::Delegate => Err(c.no_role()),
     }
 }
 
@@ -1290,21 +1200,10 @@ fn group_create(
             if depth >= MAX_GROUP_DEPTH {
                 return Err(limit("the depth of the group tree"));
             }
-            // A group made here is a department until a `group_kind` entry says otherwise, so a team
-            // may hold it for that moment; a project and the everyone group never hold a group.
-            if matches!(
-                c.state.groups().kind_of(parent),
-                GroupKind::Project | GroupKind::Everyone
-            ) {
-                return Err(args("a project and the everyone group hold no group"));
-            }
         }
         None => {
-            // A group admin makes no top-level group: it would lie in nobody's subtree. Nor does an admin
-            // of a group by its role in it.
-            if matches!(&g, Gate::Role(grant) if grant.reach == Reach::InScope)
-                || matches!(&g, Gate::ByGroupRole)
-            {
+            // A group admin makes no top-level group: it would lie in nobody's subtree.
+            if matches!(&g, Gate::Role(grant) if grant.reach == Reach::InScope) {
                 return Err(c.out_of_scope());
             }
         }
@@ -1312,29 +1211,8 @@ fn group_create(
     Ok(Vec::new())
 }
 
-/// Who may put a person who belongs to another part of the company into a group. It matters only when the
-/// signer is no owner or admin of the whole account.
-///
-/// Implements planning/architecture.md section 7.2 (admin roles are scoped to a group subtree).
-///
-/// Caller: `group_member`, the tests. The owner may flip it: it is the one place that says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CrossDepartmentAdd {
-    /// In every group, a group admin takes only people who are in no group yet or in its own part.
-    Never,
-    /// That rule for departments only: a team or a project takes any person.
-    OnlyForDepartments,
-    /// No rule: a group admin takes any person into the groups it administers.
-    Free,
-}
-
-/// The rule that holds now. Change it here and nowhere else.
-pub const CROSS_DEPARTMENT_ADD: CrossDepartmentAdd = CrossDepartmentAdd::OnlyForDepartments;
-
-/// `group_member` | admin; group_admin for a group of its subtree; an admin or an owner of the group or
-/// of one above it [plan] | the member exists and is not Removed; an archived group, the everyone group
-/// and (for a guest) a team take no new member | none. A group admin takes into a department nobody who
-/// belongs to another department (`CROSS_DEPARTMENT_ADD`).
+/// `group_member` | admin; group_admin for a group of its subtree [plan] | the member exists and is not
+/// Removed | none. A group admin takes into its group nobody who belongs to another department.
 fn group_member(
     c: &Ctx<'_>,
     group: &GroupId,
@@ -1351,25 +1229,7 @@ fn group_member(
         return Err(c.out_of_scope());
     }
     if present {
-        let facts = c.state.groups().facts_of(group);
-        if facts.state == GroupState::Archived {
-            return Err(args("an archived group takes no new member"));
-        }
-        match facts.kind {
-            GroupKind::Everyone => {
-                return Err(args("the everyone group has no direct members"));
-            }
-            GroupKind::Team if subject.role == Role::Guest => {
-                return Err(args("a team takes no guests"));
-            }
-            GroupKind::Team | GroupKind::Department | GroupKind::Project => {}
-        }
-        let other_part_rule = match CROSS_DEPARTMENT_ADD {
-            CrossDepartmentAdd::Never => true,
-            CrossDepartmentAdd::OnlyForDepartments => facts.kind == GroupKind::Department,
-            CrossDepartmentAdd::Free => false,
-        };
-        if other_part_rule && !reach_member_or_unassigned(c, &g, member) {
+        if !reach_member_or_unassigned(c, &g, member) {
             return Err(c.out_of_scope());
         }
         let held = match c.state.groups().groups_of(member) {
@@ -1379,160 +1239,6 @@ fn group_member(
         if held >= MAX_GROUPS_PER_MEMBER {
             return Err(limit("groups of one member"));
         }
-    }
-    Ok(Vec::new())
-}
-
-/// `group_kind` | admin; group_admin for a group of its subtree; an admin or an owner of the group or of
-/// one above it [plan] | the kind fits the parent and every child (`GroupKind::fits_in`); a team has no
-/// guest as a member; the everyone group is made by an owner or an admin only, is one per account, on the
-/// top level, with no group in it, no direct member and no policy patch, and keeps its kind | none.
-fn group_kind(c: &Ctx<'_>, group: &GroupId, kind: GroupKind) -> Result<Vec<MemberId>, Refusal> {
-    let g = gate(c, row(OpName::GroupKind), None)?;
-    let found = c.state.groups().get(group).ok_or(Refusal::SubjectUnknown)?;
-    if !reach_group(c, &g, group) {
-        return Err(c.out_of_scope());
-    }
-    let groups = c.state.groups();
-    let held = groups.kind_of(group);
-    if held == GroupKind::Everyone && kind != GroupKind::Everyone {
-        return Err(args("the everyone group keeps its kind"));
-    }
-    if kind == GroupKind::Everyone {
-        if !acts_account_wide(&g) {
-            return Err(c.out_of_scope());
-        }
-        if found.parent.is_some() {
-            return Err(args("the everyone group is a top-level group"));
-        }
-        if groups.children_of(group).next().is_some() {
-            return Err(args("the everyone group holds no group"));
-        }
-        if groups.members_of(group).is_some_and(|set| !set.is_empty()) {
-            return Err(args("the everyone group has no direct members"));
-        }
-        if c.state.group_patch(group).is_some() {
-            return Err(args("the everyone group has no policy patch"));
-        }
-        let another = groups
-            .facts_iter()
-            .any(|(id, facts)| facts.kind == GroupKind::Everyone && id != group);
-        if another {
-            return Err(args("there is one everyone group in an account"));
-        }
-        return Ok(Vec::new());
-    }
-    if let Some(parent) = &found.parent {
-        if !kind.fits_in(groups.kind_of(parent)) {
-            return Err(args("a group of this kind does not fit in its parent"));
-        }
-    }
-    if groups
-        .children_of(group)
-        .any(|child| !groups.kind_of(child).fits_in(kind))
-    {
-        return Err(args("a group below does not fit in a group of this kind"));
-    }
-    if kind == GroupKind::Team {
-        let guest_inside = groups.members_of(group).is_some_and(|set| {
-            set.iter()
-                .any(|id| c.state.member(id).is_some_and(|m| m.role == Role::Guest))
-        });
-        if guest_inside {
-            return Err(args("a team takes no guests"));
-        }
-    }
-    Ok(Vec::new())
-}
-
-/// `group_rename` | admin; group_admin for a group of its subtree; an admin or an owner of the group or of
-/// one above it [plan] | the new name is the entry's `sealed` field and is there; the everyone group is
-/// never renamed | none.
-fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> {
-    let g = gate(c, row(OpName::GroupRename), None)?;
-    c.group_known(group)?;
-    if !reach_group(c, &g, group) {
-        return Err(c.out_of_scope());
-    }
-    if c.state.groups().kind_of(group) == GroupKind::Everyone {
-        return Err(args("the everyone group is never renamed"));
-    }
-    if !c.entry.sealed.as_ref().is_some_and(|name| !name.is_empty()) {
-        return Err(args("a rename carries the new name sealed"));
-    }
-    Ok(Vec::new())
-}
-
-/// `group_state` | admin; group_admin for a group of its subtree; an owner of the group or of one above it
-/// [plan] | the everyone group is never archived; only a project has an end, and it lies after the
-/// stamp of the entry | none.
-fn group_state(
-    c: &Ctx<'_>,
-    group: &GroupId,
-    state: GroupState,
-    ends: Option<Stamp>,
-) -> Result<Vec<MemberId>, Refusal> {
-    let g = gate(c, row(OpName::GroupState), None)?;
-    c.group_known(group)?;
-    if !reach_group(c, &g, group) {
-        return Err(c.out_of_scope());
-    }
-    if !owner_level(c, &g, group) {
-        return Err(c.no_role());
-    }
-    let kind = c.state.groups().kind_of(group);
-    if kind == GroupKind::Everyone && state == GroupState::Archived {
-        return Err(args("the everyone group is never archived"));
-    }
-    if let Some(end) = ends {
-        if kind != GroupKind::Project {
-            return Err(args("only a project has an end"));
-        }
-        if end <= c.now {
-            return Err(args("the end of a project lies after the entry"));
-        }
-    }
-    Ok(Vec::new())
-}
-
-/// `group_role` | admin; group_admin for a group of its subtree; an admin or an owner of the group or of
-/// one above it, and an owner of it to touch an admin or an owner or to make one [plan 4.3] | the member
-/// is a direct member of the group and not Removed; an app and a guest are no admin or owner; the end of
-/// the membership lies after the stamp of the entry | none.
-fn group_role(
-    c: &Ctx<'_>,
-    group: &GroupId,
-    member: &MemberId,
-    role: GroupRole,
-    ends: Option<Stamp>,
-) -> Result<Vec<MemberId>, Refusal> {
-    let g = gate(c, row(OpName::GroupRole), None)?;
-    c.group_known(group)?;
-    let subject = c.subject(member)?;
-    if subject.state == MemberState::Removed {
-        return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
-    }
-    if !reach_group(c, &g, group) {
-        return Err(c.out_of_scope());
-    }
-    let groups = c.state.groups();
-    if !groups
-        .members_of(group)
-        .is_some_and(|set| set.contains(member))
-    {
-        return Err(Refusal::SubjectUnknown);
-    }
-    if role.administers() && (subject.kind != MemberKind::Person || subject.role == Role::Guest) {
-        return Err(args("an app and a guest are no admin of a group"));
-    }
-    if let Some(end) = ends {
-        if end <= c.now {
-            return Err(args("the end of a membership lies after the entry"));
-        }
-    }
-    let touches_power = role.administers() || groups.member_facts(group, member).role.administers();
-    if touches_power && !owner_level(c, &g, group) {
-        return Err(c.no_role());
     }
     Ok(Vec::new())
 }
@@ -1597,14 +1303,6 @@ fn group_move(
     if found.parent.is_none() {
         return Err(Refusal::Invalid(Invalid::RootGroup));
     }
-    if !c
-        .state
-        .groups()
-        .kind_of(group)
-        .fits_in(c.state.groups().kind_of(new_parent))
-    {
-        return Err(args("a group of this kind does not fit in the new parent"));
-    }
     if c.state.groups().is_in_subtree(new_parent, group)
         && !mutant!("teamlog_group_cycle_check_off")
     {
@@ -1651,9 +1349,7 @@ fn policy_set(
     match scope {
         PolicyScope::Account => {
             // Only owner and admin change the account's own policy.
-            if matches!(&g, Gate::Role(grant) if grant.reach == Reach::InScope)
-                || matches!(&g, Gate::ByGroupRole)
-            {
+            if matches!(&g, Gate::Role(grant) if grant.reach == Reach::InScope) {
                 return Err(c.no_role());
             }
             let after = apply_patch(c.state.policy(), patch);
@@ -1665,9 +1361,6 @@ fn policy_set(
             c.group_known(group)?;
             if !reach_group(c, &g, group) {
                 return Err(c.out_of_scope());
-            }
-            if c.state.groups().kind_of(group) == GroupKind::Everyone {
-                return Err(args("the everyone group has no policy patch"));
             }
             let damaged = || Refusal::Invalid(Invalid::StateDamaged("a damaged group tree"));
             let inherited = c.state.inherited_policy_of(group).ok_or_else(damaged)?;

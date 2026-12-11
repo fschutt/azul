@@ -11,10 +11,11 @@ mod common;
 
 use azlin_chain::{Alarm, ChainId, ChainRefusal, RefusalClass};
 use azlin_keys::{CommitKind, DirectoryError};
-use azlin_seams::{max_sig_len, AccountKind, FakeScheme, Hash32, RestoreEpoch};
+use azlin_seams::{AccountKind, FakeScheme, Hash32, RestoreEpoch};
 use azlin_spaces::{
     admit, apply, epoch_authorized, verify_entry, Admitted, HistoryMode, SpaceDelta, SpaceKind,
     SpaceNotice, SpaceProposal, SpaceRefusal, SpaceRole, WrapNeed, COSIGS_MAX, PREIMAGE_MAX,
+    SIG_MAX_LEN,
 };
 use common::*;
 
@@ -380,7 +381,7 @@ fn every_part_of_an_entry_has_a_limit() {
     ));
 
     let mut big_sig = entry.clone();
-    big_sig.sig = vec![0; max_sig_len() + 1];
+    big_sig.sig = vec![0; SIG_MAX_LEN + 1];
     assert!(matches!(
         refusal_of(w.verify(&big_sig)),
         SpaceRefusal::TooBig(_)

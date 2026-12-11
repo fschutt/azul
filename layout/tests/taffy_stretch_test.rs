@@ -52,8 +52,8 @@ fn test_taffy_align_items_stretch() {
                 flex_direction: FlexDirection::Row,
                 align_items: Some(AlignItems::Stretch),
                 size: Size {
-                    width: length(600.0_f32),
-                    height: length(100.0_f32),
+                    width: length(600.0),
+                    height: length(100.0),
                 },
                 ..Default::default()
             },
@@ -186,8 +186,8 @@ fn test_taffy_align_items_stretch_with_intrinsic_size() {
                 flex_direction: FlexDirection::Row,
                 align_items: Some(AlignItems::Stretch),
                 size: Size {
-                    width: length(600.0_f32),
-                    height: length(100.0_f32),
+                    width: length(600.0),
+                    height: length(100.0),
                 },
                 ..Default::default()
             },

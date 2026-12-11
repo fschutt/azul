@@ -1178,25 +1178,6 @@ class FrameRun(SampleRun):
             self.shot(f'{mode}-sheet')
             # a tap on the scrim above the sheet
             self.tap(PHONE_SIZE[0] // 2, 40)
-            # the rail's Compose button (nearest the thumb): a new message in the phone's form. A phone makes
-            # the window a view pushed over the inbox; a desktop host makes it a window of its own, which
-            # the form (AZMAIL_FORM=phone) still lays out as a phone's, at a phone's size.
-            self.click_sel('.__azul-native-sidebar-quick-button:last-child')
-            opened = self.until('a new message window', lambda: self.printed(
-                'AZMAIL_COMPOSE_OPEN', r'\S+ new'), limit=20)
-            window = opened[-1].split()[0]
-            self.must('resize', window, width=PHONE_SIZE[0], height=PHONE_SIZE[1])
-            self.frame(window, 3)
-            self.settle(window)
-            self.check('the message window has a phone\'s tools', self.has_id(PREFIX + 'compose_tools', window))
-            self.check('the message window has the formatting tools', self.has_id(PREFIX + 'compose_format', window))
-            self.check('the message window has no title row and no ribbon',
-                       not self.shows('Untitled - Message (HTML)', window))
-            out = os.path.join(self.tmp, 'screenshots')
-            self.screenshot(os.path.join(out, f'frame-{self.form}-{mode}-compose.png'), window)
-            log(f'picture {mode}-compose')
-            self.must('close', window)
-            self.frame(None, 2)
             return
         self.click_sel('.__azul-native-preview-help')
         self.shot(f'{mode}-preview-details')

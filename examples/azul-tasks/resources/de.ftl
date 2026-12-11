@@ -42,21 +42,23 @@ aztasks-cmd-theme-flora = Design Flora
 aztasks-cmd-mode-light = Heller Modus
 aztasks-cmd-mode-dark = Dunkler Modus
 aztasks-cmd-mode-system = Modus des Systems
+aztasks-cmd-palette = Befehlspalette
 aztasks-category-task = Aufgabe
 aztasks-category-go = Gehe zu
 aztasks-category-app = App
 aztasks-category-view = Ansicht
 aztasks-move-to = Verschieben nach...
 aztasks-move-selected-to = Die ausgewählten Aufgaben verschieben nach
-aztasks-tab-home = Start
+aztasks-tab-home = START
 aztasks-group-new = Neu
 aztasks-group-manage = Verwalten
 aztasks-group-arrange = Anordnen
-aztasks-tab-view = Ansicht
+aztasks-group-move = Verschieben
+aztasks-tab-view = ANSICHT
 aztasks-group-sort-by = Sortieren nach
 aztasks-group-show = Anzeigen
 aztasks-group-appearance = Darstellung
-aztasks-tab-file = Datei
+aztasks-tab-file = DATEI
 aztasks-status-due-today = { $count } heute fällig
 aztasks-status-overdue = { $count } überfällig
 aztasks-status-not-saved = { $count } nicht gespeichert - erneut versuchen
@@ -67,6 +69,7 @@ aztasks-status-open = { $count } offen
 aztasks-todo-new-today = Neue Aufgabe für heute
 aztasks-todo-new-for = Neue Aufgabe für { $day }
 aztasks-todo-no-reminders = Keine Erinnerungen an diesem Tag.
+aztasks-palette-placeholder = Gib einen Befehl ein
 aztasks-confirm-delete-list = Die Liste „{ $name }“ und { $count ->
     [one] ihre 1 Aufgabe
    *[other] ihre { $count } Aufgaben
@@ -131,7 +134,7 @@ aztasks-keys-drag-what = Vor eine andere legen (auf die Aufgabe einer anderen Li
 aztasks-keys-enter = Eingabe (Schnelleingabe)
 aztasks-keys-enter-what = Die eingegebene Aufgabe hinzufügen; ein Klick auf einen Chip behält seine Wörter
 aztasks-keys-esc = Esc
-aztasks-keys-esc-what = Die Backstage schließen; die Schnelleingabe leeren
+aztasks-keys-esc-what = Die Palette oder die Backstage schließen; die Schnelleingabe leeren
 aztasks-keys-lists = Cmd+7 .. Cmd+9
 aztasks-keys-lists-what = Deine ersten drei Listen
 aztasks-keys-note = Cmd ist die Befehlstaste unter macOS und sonst Strg. Einzelne Tasten wirken, solange kein Textfeld den Fokus hat.
@@ -163,7 +166,13 @@ aztasks-imported-some = { $count ->
     [one] 1 Aufgabe
    *[other] { $count } Aufgaben
  } aus { $file } importiert; { $missed } nicht gelesen: { $first }
+aztasks-import-unreadable = { $file } konnte nicht gelesen werden: { $why }
+aztasks-all-tasks = Alle Aufgaben
+aztasks-on-this-computer = Auf diesem Computer
+aztasks-no-tags = Noch keine Tags
+aztasks-all-tags = Alle Tags
 aztasks-search = Aufgaben suchen
+aztasks-my-tasks = Meine Aufgaben
 aztasks-my-lists = Meine Listen
 aztasks-tags = Tags
 aztasks-lists = Listen
@@ -179,22 +188,6 @@ aztasks-board-of = Board { $list }
 aztasks-board-empty-to-do = Hier gibt es nichts zu tun.
 aztasks-board-empty-doing = Ziehe eine Karte hierher, wenn du sie beginnst.
 aztasks-board-empty-done = Ziehe eine Karte hierher, wenn sie erledigt ist.
-aztasks-board-empty-doing-phone = Nichts begonnen. Halte eine Aufgabe gedrückt und wähle „Beginnen“.
-aztasks-board-empty-done-phone = Noch nichts erledigt.
-aztasks-board-columns = Board-Spalten
-aztasks-month-day-count = { $day }, { $count ->
-    [one] 1 Aufgabe
-   *[other] { $count } Aufgaben
- }
-aztasks-count-tasks = { $count ->
-    [one] 1 Aufgabe
-   *[other] { $count } Aufgaben
- }
-aztasks-month-day-none = { $day }, keine Aufgaben
-aztasks-month-nothing-planned = Für diesen Tag ist nichts geplant.
-aztasks-month-day-list = Aufgaben des Tages
-aztasks-cmd-start = Beginnen
-aztasks-back-to-todo = Zurück zu „Zu erledigen“
 aztasks-completed-on = Erledigt { $day }
 aztasks-import-no-list = Es gibt keine Liste, in die die Aufgaben importiert werden können: Lege zuerst eine Liste an.
 aztasks-deleted-one = „{ $title }“ gelöscht.
@@ -251,14 +244,18 @@ aztasks-due-time = Fälligkeitszeit
 aztasks-repeat = Wiederholen
 aztasks-custom-repeat = Eigene Wiederholung
 aztasks-reminder-date = Erinnerungsdatum
+aztasks-notes-2 = NOTIZEN
 aztasks-set-due-date-reminder = Lege für diese Erinnerung ein Fälligkeitsdatum fest
 aztasks-files = DATEIEN
 aztasks-drop-files-window = oder Dateien auf das Fenster ziehen
 aztasks-no-task-selected = Keine Aufgabe ausgewählt
+aztasks-select-task-see-steps = Wähle eine Aufgabe, um ihre Schritte, Daten, Wiederholung, Erinnerung, Tags, Notizen und Dateien zu sehen.
+aztasks-count-completed = { $count } erledigt
+aztasks-tagged-tasks = Getaggte Aufgaben
 aztasks-search-title = Suche: { $query }
+aztasks-search-what = Titel, Notizen, Tags und Schritte
 aztasks-quick-add-to = Zu { $list } hinzufügen: „Miete zahlen morgen 9 Uhr #zuhause !hoch“
 aztasks-quick-add = Eine Aufgabe hinzufügen: „Miete zahlen morgen 9 Uhr #zuhause !hoch“
-aztasks-quick-add-to-phone = Zu { $list } hinzufügen
 aztasks-empty-today = Heute nichts fällig
 aztasks-empty-today-what = Genieße den Tag, oder füge oben eine Aufgabe hinzu.
 aztasks-empty-upcoming = Nichts in den nächsten 7 Tagen
@@ -284,7 +281,7 @@ aztasks-attachments = { $count ->
     [one] 1 Anhang
    *[other] { $count } Anhänge
  }
-aztasks-color = Farbe
+aztasks-colour = Farbe
 aztasks-name = Name
 aztasks-default = Standard
 aztasks-selected = { $count ->
@@ -314,56 +311,3 @@ aztasks-created-on = Erstellt { $when }
 aztasks-attach-bad-name = „{ $name }“ kann kein Dateiname im Datenordner sein.
 aztasks-attach-dialog = Eine Datei anhängen
 aztasks-attach-select-first = Wähle eine Aufgabe, an die die gezogenen Dateien angehängt werden.
-
-## The window on the widget family: the frame, the Preview's details, the sheets and the ribbon
-
-aztasks-smart-lists = Intelligente Listen
-aztasks-help = Hilfe
-aztasks-status-save = Speicherstatus
-aztasks-back = Zurück
-aztasks-close = Schließen
-aztasks-file-sheet = Datei
-aztasks-retry = Erneut versuchen
-aztasks-preview-title = Aufgabe
-aztasks-cmd-preview = Vorschau
-aztasks-cmd-repeat = Wiederholen: { $rule }
-aztasks-due-today = Heute fällig
-aztasks-due-tomorrow = Morgen fällig
-aztasks-detail-schedule = Planung
-aztasks-detail-steps = Schritte
-aztasks-detail-notes = Notizen
-aztasks-detail-organize = Eigenschaften
-aztasks-detail-files = Dateien
-aztasks-select-task-see-details = Wähle eine Aufgabe, um sie hier zu sehen. Planung, Schritte, Notizen, Eigenschaften und Dateien liegen hinter den Schaltflächen oben.
-aztasks-group-due = Fällig
-aztasks-group-repeat = Wiederholen
-aztasks-group-share = Teilen
-aztasks-group-layout = Layout
-aztasks-select-first = Wähle zuerst eine Aufgabe
-aztasks-choose-list-first = Wähle zuerst eine Liste
-aztasks-choose-completed-first = Wähle „Erledigt“, um die alten Aufgaben zu löschen
-aztasks-layout-board-needs-list = Das Board zeigt eine Liste: Wähle zuerst eine Liste
-aztasks-layout-month-needs-scheduled = Der Monat zeigt die geplanten Aufgaben: Wähle zuerst „Geplant“
-aztasks-import-tasks = Aus iCalendar importieren...
-aztasks-export-tasks = Als iCalendar exportieren
-aztasks-nothing-to-export = Es gibt keine Aufgaben zum Exportieren
-aztasks-more-tasks = { $count ->
-    [one] 1 weitere Aufgabe wird nicht angezeigt. Grenze die Liste mit einer Suche ein.
-   *[other] { $count } weitere Aufgaben werden nicht angezeigt. Grenze die Liste mit einer Suche ein.
- }
-aztasks-file-pages = Seiten
-aztasks-share-failed = Teilen fehlgeschlagen: { $why }
-aztasks-bar-repeat = Wiederholen
-aztasks-bar-show = Eine Liste zeigen
-aztasks-bar-layout = Ansicht
-aztasks-bar-sort = Die Aufgaben sortieren
-aztasks-bar-theme = Thema
-aztasks-bar-mode = Modus
-aztasks-bar-repeat-word = Sage never, daily, weekdays, weekly, monthly oder yearly.
-aztasks-bar-show-word = Sage today, upcoming, scheduled, flagged, all oder completed.
-aztasks-bar-layout-word = Die Ansicht ist list, board oder month.
-aztasks-bar-sort-word = Sortiere nach manual, due, priority, title oder created.
-aztasks-bar-theme-word = Das Thema ist flat oder flora.
-aztasks-bar-mode-word = Der Modus ist light, dark oder system.
-aztasks-bar-unknown = Dieser Befehl tut nichts.
-aztasks-bar-needs-task = Wähle zuerst eine Aufgabe aus.

@@ -16,7 +16,7 @@ use super::{bundle, json, Fake, Shared, TOKEN};
 use crate::{
     cash::{
         ActivationCode, ClaimCode, ACTIVATION_PREFIX, CLAIM_CODE_PREFIX, KEYED_CLAIM_CODE_PREFIX,
-        KEY_ID_LEN, STRONG_CLAIM_CODE_PREFIX, STRONG_KEYED_CLAIM_CODE_PREFIX,
+        KEY_ID_LEN,
     },
     claim::seal,
     pending::{self, Final, CashKept, PendingCheckout, Polled},
@@ -180,58 +180,6 @@ fn a_claim_code_that_names_its_drive_key_is_an_azk2_code_and_reads_back() {
     let plain = ClaimCode::parse(CLAIM_CODE).unwrap();
     assert_eq!(plain.key_id, None, "an AZK1 code names no key");
     assert_eq!(plain.to_text().as_str(), CLAIM_CODE);
-}
-
-/// The claim code of a suite 3 key: the layout of an AZK code under the versions AZQ1 and AZQ2.
-#[test]
-fn the_claim_code_of_a_suite_3_key_is_an_azq_code_and_reads_back() {
-    let seed = format!("s3:{SECRET}");
-    let claim = ClaimKey::from_base64(&seed).unwrap();
-    let plain = ClaimCode::new(CHECKOUT, &claim).to_text();
-    assert!(plain.starts_with(STRONG_CLAIM_CODE_PREFIX), "{}", plain.as_str());
-    // The bytes are the AZK1 code's: the version and the check value are what differ.
-    let old = ClaimCode::new(CHECKOUT, &ClaimKey::from_base64(SECRET).unwrap()).to_text();
-    assert_ne!(plain.as_str(), old.as_str());
-    assert_eq!(plain.len(), old.len());
-    let back = ClaimCode::parse(&plain).unwrap();
-    assert_eq!(back.checkout_id, CHECKOUT);
-    assert!(back.claim.is_strong());
-    assert_eq!(back.claim.to_base64(), seed);
-    assert_eq!(back.key_id, None);
-
-    let keyed = ClaimCode {
-        key_id: Some(key_id()),
-        ..ClaimCode::new(CHECKOUT, &claim)
-    }
-    .to_text();
-    assert!(keyed.starts_with(STRONG_KEYED_CLAIM_CODE_PREFIX), "{}", keyed.as_str());
-    for typed in [keyed.as_str().to_string(), keyed.as_str().to_lowercase().replace('-', " ")] {
-        let back = ClaimCode::parse(&typed).unwrap_or_else(|e| panic!("{typed:?}: {e}"));
-        assert!(back.claim.is_strong());
-        assert_eq!(back.claim.to_base64(), seed);
-        assert_eq!(back.key_id, Some(key_id()));
-    }
-}
-
-#[test]
-fn a_mistyped_azq_code_or_one_labelled_as_another_version_is_refused() {
-    let claim = ClaimKey::from_base64(&format!("s3:{SECRET}")).unwrap();
-    let text = ClaimCode::new(CHECKOUT, &claim).to_text();
-    let chars: Vec<char> = text.as_str().chars().collect();
-    for at in (5..chars.len()).filter(|i| chars[*i] != '-') {
-        let mut typo = chars.clone();
-        typo[at] = if typo[at] == 'A' { 'B' } else { 'A' };
-        let typo: String = typo.into_iter().collect();
-        assert!(ClaimCode::parse(&typo).is_err(), "{typo}");
-    }
-    // The seed of a suite 3 key is never read as an X25519 secret, nor the secret as a seed.
-    for relabelled in ["AZK1", "AZK2", "AZQ2", "AZQ3"] {
-        assert!(
-            ClaimCode::parse(&text.as_str().replacen("AZQ1", relabelled, 1)).is_err(),
-            "{relabelled}"
-        );
-    }
-    assert!(ClaimCode::parse(&CLAIM_CODE.replacen("AZK1", "AZQ1", 1)).is_err());
 }
 
 #[test]
@@ -455,8 +403,7 @@ fn a_cash_checkout_names_its_method_and_claim_key_and_no_provider() {
     assert_eq!(sent["months"], 12);
     assert_eq!(sent["vat_country"], "DE");
     assert_eq!(sent["withdrawal_consent"], true);
-    assert_eq!(sent["claim_kem"], claim.public_base64());
-    assert!(sent.get("claim_key").is_none(), "{sent}");
+    assert_eq!(sent["claim_key"], claim.public_base64());
     assert!(sent.get("provider").is_none() && sent.get("surface").is_none(), "{sent}");
     assert!(fake.calls()[0].url.ends_with("/v1/checkout"));
 }

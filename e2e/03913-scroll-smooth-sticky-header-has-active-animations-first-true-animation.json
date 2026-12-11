@@ -1,0 +1,136 @@
+{
+  "_source_hash": "e85ffaaa69bf056d",
+  "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container with a sticky header, assert has_active_animations() is FIRST true while the animation runs — so an engine that never started one fails too — and that the animation then terminates: has_active_animations() goes false and the window reaches zero damage",
+  "name": "smooth_scroll_animation_terminates_sticky_header_e85ffaaa",
+  "description": "Perform a smooth animated scroll on a scroll container with a sticky header, assert has_active_animations is first true while it runs, then false once it ends, and that the window reaches zero damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"scroller\">",
+        "<div id=\"hdr\">Header</div>",
+        "<div class=\"item\" id=\"i0\">0</div>",
+        "<div class=\"item\" id=\"i1\">1</div>",
+        "<div class=\"item\" id=\"i2\">2</div>",
+        "<div class=\"item\" id=\"i3\">3</div>",
+        "<div class=\"item\" id=\"i4\">4</div>",
+        "<div class=\"item\" id=\"i5\">5</div>",
+        "<div class=\"item\" id=\"i6\">6</div>",
+        "<div class=\"item\" id=\"i7\">7</div>",
+        "<div class=\"item\" id=\"i8\">8</div>",
+        "<div class=\"item\" id=\"i9\">9</div>",
+        "<div class=\"item\" id=\"i10\">10</div>",
+        "<div class=\"item\" id=\"i11\">11</div>",
+        "<div class=\"item\" id=\"i12\">12</div>",
+        "<div class=\"item\" id=\"i13\">13</div>",
+        "<div class=\"item\" id=\"i14\">14</div>",
+        "<div class=\"item\" id=\"i15\">15</div>",
+        "<div class=\"item\" id=\"i16\">16</div>",
+        "<div class=\"item\" id=\"i17\">17</div>",
+        "<div class=\"item\" id=\"i18\">18</div>",
+        "<div class=\"item\" id=\"i19\">19</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #dddddd; }",
+        "#hdr { position: sticky; top: 0px; height: 30px; background: red; font-family: \"Azul Mock Mono\"; }",
+        ".item { height: 40px; background: lightblue; border-bottom: 1px solid blue; font-family: \"Azul Mock Mono\"; }",
+        "#i10 { background: green; }",
+        "#i19 { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#i19",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_response",
+      "path": "has_active_animations",
+      "equals": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "assert_response",
+      "path": "has_active_animations",
+      "equals": false
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 5,
+      "step_ms": 16
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

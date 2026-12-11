@@ -66,7 +66,7 @@ fn shown_texts(
     layout_window
         .layout_results
         .get(&dom_id)
-        .map_or_default(|result| {
+        .map(|result| {
             crate::overlay::ResolvedContent {
                 overlay: Some(&layout_window.content_overlay),
                 styled_dom: &result.styled_dom,
@@ -75,6 +75,7 @@ fn shown_texts(
             }
             .displayed_texts()
         })
+        .unwrap_or_default()
 }
 
 /// Wall-clock `wall_clock_now()` for the E2E runner's own bookkeeping
@@ -150,37 +151,6 @@ fn continuation_blocked(
 
 // ==================== Types ====================
 
-/// How an op's target is found, beyond its own fields: the envelope keys `text_exact`, `accessible_name` and `index`, siblings of `op` like
-/// `dom_id`, so that every op that names a node honours them.
-#[cfg(feature = "std")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TargetHints {
-    /// A `text` target must EQUAL the text a node shows: without it an equal text is preferred and a text that contains the given one is
-    /// the fallback (see `resolve_node_target`).
-    pub text_exact: bool,
-    /// The target is the node the accessibility tree names exactly this, what a screen reader announces for it; it ranks after `node_id`
-    /// and `selector` and before `text`.
-    pub accessible_name: Option<String>,
-    /// Which of the nodes of that name, in document order; the first by default.
-    pub index: usize,
-}
-
-#[cfg(feature = "std")]
-impl TargetHints {
-    /// The hints an op JSON object carries, taken OUT of it (the op's own parse must not see them).
-    pub fn take_from(fields: &mut serde_json::Map<String, serde_json::Value>) -> Self {
-        let text_exact = fields.remove("text_exact").and_then(|v| v.as_bool()).unwrap_or(false);
-        let accessible_name = fields.remove("accessible_name").and_then(|v| v.as_str().map(str::to_string));
-        // `index` only belongs to the envelope next to an `accessible_name`: no op has an `index` of its own, but one may come
-        let index = if accessible_name.is_some() {
-            fields.remove("index").and_then(|v| v.as_u64()).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX))
-        } else {
-            0
-        };
-        Self { text_exact, accessible_name, index }
-    }
-}
-
 /// Request from HTTP thread to timer callback
 #[cfg(feature = "std")]
 #[derive(Debug)]
@@ -197,8 +167,6 @@ pub struct DebugRequest {
     /// rather than per op, so EVERY node-addressing op honours it.
     /// Discover the live ids with the `list_doms` op.
     pub dom_id: Option<u64>,
-    /// How the op's target is found beyond its own fields (the envelope keys `text_exact`, `accessible_name`, `index`): see [`TargetHints`].
-    pub hints: TargetHints,
     pub response_tx: mpsc::Sender<DebugResponseData>,
     /// What the op answered with, as JSON, written by [`send_ok`] and read by the executor
     /// ([`process_debug_event`]) once the op returned: the window's session keeps it for
@@ -327,7 +295,7 @@ impl DebugHub {
     /// The registered windows, `(slot, window id)` in registration order.
     #[must_use]
     pub fn registered_windows(&self) -> Vec<(u64, String)> {
-        self.windows.lock().map_or_default(|w| w.clone())
+        self.windows.lock().map(|w| w.clone()).unwrap_or_default()
     }
 
     /// Hands `request` to the window registered under `slot` (its timer serves it at its next
@@ -345,7 +313,8 @@ impl DebugHub {
             .lock()
             .ok()
             .and_then(|mut forwarded| forwarded.remove(&slot))
-            .map_or_default(Vec::from)
+            .map(Vec::from)
+            .unwrap_or_default()
     }
 
     /// The id the next request is given.
@@ -375,7 +344,7 @@ impl DebugHub {
         self.wake.store(true, Ordering::Release);
         self.wake_generation.fetch_add(1, Ordering::AcqRel);
         let wakers: Vec<Arc<dyn Fn() + Send + Sync>> =
-            self.wakers.lock().map_or_default(|w| w.clone());
+            self.wakers.lock().map(|w| w.clone()).unwrap_or_default();
         for wake in wakers {
             wake();
         }
@@ -485,8 +454,6 @@ pub struct PendingScreenshot {
     /// The folder every screenshot is copied to (`AZ_E2E_SHOT_DIR`, the settings of the window
     /// that took it): the thread that encodes the PNG has no window to ask.
     shot_dir: Option<std::path::PathBuf>,
-    /// The name the scenario gave the picture, part of its file name in `shot_dir`.
-    name: Option<String>,
 }
 
 #[cfg(feature = "std")]
@@ -497,12 +464,10 @@ impl DebugResponseData {
     pub fn pending_screenshot(
         pixmap: crate::cpurender::AzulPixmap,
         shot_dir: Option<std::path::PathBuf>,
-        name: Option<String>,
     ) -> Self {
         Self::PendingScreenshot(PendingScreenshot {
             pixmap: Arc::new(Mutex::new(Some(pixmap))),
             shot_dir,
-            name,
         })
     }
 
@@ -531,9 +496,8 @@ impl DebugResponseData {
                         "data:image/png;base64,{}",
                         azul_layout::callbacks::base64_encode(&png)
                     ),
-                    name: pending.name.clone(),
                 };
-                write_shot_to_dir(pending.shot_dir.as_deref(), &data.data, pending.name.as_deref());
+                write_shot_to_dir(pending.shot_dir.as_deref(), &data.data);
                 let data = ResponseData::Screenshot(data);
                 Self::Ok {
                     window_state: None,
@@ -557,7 +521,7 @@ mod pending_screenshot_tests {
     #[test]
     fn a_screenshot_png_is_encoded_by_the_thread_that_answers_the_request() {
         let pixmap = crate::cpurender::AzulPixmap::new(4, 2).expect("a 4x2 pixmap");
-        let response = DebugResponseData::pending_screenshot(pixmap, None, None);
+        let response = DebugResponseData::pending_screenshot(pixmap, None);
         assert!(
             response.is_pending(),
             "the UI thread hands the pixels over unencoded"
@@ -1266,9 +1230,9 @@ pub enum StructuredFieldType {
     #[serde(rename = "ref_any")]
     RefAny { type_hint: String },
     #[serde(rename = "option")]
-    OptionType { inner: Box<Self> },
+    OptionType { inner: Box<StructuredFieldType> },
     #[serde(rename = "vec")]
-    VecType { inner: Box<Self> },
+    VecType { inner: Box<StructuredFieldType> },
     #[serde(rename = "struct_ref")]
     StructRef { name: String },
     #[serde(rename = "enum_ref")]
@@ -1522,9 +1486,6 @@ pub struct AppStateSetResponse {
 pub struct ScreenshotData {
     /// Base64 encoded PNG with data URI prefix
     pub data: String,
-    /// The name the scenario gave the picture (`take_screenshot` with a `name`), the way its file in the shot folder is named.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
 }
 
 /// Hit test response
@@ -1943,7 +1904,7 @@ pub struct DomNodeJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub children: Vec<Self>,
+    pub children: Vec<DomNodeJson>,
 }
 
 /// Hierarchy info for a single node
@@ -3345,20 +3306,9 @@ pub enum DebugEvent {
     /// reports. The same file of a scenario then runs on a desktop and on a phone. Refuses any
     /// other name.
     ///
-    /// `under_bars` (optional) also puts the window the way a phone's shell does for an app that draws
-    /// under the system bars: `true` sets `extend_into_safe_area`, hides the status bar
-    /// (`system_bars.status = HiddenTransient`) and sets `system_bars.draw_into_cutout`; `false` gives
-    /// the window back to the engine's insets. Absent leaves the three flags as they are. A simulated
-    /// display then reports the status bar as not on screen, and an app that keeps its tab strip in that
-    /// band (`shell::window_draws_under_the_bars`) draws it there, as on a phone.
-    ///
     /// `curl -s -X POST localhost:8765/ -d '{"op":"set_display_preset","preset":"pixel8"}'`
-    ///
-    /// `curl -s -X POST localhost:8765/ -d '{"op":"set_display_preset","preset":"pixel8","under_bars":true}'`
     SetDisplayPreset {
         preset: String,
-        #[serde(default)]
-        under_bars: Option<bool>,
     },
     /// Put the on-screen keyboard up, `height` logical px tall from the window's bottom edge; `0` takes it away.
     ///
@@ -3948,15 +3898,7 @@ pub enum DebugEvent {
     /// NOW, animations mid-flight included. For the window at rest, put
     /// `wait_settled` before it: right after a rebuild, moved nodes are still
     /// sliding and a still of them shows "two layouts at once".
-    ///
-    /// `{ "op": "take_screenshot", "name": "settings-stacked" }` names the picture: the name is part of its
-    /// file name in the shot folder (`shot-001-settings-stacked.png`) and comes back in the answer, so a
-    /// caption pairs with its picture by name and not by the order of the captures. A safe file stem: 1 to
-    /// 64 letters, digits, `.`, `_` and `-`, not starting with a dot; anything else is refused with the reason.
-    TakeScreenshot {
-        #[serde(default)]
-        name: Option<String>,
-    },
+    TakeScreenshot,
     /// `render_shadow` omitted follows `AZ_SCREENSHOT_SHADOW`.
     TakeNativeScreenshot {
         #[serde(default)]
@@ -4932,46 +4874,8 @@ fn parse_accessibility_action(
 
 // ==================== Node Resolution Helper ====================
 
-/// The nodes of `dom_id` the accessibility tree names exactly `name`, in document order: what a screen reader announces for them (the
-/// tree's own name of a node, taken from a text child where the node declares none). Empty in a build without the `a11y` feature.
-#[cfg(all(feature = "std", feature = "a11y"))]
-fn nodes_by_accessible_name(
-    layout_window: &crate::window::LayoutWindow,
-    dom_id: azul_core::dom::DomId,
-    name: &str,
-) -> Vec<azul_core::id::NodeId> {
-    let update = layout_window.a11y_manager.full_tree();
-    let root = layout_window.a11y_manager.root_id;
-    let mut found: Vec<azul_core::id::NodeId> = update
-        .nodes
-        .iter()
-        .filter(|(id, node)| *id != root && node.label() == Some(name))
-        .filter_map(|(id, _)| {
-            let (dom, node) = crate::managers::a11y::decode_a11y_node_id(*id);
-            (dom == dom_id).then_some(node)
-        })
-        .collect();
-    found.sort_by_key(azul_core::id::NodeId::index);
-    found
-}
-
-/// Without the `a11y` feature there is no accessibility tree to name a node.
-#[cfg(all(feature = "std", not(feature = "a11y")))]
-fn nodes_by_accessible_name(
-    _layout_window: &crate::window::LayoutWindow,
-    _dom_id: azul_core::dom::DomId,
-    _name: &str,
-) -> Vec<azul_core::id::NodeId> {
-    Vec::new()
-}
-
 /// Resolves a node target (selector, `node_id`, or text) to a `NodeId`.
 /// Returns the first matching node or None if no match found.
-///
-/// A `text` target takes the first node whose shown text EQUALS it (surrounding whitespace aside), and only when there is none the
-/// first node whose text CONTAINS it: `VIEW` finds the tab "VIEW" before the tab "REVIEW", and `EVIEW` still finds "REVIEW". With
-/// `hints.text_exact` only an equal text counts. A target named by `hints.accessible_name` is the node the accessibility tree names so (the
-/// `hints.index`-th, in document order): it ranks after `node_id` and `selector` and before `text`.
 #[cfg(feature = "std")]
 fn resolve_node_target(
     callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -4979,7 +4883,6 @@ fn resolve_node_target(
     selector: Option<&str>,
     node_id: Option<u64>,
     text: Option<&str>,
-    hints: &TargetHints,
 ) -> Option<azul_core::id::NodeId> {
     use azul_core::{dom::DomId, id::NodeId};
 
@@ -5018,26 +4921,13 @@ fn resolve_node_target(
         }
     }
 
-    // The accessibility tree's name for the node: what a screen reader announces, exactly.
-    if let Some(name) = hints.accessible_name.as_deref() {
-        return nodes_by_accessible_name(callback_info.get_layout_window(), dom_id, name)
-            .get(hints.index)
-            .copied();
-    }
-
-    // Text content: what the node shows (typed text included). An equal text first, a text that contains it second.
+    // Text content: what the node shows (typed text included).
     if let Some(txt) = text {
         let shown = shown_texts(callback_info.get_layout_window(), dom_id);
-        let wanted = txt.trim();
-        let found = shown
+        if let Some(i) = shown
             .iter()
-            .position(|t| t.as_deref().is_some_and(|t| t.trim() == wanted))
-            .or_else(|| {
-                (!hints.text_exact)
-                    .then(|| shown.iter().position(|t| t.as_deref().is_some_and(|t| t.contains(txt))))
-                    .flatten()
-            });
-        if let Some(i) = found {
+            .position(|t| t.as_deref().is_some_and(|t| t.contains(txt)))
+        {
             return Some(NodeId::new(i));
         }
     }
@@ -5047,21 +4937,46 @@ fn resolve_node_target(
 
 /// Resolve a CSS selector to **all** matching `NodeIds` (not just the first).
 ///
-/// Used by `assert_node_count`, `assert_exists` and `assert_not_exists`: the nodes the selector
-/// finds IN THE DOCUMENT, by the rule every mutation op has ([`strict_matches`]): a tombstone
-/// `delete_node` left, and everything that hung below it, is no node of the document. Counting the
-/// dead children (they keep their ids, the flat node list still holds them) made
-/// `assert_node_count` report a node a scenario had just deleted with its whole subtree.
-///
-/// A missing document or a selector that does not parse has no matches.
+/// Used by `assert_node_count` and also internally by the assertion engine
+/// to verify existence / non-existence of nodes.
 #[cfg(feature = "std")]
 fn resolve_all_matching_nodes(
     callback_info: &azul_layout::callbacks::CallbackInfo,
     dom_id: azul_core::dom::DomId,
     selector: &str,
 ) -> Vec<azul_core::id::NodeId> {
-    strict_matches(callback_info, dom_id, "resolve_all_matching_nodes", "selector", selector)
-        .unwrap_or_default()
+    use azul_core::{dom::DomId, id::NodeId, style::matches_html_element};
+    use azul_css::parser2::parse_css_path;
+    let layout_window = callback_info.get_layout_window();
+
+    let Some(layout_result) = layout_window.layout_results.get(&dom_id) else {
+        return Vec::new();
+    };
+
+    let Ok(css_path) = parse_css_path(selector) else {
+        return Vec::new();
+    };
+
+    let styled_dom = &layout_result.styled_dom;
+    let node_hierarchy = styled_dom.node_hierarchy.as_container();
+    let node_data = styled_dom.node_data.as_container();
+    let cascade_info = styled_dom.cascade_info.as_container();
+
+    let mut results = Vec::new();
+    for i in 0..node_data.len() {
+        let node_id = NodeId::new(i);
+        if matches_html_element(
+            &css_path,
+            node_id,
+            &node_hierarchy,
+            &node_data,
+            &cascade_info,
+            None,
+        ) {
+            results.push(node_id);
+        }
+    }
+    results
 }
 
 // ==================== Strict target resolution ====================
@@ -5492,14 +5407,13 @@ fn resolve_node_center(
     selector: Option<&str>,
     node_id: Option<u64>,
     text: Option<&str>,
-    hints: &TargetHints,
 ) -> Option<(f32, f32)> {
     use azul_core::{
         dom::{DomId, DomNodeId},
         id::NodeId,
     };
 
-    if let Some(nid) = resolve_node_target(callback_info, dom_id, selector, node_id, text, hints) {
+    if let Some(nid) = resolve_node_target(callback_info, dom_id, selector, node_id, text) {
         let dom_node_id = DomNodeId {
             dom: dom_id,
             node: Some(nid).into(),
@@ -5709,21 +5623,6 @@ impl E2eSession {
         self.pending.as_ref().and_then(|c| c.resume_not_before)
     }
 
-    /// The op of the step the suspended run executes next, `None` when no run is suspended or
-    /// the run is at the start of a test (the step before it belongs to the test before).
-    #[must_use]
-    pub fn next_step_op(&self) -> Option<&str> {
-        let cont = self.pending.as_ref()?;
-        if cont.step_idx == 0 {
-            return None;
-        }
-        cont.tests
-            .get(cont.test_idx)?
-            .steps
-            .get(cont.step_idx)
-            .map(|step| step.op.as_str())
-    }
-
     /// Drop any suspended run. Used by the headless runner so a previously
     /// panicked scenario cannot leak into the next one.
     pub fn clear(&mut self) {
@@ -5799,11 +5698,10 @@ pub struct E2eScratch {
     /// Per-step composition history for cross-invariant X8.
     ///
     /// Reset by `e2e_reset_composition_trace` at each step boundary and appended
-    /// to as composition runs, so X8 can compare this step against an earlier
-    /// one of the same drag (`prev`/`history`) instead of against ambient state.
-    /// `None` means no step has begun yet, which is why X8 hard-fails rather than
-    /// passing when it finds none — an invariant with no subject must not report
-    /// success.
+    /// to as composition runs, so X8 can compare this step against the previous
+    /// one (`prev`/`prev2`) instead of against ambient state. `None` means no
+    /// step has begun yet, which is why X8 hard-fails rather than passing when
+    /// it finds none — an invariant with no subject must not report success.
     composition_trace: Option<CompositionTrace>,
     /// The `AzBuilder` document this window shows once the builder took it
     /// over, and the palette thumbnail cache (the `builder_*` ops and
@@ -6644,9 +6542,6 @@ pub struct DebugServerHandle {
     pub shutdown_tx: mpsc::Sender<()>,
     pub thread_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub port: u16,
-    /// The key of this run that every request must carry (`RemoteControlConfig::require_key`);
-    /// empty when the server answers every request that reaches it.
-    pub key: String,
     /// The sender side of the spmc channel.
     /// HTTP thread and `queue_e2e_tests` use this to push `DebugRequest`s.
     pub request_tx: Arc<Mutex<spmc::Sender<DebugRequest>>>,
@@ -6800,7 +6695,6 @@ pub fn queue_e2e_tests(tests: Vec<E2eTest>) -> mpsc::Receiver<DebugResponseData>
         window_id: None,
         wait_for_render: false,
         dom_id: None,
-        hints: TargetHints::default(),
         response_tx: tx,
         answered: Mutex::new(None),
     };
@@ -6878,7 +6772,6 @@ pub fn create_debug_channel() -> (Arc<DebugServerHandle>, spmc::Receiver<DebugRe
         shutdown_tx,
         thread_handle: Mutex::new(None),
         port: 0,
-        key: String::new(),
         request_tx,
     });
     if let Ok(mut guard) = DEBUG_SERVER.lock() {
@@ -7673,8 +7566,6 @@ pub fn handle_event_request(
         /// The DOM this op addresses; omitted = the root DOM (0).
         /// A sibling of `op`, not a field of it: one spelling for every op.
         dom_id: Option<u64>,
-        /// How the target is found beyond the op's fields (envelope keys `text_exact`, `accessible_name`, `index`).
-        hints: TargetHints,
         /// Override the default 30 s response timeout (seconds).
         /// E2E tests should set this to 300+.
         timeout_secs: Option<u64>,
@@ -7694,7 +7585,6 @@ pub fn handle_event_request(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let dom_id = fields.remove("dom_id").and_then(|v| v.as_u64());
-            let hints = TargetHints::take_from(&mut fields);
             let timeout_secs = fields.remove("timeout_secs").and_then(|v| v.as_u64());
             let event = parse_debug_event(serde_json::Value::Object(fields))?;
             Ok(EventRequest {
@@ -7702,7 +7592,6 @@ pub fn handle_event_request(
                 window_id,
                 wait_for_render,
                 dom_id,
-                hints,
                 timeout_secs,
             })
         });
@@ -7719,7 +7608,6 @@ pub fn handle_event_request(
                 window_id: req.window_id,
                 wait_for_render: req.wait_for_render,
                 dom_id: req.dom_id,
-                hints: req.hints,
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -8102,7 +7990,7 @@ pub struct AssertionResult {
 
 #[cfg(feature = "std")]
 impl AssertionResult {
-    pub(super) fn pass(message: impl Into<String>) -> Self {
+    fn pass(message: impl Into<String>) -> Self {
         Self {
             passed: true,
             message: message.into(),
@@ -8110,7 +7998,7 @@ impl AssertionResult {
             expected: None,
         }
     }
-    pub(super) fn fail(message: impl Into<String>) -> Self {
+    fn fail(message: impl Into<String>) -> Self {
         Self {
             passed: false,
             message: message.into(),
@@ -8118,7 +8006,7 @@ impl AssertionResult {
             expected: None,
         }
     }
-    pub(super) fn fail_with(
+    fn fail_with(
         message: impl Into<String>,
         expected: impl Into<String>,
         actual: impl Into<String>,
@@ -8145,16 +8033,15 @@ impl AssertionResult {
 /// | `op`                 | Required params                              |
 /// |----------------------|----------------------------------------------|
 /// | `assert_text`        | `selector`, `expected`                       |
-/// | `assert_exists`      | `selector` or `accessible_name`, `index?`    |
-/// | `assert_not_exists`  | `selector` or `accessible_name`              |
+/// | `assert_exists`      | `selector`                                   |
+/// | `assert_not_exists`  | `selector`                                   |
 /// | `assert_node_count`  | `selector`, `expected` (number)              |
-/// | `assert_layout`      | `selector`, `property` + `expected` / `min` / `max` (px, `{em}`, `{of, property, scale?}`) or `below` / `above` / `left_of` / `right_of`, `tolerance?`, `within?` |
+/// | `assert_layout`      | `selector`, `property`, `expected`, `tolerance?` |
 /// | `assert_css`         | `selector`, `property`, `expected`           |
 /// | `assert_app_state`   | `path`, `expected`                           |
 /// | `assert_scroll`      | `selector`, `x?`, `y?`, `tolerance?`         |
 /// | `assert_above_keyboard` | `selector?` (the focused node), `tolerance?` |
 /// | `assert_screenshot`  | `reference`, `threshold?`, `max_diff_ratio?`, `save_actual?` |
-/// | `assert_file`        | `path` (`data:<path>`), `contains?`, `min_bytes?`, `absent?` |
 /// | `assert_state_machines_idle` | `damage?`                            |
 /// | `assert_manager_invariants`  | `managers?`, `cross?`                |
 /// | `assert_only_managers_changed` | `vs`, `changed`, `min_populated?`  |
@@ -8211,8 +8098,6 @@ pub fn evaluate_assertion(
         "assert_stderr" => eval_assert_stderr(params),
         // Resumable-API mock store (the `mock` op)
         "assert_saved_file" => eval_assert_saved_file(params),
-        // A file the app wrote under its data folder, as it lies on the disk
-        "assert_file" => eval_assert_file(params, callback_info),
         "assert_no_unmocked_requests" => eval_assert_no_unmocked_requests(params),
         "assert_unmocked_request" => eval_assert_unmocked_request(params),
         // Native notifications, as the headless backend recorded them
@@ -8273,7 +8158,6 @@ fn eval_assert_text(
         Some(selector),
         None,
         None,
-        &TargetHints::default(),
     ) else {
         return AssertionResult::fail(format!(
             "assert_text: no node matches selector '{selector}'"
@@ -8326,20 +8210,8 @@ fn eval_assert_exists(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> AssertionResult {
-    if let Some(bad) = reject_unknown_params("assert_exists", params, &["selector", "accessible_name", "index"]) {
+    if let Some(bad) = reject_unknown_params("assert_exists", params, &["selector"]) {
         return bad;
-    }
-    if let Some(name) = params.get("accessible_name").and_then(|v| v.as_str()) {
-        let index = params.get("index").and_then(serde_json::Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
-        let named = nodes_by_accessible_name(callback_info.get_layout_window(), params_dom(params), name);
-        return if named.len() > index {
-            AssertionResult::pass(format!("assert_exists: {} node(s) are named '{name}' (index {index} is there)", named.len()))
-        } else {
-            AssertionResult::fail(format!(
-                "assert_exists: {} node(s) are named '{name}', index {index} is not among them (what a screen reader announces)",
-                named.len()
-            ))
-        };
     }
     let selector = match params.get("selector").and_then(|v| v.as_str()) {
         Some(s) if !s.is_empty() => s,
@@ -8366,16 +8238,8 @@ fn eval_assert_not_exists(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> AssertionResult {
-    if let Some(bad) = reject_unknown_params("assert_not_exists", params, &["selector", "accessible_name"]) {
+    if let Some(bad) = reject_unknown_params("assert_not_exists", params, &["selector"]) {
         return bad;
-    }
-    if let Some(name) = params.get("accessible_name").and_then(|v| v.as_str()) {
-        let named = nodes_by_accessible_name(callback_info.get_layout_window(), params_dom(params), name);
-        return if named.is_empty() {
-            AssertionResult::pass(format!("assert_not_exists: no node is named '{name}'"))
-        } else {
-            AssertionResult::fail(format!("assert_not_exists: {} node(s) are named '{name}'", named.len()))
-        };
     }
     let selector = match params.get("selector").and_then(|v| v.as_str()) {
         Some(s) if !s.is_empty() => s,
@@ -8670,77 +8534,6 @@ fn eval_assert_dom(
     ))
 }
 
-/// The scroll box a wheel or scroll at `point` goes to: of the boxes that hold the point, the smallest - the innermost, as the
-/// wheel of a pointer reaches the deepest box first - and of two of the same size the higher node id, so that the answer does
-/// not depend on the order the boxes were listed in.
-fn innermost_scroll_box_at(
-    boxes: &[(azul_core::dom::DomId, azul_core::id::NodeId, azul_core::geom::LogicalRect)],
-    point: azul_core::geom::LogicalPosition,
-) -> Option<(azul_core::dom::DomId, azul_core::id::NodeId)> {
-    boxes
-        .iter()
-        .filter(|(_, _, r)| {
-            point.x >= r.origin.x
-                && point.x <= r.origin.x + r.size.width
-                && point.y >= r.origin.y
-                && point.y <= r.origin.y + r.size.height
-        })
-        .min_by(|(dom_a, node_a, a), (dom_b, node_b, b)| {
-            (a.size.width * a.size.height)
-                .total_cmp(&(b.size.width * b.size.height))
-                .then_with(|| (dom_b.inner, node_b.index()).cmp(&(dom_a.inner, node_a.index())))
-        })
-        .map(|(dom, node, _)| (*dom, *node))
-}
-
-#[cfg(test)]
-mod scroll_box_choice_tests {
-    use azul_core::{
-        dom::DomId,
-        geom::{LogicalPosition, LogicalRect, LogicalSize},
-        id::NodeId,
-    };
-
-    use super::innermost_scroll_box_at;
-
-    fn scroll_box(node: usize, x: f32, y: f32, w: f32, h: f32) -> (DomId, NodeId, LogicalRect) {
-        (
-            DomId::ROOT_ID,
-            NodeId::new(node),
-            LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(w, h)),
-        )
-    }
-
-    /// The page and the list in it both hold the point: the list is the box the scroll goes to, in whatever order
-    /// the boxes were listed.
-    #[test]
-    fn the_smaller_of_two_boxes_that_hold_the_point_is_chosen_in_any_order() {
-        let page = scroll_box(1, 0.0, 0.0, 400.0, 300.0);
-        let list = scroll_box(3, 0.0, 0.0, 200.0, 150.0);
-        let point = LogicalPosition::new(100.0, 75.0);
-        for boxes in [[page, list], [list, page]] {
-            assert_eq!(innermost_scroll_box_at(&boxes, point), Some((DomId::ROOT_ID, NodeId::new(3))));
-        }
-    }
-
-    /// Two boxes of one size tie: the higher node id wins, in whatever order they were listed.
-    #[test]
-    fn two_boxes_of_one_size_tie_on_the_node_id() {
-        let first = scroll_box(2, 0.0, 0.0, 100.0, 100.0);
-        let second = scroll_box(5, 0.0, 0.0, 100.0, 100.0);
-        let point = LogicalPosition::new(10.0, 10.0);
-        for boxes in [[first, second], [second, first]] {
-            assert_eq!(innermost_scroll_box_at(&boxes, point), Some((DomId::ROOT_ID, NodeId::new(5))));
-        }
-    }
-
-    #[test]
-    fn a_point_outside_every_box_has_no_scroll_box() {
-        let list = scroll_box(3, 0.0, 0.0, 200.0, 150.0);
-        assert_eq!(innermost_scroll_box_at(&[list], LogicalPosition::new(300.0, 10.0)), None);
-    }
-}
-
 /// Resolve a pointer-event target to a window position: an explicit `(x, y)`,
 /// the centre of a node id, the centre of the first node matching a CSS
 /// selector, or the centre of the first node whose text contains `text`.
@@ -8858,7 +8651,6 @@ fn reveal_click_target(
     node_id: Option<&u64>,
     selector: Option<&String>,
     text: Option<&String>,
-    hints: &TargetHints,
     at: (f32, f32),
 ) -> (f32, f32) {
     use azul_core::{
@@ -8872,7 +8664,6 @@ fn reveal_click_target(
         selector.map(String::as_str),
         node_id.copied(),
         text.map(String::as_str),
-        hints,
     ) else {
         return at;
     };
@@ -9014,80 +8805,8 @@ fn resolve_click_position(
     None
 }
 
-/// The first node matching `selector` in the DOM the step names, with its laid-out box in window coordinates (`what` says which selector
-/// of the step it was, for the answer when nothing matches).
-#[cfg(feature = "std")]
-fn layout_target(
-    params: &serde_json::Value,
-    callback_info: &azul_layout::callbacks::CallbackInfo,
-    selector: &str,
-    what: &str,
-) -> Result<(azul_core::dom::DomNodeId, azul_core::id::NodeId, super::layout_assert::Bounds), String> {
-    let dom = params_dom(params);
-    let Some(node_id) = resolve_node_target(
-        callback_info,
-        dom,
-        Some(selector),
-        None,
-        None,
-        &TargetHints::default(),
-    ) else {
-        return Err(format!("assert_layout: no node matches {what}'{selector}'"));
-    };
-    let dom_node_id = azul_core::dom::DomNodeId {
-        dom,
-        node: Some(node_id).into(),
-    };
-    let Some(bounds) = layout_bounds(callback_info, dom_node_id) else {
-        return Err(format!("assert_layout: node '{selector}' has no layout rect"));
-    };
-    Ok((dom_node_id, node_id, bounds))
-}
-
-/// The box of a node in window coordinates, in the f64 `assert_layout` measures with; `None` when the layout has no box for it.
-#[cfg(feature = "std")]
-fn layout_bounds(
-    callback_info: &azul_layout::callbacks::CallbackInfo,
-    node: azul_core::dom::DomNodeId,
-) -> Option<super::layout_assert::Bounds> {
-    let rect = callback_info.get_node_rect(node)?;
-    Some(super::layout_assert::Bounds {
-        x: f64::from(rect.origin.x),
-        y: f64::from(rect.origin.y),
-        width: f64::from(rect.size.width),
-        height: f64::from(rect.size.height),
-    })
-}
-
-/// The font size a node is drawn at, in px (the text size of the system included): what an `em` of `assert_layout` is.
-#[cfg(feature = "std")]
-fn node_font_px(
-    callback_info: &azul_layout::callbacks::CallbackInfo,
-    dom: azul_core::dom::DomId,
-    node: azul_core::id::NodeId,
-) -> Option<f64> {
-    let styled_dom = &callback_info.get_layout_window().layout_results.get(&dom)?.styled_dom;
-    let state = styled_dom.styled_nodes.as_container().get(node)?.styled_node_state;
-    Some(f64::from(azul_layout::solver3::getters::get_element_font_size(
-        styled_dom, node, &state,
-    )))
-}
-
-/// `assert_layout`: assert the layout of the first node matching `selector`: a `property` (`x`, `y`, `width`, `height`, the far edges `right`
-/// and `bottom` and the middle `center_x` and `center_y`, in logical px) that is `expected` (within `tolerance`, default 0.5), at least `min`
-/// or at most `max`, where each value is a number, a multiple of the node's font size (`{"em": 2.5}`) or of a property of the window or the
-/// parent (`{"of": "window", "property": "width", "scale": 0.5}`); and the node's place beside another node: `below`, `above`, `left_of`,
-/// `right_of` (a selector). Every constraint given must hold. The arithmetic is in `layout_assert`.
-///
-/// Optional `within` is the selector of a container. Then `x`, `y`, `right` and `bottom` are the distance from the container's top left
-/// corner, and `center_x` and `center_y` are the distance of the node's middle from the container's middle: `0` says the node is centred in
-/// the container, whatever the page around them does.
-///
-/// ```json
-/// { "op": "assert_layout", "selector": ".icon", "within": ".pill", "property": "center_x", "expected": 0 }
-/// { "op": "assert_layout", "selector": "#list", "property": "width", "max": { "of": "window", "property": "width", "scale": 0.5 } }
-/// { "op": "assert_layout", "selector": "#preview", "below": "#list" }
-/// ```
+/// `assert_layout`: assert a layout property (`x`, `y`, `width`, `height`)
+/// of the first node matching `selector`. Optional `tolerance` (default 0.5).
 #[cfg(feature = "std")]
 fn eval_assert_layout(
     params: &serde_json::Value,
@@ -9096,9 +8815,7 @@ fn eval_assert_layout(
     if let Some(bad) = reject_unknown_params(
         "assert_layout",
         params,
-        &[
-            "selector", "property", "expected", "tolerance", "within", "min", "max", "below", "above", "left_of", "right_of",
-        ],
+        &["selector", "property", "expected", "tolerance"],
     ) {
         return bad;
     }
@@ -9106,48 +8823,65 @@ fn eval_assert_layout(
         Some(s) if !s.is_empty() => s,
         _ => return AssertionResult::fail("assert_layout: missing 'selector' parameter"),
     };
-    let ask = match super::layout_assert::Ask::read(params) {
-        Ok(ask) => ask,
-        Err(why) => return AssertionResult::fail(why),
+    let Some(property) = params.get("property").and_then(|v| v.as_str()) else {
+        return AssertionResult::fail("assert_layout: missing 'property' parameter");
     };
-    let (subject_id, node_id, subject) = match layout_target(params, callback_info, selector, "selector ") {
-        Ok(found) => found,
-        Err(message) => return AssertionResult::fail(message),
+    let expected: f64 = match params.get("expected").and_then(serde_json::Value::as_f64) {
+        Some(n) => n,
+        None => return AssertionResult::fail("assert_layout: missing or non-numeric 'expected'"),
     };
-    let within = match ask.container() {
-        Some(container) => match layout_target(params, callback_info, container, "the 'within' selector ") {
-            Ok((_, _, bounds)) => Some(bounds),
-            Err(message) => return AssertionResult::fail(message),
-        },
-        None => None,
+    let tolerance: f64 = params
+        .get("tolerance")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.5);
+
+    let Some(node_id) = resolve_node_target(
+        callback_info,
+        params_dom(params),
+        Some(selector),
+        None,
+        None,
+    ) else {
+        return AssertionResult::fail(format!(
+            "assert_layout: no node matches selector '{selector}'"
+        ));
     };
-    // The nodes the step puts the node beside: each must be there, with a box.
-    let mut others = Vec::new();
-    for (_, other_selector) in ask.relations() {
-        match layout_target(params, callback_info, other_selector, "the selector of the other node ") {
-            Ok((_, _, bounds)) => others.push(bounds),
-            Err(message) => return AssertionResult::fail(message),
+
+    use azul_core::dom::{DomId, DomNodeId};
+    let dom_node_id = DomNodeId {
+        dom: ROOT_DOM_ID,
+        node: Some(node_id).into(),
+    };
+
+    let Some(rect) = callback_info.get_node_rect(dom_node_id) else {
+        return AssertionResult::fail(format!(
+            "assert_layout: node '{selector}' has no layout rect"
+        ));
+    };
+
+    let actual = match property {
+        "x" => f64::from(rect.origin.x),
+        "y" => f64::from(rect.origin.y),
+        "width" => f64::from(rect.size.width),
+        "height" => f64::from(rect.size.height),
+        other => {
+            return AssertionResult::fail(format!(
+                "assert_layout: unknown property '{other}' (use x, y, width, height)"
+            ))
         }
+    };
+
+    if (actual - expected).abs() <= tolerance {
+        AssertionResult::pass(format!(
+            "assert_layout: '{selector}' {property} = {actual:.1} (expected {expected:.1} ± {tolerance:.1})"
+        ))
+    } else {
+        AssertionResult::fail_with(
+            format!("assert_layout: '{selector}' {property} mismatch"),
+            format!("{expected:.1} (± {tolerance:.1})"),
+            format!("{actual:.1}"),
+        )
     }
-    let Some(font_px) = node_font_px(callback_info, params_dom(params), node_id) else {
-        return AssertionResult::fail(format!("assert_layout: node '{selector}' has no font size"));
-    };
-    let window = callback_info.get_current_window_state().size.dimensions;
-    let around = super::layout_assert::Around {
-        subject,
-        parent: callback_info
-            .get_parent(subject_id)
-            .and_then(|parent| layout_bounds(callback_info, parent)),
-        window: super::layout_assert::Bounds {
-            x: 0.0,
-            y: 0.0,
-            width: f64::from(window.width),
-            height: f64::from(window.height),
-        },
-        font_px,
-        within,
-    };
-    ask.judge(selector, &around, &others)
 }
 
 /// `assert_css`: assert a computed CSS property value on the first node
@@ -9179,7 +8913,6 @@ fn eval_assert_css(
         Some(selector),
         None,
         None,
-        &TargetHints::default(),
     ) else {
         return AssertionResult::fail(format!(
             "assert_css: no node matches selector '{selector}'"
@@ -9570,7 +9303,7 @@ fn eval_assert_above_keyboard(
         Some("") => return AssertionResult::fail("assert_above_keyboard: 'selector' is empty"),
         Some(selector) => {
             let Some(node_id) =
-                resolve_node_target(callback_info, params_dom(params), Some(selector), None, None, &TargetHints::default())
+                resolve_node_target(callback_info, params_dom(params), Some(selector), None, None)
             else {
                 return AssertionResult::fail(format!(
                     "assert_above_keyboard: no node matches selector '{selector}'"
@@ -9661,7 +9394,6 @@ fn eval_assert_scroll(
         Some(selector),
         None,
         None,
-        &TargetHints::default(),
     ) else {
         return AssertionResult::fail(format!(
             "assert_scroll: no node matches selector '{selector}'"
@@ -9932,24 +9664,13 @@ fn window_logical_area(callback_info: &azul_layout::callbacks::CallbackInfo) -> 
 pub const ASSERTIONS: &[(&str, &str, &str)] = &[
     ("assert_text", "selector, expected",
      "the text content of the first node matching `selector` equals the string `expected`"),
-    ("assert_exists", "selector?, accessible_name?, index?",
-     "at least one node matches `selector`; or, with `accessible_name` instead, a node is \
-      named exactly that in the accessibility tree (what a screen reader announces), and with \
-      `index` (from 0, default 0) at least `index` + 1 nodes are"),
-    ("assert_not_exists", "selector?, accessible_name?",
-     "no node matches `selector`; or, with `accessible_name` instead, no node is named \
-      exactly that in the accessibility tree"),
+    ("assert_exists", "selector", "at least one node matches `selector`"),
+    ("assert_not_exists", "selector", "no node matches `selector`"),
     ("assert_node_count", "selector, expected",
      "exactly `expected` (a number) nodes match `selector`"),
-    ("assert_layout", "selector, property?, expected?, min?, max?, below?, above?, left_of?, right_of?, tolerance?, within?",
-     "the laid-out `property` (`x`, `y`, `width`, `height`, `right`, `bottom`, `center_x` or \
-      `center_y`, logical px) of the first node matching `selector` is `expected` (within \
-      `tolerance`, default 0.5), at least `min` or at most `max`; a value is a number, \
-      `{\"em\": n}` (n times the node's font size) or `{\"of\": \"window\" | \"parent\", \
-      \"property\": ..., \"scale\": n}`. `below`, `above`, `left_of` and `right_of` (the selector \
-      of another node) say where the node lies; every constraint given must hold. With \
-      `within`, the selector of a container, `x`, `y`, `right` and `bottom` count from the \
-      container's corner and `center_x` and `center_y` from its middle: 0 says centred"),
+    ("assert_layout", "selector, property, expected, tolerance?",
+     "the laid-out `property` (`x`, `y`, `width` or `height`, logical px) of the first node \
+      matching `selector` is `expected` (number), within `tolerance` (default 0.5)"),
     ("assert_css", "selector, property, expected",
      "the computed value of the CSS `property` on the first node matching `selector` is the \
       string `expected`"),
@@ -9982,17 +9703,15 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       default 2)"),
     ("assert_damage_covers_changes", "vs, threshold?, slack_px?, which?, frame?",
      "no under-paint: every pixel that differs from the `snapshot_frame` named `vs` lies \
-      inside the damage rects (`slack_px` inflates them, default 1; `which` is `present` by \
-      default: what reached the screen, a blit's moved boxes included; `paint` asks for the \
-      re-rasterised rects). A full repaint passes trivially; `assert_damage_sound` does not"),
+      inside the damage rects (`slack_px` inflates them, default 1). A full repaint passes \
+      trivially; `assert_damage_sound` does not"),
     ("assert_damage_incremental", "max_area_ratio?, which?, frame?",
      "the repaint is a patch, not a full redraw: damaged area / window area <= \
       `max_area_ratio` (default 0.5)"),
     ("assert_damage_sound", "vs, threshold?, slack_px?, max_overpaint_ratio?, forbid_full?, which?, pixel_identity?",
      "damage is right in both directions against the `snapshot_frame` named `vs`: it covers \
-      every changed pixel (`which`: `present` by default, what reached the screen; `paint` asks \
-      for the re-rasterised rects), present covers paint, damaged area <= `max_overpaint_ratio` \
-      x the bounding box of the changed pixels; `forbid_full: true` rejects a full repaint, \
+      every changed pixel, present covers paint, damaged area <= `max_overpaint_ratio` x the \
+      bounding box of the changed pixels; `forbid_full: true` rejects a full repaint, \
       `pixel_identity: true` also compares the damage-driven frame with a full repaint"),
     ("assert_idle_stable", "vs?, threshold?, max_frames?",
      "with no input the latest frame produced no damage (and, with `vs`, its pixels equal \
@@ -10044,12 +9763,6 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
     ("assert_saved_file", "name?, name_ends_with?, mime?, min_len?, contains?",
      "the newest file the app exported under the mock store with that `name` (or \
       `name_ends_with`) has that `mime`, at least `min_len` bytes, and text `contains`"),
-    ("assert_file", "path, contains?, min_bytes?, absent?",
-     "a file the app wrote under its data folder (the folder `AZ_E2E_DATA_DIR` names, which \
-      a headless run is not given unless the harness sets it): `path` is `data:<path>`, \
-      relative to that folder and confined to it; the file exists, is at least `min_bytes` \
-      bytes and holds the text `contains`. With `absent: true` no such file may exist \
-      (it takes no other constraint)"),
     ("assert_no_unmocked_requests", "",
      "every request the app made since the last `mock` reset had a canned answer"),
     ("assert_unmocked_request", "request",
@@ -10179,21 +9892,9 @@ fn damage_of(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> Result<(azul_layout::window::FrameDamage, &'static str), AssertionResult> {
-    damage_of_by_default(op, params, callback_info, "paint")
-}
-
-/// [`damage_of`] for an assertion whose default `which` is `default`: the coverage checks ask what reached the
-/// screen (`"present"`), the others what was re-rasterised.
-#[cfg(feature = "std")]
-fn damage_of_by_default(
-    op: &str,
-    params: &serde_json::Value,
-    callback_info: &azul_layout::callbacks::CallbackInfo,
-    default: &'static str,
-) -> Result<(azul_layout::window::FrameDamage, &'static str), AssertionResult> {
     let which = match params.get("which") {
         Some(v) => closed_value(op, "which", v).map_err(AssertionResult::fail)?,
-        None => default,
+        None => "paint",
     };
     let frame = match params.get("frame") {
         Some(v) => closed_value(op, "frame", v).map_err(AssertionResult::fail)?,
@@ -10220,33 +9921,6 @@ fn damage_of_by_default(
             "paint",
         )
     })
-}
-
-/// The rects of a damage as text: `rects[(x, y, w, h), ...]` in logical px, or its kind when it
-/// names none. What a failing damage check prints next to the number it judged.
-#[cfg(feature = "std")]
-fn damage_rects_summary(damage: &azul_layout::window::FrameDamage) -> String {
-    match damage.rects() {
-        Some(rects) => {
-            let mut text = String::from("rects[");
-            for (i, r) in rects.iter().take(12).enumerate() {
-                if i > 0 {
-                    text.push_str(", ");
-                }
-                let _ = write!(
-                    text,
-                    "({:.1}, {:.1}, {:.1}, {:.1})",
-                    r.origin.x, r.origin.y, r.size.width, r.size.height
-                );
-            }
-            if rects.len() > 12 {
-                let _ = write!(text, ", ... {} more", rects.len() - 12);
-            }
-            text.push(']');
-            text
-        }
-        None => damage_kind_str(damage).to_string(),
-    }
 }
 
 #[cfg(feature = "std")]
@@ -10345,23 +10019,6 @@ mod audit_a9_report_tests {
         // It is in the JSON the runner hands out.
         let json = serde_json::to_value(&response).expect("serialisable");
         assert!(json.get("rss_bytes").is_some() && json.get("peak_rss_bytes").is_some());
-    }
-
-    /// `assert_memory_growth` counts what the process holds, not what its allocator keeps free. The
-    /// allocator keeps part of the memory it was given back, and the footprint counts it until the
-    /// allocator is asked to hand the pages back. The same 1000 font reloads read as 80 MiB of
-    /// growth in one run of the shared corpus process and as 0.2 MiB with the pages handed back. So
-    /// the reading, the snapshot's and the assertion's alike, asks the allocator first.
-    #[test]
-    #[cfg(all(feature = "probe", not(feature = "web_lift")))]
-    fn the_resident_reading_asks_the_allocator_for_its_free_pages_first() {
-        let asked_before = azul_layout::probe::allocator_purges_on_this_thread();
-        let _ = resident_bytes_now();
-        assert_eq!(
-            azul_layout::probe::allocator_purges_on_this_thread(),
-            asked_before + 1,
-            "one reading of the resident memory is one request to hand the free pages back"
-        );
     }
 
     /// The idle-redraw audit reads how many frames the window presented, on any shell: the frame report
@@ -10563,7 +10220,7 @@ fn reject_unknown_params(
 ) -> Option<AssertionResult> {
     // `dom_id` is an ENVELOPE key (see `DebugRequest::dom_id`), valid on
     // every op and every assertion — not something each whitelist repeats.
-    const HARNESS_KEYS: &[&str] = &["op", "screenshot", "dom_id", "text_exact"];
+    const HARNESS_KEYS: &[&str] = &["op", "screenshot", "dom_id"];
     let obj = params.as_object()?;
     for key in obj.keys() {
         if HARNESS_KEYS.contains(&key.as_str()) || allowed.contains(&key.as_str()) {
@@ -10836,29 +10493,6 @@ fn eval_assert_saved_file(params: &serde_json::Value) -> AssertionResult {
         file.bytes.len(),
         file.mime.as_str()
     ))
-}
-
-/// `assert_file`: a file the app wrote under its data folder (`AZ_E2E_DATA_DIR`, the `data:` of `path`), as it lies on the disk. Params:
-/// `path` (`data:<path>`, confined to the folder), `contains` (text), `min_bytes`, `absent` (the file must not exist). The answer carries the size.
-/// See `file_assert`.
-///
-/// ```json
-/// { "op": "assert_file", "path": "data:exports/Tasks.ics", "contains": "BEGIN:VCALENDAR", "min_bytes": 100 }
-/// ```
-#[cfg(feature = "std")]
-fn eval_assert_file(
-    params: &serde_json::Value,
-    callback_info: &azul_layout::callbacks::CallbackInfo,
-) -> AssertionResult {
-    if let Some(bad) = reject_unknown_params(
-        "assert_file",
-        params,
-        &["path", "contains", "min_bytes", "absent"],
-    ) {
-        return bad;
-    }
-    let e2e = &callback_info.get_layout_window().settings.e2e;
-    super::file_assert::assert_file(params, e2e.data_dir.as_deref(), e2e.file_read_limit())
 }
 
 /// `assert_global_hotkeys`: what the window's App manager holds, owners
@@ -11402,19 +11036,6 @@ fn eval_assert_unmocked_request(params: &serde_json::Value) -> AssertionResult {
 /// the conditions of a lint and asserts the lint stays quiet is a test that the
 /// underlying bug has not come back.
 fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
-    // The scope tag names the scenario that was running, not the finding.
-    // Scenario names contain words like `no_panic`, so matching a needle
-    // against the tagged line lets a scenario's own name satisfy another
-    // scenario's `not_contains: "panic"` - the diagnostics ring is
-    // process-global and the e2e corpus runs in parallel. Assertions are about
-    // what the engine said, never about which test said it.
-    fn diagnostic_body(recorded: &str) -> &str {
-        recorded
-            .strip_prefix("[test=")
-            .and_then(|rest| rest.split_once("] "))
-            .map_or(recorded, |(_, body)| body)
-    }
-
     const CONSTRAINTS: &[&str] = &["contains", "not_contains", "clear"];
 
     if let Some(bad) = reject_unknown_params("assert_stderr", params, CONSTRAINTS) {
@@ -11439,7 +11060,7 @@ fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
     let mut result = AssertionResult::pass("diagnostics match");
 
     if let Some(needle) = contains {
-        if !recorded.iter().any(|m| diagnostic_body(m).contains(needle)) {
+        if !recorded.iter().any(|m| m.contains(needle)) {
             result = AssertionResult::fail_with(
                 format!("no framework diagnostic contains {needle:?}"),
                 needle.to_string(),
@@ -11450,7 +11071,7 @@ fn eval_assert_stderr(params: &serde_json::Value) -> AssertionResult {
 
     if result.passed {
         if let Some(needle) = not_contains {
-            if let Some(hit) = recorded.iter().find(|m| diagnostic_body(m).contains(needle)) {
+            if let Some(hit) = recorded.iter().find(|m| m.contains(needle)) {
                 result = AssertionResult::fail_with(
                     format!(
                         "a framework diagnostic contains {needle:?}, which this scenario asserts \
@@ -11526,7 +11147,7 @@ fn eval_assert_damage(
             return AssertionResult::fail_with(
                 format!("assert_damage: wrong {which} damage kind"),
                 expected.to_string(),
-                format!("{kind}, {}", damage_rects_summary(&damage)),
+                kind.to_string(),
             );
         }
     }
@@ -11556,7 +11177,7 @@ fn eval_assert_damage(
             return AssertionResult::fail_with(
                 format!("assert_damage: {which} damage area too large"),
                 format!("<= {max_ratio:.4} of the window"),
-                format!("{ratio:.4}, {}", damage_rects_summary(&damage)),
+                format!("{ratio:.4}"),
             );
         }
     }
@@ -11581,16 +11202,12 @@ fn load_snapshot(
 }
 
 /// Render the current frame through the independent full-repaint path.
-///
-/// It renders the own surface of the window: the page only. The damage of a frame and the frame the
-/// window presented are held to the page. The transient windows over it in a screenshot are windows of
-/// their own.
 #[cfg(all(feature = "std", feature = "cpurender"))]
 fn render_current(
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> Result<azul_layout::cpurender::AzulPixmap, String> {
     let png = callback_info
-        .take_window_screenshot(ROOT_DOM_ID)
+        .take_screenshot(ROOT_DOM_ID)
         .map_err(|e| e.as_str().to_string())?;
     azul_layout::cpurender::AzulPixmap::decode_png(&png)
 }
@@ -11786,14 +11403,11 @@ fn eval_assert_changed(
 /// `assert_damage_covers_changes` — SOUNDNESS (coverage / under-paint).
 ///
 /// Every pixel that differs between the named snapshot and the current
-/// full-repaint render must lie inside the union of the rects that reached the
-/// screen (`which`, default `present`: what was re-rasterised and the boxes a
-/// blit moved, see [`eval_assert_damage_sound`]). An uncovered changed pixel is
-/// a stale pixel on a real screen.
+/// full-repaint render must lie inside the union of the paint-damage rects.
+/// An uncovered changed pixel is a stale pixel on a real screen.
 ///
-/// Parameters: `vs` (snapshot name, required), `which` (default `present`),
-/// `frame`, `threshold`, `slack_px` (rect inflation, default 1 — damage is
-/// logical, pixels are physical).
+/// Parameters: `vs` (snapshot name, required), `threshold`, `slack_px`
+/// (rect inflation, default 1 — damage is logical, pixels are physical).
 #[cfg(feature = "std")]
 fn eval_assert_damage_covers_changes(
     params: &serde_json::Value,
@@ -11825,11 +11439,10 @@ fn eval_assert_damage_covers_changes(
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(1.0) as f32;
 
-        let (damage, _) =
-            match damage_of_by_default("assert_damage_covers_changes", params, callback_info, "present") {
-                Ok(picked) => picked,
-                Err(refused) => return refused,
-            };
+        let (damage, _) = match damage_of("assert_damage_covers_changes", params, callback_info) {
+            Ok(picked) => picked,
+            Err(refused) => return refused,
+        };
         if damage.is_full() {
             return AssertionResult::pass(
                 "assert_damage_covers_changes: full repaint trivially covers every changed pixel \
@@ -11962,7 +11575,7 @@ fn eval_assert_damage_incremental(
         return AssertionResult::fail_with(
             format!("assert_damage_incremental: {which} repaint is not incremental enough"),
             format!("area <= {max_ratio:.4} of the window"),
-            format!("{ratio:.4}, {}", damage_rects_summary(&damage)),
+            format!("{ratio:.4}"),
         );
     }
     AssertionResult::pass(format!(
@@ -12314,16 +11927,11 @@ fn eval_assert_work_bounded(
 }
 
 /// The process's resident memory now, bytes (`probe::current_rss_bytes`: the physical footprint on
-/// macOS, `VmRSS` on Linux, the working set on Windows); 0 where the build has no reader. The
-/// allocator is asked to hand its free pages back first, so the figure is what the process holds.
+/// macOS, `VmRSS` on Linux, the working set on Windows); 0 where the build has no reader.
 #[cfg(feature = "std")]
 fn resident_bytes_now() -> u64 {
     #[cfg(all(feature = "probe", not(feature = "web_lift")))]
     {
-        // The allocator keeps part of the memory it was given back, and the footprint counts it
-        // until the allocator is asked to hand the pages back. A reading taken as it is depends on
-        // every scenario the process ran before, not on the scenario being measured.
-        azul_layout::probe::hint_purge_allocator();
         azul_layout::probe::current_rss_bytes().0
     }
     #[cfg(not(all(feature = "probe", not(feature = "web_lift"))))]
@@ -13029,12 +12637,6 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
          own unit tests",
     ),
     (
-        "virtual_view_limits",
-        "not a manager: two pure functions that hold the rects a virtual view's callback reported to the limit of the \
-         window's settings (`WindowSettings::max_virtual_view_extent`); no state of its own. What they held shows in \
-         the virtual view's own manager and in the one diagnostic they raise. Pinned by its own unit tests",
-    ),
-    (
         "window_activation",
         "owns no window state: one mutex queue of the APP (`AppServices::raise`) of `registry_window_id`s that an \
          off-loop thread (the MPRIS worker) parks a raise request in, which `take_raise_request` \
@@ -13107,19 +12709,6 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
          ops `keyring` and `biometric_prompt` (`expect`)",
     ),
 ];
-
-/// The verdict of invariant X6 for an open session.
-///
-/// `focus_is_live`: `None` without a focus, else whether the focused node exists. `None` back means the invariant holds.
-///
-/// A session needs no focus. A click on static text places one, an app places one with `move_cursor` or `set_selection`
-/// in a host that never took the focus, and the window may blur. The selection of a browser lives the same way.
-pub(crate) const fn x6_violation(focus_is_live: Option<bool>) -> Option<&'static str> {
-    match focus_is_live {
-        Some(false) => Some("X6: multi_cursor is Some and focus points at a node that no longer exists"),
-        Some(true) | None => None,
-    }
-}
 
 fn eval_assert_manager_invariants(
     params: &serde_json::Value,
@@ -13543,12 +13132,22 @@ fn eval_assert_manager_invariants(
         }
     }
 
-    // ---- X6: a session does not need a focus, but a focus must exist ---------
-    if cross.iter().any(|c| c == "X6") && lw.text_edit_manager.multi_cursor.is_some() {
-        checked += 1;
-        let focus_is_live = lw.focus_manager.focused_node.map(|f| dom_node_is_live(lw, f));
-        if let Some(why) = x6_violation(focus_is_live) {
-            violations.push(why.to_string());
+    // ---- X6: multi_cursor ⇒ focus is set, live and the same node -----------
+    if cross.iter().any(|c| c == "X6") {
+        if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
+            checked += 1;
+            match lw.focus_manager.focused_node {
+                None => violations.push(
+                    "X6: text_edit_manager.multi_cursor is Some but focus_manager.focused_node is \
+                     None — blur must clear both"
+                        .to_string(),
+                ),
+                Some(f) if !dom_node_is_live(lw, f) => violations.push(
+                    "X6: multi_cursor is Some and focus points at a node that no longer exists"
+                        .to_string(),
+                ),
+                Some(_) => {}
+            }
         }
     }
 
@@ -13673,10 +13272,11 @@ fn eval_assert_manager_invariants(
 
     // ---- X8: selection autoscroll goes through the SELECTION's container ---
     //
-    // The trace retains recent samples, so an idle `wait_frame` between the
-    // autoscroll and this assertion does not hide the transition. X8 compares
-    // the current offsets with the latest earlier sample in the same drag whose
-    // offsets differ and asks whether the selection's own container moved.
+    // Frame-to-frame, which nothing retained until the composition trace grew a
+    // second sample. `(prev2, prev)` is the delta of the last step that did
+    // something (see `CompositionTrace::prev2`), so this compares the container
+    // offsets before and after the drag step and asks: of the containers that
+    // moved, is the selection focus node's own scroll container one of them?
     //
     // If it is not, the selection scrolled something else — which is the shape
     // of "the selection focus moved to a node that is not under the pointer"
@@ -13759,15 +13359,11 @@ fn check_x1_target_is_visible(
         ));
         return out;
     }
-    // The boxes `scroll_into_view` moves are the ANCESTORS of the target. A target that scrolls its own content (a
-    // list) is no container of itself: the page around it is the one that has to show it.
-    let Some(anc) = lw
-        .scroll_box_of_node(tdom, tnode, azul_core::spaces::Inclusivity::AncestorsOnly)
-        .map(|node| azul_core::dom::DomNodeId {
-            dom: tdom,
-            node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(node)),
-        })
-    else {
+    let target_id = azul_core::dom::DomNodeId {
+        dom: tdom,
+        node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(tnode)),
+    };
+    let Some(anc) = lw.find_scrollable_ancestor(target_id) else {
         out.push(format!(
             "X1: the scroll_into_view target ({}, {}) has NO scrollable ancestor, so nothing \
              could have scrolled and there is no containment to check. Point the op at a node \
@@ -13968,8 +13564,10 @@ fn check_x4_drag_view_agrees(d: &azul_core::drag::DragContext, checked: &mut usi
 /// X8's body: during a text-selection drag, the container that autoscrolled must
 /// be the selection focus node's OWN scroll container.
 ///
-/// Reads the current composition sample and the latest earlier sample in the
-/// same drag with different scroll offsets. See [`CompositionTrace::x8_samples`].
+/// Reads the two most recent composition samples, which is the only
+/// frame-to-frame history this crate keeps. `prev` is the state as of the start
+/// of the assertion step (i.e. after the last op that did something) and `prev2`
+/// is the state before that op — see [`CompositionTrace::prev2`].
 #[cfg(feature = "std")]
 fn check_x8_selection_autoscroll(
     lw: &azul_layout::window::LayoutWindow,
@@ -13982,29 +13580,29 @@ fn check_x8_selection_autoscroll(
         guard
             .composition_trace
             .as_ref()
-            .map_or(X8Samples::NoHistory, CompositionTrace::x8_samples)
+            .and_then(|t| match (t.prev.as_ref(), t.prev2.as_ref()) {
+                (Some(a), Some(b)) => Some((a.clone(), b.clone())),
+                _ => None,
+            })
     };
-    let (prev, prev2) = match samples {
-        X8Samples::Pair(prev, prev2) => (*prev, *prev2),
-        X8Samples::NoHistory => {
-            out.push(
-                "X8 needs two steps of the same drag and this scenario has fewer. The invariant is \
-                 about what changed BETWEEN two frames of a drag; run the drag over at least two \
-                 steps before asserting it."
-                    .to_string(),
-            );
-            return out;
-        }
-        X8Samples::NoDrag => {
-            out.push(
-                "X8 was requested but no TEXT-SELECTION drag was live at the previous step. The \
-                 invariant speaks only about selection autoscroll; with no selection drag it has no \
-                 subject."
-                    .to_string(),
-            );
-            return out;
-        }
+    let Some((prev, prev2)) = samples else {
+        out.push(
+            "X8 needs two steps of history and this scenario has fewer. The invariant is about \
+             what changed BETWEEN two frames of a drag; run the drag over at least two steps \
+             before asserting it."
+                .to_string(),
+        );
+        return out;
     };
+    if !prev.text_selection_drag {
+        out.push(
+            "X8 was requested but no TEXT-SELECTION drag was live at the previous step. The \
+             invariant speaks only about selection autoscroll; with no selection drag it has no \
+             subject."
+                .to_string(),
+        );
+        return out;
+    }
 
     let mut moved: Vec<(usize, usize)> = Vec::new();
     for (key, now) in &prev.scroll_offsets {
@@ -14208,11 +13806,6 @@ fn not_fingerprintable() -> Vec<(&'static str, &'static str)> {
         (
             "share_area",
             "not a manager — files on disk and a path rule; see the matching entry in UNOBSERVABLE_MANAGERS",
-        ),
-        (
-            "virtual_view_limits",
-            "not a manager — two pure functions that hold a reported rect to a limit; see the matching entry in \
-             UNOBSERVABLE_MANAGERS",
         ),
         (
             "scroll_into_view",
@@ -14925,8 +14518,6 @@ fn accessibility_tree_json(lw: &crate::window::LayoutWindow) -> serde_json::Valu
             parents.insert(child.0, id.0);
         }
     }
-    // the tree is read once for the bounds of every node: reading it for each node made the dump of a big document quadratic
-    let window = crate::managers::a11y::WindowBounds::new(&update);
     let nodes: Vec<serde_json::Value> = update
         .nodes
         .iter()
@@ -14952,7 +14543,8 @@ fn accessibility_tree_json(lw: &crate::window::LayoutWindow) -> serde_json::Valu
                 "clickable": n.supports_action(Action::Click),
                 "clips_children": n.clips_children(),
                 // Window space: a node's own bounds are in its parent's space.
-                "bounds": window.of(*id).map(|r| [r.x0, r.y0, r.x1, r.y1]),
+                "bounds": crate::managers::a11y::window_bounds_of(&update, *id)
+                    .map(|r| [r.x0, r.y0, r.x1, r.y1]),
                 "children": n.children().iter().map(|c| c.0).collect::<Vec<_>>(),
                 "parent": parents.get(&id.0),
             })
@@ -15275,56 +14867,18 @@ struct CompositionSample {
 struct CompositionTrace {
     entered: BTreeMap<String, usize>,
     prev: Option<CompositionSample>,
-    /// Earlier samples, oldest first and bounded to the most recent 16.
-    /// X8 skips idle frames within the current drag to find the last real
-    /// scroll transition; a release ends that search.
-    history: VecDeque<CompositionSample>,
+    /// The sample BEFORE `prev`.
+    ///
+    /// Samples are taken before every step, so when an assertion step is
+    /// running, `prev` is the state as of just before that assertion — i.e.
+    /// AFTER the last op that did something — and `prev2` is the state before
+    /// that op. `(prev2, prev)` is therefore the frame-to-frame delta of the
+    /// last real op, which is the only thing X8 ("selection focus and the
+    /// scrolled container must stay mutually consistent frame-to-frame") can be
+    /// asked about. Comparing live state against `prev` would compare an
+    /// assertion step against itself and always see zero.
+    prev2: Option<CompositionSample>,
     samples: usize,
-}
-
-/// Whether the held left button drags out a text selection: a range is selected while it is down, and no scrollbar
-/// thumb holds it. A thumb held while a range stays selected is a scroll drag.
-const fn is_text_selection_drag(left_down: bool, thumb_held: bool, range_selected: bool) -> bool {
-    left_down && !thumb_held && range_selected
-}
-
-/// What X8 has to go on: the two samples it compares, or why it has none.
-#[cfg(feature = "std")]
-enum X8Samples {
-    /// No step has run, or the drag has no earlier sample than the current one.
-    NoHistory,
-    /// The current sample is not a text-selection drag: X8 has no subject.
-    NoDrag,
-    /// The current sample, and the earlier sample of the same drag to compare it with.
-    Pair(Box<CompositionSample>, Box<CompositionSample>),
-}
-
-#[cfg(feature = "std")]
-impl CompositionTrace {
-    /// The current sample and the latest earlier sample in the SAME drag whose
-    /// scroll offsets differ (or the newest one when no offset moved). Idle
-    /// frames do not erase a real transition.
-    fn x8_samples(&self) -> X8Samples {
-        let Some(current) = self.prev.as_ref() else {
-            return X8Samples::NoHistory;
-        };
-        if !current.text_selection_drag {
-            return X8Samples::NoDrag;
-        }
-        let same_drag = || {
-            self.history
-                .iter()
-                .rev()
-                .take_while(|sample| sample.text_selection_drag)
-        };
-        match same_drag()
-            .find(|sample| sample.scroll_offsets != current.scroll_offsets)
-            .or_else(|| same_drag().next())
-        {
-            Some(previous) => X8Samples::Pair(Box::new(current.clone()), Box::new(previous.clone())),
-            None => X8Samples::NoHistory,
-        }
-    }
 }
 
 /// Every stage name `assert_composition` understands. An `expect` entry outside
@@ -15397,35 +14951,17 @@ fn e2e_record_composition_sample(
                 ))
             })
             .collect(),
-        // A selection across blocks keeps its moving end in the cross-block
-        // selection, not in `multi_cursor`, whose block is the anchor.
         selection_focus_node: lw
             .text_edit_manager
-            .get_cross_block_selection()
-            .map(|sel| {
-                (
-                    sel.focus.block.dom().inner,
-                    sel.focus.block.container().index(),
-                )
-            })
-            .or_else(|| {
-                lw.text_edit_manager
-                    .multi_cursor
-                    .as_ref()
-                    .map(|mc| (mc.block.dom().inner, mc.block.container().index()))
-            }),
-        // The engine has no text-selection gesture drag: a drag is a live
-        // range selection while the left button is held, which is the state
-        // the shells keep. A caret alone is not a drag.
-        text_selection_drag: is_text_selection_drag(
-            callback_info.get_current_window_state().mouse_state.left_down,
-            lw.currently_dragging_thumb.is_some(),
-            lw.text_edit_manager.get_cross_block_selection().is_some()
-                || lw.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
-                    mc.selections.iter().any(|s| {
-                        matches!(s.selection, azul_core::selection::Selection::Range(_))
-                    })
-                }),
+            .multi_cursor
+            .as_ref()
+            .map(|mc| (mc.block.dom().inner, mc.block.container().index())),
+        text_selection_drag: matches!(
+            lw.gesture_drag_manager
+                .active_drag
+                .as_ref()
+                .map(|d| &d.drag_type),
+            Some(azul_core::drag::ActiveDragType::TextSelection(_))
         ),
     };
 
@@ -15474,75 +15010,9 @@ fn e2e_record_composition_sample(
     for name in entered {
         trace.entered.entry(name.to_string()).or_insert(step_index);
     }
-    const COMPOSITION_HISTORY: usize = 16;
-    if trace.history.len() == COMPOSITION_HISTORY {
-        trace.history.pop_front();
-    }
-    if let Some(previous) = trace.prev.take() {
-        trace.history.push_back(previous);
-    }
+    trace.prev2 = trace.prev.take();
     trace.prev = Some(sample);
     trace.samples += 1;
-}
-
-#[cfg(test)]
-mod composition_trace_tests {
-    use super::*;
-
-    fn sample(y: i64, dragging: bool) -> CompositionSample {
-        CompositionSample {
-            scroll_offsets: BTreeMap::from([((0, 3), (0, y))]),
-            text_selection_drag: dragging,
-            ..CompositionSample::default()
-        }
-    }
-
-    #[test]
-    fn x8_skips_idle_samples_inside_the_same_drag() {
-        let trace = CompositionTrace {
-            prev: Some(sample(90, true)),
-            history: [sample(45, true), sample(90, true)].into_iter().collect(),
-            ..CompositionTrace::default()
-        };
-        let X8Samples::Pair(current, previous) = trace.x8_samples() else {
-            panic!("the scroll transition is retained");
-        };
-        assert_eq!(current.scroll_offsets[&(0, 3)], (0, 90));
-        assert_eq!(previous.scroll_offsets[&(0, 3)], (0, 45));
-    }
-
-    #[test]
-    fn x8_does_not_borrow_a_transition_from_before_release() {
-        let trace = CompositionTrace {
-            prev: Some(sample(90, true)),
-            history: [sample(0, true), sample(45, false)].into_iter().collect(),
-            ..CompositionTrace::default()
-        };
-        assert!(matches!(trace.x8_samples(), X8Samples::NoHistory));
-    }
-
-    #[test]
-    fn x8_says_no_drag_when_the_current_sample_is_none() {
-        let trace = CompositionTrace {
-            prev: Some(sample(90, false)),
-            history: [sample(45, true)].into_iter().collect(),
-            ..CompositionTrace::default()
-        };
-        assert!(matches!(trace.x8_samples(), X8Samples::NoDrag));
-    }
-
-    #[test]
-    fn a_range_with_the_button_down_is_a_selection_drag_unless_a_thumb_holds_it() {
-        assert!(is_text_selection_drag(true, false, true));
-        assert!(!is_text_selection_drag(true, true, true), "a scrollbar thumb is held");
-        assert!(!is_text_selection_drag(false, false, true), "the button is up");
-        assert!(!is_text_selection_drag(true, false, false), "a caret alone is no drag");
-    }
-
-    #[test]
-    fn x8_has_no_samples_before_the_first_step() {
-        assert!(matches!(CompositionTrace::default().x8_samples(), X8Samples::NoHistory));
-    }
 }
 
 /// `assert_composition` — `E2E_PLAN` §(g1), "the managers fire together, in order,
@@ -15789,7 +15259,8 @@ pub fn e2e_set_presented_frame(
     let mut kept = scratch
         .presented_frame
         .take()
-        .map_or_default(|(_, _, data)| data);
+        .map(|(_, _, data)| data)
+        .unwrap_or_default();
     kept.clear();
     kept.extend_from_slice(pixmap.data());
     scratch.presented_frame = Some((pixmap.width(), pixmap.height(), kept));
@@ -15879,70 +15350,23 @@ pub fn e2e_presented_frame(
 ///
 /// # Which damage must cover the change (`which`)
 ///
-/// `present` (the default) is what reached the screen; `paint` is the rects the
-/// frame RE-RASTERISED ([`DAMAGE_WHICH_VALUES`], the same closed set as
+/// `paint` (the default) is the rects the frame RE-RASTERISED; `present` is
+/// what reached the screen ([`DAMAGE_WHICH_VALUES`], the same closed set as
 /// `assert_damage_covers_changes`). A box a neighbour's size change pushes
 /// aside is moved by a blit (`cpurender::execute_translate_blit`): its pixels
 /// change on screen and are in the PRESENT damage, but nothing re-rasterised
 /// them, so the PAINT damage does not hold them and a paint-covering check
-/// rejects a frame that is right (`gen-e2e` batch 1, R11). The default was
-/// `paint`, and every scenario that did not ask for `present` called a
-/// blitted box (a list pushed down by an `align-items` change, a flex item
-/// pushed aside by a border) stale: most of the stale-pixel failures of the
-/// generated scenarios were that. The
-/// change must lie inside what was presented; a scenario that wants the
-/// re-rasterised rects to hold it says `which: "paint"`. Everything else keeps
+/// rejects a frame that is right (`gen-e2e` batch 1, R11). `which: "present"`
+/// asks the change to lie inside what was presented. Everything else keeps
 /// reading the paint damage - `forbid_full`, the tightness bound and the
 /// `present ⊇ paint` check - and `pixel_identity` still compares the frame the
 /// damage produced with an independent full repaint, which is what catches a
 /// pixel the blit carried wrong.
 ///
-/// Parameters: `vs` (snapshot name, required), `which` (default `present`),
+/// Parameters: `vs` (snapshot name, required), `which` (default `paint`),
 /// `max_overpaint_ratio` (default 4.0), `forbid_full` (default false),
 /// `threshold` (default 2), `slack_px` (default 1), `pixel_identity` (default
 /// false).
-/// What `AZ_E2E_DUMP` prints after the first divergent pixel of `assert_damage_sound`: one line
-/// per row that holds a divergent pixel (the first 150 rows), with the count of its pixels, the
-/// span of their columns and the largest signed difference (incremental minus fresh) of their
-/// channels. `incremental` and `fresh` are RGBA buffers of `width` x `height`.
-#[cfg(all(feature = "std", feature = "cpurender"))]
-fn print_divergent_rows(
-    incremental: &[u8],
-    fresh: &[u8],
-    width: usize,
-    height: usize,
-    threshold: u8,
-) {
-    let mut rows_shown = 0usize;
-    for row in 0..height {
-        let (mut count, mut first_col, mut last_col) = (0usize, width, 0usize);
-        let (mut lowest, mut highest) = (0i16, 0i16);
-        for col in 0..width {
-            let at = (row * width + col) * 4;
-            let mut differs = false;
-            for channel in 0..4 {
-                if incremental[at + channel].abs_diff(fresh[at + channel]) > threshold {
-                    differs = true;
-                    let signed = i16::from(incremental[at + channel]) - i16::from(fresh[at + channel]);
-                    lowest = lowest.min(signed);
-                    highest = highest.max(signed);
-                }
-            }
-            if differs {
-                count += 1;
-                first_col = first_col.min(col);
-                last_col = last_col.max(col);
-            }
-        }
-        if count > 0 && rows_shown < 150 {
-            rows_shown += 1;
-            eprintln!(
-                "[dsound] row {row}: {count} px in x {first_col}..={last_col}, incr minus fresh {lowest}..{highest}"
-            );
-        }
-    }
-}
-
 #[cfg(feature = "std")]
 #[allow(clippy::too_many_lines)]
 fn eval_assert_damage_sound(
@@ -16000,7 +15424,7 @@ fn eval_assert_damage_sound(
                 Ok(which) => which,
                 Err(refused) => return AssertionResult::fail(refused),
             },
-            None => "present",
+            None => "paint",
         };
 
         let report = frame_report_of(callback_info);
@@ -16169,8 +15593,7 @@ fn eval_assert_damage_sound(
                     format!("area <= {max_overpaint:.2} x the changed bbox"),
                     format!(
                         "{ratio:.2}x (damage {damage_area:.0} px^2, changed bbox {bbox_area:.0} \
-                         px^2 around ({bx0},{by0})-({bx1},{by1}), {})",
-                        damage_rects_summary(&paint)
+                         px^2 around ({bx0},{by0})-({bx1},{by1}))"
                     ),
                 );
             }
@@ -16202,16 +15625,9 @@ fn eval_assert_damage_sound(
             let ad2 = after.data();
             let mut diff = 0u64;
             let mut firstd: Option<usize> = None;
-            // The box around every pixel that differs, in frame pixels.
-            let mut diff_box: Option<(usize, usize, usize, usize)> = None;
             for (i, (a, b)) in data.iter().zip(ad2.iter()).enumerate() {
                 if a.abs_diff(*b) > threshold {
                     diff += 1;
-                    let (px, py) = ((i / 4) % w, (i / 4) / w);
-                    diff_box = Some(match diff_box {
-                        None => (px, py, px, py),
-                        Some((x0, y0, x1, y1)) => (x0.min(px), y0.min(py), x1.max(px), y1.max(py)),
-                    });
                     if firstd.is_none() {
                         firstd = Some(i / 4);
                     }
@@ -16239,28 +15655,17 @@ fn eval_assert_damage_sound(
                             );
                         }
                     }
-                    print_divergent_rows(&data, ad2, w, h, threshold);
                 }
                 return AssertionResult::fail_with(
                     "assert_damage_sound: the incrementally-repainted buffer does NOT match an \
                      independent full repaint — the incremental path produced different pixels"
                         .to_string(),
                     "pixel-identical".to_string(),
-                    {
-                        let (x0, y0, x1, y1) = diff_box.unwrap_or((0, 0, 0, 0));
-                        let at = p * 4;
-                        format!(
-                            "{diff} channel(s) differ, first at pixel ({}, {}) (damage-driven {:?}, \
-                             full repaint {:?}), differing pixels within ({x0}, {y0})-({x1}, {y1}), \
-                             paint damage {}, present damage {}",
-                            p % w,
-                            p / w,
-                            &data[at..at + 4],
-                            &ad2[at..at + 4],
-                            damage_rects_summary(&paint),
-                            damage_rects_summary(&present),
-                        )
-                    },
+                    format!(
+                        "{diff} channel(s) differ, first at pixel ({}, {})",
+                        p % w,
+                        p / w
+                    ),
                 );
             }
             String::from(", pixel-identical to a full repaint")
@@ -16514,7 +15919,6 @@ fn resume_e2e_continuation_inner(
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: None,
-                            hints: TargetHints::default(),
                             response_tx: tx,
                             answered: Mutex::new(None),
                         };
@@ -17004,8 +16408,6 @@ fn resume_e2e_continuation_inner(
                 // would drop it silently and the step would address DOM 0.
                 let step_dom_id = cmd.get("dom_id").and_then(serde_json::Value::as_u64);
                 cmd.remove("dom_id");
-                // `text_exact`, `accessible_name` and `index` are envelope keys too (how the step's target is found).
-                let step_hints = TargetHints::take_from(&mut cmd);
                 let cmd_json = serde_json::Value::Object(cmd);
                 match parse_debug_event(cmd_json) {
                     Ok(mut debug_event) => {
@@ -17029,7 +16431,6 @@ fn resume_e2e_continuation_inner(
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: step_dom_id,
-                            hints: step_hints,
                             response_tx: step_tx,
                             answered: Mutex::new(None),
                         };
@@ -17129,7 +16530,7 @@ fn resume_e2e_continuation_inner(
                             cont.step_idx = step_index + 1;
                             // What the command changed reaches the window
                             // before the next step reads it.
-                            if callback_info.has_pending_changes() || step_needs_update {
+                            if callback_info.has_pending_relayout_change() || step_needs_update {
                                 cont.app_data = app_data;
                                 if cont.current_test_failed && !continue_on_failure {
                                     // Let the runner finish the test on its
@@ -17165,42 +16566,18 @@ fn resume_e2e_continuation_inner(
                         // `tick_ms`, `wait_frame` — ran every following step
                         // against the state from before it, which is exactly the
                         // trap `has_pending_relayout_change` exists to avoid.
-                        if frame_barrier || callback_info.has_pending_changes() {
-                            // Yield: save progress and return. The op's ANSWER is read first, as the step that does not yield reads
-                            // it: an op that changes something and answers (`delete_node`, `focus_node`, `click`, `get_state`) lost
-                            // its payload here (`assert_response` then found none) and, worse, a refusal of such an op went by
-                            // as a pass.
-                            let (status, error, response) = match step_rx.try_recv().map(DebugResponseData::into_ready) {
-                                Ok(DebugResponseData::Ok { data, .. }) => (
-                                    "pass",
-                                    None,
-                                    data.as_ref().and_then(|d| super::float_words::to_json_value(d).ok()),
-                                ),
-                                Ok(DebugResponseData::Err(msg)) if step.may_refuse => {
-                                    ("pass", None, Some(serde_json::json!({ "refused": msg })))
-                                }
-                                Ok(DebugResponseData::Err(msg)) => {
-                                    cont.current_test_failed = true;
-                                    ("fail", Some(msg), None)
-                                }
-                                _ => ("pass", None, None),
-                            };
+                        if frame_barrier || callback_info.has_pending_relayout_change() {
+                            // Yield: save progress and return
                             cont.current_step_results.push(E2eStepResult {
                                 step_index,
                                 op: op.to_string(),
-                                status: status.into(),
+                                status: "pass".into(),
                                 duration_ms: step_start.elapsed().as_millis() as u64,
                                 logs: vec![format!("Executed: {} (yield for relayout)", op)],
                                 screenshot: None,
-                                error,
-                                response,
+                                error: None,
+                                response: None,
                             });
-                            if cont.current_test_failed && !continue_on_failure {
-                                cont.step_idx = test.steps.len();
-                                cont.app_data = app_data;
-                                session.pending = Some(cont);
-                                return needs_update;
-                            }
                             cont.step_idx = step_index + 1;
                             cont.app_data = app_data;
                             session.pending = Some(cont);
@@ -19718,7 +19095,6 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                &request.hints,
             );
 
             // Is the node one assistive technology can actually see? Same
@@ -20007,7 +19383,7 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::SetDisplayPreset { preset, under_bars } => {
+        DebugEvent::SetDisplayPreset { preset } => {
             match azul_core::display_features::DisplayPreset::from_name(preset) {
                 None => send_err(
                     request,
@@ -20028,17 +19404,6 @@ fn serve_debug_event(
                     // layout is built again for them.
                     let mut new_state = callback_info.get_current_window_state().clone();
                     new_state.flags.display_preset = wanted;
-                    if let Some(on) = under_bars {
-                        // The flags of a phone's shell for an app that draws under the bars
-                        // (`shell::phone_flags` in azul-appkit).
-                        new_state.flags.extend_into_safe_area = *on;
-                        new_state.flags.system_bars.status = if *on {
-                            azul_core::display_features::SystemBarMode::HiddenTransient
-                        } else {
-                            azul_core::display_features::SystemBarMode::Visible
-                        };
-                        new_state.flags.system_bars.draw_into_cutout = *on;
-                    }
                     callback_info.modify_window_state(new_state);
                     // A phone is a window with one surface: the popups of the app's DOM are shown
                     // inside it, framed by the Dom pass of the engine. The pass runs where the DOM is
@@ -20085,7 +19450,8 @@ fn serve_debug_event(
             let system = window
                 .system_style
                 .as_deref()
-                .map_or_default(|style| style.language.clone());
+                .map(|style| style.language.clone())
+                .unwrap_or_default();
             let active = window.active_language();
             let app_choice = window
                 .locale_override
@@ -20340,7 +19706,6 @@ fn serve_debug_event(
                     node_id.as_ref(),
                     selector.as_ref(),
                     text.as_ref(),
-                    &request.hints,
                     at,
                 )
             });
@@ -20463,7 +19828,6 @@ fn serve_debug_event(
                     node_id.as_ref(),
                     selector.as_ref(),
                     text.as_ref(),
-                    &request.hints,
                     at,
                 )
             };
@@ -20541,13 +19905,9 @@ fn serve_debug_event(
             let layout_window = callback_info.get_layout_window();
             let cursor_pos = LogicalPosition { x: *x, y: *y };
 
-            // Every scroll box that holds the point. The map of them has no order, and the first
-            // hit used to be the one the process's hash seed put first: two boxes that hold the
-            // point (a page and the list in it) were scrolled by turns, so a scenario passed in
-            // one run in two.
-            let mut candidates: Vec<(DomId, NodeId, azul_core::geom::LogicalRect)> = Vec::new();
+            let mut scroll_node: Option<(DomId, NodeId)> = None;
             for (dom_id, layout_result) in &layout_window.layout_results {
-                for &node_id in layout_result.scroll_id_to_node_id.values() {
+                for (scroll_id, &node_id) in &layout_result.scroll_id_to_node_id {
                     // The cursor is in WINDOW space, so the node's rect has to
                     // be too. `calculated_positions` is DOM-LOCAL: for a
                     // VirtualView's document (or any child DOM) its origin is
@@ -20562,11 +19922,20 @@ fn serve_debug_event(
                         })
                         .map(|r| lift_rect_to_window_space(callback_info, *dom_id, r));
                     if let Some(r) = rect {
-                        candidates.push((*dom_id, node_id, r));
+                        if cursor_pos.x >= r.origin.x
+                            && cursor_pos.x <= r.origin.x + r.size.width
+                            && cursor_pos.y >= r.origin.y
+                            && cursor_pos.y <= r.origin.y + r.size.height
+                        {
+                            scroll_node = Some((*dom_id, node_id));
+                            break;
+                        }
                     }
                 }
+                if scroll_node.is_some() {
+                    break;
+                }
             }
-            let scroll_node = innermost_scroll_box_at(&candidates, cursor_pos);
 
             if let Some((dom_id, node_id)) = scroll_node {
                 let current = callback_info
@@ -20681,9 +20050,7 @@ fn serve_debug_event(
         DebugEvent::SnapshotFrame { name } => {
             #[cfg(feature = "cpurender")]
             {
-                // The own surface of the window, as `render_current` renders it. A snapshot is held to
-                // the full repaint of a later frame.
-                match callback_info.take_window_screenshot(target_dom(request)) {
+                match callback_info.take_screenshot(target_dom(request)) {
                     Ok(png) => {
                         // The window keeps every named snapshot until it closes:
                         // their number and bytes are capped (one under the same
@@ -21589,11 +20956,7 @@ fn serve_debug_event(
             },
         ),
 
-        DebugEvent::TakeScreenshot { name } => {
-            if let Some(why) = name.as_deref().and_then(screenshot_name_error) {
-                send_err(request, format!("take_screenshot: the name {why}"));
-                return needs_update;
-            }
+        DebugEvent::TakeScreenshot => {
             log(
                 LogLevel::Info,
                 Rendering,
@@ -21623,7 +20986,6 @@ fn serve_debug_event(
                                 .e2e
                                 .shot_dir
                                 .clone(),
-                            name.clone(),
                         )));
                 }
                 Err(e) => {
@@ -21687,7 +21049,6 @@ fn serve_debug_event(
                 Ok(data_uri) => {
                     let data = ScreenshotData {
                         data: data_uri.as_str().to_string(),
-                        name: None,
                     };
                     // Same disk sink as the CPU capture above. It used to be
                     // wired to `take_screenshot` alone, so a scenario that
@@ -21704,7 +21065,6 @@ fn serve_debug_event(
                             .shot_dir
                             .as_deref(),
                         &data.data,
-                        None,
                     );
                     send_ok(request, None, Some(ResponseData::Screenshot(data)));
                 }
@@ -21762,7 +21122,6 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -21890,7 +21249,6 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -22099,10 +21457,6 @@ fn serve_debug_event(
                             width: r.size.width,
                             height: r.size.height,
                         }),
-                        "content_size": {
-                            "width": p.content_size.width,
-                            "height": p.content_size.height,
-                        },
                         "covers_window": p.covers_window,
                         "top": p.top,
                         "is_menu": p.is_menu,
@@ -22281,7 +21635,7 @@ fn serve_debug_event(
 
                     nodes.push(HierarchyNodeInfo {
                         index: i,
-                        node_type,
+                        node_type: node_type.clone(),
                         tag,
                         id: id_attr,
                         classes,
@@ -22923,7 +22277,6 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -22979,7 +22332,6 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -23032,7 +22384,6 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -23295,7 +22646,6 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                &request.hints,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -24622,7 +23972,6 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
-                &request.hints,
             ) else {
                 send_err(
                     request,
@@ -27036,11 +26385,8 @@ pub fn window_still_moving(layout_window: &azul_layout::window::LayoutWindow) ->
         lw.zombies.iter().filter(|z| !z.tracks.is_empty()).count(),
         "exiting node(s)",
     );
-    let easing = lw.scroll_manager.animating_keys();
-    if !easing.is_empty() {
-        // the nodes are named, so that a scenario that never settles says WHICH box is still moving
-        let nodes: Vec<String> = easing.iter().map(|(dom, node)| format!("{}:{}", dom.inner, node.index())).collect();
-        moving.push(format!("a scroll easing (dom:node {})", nodes.join(", ")));
+    if lw.scroll_manager.has_active_animations() {
+        moving.push(String::from("a scroll easing"));
     }
     // A bar is on its way out while the clock has not reached the end of its fade
     // (`scrollbar_fade_left`: counted down by the window's own clock, so it is right with no
@@ -28207,33 +27553,15 @@ mod non_interference_can_fail {
     }
 }
 
-/// Why `name` cannot be the name of a screenshot, or `None` when it can: a safe file stem, 1 to 64 characters of letters, digits, `.`, `_`
-/// and `-`, not starting with a dot (the name becomes part of a file name in the shot folder, so it is no path).
-#[cfg(feature = "std")]
-#[must_use]
-pub fn screenshot_name_error(name: &str) -> Option<String> {
-    if name.is_empty() || name.chars().count() > 64 {
-        return Some(format!("'{name}' is {} characters long: a screenshot's name has 1 to 64", name.chars().count()));
-    }
-    if name.starts_with('.') {
-        return Some(format!("'{name}' starts with a dot"));
-    }
-    name.chars()
-        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
-        .map(|c| format!("'{name}' has the character {c:?}: use letters, digits, '.', '_' and '-' (the name is part of a file name)"))
-}
-
 /// Write one captured screenshot to `dir` (`AZ_E2E_SHOT_DIR`, read once at the start into the
-/// window's settings), numbered in capture order (`shot-000.png`, `shot-001.png`, ...), and with the
-/// name the scenario gave it appended (`shot-001-settings-stacked.png`): the number keeps the order,
-/// the name pairs a picture with its caption.
+/// window's settings), numbered in capture order (`shot-000.png`, `shot-001.png`, ...).
 ///
 /// `data_uri` is the `data:image/png;base64,...` string the capture ops hand
 /// back. No folder (the default, and always in CI) this does nothing. The counter
 /// is shared by the CPU and the native capture so the numbering follows the
 /// order the scenario actually asked in, not one sequence per op.
 #[cfg(feature = "std")]
-fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str, name: Option<&str>) {
+fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str) {
     let Some(dir) = dir else {
         return;
     };
@@ -28247,15 +27575,15 @@ fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str, name: Option
     static SHOT_BYTES: AtomicU64 = AtomicU64::new(0);
     let raw = data_uri.rsplit(',').next().unwrap_or("");
     if let Ok(bytes) = base64_decode_for_shot(raw) {
-        let file = name.map_or_else(|| format!("shot-{n:03}.png"), |name| format!("shot-{n:03}-{name}.png"));
+        let name = format!("shot-{n:03}.png");
         let len = bytes.len() as u64;
         let total = SHOT_BYTES.fetch_add(len, Ordering::Relaxed).saturating_add(len);
-        let refusal = super::limits::check_artifact(crate::settings::SHOT_DIR_VAR, &file, bytes.len())
+        let refusal = super::limits::check_artifact("AZ_E2E_SHOT_DIR", &name, bytes.len())
             .err()
             .or_else(|| {
                 (total > super::limits::MAX_SHOT_DIR_BYTES).then(|| {
                     format!(
-                        "AZ_E2E_SHOT_DIR: {file} brings the folder to {total} bytes, over the cap \
+                        "AZ_E2E_SHOT_DIR: {name} brings the folder to {total} bytes, over the cap \
                          of {} bytes (2 GiB)",
                         super::limits::MAX_SHOT_DIR_BYTES
                     )
@@ -28263,7 +27591,7 @@ fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str, name: Option
             });
         match refusal {
             Some(message) => std::eprintln!("[e2e] screenshot not written: {message}"),
-            None => drop(std::fs::write(dir.join(file), bytes)),
+            None => drop(std::fs::write(dir.join(name), bytes)),
         }
     }
 }
@@ -28350,35 +27678,6 @@ mod assert_stderr_tests {
         azul_core::diagnostics::clear();
     }
 
-    /// A scenario name is metadata, not a finding: `not_contains: "panic"`
-    /// must not fire on `[test=..._no_panic_...]`.
-    #[test]
-    fn assert_stderr_matches_the_finding_not_the_scenario_tag() {
-        let _g = azul_core::diagnostics::test_lock().lock();
-        azul_core::diagnostics::clear();
-        azul_core::diagnostics::record(
-            "[test=find_scroll_parent_after_parent_deleted_no_panic_nested_1] \
-             [azul][a11y-shape] nodes need roles"
-                .to_string(),
-        );
-
-        let clean = eval_assert_stderr(&serde_json::json!({ "not_contains": "panic" }));
-        assert!(
-            clean.passed,
-            "the scenario tag is not a finding: {}",
-            clean.message
-        );
-
-        // The body still matches, or the assertion would be useless.
-        azul_core::diagnostics::record(
-            "[test=other] [azul] the engine panicked at node 7".to_string(),
-        );
-        let hit = eval_assert_stderr(&serde_json::json!({ "not_contains": "panic" }));
-        assert!(!hit.passed, "a finding body must still match");
-
-        azul_core::diagnostics::clear();
-    }
-
     /// An assertion with no needle asserts nothing, and must say so rather than
     /// passing forever.
     #[test]
@@ -28425,7 +27724,6 @@ mod dom_id_envelope_tests {
             window_id: None,
             wait_for_render: false,
             dom_id,
-            hints: TargetHints::default(),
             response_tx: tx,
             answered: std::sync::Mutex::new(None),
         }
@@ -28715,7 +28013,6 @@ mod debug_routing_tests {
                 window_id: Some(String::from("azmail-compose-1")),
                 wait_for_render: false,
                 dom_id: None,
-                hints: TargetHints::default(),
                 response_tx: tx,
                 answered: std::sync::Mutex::new(None),
             }

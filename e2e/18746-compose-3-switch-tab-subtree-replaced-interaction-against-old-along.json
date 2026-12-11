@@ -1,0 +1,238 @@
+{
+  "_source_hash": "fb8113f36be06168",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_then_selection_drag_incremental_damage_replaced_subtree_fb8113f3",
+  "description": "Switch a tab so the panel subtree is replaced, press and drag to start a text selection, switch again so that subtree is replaced and drag again in the new one, asserting every repaint is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div id=\"panel-a\" class=\"panel pa\"><p id=\"text-a\">Alpha tab content line</p></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".panel { width: 200px; height: 100px; }",
+        ".pa { background: lightblue; }",
+        "p { margin: 0; height: 20px; width: 200px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "sw1_before"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div id=\"panel-b\" class=\"panel pb\"><p id=\"text-b\">Bravo tab content line</p></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".panel { width: 200px; height: 100px; }",
+        ".pb { background: lightgreen; }",
+        "p { margin: 0; height: 20px; width: 200px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "sw1_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "drag1_before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 4,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 4,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "drag1_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "sw2_before"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div id=\"panel-c\" class=\"panel pc\"><p id=\"text-c\">Charlie tab content line</p></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".panel { width: 200px; height: 100px; }",
+        ".pc { background: orange; }",
+        "p { margin: 0; height: 20px; width: 200px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "sw2_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "drag2_before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 4,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 4,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "drag2_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    }
+  ]
+}

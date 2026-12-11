@@ -1,0 +1,100 @@
+{
+  "_source_hash": "666adac28b544838",
+  "_source": "[loop/bounded] trigger a focus change that responds by mutating the DOM from a timer that fires every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "focus_change_timer_dom_mutation_reaches_fixpoint_focusable_buttons_666adac2",
+  "description": "Trigger a focus change while a every-frame timer rewrites a text node, then assert the engine reaches a fixpoint: bounded relayouts, no depth cap hit, and no damage once idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\"><button id=\"a\" tabindex=\"0\">A</button><button id=\"b\" tabindex=\"0\">B</button><div id=\"label\">x</div></div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "button { width: 80px; height: 30px; background: #cccccc; }",
+        "button:focus { background: #3366ff; }",
+        "#label { width: 120px; height: 30px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 1,
+      "interval_ms": 16,
+      "node_id": 8,
+      "text": "tick"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "tick"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 5
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 30,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

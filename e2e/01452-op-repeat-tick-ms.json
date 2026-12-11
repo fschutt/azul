@@ -1,0 +1,91 @@
+{
+  "_source_hash": "0097d8ec5b6c931a",
+  "_source": "[op/repeat] drive the tick_ms debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "tick_ms_repeat_bounded_work_settles_static_box_0097d8ec",
+  "description": "Issue the tick_ms debug op 50 times in a row against a mounted static DOM and assert no counter grows without bound, resources stay flat and the frame settles to idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "  <p id=\"label\">tick</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; width: 400px; height: 300px; }",
+        ".box { width: 60px; height: 40px; background: blue; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 50,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0,
+      "max_relayouts": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    }
+  ]
+}

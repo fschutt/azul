@@ -168,7 +168,7 @@ fn header(conversation: u64, outcome: Option<crate::patch::Outcome>, said: &str,
 
 #[test]
 fn a_resolved_conversation_is_a_line_for_the_reason_of_a_snapshot_in_the_words_of_how_it_ended() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     use crate::patch::Outcome;
     let has = |line: &str, pieces: &[&str]| pieces.iter().all(|p| line.contains(p));
     let taken = material_line(&header(3, Some(Outcome::Accepted), "rename this loop", ""));
@@ -188,7 +188,7 @@ fn a_resolved_conversation_is_a_line_for_the_reason_of_a_snapshot_in_the_words_o
 
 #[test]
 fn a_long_word_said_or_a_long_reason_is_cut_to_what_a_line_of_a_reason_can_hold() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let line = material_line(&header(1, Some(crate::patch::Outcome::Accepted), &"a".repeat(500), &"b".repeat(500)));
     assert!(line.chars().count() < 200, "{} characters", line.chars().count());
     assert!(line.contains('\u{2026}'), "cut where something was cut: {line}");

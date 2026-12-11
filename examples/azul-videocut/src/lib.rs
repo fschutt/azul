@@ -1413,6 +1413,7 @@ fn monitor_image(picture: Option<&Canvas>, marker: AzString, size: (u32, u32)) -
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for every word this pass says.
+    azul_appkit::l10n::begin_layout(&info);
     let mode = info.get_mode();
     let width = info.get_window_width();
     let theme = info.get_theme();
@@ -3489,12 +3490,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = l10n::register(&mut config);
+    l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let root = {
         let mut k = kit_ref.clone();
         let root = k.downcast_ref::<kit::Kit>().map(|k| k.data_root.clone());

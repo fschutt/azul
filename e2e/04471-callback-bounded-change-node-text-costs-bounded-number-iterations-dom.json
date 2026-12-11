@@ -1,0 +1,71 @@
+{
+  "_source_hash": "bd060ba9e6005ba6",
+  "_source": "[callback/bounded] call CallbackInfo::change_node_text from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "change_node_text_bounded_work_label_bd060ba9",
+  "description": "Change a node's text from a callback (CallbackInfo::change_node_text) and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
+  "pending": "no op calls CallbackInfo::change_node_text; the closest honest drive is the set_node_text timeline op, which changes the same text through the same node-text mutation path",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"label\">before</p>",
+        "<div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        "#box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#label",
+      "text": "after the callback changed it"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "after the callback changed it"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

@@ -1,8 +1,0 @@
-<widget class="AboutDialog">
-  <field name="name" value="Azul Notes"/>
-  <field name="version" value="Version 2.4.1"/>
-  <field name="icon" value="description"/>
-  <field name="description" value="A fast, native note-taking app for your desktop."/>
-  <field name="copyright" value="Copyright 2026 The Azul contributors"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

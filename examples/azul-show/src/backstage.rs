@@ -280,10 +280,6 @@ fn export_page(app: &RefAny, st: &AppState) -> Dom {
         line("azshow-export-deck-about"),
         button(app, "azshow-save-copy", Command::ExportOf(st.active, Export::Deck)),
         Dom::create_div().with_css("height: 20px;"),
-        line("azshow-export-pptx-about"),
-        button(app, "azshow-export-pptx", Command::ExportOf(st.active, Export::Pptx)),
-        button(app, "azshow-save-copy-pptx", Command::SaveCopyPptx),
-        Dom::create_div().with_css("height: 20px;"),
         line("azshow-export-picture-about"),
         button(app, "azshow-save-picture", Command::ExportImages),
     ])

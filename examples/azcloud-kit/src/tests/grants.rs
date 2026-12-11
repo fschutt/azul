@@ -92,7 +92,7 @@ fn lockdown_server(lose: Arc<AtomicU32>, seen: Arc<Mutex<Seen>>) -> Arc<Fake> {
             }
             seen.lock().unwrap().grants += 1;
             s.current = format!("dt_g.{}.g{}", s.generation, s.generation);
-            let lost = lose.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            let lost = lose.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
             if lost.is_ok() {
                 return Err(String::from("timed out"));
             }

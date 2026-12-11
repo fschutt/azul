@@ -2,7 +2,7 @@
   "_source_hash": "d49cbea75ecbb6b4",
   "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then drag the scrollbar thumb, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "click_select_all_thumb_drag_damage_incremental_scroller_paragraph_d49cbea7",
-  "description": "Click into a contenteditable paragraph, select all with ctrl+a, then drag the scrollbar thumb, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Click into a contenteditable paragraph, select all with ctrl+a, then drag the scrollbar thumb, and assert every repaint along the way is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -128,6 +128,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

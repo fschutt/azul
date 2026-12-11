@@ -1,0 +1,140 @@
+{
+  "_source_hash": "25adf607c5fdc934",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then start a smooth scroll_into_view towards an off-screen node, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_swap_hover_smooth_scroll_into_view_fixpoint_25adf607",
+  "description": "In one timeline, switch a tab so a whole subtree is replaced, re-run the hover interaction on the replacement subtree, start a smooth scroll_into_view towards an off-screen node, and assert every stage is entered in order and everything reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "<div id=\"panel\"><div class=\"btn\" id=\"btn-a\">Alpha</div></div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: #888888; }",
+        "#panel { width: 400px; height: 250px; background: #eeeeee; }",
+        ".btn { width: 120px; height: 40px; margin-top: 20px; background: blue; }",
+        ".btn:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab sel\" id=\"tab-b\">B</div></div>",
+        "<div id=\"panel\">",
+        "<div class=\"btn\" id=\"btn-b\">Beta</div>",
+        "<div id=\"list\">",
+        "<div class=\"item\" id=\"i0\">0</div>",
+        "<div class=\"item\" id=\"i1\">1</div>",
+        "<div class=\"item\" id=\"i2\">2</div>",
+        "<div class=\"item\" id=\"i3\">3</div>",
+        "<div class=\"item\" id=\"i4\">4</div>",
+        "<div class=\"item\" id=\"i5\">5</div>",
+        "<div class=\"item\" id=\"i6\">6</div>",
+        "<div class=\"item\" id=\"i7\">7</div>",
+        "<div class=\"item\" id=\"i8\">8</div>",
+        "<div class=\"item\" id=\"i9\">9</div>",
+        "<div class=\"item\" id=\"i10\">10</div>",
+        "<div class=\"item\" id=\"i11\">11</div>",
+        "<div class=\"item\" id=\"i12\">12</div>",
+        "<div class=\"item\" id=\"i13\">13</div>",
+        "<div class=\"item\" id=\"i14\">14</div>",
+        "<div class=\"item\" id=\"i15\">15</div>",
+        "<div class=\"item\" id=\"i16\">16</div>",
+        "<div class=\"item\" id=\"i17\">17</div>",
+        "<div class=\"item\" id=\"far\">18</div>",
+        "<div class=\"item\" id=\"i19\">19</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: #888888; }",
+        ".sel { background: #444444; }",
+        "#panel { width: 400px; height: 250px; background: #eeeeee; }",
+        ".btn { width: 120px; height: 40px; margin-top: 10px; background: green; }",
+        ".btn:hover { background: red; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: #cccccc; }",
+        ".item { width: 180px; height: 40px; background: purple; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "center",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ]
+}

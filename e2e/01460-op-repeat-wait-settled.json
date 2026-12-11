@@ -1,0 +1,85 @@
+{
+  "_source_hash": "849a537e7f7e8e6f",
+  "_source": "[op/repeat] drive the wait_settled debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "wait_settled_repeat_no_growth_static_box_849a537e",
+  "description": "Mount a static DOM, issue the wait_settled op 50 times in a row, and assert no resource or work counter grows and the frame still settles to idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">Settle</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 60px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000,
+      "repeat": 50
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "baseline",
+      "max_bytes": 16777216
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    }
+  ]
+}

@@ -46,7 +46,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 29,
+        "expected": 18,
         "tolerance": 0.6
       },
       {
@@ -111,7 +111,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Garden plan for October"
+        "text": "Items: 1"
       },
       {
         "op": "assert_response",
@@ -145,7 +145,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your statement for November is ready"
+        "text": "Items: 4"
       },
       {
         "op": "assert_response",
@@ -186,7 +186,7 @@
       },
       {
         "op": "click",
-        "text": "Your statement for November is ready"
+        "text": "Seed invoice 2026-114"
       },
       {
         "op": "wait_frame"
@@ -259,35 +259,35 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 29,
+        "expected": 18,
         "tolerance": 0.6
       },
       {
         "op": "assert_layout",
         "selector": "#__azmail_message_list",
         "property": "x",
-        "expected": 29,
+        "expected": 18,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": "#__azmail_message_list",
         "property": "width",
-        "expected": 331,
+        "expected": 342,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 29,
+        "expected": 18,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 331,
+        "expected": 342,
         "tolerance": 1
       },
       {
@@ -295,7 +295,7 @@
       },
       {
         "op": "click",
-        "text": "Your statement for November is ready"
+        "text": "Seed invoice 2026-114"
       },
       {
         "op": "wait_frame"
@@ -315,14 +315,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-bottom",
         "property": "width",
-        "expected": 331,
+        "expected": 342,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 331,
+        "expected": 342,
         "tolerance": 1
       },
       {
@@ -379,7 +379,7 @@
         "op": "assert_layout",
         "selector": "#__azmail_message_list",
         "property": "width",
-        "expected": 331,
+        "expected": 342,
         "tolerance": 1
       }
     ],

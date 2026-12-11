@@ -111,7 +111,7 @@ use azul::{
 use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec, LanguagePref},
-    l10n::{decimal, t, t_args, t_text, Arg},
+    l10n::{begin_layout, decimal, t, t_args, t_text, Arg},
     settings::AppSettings,
     shortcuts::Shortcut,
     ui as kit,
@@ -516,12 +516,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = l10n::register(&mut config);
+    l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     if args.screen.as_deref() == Some("settings") {
         kit::open_settings(&kit_ref, None);
     }
@@ -769,6 +769,7 @@ fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &AppSet
 /// kit's and the app's keys on the window.
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for every word this pass says.
+    begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());
@@ -903,7 +904,7 @@ mod tests {
         assert_eq!(speed_index(1000), 1);
         assert_eq!(speed_index(0), 3);
         assert_eq!(speed_index(7), 1);
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(speed_text(1000), "Updated every 1 s");
         assert_eq!(speed_text(500), "Updated every 0.5 s");
         assert_eq!(speed_text(0), "Paused");

@@ -153,7 +153,7 @@ pub use kind::{HistoryMode, SpaceKind};
 pub use ops::{RekeyReason, SpaceOp, SpaceOpName};
 pub use proposal::{
     entry_hash, verify_entry, Cosig, SpaceEntry, SpaceProposal, COSIGS_MAX, ENTRY_HASH_DOMAIN,
-    PREIMAGE_MAX, SPACE_CHAIN_DOMAIN,
+    PREIMAGE_MAX, SIG_MAX_LEN, SPACE_CHAIN_DOMAIN,
 };
 pub use role::{role_caps, union, Caps, SpaceRole};
 pub use state::{

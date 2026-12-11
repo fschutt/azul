@@ -1,5 +1,0 @@
-<widget class="Pagination">
-  <field name="current_page" value="3"/>
-  <field name="total_pages" value="12"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

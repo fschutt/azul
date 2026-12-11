@@ -197,9 +197,7 @@ pub fn filter_rows(
     };
     let last = clipped.last_row();
     let Some(keep) = keep else {
-        let done = engine.set_rows_hidden(area.sheet, first, last, false);
-        grouped(engine, 1, &done);
-        done?;
+        engine.set_rows_hidden(area.sheet, first, last, false)?;
         return Ok(0);
     };
     let wanted = keep.to_lowercase();
@@ -211,40 +209,22 @@ pub fn filter_rows(
                 != wanted
         })
         .collect();
-    // One call per run of rows in the same state: each is an undo step of the engine, and one Undo takes back all of them.
-    let mut calls = 0usize;
+    // One call per run of rows in the same state.
     let mut start = 0usize;
     while start < hide.len() {
         let mut end = start;
         while end + 1 < hide.len() && hide[end + 1] == hide[start] {
             end += 1;
         }
-        let done = engine.set_rows_hidden(
+        engine.set_rows_hidden(
             area.sheet,
             first + start as i32,
             first + end as i32,
             hide[start],
-        );
-        if done.is_err() {
-            // some runs are made and the rest is not: what lies on top of the undo stack is no group
-            engine.end_undo_groups();
-            return done.map(|()| 0);
-        }
-        calls += 1;
+        )?;
         start = end + 1;
     }
-    grouped(engine, calls, &Ok(()));
     Ok(hide.iter().filter(|h| **h).count())
-}
-
-/// The `calls` undo steps of a filter are one step for Undo and Redo. When the filter failed, the groups are forgotten: the steps on top
-/// of the undo stack are not all there.
-fn grouped(engine: &mut dyn SheetEngine, calls: usize, outcome: &Result<(), EngineError>) {
-    if outcome.is_ok() {
-        engine.group_undo(calls);
-    } else {
-        engine.end_undo_groups();
-    }
 }
 
 /// The next cell after `from` (row by row, wrapping once, `from` itself

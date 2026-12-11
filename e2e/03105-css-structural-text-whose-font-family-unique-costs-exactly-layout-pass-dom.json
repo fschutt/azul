@@ -1,0 +1,71 @@
+{
+  "_source_hash": "632e0961a62c318c",
+  "_source": "[css/structural] mount a text node whose font-family is unique to it and change its display from block to none via set_node_css_override, assert the change costs exactly one layout pass and ZERO DOM regenerations — a CSS override re-lays-out, it does not re-run the layout callback",
+  "name": "css_display_none_one_layout_pass_zero_regens_text_node_632e0961",
+  "description": "Mount a text node with a unique font-family, override its display from block to none, and assert exactly one layout pass and zero DOM regenerations.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<p id=\"label\">Unique font text</p>",
+        "<div id=\"after\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#label { display: block; font-family: UniqueFamilyZeta, \"Azul Mock Mono\"; font-size: 16px; background: red; }",
+        "#after { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_css",
+      "selector": "#label",
+      "property": "display",
+      "expected": "block"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#label",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 1,
+      "exact_dom_regens": 0
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "which": "present"
+    }
+  ]
+}

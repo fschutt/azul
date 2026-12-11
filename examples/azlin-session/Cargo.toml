@@ -4,7 +4,7 @@
 name = "azlin-session"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin session: the client's session: spend the token once, persist before use, retry the lost answer"

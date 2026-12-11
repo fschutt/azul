@@ -1,0 +1,108 @@
+{
+  "_source_hash": "3451fe832ead3ef2",
+  "_source": "[compose/3] in one timeline, change the DPI, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then copy the selection to the clipboard, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_dpi_focus_select_all_copy_fixpoint_paragraph_3451fe83",
+  "description": "In one timeline change the DPI, click into a paragraph to focus it, select all with ctrl+a, copy with ctrl+c, and assert the stages are entered in order and everything settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"para\" contenteditable=\"true\">Hello composed world of selection</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 300px; height: 60px; background: #eef; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "focus_set",
+        "selection_grew"
+      ]
+    }
+  ]
+}

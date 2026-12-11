@@ -17,17 +17,12 @@ pub mod map;
 pub mod network;
 pub mod pdf;
 pub mod power;
-/// Where the debug server of this process listens (api.json's `RemoteControlConfig::running_address`).
-pub mod remote_control;
 /// The device-state readings (power, battery, network) beside the motion sensors: api.json's `sensor`
 /// module.
 pub mod sensors;
 /// The system's speech (said aloud, heard): api.json's `speech` module.
 pub mod speech;
 pub mod sqlite;
-/// The Sync SDK: api.json's `storage` module. The classes are in the crate `azul-storage-sdk`.
-#[cfg(any(az_desktop, az_engine_stubs, target_arch = "wasm32"))]
-pub mod storage;
 pub mod video_codec;
 pub mod webtransport;
 pub mod zip;

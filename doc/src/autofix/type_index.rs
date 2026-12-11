@@ -831,8 +831,6 @@ pub(crate) const CRATE_DIRS: &[(&str, &str)] = &[
     ("azul_css", "css/src"),
     ("azul_layout", "layout/src"),
     ("azul_dll", "dll/src"),
-    // The facade of the Sync SDK: a workspace member under `examples/`, read like the others.
-    ("azul_storage_sdk", "examples/azul-storage-sdk/src"),
 ];
 
 /// A public free function, as `autofix add <Class>.<name> --fn <path>`
@@ -1476,24 +1474,11 @@ impl TypeIndex {
 }
 
 // file collection
-/// Whether the index skips `path` of the crate whose sources are in `dir`. The path inside the
-/// crate decides: a crate that is itself below `examples/` is not an example, and its own `tests/`
-/// folder is still a test folder.
-///
-/// A test file next to its code (`x_test.rs`) is known by the declaration in the file beside it, so that check reads the
-/// real path: the path inside the crate does not lead to a file. Without it a `type Frame` of a test file counted as a
-/// second definition of the API type `Frame`.
-fn skipped_in_crate(dir: &Path, path: &Path) -> bool {
-    let inside = path.strip_prefix(dir).unwrap_or(path);
-    crate::autofix::module_map::should_exclude_path(&Path::new("/").join(inside))
-        || crate::autofix::module_map::is_adjacent_test_file(path)
-}
-
 /// Recursively collect all .rs files in a directory
 fn collect_rust_files(files: &mut Vec<(String, PathBuf)>, crate_name: &str, dir: &Path) {
     // Skip excluded paths (tests, examples, build.rs, etc.)
     let mut found = Vec::new();
-    rust_files_under(dir, &|path| skipped_in_crate(dir, path), &mut found);
+    rust_files_under(dir, &crate::autofix::module_map::should_exclude_path, &mut found);
     files.extend(found.into_iter().map(|path| (crate_name.to_string(), path)));
 }
 
@@ -2160,12 +2145,8 @@ fn extract_trait_impl_methods_from_items(items: &[Item]) -> BTreeMap<String, Vec
             }
         }
 
-        // Recursively handle inline modules. A wasm32-only stub module mirrors the real impls
-        // under the same names and must not shadow them (see `is_wasm32_only`).
+        // Recursively handle inline modules
         if let Item::Mod(m) = item {
-            if is_wasm32_only(&m.attrs) {
-                continue;
-            }
             if let Some((_, nested_items)) = &m.content {
                 let nested_methods = extract_trait_impl_methods_from_items(nested_items);
                 for (type_name, methods) in nested_methods {
@@ -3861,12 +3842,8 @@ fn extract_custom_impls_from_items(items: &[Item]) -> BTreeMap<String, Vec<Strin
             }
         }
 
-        // Recursively handle inline modules. A wasm32-only stub module mirrors the real impls
-        // under the same names and must not shadow them (see `is_wasm32_only`).
+        // Recursively handle inline modules
         if let Item::Mod(m) = item {
-            if is_wasm32_only(&m.attrs) {
-                continue;
-            }
             if let Some((_, nested_items)) = &m.content {
                 let nested_impls = extract_custom_impls_from_items(nested_items);
                 for (type_name, traits) in nested_impls {
@@ -4087,12 +4064,8 @@ fn extract_inherent_methods_from_items(items: &[Item]) -> BTreeMap<String, Vec<M
             }
         }
 
-        // Recursively handle inline modules. A wasm32-only stub module mirrors the real impls
-        // under the same names and must not shadow them (see `is_wasm32_only`).
+        // Recursively handle inline modules
         if let Item::Mod(m) = item {
-            if is_wasm32_only(&m.attrs) {
-                continue;
-            }
             if let Some((_, nested_items)) = &m.content {
                 let nested_methods = extract_inherent_methods_from_items(nested_items);
                 for (type_name, methods) in nested_methods {
@@ -6040,11 +6013,3 @@ mod type_index_custom_impls_test;
 #[cfg(test)]
 #[path = "type_index_paths_test.rs"]
 mod type_index_paths_test;
-
-#[cfg(test)]
-#[path = "type_index_crate_dirs_test.rs"]
-mod type_index_crate_dirs_test;
-
-#[cfg(test)]
-#[path = "type_index_stub_module_test.rs"]
-mod type_index_stub_module_test;

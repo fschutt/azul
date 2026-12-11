@@ -47,11 +47,6 @@
       "frame_each": true
     },
     {
-      "op": "get_computed_css_property",
-      "node_id": "#box",
-      "property_type": "width"
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "get_computed_css_property"

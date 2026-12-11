@@ -48,9 +48,6 @@
       "frame_each": true
     },
     {
-      "op": "get_biometric_kind"
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "get_biometric_kind"

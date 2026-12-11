@@ -1,8 +1,0 @@
-<widget class="FileInput">
-  <field name="path" value="~/Documents/report.pdf"/>
-  <field name="default_text" value="Choose a file"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="paths"/>
-  <field name="accept" value=".pdf|.docx"/>
-  <field name="multiple"/>
-</widget>

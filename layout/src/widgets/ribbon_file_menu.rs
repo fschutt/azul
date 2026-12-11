@@ -1298,13 +1298,15 @@ fn top_of(info: &CallbackInfo, node: DomNodeId) -> DomNodeId {
 /// The menu's commands, in order.
 fn commands_of(info: &CallbackInfo, menu: DomNodeId) -> Vec<DomNodeId> {
     info.get_first_child(menu)
-        .map_or_default(|column| roving::items_of(info, column, COMMAND_CLASS))
+        .map(|column| roving::items_of(info, column, COMMAND_CLASS))
+        .unwrap_or_default()
 }
 
 /// The panels of the menu's side column, in order (the places first).
 fn panels_of(info: &CallbackInfo, menu: DomNodeId) -> Vec<DomNodeId> {
     info.get_last_child(menu)
-        .map_or_default(|side| roving::items_of(info, side, PANEL_CLASS))
+        .map(|side| roving::items_of(info, side, PANEL_CLASS))
+        .unwrap_or_default()
 }
 
 /// The focusable rows of a side panel: its sub-commands, or its places'

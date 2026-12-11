@@ -108,13 +108,10 @@ esac
 sum="$( (sha256sum "$lib" 2>/dev/null || shasum -a 256 "$lib") | cut -d' ' -f1)"
 size="$(wc -c < "$lib" | tr -d ' ')"
 python3 - "$out/libazul.info.json" "$kind" "${target:-host}" "$features" "$(git rev-parse HEAD)" "$(( $(date +%s) - started ))" "$size" "$sum" "$(basename "$lib")" <<'PY'
-import json, platform, sys
+import json, sys
 path, kind, target, features, git, seconds, size, sha, name = sys.argv[1:]
 info = {"kind": kind, "target": target, "features": features, "git": git, "seconds": int(seconds),
         "size": int(size), "sha256": sha, "file": name}
-if target == "host":
-    # "host" is the Linux, the arm64 macOS and the Windows library alike: the status table pairs libraries by it (demo_apps.py lib_deltas)
-    info["host_os"] = platform.system().lower()
 if kind == "android":
     info["page_aligned"] = True   # scripts/android_elf_check.py ran above under `set -e`: every PT_LOAD of the library is aligned to 16 KiB
 json.dump(info, open(path, "w"), indent=2, sort_keys=True)

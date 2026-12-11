@@ -42,10 +42,6 @@ pub fn error_text(error: &str) -> Text {
 pub const LAST_ROW: i32 = 1_048_576;
 /// The last column of a sheet (`XFD`).
 pub const LAST_COLUMN: i32 = 16_384;
-/// How many px of the engine make one unit of the width of an `.xlsx` column (the width of a digit of the default font).
-pub const COLUMN_PX_PER_UNIT: f64 = 9.0;
-/// How many px of the engine make one point of the height of an `.xlsx` row.
-pub const ROW_PX_PER_POINT: f64 = 1.5625;
 
 /// One cell: sheet 0-based, row and column 1-based.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -382,11 +378,6 @@ pub trait SheetEngine: Send {
     fn redo(&mut self) -> Result<(), EngineError>;
     fn can_undo(&self) -> bool;
     fn can_redo(&self) -> bool;
-    /// The last `steps` undo steps were made by one command (a filter hides its rows in runs, one call for each): Undo takes them back
-    /// together, and Redo does them together (`crate::undo_groups`).
-    fn group_undo(&mut self, steps: usize);
-    /// A change that is no group was made, or the workbook was replaced: the groups are forgotten, and Undo is one step at a time again.
-    fn end_undo_groups(&mut self);
 
     // ---- sheets ----
 
@@ -411,15 +402,6 @@ pub trait SheetEngine: Send {
     /// The displayed text: the value with its number format applied.
     fn cell_formatted(&self, at: CellAddr) -> String;
     fn cell_style(&self, at: CellAddr) -> CellStyle;
-    /// The (row, column) of every cell the sheet holds something for (a value, a formula or a style), in any order; `None` when the engine
-    /// cannot say (the caller looks at every cell up to the extent).
-    fn occupied(&self, _sheet: u32) -> Option<Vec<(i32, i32)>> {
-        None
-    }
-    /// The cell's own style, without the conditional formats that match it now. What a file keeps for the cell.
-    fn cell_own_style(&self, at: CellAddr) -> CellStyle {
-        self.cell_style(at)
-    }
     fn update_style(&mut self, area: CellArea, patch: &StylePatch) -> Result<(), EngineError>;
     /// Several style changes of one area as ONE undo step (Format Cells'
     /// OK): undo takes them all back at once.
@@ -459,8 +441,6 @@ pub trait SheetEngine: Send {
         last: i32,
         hidden: bool,
     ) -> Result<(), EngineError>;
-    /// Whether the row is hidden (by a filter or by the person); a row of height 0 that is not hidden is not.
-    fn row_hidden(&self, sheet: u32, row: i32) -> bool;
     /// The frozen panes: (rows, columns).
     fn frozen(&self, sheet: u32) -> (i32, i32);
     fn set_frozen(&mut self, sheet: u32, rows: i32, columns: i32) -> Result<(), EngineError>;

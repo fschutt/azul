@@ -2,7 +2,7 @@
   "_source_hash": "17a9789cbd0b68e5",
   "_source": "[edge/css-override] mount a div#root (400 x 300) holding a div#t with the text \"hello\" and a child div#c (50 x 50), snapshot_frame, then set_node_css_override `top` to `99999999999999999999%` on #t with `may_refuse` on that step; assert the engine neither panics nor lays out anything non-finite: wait_frame renders, get_node_rect on #t and on #c answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable) and assert_damage_sound holds against a snapshot taken before the change",
   "name": "css_override_top_huge_percent_stays_finite_div_text_child_17a9789c",
-  "description": "Mount #root (400x300) with #t (text hello) holding child #c (50x50), snapshot, override `top` on #t to 99999999999999999999% (may be refused), then assert no panic, finite node rects for #t and #c, idle settling and sound damage. [known failure 2026-12-09, E150: a `top` of 99999999999999999999% resolves to y 2.767e16: a CSS number saturates at isize::MAX / 1000 and layout takes the product as it is (bound 1e7)]",
+  "description": "Mount #root (400x300) with #t (text hello) holding child #c (50x50), snapshot, override `top` on #t to 99999999999999999999% (may be refused), then assert no panic, finite node rects for #t and #c, idle settling and sound damage.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -162,6 +162,5 @@
       "op": "assert_damage_sound",
       "vs": "before"
     }
-  ],
-  "expect": "fail"
+  ]
 }

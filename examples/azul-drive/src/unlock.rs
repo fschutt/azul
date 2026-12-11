@@ -50,8 +50,11 @@ use azul::{
     str::String as AzString,
 };
 use azul_appkit::l10n::{label, t_phrase, Phrase, Text};
-use azul_storage::{config, keyring::{read_entries, Asking, KeyringError}};
-use azul_storage_azul::{azul_keyring::azlin_keyring};
+use azul_storage::{
+    azul_keyring::azlin_keyring,
+    config,
+    keyring::{read_entries, Asking, KeyringError},
+};
 
 use crate::{ids, jobs::Job, spawn, with_state, DriveState, Slot};
 

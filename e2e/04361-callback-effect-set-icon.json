@@ -1,0 +1,64 @@
+{
+  "_source_hash": "6481e16c04ce04f0",
+  "_source": "[callback/effect] call CallbackInfo::set_icon from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_icon_refreshes_frame_icon_view_6481e16c",
+  "description": "Call CallbackInfo::set_icon from a click callback on an icon view node and assert the next frame has non-empty damage and pixels that differ from before.",
+  "pending": "the icon view node (Dom::create_icon_view) cannot be mounted from inline HTML; #icon is a plain div here, so set_icon may report false",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"btn\"></div>",
+        "  <div id=\"icon\" class=\"icon\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".btn { width: 60px; height: 40px; background: gray; }",
+        ".icon { width: 48px; height: 48px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "set_icon",
+      "node_id": "#icon",
+      "spec": "star"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

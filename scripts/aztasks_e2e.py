@@ -15,7 +15,7 @@
        completes the repeating task (its check box) -> `AZTASKS_COMPLETED`, `AZTASKS_SPAWNED
        <new> <tomorrow + 7>`, both files on disk, the old one `completed`, the new one
        repeating;
-    6. Settings (Cmd/Ctrl+,) open the backstage; Data: Export (`AZTASKS_EXPORTED <n> <key>`, the
+    6. Settings (FILE) opens the backstage; Data: Export (`AZTASKS_EXPORTED <n> <key>`, the
        file lands in `aztasks/exports/` of the data tree with n VTODOs), Import of a one-to-do
        .ics (`AZTASKS_IMPORTED 1 <path>`); Appearance: Flora is kept in
        `aztasks/settings.json`; Escape closes it; flora + dark screenshot;
@@ -100,12 +100,12 @@ def quick_add(app, text):
 
 
 def switch_layout(app, second):
-    """Picks the list's layout in the ribbon's View tab (the window is azul's app frame, the header switch of the old window is gone): its second
-    half ("Month" of the Scheduled list, "Board" of a list) or its first ("List")."""
+    """Clicks the list header's layout switch: its second half ("Month" / "Board") or its first
+    ("List")."""
     app.settle()  # a click at a layout rect while a layout animation runs misses (see quick_add)
-    app.click(text="View")
-    app.frame(2)
-    app.click(text="Month" if second else "List")
+    box = app.box(app.sel("layout-switch"))
+    x = box["x"] + box["width"] * (0.75 if second else 0.25)
+    app.must("click", x=x, y=box["y"] + box["height"] / 2.0)
     app.frame(2)
 
 
@@ -148,10 +148,13 @@ def planned_box(app, date, title):
 
 def planned_and_board(app, data_dir, ferns, ferns_list, plumber, tomorrow, out):
     """Scheduled as the planned month (a drag onto a day moves the due day), the list as its
-    board (a drag onto Doing starts a task); the layouts are the View tab's."""
+    board (a drag onto Doing starts a task). An older build has no layout switch: skipped."""
     app.key("3", primary=True)
     app.until("AZTASKS_VIEW scheduled", lambda: app.printed("AZTASKS_VIEW", r"\S+")[-1:] == ["scheduled"])
     app.frame(2)
+    if not app.has(app.sel("layout-switch")):
+        log("BLOCKED planned month / board: no layout switch (a build before layouts.rs)")
+        return
     switch_layout(app, True)
     app.until("AZTASKS_LAYOUT scheduled month",
               lambda: "scheduled month" in app.printed("AZTASKS_LAYOUT", r".+"))
@@ -312,8 +315,8 @@ def run(args, logs, out, data_dir):
                   "the next occurrence")
         log("completed %s; the next one is %s, due %s" % (ferns, new_id, new_due))
 
-        # Cmd/Ctrl+, opens the settings (File's `...` > Settings does the same); Escape closes them.
-        app.key(",", primary=True)
+        # FILE opens the backstage (settings); Escape closes it.
+        app.click(text="FILE")
         app.frame(2)
         app.until("the backstage", lambda: app.has(app.sel("backstage")))
         app.screenshot(os.path.join(out, "settings.png"))

@@ -1536,12 +1536,6 @@ impl azul_core::host_invoker::HostCtxCarrier for CallbackInfo {
         // `RefCell`, so this is an ordinary interior-mutable write.
         unsafe { *(*self.ref_data).ctx.borrow_mut() = ctx.clone() };
     }
-
-    /// The window's language and localizer: what `translate` says its words with, for a callback
-    /// that has no `CallbackInfo` in reach (`FluentLocalizerHandle::of_running_callback`).
-    fn words(&self) -> Option<azul_core::host_invoker::CallbackWords> {
-        Some(self.callback_words())
-    }
 }
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
@@ -1877,28 +1871,11 @@ impl CallbackInfo {
                     // state per frame): the runner MUST yield here, or every
                     // post-click step executes against the pre-click DOM and
                     // the queued states only apply after the test finishes.
-                    CallbackChange::QueueWindowStateSequence { .. } |
-                    // The focus: the NEXT step of a scenario types into the node this one
-                    // focused (`focus_node`, then `text_input`: the order the corpus'
-                    // generator is told to write). Applied only after the slice, the focus
-                    // reached the next step a step late and `text_input` found none.
-                    CallbackChange::SetFocusTarget { .. }
+                    CallbackChange::QueueWindowStateSequence { .. }
                     )
                 })
             })
         }
-    }
-
-    /// Whether this callback has queued ANY change that nothing has applied yet.
-    ///
-    /// A scenario step is a callback of its own, and a shell applies the changes of one callback before the next event's callback runs: so
-    /// what a step queued must reach the window before the next step reads it. The runner yielded only for the relayout kinds
-    /// ([`Self::has_pending_relayout_change`]) and the next step read the state from before a `delete_node`, a `focus_node`, a `set_node_text`
-    /// (`text_input` found no focused node, `get_node_attribute` still answered for a deleted node). Not API: the runner's own bookkeeping.
-    #[cfg(all(feature = "std", feature = "e2e-server"))]
-    #[must_use]
-    pub(crate) fn has_pending_changes(&self) -> bool {
-        unsafe { (*self.changes).lock().is_ok_and(|changes| !changes.is_empty()) }
     }
 
     // Modern Api (using CallbackChange transactions)
@@ -2243,7 +2220,7 @@ impl CallbackInfo {
         #[cfg(feature = "fluent")]
         {
             let window = self.get_layout_window();
-            let locale = self.callback_words().locale;
+            let locale = window.active_language().id;
             if let Some(localizer) = window.fluent_localizer.as_ref() {
                 let args = crate::fluent::extract_fluent_args(Some(&args));
                 return crate::fluent::translate_or_engine_word(
@@ -4416,7 +4393,8 @@ impl CallbackInfo {
         lw.text_edit_manager
             .multi_cursor
             .as_ref()
-            .map_or_default(|mc| mc.selections.clone())
+            .map(|mc| mc.selections.clone())
+            .unwrap_or_default()
             .into()
     }
 
@@ -5136,8 +5114,7 @@ impl CallbackInfo {
         None
     }
 
-    /// Check if a DOM has any selection: a range of the editing session or a selection across
-    /// blocks (a caret is not a selection).
+    /// Check if a DOM has any selection (via `multi_cursor`)
     ///
     /// # Arguments
     ///
@@ -5148,7 +5125,15 @@ impl CallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_selection(&self, _dom_id: &DomId) -> bool {
-        self.get_layout_window().text_edit_manager.has_selected_text()
+        self.get_layout_window()
+            .text_edit_manager
+            .multi_cursor
+            .as_ref()
+            .is_some_and(|mc| {
+                mc.selections
+                    .iter()
+                    .any(|s| matches!(&s.selection, Selection::Range(_)))
+            })
     }
 
     /// Get the primary cursor for a DOM (first in selection list)
@@ -5185,7 +5170,7 @@ impl CallbackInfo {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .map_or_default(|mc| {
+            .map(|mc| {
                 mc.selections
                     .iter()
                     .filter_map(|s| match &s.selection {
@@ -5193,7 +5178,8 @@ impl CallbackInfo {
                         Selection::Cursor(_) => None,
                     })
                     .collect()
-            });
+            })
+            .unwrap_or_default();
         ranges.into()
     }
 
@@ -5456,16 +5442,6 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_system_style(&self) -> Arc<SystemStyle> {
         unsafe { (*self.ref_data).system_style.clone() }
-    }
-
-    /// The words this callback says: its window's language and Fluent localizer
-    /// ([`LayoutWindow::callback_words`]), the system's language from the style the shell
-    /// handed this callback.
-    fn callback_words(&self) -> azul_core::host_invoker::CallbackWords {
-        // SAFETY: `ref_data` points at the dispatcher's per-callback stack record, alive
-        // for the whole invocation.
-        let style = unsafe { &(*self.ref_data).system_style };
-        self.get_layout_window().callback_words(Some(&**style))
     }
 
     /// Returns a snapshot of all monitors cloned from the cached monitor list without making OS calls.
@@ -5979,7 +5955,8 @@ impl CallbackInfo {
                 let family_name = parsed
                     .font_name
                     .as_ref()
-                    .map_or_default(|s| AzString::from(s.clone()));
+                    .map(|s| AzString::from(s.clone()))
+                    .unwrap_or_default();
                 LoadedFont {
                     font_hash: parsed.hash,
                     family_name,
@@ -5988,7 +5965,7 @@ impl CallbackInfo {
                 }
             })
             .collect();
-        out.sort_by_key(|a| a.font_hash);
+        out.sort_by(|a, b| a.font_hash.cmp(&b.font_hash));
         out.into()
     }
 
@@ -6045,10 +6022,6 @@ impl CallbackInfo {
 
     /// Captures a CPU-rendered PNG screenshot of `dom_id` without window decorations.
     ///
-    /// The picture holds the open transient windows when the shell gave their pixels. On a desktop a
-    /// sheet and a popover are windows of their own. They stand over the page
-    /// ([`Self::render_screenshot`]).
-    ///
     /// # Arguments
     ///
     /// * `dom_id` - The DOM to screenshot (use the main DOM ID for the full window).
@@ -6064,62 +6037,15 @@ impl CallbackInfo {
             .map_err(|e| AzString::from(alloc::format!("PNG encoding failed: {e}")))
     }
 
-    /// [`Self::take_screenshot`] of the window's own surface: the page, without the transient windows
-    /// over it. The frame the window presented holds the page only. It is compared with this.
-    #[cfg(feature = "cpurender")]
-    pub(crate) fn take_window_screenshot(&self, dom_id: DomId) -> Result<Vec<u8>, AzString> {
-        self.render_window_pixmap(dom_id)?
-            .encode_png()
-            .map_err(|e| AzString::from(alloc::format!("PNG encoding failed: {e}")))
-    }
-
     /// The pixels of [`Self::take_screenshot`], before the PNG encode: the
     /// part that needs the window. The debug server renders here (UI thread)
     /// and leaves the encode to the thread that answers the request.
-    ///
-    /// It is the window as the screen shows it. First the page. Then the surfaces of the open transient
-    /// windows, each where it stands, the one opened last on top. On a desktop a sheet and a popover
-    /// are windows of their own, and the frame of the page does not hold them. A shell that cannot
-    /// capture the screen gives their pixels ([`crate::transient_surface`]). The headless backend does.
-    /// A window with one surface shows its popups inside its own frame.
     ///
     /// # Errors
     ///
     /// Returns an error message if the screenshot cannot be rendered.
     #[cfg(feature = "cpurender")]
     pub fn render_screenshot(
-        &self,
-        dom_id: DomId,
-    ) -> Result<crate::cpurender::AzulPixmap, AzString> {
-        let mut pixmap = self.render_window_pixmap(dom_id)?;
-        if dom_id == DomId::ROOT_ID {
-            let dpi_factor = self
-                .get_current_window_state()
-                .size
-                .get_hidpi_factor()
-                .inner
-                .get();
-            crate::transient_surface::paint_surface_pictures(
-                &mut pixmap,
-                dpi_factor,
-                self.get_layout_window()
-                    .transient_windows
-                    .shown_surface_pictures(),
-            );
-        }
-        Ok(pixmap)
-    }
-
-    /// The pixels of the window's own surface: the page of `dom_id`, without the transient windows
-    /// that stand over it on a desktop ([`Self::render_screenshot`] has those).
-    ///
-    /// This is the full repaint that the damage of a frame is held to.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error message if the page cannot be rendered.
-    #[cfg(feature = "cpurender")]
-    pub(crate) fn render_window_pixmap(
         &self,
         dom_id: DomId,
     ) -> Result<crate::cpurender::AzulPixmap, AzString> {
@@ -6146,14 +6072,10 @@ impl CallbackInfo {
         let display_list = &layout_result.display_list;
         let dpi_factor = ws.size.get_hidpi_factor().inner.get();
 
-        // Build scroll offset map from the current ScrollManager state, at whole device pixels
-        // as the frames of the window are painted (`snap_scroll_offset`).
-        let scroll_offsets = crate::cpurender::snap_scroll_offsets(
-            &layout_window
-                .scroll_manager
-                .build_scroll_offset_map(dom_id, &layout_result.scroll_id_to_node_id),
-            dpi_factor,
-        );
+        // Build scroll offset map from the current ScrollManager state
+        let scroll_offsets = layout_window
+            .scroll_manager
+            .build_scroll_offset_map(dom_id, &layout_result.scroll_id_to_node_id);
 
         // Build CPU render state from the GpuValueCaches - provides current
         // transform values (scrollbar thumb positions, CSS transforms) and opacity
@@ -6444,7 +6366,7 @@ impl CallbackInfo {
         &self.get_layout_window().text_input_manager
     }
 
-    /// Check if any text is selected: a range of the editing session or a selection across blocks.
+    /// Check if `multi_cursor` has any selection ranges.
     ///
     /// Replaces the removed `get_selection_manager()`.
     ///
@@ -6453,7 +6375,15 @@ impl CallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_any_selection(&self) -> bool {
-        self.get_layout_window().text_edit_manager.has_selected_text()
+        self.get_layout_window()
+            .text_edit_manager
+            .multi_cursor
+            .as_ref()
+            .is_some_and(|mc| {
+                mc.selections
+                    .iter()
+                    .any(|s| matches!(&s.selection, Selection::Range(_)))
+            })
     }
 
     /// Check if a specific node is currently focused
@@ -7428,7 +7358,8 @@ impl CallbackInfo {
         let audio = layout_window
             .system_style
             .as_deref()
-            .map_or_default(|style| style.audio);
+            .map(|style| style.audio)
+            .unwrap_or_default();
         azul_core::sound::route(
             sound,
             azul_core::sound::SoundPlatform::current(),
@@ -8073,7 +8004,8 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_hovered_nodes(&self) -> azul_core::dom::DomNodeIdVec {
         self.get_current_hit_test()
-            .map_or_default(FullHitTest::hovered_node_ids)
+            .map(FullHitTest::hovered_node_ids)
+            .unwrap_or_default()
             .into()
     }
 
@@ -8089,7 +8021,8 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_hovered_nodes_frames_ago(&self, frames_ago: usize) -> azul_core::dom::DomNodeIdVec {
         self.get_hit_test_frame(frames_ago)
-            .map_or_default(FullHitTest::hovered_node_ids)
+            .map(FullHitTest::hovered_node_ids)
+            .unwrap_or_default()
             .into()
     }
 
@@ -8638,8 +8571,8 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_redo_text(&self, node_id: NodeId) -> Option<AzString> {
         self.get_undo_redo_manager()
-            .peek_redo_text(node_id)
-            .map(AzString::from)
+            .peek_redo(node_id)
+            .map(|op| op.pre_state.text_content.clone())
     }
 
     // Clipboard Helper Methods
@@ -8810,8 +8743,23 @@ impl CallbackInfo {
     ///
     /// The requested node selection ranges as `SelectionRangeVec` (passed as `SelectionRangeVec`).
     #[must_use]
-    pub fn get_node_selection_ranges(&self, target: DomNodeId) -> SelectionRangeVec {
-        self.get_layout_window().node_selection_ranges(target).into()
+    pub fn get_node_selection_ranges(&self, _target: DomNodeId) -> SelectionRangeVec {
+        let layout_window = self.get_layout_window();
+        let ranges: Vec<SelectionRange> = layout_window
+            .text_edit_manager
+            .multi_cursor
+            .as_ref()
+            .map(|mc| {
+                mc.selections
+                    .iter()
+                    .filter_map(|s| match &s.selection {
+                        Selection::Range(r) => Some(*r),
+                        Selection::Cursor(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ranges.into()
     }
 
     /// Returns whether `target` currently has an active text selection (see `has_selection` to check an entire DOM).
@@ -10874,11 +10822,6 @@ mod autotest_generated {
             info.queue_window_state_sequence(FullWindowStateVec::from_vec(vec![
                 FullWindowState::default(),
             ]));
-            assert!(info.has_pending_relayout_change());
-        });
-        // Known-true: a focus change, which the next step reads (`focus_node`, then `text_input`).
-        with_info(node_none(), |info| {
-            info.focus_next();
             assert!(info.has_pending_relayout_change());
         });
         // A relayout change anywhere in the log counts, not just at the head.

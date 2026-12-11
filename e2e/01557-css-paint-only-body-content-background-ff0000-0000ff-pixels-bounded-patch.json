@@ -1,0 +1,62 @@
+{
+  "_source_hash": "399db400d6dc2263",
+  "_source": "[css/paint-only] mount an empty body with no content at all and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "css_paint_only_background_zero_layout_empty_body_399db400",
+  "description": "Mount an empty body with a red background, override its background-color to blue, and assert the pixels change, the damage is a bounded patch, and zero layout passes run.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background-color: #ff0000; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "body",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

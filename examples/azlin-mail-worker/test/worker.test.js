@@ -3,14 +3,7 @@ import { test } from "node:test";
 
 import { bytesToHex, openDrop } from "../src/azd1.js";
 import { amzDate, objectName } from "../src/mailname.js";
-import worker, {
-  deliver,
-  dropKey,
-  folderOf,
-  MAX_HYBRID_MESSAGE_BYTES,
-  MAX_MESSAGE_BYTES,
-  messageLimit,
-} from "../src/worker.js";
+import worker, { deliver, dropPublicKey, folderOf, MAX_MESSAGE_BYTES } from "../src/worker.js";
 
 const encoder = new TextEncoder();
 const NOW = Date.UTC(2026, 9, 10, 8, 0, 0);
@@ -196,17 +189,16 @@ test("x_delta_azdrive_keys_17 the email handler fails the delivery of a Worker w
 });
 
 test("x_delta_azdrive_keys_17 the plain-drive word is read as the word it is, and a drop key wins over it", async () => {
-  assert.equal(dropKey({ AZLIN_PLAIN_DRIVE: "yes" }), null);
-  assert.equal(dropKey({ AZLIN_PLAIN_DRIVE: " YES " }), null);
-  assert.throws(() => dropKey({}), /not set/);
+  assert.equal(dropPublicKey({ AZLIN_PLAIN_DRIVE: "yes" }), null);
+  assert.equal(dropPublicKey({ AZLIN_PLAIN_DRIVE: " YES " }), null);
+  assert.throws(() => dropPublicKey({}), /not set/);
   // With a key the drive is encrypted, whatever the switch says.
-  const key = dropKey({
+  const key = dropPublicKey({
     AZLIN_PLAIN_DRIVE: "yes",
     AZLIN_DROP_PUBLIC_KEY: "11".repeat(32),
     AZLIN_DRIVE_ID: "d_1",
   });
-  assert.equal(key.suite, 1);
-  assert.equal(key.key.length, 32);
+  assert.equal(key.length, 32);
   const { puts, fetchImpl } = recorder();
   const result = await deliver({
     raw: RAW,
@@ -217,79 +209,4 @@ test("x_delta_azdrive_keys_17 the plain-drive word is read as the word it is, an
   });
   assert.equal(result.encrypted, true);
   assert.match(puts[0].url, /\/\.azlin\/drop\/[0-9a-f]{32}$/);
-});
-
-// The hybrid drop key: the variable holds the JSON record azdrive writes into drop.json.
-const RECORD = JSON.stringify({
-  suite: 5,
-  key_id: "a325e14212664b5b12fb7373a143022c",
-  public: "AAAA",
-});
-
-test("a key record in the variable is a suite 5 key, and it needs no drive id", () => {
-  const key = dropKey({ AZLIN_DROP_PUBLIC_KEY: ` ${RECORD}\n` });
-  assert.equal(key.suite, 5);
-  assert.deepEqual(JSON.parse(new TextDecoder().decode(key.record)), JSON.parse(RECORD));
-});
-
-test("a key that is neither 64 hex digits nor a record of suite 5 stops the delivery", async () => {
-  for (const [value, why] of [
-    ["{not json", /neither 64 hex digits nor a drop key record/],
-    ["{}", /seals suite 5, the record names none/],
-    [JSON.stringify({ suite: 4, key_id: "00".repeat(16), public: "AAAA" }), /seals suite 5, the record names 4/],
-    [JSON.stringify({ suite: 5, key_id: "xyz", public: "AAAA" }), /key_id is not 32 hex digits/],
-    [JSON.stringify({ suite: 5, key_id: "00".repeat(16) }), /no public key/],
-  ]) {
-    const { puts, fetchImpl } = recorder();
-    await assert.rejects(
-      deliver({
-        raw: RAW,
-        headers: new Headers(),
-        env: { ...S3, AZLIN_DROP_PUBLIC_KEY: value },
-        fetchImpl,
-      }),
-      why,
-    );
-    assert.equal(puts.length, 0, "nothing reaches the bucket");
-  }
-});
-
-test("a Worker without the suite 5 module fails closed for a hybrid drive and sends nothing", async () => {
-  const { puts, fetchImpl } = recorder();
-  await assert.rejects(
-    deliver({
-      raw: RAW,
-      headers: new Headers(),
-      env: { ...S3, AZLIN_DROP_PUBLIC_KEY: RECORD },
-      now: NOW,
-      fetchImpl,
-    }),
-    /the suite 5 module is missing/,
-  );
-  assert.equal(puts.length, 0);
-});
-
-test("a hybrid drive's Worker takes less than Email Routing does, and the limit can be set", async () => {
-  assert.equal(messageLimit({}), MAX_MESSAGE_BYTES);
-  assert.equal(messageLimit({ AZLIN_DROP_PUBLIC_KEY: "11".repeat(32) }), MAX_MESSAGE_BYTES);
-  assert.equal(messageLimit({ AZLIN_DROP_PUBLIC_KEY: RECORD }), MAX_HYBRID_MESSAGE_BYTES);
-  assert.ok(MAX_HYBRID_MESSAGE_BYTES < MAX_MESSAGE_BYTES);
-  assert.equal(messageLimit({ AZLIN_DROP_PUBLIC_KEY: RECORD, AZLIN_MAX_MESSAGE_BYTES: " 4096 " }), 4096);
-  assert.equal(
-    messageLimit({ AZLIN_MAX_MESSAGE_BYTES: String(MAX_MESSAGE_BYTES * 4) }),
-    MAX_MESSAGE_BYTES,
-    "never over what Email Routing takes",
-  );
-  for (const bad of ["0", "-5", "1.5", "ten", "1e3", "0x10"]) {
-    assert.throws(() => messageLimit({ AZLIN_MAX_MESSAGE_BYTES: bad }), /whole number of bytes/, bad);
-  }
-  let rejected = null;
-  const message = {
-    rawSize: MAX_HYBRID_MESSAGE_BYTES + 1,
-    setReject: (why) => {
-      rejected = why;
-    },
-  };
-  await worker.email(message, { ...S3, AZLIN_DROP_PUBLIC_KEY: RECORD });
-  assert.equal(rejected, "Message too large");
 });

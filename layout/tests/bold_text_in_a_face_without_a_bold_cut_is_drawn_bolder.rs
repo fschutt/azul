@@ -110,7 +110,7 @@ fn ink(family: &str, weight: &str, text: &str) -> u64 {
     .expect("the word renders on the CPU");
     pixmap
         .data()
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .map(|px| {
             let lum = (u64::from(px[0]) + u64::from(px[1]) + u64::from(px[2])) / 3;
             255 - lum

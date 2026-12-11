@@ -1,0 +1,165 @@
+{
+  "_source_hash": "2c8453a72fceffe2",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then resize the window, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_swap_then_hover_then_resize_damage_incremental_tabs_2c8453a7",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the hover interaction on the replacement subtree, then resize the window, asserting each repaint is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab-a\"></div>",
+        "    <div class=\"tab\" id=\"tab-b\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel-a\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { background: white; margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 400px; height: 40px; }",
+        ".tab { width: 60px; height: 40px; background: gray; }",
+        "#content { width: 400px; height: 120px; }",
+        "#panel-a { width: 120px; height: 80px; background: red; }",
+        "#panel-a:hover { background: blue; }",
+        "#panel-b { width: 120px; height: 80px; background: green; }",
+        "#panel-b:hover { background: orange; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_hover_a"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_hover_a",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_switch"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "id": "panel-b"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel-b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel-a"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_switch",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_hover_b"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#panel-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_hover_b",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 360,
+      "height": 280
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

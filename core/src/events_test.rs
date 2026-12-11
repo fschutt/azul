@@ -3880,42 +3880,6 @@ mod autotest_generated {
         assert_eq!(out, vec![SystemChange::ApplyPendingTextInput]);
     }
 
-    /// The press places its caret after its callbacks, and a callback that stops the press drops that default action.
-    #[test]
-    fn a_press_default_waits_for_the_callbacks_and_a_veto_drops_it() {
-        let click = SystemChange::TextSelectionClick {
-            position: LogicalPosition::zero(),
-            timestamp: tick(0),
-        };
-        let drag = SystemChange::TextSelectionDrag {
-            start_position: LogicalPosition::zero(),
-            current_position: LogicalPosition::new(1.0, 1.0),
-        };
-        let pass = vec![click.clone(), drag.clone(), SystemChange::SelectAllText];
-
-        assert!(is_vetoable_press_default(&click, &pass));
-        assert!(is_vetoable_press_default(&drag, &pass), "a drag follows the press of its pass");
-        assert!(!is_vetoable_press_default(&SystemChange::SelectAllText, &pass));
-        assert!(
-            !is_vetoable_press_default(&drag, core::slice::from_ref(&drag)),
-            "a drag of a pass without a press runs at once"
-        );
-
-        let out = default_post_filter(false, &pass, None, None);
-        let at = |change: &SystemChange| out.iter().position(|c| c == change);
-        assert_eq!(out[0], SystemChange::ApplyPendingTextInput);
-        assert!(at(&click).expect("the press is returned") < at(&drag).expect("its drag is returned"));
-        assert!(
-            at(&drag).expect("its drag is returned")
-                < at(&SystemChange::StartAutoScrollTimer).expect("the drag arms the autoscroll")
-        );
-
-        assert!(
-            default_post_filter(true, &pass, None, None).is_empty(),
-            "a stopped press places no caret and extends no selection"
-        );
-    }
-
     #[test]
     fn post_filter_emits_set_focus_only_when_focus_actually_moved() {
         let a = Some(dnid(0, 1));

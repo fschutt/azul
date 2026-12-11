@@ -1,0 +1,87 @@
+{
+  "_source_hash": "8d9a61d2bdc8f680",
+  "_source": "[op/smoke] drive the accessibility_action debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "accessibility_action_accepted_no_panic_button_fixture_8d9a61d2",
+  "description": "Drive the accessibility_action debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\">Press</button>",
+        "  <div id=\"other\">Other</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; }",
+        "#btn { width: 100px; height: 40px; background: blue; }",
+        "#other { width: 100px; height: 40px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "accessibility_action",
+      "selector": "#btn",
+      "action": "click"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_stderr",
+      "not_contains": "panic"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#btn"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#root",
+      "expected": 1
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4,
+      "max_dom_regens": 3
+    }
+  ]
+}

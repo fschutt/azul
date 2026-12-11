@@ -1,0 +1,73 @@
+{
+  "_source_hash": "859d225c4f565ec1",
+  "_source": "[callback/patch] call CallbackInfo::change_node_text from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "change_node_text_patch_sound_label_row_859d225c",
+  "description": "Change a label's text (CallbackInfo::change_node_text, driven through set_node_text) and assert the repaint is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel.",
+  "pending": "no op calls CallbackInfo::change_node_text: set_node_text is the closest mutation op, and no click callback is wired into a mounted document",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"card\" id=\"a\"></div>",
+        "  <div class=\"card\" id=\"b\"><p id=\"label\">AAAA</p></div>",
+        "  <div class=\"card\" id=\"c\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".card { width: 100px; height: 80px; background: #3060c0; margin: 10px; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 20px; color: yellow; margin: 0px; width: 80px; height: 24px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_text",
+      "selector": "#label",
+      "text": "BBBB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

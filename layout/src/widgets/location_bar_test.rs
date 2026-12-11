@@ -121,19 +121,6 @@ fn folding_counts_the_fewest_folders_that_make_the_rest_fit() {
 }
 
 #[test]
-fn a_phones_trail_and_name_have_the_proportions_of_the_wireframe_not_its_pixels() {
-    // the wireframe draws a phone 252 px wide with a 12 px trail over a 25 px name; a Pixel 8 is 412 pt wide
-    let share = |px: f32, whole: f32| px / whole;
-    let (drawing, phone) = (252.0, 412.0);
-    #[allow(clippy::cast_precision_loss)] // two digits
-    let (trail, name) = (trail_px(true) as f32, name_px(true) as f32);
-    assert!((share(trail, phone) - share(12.0, drawing)).abs() < 0.005, "the trail");
-    assert!((share(name, phone) - share(25.0, drawing)).abs() < 0.005, "the name");
-    // a desktop keeps its sizes
-    assert_eq!((trail_px(false), name_px(false)), (13, 28));
-}
-
-#[test]
 fn a_phone_folds_sooner_than_a_desktop() {
     let parents: Vec<LocationCrumb> = (0..6)
         .map(|i| LocationCrumb::create(AzString::from(format!("directory-{i}")), i))
@@ -182,7 +169,7 @@ fn the_pen_is_a_named_button_that_starts_the_edit() {
     let pen = first(&dom, LOCATION_PEN_CLASS).expect("a pen");
     let a11y = pen.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::PushButton);
-    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-locbar-edit"));
+    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("Edit the location"));
     assert_eq!(click_report(pen), Some((LocationEventKind::EditStarted, 0)));
 }
 
@@ -194,7 +181,7 @@ fn a_more_button_beside_the_pen_holds_file_s_old_items_and_only_reports_the_clic
     let more = first(&dom, LOCATION_MORE_CLASS).expect("a more button");
     let a11y = more.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::PushButton);
-    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-locbar-more"));
+    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("More"));
     assert_eq!(click_report(more), Some((LocationEventKind::MoreClicked, 0)));
     // it stands after the pen, in the name's line
     let line = first(&dom, LOCATION_NAME_ROW_CLASS).expect("the name's line");
@@ -208,69 +195,6 @@ fn the_more_button_does_not_need_a_pen_and_goes_while_the_field_is_open() {
     assert!(first(&dom, LOCATION_PEN_CLASS).is_none() && first(&dom, LOCATION_MORE_CLASS).is_some());
     let editing = bar().with_more(true).with_editing(true, AzString::from("Fo")).dom();
     assert!(first(&editing, LOCATION_MORE_CLASS).is_none(), "the field takes the line");
-}
-
-// ---- the (?) buttons beside the name ----
-
-fn detail(label: &str) -> PreviewDetail {
-    PreviewDetail::create(AzString::from(label), Dom::create_div().with_id(AzString::from(format!("popover-{label}"))))
-}
-
-#[test]
-fn nothing_is_dumped_by_default_no_question_mark_beside_the_name() {
-    let dom = bar().with_more(true).dom();
-    assert!(first(&dom, LOCATION_DETAIL_CLASS).is_none());
-    assert!(first(&dom, crate::widgets::preview::PREVIEW_HELP_CLASS).is_none());
-}
-
-#[test]
-fn each_detail_is_one_named_question_mark_after_the_name_the_pen_and_the_more_button() {
-    let dom = bar()
-        .with_more(true)
-        .with_detail(detail("Page info"))
-        .with_detail(detail("Tags").with_icon(AzString::from("sell")))
-        .dom();
-    let boxes = all(&dom, LOCATION_DETAIL_CLASS);
-    assert_eq!(boxes.len(), 2, "one per detail");
-    let mut buttons = Vec::new();
-    for b in &boxes {
-        collect(b, crate::widgets::preview::PREVIEW_HELP_CLASS, &mut buttons);
-    }
-    let names: Vec<String> = buttons
-        .iter()
-        .map(|b| {
-            let a11y = b.root.get_accessibility_info().expect("an a11y info");
-            assert_eq!(a11y.role, AccessibilityRole::PushButton);
-            assert!(b.root.get_tab_index() == Some(TabIndex::Auto), "a tab stop");
-            a11y.accessibility_name.as_ref().map(|n| n.as_str().to_string()).unwrap_or_default()
-        })
-        .collect();
-    assert_eq!(names, vec!["Page info".to_string(), "Tags".to_string()]);
-    // they stand in the name's line, after the name, the pen and the "..."
-    let line = first(&dom, LOCATION_NAME_ROW_CLASS).expect("the name's line");
-    let kids = line.children.as_ref();
-    assert!(has_class(&kids[0], LOCATION_NAME_CLASS));
-    assert!(has_class(&kids[1], LOCATION_PEN_CLASS));
-    assert!(has_class(&kids[2], LOCATION_MORE_CLASS));
-    assert!(has_class(&kids[3], LOCATION_DETAIL_CLASS) && has_class(&kids[4], LOCATION_DETAIL_CLASS));
-}
-
-#[test]
-fn the_question_marks_go_while_the_field_is_open_and_need_no_pen() {
-    let editing = bar().with_detail(detail("Page info")).with_editing(true, AzString::from("Fo")).dom();
-    assert!(first(&editing, LOCATION_DETAIL_CLASS).is_none(), "the field takes the line");
-    let plain = bar().with_editable(false).with_detail(detail("Page info")).dom();
-    assert!(first(&plain, LOCATION_PEN_CLASS).is_none() && first(&plain, LOCATION_DETAIL_CLASS).is_some());
-}
-
-#[test]
-fn the_details_past_the_limit_are_dropped_and_the_first_are_kept() {
-    let many: Vec<PreviewDetail> = (0..MAX_DETAILS + 3).map(|i| detail(&format!("d{i}"))).collect();
-    let kept = limited_details(many);
-    assert_eq!(kept.len(), MAX_DETAILS);
-    assert_eq!(kept[0].label.as_str(), "d0");
-    let dom = bar().with_details(PreviewDetailVec::from_vec((0..MAX_DETAILS + 3).map(|i| detail(&format!("d{i}"))).collect())).dom();
-    assert_eq!(all(&dom, LOCATION_DETAIL_CLASS).len(), MAX_DETAILS);
 }
 
 #[test]
@@ -415,36 +339,4 @@ fn the_root_has_the_dom_id_the_app_gave_and_none_otherwise() {
     // the field of an editing block is a block's own, whatever the id
     let editing = bar().with_dom_id(AzString::from("location")).with_editing(true, AzString::from("Fonts")).dom();
     assert!(has_id(&editing, "location"));
-}
-
-// ---- compact height ----
-
-/// The `flex-direction` the root of `dom` declares (parsed).
-fn root_direction(dom: &Dom) -> Option<azul_css::props::layout::LayoutFlexDirection> {
-    dom.root.style.iter_inline_properties().find_map(|(property, conditions)| match property {
-        azul_css::props::property::CssProperty::FlexDirection(v) if conditions.as_ref().is_empty() => v.get_property().copied(),
-        _ => None,
-    })
-}
-
-#[test]
-fn at_compact_height_the_block_is_one_row_that_keeps_the_name_and_the_pen_and_otherwise_the_trail_is_over_the_name() {
-    use azul_core::{callbacks::WindowSizeScope, geom::LogicalSize};
-    use azul_css::props::layout::LayoutFlexDirection;
-    let build = |w: f32, h: f32, simulated_phone: bool| {
-        let _scope = WindowSizeScope::enter_for_window(LogicalSize::new(w, h), false, simulated_phone);
-        bar().with_editable(true).dom()
-    };
-    // a landscape phone (here a simulated one: 865 x 411 dp is wider than tall, so the desktop forms stay): the second axis of the phone rule
-    let compact = build(865.0, 411.0, true);
-    assert_eq!(root_direction(&compact), Some(LayoutFlexDirection::Row), "the trail, the name and the pen stand on one line");
-    assert!(first(&compact, LOCATION_NAME_CLASS).is_some(), "the name is still there: the folder you are in");
-    assert!(first(&compact, LOCATION_PEN_CLASS).is_some(), "so is the pen");
-    assert!(text_of(&compact).contains("Fonts"));
-    assert_eq!(crumb_labels(&compact), vec!["azul".to_string(), "assets".to_string()], "and the trail");
-    // the same width on a desktop, a desktop window of any height, a phone upright: the block as it was
-    for (w, h, simulated_phone) in [(865.0, 411.0, false), (1280.0, 800.0, false), (1280.0, 800.0, true), (411.0, 914.0, true)] {
-        let dom = build(w, h, simulated_phone);
-        assert_eq!(root_direction(&dom), Some(LayoutFlexDirection::Column), "{w} x {h} (phone {simulated_phone}): the trail over the name");
-    }
 }

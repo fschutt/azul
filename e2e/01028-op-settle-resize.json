@@ -57,6 +57,9 @@
       "ms": 16
     },
     {
+      "op": "wait_frame"
+    },
+    {
       "op": "assert_idle_stable",
       "max_frames": 5
     },

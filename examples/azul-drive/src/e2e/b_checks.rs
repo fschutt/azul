@@ -64,18 +64,12 @@ pub(crate) fn check(_s: &mut DriveState, args: &Args) -> Answer {
 // ==== What a remote stores ====
 
 /// The nonces in an AZL1 object's public header: the segments' STREAM prefix (32..51), the
-/// info's (176..200) and the trailer's (276..300). An object that starts with the AZX header has
-/// the same fields 24 bytes further on.
+/// info's (176..200) and the trailer's (276..300).
 fn nonces_of(bytes: &[u8]) -> Option<[&[u8]; 3]> {
-    let base = if bytes.starts_with(b"AZX") { 24 } else { 0 };
-    if bytes.len() < base + 300 || &bytes[base..base + 4] != b"AZL1" {
+    if bytes.len() < 300 || &bytes[..4] != b"AZL1" {
         return None;
     }
-    Some([
-        &bytes[base + 32..base + 51],
-        &bytes[base + 176..base + 200],
-        &bytes[base + 276..base + 300],
-    ])
+    Some([&bytes[32..51], &bytes[176..200], &bytes[276..300]])
 }
 
 /// No nonce of one AZL1 object (segments, info, trailer) is used again, in it or in another.

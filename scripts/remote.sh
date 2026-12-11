@@ -9,21 +9,11 @@
 #   scripts/remote.sh log <id> [lines]                                          the end of the log (default 150 lines), also while it runs
 #   scripts/remote.sh download <id> <dir>                                       the uploaded log and files
 #
-# <ref> is a branch (pushed to origin), tag or commit. <runner> is ubuntu-22.04, ubuntu-24.04 (the sanitizers job runs there), macos-15 (3 cores, 7 GB),
-# macos-15-intel (4 cores, 14 GB) or windows-2022. The command runs with bash at the repository root, e.g.
+# <ref> is a branch (pushed to origin), tag or commit; <runner> is ubuntu-22.04, macos-15 or windows-2022; the
+# command runs with bash at the repository root, e.g.
 #   scripts/remote.sh run ci-wip/hf ubuntu-22.04 'cargo test -p azul-layout --lib running_text'
 # A run is free (the repository is public) and does not queue behind your other builds; several can run at
 # once. REMOTE_REPO overrides the repository (default fschutt/azul).
-#
-# Another repository can have a remote.yml of its own. One whose checkout takes no `ref` input (a lint may forbid
-# one) is dispatched on the branch itself: set REMOTE_REF_IS_DISPATCH_REF=1, and <ref> must be a branch that holds
-# the workflow file. The `ref` and `codegen` inputs are not sent then, and --codegen is refused.
-#
-# The build cache (the target directory of the last run of the same command) never makes a run use old code. A run that
-# starts within a minute of an identical one can restore a cache that is newer than its own checkout. Cargo would take
-# the workspace crates as fresh. So the workflow gives every file of the checkout the time of now after the restore, and
-# cargo builds the workspace crates again. A command needs no `find ... -exec touch` prefix. Only the registry and the
-# git dependencies are really taken from the cache.
 set -euo pipefail
 REPO="${REMOTE_REPO:-fschutt/azul}"
 cmd="${1:-}"; [ $# -gt 0 ] && shift || true
@@ -51,16 +41,9 @@ case "$cmd" in
       shift
     done
     tag="r$(date +%s)$$"
-    if [ "${REMOTE_REF_IS_DISPATCH_REF:-}" = "1" ]; then
-      [ "$codegen" = "false" ] || { echo "--codegen needs the azul workflow: REMOTE_REF_IS_DISPATCH_REF=1 sends no codegen input" >&2; exit 2; }
-      dispatch_ref="$ref"
-      args=(-f os="$os" -f command="$command" -f tag="$tag")
-    else
-      dispatch_ref="master"
-      args=(-f ref="$ref" -f os="$os" -f command="$command" -f tag="$tag" -f codegen="$codegen")
-    fi
+    args=(-f ref="$ref" -f os="$os" -f command="$command" -f tag="$tag" -f codegen="$codegen")
     [ -n "$artifacts" ] && args+=(-f artifacts="$artifacts")
-    gh workflow run remote.yml --repo "$REPO" --ref "$dispatch_ref" "${args[@]}"
+    gh workflow run remote.yml --repo "$REPO" --ref master "${args[@]}"
     id=""
     for _ in $(seq 1 30); do
       id="$(python3 "$HERE/gh_cond.py" find-tag "repos/$REPO/actions/workflows/remote.yml/runs?per_page=30" "list-remote-$(printf '%s' "$REPO" | tr '/' '_')" "$tag" 2>/dev/null || true)"

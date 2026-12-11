@@ -44,7 +44,7 @@ fn each_action_names_the_request_it_sends() {
 
 #[test]
 fn a_drive_frozen_by_the_operator_or_for_a_move_takes_deletes_like_an_unpaid_one() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     for why in [ReadOnlyWhy::Unpaid, ReadOnlyWhy::Operator, ReadOnlyWhy::Moving] {
         let access = DriveAccess::ReadOnly(why);
         for action in DELETES {
@@ -60,7 +60,7 @@ fn a_drive_frozen_by_the_operator_or_for_a_move_takes_deletes_like_an_unpaid_one
 
 #[test]
 fn a_lockdown_takes_no_change_and_a_writable_drive_takes_everything() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let lockdown = DriveAccess::ReadOnly(ReadOnlyWhy::LockdownPending);
     for action in WRITES.iter().chain(DELETES.iter()) {
         let said = refusal(action, lockdown, false).unwrap_or_else(|| panic!("{action:?}"));
@@ -77,7 +77,7 @@ fn a_lockdown_takes_no_change_and_a_writable_drive_takes_everything() {
 /// neither.
 #[test]
 fn on_a_read_only_encrypted_drive_a_delete_is_an_index_shrink_and_an_index_growth_is_refused() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(requests(BucketOp::Delete, true), [BucketOp::IndexCommit, BucketOp::Delete]);
     assert_eq!(requests(BucketOp::Delete, false), [BucketOp::Delete]);
     assert_eq!(requests(BucketOp::Write, true), [BucketOp::Write]);
@@ -99,7 +99,7 @@ fn on_a_read_only_encrypted_drive_a_delete_is_an_index_shrink_and_an_index_growt
 /// is done, a plain drive's goes on.
 #[test]
 fn a_drive_being_moved_holds_an_encrypted_drives_deletes_and_its_sync_until_the_move_is_done() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let moving = DriveAccess::ReadOnly(ReadOnlyWhy::Moving);
     for action in DELETES {
         let said = refusal(&action, moving, true).unwrap_or_else(|| panic!("{action:?} runs"));

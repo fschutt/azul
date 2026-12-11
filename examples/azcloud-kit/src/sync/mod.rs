@@ -111,7 +111,6 @@ use std::{
     time::Duration,
 };
 
-use azul_crypto::hash::{blake3_256, Blake3Hasher};
 use azul_storage::{
     beneath::{self, BeneathError, Kind, Stat},
     cap::{Cap, Posture},
@@ -136,7 +135,6 @@ pub use self::{
 pub use crate::store::{Conditional, RemoteObject, RemoteStore};
 use crate::{
     error::{fail, CloudError, CloudResult, Context},
-    period::hex,
     state::{read_json, write_json},
     store::BIG_BLOB,
     user_errors::{Behaviour, Class, UserError},
@@ -312,7 +310,7 @@ pub fn azlin_roots(data_root: &Path, azlin_home: &Path) -> Vec<(LocalRoot, &'sta
     let mut home = LocalRoot {
         path: azlin_home.to_path_buf(),
         data_tree: false,
-        json_merge: vec![azul_appkit_config::azlin_config::CONFIG_FILE.to_string()],
+        json_merge: vec![azul_appkit::azlin_config::CONFIG_FILE.to_string()],
         rules: Rules::azlin_home(),
     }
     .with_ignore_file();
@@ -1462,7 +1460,7 @@ enum Outcome {
 /// name its content does not have) - and [`CheckedRead::changed`] says why.
 struct CheckedRead {
     file: fs::File,
-    hasher: Blake3Hasher,
+    hasher: blake3::Hasher,
     expected: String,
     read: u64,
     ended: bool,
@@ -1473,7 +1471,7 @@ impl CheckedRead {
     fn new(file: fs::File, expected: &str) -> CheckedRead {
         CheckedRead {
             file,
-            hasher: Blake3Hasher::new(),
+            hasher: blake3::Hasher::new(),
             expected: expected.to_string(),
             read: 0,
             ended: false,
@@ -1513,7 +1511,7 @@ impl std::io::Read for CheckedRead {
             return Ok(n);
         }
         self.ended = true;
-        if hex(&self.hasher.snapshot()) != self.expected {
+        if self.hasher.finalize().to_hex().as_str() != self.expected {
             self.changed = true;
             return Err(changed());
         }
@@ -1532,14 +1530,14 @@ impl TempBlob {
     fn for_download(root: &Path, key: &str, hash: &str) -> CloudResult<TempBlob> {
         let tree = beneath::Root::open(root)?;
         root::spool(&tree)?;
-        let name = hex(&blake3_256(format!("{key}\n{hash}").as_bytes()));
+        let name = blake3::hash(format!("{key}\n{hash}").as_bytes()).to_hex();
         let mut path = root.to_path_buf();
         for segment in root::SPOOL_DIR.split('/') {
             path.push(segment);
         }
         Ok(TempBlob(path.join(format!(
             "azcloud-sync-{}.blob",
-            &name[..32]
+            &name.as_str()[..32]
         ))))
     }
 
@@ -3725,7 +3723,7 @@ fn hash_here(root: &Path, key: &str) -> Option<String> {
     let tree = beneath::Root::open(root).ok()?;
     let (dir, name) = names::walk_record(&tree, key).ok()?;
     let (mut file, _) = dir.open_read(&name).ok()?;
-    let mut hasher = Blake3Hasher::new();
+    let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = std::io::Read::read(&mut file, &mut buf).ok()?;
@@ -3734,7 +3732,7 @@ fn hash_here(root: &Path, key: &str) -> Option<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Some(hex(&hasher.snapshot()))
+    Some(hasher.finalize().to_hex().to_string())
 }
 
 /// How long after its last change a temp of the size of a deleted file that cannot be read still
@@ -5259,12 +5257,14 @@ pub(crate) fn evict_file_with(
 }
 
 /// The name "Free up space" takes a file to before it removes it: [`FREEING_PREFIX`], the process and a
-/// random number - short whatever the file's name (a name is at most 255 bytes).
+/// counter - short whatever the file's name (a name is at most 255 bytes).
 pub(crate) fn freeing_name() -> String {
+    use std::sync::atomic::AtomicU32;
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
     format!(
         "{FREEING_PREFIX}{}-{}",
         std::process::id(),
-        azul_storage::ids::random_seed()
+        COUNTER.fetch_add(1, Ordering::SeqCst)
     )
 }
 

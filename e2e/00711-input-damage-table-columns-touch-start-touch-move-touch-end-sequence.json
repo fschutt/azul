@@ -1,0 +1,101 @@
+{
+  "_source_hash": "7d667ecf379f932d",
+  "_source": "[input/damage] mount a table with 20 rows and 5 columns and deliver a touch_start / touch_move / touch_end sequence to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
+  "name": "touch_damage_sound_tight_table_20x5_7d667ecf",
+  "description": "Mount a 20-row, 5-column table, deliver touch_start/touch_move/touch_end, and assert the repaint is sound (every changed pixel is inside the damage, damage-driven buffer equals the full-repaint oracle) and tight (a bounded patch, not a full-window redraw).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\" id=\"r0\"><div class=\"cell\">r0c0</div><div class=\"cell\">r0c1</div><div class=\"cell\">r0c2</div><div class=\"cell\">r0c3</div><div class=\"cell\">r0c4</div></div>",
+        "<div class=\"row\" id=\"r1\"><div class=\"cell\">r1c0</div><div class=\"cell\">r1c1</div><div class=\"cell\">r1c2</div><div class=\"cell\">r1c3</div><div class=\"cell\">r1c4</div></div>",
+        "<div class=\"row\" id=\"r2\"><div class=\"cell\">r2c0</div><div class=\"cell\">r2c1</div><div class=\"cell\">r2c2</div><div class=\"cell\">r2c3</div><div class=\"cell\">r2c4</div></div>",
+        "<div class=\"row\" id=\"r3\"><div class=\"cell\">r3c0</div><div class=\"cell\">r3c1</div><div class=\"cell\">r3c2</div><div class=\"cell\">r3c3</div><div class=\"cell\">r3c4</div></div>",
+        "<div class=\"row\" id=\"r4\"><div class=\"cell\">r4c0</div><div class=\"cell\">r4c1</div><div class=\"cell\">r4c2</div><div class=\"cell\">r4c3</div><div class=\"cell\">r4c4</div></div>",
+        "<div class=\"row\" id=\"r5\"><div class=\"cell\">r5c0</div><div class=\"cell\">r5c1</div><div class=\"cell\">r5c2</div><div class=\"cell\">r5c3</div><div class=\"cell\">r5c4</div></div>",
+        "<div class=\"row\" id=\"r6\"><div class=\"cell\">r6c0</div><div class=\"cell\">r6c1</div><div class=\"cell\">r6c2</div><div class=\"cell\">r6c3</div><div class=\"cell\">r6c4</div></div>",
+        "<div class=\"row\" id=\"r7\"><div class=\"cell\">r7c0</div><div class=\"cell\">r7c1</div><div class=\"cell\">r7c2</div><div class=\"cell\">r7c3</div><div class=\"cell\">r7c4</div></div>",
+        "<div class=\"row\" id=\"r8\"><div class=\"cell\">r8c0</div><div class=\"cell\">r8c1</div><div class=\"cell\">r8c2</div><div class=\"cell\">r8c3</div><div class=\"cell\">r8c4</div></div>",
+        "<div class=\"row\" id=\"r9\"><div class=\"cell\">r9c0</div><div class=\"cell\">r9c1</div><div class=\"cell\">r9c2</div><div class=\"cell\">r9c3</div><div class=\"cell\">r9c4</div></div>",
+        "<div class=\"row\" id=\"r10\"><div class=\"cell\">r10c0</div><div class=\"cell\">r10c1</div><div class=\"cell\">r10c2</div><div class=\"cell\">r10c3</div><div class=\"cell\">r10c4</div></div>",
+        "<div class=\"row\" id=\"r11\"><div class=\"cell\">r11c0</div><div class=\"cell\">r11c1</div><div class=\"cell\">r11c2</div><div class=\"cell\">r11c3</div><div class=\"cell\">r11c4</div></div>",
+        "<div class=\"row\" id=\"r12\"><div class=\"cell\">r12c0</div><div class=\"cell\">r12c1</div><div class=\"cell\">r12c2</div><div class=\"cell\">r12c3</div><div class=\"cell\">r12c4</div></div>",
+        "<div class=\"row\" id=\"r13\"><div class=\"cell\">r13c0</div><div class=\"cell\">r13c1</div><div class=\"cell\">r13c2</div><div class=\"cell\">r13c3</div><div class=\"cell\">r13c4</div></div>",
+        "<div class=\"row\" id=\"r14\"><div class=\"cell\">r14c0</div><div class=\"cell\">r14c1</div><div class=\"cell\">r14c2</div><div class=\"cell\">r14c3</div><div class=\"cell\">r14c4</div></div>",
+        "<div class=\"row\" id=\"r15\"><div class=\"cell\">r15c0</div><div class=\"cell\">r15c1</div><div class=\"cell\">r15c2</div><div class=\"cell\">r15c3</div><div class=\"cell\">r15c4</div></div>",
+        "<div class=\"row\" id=\"r16\"><div class=\"cell\">r16c0</div><div class=\"cell\">r16c1</div><div class=\"cell\">r16c2</div><div class=\"cell\">r16c3</div><div class=\"cell\">r16c4</div></div>",
+        "<div class=\"row\" id=\"r17\"><div class=\"cell\">r17c0</div><div class=\"cell\">r17c1</div><div class=\"cell\">r17c2</div><div class=\"cell\">r17c3</div><div class=\"cell\">r17c4</div></div>",
+        "<div class=\"row\" id=\"r18\"><div class=\"cell\">r18c0</div><div class=\"cell\">r18c1</div><div class=\"cell\">r18c2</div><div class=\"cell\">r18c3</div><div class=\"cell\">r18c4</div></div>",
+        "<div class=\"row\" id=\"r19\"><div class=\"cell\">r19c0</div><div class=\"cell\">r19c1</div><div class=\"cell\">r19c2</div><div class=\"cell\">r19c3</div><div class=\"cell\">r19c4</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#table { width: 400px; height: 300px; display: flex; flex-direction: column; background: white; }",
+        ".row { display: flex; flex-direction: row; height: 15px; width: 400px; background: #eeeeee; }",
+        ".row:hover { background: #99ccff; }",
+        ".cell { width: 80px; height: 15px; font-family: \"Azul Mock Mono\"; font-size: 10px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 100,
+      "y": 100
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 110,
+      "y": 130
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 120,
+      "y": 160
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true,
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

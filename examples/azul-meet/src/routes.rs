@@ -556,7 +556,7 @@ impl CapacityEstimator {
         let mut compared = false;
         for (conn, now) in paths {
             if now.rtt_us > 0 {
-                window_kbps = window_kbps.max(now.cwnd_bytes.saturating_mul(8000).checked_div(now.rtt_us).unwrap_or(0));
+                window_kbps = window_kbps.max(now.cwnd_bytes.saturating_mul(8000) / now.rtt_us);
                 let lowest = self.lowest_rtt.entry(*conn).or_insert(now.rtt_us);
                 *lowest = (*lowest).min(now.rtt_us);
                 let jump = (*lowest)
@@ -568,8 +568,10 @@ impl CapacityEstimator {
             }
             if let (Some(before), Some(ms)) = (self.last.get(conn), elapsed) {
                 compared = true;
-                // Bits per millisecond are kbit/s.
-                sent_kbps += (now.bytes_sent.saturating_sub(before.bytes_sent) * 8).checked_div(ms).unwrap_or(0);
+                if ms > 0 {
+                    // Bits per millisecond are kbit/s.
+                    sent_kbps += now.bytes_sent.saturating_sub(before.bytes_sent) * 8 / ms;
+                }
                 if now.lost_packets.saturating_sub(before.lost_packets) >= LOSS_SPIKE {
                     stable = false;
                 }
@@ -646,7 +648,7 @@ impl CapacityEstimator {
 pub fn kbps_label(kbps: u32) -> String {
     if kbps < 1000 {
         format!("{kbps} kbps")
-    } else if kbps.is_multiple_of(1000) {
+    } else if kbps % 1000 == 0 {
         format!("{} Mbps", kbps / 1000)
     } else {
         format!("{:.1} Mbps", f64::from(kbps) / 1000.0)

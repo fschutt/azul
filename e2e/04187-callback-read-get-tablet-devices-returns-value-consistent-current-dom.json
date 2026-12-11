@@ -1,0 +1,102 @@
+{
+  "_source_hash": "a11ca31249f6da64",
+  "_source": "[callback/read] call CallbackInfo::get_tablet_devices from inside a callback fired by a click and assert it returns a value consistent with the current DOM and that merely calling it produces NO damage and spends ZERO layout passes, then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "get_tablet_devices_no_damage_then_bg_control_box_a11ca312",
+  "description": "Call CallbackInfo::get_tablet_devices from a click-fired callback, assert it returns a value and causes no damage and zero layout passes, then recolour the node with set_node_css_override as a positive control that does damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 80px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#box"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "get_tablet_devices"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "array"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

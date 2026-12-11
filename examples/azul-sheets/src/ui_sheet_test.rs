@@ -34,7 +34,7 @@ fn the_collaboration_row_offers_the_state_the_workbook_is_not_in() {
 
 #[test]
 fn a_desktop_has_no_sheet_and_a_phone_has_one_only_while_a_row_was_pressed_and_held() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut s = AppState::new(PathBuf::from("data"));
     let app = RefAny::new(());
     assert!(sheet(&s, &app, true).is_none(), "no row was pressed");

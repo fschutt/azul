@@ -16,10 +16,7 @@ use crate::codegen::{
     doc::{render, Doc},
     ir::{snake_to_lower_camel, EnumShape, Expr, Ident, Item, Module, Prim},
     lang::{
-        dom::{
-            is_dom_item, one_line, optional_or_unit_limitation, registration_note,
-            wrapper_struct_limitation, WrapperDom, WrapperDomSyntax,
-        },
+        dom::{is_dom_item, one_line, registration_note, WrapperDom, WrapperDomSyntax},
         escape_quoted, item_comments, item_doc, simple_snake, unicode_braced, variant_ctor_method,
         ConcatPart, ExprSyntax, MethodLayout,
     },
@@ -173,29 +170,6 @@ impl WrapperDomSyntax for RubyDom {
             recv,
             Doc::call(format!(".{}", ruby_name(method)), args, layout.args_tall),
         )
-    }
-
-    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, _broken: bool) -> Doc {
-        match (shape, variant) {
-            (EnumShape::CLike, _) => Doc::text(format!("Azul::{ty}::{variant}")),
-            (_, "Some") => args.into_iter().next().unwrap_or_else(|| Doc::text("nil")),
-            _ => Doc::text("nil"),
-        }
-    }
-
-    fn list(&self, ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
-        if items.is_empty() {
-            return Doc::text(format!("Azul::{ty}.create"));
-        }
-        Doc::cat(vec![
-            Doc::text(format!("Azul::{ty}.from_list(")),
-            Doc::list("[", items, ", ", "]", false, broken, true),
-            Doc::text(")"),
-        ])
-    }
-
-    fn limitation(&self, e: &Expr) -> Option<String> {
-        optional_or_unit_limitation(e).or_else(|| wrapper_struct_limitation(e))
     }
 
     fn param(&self, name: &Ident) -> Doc {

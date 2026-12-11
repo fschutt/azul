@@ -42,6 +42,7 @@ fn resources() -> Vec<(&'static str, String)> {
 }
 
 /// Every resource the engine gets, per language: appkit's, AzDrive's, the error table.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn sources() -> Vec<(String, String)> {
     let own = resources();
@@ -50,12 +51,10 @@ pub(crate) fn sources() -> Vec<(String, String)> {
 }
 
 /// Gives the engine AzDrive's resources (where the app config is built).
-/// The guard returned says the words of the start; `start()` holds it.
-#[must_use]
-pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
+pub(crate) fn register(config: &mut AppConfig) {
     let own = resources();
     let pairs: Vec<(&str, &str)> = own.iter().map(|(tag, s)| (*tag, s.as_str())).collect();
-    l10n::register(config, &pairs)
+    l10n::register(config, &pairs);
 }
 
 /// A storage or token server error as the table words it: its message, then its error ID.
@@ -125,19 +124,11 @@ pub(crate) fn said(why: &str) -> Text {
     }
 }
 
-/// The words of AzDrive on the thread that starts the app, until the guard drops. The place that
-/// `--open` names is parsed before a window exists, and the names of This PC and Quick access are
-/// words. The window's words come with its first layout pass.
-#[must_use]
-pub(crate) fn keep_for_start() -> l10n::FluentWordsGuard {
-    l10n::keep(&sources())
-}
-
-/// The words of AzDrive in English on this thread until the guard drops (a test of words the window says).
+/// The words of AzDrive in English on this thread (a test of words the window says).
 #[cfg(test)]
-#[must_use]
-pub(crate) fn in_english() -> l10n::FluentWordsGuard {
-    l10n::keep(&sources())
+pub(crate) fn in_english() {
+    l10n::keep(&sources());
+    l10n::set_locale("en-US");
 }
 
 /// An Azlin call's error ([`drive_error_text`]'s rule).
@@ -156,7 +147,7 @@ mod tests {
     /// device changed the drive's keys - is the table's sentence for the key to ask for, not a damaged file's.
     #[test]
     fn a_key_that_no_longer_opens_the_drive_is_said_as_the_key_to_ask_for() {
-        let _words = in_english();
+        in_english();
         let said = azul_appkit::l10n::t_text(&drive_error_text(&DriveError::KeyRefused {
             drive: String::from("d_1"),
             reason: String::from(

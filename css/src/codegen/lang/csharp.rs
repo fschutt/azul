@@ -19,10 +19,7 @@ use crate::codegen::{
         Module, Prim,
     },
     lang::{
-        dom::{
-            is_dom_item, one_line, optional_or_unit_limitation, registration_note,
-            wrapper_struct_limitation, WrapperDom, WrapperDomSyntax,
-        },
+        dom::{is_dom_item, one_line, registration_note, WrapperDom, WrapperDomSyntax},
         escape_quoted, item_comments, item_doc, unicode_u4, variant_ctor_method, ConcatPart,
         ExprSyntax, MethodLayout,
     },
@@ -197,27 +194,6 @@ impl WrapperDomSyntax for CSharpDom {
             recv,
             Doc::call(format!(".{}", snake_to_upper_camel(method)), args, layout.args_tall),
         )
-    }
-
-    /// A C# `enum` member (`ButtonType.Primary`), or an optional: the value, or `null`.
-    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, _broken: bool) -> Doc {
-        match (shape, variant) {
-            (EnumShape::CLike, _) => Doc::text(format!("{ty}.{variant}")),
-            (_, "Some") => args.into_iter().next().unwrap_or_else(|| Doc::text("null")),
-            _ => Doc::text("null"),
-        }
-    }
-
-    /// `StringVec.FromList("a", "b")`, the constructor every Vec class has.
-    fn list(&self, ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
-        if items.is_empty() {
-            return Doc::text(format!("{ty}.Create()"));
-        }
-        Doc::call(format!("{ty}.FromList"), items, broken)
-    }
-
-    fn limitation(&self, e: &Expr) -> Option<String> {
-        optional_or_unit_limitation(e).or_else(|| wrapper_struct_limitation(e))
     }
 
     fn param(&self, name: &Ident) -> Doc {

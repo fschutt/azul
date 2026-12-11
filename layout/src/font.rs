@@ -1070,7 +1070,7 @@ pub mod parsed {
                     "glyph_cache",
                     &format_args!(
                         "{} entries (lazy)",
-                        self.glyph_cache.read().map_or(0, |m| m.len()),
+                        self.glyph_cache.read().map(|m| m.len()).unwrap_or(0),
                     ),
                 )
                 .field("space_width", &self.space_width)
@@ -2154,7 +2154,8 @@ pub mod parsed {
         pub fn glyph_cache_snapshot(&self) -> BTreeMap<u16, Arc<OwnedGlyph>> {
             self.glyph_cache
                 .read()
-                .map_or_default(|c| c.clone())
+                .map(|c| c.clone())
+                .unwrap_or_default()
         }
 
         /// Core decode routine: produces one `OwnedGlyph` for `gid` by

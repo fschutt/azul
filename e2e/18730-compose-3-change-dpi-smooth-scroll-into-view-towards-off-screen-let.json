@@ -1,0 +1,122 @@
+{
+  "_source_hash": "1b9f09b5bfabd228",
+  "_source": "[compose/3] in one timeline, change the DPI, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "dpi_then_smooth_scroll_into_view_stays_incremental_scroller_1b9f09b5",
+  "description": "Change the DPI, start a smooth scroll_into_view towards an off-screen node, let the scroll animation run to a stop, and assert every repaint along the way is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row r1\" id=\"row1\"></div>",
+        "    <div class=\"row r2\" id=\"row2\"></div>",
+        "    <div class=\"row r1\" id=\"row3\"></div>",
+        "    <div class=\"row r2\" id=\"row4\"></div>",
+        "    <div class=\"row r1\" id=\"row5\"></div>",
+        "    <div class=\"row r2\" id=\"row6\"></div>",
+        "    <div class=\"row r1\" id=\"row7\"></div>",
+        "    <div class=\"row r2\" id=\"row8\"></div>",
+        "    <div class=\"row r1\" id=\"row9\"></div>",
+        "    <div class=\"row r3\" id=\"target\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 150px; overflow: auto; background: #dddddd; }",
+        ".row { width: 160px; height: 100px; flex-shrink: 0; }",
+        ".r1 { background: blue; }",
+        ".r2 { background: green; }",
+        ".r3 { background: red; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 40
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": false
+    }
+  ]
+}

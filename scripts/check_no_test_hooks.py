@@ -9,7 +9,7 @@ A build of an Azlin app with a cargo feature that is for tests only puts a marke
 `AZLIN-BUILD-MARKER:<feature>:` and a sentence saying what the build is. Two features have one today -
 `test-hooks` (azul-appkit's `anchors::TEST_HOOKS_MARKER` and libazul's `run_mode::TEST_HOOKS_MARKER`: the update
 anchor, the endpoints and the token server a drive token goes to come from files, variables and switches) and
-`memory-keyring` (azul-storage-azul's `azul_keyring::MEMORY_KEYRING_MARKER`: the Azlin keyring is a map of the process
+`memory-keyring` (azul-storage's `azul_keyring::MEMORY_KEYRING_MARKER`: the Azlin keyring is a map of the process
 and every drive key is gone at exit). cargo unifies features across the packages of one build, so
 `cargo build --release --workspace --all-targets` can turn a dev-dependency's feature on for a binary that is meant
 to ship. ANY string that starts with `AZLIN-BUILD-MARKER:` makes a file a test build, whatever the feature's name:

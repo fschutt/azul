@@ -1941,7 +1941,7 @@ impl YuvCoefficients {
         ) else {
             return;
         };
-        for (x, (px, &y)) in out.as_chunks_mut::<4>().0.iter_mut().zip(y_row.iter()).enumerate() {
+        for (x, (px, &y)) in out.chunks_exact_mut(4).zip(y_row.iter()).enumerate() {
             let c = (x / 2) * 2;
             let rgb = self.to_rgb(y, uv_row[c], uv_row[c + 1]);
             px[0] = rgb[0];
@@ -2022,11 +2022,11 @@ pub fn rgba_to_nv12(
     let mut out = vec![0u8; layout.checked_total_len()?];
     let (y_plane, uv_plane) = out.split_at_mut(layout.y_len());
     let rgb = |px: &[u8]| (i32::from(px[r_at]), i32::from(px[1]), i32::from(px[b_at]));
-    for (y, px) in y_plane.iter_mut().zip(bytes.as_chunks::<4>().0.iter()) {
+    for (y, px) in y_plane.iter_mut().zip(bytes.chunks_exact(4)) {
         let (r, g, b) = rgb(px);
         *y = coeffs.luma(r, g, b);
     }
-    for (block, pair) in uv_plane.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+    for (block, pair) in uv_plane.chunks_exact_mut(2).enumerate() {
         let (bx, by) = (block % layout.chroma_width, block / layout.chroma_width);
         let (mut r, mut g, mut b, mut n) = (0, 0, 0, 0);
         for yy in (by * 2)..(by * 2 + 2).min(height) {
@@ -3653,7 +3653,10 @@ fn stamp_dab<M: BrushMeter>(buf: &mut [u8], w: i32, h: i32, cx: f32, cy: f32, s:
             continue;
         }
         meter.row();
-        for (i, px) in row[first * 4..last * 4].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        for (i, chunk) in row[first * 4..last * 4].chunks_exact_mut(4).enumerate() {
+            let Ok(px) = <&mut [u8; 4]>::try_from(chunk) else {
+                continue;
+            };
             meter.pixel();
             let dx = f64::from((first + i) as f32 + 0.5 - cx);
             let d2 = dx * dx + dy2;
@@ -3847,7 +3850,7 @@ fn premultiply_alpha(array: &mut [u8]) {
 #[allow(clippy::cast_possible_truncation)] // image/graphics: bounded pixel/colour/dimension/unit casts
 #[allow(clippy::cast_sign_loss)] // image/graphics: bounded pixel/colour casts
 fn normalize_u16(i: u16) -> u8 {
-    ((f32::from(i) / f32::from(u16::MAX)) * f32::from(u8::MAX)) as u8
+    ((f32::from(i) / f32::from(core::u16::MAX)) * f32::from(core::u8::MAX)) as u8
 }
 
 const FOUR_BPP: usize = 4;
@@ -4038,7 +4041,7 @@ impl RawImage {
         let mut px = vec![0; expected_len * FOUR_BPP];
 
         // TODO: check that this function is SIMD optimized
-        for (pixel_index, greyalpha) in pixels.as_ref().as_chunks::<TWO_CHANNELS>().0.iter().enumerate() {
+        for (pixel_index, greyalpha) in pixels.as_ref().chunks_exact(TWO_CHANNELS).enumerate() {
             let grey = greyalpha[0];
             let alpha = greyalpha[1];
 
@@ -4071,7 +4074,7 @@ impl RawImage {
         let mut px = vec![0; expected_len * FOUR_BPP];
 
         // TODO: check that this function is SIMD optimized
-        for (pixel_index, rgb) in pixels.as_ref().as_chunks::<THREE_CHANNELS>().0.iter().enumerate() {
+        for (pixel_index, rgb) in pixels.as_ref().chunks_exact(THREE_CHANNELS).enumerate() {
             let red = rgb[0];
             let green = rgb[1];
             let blue = rgb[2];
@@ -4101,7 +4104,7 @@ impl RawImage {
         // TODO: check that this function is SIMD optimized
         // no extra allocation necessary, but swizzling
         if premultiplied_alpha {
-            for rgba in pixels.as_chunks_mut::<4>().0 {
+            for rgba in pixels.chunks_exact_mut(4) {
                 let (r, gba) = rgba.split_first_mut()?;
                 core::mem::swap(r, gba.get_mut(1)?);
                 let a = rgba.get_mut(3)?;
@@ -4110,7 +4113,7 @@ impl RawImage {
                 }
             }
         } else {
-            for rgba in pixels.as_chunks_mut::<4>().0 {
+            for rgba in pixels.chunks_exact_mut(4) {
                 // RGBA => BGRA
                 let (r, gba) = rgba.split_first_mut()?;
                 core::mem::swap(r, gba.get_mut(1)?);
@@ -4157,7 +4160,7 @@ impl RawImage {
         let mut px = vec![0; expected_len * FOUR_BPP];
 
         // TODO: check that this function is SIMD optimized
-        for (pixel_index, greyalpha) in pixels.as_ref().as_chunks::<TWO_CHANNELS>().0.iter().enumerate() {
+        for (pixel_index, greyalpha) in pixels.as_ref().chunks_exact(TWO_CHANNELS).enumerate() {
             let grey_u8 = normalize_u16(greyalpha[0]);
             let alpha_u8 = normalize_u16(greyalpha[1]);
 
@@ -4184,7 +4187,7 @@ impl RawImage {
         let mut px = vec![0; expected_len * FOUR_BPP];
 
         // TODO: check that this function is SIMD optimized
-        for (pixel_index, rgb) in pixels.as_ref().as_chunks::<THREE_CHANNELS>().0.iter().enumerate() {
+        for (pixel_index, rgb) in pixels.as_ref().chunks_exact(THREE_CHANNELS).enumerate() {
             let red_u8 = normalize_u16(rgb[0]);
             let green_u8 = normalize_u16(rgb[1]);
             let blue_u8 = normalize_u16(rgb[2]);
@@ -4214,7 +4217,7 @@ impl RawImage {
 
         // TODO: check that this function is SIMD optimized
         if premultiplied_alpha {
-            for (pixel_index, rgba) in pixels.as_ref().as_chunks::<FOUR_CHANNELS>().0.iter().enumerate() {
+            for (pixel_index, rgba) in pixels.as_ref().chunks_exact(FOUR_CHANNELS).enumerate() {
                 let red_u8 = normalize_u16(rgba[0]);
                 let green_u8 = normalize_u16(rgba[1]);
                 let blue_u8 = normalize_u16(rgba[2]);
@@ -4230,7 +4233,7 @@ impl RawImage {
                 px[(pixel_index * FOUR_BPP) + 3] = alpha_u8;
             }
         } else {
-            for (pixel_index, rgba) in pixels.as_ref().as_chunks::<FOUR_CHANNELS>().0.iter().enumerate() {
+            for (pixel_index, rgba) in pixels.as_ref().chunks_exact(FOUR_CHANNELS).enumerate() {
                 let red_u8 = normalize_u16(rgba[0]);
                 let green_u8 = normalize_u16(rgba[1]);
                 let blue_u8 = normalize_u16(rgba[2]);
@@ -4263,7 +4266,7 @@ impl RawImage {
         let mut px = vec![0; expected_len * FOUR_BPP];
 
         // TODO: check that this function is SIMD optimized
-        for (pixel_index, bgr) in pixels.as_ref().as_chunks::<THREE_CHANNELS>().0.iter().enumerate() {
+        for (pixel_index, bgr) in pixels.as_ref().chunks_exact(THREE_CHANNELS).enumerate() {
             let blue = bgr[0];
             let green = bgr[1];
             let red = bgr[2];
@@ -4294,7 +4297,7 @@ impl RawImage {
 
             is_opaque = pixels
                 .as_ref()
-                .as_chunks::<FOUR_CHANNELS>().0.iter()
+                .chunks_exact(FOUR_CHANNELS)
                 .all(|bgra| bgra[3] == 255);
 
             pixels
@@ -4305,7 +4308,7 @@ impl RawImage {
                 return None;
             }
 
-            for bgra in pixels.as_chunks_mut::<FOUR_CHANNELS>().0 {
+            for bgra in pixels.chunks_exact_mut(FOUR_CHANNELS) {
                 if bgra[3] != 255 {
                     is_opaque = false;
                 }
@@ -4331,7 +4334,7 @@ impl RawImage {
         let mut px = vec![0; expected_len * FOUR_BPP];
 
         // TODO: check that this function is SIMD optimized
-        for (pixel_index, rgb) in pixels.as_ref().as_chunks::<THREE_CHANNELS>().0.iter().enumerate() {
+        for (pixel_index, rgb) in pixels.as_ref().chunks_exact(THREE_CHANNELS).enumerate() {
             let red_u8 = (rgb[0] * 255.0) as u8;
             let green_u8 = (rgb[1] * 255.0) as u8;
             let blue_u8 = (rgb[2] * 255.0) as u8;
@@ -4365,7 +4368,7 @@ impl RawImage {
 
         // TODO: check that this function is SIMD optimized
         if premultiplied_alpha {
-            for (pixel_index, rgba) in pixels.as_ref().as_chunks::<FOUR_CHANNELS>().0.iter().enumerate() {
+            for (pixel_index, rgba) in pixels.as_ref().chunks_exact(FOUR_CHANNELS).enumerate() {
                 let red_u8 = (rgba[0] * 255.0) as u8;
                 let green_u8 = (rgba[1] * 255.0) as u8;
                 let blue_u8 = (rgba[2] * 255.0) as u8;
@@ -4381,7 +4384,7 @@ impl RawImage {
                 px[(pixel_index * FOUR_BPP) + 3] = alpha_u8;
             }
         } else {
-            for (pixel_index, rgba) in pixels.as_ref().as_chunks::<FOUR_CHANNELS>().0.iter().enumerate() {
+            for (pixel_index, rgba) in pixels.as_ref().chunks_exact(FOUR_CHANNELS).enumerate() {
                 let red_u8 = (rgba[0] * 255.0) as u8;
                 let green_u8 = (rgba[1] * 255.0) as u8;
                 let blue_u8 = (rgba[2] * 255.0) as u8;
@@ -5013,6 +5016,7 @@ impl Epoch {
     // We don't want the epoch to increase to u32::MAX, since
     // u32::MAX represents an invalid epoch, which could confuse webrender
     pub const fn increment(&mut self) {
+        use core::u32;
         const MAX_ID: u32 = u32::MAX - 1;
         *self = match self.inner {
             MAX_ID => Self { inner: 0 },
@@ -5457,7 +5461,7 @@ mod resources_brush_test;
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 pub struct RemoteControlConfig {
-    /// Port for the debug server (0: a free port the system picks). If None or 0, `AZ_DEBUG` names the port when it is set.
+    /// Port for the debug server. If None, it will try to parse `AZ_DEBUG`.
     pub debug_port: azul_css::OptionU16,
     /// Whether the debug server is allowed to remotely control the application (default: true).
     pub allow_remote_control: bool,
@@ -5465,10 +5469,6 @@ pub struct RemoteControlConfig {
     pub allow_e2e_tests: bool,
     /// Whether the debug server is allowed to serialize/deserialize `RefAny` state (default: true).
     pub allow_introspection: bool,
-    /// Whether the debug server answers only requests that carry a key made for this run (default: false).
-    /// The key is in the address `RemoteControlConfig::running_address` returns; the first visit to that
-    /// address hands it to the browser as a cookie. A `debug_port` of 0 asks for a free port.
-    pub require_key: bool,
 }
 
 impl Default for RemoteControlConfig {
@@ -5478,7 +5478,6 @@ impl Default for RemoteControlConfig {
             allow_remote_control: true,
             allow_e2e_tests: true,
             allow_introspection: true,
-            require_key: false,
         }
     }
 }

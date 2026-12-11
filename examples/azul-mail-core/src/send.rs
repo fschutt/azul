@@ -46,7 +46,6 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
-pub use crate::jmap_submit::JmapLink;
 use micromail::{RecipientOutcome, RecipientStatus, Reply};
 use serde::{Deserialize, Serialize};
 
@@ -100,18 +99,6 @@ pub enum SendRoute {
     /// with the account's user name and secret ([`SendSettings::sign_in`]): an optional route
     /// for a connection that cannot deliver directly; never the default.
     Submission,
-    /// Everything to a relay service ([`crate::relay::preset`]): the preset's server, signed in with the login the
-    /// preset names and the key the person pasted ([`SendSettings::relay_secret`]).
-    Relay {
-        /// The preset's id (`resend`, `ses`, ...).
-        preset: String,
-        /// The service's region, for a preset that has one for each region.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        region: String,
-        /// The SMTP login, for a preset that wants the person's own.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        login: String,
-    },
 }
 
 /// How a sending connection is encrypted: the one policy of every mail client of the tree (TLS
@@ -181,12 +168,6 @@ pub struct SendSettings {
     /// (`crate::tls::TrustedRoots`; `None`: the Mozilla roots). Never saved.
     #[serde(skip)]
     pub trusted_roots: crate::tls::TrustedRoots,
-    /// The key exchange group each mail host took in the last connection
-    /// ([`crate::tls::TlsMemory`]): handed in by the caller, who keeps one for the life of the
-    /// account object, so a second send to a host does not pay the retry of a host without the
-    /// first hybrid group again. A copy of the settings shares it. Never saved.
-    #[serde(skip)]
-    pub tls_memory: crate::tls::TlsMemory,
     /// The port direct delivery connects to; 0 is 25. Only a test MX on this computer needs
     /// another one.
     pub direct_port: u16,
@@ -194,10 +175,6 @@ pub struct SendSettings {
     pub ignore_policy: bool,
     /// Sign with DKIM; `None`: unsigned.
     pub dkim: Option<DkimSettings>,
-    /// The account's signature, plain text: put under a new message, a reply and a forward when the window
-    /// opens, after `-- ` as mail programs write it. Empty: none.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub signature: String,
     /// The DKIM private key (PEM) read from the OS keyring by the caller. Never saved.
     #[serde(skip)]
     pub dkim_key: Option<Secret>,
@@ -206,10 +183,6 @@ pub struct SendSettings {
     /// saved.
     #[serde(skip)]
     pub sign_in: Option<Secret>,
-    /// The key of the relay service, for [`SendRoute::Relay`]: read from the OS keyring by the caller
-    /// ([`relay_keyring_key`]). Never saved.
-    #[serde(skip)]
-    pub relay_secret: Option<Secret>,
     /// Where the port-25 probe knocks (`host:port`); empty: [`PORT25_PROBE_HOSTS`]. Only a
     /// test points it somewhere else.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -222,9 +195,6 @@ pub struct SendSettings {
     /// (X-APPS2-1). Never saved.
     #[serde(skip)]
     pub unreadable: Option<String>,
-    /// The HTTP client a JMAP account sends with ([`crate::jmap_submit`]): handed in by the program. Never saved.
-    #[serde(skip)]
-    pub jmap: Option<crate::jmap_submit::JmapLink>,
 }
 
 /// What became of a mail.
@@ -346,11 +316,6 @@ pub const GIVE_UP_AFTER_SECS: i64 = 5 * 24 * 3600;
 /// The OS keyring entry of the account's DKIM private key.
 pub fn dkim_keyring_key(account_id: &str) -> String {
     format!("{}/{account_id}/dkim", account::APP_DIR)
-}
-
-/// The OS keyring entry of the key of the account's relay service.
-pub fn relay_keyring_key(account_id: &str) -> String {
-    format!("{}/{account_id}/relay", account::APP_DIR)
 }
 
 impl SendSettings {
@@ -1024,7 +989,6 @@ pub fn outbox_index(entries: &[OutboxEntry]) -> Vec<IndexEntry> {
             path: format!("{OUTBOX_DIR}/{}.eml", entry.id),
             remote: String::new(),
             on_drive_since: None,
-            references: Vec::new(),
         })
         .collect()
 }
@@ -1115,13 +1079,7 @@ impl Transport for Network<'_> {
         recipients: &[String],
         message: &[u8],
     ) -> Result<Vec<RecipientOutcome>, SubmitFailure> {
-        crate::submit::submit_remembering(
-            target,
-            &self.settings.tls_memory,
-            from,
-            recipients,
-            message,
-        )
+        crate::submit::submit(target, from, recipients, message)
     }
 }
 
@@ -1132,29 +1090,6 @@ fn helo_name(settings: &SendSettings, from: &str) -> String {
     } else {
         settings.helo_name.trim().to_string()
     }
-}
-
-/// The hand-over of a mail by JMAP, for a JMAP account that names no outgoing server; `None` for any other account.
-fn jmap_submission(
-    root: &DriveFolder,
-    account_id: &str,
-    settings: &SendSettings,
-    from: &str,
-    recipients: &[String],
-    message: &[u8],
-) -> Option<Result<Vec<RecipientOutcome>, SubmitFailure>> {
-    let account = account::load(root, account_id)?.ok()?;
-    if !crate::jmap_submit::sends_by_jmap(&account) {
-        return None;
-    }
-    Some(crate::jmap_submit::submit(
-        &account,
-        settings.jmap.as_ref(),
-        settings.sign_in.as_ref(),
-        from,
-        recipients,
-        message,
-    ))
 }
 
 /// Where submission goes for the account: its outgoing server from `account.json`, its user
@@ -1214,62 +1149,6 @@ fn submit_target(
     })
 }
 
-/// The target of the settings' route: the account's own outgoing server, or the relay service.
-fn target_of_route(
-    root: &DriveFolder,
-    account_id: &str,
-    settings: &SendSettings,
-    from: &str,
-) -> Result<SubmitTarget, String> {
-    match &settings.route {
-        SendRoute::Relay { preset, region, login } => {
-            relay_target(account_id, settings, preset, region, login, from)
-        }
-        _ => submit_target(root, account_id, settings, from),
-    }
-}
-
-/// Where a relay service is, how it is protected and as whom this mail signs in: the preset's, with the key in
-/// memory; or why the mail waits for the person (an unknown preset, a region or a login that is missing, no key).
-pub fn relay_target(
-    account_id: &str,
-    settings: &SendSettings,
-    preset: &str,
-    region: &str,
-    login: &str,
-    from: &str,
-) -> Result<SubmitTarget, String> {
-    let Some(service) = crate::relay::preset(preset) else {
-        return Err(format!(
-            "the relay service {preset:?} is not one this version of AzMail knows: choose it again under Account \
-             Settings, Sending"
-        ));
-    };
-    let relay = service.relay(from, region, login).map_err(|e| e.to_string())?;
-    let security = match relay.protection {
-        crate::relay::Protection::Implicit => crate::submit::SubmitSecurity::ImplicitTls,
-        crate::relay::Protection::StartTls => crate::submit::SubmitSecurity::StartTls,
-    };
-    let Some(secret) = settings.relay_secret.clone().filter(|s| !s.is_empty()) else {
-        return Err(format!(
-            "waiting for the key of {} (the system keyring's entry {} is read at the next Send / Receive)",
-            service.name,
-            relay_keyring_key(account_id)
-        ));
-    };
-    Ok(SubmitTarget {
-        host: relay.server.host,
-        port: relay.server.port,
-        security,
-        username: relay.username,
-        auth: account::AuthKind::Password,
-        secret,
-        helo: helo_name(settings, from),
-        extra_ca_file: settings.extra_ca_file.clone(),
-        trusted_roots: settings.trusted_roots.clone(),
-    })
-}
-
 /// micromail's configuration for these settings.
 fn micromail_config(
     settings: &SendSettings,
@@ -1288,10 +1167,9 @@ fn micromail_config(
         Some((host, port)) => config.relay(host, port),
         None => config.ports(vec![settings.direct_port()]),
     };
-    let tls = crate::tls::client_config_remembering(
+    let tls = crate::tls::client_config(
         settings.trusted_roots.as_deref(),
         settings.extra_ca_file.as_deref(),
-        &settings.tls_memory,
     )?;
     Ok(config.tls_config(tls))
 }
@@ -1612,7 +1490,7 @@ fn outbox_id(now: i64, message_id: &str) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     message_id.hash(&mut hasher);
     now.hash(&mut hasher);
-    let stamp = message::rfc3339_utc(now).replace(['-', ':'], "");
+    let stamp = message::rfc3339_utc(now).replace(|c: char| c == '-' || c == ':', "");
     format!("{stamp}-{:08x}", hasher.finish() as u32)
 }
 
@@ -1672,8 +1550,7 @@ fn attempt(
             waiting: true,
         };
     }
-    // AzMail's own headers (the category, the tags) never leave this computer.
-    let wire = match sign(crate::categories::strip(bytes), settings, account_id) {
+    let wire = match sign(bytes.to_vec(), settings, account_id) {
         Ok(wire) => wire,
         Err(why) => {
             // Never unsigned when the account signs: the mail waits for the key.
@@ -1701,29 +1578,16 @@ fn attempt(
         };
     }
     match &settings.route {
-        SendRoute::Submission | SendRoute::Relay { .. } => {
-            // A JMAP account without an SMTP server sends by JMAP (a relay is no JMAP).
-            let by_jmap = match settings.route {
-                SendRoute::Submission => jmap_submission(root, account_id, settings, &entry.from, &pending, &wire),
-                _ => None,
-            };
-            let failure = match by_jmap {
-                Some(Ok(outcomes)) => {
-                    record(entry, &outcomes);
-                    answered(&outbox, entry);
-                    None
-                }
-                Some(Err(failure)) => Some(failure),
-                None => match target_of_route(root, account_id, settings, &entry.from) {
-                    Err(why) => Some(SubmitFailure::Waits(why)),
-                    Ok(target) => match transport.submit(&target, &entry.from, &pending, &wire) {
-                        Ok(outcomes) => {
-                            record(entry, &outcomes);
-                            answered(&outbox, entry);
-                            None
-                        }
-                        Err(failure) => Some(failure),
-                    },
+        SendRoute::Submission => {
+            let failure = match submit_target(root, account_id, settings, &entry.from) {
+                Err(why) => Some(SubmitFailure::Waits(why)),
+                Ok(target) => match transport.submit(&target, &entry.from, &pending, &wire) {
+                    Ok(outcomes) => {
+                        record(entry, &outcomes);
+                        answered(&outbox, entry);
+                        None
+                    }
+                    Err(failure) => Some(failure),
                 },
             };
             match failure {
@@ -2392,15 +2256,12 @@ mod tests {
         }
     }
 
-    /// One call: the relay it went to (host and port; none for direct delivery) and its recipients.
-    type FakeCall = (Option<(String, u16)>, Vec<String>);
-
     /// A transport that answers every recipient with what `answer` says and records the calls,
     /// the messages and the port-25 probes (answered with `probe`). Submission (`submit`)
     /// answers the same way, or fails with `submit_failure`, and records each target.
     struct Fake {
         answer: Box<dyn FnMut(&str) -> RecipientStatus>,
-        calls: Vec<FakeCall>,
+        calls: Vec<(Option<(String, u16)>, Vec<String>)>,
         messages: Vec<Vec<u8>>,
         probe: Port25Probe,
         probes: usize,
@@ -3588,7 +3449,6 @@ mod tests {
                 auth,
                 folder: None,
                 azlin: None,
-                protocol: account::Protocol::Imap,
             },
         )
         .unwrap();
@@ -5316,11 +5176,3 @@ mod trust_roots_tests {
         assert_eq!(relay_saw(&a, pems).as_deref(), Ok("starttls"));
     }
 }
-
-#[cfg(test)]
-#[path = "send_relay_test.rs"]
-mod send_relay_test;
-
-#[cfg(test)]
-#[path = "send_tls_memory_test.rs"]
-mod send_tls_memory_test;

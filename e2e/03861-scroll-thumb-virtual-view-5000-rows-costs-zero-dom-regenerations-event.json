@@ -1,0 +1,103 @@
+{
+  "_source_hash": "b06d981038b7d033",
+  "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a virtual-view list of 5000 rows, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
+  "name": "scrollbar_thumb_drag_no_regen_virtual_view_5000_b06d9810",
+  "description": "Drag the scrollbar thumb of a 5000-row virtual-view list and assert zero DOM regenerations, no event-processing pass, and at most one layout pass.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 295,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 120
+    },
+    {
+      "op": "mouse_up",
+      "x": 295,
+      "y": 120,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0,
+      "max_layout_passes": 1
+    }
+  ]
+}

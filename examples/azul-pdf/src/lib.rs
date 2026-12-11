@@ -77,9 +77,6 @@ pub mod signature;
 #[cfg(test)]
 #[path = "signature_tests.rs"]
 mod signature_tests;
-#[cfg(test)]
-#[path = "sample_text_tests.rs"]
-mod sample_text_tests;
 pub mod ui;
 
 #[cfg(test)]
@@ -577,12 +574,12 @@ pub fn run() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = l10n::register(&mut config);
+    l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let data_root = {
         let mut k = kit_ref.clone();
         k.downcast_ref::<kit::Kit>()

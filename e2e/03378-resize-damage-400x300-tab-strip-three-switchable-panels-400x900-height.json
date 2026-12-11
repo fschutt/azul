@@ -2,7 +2,7 @@
   "_source_hash": "bfa242ef737c420c",
   "_source": "[resize/damage] window starts at 400x300 with a tab strip with three switchable panels and is resized to 400x900 (grow only the height) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_height_grow_bounded_patch_tab_strip_bfa242ef",
-  "description": "Window at 400x300 with a three-panel tab strip is resized to 400x900 (height only); the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be an incremental patch, not a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Window at 400x300 with a three-panel tab strip is resized to 400x900 (height only); the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be an incremental patch, not a whole-window redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -77,6 +77,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -254,9 +254,8 @@ impl CameraWidget {
         self
     }
 
-    /// Build the widget's DOM: an `<img>` node, fed by a background
-    /// capture thread started on mount. Until its first frame the tile
-    /// shows a dark ground and the glyph of a camera that is off.
+    /// Build the widget's DOM: a single `<img>` node, fed by a background
+    /// capture thread started on mount.
     ///
     /// # Returns
     ///
@@ -286,7 +285,7 @@ impl CameraWidget {
             b"azul-camera-placeholder".to_vec(),
         );
 
-        let tile = Dom::create_image(placeholder)
+        Dom::create_image(placeholder)
             .with_dataset(OptionRefAny::Some(dataset.clone()))
             .with_marker(Some(marker).into())
             .with_merge_callback(azul_core::dom::DatasetMergeCallback::from_ptr(merge_camera_state))
@@ -301,15 +300,9 @@ impl CameraWidget {
                 EventFilter::Component(ComponentEventFilter::NodeResized),
                 dataset,
                 Callback::from_ptr(camera_on_resize),
-            );
-        // Until the first frame the tile is a dark ground with the camera's glyph, not an empty
-        // rectangle; the frame covers both.
-        super::capture_common::idle_look(tile, IDLE_GLYPH)
+            )
     }
 }
-
-/// The glyph of the camera tile until its first frame: a camera that is not on.
-const IDLE_GLYPH: &str = "videocam_off";
 
 /// Frame dimensions for a config (0 -> a sane default).
 const fn frame_dims(config: &CameraConfig) -> (u32, u32) {
@@ -780,7 +773,7 @@ mod autotest_generated {
                     return false;
                 };
                 let bytes = f.bytes.as_ref();
-                let tick0 = bytes.as_chunks::<4>().0.iter().all(|px| px == &[0u8, 0, 0, 255][..]);
+                let tick0 = bytes.chunks_exact(4).all(|px| px == &[0u8, 0, 0, 255][..]);
                 WORKER_LOG
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1006,27 +999,13 @@ mod autotest_generated {
     }
 
     #[test]
-    fn a_tile_before_its_first_frame_shows_the_glyph_of_a_camera_that_is_off() {
-        // An empty rectangle is no preview: the tile is a dark ground with a glyph under its
-        // (not yet there) picture. The glyph is the one name of the icon font the widget keeps.
-        let dom = CameraWidget::create(cfg(64, 48)).dom();
-        let glyph_box = &dom.children.as_ref()[0];
-        assert_eq!(glyph_box.children.as_ref().len(), 1, "the box holds the glyph and nothing else");
-        assert_eq!(
-            glyph_box.children.as_ref()[0].root.get_node_type().format().as_deref(),
-            Some("icon(videocam_off)")
-        );
-        assert_eq!(super::IDLE_GLYPH, "videocam_off");
-    }
-
-    #[test]
     fn dom_wires_exactly_one_after_mount_callback_a_dataset_and_a_merge_callback() {
         let dom = CameraWidget::create(cfg(64, 48)).dom();
 
         assert_eq!(
             dom.children.as_ref().len(),
-            1,
-            "the tile is the image node and the box of its idle glyph"
+            0,
+            "the widget is a single node"
         );
 
         let callbacks = dom.root.get_callbacks();

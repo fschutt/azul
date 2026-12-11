@@ -43,14 +43,11 @@ microdns = "0.1"
 # provider and the Mozilla roots.
 lettre = { version = "0.11.23", default-features = false, features = ["smtp-transport", "rustls-no-provider", "webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.0" }
 # The Mozilla roots when the host hands in no set of its own (tls.rs); in Cargo.lock already.
 webpki-roots = "1.0"
 
 [features]
-# The tests against a real mail server (Dovecot, aiosmtpd: scripts/ci/mail_server_job.sh), which a person with those
-# servers switches on: `cargo test --features real-server`. Without it they are ignored, and say why.
-real-server = []
 # "We always encrypt and compress" (AzMail and the bridge turn it on through their own
 # `encryption`; they depend on this crate without its defaults).
 default = ["encryption"]
@@ -66,8 +63,6 @@ encryption = ["azul-storage/encryption"]
 azul-storage = { path = "../azul-storage", features = ["testing"] }
 # Keyrings whose locks are in the test's folder (SharedKeyring::with_lock_root).
 azcloud-kit = { path = "../azcloud-kit", features = ["testing"] }
-# The drops of the drive's own mail server, sealed the way azlin-deliver seals them (mail_drive.rs' tests).
-azlin-drop = { path = "../azlin-drop" }
 # Throwaway roots and a loopback TLS server speaking SMTP (tls.rs' tests): azul-core's
 # tls_testing, the harness of every TLS client's trust tests; and its `MailTls`, which the sending
 # policy (send.rs `TlsPolicy`) must stay the twin of. Tests only: an app that links the prebuilt

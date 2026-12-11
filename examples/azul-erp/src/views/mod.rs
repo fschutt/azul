@@ -313,7 +313,7 @@ impl ViewFile {
                     .iter()
                     .filter(|s| !s.starts_with(':'))
                     .count();
-                if best.as_ref().is_none_or(|(n, _)| literal > *n) {
+                if best.as_ref().map_or(true, |(n, _)| literal > *n) {
                     best = Some((
                         literal,
                         Route {
@@ -513,7 +513,6 @@ mod tests {
 
     #[test]
     fn a_literal_path_wins_over_a_parameter_and_parameters_are_filled() {
-        let _words = crate::l10n::in_english();
         let file = ViewFile::assets();
         let new = file.route("/accounting/assets/new").unwrap();
         assert_eq!(new.view.id, "assets_fixed_asset_form");
@@ -557,7 +556,6 @@ mod tests {
 
     #[test]
     fn labels_come_from_the_table_else_from_the_key() {
-        let _words = crate::l10n::in_english();
         let labels = Labels::en();
         assert_eq!(labels.get("fields.book_value.label"), "Book value");
         assert_eq!(labels.get("menu.fixed_assets"), "Register");

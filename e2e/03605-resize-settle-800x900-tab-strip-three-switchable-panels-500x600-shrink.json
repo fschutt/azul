@@ -93,8 +93,8 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "max_relayouts": 4,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1,
+      "max_relayouts": 4
     },
     {
       "op": "snapshot_frame",

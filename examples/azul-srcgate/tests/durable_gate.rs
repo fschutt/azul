@@ -36,10 +36,6 @@ const ROOTS: &[Root] = &[
         min_files: 80,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
-        min_files: 5,
-    },
-    Root {
         dir: "examples/azcloud-kit/src",
         min_files: 72,
     },
@@ -49,11 +45,7 @@ const ROOTS: &[Root] = &[
     },
     Root {
         dir: "examples/azul-appkit/src",
-        min_files: 20,
-    },
-    Root {
-        dir: "examples/azul-appkit-config/src",
-        min_files: 7,
+        min_files: 26,
     },
 ];
 
@@ -237,6 +229,25 @@ fn gate(roots: &'static [Root], allowed: &'static [Allow]) -> Gate<'static> {
 #[test]
 fn files_are_put_in_place_only_through_the_durable_module_and_the_counted_allowances() {
     gate(ROOTS, ALLOWED).run();
+}
+
+/// Prints every raw write: `cargo test -p azul-srcgate --test durable_gate -- --ignored
+/// --nocapture print_writes`, to write the list above.
+#[test]
+#[ignore = "X-EDGE-C-1: prints the raw writes; the list above is written from it"]
+fn print_writes() {
+    let hits = azul_srcgate::hits(
+        &azul_srcgate::files(&azul_srcgate::workspace(), ROOTS, Orphans::Ignore)
+            .unwrap_or_else(|wrong| panic!("{wrong:#?}")),
+        &rules(),
+    );
+    let mut per_file: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for h in &hits {
+        *per_file.entry(h.rel.as_str()).or_default() += 1;
+    }
+    for (file, n) in per_file {
+        println!("{n:>3} {file}");
+    }
 }
 
 /// The allowances of every file are exactly the files the gate reads: a stale entry (a file

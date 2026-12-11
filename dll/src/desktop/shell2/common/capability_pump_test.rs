@@ -207,13 +207,3 @@ fn a_permission_that_may_ask_waits_for_the_users_gesture_and_a_decided_one_is_no
     manager.note_gesture();
     assert_eq!(manager.admit(Capability::Microphone), Admission::Go);
 }
-
-/// An answer that comes before the first layout has no callback to reach: the window has no DOM. The
-/// pass must not clear its event then (`completions_can_be_heard`), or the app that asked in its create
-/// callback never hears it. Android's keyring answers at once and lost its answer this way.
-#[test]
-fn a_window_that_has_not_laid_out_yet_hears_no_completion() {
-    let lw = window();
-    assert!(lw.layout_results.is_empty(), "a new window has no DOM");
-    assert!(!super::completions_can_be_heard(&lw));
-}

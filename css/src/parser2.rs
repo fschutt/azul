@@ -330,9 +330,10 @@ impl From<ParseIntError> for CssPseudoSelectorParseError<'_> {
 }
 
 impl_display! { CssPseudoSelectorParseError<'a>, {
-    EmptyNthChild => "\
+    EmptyNthChild => format!("\
         Empty :nth-child() selector - nth-child() must at least take a number, \
-        a pattern (such as \"2n+3\") or the values \"even\" or \"odd\".",
+        a pattern (such as \"2n+3\") or the values \"even\" or \"odd\"."
+    ),
     UnknownSelector(selector, value) => {
         let format_str = value
             .as_ref()

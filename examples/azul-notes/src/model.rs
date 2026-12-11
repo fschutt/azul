@@ -127,32 +127,6 @@ impl Note {
         Some(note)
     }
 
-    /// The note of a text file that arrived from outside (dropped on the window, opened with the app,
-    /// shared to it): `text` is Markdown with or without a front matter, as `from_file` reads it;
-    /// `file_modified` is the file's own date where it has one. The note is NOT in the drive yet
-    /// (`saved` is empty and it is dirty), so its first save writes it; it was modified `now`.
-    #[must_use]
-    pub fn arrived(id: &str, notebook: &str, text: &str, file_modified: Option<u64>, now: u64) -> Note {
-        let (meta, doc) = markdown::parse_note(text, file_modified.unwrap_or(now));
-        let mut note = Note {
-            id: id.to_string(),
-            notebook: notebook.to_string(),
-            meta,
-            doc,
-            saved: String::new(),
-            moved_from: None,
-            dirty: true,
-            generation: 1,
-            file_modified: 0,
-            haystack: String::new(),
-            preview: String::new(),
-        };
-        note.show_front_matter_in_text();
-        note.adopt_text();
-        note.meta.modified = now.max(note.meta.created);
-        note
-    }
-
     /// The file this note is written as.
     #[must_use]
     pub fn to_file(&self) -> String {
@@ -421,14 +395,6 @@ pub fn trash_path(notebook: &str) -> String {
     }
 }
 
-/// The longest name of ONE notebook, in characters: a folder name is read at a glance, and a file
-/// system allows 255 bytes of it (a name of 80 characters of any script fits).
-pub const MAX_NOTEBOOK_NAME_CHARS: usize = 80;
-
-/// The deepest nesting of notebooks (`Work/Offsite/2027/...`): deeper is a filing system, not a
-/// notebook, and the sidebar's tree indents each level.
-pub const MAX_NOTEBOOK_DEPTH: usize = 8;
-
 /// A notebook name the user typed, as a path: segments trimmed, no empty
 /// segment, no `.` / `..`, nothing starting with `.` (the app's own
 /// folders), no backslash or control character.
@@ -442,9 +408,6 @@ pub fn clean_notebook_path(name: &str) -> Result<String, &'static str> {
         if segment.starts_with('.') {
             return Err("aznotes-notebook-dot");
         }
-        if segment.chars().count() > MAX_NOTEBOOK_NAME_CHARS {
-            return Err("aznotes-notebook-too-long");
-        }
         if segment.contains('\\') || segment.chars().any(char::is_control) {
             return Err("aznotes-notebook-backslash");
         }
@@ -456,9 +419,6 @@ pub fn clean_notebook_path(name: &str) -> Result<String, &'static str> {
     if segments.is_empty() {
         return Err("aznotes-notebook-no-name");
     }
-    if segments.len() > MAX_NOTEBOOK_DEPTH {
-        return Err("aznotes-notebook-too-deep");
-    }
     Ok(segments.join("/"))
 }
 
@@ -466,24 +426,6 @@ pub fn clean_notebook_path(name: &str) -> Result<String, &'static str> {
 #[must_use]
 pub fn notebook_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
-}
-
-/// The path `path` has once the notebook `from` is called `to`: `to` for `from` itself, `to/rest`
-/// for the notebook `from/rest` inside it, and `None` for any other path (`Work2` is not inside `Work`).
-#[must_use]
-pub fn renamed_path(path: &str, from: &str, to: &str) -> Option<String> {
-    if path == from {
-        return Some(to.to_string());
-    }
-    path.strip_prefix(from)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .map(|rest| format!("{to}/{rest}"))
-}
-
-/// Whether `inner` is `outer` or a notebook inside it.
-#[must_use]
-pub fn is_inside(inner: &str, outer: &str) -> bool {
-    renamed_path(inner, outer, outer).is_some()
 }
 
 // ==== Queries ====
@@ -709,48 +651,6 @@ impl Library {
         let mut paths: Vec<String> = all.into_iter().collect();
         paths.sort_by_key(|p| p.to_lowercase());
         paths
-    }
-
-    /// Whether a notebook is at `path`: it has a marker, a page, or a notebook inside it.
-    #[must_use]
-    pub fn has_notebook(&self, path: &str) -> bool {
-        self.notebook_paths().iter().any(|p| p == path)
-    }
-
-    /// Calls the notebook `from` `to`, with everything in it: its pages (the Trash's too, so that a
-    /// restored page finds its notebook under the new name) and its markers. Only the memory changes
-    /// here; `store::rename_moves` moves the files. Returns how many pages moved.
-    pub fn rename_notebook(&mut self, from: &str, to: &str) -> usize {
-        let mut moved = 0;
-        for note in &mut self.notes {
-            let Some(home) = renamed_path(note.home_notebook(), from, to) else {
-                continue;
-            };
-            note.notebook = if note.is_trashed() { trash_path(&home) } else { home };
-            moved += 1;
-        }
-        self.notebooks = self
-            .notebooks
-            .iter()
-            .map(|marker| renamed_path(marker, from, to).unwrap_or_else(|| marker.clone()))
-            .collect();
-        moved
-    }
-
-    /// Puts every page of the notebook `path` and of the notebooks inside it into the Trash and forgets
-    /// their markers. Only the memory changes here; `store::trash_moves` moves the files. Returns how
-    /// many pages moved.
-    pub fn trash_notebook(&mut self, path: &str) -> usize {
-        let mut moved = 0;
-        for note in &mut self.notes {
-            if note.is_trashed() || !is_inside(note.home_notebook(), path) {
-                continue;
-            }
-            note.notebook = trash_path(note.home_notebook());
-            moved += 1;
-        }
-        self.notebooks.retain(|marker| !is_inside(marker, path));
-        moved
     }
 
     /// Notes in `path` and the notebooks inside it.
@@ -1085,48 +985,6 @@ mod tests {
         assert_eq!(n.meta.tags, vec!["planning".to_string(), "work".to_string()]);
     }
 
-    #[test]
-    fn a_file_that_arrives_is_a_new_unsaved_page_modified_now() {
-        let n = Note::arrived("n1", "Inbox", "Ideas\n\nbuy a #boat\n", Some(NOW - 30 * DAY), NOW);
-        assert_eq!(n.id, "n1");
-        assert_eq!(n.notebook, "Inbox");
-        assert_eq!(n.display_title(), "Ideas");
-        assert_eq!(n.meta.tags, vec!["boat".to_string()]);
-        // the file's own date is when the page was made, now is when it was last modified
-        assert_eq!(n.meta.created, NOW - 30 * DAY);
-        assert_eq!(n.meta.modified, NOW);
-        // not in the drive yet: the first save writes it
-        assert!(n.dirty);
-        assert!(n.saved.is_empty());
-        assert!(n.moved_from.is_none());
-        assert_eq!(n.generation, 1);
-        assert_ne!(n.to_file(), n.saved, "a save must find something to write");
-    }
-
-    #[test]
-    fn a_file_without_a_date_arrives_made_and_modified_now() {
-        let n = Note::arrived("n2", "Inbox", "Plain\n", None, NOW);
-        assert_eq!((n.meta.created, n.meta.modified), (NOW, NOW));
-    }
-
-    #[test]
-    fn a_file_with_a_front_matter_keeps_what_it_says() {
-        let file = "---\ntitle: Offsite agenda\ntags: [planning]\npinned: true\n---\n\n# Goals\n";
-        let n = Note::arrived("n3", "Work", file, Some(NOW - DAY), NOW);
-        assert_eq!(n.display_title(), "Offsite agenda");
-        assert!(n.meta.pinned);
-        assert!(n.has_tag("planning"));
-        let text = n.doc.plain_text().as_str().to_string();
-        assert!(text.starts_with("Offsite agenda"), "the title is the first line: {text:?}");
-    }
-
-    #[test]
-    fn an_empty_file_arrives_as_an_empty_page_that_is_still_written() {
-        let n = Note::arrived("n4", "Inbox", "", None, NOW);
-        assert!(n.dirty && n.saved.is_empty());
-        assert!(!n.to_file().is_empty(), "the front matter is written");
-    }
-
     fn library() -> Library {
         let mut offsite = note("a", "Work/Offsite", "Offsite agenda", NOW - 3600);
         offsite.meta.pinned = true;
@@ -1189,25 +1047,6 @@ mod tests {
         assert!(clean_notebook_path("a/../b").is_err());
         assert!(clean_notebook_path("  /  ").is_err());
         assert!(clean_notebook_path("x/assets").is_err());
-        // limits: a name and a depth, each refused with its reason
-        let longest = "n".repeat(MAX_NOTEBOOK_NAME_CHARS);
-        assert_eq!(clean_notebook_path(&longest), Ok(longest.clone()));
-        assert_eq!(clean_notebook_path(&format!("{longest}n")), Err("aznotes-notebook-too-long"));
-        let deepest = ["d"; MAX_NOTEBOOK_DEPTH].join("/");
-        assert_eq!(clean_notebook_path(&deepest), Ok(deepest.clone()));
-        assert_eq!(clean_notebook_path(&format!("{deepest}/d")), Err("aznotes-notebook-too-deep"));
-        // characters are counted, not bytes
-        let wide = "\u{e4}".repeat(MAX_NOTEBOOK_NAME_CHARS);
-        assert_eq!(clean_notebook_path(&wide), Ok(wide.clone()));
-    }
-
-    #[test]
-    fn the_words_of_the_notebook_limits_name_the_limits() {
-        for (file, text) in [("en", include_str!("../resources/en.ftl")), ("de", include_str!("../resources/de.ftl"))] {
-            let line = |key: &str| text.lines().find(|l| l.starts_with(key)).unwrap_or_default();
-            assert!(line("aznotes-notebook-too-long =").contains(&MAX_NOTEBOOK_NAME_CHARS.to_string()), "{file}");
-            assert!(line("aznotes-notebook-too-deep =").contains(&MAX_NOTEBOOK_DEPTH.to_string()), "{file}");
-        }
     }
 
     #[test]
@@ -1285,7 +1124,7 @@ mod tests {
 
     #[test]
     fn the_list_puts_pinned_notes_first_then_date_sections() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let rows = lib.rows(&Query::default(), NOW, 0);
         assert_eq!(
@@ -1335,7 +1174,7 @@ mod tests {
 
     #[test]
     fn dates_read_as_a_person_would_say_them() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(short_date(NOW - 600, NOW, 0), "11:50");
         assert_eq!(short_date(NOW - DAY, NOW, 0), "Yesterday");
         assert_eq!(short_date(NOW - 3 * DAY, NOW, 0), "Sun");
@@ -1378,7 +1217,7 @@ mod tests {
 
     #[test]
     fn a_note_file_reads_back_into_the_same_note() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut n = note("a", "Work", "Offsite", NOW);
         n.doc = RichTextDoc::create_from_markdown("Offsite\n\n- [ ] book the room\n\n#work\n");
         n.adopt_text();
@@ -1387,44 +1226,5 @@ mod tests {
         assert_eq!(back.meta, n.meta);
         assert_eq!(back.doc, n.doc);
         assert_eq!(status_text(&back), "5 words | 0 of 1 done");
-    }
-    #[test]
-    fn a_path_is_renamed_only_inside_the_notebook() {
-        assert_eq!(renamed_path("Work", "Work", "Job"), Some("Job".to_string()));
-        assert_eq!(renamed_path("Work/Offsite", "Work", "Job"), Some("Job/Offsite".to_string()));
-        assert_eq!(renamed_path("Work2", "Work", "Job"), None);
-        assert_eq!(renamed_path("Personal", "Work", "Job"), None);
-        assert!(is_inside("Work/Offsite/2027", "Work"));
-        assert!(is_inside("Work", "Work"));
-        assert!(!is_inside("Workshop", "Work"));
-    }
-
-    #[test]
-    fn renaming_a_notebook_moves_its_pages_the_trash_and_the_markers() {
-        let mut lib = library();
-        lib.notebooks.insert("Work/Ideas".to_string());
-        let moved = lib.rename_notebook("Work", "Job");
-        assert_eq!(moved, 3, "the offsite page, the standup page and the trashed one");
-        assert_eq!(lib.get("a").map(|n| n.notebook.as_str()), Some("Job/Offsite"));
-        assert_eq!(lib.get("b").map(|n| n.notebook.as_str()), Some("Job/Meetings"));
-        assert_eq!(lib.get("e").map(|n| n.notebook.as_str()), Some(".trash/Job"), "a trashed page keeps its place in the Trash");
-        assert_eq!(lib.get("c").map(|n| n.notebook.as_str()), Some("Personal/Recipes"));
-        assert!(lib.notebooks.contains("Job/Ideas") && lib.notebooks.contains("Archive"));
-        assert!(!lib.has_notebook("Work") && lib.has_notebook("Job/Offsite") && lib.has_notebook("Job"));
-    }
-
-    #[test]
-    fn trashing_a_notebook_puts_its_pages_in_the_trash_and_forgets_its_markers() {
-        let mut lib = library();
-        lib.notebooks.insert("Personal/Empty".to_string());
-        let moved = lib.trash_notebook("Personal");
-        assert_eq!(moved, 2, "the recipe and the old idea");
-        assert_eq!(lib.get("c").map(|n| n.notebook.as_str()), Some(".trash/Personal/Recipes"));
-        assert_eq!(lib.get("d").map(|n| n.notebook.as_str()), Some(".trash/Personal"));
-        assert!(lib.get("c").is_some_and(Note::is_trashed));
-        assert!(!lib.notebooks.iter().any(|m| m.starts_with("Personal")), "{:?}", lib.notebooks);
-        assert!(!lib.has_notebook("Personal"));
-        assert_eq!(lib.trash_notebook("Personal"), 0, "nothing is left to move");
-        assert_eq!(lib.get("e").map(|n| n.notebook.as_str()), Some(".trash/Work"), "another notebook's trash stays");
     }
 }

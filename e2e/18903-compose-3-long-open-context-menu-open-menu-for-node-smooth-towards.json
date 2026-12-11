@@ -2,7 +2,7 @@
   "_source_hash": "89201882b79dc198",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "damage_buffer_matches_oracle_longpress_menu_smooth_scroll_89201882",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, start a smooth scroll_into_view to an off-screen node and let it finish, checking at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, start a smooth scroll_into_view to an off-screen node and let it finish, checking at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -140,6 +140,5 @@
       "vs": "s3",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

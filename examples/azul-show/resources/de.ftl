@@ -7,7 +7,7 @@ azshow-empty-detail = Beginne mit einem Design oder öffne die Beispielpräsenta
 azshow-new-presentation = Neue Präsentation
 azshow-presentation = Präsentation
 azshow-presenter-title = Referentenansicht - AzShow
-azshow-saved = Gespeichert
+azshow-saved = { $path } gespeichert
 azshow-not-saved = Nicht gespeichert: { $why }
 azshow-not-exported = Nicht exportiert: { $why }
 azshow-opened = Geöffnet
@@ -28,7 +28,7 @@ azshow-shortcut-undo = Rückgängig / Wiederholen
 azshow-shortcut-clipboard = Die Auswahl kopieren / ausschneiden / einfügen
 azshow-shortcut-select-all = Jedes Objekt der Folie auswählen
 azshow-shortcut-group = Gruppieren / Gruppierung aufheben
-azshow-shortcut-find = Suchleiste
+azshow-shortcut-find = Suchen und Ersetzen
 azshow-shortcut-font = Fett / Kursiv / Unterstrichen
 azshow-shortcut-nudge = Die Auswahl verschieben (Mod: fein)
 azshow-shortcut-next-object = Das nächste / vorherige Objekt
@@ -236,7 +236,6 @@ azshow-monitors = Bildschirme
 azshow-move-earlier = Früher
 azshow-move-later = Später
 azshow-new-slide = Neue Folie
-azshow-new-slide-full = Die Präsentation hat die größtmögliche Folienzahl.
 azshow-no-fill = Keine Füllung
 azshow-no-outline = Keine Kontur
 azshow-options = Optionen
@@ -294,11 +293,6 @@ azshow-slides-more = { $count ->
     [one] { $count } weitere Folie
    *[other] { $count } weitere Folien
  }
-azshow-slides-loading = { $count ->
-    [one] { $count } weitere Folie wird geladen...
-   *[other] { $count } weitere Folien werden geladen...
- }
-azshow-read-only-opening = Schreibgeschützt, bis die ganze Datei geöffnet ist.
 azshow-status-slides-label = Folien
 azshow-status-slides-detail = { $count ->
     [one] Die Präsentation hat { $count } Folie.
@@ -309,11 +303,6 @@ azshow-sheet-show = Anzeigen
 azshow-sheet-collab-on = Zusammenarbeit einschalten
 azshow-sheet-collab-off = Zusammenarbeit ausschalten
 azshow-sheet-export-pdf = Als PDF exportieren
-azshow-sheet-export-pptx = Als PowerPoint exportieren
-azshow-export-pptx-about = Erzeugt eine PowerPoint-Datei in show/exports/, oder du wählst, wohin sie kommt. Die Formen, ihr Text und ihre Plätze, die Notizen und die Bilder gehen mit; Animationen und ein Master nicht.
-azshow-export-pptx = Als PowerPoint exportieren
-azshow-save-copy-pptx = PowerPoint-Datei speichern...
-azshow-pptx-failed = Die PowerPoint-Datei konnte nicht erstellt werden: { $why }
 azshow-sheet-export-deck = Kopie als .show speichern
 azshow-sheet-close = Schließen
 azshow-pane-notes = Notizen
@@ -339,18 +328,13 @@ azshow-title-cut = Der Titel wurde auf { $count } Zeichen gekürzt.
 azshow-title-blank = Ein Titel darf nicht leer sein: Die Präsentation behält ihren Titel.
 azshow-too-many-slides = Eine Präsentation umfasst höchstens { $count } Folien.
 azshow-open-file = Eine Datei öffnen...
-azshow-importing = { $name } wird geöffnet...
+azshow-importing = { $path } wird geöffnet...
 azshow-imported = { $name } geöffnet
 azshow-imported-missing = { $count ->
     [one] { $name } geöffnet: { $count } Bild fehlt in der Datei und wird als Platzhalter gezeigt.
    *[other] { $name } geöffnet: { $count } Bilder fehlen in der Datei und werden als Platzhalter gezeigt.
  }
 azshow-import-failed = Die Datei konnte nicht geöffnet werden: { $why }
-azshow-slides-cut = Die Datei hat mehr Folien, als hineinpassen: die ersten { $max } wurden geöffnet, { $count } blieben weg.
-azshow-show-files = AzShow-, PowerPoint- und OpenDocument-Präsentationen
+azshow-show-files = AzShow-Präsentationen
 azshow-export-deck-about = Speichert eine Kopie der Präsentation als .show-Datei in show/exports/: eine Datei, die ein anderes AzShow samt Bildern öffnet.
 azshow-save-copy = Kopie als .show speichern
-azshow-where = Folie { $n } von { $count }
-azshow-search-name = In den Folien suchen
-azshow-deck-title = Titel der Präsentation
-azshow-pptx-rewritten = Die PowerPoint-Datei wird aus der Präsentation neu geschrieben. Was diese App nicht zeigt (Folienmaster, Animationen, Diagramme), ist nicht in der neuen Datei.

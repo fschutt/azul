@@ -8,7 +8,7 @@
 //! A command the window cannot do now (nothing to undo, nothing copied to paste) is dimmed, and its
 //! name says why ("Paste: nothing was copied"), as the ribbon's greyed buttons do; the window's own
 //! words for the reason are [`actions::why_not`]'s. The rest is the ribbon's: a button runs the
-//! same [`Action`] its ribbon twin runs, Search gives the bar the keyboard.
+//! same [`Action`] its ribbon twin runs, Search opens the command line with a `?` in it.
 
 use azul::{
     prelude::*,
@@ -149,7 +149,7 @@ pub(crate) fn buttons(s: &DriveState) -> Vec<SidebarQuickAction> {
         .collect()
 }
 
-/// A button was pressed: Search gives the bar the keyboard, the others run the
+/// A button was pressed: Search opens the command line with a `?` in it, the others run the
 /// command the ribbon runs (a command that cannot run now is not run: the widget sends no report
 /// for a dimmed button, and a report that raced a change of the window is dropped here).
 pub(crate) fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, tag: usize) {

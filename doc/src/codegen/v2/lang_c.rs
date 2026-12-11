@@ -214,12 +214,6 @@ impl LanguageGenerator for CGenerator {
         builder.line("#endif");
         builder.blank();
 
-        // `restrict` was a macro for the declarations above only (see generate_preamble)
-        builder.line("#ifdef AZ_RESTRICT_MACRO_DEFINED");
-        builder.line("#    undef restrict");
-        builder.line("#endif");
-        builder.blank();
-
         // Close include guards
         builder.line("#endif /* AZUL_H */");
 
@@ -347,18 +341,18 @@ impl CGenerator {
     /// Generate the compatibility preamble with all necessary macros
     /// for cross-platform and cross-compiler support
     fn generate_preamble(&self, builder: &mut CodeBuilder) {
-        // C89 restrict keyword portability. The macro `restrict` lives only inside this header
-        // (it is undefined again at the end): the Windows SDK spells `__declspec(restrict)` and
-        // stops at `__declspec(__restrict)` in every header that a program includes after
-        // azul.h, <string> and <stdlib.h> among them. The reflection macros expand in the
-        // program, after that point, so they use AZ_RESTRICT.
-        builder.line("/* C89 port for \"restrict\" keyword from C99: a macro only up to the end of this header */");
-        builder.line("#if __STDC__ != 1 || !defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L");
-        builder.line("#    define AZ_RESTRICT __restrict");
+        // C89 restrict keyword portability
+        builder.line("/* C89 port for \"restrict\" keyword from C99 */");
+        builder.line("#if __STDC__ != 1");
         builder.line("#    define restrict __restrict");
-        builder.line("#    define AZ_RESTRICT_MACRO_DEFINED 1");
         builder.line("#else");
-        builder.line("#    define AZ_RESTRICT restrict");
+        builder.line("#    ifndef __STDC_VERSION__");
+        builder.line("#        define restrict __restrict");
+        builder.line("#    else");
+        builder.line("#        if __STDC_VERSION__ < 199901L");
+        builder.line("#            define restrict __restrict");
+        builder.line("#        endif");
+        builder.line("#    endif");
         builder.line("#endif");
         builder.blank();
 
@@ -1954,7 +1948,7 @@ impl CGenerator {
              structName##Ref; \\",
         );
         builder.line(
-            "    typedef struct { structName* AZ_RESTRICT ptr; AzRefCount sharing_info; } \
+            "    typedef struct { structName* restrict ptr; AzRefCount sharing_info; } \
              structName##RefMut; \\",
         );
         builder.line("    \\");
@@ -1977,8 +1971,8 @@ impl CGenerator {
         builder.line("    \\");
         builder.line("    /* if downcastRef returns true, the downcast worked */ \\");
         builder.line(
-            "    bool structName##_downcastRef(AzRefAny* AZ_RESTRICT refany, structName##Ref * \
-             AZ_RESTRICT result) { \\",
+            "    bool structName##_downcastRef(AzRefAny* restrict refany, structName##Ref * \
+             restrict result) { \\",
         );
         builder.line(
             "        if (!AzRefAny_isType(refany, structName##_RttiTypeId)) { return false; } \
@@ -1999,8 +1993,8 @@ impl CGenerator {
         builder.line("    \\");
         builder.line("    /* if downcastRefMut returns true, the mutable downcast worked */ \\");
         builder.line(
-            "    bool structName##_downcastMut(AzRefAny* AZ_RESTRICT refany, structName##RefMut * \
-             AZ_RESTRICT result) { \\",
+            "    bool structName##_downcastMut(AzRefAny* restrict refany, structName##RefMut * \
+             restrict result) { \\",
         );
         builder.line(
             "        if (!AzRefAny_isType(refany, structName##_RttiTypeId)) { return false; } \
@@ -2009,7 +2003,7 @@ impl CGenerator {
         builder.line("            if (!AzRefCount_canBeSharedMut(&refany->sharing_info)) { return false; }  else {\\");
         builder.line("                AzRefCount_increaseRefmut(&refany->sharing_info); \\");
         builder.line(
-            "                result->ptr = (structName* AZ_RESTRICT)(AzRefAny_getDataPtr(refany)); \\",
+            "                result->ptr = (structName* restrict)(AzRefAny_getDataPtr(refany)); \\",
         );
         builder.line("                return true; \\");
         builder.line("            } \\");
@@ -2023,7 +2017,7 @@ impl CGenerator {
         builder.line(
             "    /* borrow-count decrease is skipped and only the _create clone is released */ \\",
         );
-        builder.line("    void structName##Ref_delete(structName##Ref* AZ_RESTRICT value) { \\");
+        builder.line("    void structName##Ref_delete(structName##Ref* restrict value) { \\");
         builder.line(
             "        if (value->ptr != 0) { AzRefCount_decreaseRef(&value->sharing_info); } \\",
         );
@@ -2035,7 +2029,7 @@ impl CGenerator {
         builder.line(
             "    /* safe to call after a FAILED downcast (see structNameRef_delete above) */ \\",
         );
-        builder.line("    void structName##RefMut_delete(structName##RefMut* AZ_RESTRICT value) { \\");
+        builder.line("    void structName##RefMut_delete(structName##RefMut* restrict value) { \\");
         builder.line(
             "        if (value->ptr != 0) { AzRefCount_decreaseRefmut(&value->sharing_info); } \\",
         );
@@ -2046,7 +2040,7 @@ impl CGenerator {
             "    /* releases a structNameRefAny (checks if the RefCount is 0 and calls the \
              destructor) */ \\",
         );
-        builder.line("    bool structName##RefAny_delete(AzRefAny* AZ_RESTRICT refany) { \\");
+        builder.line("    bool structName##RefAny_delete(AzRefAny* restrict refany) { \\");
         builder.line(
             "        if (!AzRefAny_isType(refany, structName##_RttiTypeId)) { return false; } \\",
         );

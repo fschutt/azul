@@ -765,10 +765,9 @@ fn a_head_signed_before_the_restore_cannot_advance_the_pin() {
 }
 
 /// X-DELTA-W1S17A-3, the attack on the way back: a record that arrives late (the device missed it) is
-/// not applied to a chain whose pinned signed head is of the restored timeline (its restore epoch is
-/// the record's or above it): the device already follows the restored timeline there, and the
-/// record's survivors are behind that progress. The other chains of the record are re-anchored, and
-/// the floor is raised either way.
+/// not applied to a chain whose pinned signed head was signed AFTER the record: the device already
+/// follows the restored timeline there, and the record's survivors are behind that progress. The
+/// other chains of the record are re-anchored, and the floor is raised either way.
 #[test]
 fn a_late_record_cannot_reanchor_behind_a_newer_head() {
     let verifier = FakeHeadVerifier::group();
@@ -850,8 +849,7 @@ fn a_late_record_cannot_reanchor_behind_a_newer_head() {
         })
     );
 
-    // The epoch decides, not the stamp: a pinned head of the old epoch signed AT the record's stamp
-    // is of the lost timeline.
+    // The comparison is strict: a pinned head signed AT the record's stamp is not after it.
     let mut level = device();
     assert_eq!(
         level.offer(group_head_in(team_log(1), 12, 0, 0, 500), &verifier),
@@ -873,57 +871,4 @@ fn a_late_record_cannot_reanchor_behind_a_newer_head() {
     let (_, done) = reanchor(&mut empty, &rec, &strict).expect("the map key");
     assert!(done.kept.is_empty());
     assert_eq!(done.moved.len(), 1);
-}
-
-/// Stamps are whole seconds, so the leader can sign a head of the restored timeline in the second of
-/// the record. That head is of the restored timeline all the same: a late record keeps it. A head of
-/// the lost timeline with a later stamp than the record is not: the record takes it back.
-#[test]
-fn a_late_record_is_judged_by_the_restore_epoch_and_not_by_the_stamp() {
-    let verifier = FakeHeadVerifier::group();
-    let restore_verifier = FakeRestoreVerifier;
-    let strict = StrictTrust::new(&restore_verifier);
-
-    // A head of epoch 1 signed in the very second of the record (500): kept.
-    let mut same_second = device();
-    assert_eq!(
-        same_second.offer(group_head_in(team_log(1), 12, 0, 1, 500), &verifier),
-        PinVerdict::Advanced
-    );
-    let rec = map_signed_at(1, 500, vec![head_at(team_log(1), 6, 0)]);
-    let (_, done) = reanchor(&mut same_second, &rec, &strict).expect("the map key");
-    assert_eq!(
-        done.kept,
-        vec![Kept {
-            chain: team_log(1),
-            pinned: head_at(team_log(1), 12, 0),
-            listed: head_at(team_log(1), 6, 0)
-        }]
-    );
-    assert_eq!(same_second.seq(&team_log(1)), Some(seq(12)));
-
-    // A head of epoch 0 with a stamp after the record (600): it is of the lost timeline, so the
-    // record moves the pin back to the survivor.
-    let mut lost = device();
-    assert_eq!(
-        lost.offer(group_head_in(team_log(1), 12, 0, 0, 600), &verifier),
-        PinVerdict::Advanced
-    );
-    let rec = map_signed_at(1, 500, vec![head_at(team_log(1), 6, 0)]);
-    let (_, done) = reanchor(&mut lost, &rec, &strict).expect("the map key");
-    assert!(done.kept.is_empty());
-    assert_eq!(done.moved.len(), 1);
-    assert_eq!(lost.seq(&team_log(1)), Some(seq(6)));
-
-    // A head of a LATER epoch than the record (the device met epoch 2 before the record of epoch 1)
-    // is of the restored timeline too: kept.
-    let mut later = device();
-    assert_eq!(
-        later.offer(group_head_in(team_log(1), 12, 0, 2, 100), &verifier),
-        PinVerdict::Advanced
-    );
-    let rec = map_signed_at(1, 500, vec![head_at(team_log(1), 6, 0)]);
-    let (_, done) = reanchor(&mut later, &rec, &strict).expect("the map key");
-    assert_eq!(done.kept.len(), 1);
-    assert_eq!(later.seq(&team_log(1)), Some(seq(12)));
 }

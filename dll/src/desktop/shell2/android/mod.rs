@@ -117,9 +117,6 @@ pub struct AndroidWindow {
     /// The activity was told that this window posted its first picture (`AzulActivity.firstFramePresented`: the system's starting
     /// window may go, Android 12+). Once.
     first_frame_signalled: bool,
-    /// What the window knows of its insets, the insets its latest layout was made with, and whether the activity was told that its first
-    /// picture lacked the final ones (`android_core::first_picture`: the starting window stays a little longer for the picture that has them).
-    first_picture: crate::desktop::shell2::android_core::first_picture::FirstPicture,
     /// `false` once `MainEvent::Destroy` arrives; breaks the outer loop.
     pub is_open: bool,
     /// Thread-safe bridge shared with the Java UI thread (`bridge::UiBridge`) for queued IME,
@@ -300,7 +297,6 @@ impl AndroidWindow {
             frame_clock: std::time::Instant::now(),
             raster_since_post_us: 0,
             first_frame_signalled: false,
-            first_picture: crate::desktop::shell2::android_core::first_picture::FirstPicture::default(),
             app_phase: crate::desktop::shell2::android_core::lifecycle::AppPhase::default(),
             is_open: true,
             icon_provider,
@@ -450,44 +446,11 @@ impl AndroidWindow {
     /// The first picture of this window was posted, by the CPU path or the GPU path: the activity may let the system's starting
     /// window go. Once per window.
     pub(super) fn first_frame_posted(&mut self) {
-        // A first picture that lacked the final insets was announced already: the picture that has them lets the starting window go.
-        self.settle_first_picture();
         if self.first_frame_signalled {
             return;
         }
         self.first_frame_signalled = true;
-        // Told BEFORE the picture, in the order the activity's UI thread runs them: its hold sees the missing insets with the picture.
-        if self.first_picture.first_posted(self.picture_is_final()) == crate::desktop::shell2::android_core::first_picture::Tell::InsetsMissing {
-            log_info!(
-                LogCategory::Window,
-                "[Android] the first picture was laid out without the window's final insets: the starting window stays for them"
-            );
-            tell_activity("insetsMissing");
-        }
         signal_first_frame();
-    }
-
-    /// Whether the picture of the latest layout has the window's final insets: a dispatch of them has reached the engine, the app's request
-    /// of the system bars is in them, and the layout was made with the insets and the features the window has now.
-    fn picture_is_final(&self) -> bool {
-        let wanted = self.common.current_window_state().flags.system_bars;
-        self.first_picture
-            .picture_is_final(wanted.status as i32 != 0, wanted.navigation as i32 != 0, wanted.draw_into_cutout)
-    }
-
-    /// The activity was told that the first picture lacked the final insets: when the picture on the screen is the one of a layout that
-    /// had them, it is told that the starting window may go. Called after every posted picture and at the end of a turn of the loop.
-    fn settle_first_picture(&mut self) {
-        if !self.first_picture.is_waiting() {
-            return;
-        }
-        if self.first_picture.later(self.picture_is_final()) == crate::desktop::shell2::android_core::first_picture::Tell::InsetsFinal {
-            log_info!(
-                LogCategory::Window,
-                "[Android] a picture with the window's final insets is posted: the starting window may go"
-            );
-            tell_activity("insetsFinal");
-        }
     }
 
     pub fn regenerate_layout_inner(
@@ -564,8 +527,6 @@ impl AndroidWindow {
 
         self.common
             .clear_regeneration_unless_reraised(regen_epoch_seen);
-        // The insets and the features this layout was made with (the first picture waits for a layout that has the final ones).
-        self.first_picture.layout_made();
         Ok(result)
     }
 }
@@ -781,8 +742,6 @@ pub fn android_main(app: AndroidApp) {
                     "[Android] android_main called without INITIAL_OPTIONS set — did azul_run() \
                      run first?",
                 );
-                publish_jni_context(&app);
-                tell_activity("firstPictureFailed");
                 return;
             }
         }
@@ -790,10 +749,6 @@ pub fn android_main(app: AndroidApp) {
 
     // The startup timeline (`AZ_STARTUP=1`): the native thread has what `run()` stashed.
     app_shared.startup().mark("android:android_main_entered");
-    // The activity hears at once that the engine runs and will post a picture: its hold of the window's first draw lasts as long as the
-    // engine is at work on it (`AzulActivity.ENGINE_HOLD_MS`), not the few seconds it allows an engine that says nothing.
-    publish_jni_context(&app);
-    tell_activity("engineStarted");
 
     // The phone's own language, before the window takes its style: the style `App::create` made of
     // the platform defaults says en-US for every phone, and a German phone showed English.
@@ -832,7 +787,6 @@ pub fn android_main(app: AndroidApp) {
                 "[Android] AndroidWindow::new failed: {:?}",
                 e
             );
-            tell_activity("firstPictureFailed");
             return;
         }
     };
@@ -1011,10 +965,6 @@ pub fn android_main(app: AndroidApp) {
                             "[Android] regenerate_layout failed: {}",
                             e
                         );
-                        // No first picture comes of a layout that fails: the window must not wait for it (told once).
-                        if window.first_picture.failed(window.first_frame_signalled) {
-                            tell_activity("firstPictureFailed");
-                        }
                     }
                 }
             }
@@ -1044,11 +994,6 @@ pub fn android_main(app: AndroidApp) {
             }
             // Where this frame put the `<webview>`s.
             let _ = crate::desktop::shell2::common::webview::sync(&mut window);
-        }
-        // A layout with the window's final insets was made and presented, or its picture needed no new post: the starting window that
-        // was kept for them may go (the GPU path tells it when its frame is presented, `first_frame_posted`).
-        if window.backend != RenderBackend::Gpu {
-            window.settle_first_picture();
         }
         // The GPU path presents when WebRender has built a frame (it wakes this loop) or the system asked for the content again.
         window.gpu_present();
@@ -1493,8 +1438,6 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
 fn apply_insets(window: &mut AndroidWindow, px: [i32; 5]) {
     use azul_css::props::basic::pixel::{OptionPixelValue, PixelValue};
 
-    // A dispatch of the window's insets has reached the engine (the first layout that has it has the window's insets).
-    window.first_picture.insets_arrived(px);
     // Frame DPI factor used by layout and the pixmap.
     let scale = azul_layout::window::present_geometry::frame_dpi_factor(
         window.common.current_window_state().size.dpi,
@@ -1567,8 +1510,6 @@ fn apply_display_features(window: &mut AndroidWindow, flat: &[i32]) {
         geom::{LogicalPosition, LogicalRect, LogicalSize},
     };
 
-    // What the bars of the latest dispatch say (whether the app's request of them is in the insets).
-    window.first_picture.features_arrived(flat);
     let Some(px) = decode(flat) else {
         log_debug!(
             LogCategory::Window,
@@ -2564,13 +2505,6 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             _ => {}
         }
 
-        // A finger is a pointer of its own: its key and where it is, taken before the touch state is rebuilt from the event.
-        let fingers: Vec<(u64, LogicalPosition)> = update
-            .touch_points
-            .iter()
-            .map(|tp| (azul_core::window::touch_point_key(tp.seat_id, tp.id), tp.position))
-            .collect();
-        let finger_gone = matches!(update.action, MotionAction::Up | MotionAction::Cancel);
         let hit_pos = {
             let ms = window.common.mouse_state_mut();
             // Record active pointer device ID for `get_pointer_device_id()`.
@@ -2655,14 +2589,6 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 }
             }
         }
-        // The node under each finger, for ITS touch events (`TouchStart` / `TouchMove` / `TouchEnd`), also where the mouse's hit test
-        // was just taken away: the lift of a pan is a cancelled mouse gesture (no click), and its end must still find the node the
-        // finger was on (a pull of the tab panel never heard its end, and stayed pulled on the screen).
-        if !finger_gone {
-            for (key, position) in &fingers {
-                window.update_touch_hit_test_at(*key, *position);
-            }
-        }
 
         // One-finger pan -> scroll (`ScrollInputDevice::Touchscreen`, `TrackpadContinuous`/`TrackpadEnd`);
         // runs after `update_hit_test_at` and before `process_window_events`.
@@ -2740,16 +2666,6 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 let ended = source == ScrollInputSource::TrackpadEnd;
                 if ended || dx.abs() > 0.01 || dy.abs() > 0.01 {
                     let now = Instant::from(std::time::Instant::now());
-                    // The node a pan ENDS on is found by the finger's own hit test: the mouse's was taken away where the pan
-                    // lifts (a cancelled mouse gesture), so the end of the gesture reached no node and the next pan began
-                    // into a gesture that never ended (QA: a real swipe up scrolled the page, the swipe down after it did not).
-                    let input = if ended {
-                        fingers
-                            .first()
-                            .map_or(InputPointId::Mouse, |(key, _)| InputPointId::Touch(*key))
-                    } else {
-                        InputPointId::Mouse
-                    };
                     if let Some(lw) = window.common.layout_window.as_mut() {
                         let _ = lw.scroll_manager.record_scroll_from_hit_test(
                             dx,
@@ -2757,7 +2673,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                             source,
                             ScrollInputDevice::Touchscreen,
                             &lw.hover_manager,
-                            &input,
+                            &InputPointId::Mouse,
                             now,
                         );
                     }
@@ -2784,11 +2700,6 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 );
             }
             r = r.max(window.process_window_events(0));
-        }
-        // The fingers that left the screen: their ends have been delivered, their hit tests are done with.
-        if finger_gone {
-            let keys: Vec<u64> = fingers.iter().map(|(key, _)| *key).collect();
-            window.forget_touch_hit_tests(&keys);
         }
         log_debug!(
             LogCategory::Input,
@@ -3517,47 +3428,6 @@ fn signal_first_frame() {
 /// Without `jni` there is no activity to tell.
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 fn signal_first_frame() {}
-
-/// Tells `AzulActivity` a word about the window's first picture through one of its static methods of the signature `(Activity)V`:
-/// `engineStarted` (the engine's thread runs: the hold of the first draw lasts longer), `firstPictureFailed` (the first picture will not
-/// come: the window must not wait), `insetsMissing` (the first picture was laid out without the window's final insets: the starting window
-/// stays for them, bounded) and `insetsFinal` (a picture that has them is posted: it may go). An activity without the method (an older Java
-/// side) holds the starting window as it always did.
-#[cfg(all(target_os = "android", feature = "jni"))]
-fn tell_activity(method: &str) {
-    use jni::{objects::JValue, JavaVM};
-
-    let vm_ptr = java_vm_ptr();
-    let activity_ptr = activity_ptr();
-    if vm_ptr.is_null() || activity_ptr.is_null() {
-        return;
-    }
-    let result = (|| -> Result<(), String> {
-        let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }
-            .map_err(|e| format!("JavaVM::from_raw: {e:?}"))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| format!("attach_current_thread: {e:?}"))?;
-        let _frame = crate::desktop::extra::LocalFrame::push(&env, crate::desktop::extra::LocalFrame::DEFAULT_CAPACITY);
-        let activity =
-            unsafe { jni::objects::JObject::from_raw(activity_ptr as jni::sys::jobject) };
-        let class = crate::desktop::extra::find_app_class(&mut env, &activity, "com/azul/app/AzulActivity")
-            .ok_or_else(|| "AzulActivity not in this APK".to_string())?;
-        env.call_static_method(&class, method, "(Landroid/app/Activity;)V", &[JValue::Object(&activity)])
-            .map(|_| ())
-            .map_err(|e| {
-                let _ = env.exception_clear();
-                format!("call {method}: {e:?}")
-            })
-    })();
-    if let Err(e) = result {
-        log_warn!(LogCategory::Window, "[Android] the activity could not be told `{method}`: {e}");
-    }
-}
-
-/// Without `jni` there is no activity to tell.
-#[cfg(all(target_os = "android", not(feature = "jni")))]
-fn tell_activity(_method: &str) {}
 
 /// Shows or hides Android's floating Cut/Copy/Paste toolbar
 /// (`NativeTextBridge.startSelectionToolbar` / `stopSelectionToolbar`) on selection transitions

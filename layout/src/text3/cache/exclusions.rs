@@ -215,7 +215,8 @@ fn conic_spans(
             .map(|(at_top, at_bottom)| at_top.min(at_bottom)),
     };
     half.filter(|h| h.is_finite())
-        .map_or_default(|h| vec![(center.x - h, center.x + h)])
+        .map(|h| vec![(center.x - h, center.x + h)])
+        .unwrap_or_default()
 }
 
 /// The closed rings of a flattened `path()`: one per subpath, its vertices in
@@ -342,7 +343,7 @@ fn scanline_spans_of_edges(edges: &[(Point, Point)], y: f32, fill_rule: FillRule
     let mut spans = Vec::new();
     match fill_rule {
         FillRule::EvenOdd => {
-            for pair in crossings.as_chunks::<2>().0 {
+            for pair in crossings.chunks_exact(2) {
                 if pair[1].0 - pair[0].0 > MIN_SPAN_WIDTH {
                     spans.push((pair[0].0, pair[1].0));
                 }
@@ -694,7 +695,7 @@ mod audit_a8_tests {
         let mut spans = Vec::new();
         match fill_rule {
             FillRule::EvenOdd => {
-                for pair in crossings.as_chunks::<2>().0 {
+                for pair in crossings.chunks_exact(2) {
                     if pair[1].0 - pair[0].0 > MIN_SPAN_WIDTH {
                         spans.push((pair[0].0, pair[1].0));
                     }

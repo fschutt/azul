@@ -47,9 +47,6 @@
       "frame_each": true
     },
     {
-      "op": "has_system_natural_scroll"
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "has_system_natural_scroll"

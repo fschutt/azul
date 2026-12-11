@@ -15,7 +15,7 @@ fn texts(dom: &Dom, out: &mut Vec<String>) {
 }
 
 fn state_with(cells: Vec<CellView>) -> AppState {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut s = AppState::new(PathBuf::from("data"));
     s.cache = std::sync::Arc::new(crate::ViewCache::of(Snapshot {
         cells,
@@ -51,7 +51,6 @@ fn the_pane_offers_every_type_of_the_chart_widget_once_and_starts_on_columns() {
 
 #[test]
 fn with_nothing_to_draw_the_pane_says_so_and_still_shows_the_disabled_insert_with_its_reason() {
-    let _words = crate::l10n::in_english();
     let s = state_with(Vec::new());
     let mut said = Vec::new();
     texts(&content(&s, &RefAny::new(())), &mut said);
@@ -62,7 +61,6 @@ fn with_nothing_to_draw_the_pane_says_so_and_still_shows_the_disabled_insert_wit
 
 #[test]
 fn with_numbers_selected_the_pane_draws_a_preview_and_not_the_missing_range_sentence() {
-    let _words = crate::l10n::in_english();
     let mut s = state_with(vec![number(1, 1, "1"), number(2, 1, "2"), number(3, 1, "3")]);
     s.view.ranges = azul::vec::CellGridRangeVec::from_vec(vec![crate::to_range(crate::engine::CellArea::spanning(0, 1, 1, 3, 1))]);
     let dom = content(&s, &RefAny::new(()));
@@ -70,18 +68,4 @@ fn with_numbers_selected_the_pane_draws_a_preview_and_not_the_missing_range_sent
     texts(&dom, &mut said);
     assert!(!said.iter().any(|t| t.starts_with("Select a range with numbers")), "{said:?}");
     assert!(said.iter().any(|t| t.starts_with("Data: A1 - A3")), "{said:?}");
-}
-
-#[test]
-fn a_phones_preview_takes_the_width_beside_the_rail_and_a_desktops_keeps_its_size() {
-    let _words = crate::l10n::in_english();
-    let mut s = state_with(Vec::new());
-    assert_eq!(preview_size(&s), (PREVIEW_WIDTH, PREVIEW_HEIGHT), "a desktop");
-    s.phone = true;
-    s.window = (383.0, 915.0);
-    assert_eq!(preview_size(&s), (367.0, 220.0), "the width less the pane's padding, at the proportions of a wide chart");
-    s.window = (100.0, 915.0);
-    assert_eq!(preview_size(&s).0, 240.0, "never narrower than a chart can be read");
-    s.window = (3000.0, 915.0);
-    assert_eq!(preview_size(&s).0, 520.0, "never wider than the pane is worth");
 }

@@ -300,8 +300,7 @@
   background: var(--azs-accent-soft);
 }
 .azs-result a:focus {
-  outline: 2px solid var(--azs-accent);
-  outline-offset: -2px;
+  box-shadow: inset 3px 0 0 var(--azs-accent);
 }
 
 /* Compact-by-default. The expanded block (signature + snippet) only

@@ -86,7 +86,7 @@ fn rendered(style: &str) -> Vec<u8> {
 /// How many pixels the text darkened (any channel under 240).
 fn inked(pixels: &[u8]) -> usize {
     pixels
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .filter(|p| p[0] < 240 || p[1] < 240 || p[2] < 240)
         .count()
 }
@@ -98,7 +98,7 @@ fn text_inside_an_opacity_group_is_never_darker_than_its_colour_at_that_opacity(
     // #333333 at 50% over white is #999999 (153): no pixel of the frame can be
     // darker than that, whatever the glyph coverage (2 for rounding).
     let darkest = pixels
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .map(|p| p[0].min(p[1]).min(p[2]))
         .min()
         .expect("the frame has pixels");
@@ -116,7 +116,7 @@ fn text_inside_an_opacity_group_has_no_subpixel_colour_fringes() {
     // Grey text on white: every pixel stays grey. LCD stripes over a
     // transparent backdrop leave red and blue fringes.
     let fringe = pixels
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .map(|p| (i16::from(p[0]) - i16::from(p[2])).abs())
         .max()
         .expect("the frame has pixels");

@@ -73,11 +73,9 @@ mod tests {
 
     #[test]
     fn the_command_line_wins_over_the_file_for_one_run() {
-        let saved = AppSettings {
-            theme: Theme::Flora,
-            mode: ModePref::Dark,
-            ..AppSettings::default()
-        };
+        let mut saved = AppSettings::default();
+        saved.theme = Theme::Flora;
+        saved.mode = ModePref::Dark;
         assert_eq!(effective(&Args::default(), &saved), (Theme::Flora, ModePref::Dark));
         let args = Args {
             theme: Some("flat".to_string()),
@@ -90,10 +88,10 @@ mod tests {
             ..Args::default()
         };
         assert_eq!(effective(&system, &saved), (Theme::Flora, ModePref::System));
-        // A first run: the kit's default theme, following the system.
+        // A first run: flat, following the system.
         assert_eq!(
             effective(&Args::default(), &AppSettings::default()),
-            (Theme::Flora, ModePref::System)
+            (Theme::Flat, ModePref::System)
         );
     }
 
@@ -109,11 +107,9 @@ mod tests {
     #[test]
     fn the_appearance_is_kept_in_the_apps_own_folder() {
         assert_eq!(settings_key(), "aztasks/settings.json");
-        let saved = AppSettings {
-            theme: Theme::Flora,
-            mode: ModePref::Dark,
-            ..AppSettings::default()
-        };
+        let mut saved = AppSettings::default();
+        saved.theme = Theme::Flora;
+        saved.mode = ModePref::Dark;
         assert_eq!(AppSettings::parse(&saved.to_json()).0, saved);
     }
 }

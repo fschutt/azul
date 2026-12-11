@@ -1681,7 +1681,7 @@ impl DropsAfter {
     /// Whether this fetch is one that still gets an answer.
     fn answers(&self) -> bool {
         self.fetches_left
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
     }
 }

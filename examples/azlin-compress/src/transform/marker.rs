@@ -51,8 +51,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use azul_crypto::hash::blake3_256;
-
 /// What entering the analysis of a file came to.
 pub(crate) enum Entered {
     /// The marker is written: the analysis may run, and the marker goes with `Drop`.
@@ -129,20 +127,22 @@ fn held_markers() -> MutexGuard<'static, BTreeMap<PathBuf, u32>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The BLAKE3 of `input` as 64 lowercase hex digits: the name of the record of a content. The
-/// name is the one every marker has had, so a marker an older build left is still found.
-fn content_name(input: &[u8]) -> String {
-    blake3_256(input).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// The marker's file name for the analysis of `input`.
 pub(crate) fn marker_name(input: &[u8]) -> String {
-    format!("{}.{}", content_name(input), Kind::Analysing.suffix())
+    format!(
+        "{}.{}",
+        blake3::hash(input).to_hex(),
+        Kind::Analysing.suffix()
+    )
 }
 
 /// The marker's file name for the decode of `input`.
 pub(crate) fn decoding_marker_name(input: &[u8]) -> String {
-    format!("{}.{}", content_name(input), Kind::Decoding.suffix())
+    format!(
+        "{}.{}",
+        blake3::hash(input).to_hex(),
+        Kind::Decoding.suffix()
+    )
 }
 
 /// Whether a record stamped `modified` still stands at `now`: not older than [`MARKER_TTL`], and

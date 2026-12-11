@@ -1,0 +1,89 @@
+{
+  "_source_hash": "ff60f12c91a25052",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_smooth_scroll_then_focus_caret_blink_fixpoint_ff60f12c",
+  "description": "In one timeline, start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div id=\"top\">top</div>",
+        "    <div id=\"gap\"></div>",
+        "    <div id=\"target\">target</div>",
+        "  </div>",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#scroller { width: 200px; height: 100px; overflow: auto; background: #dddddd; }",
+        "#top { width: 150px; height: 50px; background: green; flex-shrink: 0; }",
+        "#gap { width: 150px; height: 600px; background: yellow; flex-shrink: 0; }",
+        "#target { width: 150px; height: 50px; background: red; flex-shrink: 0; }",
+        "#editor { width: 200px; height: 40px; margin-top: 20px; background: #cceeff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 60
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 530,
+      "repeat": 4
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating",
+        "focus_set",
+        "editing_active"
+      ]
+    }
+  ]
+}

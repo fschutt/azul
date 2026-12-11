@@ -43,7 +43,7 @@ body.ui-landing {
 }
 .ui-hero h1 {
     font-family: var(--font-display);
-    font-size: 40.3px;
+    font-size: 62px;
     font-weight: 500;
     line-height: 1.06;
     letter-spacing: 0.01em;
@@ -131,7 +131,7 @@ body.ui-landing {
     font-family: var(--font-display);
     /* Sized for the half-width intro column (the title no longer spans
        the full container). */
-    font-size: 27.3px;
+    font-size: 42px;
     font-weight: 500;
     line-height: 1.12;
     letter-spacing: 0.015em;
@@ -212,12 +212,6 @@ body.ui-landing {
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) .showcase .shot-light { display: none; }
     :root:not([data-theme="light"]) .showcase .shot-dark { display: block; }
-}
-/* A picture of a product page is one file, so it gets a frame of its own. */
-.feature-image .pf-shot {
-    border: 1px solid var(--fl-code-bd);
-    border-radius: var(--fl-r);
-    box-shadow: var(--fl-shadow-2);
 }
 /* Every screenshot carries its own window frame and its own shadow, baked
    into the PNG. A card behind it double-frames the window and puts a pale
@@ -340,10 +334,19 @@ body.ui-landing {
 }
 .example-code > .copy-btn:hover { opacity: 1; background: rgba(232, 222, 198, 0.2); }
 
-/* ---- The GUI builder: the last section of the page, below the examples ---- */
+/* ---- AzBuilder: the visual builder, right under the hero ----
+   A link in the hero points here; the section is the first thing below
+   the band, before the code examples. */
+.ui-hero-builder {
+    margin-top: 22px;
+    font-family: var(--font-serif);
+    font-size: 16px;
+    line-height: 1.5;
+    max-width: 540px;
+}
 .ui-builder {
     padding: 80px 0;
-    border-top: 1px solid var(--color-border);
+    border-bottom: 1px solid var(--color-border);
 }
 .ui-builder-grid {
     display: grid;
@@ -351,9 +354,17 @@ body.ui-landing {
     gap: 32px 48px;
     align-items: center;
 }
+.ui-builder-kicker {
+    font-family: var(--font-caps);
+    font-variant: all-small-caps;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: var(--color-accent);
+    margin-bottom: 8px;
+}
 .ui-builder h2 {
     font-family: var(--font-display);
-    font-size: 27.3px;
+    font-size: 42px;
     font-weight: 500;
     line-height: 1.12;
     letter-spacing: 0.015em;
@@ -406,16 +417,16 @@ body.ui-landing {
 }
 @media (max-width: 768px) {
     .ui-hero { padding: 104px 0 70px; }
-    .ui-hero h1 { font-size: 27.3px; }
+    .ui-hero h1 { font-size: 42px; }
     .feature-section { padding: 56px 0; }
-    .feature-section h2.feature-title { font-size: 22.1px; }
+    .feature-section h2.feature-title { font-size: 34px; }
     .feature-section .description { font-size: 16px; margin-bottom: 32px; }
     .ui-builder { padding: 56px 0; }
-    .ui-builder h2 { font-size: 22.1px; }
+    .ui-builder h2 { font-size: 34px; }
     .ui-builder .description { font-size: 16px; }
 }
 @media (max-width: 480px) {
-    .ui-hero h1 { font-size: 22.1px; }
-    .feature-section h2.feature-title { font-size: 18.2px; }
-    .ui-builder h2 { font-size: 18.2px; }
+    .ui-hero h1 { font-size: 34px; }
+    .feature-section h2.feature-title { font-size: 28px; }
+    .ui-builder h2 { font-size: 28px; }
 }

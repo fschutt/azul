@@ -1,0 +1,74 @@
+{
+  "_source_hash": "40428353aece5c1d",
+  "_source": "[contract/inspect-move] mount a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute accent are ONE grapheme cluster, 3 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 4} and wait_frame, then call inspect_move_cursor_down on #ed and keep its result, then call move_cursor_down {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_down predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
+  "name": "move_cursor_down_matches_inspect_grapheme_contenteditable_40428353",
+  "description": "Mount a contenteditable div holding a combining-accent grapheme, place the caret at byte 4, inspect then perform move_cursor_down, and check the resulting caret never lands inside the multi-byte cluster.",
+  "pending": "the line asks that get_node_cursor_position EQUALS the cursor inspect_move_cursor_down predicted; no op carries an earlier answer into a later assertion, so only the never-inside-a-cluster half is asserted",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">café ok</div>"
+      ],
+      "css": [
+        "#ed { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 300px; height: 40px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 4
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_down",
+      "target": "#ed"
+    },
+    {
+      "op": "move_cursor_down",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_cursor_position",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "type": "number"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "not_equals": 4
+    },
+    {
+      "op": "assert_response",
+      "path": "result.byte",
+      "not_equals": 5
+    }
+  ]
+}

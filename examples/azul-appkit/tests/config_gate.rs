@@ -19,14 +19,9 @@ use azul_storage::{
 };
 
 fn source(name: &str) -> String {
-    // The config file's code is in azul-appkit-config; the update module's is here.
-    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name);
-    let config = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("azul-appkit-config")
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src")
         .join(name);
-    let path = if here.is_file() { here } else { config };
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 

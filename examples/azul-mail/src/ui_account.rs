@@ -24,26 +24,25 @@
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, DropDownOnChoiceChangeCallbackType,
-        SegmentedOnChangeCallbackType,
+        ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, SegmentedOnChangeCallbackType,
         ShellSettingsLayoutOnCategoryCallbackType, TextInputOnFocusLostCallbackType,
-        TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType, WizardOnEventCallbackType,
+        TextInputOnTextInputCallbackType, WizardOnEventCallbackType,
     },
     prelude::*,
     shells::{ShellSettingsLayout, ShellSettingsSection},
     str::String as AzString,
     widgets::{
-        ButtonType, CheckBoxState, DropDown, OnTextInputReturn, Segmented, SegmentedState, TextArea, TextAreaState,
-        TextInputState, TextInputValid, WizardEvent, WizardEventKind, WizardLayout,
+        ButtonType, CheckBoxState, OnTextInputReturn, Segmented, SegmentedState, TextInputState,
+        TextInputValid, WizardEvent, WizardEventKind, WizardLayout,
     },
 };
 
 use azul_appkit::l10n::{self, t, t_args, Arg};
 
 use crate::{
-    account::{self, Account, AccountForm, Incoming, Secret},
-    azlin, dkim, relay,
-    send::{SendRoute, SendSettings},
+    account::{self, Account, AccountForm, Secret},
+    azlin, dkim,
+    send::SendSettings,
     sending::SendingForm,
     ids, ui_backstage, with_app, IoJob, MailApp,
 };
@@ -65,24 +64,7 @@ pub(crate) const SETTINGS_CATEGORIES: [&str; 4] = [
     "azmail-acct-category-other",
 ];
 /// The account kinds of the wizard's first page.
-pub(crate) const KINDS: [&str; 4] = [
-    "azmail-acct-kind-imap",
-    "azmail-acct-kind-pop3",
-    "azmail-acct-kind-jmap",
-    "azmail-acct-kind-azlin",
-];
-
-/// The segment of `KINDS` the form shows.
-fn kind_index(form: &AccountForm) -> usize {
-    if form.azlin {
-        return 3;
-    }
-    match form.incoming {
-        Incoming::Imap => 0,
-        Incoming::Pop3 => 1,
-        Incoming::Jmap => 2,
-    }
-}
+pub(crate) const KINDS: [&str; 2] = ["azmail-acct-kind-imap", "azmail-acct-kind-azlin"];
 /// What an Azlin account is, on the wizard's pages.
 const AZLIN_NOTE: &str = "azmail-acct-azlin-note";
 /// How an Azlin account's mail leaves (Azlin itself never sends mail).
@@ -139,10 +121,6 @@ pub(crate) struct AccountEditor {
     azlin_marker_sent: bool,
     /// The Azlin Bridge's settings ("Other programs"), read when Account Settings opened.
     pub(crate) bridge: crate::ui_bridge::BridgeView,
-    /// The address discovery was last started for (once per address).
-    discovery_asked: String,
-    /// The person chose the account type: what discovery finds then leaves it alone.
-    kind_chosen: bool,
 }
 
 impl AccountEditor {
@@ -168,8 +146,6 @@ impl AccountEditor {
             azlin_code_saved: false,
             azlin_marker_sent: false,
             bridge: crate::ui_bridge::BridgeView::default(),
-            discovery_asked: String::new(),
-            kind_chosen: false,
         }
     }
 
@@ -221,33 +197,9 @@ impl AccountEditor {
         }
     }
 
-    /// The key typed for the relay service, trimmed: `None` when the route is no relay or the field is empty.
-    pub(crate) fn relay_key_typed(&self) -> Option<Secret> {
-        let typed = self.sending.relay_key.trim();
-        (self.sending.relay && !typed.is_empty()).then(|| Secret::new(typed.to_string()))
-    }
-
-    /// The relay route is chosen, no key is typed, and none is saved for this service: a saved route of the same
-    /// service has its key in the keyring (an empty field keeps it).
-    fn relay_key_missing(&self) -> bool {
-        if !self.sending.relay || self.relay_key_typed().is_some() {
-            return false;
-        }
-        let kept = match &self.settings.route {
-            SendRoute::Relay { preset, .. } => {
-                self.editing && self.sending.relay_service().is_some_and(|p| p.id == preset)
-            }
-            _ => false,
-        };
-        !kept
-    }
-
     /// The sending settings the form describes: the route and STARTTLS, then DKIM.
     fn sending_settings(&self) -> Result<SendSettings, String> {
         let applied = self.sending.apply(&self.settings)?;
-        if self.relay_key_missing() {
-            return Err(t("azmail-relay-enter-key"));
-        }
         // Submission signs in to the outgoing server of the Servers page: never unencrypted
         // to another computer.
         if let Ok(account) = self.form.to_account() {
@@ -304,7 +256,7 @@ pub(crate) fn open_wizard(s: &mut MailApp, prefill: Option<AccountForm>) {
     let mut form = prefill.unwrap_or_default();
     // An Azlin account's empty token server field stands for the one this run was told.
     form.token_default = s.endpoints.token_url.clone().unwrap_or_default();
-    let mut editor = AccountEditor::create(form, false, crate::sending::start_settings());
+    let mut editor = AccountEditor::create(form, false, SendSettings::default());
     editor.return_to = s.backstage.map(|_| ui_backstage::PAGE_INFO);
     s.editor = Some(editor);
     s.backstage = Some(ui_backstage::PAGE_ADD_ACCOUNT);
@@ -361,15 +313,6 @@ pub(crate) fn account_saved(
         .map(|pair| pair.private_pem);
     if let Some(key) = new_dkim_key {
         crate::remember_dkim_key(s, info, &account.id, key);
-    }
-    // The key of a relay service typed in the editor: into the keyring and memory.
-    let new_relay_key = s.editor.as_mut().and_then(|e| {
-        let typed = e.relay_key_typed();
-        e.sending.relay_key.clear();
-        typed
-    });
-    if let Some(key) = new_relay_key {
-        crate::remember_relay_key(s, info, &account.id, key);
     }
     let index = match s.accounts.iter().position(|a| a.id == account.id) {
         Some(i) => {
@@ -447,9 +390,6 @@ fn form_error(e: &account::FormError) -> String {
     match e {
         account::FormError::BadEmail => t("azmail-form-bad-email"),
         account::FormError::NoImapHost => t("azmail-form-no-imap-host"),
-        account::FormError::NoIncomingHost(name) => {
-            t_args("azmail-form-no-incoming-host", &[("protocol", Arg::from(*name))])
-        }
         account::FormError::BadPort { field, value } => t_args(
             "azmail-form-bad-port",
             &[("field", Arg::from(*field)), ("value", Arg::from(value.as_str()))],
@@ -486,7 +426,6 @@ fn save(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
             editor.error = error;
         }
         Ok((account, settings, editing)) => {
-            let settings = crate::sending::settings_for(account.is_azlin(), settings);
             editor.error.clear();
             editor.saving = true;
             crate::spawn_io(
@@ -608,15 +547,11 @@ enum Field {
     Username,
     ImapHost,
     ImapPort,
-    JmapUrl,
     Folder,
     SendHost,
     SendPort,
     DkimDomain,
     DkimSelector,
-    RelayRegion,
-    RelayLogin,
-    RelayKey,
     TokenUrl,
     DriveId,
 }
@@ -626,7 +561,6 @@ enum Field {
 enum Flag {
     Plain,
     Xoauth2,
-    Pop3Delete,
     StartTls,
     Dkim,
 }
@@ -728,7 +662,7 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         page.add_child(label("azmail-acct-type"));
         page.add_child(
             Segmented::create(strings(&KINDS))
-                .with_selected_index(kind_index(f))
+                .with_selected_index(usize::from(f.azlin))
                 .with_on_change(app.clone(), on_kind as SegmentedOnChangeCallbackType)
                 .dom()
                 .with_id(ids::ACCT_KIND),
@@ -737,11 +671,7 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     let intro = if f.azlin {
         AZLIN_NOTE
     } else {
-        match f.incoming {
-            Incoming::Imap => "azmail-acct-imap-note",
-            Incoming::Pop3 => "azmail-acct-pop3-note",
-            Incoming::Jmap => "azmail-acct-jmap-note",
-        }
+        "azmail-acct-imap-note"
     };
     let page = page
         .with_child(note(intro))
@@ -905,34 +835,13 @@ fn server_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
     let default_folder = account::account_id(&f.email)
         .map(|id| account::account_dir(&s.root, &id).path().display().to_string())
         .unwrap_or_default();
-    let server_label = match f.incoming {
-        Incoming::Imap => "azmail-acct-imap-server",
-        Incoming::Pop3 => "azmail-acct-pop3-server",
-        Incoming::Jmap => "azmail-acct-jmap-server",
-    };
-    let mut page = Dom::create_div()
+    Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
-        .with_child(label(server_label))
+        .with_child(label("azmail-acct-imap-server"))
         .with_child(pair(
             input(app, TextInput::create(), Field::ImapHost, &f.imap_host, &d.imap_host, ids::ACCT_IMAP_HOST),
             input(app, TextInput::create(), Field::ImapPort, &f.imap_port, &d.imap_port, ids::ACCT_IMAP_PORT),
-        ));
-    if f.incoming == Incoming::Jmap {
-        page.add_child(label("azmail-acct-jmap-url"));
-        page.add_child(input(
-            app,
-            TextInput::create(),
-            Field::JmapUrl,
-            &f.jmap_url,
-            "azmail-acct-jmap-url-example",
-            ids::ACCT_JMAP_URL,
-        ));
-    }
-    if f.incoming == Incoming::Pop3 {
-        page.add_child(check(app, f.pop3_delete, Flag::Pop3Delete, "azmail-acct-pop3-delete"));
-        page.add_child(note("azmail-acct-pop3-delete-note"));
-    }
-    page
+        ))
         .with_child(label("azmail-acct-user-name"))
         .with_child(input(
             app,
@@ -1017,130 +926,16 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
             ],
         );
         page.add_child(note(&text));
-    } else if sending.relay {
-        page.add_child(relay_fields(editor, app));
     } else {
         page.add_child(note("azmail-acct-direct-note"));
     }
-    // A relay's protection is the service's own (implicit TLS or STARTTLS, always on).
-    if !sending.relay {
-        page.add_child(check(
-            app,
-            sending.starttls,
-            Flag::StartTls,
-            "azmail-acct-starttls",
-        ));
-    }
-    page.with_child(signature_field(editor, app))
-        .with_child(dkim_fields(editor, app))
-}
-
-/// Sending through a relay service (beta): which one, its region and login when it has them, its key.
-fn relay_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
-    let sending = &editor.sending;
-    let names: Vec<&str> = relay::PRESETS.iter().map(|p| p.name).collect();
-    let mut page = Dom::create_div()
-        .with_css("display: flex; flex-direction: column;")
-        .with_child(label("azmail-relay-service"))
-        .with_child(
-            DropDown::create(l10n::labels(&names))
-                .with_selected(sending.relay_preset)
-                .with_accessibility_name(l10n::label("azmail-relay-service"))
-                .with_on_choice_change(app.clone(), on_relay_service as DropDownOnChoiceChangeCallbackType)
-                .dom()
-                .with_id(ids::RELAY_SERVICE),
-        );
-    let Some(service) = sending.relay_service() else {
-        return page;
-    };
-    if service.regional {
-        page.add_child(label("azmail-relay-region"));
-        page.add_child(input(
-            app,
-            TextInput::create(),
-            Field::RelayRegion,
-            &sending.relay_region,
-            "azmail-relay-region-example",
-            ids::RELAY_REGION,
-        ));
-    }
-    if service.login == relay::Login::Typed {
-        page.add_child(label("azmail-relay-login"));
-        page.add_child(input(
-            app,
-            TextInput::create(),
-            Field::RelayLogin,
-            &sending.relay_login,
-            "",
-            ids::RELAY_LOGIN,
-        ));
-    }
-    // The key of the service: kept in the system keyring. An empty field keeps the one a saved relay has.
-    let saved = editor.editing && matches!(editor.settings.route, SendRoute::Relay { .. });
-    page.add_child(label("azmail-relay-key"));
-    page.add_child(input(
+    page.with_child(check(
         app,
-        TextInput::create_password(),
-        Field::RelayKey,
-        &sending.relay_key,
-        if saved { "azmail-acct-keep-saved" } else { "" },
-        ids::RELAY_KEY,
-    ));
-    page.add_child(note(&l10n::app_word(
-        "AzMail",
-        &format!("relay-secret-{}", service.id),
-        service.secret,
-    )));
-    page.add_child(note("azmail-relay-key-note"));
-    let region = match sending.relay_region.trim() {
-        "" => "region",
-        typed => typed,
-    };
-    page.add_child(note(&t_args(
-        "azmail-relay-note",
-        &[
-            ("service", Arg::from(service.name)),
-            ("host", Arg::from(service.host.replace("{region}", region).as_str())),
-            ("port", Arg::from(u32::from(service.port))),
-            ("docs", Arg::from(service.docs)),
-        ],
-    )));
-    page
-}
-
-/// A relay service was chosen in the drop-down.
-extern "C" fn on_relay_service(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
-    with_app(&mut data, |s, _| {
-        if let Some(editor) = s.editor.as_mut() {
-            let before = editor.sending.relay_preset;
-            editor.sending.relay_preset = index.min(relay::PRESETS.len().saturating_sub(1));
-            if editor.sending.relay_preset != before {
-                // What was typed for one service is no value of another.
-                editor.sending.relay_region.clear();
-                editor.sending.relay_login.clear();
-                editor.sending.relay_key.clear();
-            }
-            editor.error.clear();
-        }
-        Update::RefreshDom
-    })
-    .unwrap_or(Update::DoNothing)
-}
-
-/// The account's signature: plain text, under every new message, reply and forward.
-fn signature_field(editor: &AccountEditor, app: &RefAny) -> Dom {
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: column; margin-top: 16px;")
-        .with_child(label("azmail-acct-signature"))
-        .with_child(
-            TextArea::create()
-                .with_text(editor.sending.signature.as_str())
-                .with_placeholder(l10n::label("azmail-acct-signature-hint"))
-                .with_on_text_input(app.clone(), on_signature as TextAreaOnTextInputCallbackType)
-                .dom()
-                .with_id(ids::SIGNATURE)
-                .with_css("min-height: 72px;"),
-        )
+        sending.starttls,
+        Flag::StartTls,
+        "azmail-acct-starttls",
+    ))
+    .with_child(dkim_fields(editor, app))
 }
 
 /// Client-side DKIM: on or off, the domain and selector, the key, the DNS record to publish,
@@ -1405,19 +1200,6 @@ fn finish_summary(editor: &AccountEditor) -> Dom {
 
 // ==== Callbacks ====
 
-extern "C" fn on_signature(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
-    let text = state.get_text().as_str().to_string();
-    let _ = with_app(&mut data, |s, _| {
-        if let Some(editor) = s.editor.as_mut() {
-            editor.sending.signature = text;
-        }
-    });
-    OnTextInputReturn {
-        update: Update::DoNothing,
-        valid: TextInputValid::Yes,
-    }
-}
-
 extern "C" fn on_field(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     let target = data
         .downcast_ref::<FieldRef>()
@@ -1434,15 +1216,11 @@ extern "C" fn on_field(mut data: RefAny, _info: CallbackInfo, state: TextInputSt
                     Field::Username => f.username = text,
                     Field::ImapHost => f.imap_host = text,
                     Field::ImapPort => f.imap_port = text,
-                    Field::JmapUrl => f.jmap_url = text,
                     Field::Folder => f.folder = text,
                     Field::SendHost => editor.sending.host = text,
                     Field::SendPort => editor.sending.port = text,
                     Field::DkimDomain => editor.sending.dkim_domain = text,
                     Field::DkimSelector => editor.sending.dkim_selector = text,
-                    Field::RelayRegion => editor.sending.relay_region = text,
-                    Field::RelayLogin => editor.sending.relay_login = text,
-                    Field::RelayKey => editor.sending.relay_key = text,
                     Field::TokenUrl => f.token_url = text,
                     Field::DriveId => f.drive_id = text,
                 }
@@ -1457,32 +1235,13 @@ extern "C" fn on_field(mut data: RefAny, _info: CallbackInfo, state: TextInputSt
 
 /// Leaving the address field redraws the page when the address changed what the empty fields
 /// stand for (the provider's servers and note).
-extern "C" fn on_email_done(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> Update {
+extern "C" fn on_email_done(mut data: RefAny, _info: CallbackInfo, _state: TextInputState) -> Update {
     let Some(mut app) = data.downcast_ref::<FieldRef>().map(|r| r.app.clone()) else {
         return Update::DoNothing;
     };
-    // The window's own handle, for the job below: cloned before the app is borrowed.
-    let handle = app.clone();
     let Some(mut s) = app.downcast_mut::<MailApp>() else {
         return Update::DoNothing;
     };
-    let Some(editor) = s.editor.as_mut() else {
-        return Update::DoNothing;
-    };
-    // The servers of an address nobody has told us: asked for once, on a thread (documents and DNS).
-    let email = editor.form.email.trim().to_string();
-    let ask = !editor.form.azlin
-        && account::is_email(&email)
-        && !email.eq_ignore_ascii_case(&editor.discovery_asked)
-        && account::provider_for(&email).is_none();
-    if ask {
-        editor.discovery_asked.clone_from(&email);
-        let job = IoJob::Discover {
-            email,
-            isp_database: s.isp_database,
-        };
-        crate::spawn_io(&mut info, handle, job);
-    }
     let Some(editor) = s.editor.as_mut() else {
         return Update::DoNothing;
     };
@@ -1492,27 +1251,6 @@ extern "C" fn on_email_done(mut data: RefAny, mut info: CallbackInfo, _state: Te
     }
     editor.drawn = now;
     Update::RefreshDom
-}
-
-/// Discovery came back (on the UI thread): its servers are the defaults of the form while it has that address.
-pub(crate) fn discovered(s: &mut MailApp, email: &str, found: Option<azmail_core::autoconfig::Found>) {
-    let Some(editor) = s.editor.as_mut() else {
-        return;
-    };
-    let Some(found) = found else {
-        return;
-    };
-    if editor.form.email.trim().eq_ignore_ascii_case(email) {
-        println!("AZMAIL_DISCOVERED {} {:?} {:?}", found.imap.host, found.source, found.preferred());
-        // The account type the domain offers, unless the person chose one: JMAP before IMAP before POP3.
-        if !editor.kind_chosen && !editor.editing && !editor.form.azlin {
-            if let Some(preferred) = found.preferred() {
-                editor.form.incoming = preferred;
-            }
-        }
-        editor.form.discovered = Some((email.to_string(), found));
-        editor.drawn = editor.form.defaults();
-    }
 }
 
 fn set_flag(data: &mut RefAny, checked: Option<bool>) -> Update {
@@ -1531,7 +1269,6 @@ fn set_flag(data: &mut RefAny, checked: Option<bool>) -> Update {
     let value = match flag {
         Flag::Plain => &mut editor.form.plain,
         Flag::Xoauth2 => &mut editor.form.xoauth2,
-        Flag::Pop3Delete => &mut editor.form.pop3_delete,
         Flag::StartTls => &mut editor.sending.starttls,
         Flag::Dkim => &mut editor.sending.dkim,
     };
@@ -1548,24 +1285,11 @@ extern "C" fn on_flag_label(mut data: RefAny, _info: CallbackInfo) -> Update {
     set_flag(&mut data, None)
 }
 
-/// The wizard's account type: an IMAP server (0), a POP3 server (1), a JMAP server (2) or an Azlin drive (3).
+/// The wizard's account type: an IMAP server (0) or an Azlin drive (1).
 extern "C" fn on_kind(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
     with_app(&mut data, |s, _| {
         if let Some(editor) = s.editor.as_mut() {
-            let before = editor.form.incoming;
-            editor.kind_chosen = true;
-            editor.form.azlin = state.selected_index == 3;
-            editor.form.incoming = match state.selected_index {
-                1 => Incoming::Pop3,
-                2 => Incoming::Jmap,
-                _ => Incoming::Imap,
-            };
-            if editor.form.incoming != before {
-                // The server typed for one protocol is no server for another: the new one's defaults stand.
-                editor.form.imap_host.clear();
-                editor.form.imap_port.clear();
-                editor.drawn = editor.form.defaults();
-            }
+            editor.form.azlin = state.selected_index == 1;
             editor.error.clear();
         }
         Update::RefreshDom
@@ -1783,7 +1507,7 @@ mod tests {
 
     #[test]
     fn the_notes_say_what_dmarc_spf_reverse_dns_and_port_25_need() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let notes = dkim_notes("example.org", "ada@example.org").join("\n");
         assert!(notes.contains("_dmarc.example.org"), "{notes}");
         assert!(
@@ -1800,7 +1524,7 @@ mod tests {
     /// the recovery code (shown once: it is stored nowhere).
     #[test]
     fn a_new_drives_note_shows_its_recovery_code_once() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let code = "0123A-4567B-89CDE-FGHJK-MNPQRS";
         let note = new_drive_note("d_1", Some(code));
         assert!(note.contains(code), "{note}");
@@ -1810,7 +1534,7 @@ mod tests {
 
     #[test]
     fn the_dns_check_reads_as_one_line_per_record() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lines = dkim_report_lines(&DnsReport {
             dkim: Published::Matches,
             dmarc: Some(String::from("v=DMARC1; p=none")),
@@ -1939,7 +1663,7 @@ mod tests {
             pending_code,
             testutil::{MailFolder, TempDir},
         };
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let dir = TempDir::new("pending-notice");
         let root = dir.folder();
         // The page never had the code (the app was stopped before it could).
@@ -1969,7 +1693,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "ui_account_relay_test.rs"]
-mod ui_account_relay_test;

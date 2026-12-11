@@ -82,22 +82,17 @@ use core::fmt;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
-use azul_crypto::kdf::Blake3Derive;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::derive::{derive_public, CHAIN_WRAP, K_CHUNK, K_SEAL, SPACE_KEY_ID};
 use crate::envelope::{open, Ctx, CtxKind, Envelope, Recipient, RecipientSecret};
 use crate::group::{open_group_key, GroupKey, GroupPublic};
-#[cfg(any(test, feature = "test-support"))]
-use crate::ids::DeviceId;
-use crate::ids::{Epoch, GroupId, KeyId, SpaceId};
+use crate::ids::{DeviceId, Epoch, GroupId, KeyId, SpaceId};
 use crate::member::{KeyBundle, PublicBundle};
 pub use crate::member::{KeyError, LinkFault};
 use crate::seam::Entropy;
 use crate::secret::Secret;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sign::SignKeypair;
-use crate::sign::{DeviceDirectory, VerifyAt};
+use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
 
 /// The most epochs one walk of the chain reaches below the newest key. A longer history is read
 /// in segments: the oldest key of one walk is the newest key of the next. DRIFT
@@ -322,8 +317,7 @@ impl SpaceKey {
     /// The 68 bytes a wrap of this key carries: `seal_seed || dedup_seed || dedup_epoch` (the
     /// dedup epoch as four bytes, big-endian). A [`Secret`], so it is wiped when it is dropped.
     ///
-    /// Caller: `wrap_space_key` and `chain_wrap` (this module, the tests of the readers), INT-S15-1
-    /// (the key store).
+    /// Caller: `wrap_space_key` and `chain_wrap` (this module), INT-S15-1 (the key store).
     pub fn to_plaintext(&self) -> Secret<68> {
         let mut out = Secret::<68>::from_bytes([0u8; 68]);
         let dedup_epoch = self.dedup.epoch.get().to_be_bytes();
@@ -390,20 +384,17 @@ impl SpaceKey {
     /// What opens a chain link sealed to THIS epoch: the secret side of [`SpaceKey::chain_recipient`],
     /// derived from the seal seed alone (DRIFT X-DELTA-W1S15C1-5): the BLAKE3 `derive_key` stream
     /// under the context `CHAIN_WRAP`, its first 32 bytes the X25519 secret and the next 64 the
-    /// ML-KEM seed (`azul_crypto::kdf::Blake3Derive`). The hasher and the stream are wiped.
-    pub(crate) fn chain_secret(&self) -> RecipientSecret {
-        let mut hasher = Blake3Derive::new(CHAIN_WRAP.as_str());
+    /// ML-KEM seed. The hasher and the stream are wiped.
+    fn chain_secret(&self) -> RecipientSecret {
+        let mut hasher = blake3::Hasher::new_derive_key(CHAIN_WRAP.as_str());
         hasher.update(self.seal_seed.expose());
-        let mut stream = Zeroizing::new([0u8; 96]);
-        hasher.finish_into(stream.as_mut_slice());
+        let mut stream = hasher.finalize_xof();
         let mut kx = Secret::<32>::from_bytes([0u8; 32]);
         let mut pq_seed = Secret::<64>::from_bytes([0u8; 64]);
-        for (slot, byte) in kx.expose_mut().iter_mut().zip(stream.iter()) {
-            *slot = *byte;
-        }
-        for (slot, byte) in pq_seed.expose_mut().iter_mut().zip(stream.iter().skip(32)) {
-            *slot = *byte;
-        }
+        stream.fill(kx.expose_mut());
+        stream.fill(pq_seed.expose_mut());
+        hasher.zeroize();
+        stream.zeroize();
         RecipientSecret::new(&kx, Some(&pq_seed))
     }
 
@@ -490,11 +481,7 @@ impl WrapTarget {
 /// The envelope layer draws, in this order: the ephemeral X25519 secret, for a hybrid wrap the
 /// ML-KEM message, and last the nonce; a failed draw returns the error and NO envelope.
 ///
-/// Not built without the feature `test-support`: nothing writes this wrap any more, the strong
-/// lane does (`strong::hierarchy::wrap_space_key`).
-///
-/// Caller: the tests of the readers.
-#[cfg(any(test, feature = "test-support"))]
+/// Caller: S15c2 (`execute` of a rekey), INT-S15-1 (a grant, a join, `space_create`).
 pub fn wrap_space_key(
     k: &SpaceKey,
     space: &SpaceId,
@@ -606,7 +593,7 @@ pub fn open_space_key_via_group(
 /// Whether `newer`'s dedup material can follow from `older`'s by a rotation: either the dedup
 /// seed was replaced (the newer dedup epoch is the newer epoch itself) or it was carried (the same
 /// dedup epoch and the same seed). Every pair that `SpaceKey::generate` makes satisfies it.
-pub(crate) fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
+fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
     if newer.dedup.epoch == newer.epoch {
         return true;
     }
@@ -615,7 +602,7 @@ pub(crate) fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
 
 /// The checks of a pair of keys that are to be linked: both are the space's, `newer` follows
 /// `older` by one epoch, and their dedup material is consistent. DRIFT X-DELTA-W1S15C1-9.
-pub(crate) fn check_link_pair(older: &SpaceKey, newer: &SpaceKey, space: &SpaceId) -> Result<(), KeyError> {
+fn check_link_pair(older: &SpaceKey, newer: &SpaceKey, space: &SpaceId) -> Result<(), KeyError> {
     if older.space != *space || newer.space != *space {
         return Err(KeyError::WrongSpace);
     }
@@ -645,11 +632,7 @@ pub(crate) fn check_link_pair(older: &SpaceKey, newer: &SpaceKey, space: &SpaceI
 /// A `forward` space writes no chain link (DRIFT X-DELTA-W1S15C1-2): knowing that is the caller's
 /// (S15c2's rekey bundle), the link itself does not know the space's history mode.
 ///
-/// Not built without the feature `test-support`: nothing writes this link any more, the strong
-/// lane does (`strong::chain_wrap`).
-///
-/// Caller: the tests of the readers.
-#[cfg(any(test, feature = "test-support"))]
+/// Caller: S15c2 (`execute` of a rekey of a `Full` space), INT-S15-1.
 pub fn chain_wrap(
     older: &SpaceKey,
     newer: &SpaceKey,

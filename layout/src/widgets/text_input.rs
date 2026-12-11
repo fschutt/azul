@@ -2171,7 +2171,8 @@ fn default_on_text_input_inner(mut text_input: RefAny, mut info: CallbackInfo) -
     // veto what already happened.
     let inserted_text = info
         .get_text_changeset()
-        .map_or_default(|c| c.inserted_text.as_str().to_string());
+        .map(|c| c.inserted_text.as_str().to_string())
+        .unwrap_or_default();
 
     let _value = value_node(&info)?;
     let container = info.get_hit_node();

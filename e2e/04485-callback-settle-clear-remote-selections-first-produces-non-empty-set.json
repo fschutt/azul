@@ -1,0 +1,121 @@
+{
+  "_source_hash": "2e0550524165a2e1",
+  "_source": "[callback/settle] call CallbackInfo::clear_remote_selections from a click callback and assert the call FIRST produces a non-empty damage set, then the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later rather than re-invalidating forever",
+  "name": "clear_remote_selections_settles_to_idle_selectable_text_2e055052",
+  "description": "Call CallbackInfo::clear_remote_selections for a participant that has a remote selection and assert the change first produces non-empty damage, then paint damage is zero within 5 frames, and still zero 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"text\" class=\"sel\">Hello remote selection</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#text { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_remote_selections",
+      "owner": 1,
+      "selections": [
+        {
+          "node": "#text",
+          "range": {
+            "start": {
+              "run": 0,
+              "byte": 0,
+              "affinity": "upstream"
+            },
+            "end": {
+              "run": 0,
+              "byte": 5,
+              "affinity": "upstream"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "clear_remote_selections",
+      "owner": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    }
+  ]
+}

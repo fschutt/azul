@@ -45,9 +45,6 @@
       "frame_each": true
     },
     {
-      "op": "is_pen_eraser"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": false

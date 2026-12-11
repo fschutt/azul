@@ -30,11 +30,6 @@ use azul_css::system::SafeAreaInsets;
 /// never shorter.
 pub const TOUCH_ROW: f32 = 48.0;
 
-/// The height of a row of ICON pills on a phone, in logical px: the wireframe's 38 px band at the
-/// phone's scale (`PHONE_SCALE`, 62): the pill ([`ICON_PILL_MAX`]) and 7 px above and below it. A
-/// strip in the status bar's band is never shorter.
-pub const PHONE_ROW: f32 = 62.0;
-
 /// The room kept clear on each side of a cutout, in logical px: the camera's own glass is wider
 /// than the hole, and a thumb that misses a pill by a hair should not land on the camera.
 pub const CUTOUT_MARGIN: f32 = 8.0;
@@ -105,10 +100,8 @@ impl StatusBarBand {
             inset_top
         };
         // A strip in the band is a touch row at least: a landscape phone's 24 dp status bar is not
-        // room for a pill. The cutouts that count are those in the strip's whole height. A phone's
-        // row of icon pills is PHONE_ROW, taller than its 48 dp status bar.
-        let row = if width > 0.0 && width < crate::widgets::tabs::PHONE_MAX_WIDTH { PHONE_ROW } else { TOUCH_ROW };
-        let height = if band > 0.0 { band.max(row) } else { 0.0 };
+        // room for a pill. The cutouts that count are those in the strip's whole height.
+        let height = if band > 0.0 { band.max(TOUCH_ROW) } else { 0.0 };
         let left = inset_left.min(width);
         let right = (width - inset_right).max(left);
         let lanes = features.free_lanes(0.0, height, left, right, CUTOUT_MARGIN);
@@ -383,13 +376,12 @@ pub fn cover_rects(band: &StatusBarBand) -> Vec<LogicalRect> {
 // [`icon_pill_layout`] stands the pills in the lanes, [`icon_pill_width_where`] sizes them in a
 // view whose width is only asked about (a strip with no band).
 
-/// The widest (and tallest: an icon pill is a square) an icon pill is, in logical px: the
-/// wireframe's 30 px pill at the phone's scale (`PHONE_SCALE`, 49), held to the touch target of 48.
-pub const ICON_PILL_MAX: f32 = 48.0;
+/// The widest (and tallest: an icon pill is a square) an icon pill is, in logical px.
+pub const ICON_PILL_MAX: f32 = 40.0;
 
-/// The narrowest an icon pill is, in logical px. Where the pills do not fit at this size the strip
-/// scrolls as a strip of text pills does.
-pub const ICON_PILL_MIN: f32 = 40.0;
+/// The narrowest an icon pill is, in logical px: as tall as a text pill. Where the pills do not
+/// fit at this size the strip scrolls as a strip of text pills does.
+pub const ICON_PILL_MIN: f32 = 32.0;
 
 /// The least wide the target of an icon pill is, in logical px (44 pt / 48 dp is the touch
 /// target; the target is a whole row tall): the pill is padded to it, the picture is not.

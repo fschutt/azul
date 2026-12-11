@@ -83,10 +83,6 @@ impl Doc {
         } else {
             title
         };
-        // What the parser skipped or guessed, one line each: the status bar only counts them.
-        for warning in pdf.get_warnings().as_slice() {
-            println!("AZPDF_WARNING {}", warning.as_str());
-        }
         let warnings = pdf.get_warnings().as_slice().len();
         let fields = form_fields(&pdf);
         Doc {
@@ -447,78 +443,20 @@ pub fn page_texts(pdf: &ParsedPdf) -> Vec<String> {
 /// A4 at 96 dpi, the sample document's page size in CSS px.
 const SAMPLE_PAGE_PX: (f32, f32) = (794.0, 1123.0);
 
-/// The text of the sample document: a heading and four paragraphs for each part of the festival program.
-pub(crate) static SAMPLE_PARTS: [(&str, [&str; 4]); 6] = [
-    (
-        "Friday: the lantern walk",
-        [
-            "The festival opens at six in the evening with the lantern walk. Children carry paper lanterns from the market hall to the quay.",
-            "At seven the harbor band plays on the main stage. The first set is quiet and slow, so that people can find a seat.",
-            "The food stalls open at five. Most of them serve a fish dish, a vegetable dish and something sweet.",
-            "The quay is closed to cars from four o'clock. Bicycles can be left at the old customs house.",
-        ],
-    ),
-    (
-        "Saturday: music all day",
-        [
-            "The day starts at ten with a concert for children on the small stage. The harbor choir sings at noon.",
-            "In the afternoon three bands play one after the other. Each set lasts forty minutes, with a break to change the stage.",
-            "A flea market runs along the north side of the quay. Stalls are free for people who live in the harbor district.",
-            "The evening ends with a film on a sheet between two masts. It starts when it is dark enough.",
-        ],
-    ),
-    (
-        "Sunday: boats and gardens",
-        [
-            "Old boats take visitors across the bay in groups of twelve. Tickets are free and handed out at the pier on the day.",
-            "The garden club opens its beds behind the market hall. Members answer questions about tomatoes, beans and slugs.",
-            "At three o'clock the festival raffle is drawn on the main stage. The first prize is a rowing boat.",
-            "The last lantern is lit at eight. The quay is cleared by ten.",
-        ],
-    ),
-    (
-        "Food and drink",
-        [
-            "Twelve stalls sell food, and four of them sell only drinks. Prices are posted at every stall.",
-            "Reusable cups cost a deposit of two euros. The deposit is paid back at any stall.",
-            "Every stall lists its allergens on a card. Ask at the information tent if a card is missing.",
-            "Water is free at the fountain by the market hall. Bring a bottle if you can.",
-        ],
-    ),
-    (
-        "Getting there",
-        [
-            "Trains to the harbor station run every twenty minutes. The quay is a five minute walk from the station.",
-            "Buses 4 and 7 stop at the market hall. On Saturday there is an extra bus after the film.",
-            "Parking is limited to the lot behind the old customs house. Please use it only if you cannot come by bike or train.",
-            "The paths are level and wide enough for wheelchairs and strollers. A map hangs at each entrance.",
-        ],
-    ),
-    (
-        "Volunteers",
-        [
-            "More than sixty people from the district help to run the festival. Most of them work one shift of three hours.",
-            "New helpers are welcome at the information tent. A short briefing starts every shift.",
-            "Helpers get a meal and a pass for the boat rides. Teams of friends can ask to work together.",
-            "After the festival the team meets to talk about what went well. The notes are kept for the next year.",
-        ],
-    ),
-];
-
-/// The sample document (`--sample`): the program of a small festival, a few pages of headings, text and
+/// The sample document (`--sample`): a few pages of headings, text and
 /// coloured boxes, made by azul's own PDF writer.
 pub fn sample_pdf() -> Result<Vec<u8>, String> {
     let mut body = Dom::create_body().with_css("padding: 48px; font-family: sans-serif;");
-    body.add_child(Dom::create_h1_with_text("Harbor Lights Festival"));
+    body.add_child(Dom::create_h1_with_text("AzPdf sample"));
     body.add_child(Dom::create_p_with_text(
-        "The program for three days on the quay: music, food and a lantern walk at dusk. \
-         Every event is free, and every stage has seats.",
+        "This document was written by azul's PDF writer (Pdf::from_dom). AzPdf reads it \
+         back with ParsedPdf: every page becomes SVG, and azul's SVG renderer draws it.",
     ));
     let swatches = [
-        ("#d93025", "Stage"),
-        ("#1e8e3e", "Market"),
-        ("#1a73e8", "Quay"),
-        ("#f9ab00", "Garden"),
+        ("#d93025", "Red"),
+        ("#1e8e3e", "Green"),
+        ("#1a73e8", "Blue"),
+        ("#f9ab00", "Amber"),
     ];
     let mut row = Dom::create_div().with_css("display: flex; flex-direction: row; gap: 12px;");
     for (colour, name) in swatches {
@@ -535,10 +473,19 @@ pub fn sample_pdf() -> Result<Vec<u8>, String> {
         );
     }
     body.add_child(row);
-    for (heading, paragraphs) in &SAMPLE_PARTS {
-        body.add_child(Dom::create_h2_with_text(*heading));
-        for paragraph in paragraphs {
-            body.add_child(Dom::create_p_with_text(*paragraph));
+    for chapter in 1..=6 {
+        body.add_child(Dom::create_h2_with_text(
+            format!("Chapter {chapter}").as_str(),
+        ));
+        for paragraph in 1..=5 {
+            body.add_child(Dom::create_p_with_text(
+                format!(
+                    "Paragraph {paragraph} of chapter {chapter}. Search for the word \
+                     needle to find it on every page; zoom in and out, jump to a page, \
+                     and look at the thumbnails on the left."
+                )
+                .as_str(),
+            ));
         }
     }
     let bytes = Pdf::create()

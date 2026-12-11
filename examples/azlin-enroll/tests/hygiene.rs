@@ -108,7 +108,7 @@ fn crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = ["azlin-seams", "azlin-policy", "thiserror"]
+    let expected: BTreeSet<String> = ["azlin-seams", "azlin-policy", "blake3", "thiserror"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -133,18 +133,12 @@ fn crate_hygiene() {
             "{forbidden} is not a dependency of this crate"
         );
     }
-    for section in ["[build-dependencies]", "[features]"] {
+    for section in ["[dev-dependencies]", "[build-dependencies]", "[features]"] {
         assert!(
             section_keys(&manifest, section).is_empty(),
             "{section} is empty"
         );
     }
-    // The one dev-dependency is the oracle of tests/phrase.rs: the key-derivation role of azul-crypto.
-    let dev: BTreeSet<String> = section_keys(&manifest, "[dev-dependencies]")
-        .into_iter()
-        .collect();
-    let expected_dev: BTreeSet<String> = ["azul-crypto".to_string()].into_iter().collect();
-    assert_eq!(dev, expected_dev, "the dev-dependencies of the crate");
     assert!(!root().join("build.rs").exists());
 
     // Package facts.
@@ -158,7 +152,7 @@ fn crate_hygiene() {
     );
     assert_eq!(
         section_value(&manifest, "[package]", "rust-version").as_deref(),
-        Some("\"1.100\"")
+        Some("\"1.91\"")
     );
     assert_eq!(
         section_value(&manifest, "[package]", "publish").as_deref(),
@@ -707,6 +701,8 @@ fn every_test_the_brief_names_exists() {
         "invite_join_needs_the_inviters_confirmation_of_the_phrase",
         // 9. the property
         "release_is_never_before_hold_until_never_after_cancel_and_only_with_complete_evidence",
+        // 11. golden
+        "enrollment_request_matches_azlin_contract_fixture",
         // the rules of the second revision (the standing, the binding, the budgets, the life)
         "a_quorum_offboarding_is_two_admins_in_a_workspace_with_at_least_two",
         "a_request_lives_seven_days_after_its_hold_and_an_own_device_request_fifteen_minutes",
@@ -745,4 +741,11 @@ fn every_test_the_brief_names_exists() {
         let found = files.iter().any(|(_, text)| has_test(text, name));
         assert!(found, "no test of tests/ is named {name}");
     }
+    // The golden test is ignored until S5 lands the fixture, and says so.
+    let golden = files
+        .iter()
+        .find(|(file, _)| file == "golden.rs")
+        .map(|(_, text)| text.as_str())
+        .expect("tests/golden.rs");
+    assert!(golden.contains("#[ignore = \"S5 fixture not landed\"]"));
 }

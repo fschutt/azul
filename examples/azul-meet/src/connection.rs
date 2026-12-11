@@ -72,7 +72,7 @@ pub(crate) fn commit_server(data: &mut RefAny, info: &mut CallbackInfo, text: &s
         let Some(server) = rooms::normalize_server(text) else {
             room.server_ok = false;
             room.server_pending = false;
-            room.server_status = Text::key("azmeet-not-server-address");
+            room.server_status = t("azmeet-not-server-address");
             return Update::RefreshDom;
         };
         if server == room.worker && room.server_ok {
@@ -83,7 +83,7 @@ pub(crate) fn commit_server(data: &mut RefAny, info: &mut CallbackInfo, text: &s
         room.checks = room.checks.wrapping_add(1);
         room.server_ok = false;
         room.server_pending = true;
-        room.server_status = say("azmeet-asking-server", &[("server", Arg::from(&room.worker))]);
+        room.server_status = t_args("azmeet-asking-server", &[("server", Arg::from(&room.worker))]);
         let job = HttpJob::health(room);
         rebind_for_server(s);
         job
@@ -117,7 +117,7 @@ pub(crate) extern "C" fn on_relay_choice(mut data: RefAny, mut info: CallbackInf
     let Some(room) = s.room.as_mut().filter(|room| room.stage == Stage::Start) else {
         return Update::DoNothing;
     };
-    room.relay_status = Text::default();
+    room.relay_status.clear();
     room.relay_custom = choice == rooms::RelayChoice::Custom;
     let typed = room.relay_text.clone();
     if let Some(value) = rooms::relay_setting(choice, &typed) {
@@ -184,10 +184,10 @@ pub(crate) fn commit_relay(data: &mut RefAny, info: &mut CallbackInfo, text: &st
     };
     room.relay_text = text.to_string();
     let Some(value) = rooms::relay_setting(rooms::RelayChoice::Custom, text) else {
-        room.relay_status = Text::key("azmeet-relay-not-address");
+        room.relay_status = t("azmeet-relay-not-address");
         return Update::RefreshDom;
     };
-    room.relay_status = Text::default();
+    room.relay_status.clear();
     room.relay_text = value.clone();
     use_relay(s, info, value);
     Update::RefreshDom
@@ -307,7 +307,7 @@ pub(crate) fn ensure_endpoint(s: &mut MeetState, lan: bool) -> bool {
             s.link_status = String::from("starting the network");
         } else {
             eprintln!("[azmeet] {}: no iroh endpoint: {reason}", s.name);
-            s.notice = say("azmeet-no-network", &[("why", Arg::from(reason.as_str()))]);
+            s.notice = t_args("azmeet-no-network", &[("why", Arg::from(reason.as_str()))]);
             s.link_status = reason;
         }
         return s.endpoint.is_some();
@@ -417,7 +417,7 @@ pub(crate) extern "C" fn on_health(data: RefAny, mut info: CallbackInfo, result:
         return Update::RefreshDom;
     }
     room.server_ok = true;
-    room.server_status = Text::key("azmeet-server-answers");
+    room.server_status = t("azmeet-server-answers");
     let worker = room.worker.clone();
     remember(s, |prefs| prefs.server = Some(worker));
     save_prefs(s, &mut info);

@@ -529,7 +529,7 @@ pub fn dir_list(path: &str) -> Result<DirEntryVec, FileError> {
         let entry = entry.map_err(FileError::from_io_error)?;
         let file_type = entry
             .file_type()
-            .map_or(FileType::Other, |ft| {
+            .map(|ft| {
                 if ft.is_file() {
                     FileType::File
                 } else if ft.is_dir() {
@@ -539,7 +539,8 @@ pub fn dir_list(path: &str) -> Result<DirEntryVec, FileError> {
                 } else {
                     FileType::Other
                 }
-            });
+            })
+            .unwrap_or(FileType::Other);
 
         result.push(DirEntry {
             name: path_to_azstring(entry.file_name()),

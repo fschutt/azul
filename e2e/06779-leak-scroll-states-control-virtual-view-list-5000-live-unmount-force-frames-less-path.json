@@ -1,0 +1,108 @@
+{
+  "_source_hash": "8fe86ac6fbf93b0f",
+  "_source": "[leak/scroll_states-control] Scroll to a non-zero offset in a virtual-view list with 5000 virtual rows, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of scroll manager states is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_scroll_state_virtual_view_5000_8fe86ac6",
+  "description": "Scroll a 5000-row virtual-view list to a non-zero offset, record the scroll states while it is live, unmount it and run 3 settle frames, and check the scroll manager no longer holds that state.",
+  "pending": "no counter for scroll manager states exists in assert_resource_counts, and assert_response cannot compare against an earlier snapshot; the strictly-less check is approximated by the live state containing the 2400 offset before unmount and not after",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\" class=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width:300px; height:200px; overflow:auto; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size:14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 2400
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 2400
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "get_scroll_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "2400"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scroll_states"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "2400"
+    }
+  ]
+}

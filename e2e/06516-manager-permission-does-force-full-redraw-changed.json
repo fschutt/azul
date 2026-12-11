@@ -1,0 +1,97 @@
+{
+  "_source_hash": "329a604348afabe2",
+  "_source": "[manager/permission] exercise the permission manager by requesting a permission from a callback, then assert it does not force a full redraw when only it changed",
+  "name": "permission_request_no_full_redraw_static_box_329a6043",
+  "description": "Request a permission through the permission manager and assert that only the permission manager changed and that nothing was fully redrawn, with a background change as a positive control.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 80px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "mgr_before"
+    },
+    {
+      "op": "get_permission_status",
+      "capability": "notifications"
+    },
+    {
+      "op": "request_notification_permission"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "mgr_before",
+      "changed": [
+        "permission"
+      ]
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

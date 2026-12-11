@@ -49,18 +49,12 @@ use core::fmt;
 
 use crate::derive::{derive_public, GROUP_KEY_ID};
 use crate::envelope::{open, Ctx, Envelope, RecipientSecret, RecipientX25519};
-#[cfg(any(test, feature = "test-support"))]
-use crate::ids::DeviceId;
-use crate::ids::{Epoch, GroupId, KeyId};
+use crate::ids::{DeviceId, Epoch, GroupId, KeyId};
 pub use crate::member::KeyError;
-use crate::member::KeyBundle;
-#[cfg(any(test, feature = "test-support"))]
-use crate::member::PublicBundle;
+use crate::member::{KeyBundle, PublicBundle};
 use crate::seam::Entropy;
 use crate::secret::Secret;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sign::SignKeypair;
-use crate::sign::{DeviceDirectory, VerifyAt};
+use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
 
 /// The public half of a group key: what someone who wraps a space key to a group needs to know.
 /// Public data: `Copy`, compared and hashed as bytes.
@@ -167,7 +161,7 @@ impl GroupKey {
 
     /// The 32 bytes a wrap of this key carries: the X25519 secret.
     ///
-    /// Caller: `wrap_group_key_to_member`, INT-S15-1 (the key store).
+    /// Caller: [`wrap_group_key_to_member`], INT-S15-1 (the key store).
     pub fn to_plaintext(&self) -> Secret<32> {
         self.key.duplicate()
     }
@@ -241,11 +235,7 @@ impl fmt::Debug for GroupKey {
 /// The envelope layer draws, in this order: the ephemeral X25519 secret, for a hybrid wrap the
 /// ML-KEM message, and last the nonce; a failed draw returns the error and NO envelope.
 ///
-/// Not built without the feature `test-support`: nothing writes this wrap any more, the strong
-/// lane does (`strong::hierarchy::wrap_group_key_to_member`).
-///
-/// Caller: the tests of the readers.
-#[cfg(any(test, feature = "test-support"))]
+/// Caller: S15c2 (`execute` of a rekey), INT-S15-1 (a member joins a group).
 pub fn wrap_group_key_to_member(
     g: &GroupKey,
     group: &GroupId,

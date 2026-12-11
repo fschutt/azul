@@ -2,7 +2,7 @@
   "_source_hash": "1c805594790f4edf",
   "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "scroll_into_view_then_focus_select_all_pixel_identity_scroller_1c805594",
-  "description": "Start a smooth scroll_into_view toward an off-screen node, then click into a text node to focus it and select the whole paragraph with ctrl+a, asserting the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Start a smooth scroll_into_view toward an off-screen node, then click into a text node to focus it and select the whole paragraph with ctrl+a, asserting the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,

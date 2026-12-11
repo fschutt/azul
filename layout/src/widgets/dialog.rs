@@ -1102,30 +1102,19 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
     // ---- the wrapper ----
     let mut wrapper_children = Vec::new();
     if let Some(invoker) = invoker {
-        // The wrapper takes the click, so it is a control and owes a name: the one its
-        // invoker has. An invoker without a name is a text, which names itself.
-        let wrapper_name = invoker
-            .root
-            .get_accessibility_info()
-            .and_then(|info| info.accessibility_name.as_ref().cloned());
-        let mut wrapper = Dom::create_div()
-            .with_ids_and_classes(classes(DIALOG_INVOKER_CLASS, extra.invoker))
-            .with_css_props(CssPropertyWithConditionsVec::from_const_slice(
-                DIALOG_INVOKER_STYLE,
-            ))
-            .with_callback(
-                EventFilter::Hover(HoverEventFilter::Click),
-                data.clone(),
-                Callback::from_ptr(on_dialog_invoker_click).to_core(),
-            );
-        if let Some(name) = wrapper_name {
-            wrapper = wrapper.with_accessibility_info(AccessibilityInfo {
-                role: AccessibilityRole::Grouping,
-                accessibility_name: Some(name).into(),
-                ..Default::default()
-            });
-        }
-        wrapper_children.push(wrapper.with_children(DomVec::from_vec(alloc::vec![invoker])));
+        wrapper_children.push(
+            Dom::create_div()
+                .with_ids_and_classes(classes(DIALOG_INVOKER_CLASS, extra.invoker))
+                .with_css_props(CssPropertyWithConditionsVec::from_const_slice(
+                    DIALOG_INVOKER_STYLE,
+                ))
+                .with_callback(
+                    EventFilter::Hover(HoverEventFilter::Click),
+                    data.clone(),
+                    Callback::from_ptr(on_dialog_invoker_click).to_core(),
+                )
+                .with_children(DomVec::from_vec(alloc::vec![invoker])),
+        );
     }
     wrapper_children.push(window);
 
@@ -2560,7 +2549,3 @@ mod invoker_face_tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "dialog_invoker_a11y_test.rs"]
-mod invoker_a11y_test;

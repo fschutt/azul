@@ -109,7 +109,8 @@ impl CustomPropertyEnvs {
         }
         // The states the parent already differs in, plus the node's own.
         let mut states: Vec<PseudoStateType> = parent
-            .map_or_default(|p| self.states[p].iter().map(|(s, _)| *s).collect());
+            .map(|p| self.states[p].iter().map(|(s, _)| *s).collect())
+            .unwrap_or_default();
         for (s, _, _) in own {
             if *s != PseudoStateType::Normal && !states.contains(s) {
                 states.push(*s);

@@ -813,7 +813,7 @@ fn bake_resolved_style(
         for (prop_type, p) in cache.computed_values.values_for(i) {
             if prop_type.is_inheritable() {
                 before.push(rule(CssPropertyWithConditions {
-                    property: p.property,
+                    property: p.property.clone(),
                     apply_if: Vec::new().into(),
                 }));
             }

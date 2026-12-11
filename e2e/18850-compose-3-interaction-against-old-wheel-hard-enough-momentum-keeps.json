@@ -2,7 +2,7 @@
   "_source_hash": "e7eee5cbc22b6cfd",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "tab_switch_rerun_wheel_momentum_incremental_damage_scroll_panel_e7eee5cb",
-  "description": "Switch a tab so the whole panel subtree is replaced, repeat the hover interaction on the replacement panel, then wheel-scroll it hard enough for momentum, and assert every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Switch a tab so the whole panel subtree is replaced, repeat the hover interaction on the replacement panel, then wheel-scroll it hard enough for momentum, and assert every repaint is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -271,6 +271,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

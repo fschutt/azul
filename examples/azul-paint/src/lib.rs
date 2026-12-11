@@ -1122,6 +1122,7 @@ fn is_flora(theme: &str) -> bool {
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    azul_appkit::l10n::begin_layout(&info);
     // A phone's portrait screen (the answer is recorded: a rotation that flips it builds the
     // window again).
     let compact = info.window_width_less_than(COMPACT_WIDTH);
@@ -1322,13 +1323,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     }
     // The theme's ground, ink and hand around everything (the settings page
     // and the About dialog inherit them, flora's scrollbars come with it).
-    let mut body = Dom::create_body().with_css(ROOT);
-    // The keys under the canvas hold what the menu bar holds, so a phone's screen, and any window as
-    // narrow, has no menu bar above the header.
-    if !(compact || cfg!(any(target_os = "android", target_os = "ios"))) {
-        body = body.with_menu_bar(menu);
-    }
-    body.with_context_menu(ctx_menu)
+    Dom::create_body()
+        .with_css(ROOT)
+        .with_menu_bar(menu)
+        .with_context_menu(ctx_menu)
         .with_child(
             ShellThemeScope::create(
                 // A drawing not exported yet asks "Save changes?" before the window closes;
@@ -2078,12 +2076,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     if screen == "settings" {
         kit::open_settings(&kit_ref, None);
     }

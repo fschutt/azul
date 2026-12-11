@@ -1204,6 +1204,7 @@ fn editor(app: &RefAny, a: &PhotoApp, p: &Palette) -> Dom {
 
 /// The window's layout callback.
 pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    azul_appkit::l10n::begin_layout(&info);
     let dark = matches!(info.get_mode(), DarkLightMode::Dark);
     let theme = info.get_theme().as_str().to_string();
     let app_ref = data.clone();

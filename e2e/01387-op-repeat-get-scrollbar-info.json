@@ -1,0 +1,130 @@
+{
+  "_source_hash": "1a5fbcd710e6b7f4",
+  "_source": "[op/repeat] drive the get_scrollbar_info debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "get_scrollbar_info_repeat_stays_bounded_scroller_1a5fbcd7",
+  "description": "Drive the get_scrollbar_info debug op 50 times in a row against a mounted scrollable DOM and assert no resource or work counter grows without bound and the frame still settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\">Row one</div>",
+        "    <div class=\"row\">Row two</div>",
+        "    <div class=\"row\">Row three</div>",
+        "    <div class=\"row\">Row four</div>",
+        "    <div class=\"row\">Row five</div>",
+        "    <div class=\"row\">Row six</div>",
+        "    <div class=\"row\">Row seven</div>",
+        "    <div class=\"row\">Row eight</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 120px; overflow: auto; background: #dddddd; }",
+        ".row { width: 180px; height: 40px; background: #3366cc; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#scroller"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_scrollbar_info"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "get_scrollbar_info",
+      "selector": "#scroller",
+      "repeat": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0,
+      "exact_dom_regens": 0,
+      "max_relayouts": 1
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "images": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq"
+    },
+    {
+      "op": "assert_memory_growth",
+      "vs": "baseline",
+      "max_bytes": 52428800
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

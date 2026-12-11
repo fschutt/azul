@@ -45,13 +45,7 @@ fn the_ribbon_has_the_five_bands_of_the_card_after_file_and_every_tab_names_an_i
     );
     assert_eq!(TAB_ICONS.len(), TABS.len(), "a phone's pills are icon squares: every tab names one");
     assert!(TAB_ICONS.iter().all(|i| !i.is_empty()));
-    assert_eq!(START_TAB, 1, "the window starts on Home, the three rows of the band");
-}
-
-#[test]
-fn the_other_view_is_where_a_switch_goes() {
-    assert_eq!(View::Flow.other(), View::Pages);
-    assert_eq!(View::Pages.other(), View::Flow);
+    assert_eq!(START_TAB, 0, "the window starts on File, the location of the document");
 }
 
 #[test]

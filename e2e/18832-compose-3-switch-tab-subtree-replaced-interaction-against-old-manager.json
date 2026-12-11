@@ -1,0 +1,242 @@
+{
+  "_source_hash": "1185bfc4070c8c59",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then drag the scrollbar thumb, and assert no manager key points at a dead node at any checkpoint",
+  "name": "manager_keys_live_after_tab_switch_and_thumb_drag_scroller_1185bfc4",
+  "description": "Switch a tab so the whole panel subtree is replaced, repeat the interaction on the replacement subtree, then drag the scrollbar thumb, and assert every manager's state is consistent (no key at a dead node) at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><span id=\"tab_a\">A</span><span id=\"tab_b\">B</span></div>",
+        "<div id=\"scroller_a\" class=\"scroller\">",
+        "<div id=\"item_a1\" class=\"item\" tabindex=\"0\">a1</div>",
+        "<div id=\"item_a2\" class=\"item\" tabindex=\"0\">a2</div>",
+        "<div id=\"item_a3\" class=\"item\" tabindex=\"0\">a3</div>",
+        "<div id=\"item_a4\" class=\"item\" tabindex=\"0\">a4</div>",
+        "<div id=\"item_a5\" class=\"item\" tabindex=\"0\">a5</div>",
+        "<div id=\"item_a6\" class=\"item\" tabindex=\"0\">a6</div>",
+        "<div id=\"item_a7\" class=\"item\" tabindex=\"0\">a7</div>",
+        "<div id=\"item_a8\" class=\"item\" tabindex=\"0\">a8</div>",
+        "<div id=\"item_a9\" class=\"item\" tabindex=\"0\">a9</div>",
+        "<div id=\"item_a10\" class=\"item\" tabindex=\"0\">a10</div>",
+        "<div id=\"item_a11\" class=\"item\" tabindex=\"0\">a11</div>",
+        "<div id=\"item_a12\" class=\"item\" tabindex=\"0\">a12</div>",
+        "<div id=\"item_a13\" class=\"item\" tabindex=\"0\">a13</div>",
+        "<div id=\"item_a14\" class=\"item\" tabindex=\"0\">a14</div>",
+        "<div id=\"item_a15\" class=\"item\" tabindex=\"0\">a15</div>",
+        "<div id=\"item_a16\" class=\"item\" tabindex=\"0\">a16</div>",
+        "<div id=\"item_a17\" class=\"item\" tabindex=\"0\">a17</div>",
+        "<div id=\"item_a18\" class=\"item\" tabindex=\"0\">a18</div>",
+        "<div id=\"item_a19\" class=\"item\" tabindex=\"0\">a19</div>",
+        "<div id=\"item_a20\" class=\"item\" tabindex=\"0\">a20</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#tabs { height: 30px; background: gray; font-family: \"Azul Mock Mono\"; }",
+        "#tabs span { display: inline-block; width: 40px; height: 30px; }",
+        ".scroller { width: 200px; height: 150px; overflow: auto; background: white; }",
+        ".item { width: 180px; height: 30px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#item_a1"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller_a",
+      "y": 120
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><span id=\"tab_a\">A</span><span id=\"tab_b\">B</span></div>",
+        "<div id=\"scroller_b\" class=\"scroller\">",
+        "<div id=\"item_b1\" class=\"item\" tabindex=\"0\">b1</div>",
+        "<div id=\"item_b2\" class=\"item\" tabindex=\"0\">b2</div>",
+        "<div id=\"item_b3\" class=\"item\" tabindex=\"0\">b3</div>",
+        "<div id=\"item_b4\" class=\"item\" tabindex=\"0\">b4</div>",
+        "<div id=\"item_b5\" class=\"item\" tabindex=\"0\">b5</div>",
+        "<div id=\"item_b6\" class=\"item\" tabindex=\"0\">b6</div>",
+        "<div id=\"item_b7\" class=\"item\" tabindex=\"0\">b7</div>",
+        "<div id=\"item_b8\" class=\"item\" tabindex=\"0\">b8</div>",
+        "<div id=\"item_b9\" class=\"item\" tabindex=\"0\">b9</div>",
+        "<div id=\"item_b10\" class=\"item\" tabindex=\"0\">b10</div>",
+        "<div id=\"item_b11\" class=\"item\" tabindex=\"0\">b11</div>",
+        "<div id=\"item_b12\" class=\"item\" tabindex=\"0\">b12</div>",
+        "<div id=\"item_b13\" class=\"item\" tabindex=\"0\">b13</div>",
+        "<div id=\"item_b14\" class=\"item\" tabindex=\"0\">b14</div>",
+        "<div id=\"item_b15\" class=\"item\" tabindex=\"0\">b15</div>",
+        "<div id=\"item_b16\" class=\"item\" tabindex=\"0\">b16</div>",
+        "<div id=\"item_b17\" class=\"item\" tabindex=\"0\">b17</div>",
+        "<div id=\"item_b18\" class=\"item\" tabindex=\"0\">b18</div>",
+        "<div id=\"item_b19\" class=\"item\" tabindex=\"0\">b19</div>",
+        "<div id=\"item_b20\" class=\"item\" tabindex=\"0\">b20</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#tabs { height: 30px; background: gray; font-family: \"Azul Mock Mono\"; }",
+        "#tabs span { display: inline-block; width: 40px; height: 30px; }",
+        ".scroller { width: 200px; height: 150px; overflow: auto; background: white; }",
+        ".item { width: 180px; height: 30px; background: red; font-family: \"Azul Mock Mono\"; font-size: 12px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#scroller_a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller_b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#item_b1"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller_b",
+      "y": 120
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#scroller_b",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller_b",
+      "y": 0
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 45
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 45,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

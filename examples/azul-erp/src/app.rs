@@ -76,13 +76,6 @@ pub struct ImportDraft {
     pub preview: csv_io::Import,
 }
 
-/// The record the Preview shows: its kind and its id.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Selected {
-    pub kind: Kind,
-    pub id: String,
-}
-
 /// The app's state.
 pub struct State {
     pub views: ViewFile,
@@ -111,9 +104,6 @@ pub struct State {
     pub queue: WriteQueue,
     /// "Delete A-0001?" waits for an answer: the asset's id.
     pub confirm_delete: Option<String>,
-    /// The record of the page's table the selection is on: what the Preview shows (and what the
-    /// ribbon's record commands and the phone's action sheet act on).
-    pub selected: Option<Selected>,
 }
 
 impl State {
@@ -137,49 +127,7 @@ impl State {
             skipped: Vec::new(),
             queue: WriteQueue::new(),
             confirm_delete: None,
-            selected: None,
         }
-    }
-
-    /// Back to a first start: every record's file is queued for deletion, the book is empty, the
-    /// register is the page, no form, no import, no selection. What a scenario file starts from
-    /// (`azerp_reset`), so that a first launch is a first launch on every run.
-    pub fn reset(&mut self) {
-        for key in self.book.keys() {
-            self.queue.delete(key);
-        }
-        self.book = Book::default();
-        self.page = HOME.to_string();
-        self.back.clear();
-        self.tab = 0;
-        self.form = None;
-        self.import = None;
-        self.run_step = 0;
-        self.notice.clear();
-        self.confirm_delete = None;
-        self.selected = None;
-    }
-
-    /// The Preview shows the record of kind `kind` with id `id` (the row the selection is on).
-    pub fn select(&mut self, kind: Kind, id: &str) {
-        self.selected = Some(Selected {
-            kind,
-            id: id.to_string(),
-        });
-    }
-
-    /// The Preview shows no record.
-    pub fn clear_selection(&mut self) {
-        self.selected = None;
-    }
-
-    /// The id of the selected asset, when the selection is one.
-    #[must_use]
-    pub fn selected_asset(&self) -> Option<&str> {
-        self.selected
-            .as_ref()
-            .filter(|s| s.kind == Kind::Asset)
-            .map(|s| s.id.as_str())
     }
 
     /// The page's route.
@@ -234,7 +182,6 @@ impl State {
         }
         self.tab = 0;
         self.form = None;
-        self.selected = None;
     }
 
     /// The form texts of the `R` record `id`.
@@ -271,7 +218,7 @@ impl State {
             BTreeMap::new()
         };
         for f in &fields {
-            if values.get(&f.name).is_none_or(String::is_empty) {
+            if values.get(&f.name).map_or(true, String::is_empty) {
                 values.insert(f.name.clone(), spec::default_text(f, self.today));
             }
         }
@@ -298,7 +245,6 @@ impl State {
             self.page = previous;
             self.tab = 0;
             self.form = None;
-            self.selected = None;
         }
     }
 
@@ -605,22 +551,14 @@ impl State {
         self.back.clear();
         self.tab = 0;
         self.form = None;
-        self.selected = None;
         self.notice = t_args("azerp-deleted", &[("number", Arg::from(number))]);
-    }
-
-    /// A file leaves the app: `csv` into the data tree under `key` (`erp/exports/<name>.csv`: the
-    /// user's ruling, exports go INTO the tree). The ONE place an export is written; the window
-    /// hands the key on ([`crate::ui::share::share_out`]).
-    fn write_export(&mut self, key: &str, csv: String) {
-        self.queue.put(key.to_string(), csv.into_bytes());
     }
 
     /// The register as CSV into `erp/exports/assets-<today>.csv`; its key.
     pub fn export_register(&mut self) -> String {
         let key = store::export_key(&format!("assets-{}.csv", model::format_date(self.today)));
         let csv = csv_io::export_assets(&self.book, self.today);
-        self.write_export(&key, csv);
+        self.queue.put(key.clone(), csv.into_bytes());
         self.notice = t_args("azerp-exported-register", &[("key", Arg::from(&key))]);
         key
     }
@@ -645,7 +583,7 @@ impl State {
             model::format_date(self.today)
         ));
         let csv = csv_io::export_schedule(a);
-        self.write_export(&key, csv);
+        self.queue.put(key.clone(), csv.into_bytes());
         self.notice = t_args("azerp-exported-schedule", &[("key", Arg::from(&key))]);
         Some(key)
     }
@@ -682,7 +620,10 @@ impl State {
             .collect();
         let total: i64 = lines.iter().map(|l| l.3).sum();
         let key = store::export_key(&format!("depreciation-run-{year}.csv"));
-        self.write_export(&key, csv_io::export_journal(&lines, year));
+        self.queue.put(
+            key.clone(),
+            csv_io::export_journal(&lines, year).into_bytes(),
+        );
         self.run_step = 0;
         self.notice = t_args(
             "azerp-run-posted",
@@ -899,7 +840,6 @@ mod tests {
 
     #[test]
     fn the_new_asset_path_opens_a_form_over_the_register_with_its_defaults() {
-        let _words = crate::l10n::in_english();
         let mut s = State::new(today());
         s.load(&[]);
         assert_eq!(s.page, HOME);
@@ -917,7 +857,6 @@ mod tests {
 
     #[test]
     fn saving_a_new_asset_queues_its_file_and_opens_it() {
-        let _words = crate::l10n::in_english();
         let mut s = State::new(today());
         s.load(&[]);
         s.open("/accounting/assets/new");
@@ -945,7 +884,6 @@ mod tests {
 
     #[test]
     fn a_wrong_form_stays_open_with_its_problems_and_writes_nothing() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         s.open("/accounting/assets/new");
         fill(
@@ -982,7 +920,6 @@ mod tests {
 
     #[test]
     fn editing_an_asset_starts_from_its_values_and_rewrites_its_file() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0005").unwrap().id.clone();
         s.open(&format!("/accounting/assets/{id}"));
@@ -1008,7 +945,6 @@ mod tests {
 
     #[test]
     fn checking_an_asset_out_and_in_writes_the_checkout_and_the_asset() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0004").unwrap().id.clone();
         s.open(&format!("/accounting/assets/{id}/checkout"));
@@ -1058,7 +994,6 @@ mod tests {
 
     #[test]
     fn logging_maintenance_and_disposing_change_the_asset_they_were_opened_on() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0008").unwrap().id.clone();
         let before = s.book.maintenance_of(&id).len();
@@ -1097,7 +1032,6 @@ mod tests {
 
     #[test]
     fn categories_and_locations_are_made_and_edited_through_their_forms() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         s.open("/assets/categories");
         s.open("/assets/categories/new");
@@ -1128,7 +1062,6 @@ mod tests {
 
     #[test]
     fn deleting_an_asset_deletes_its_files_and_returns_to_the_register() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0001").unwrap().id.clone();
         s.open(&format!("/accounting/assets/{id}"));
@@ -1146,17 +1079,13 @@ mod tests {
 
     #[test]
     fn delete_asks_first_and_queues_no_file_deletion_until_it_is_confirmed() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         let id = s.book.asset_by_number("A-0001").unwrap().id.clone();
         s.open(&format!("/accounting/assets/{id}"));
         s.ask_delete(&id);
         assert_eq!(s.confirm_delete.as_deref(), Some(id.as_str()));
         assert!(s.book.get::<Asset>(&id).is_some());
-        assert!(
-            written(&mut s).is_empty(),
-            "nothing is deleted before the answer"
-        );
+        assert!(written(&mut s).is_empty(), "nothing is deleted before the answer");
 
         s.answer_delete(false);
         assert!(s.confirm_delete.is_none());
@@ -1177,7 +1106,6 @@ mod tests {
 
     #[test]
     fn exports_and_the_depreciation_run_go_into_the_data_tree() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         assert_eq!(s.export_register(), "erp/exports/assets-2026-10-03.csv");
         let id = s.book.asset_by_number("A-0001").unwrap().id.clone();
@@ -1221,7 +1149,6 @@ mod tests {
 
     #[test]
     fn the_sample_goes_into_an_empty_register_only() {
-        let _words = crate::l10n::in_english();
         let mut s = State::new(today());
         s.load(&[]);
         let mut mint = ids();
@@ -1233,7 +1160,7 @@ mod tests {
 
     #[test]
     fn loading_reads_the_files_and_names_the_ones_it_skipped() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut s = State::new(today());
         assert!(!s.loaded);
         let a = Asset::new("a1", "A-0001", "Desk", today(), 100, 1);
@@ -1249,7 +1176,6 @@ mod tests {
 
     #[test]
     fn an_import_previews_with_the_guessed_mapping_then_writes() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         let before = s.book.assets.len();
         s.start_import(
@@ -1279,7 +1205,6 @@ mod tests {
 
     #[test]
     fn a_table_row_opens_its_record_or_the_asset_of_a_log_entry() {
-        let _words = crate::l10n::in_english();
         let s = sampled();
         let list = s.views.view("assets_fixed_asset_list").unwrap();
         let a = &s.book.assets[0];
@@ -1309,7 +1234,6 @@ mod tests {
 
     #[test]
     fn back_returns_to_the_page_before() {
-        let _words = crate::l10n::in_english();
         let mut s = sampled();
         s.open("/assets/categories");
         s.open("/assets/locations");
@@ -1325,7 +1249,3 @@ mod tests {
         let _ = (ViewKind::Table, Kind::Asset, model::VERSION);
     }
 }
-
-#[cfg(test)]
-#[path = "app_select_test.rs"]
-mod app_select_test;

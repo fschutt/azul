@@ -1,0 +1,98 @@
+{
+  "_source_hash": "0bc5d929d7f4a79c",
+  "_source": "[manager/keyring] exercise the keyring manager by storing and reading a keyring secret from a callback, then assert it does not force a full redraw when only it changed",
+  "name": "keyring_store_get_no_full_redraw_static_box_0bc5d929",
+  "description": "Store and read a keyring secret via the keyring ops, assert the keyring activity alone causes no damage (so no full redraw), then recolour a box as a positive control that damage does occur.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 80px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "keyring_store",
+      "key": "e2e-token",
+      "secret": "s3cret"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "keyring_get",
+      "key": "e2e-token"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_keyring_result"
+    },
+    {
+      "op": "assert_response",
+      "contains": "s3cret"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "blue"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

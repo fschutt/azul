@@ -422,7 +422,7 @@ class SignReleaseScript(unittest.TestCase):
 
     def marker(self):
         """The marker azul-appkit's `anchors::TEST_HOOKS_MARKER` puts in a test build, read from its source."""
-        source = read(os.path.join(REPO, "examples", "azul-appkit-config", "src", "anchors.rs"))
+        source = read(os.path.join(REPO, "examples", "azul-appkit", "src", "anchors.rs"))
         # rustfmt may wrap the line after the `=`: whitespace, newlines included, stands between it and the text
         m = re.search(r'pub const TEST_HOOKS_MARKER: &str =\s*"([^"]+)";', source)
         self.assertIsNotNone(m, "anchors.rs names the marker")
@@ -471,7 +471,7 @@ class SignReleaseScript(unittest.TestCase):
 
     # -- X-DELTA-STRUCT3-5: ANY build marker is refused, not the test-hooks one only -------------------------
     #
-    # `memory-keyring` (azul-storage-azul's `azlin_keyring()` as a map of the process) is a dev-dependency feature of
+    # `memory-keyring` (azul-storage's `azlin_keyring()` as a map of the process) is a dev-dependency feature of
     # AzDrive, AzMail and the bridge; resolver 2 leaves it out of a plain release build, and `cargo build --release
     # --all-targets` turns it on for the binaries that ship, which then lose every drive key at exit. It leaves the
     # same kind of marker as `test-hooks`, and both scripts refuse the shared prefix `AZLIN-BUILD-MARKER:`.
@@ -484,8 +484,8 @@ class SignReleaseScript(unittest.TestCase):
         return m.group(1)
 
     def memory_keyring_marker(self):
-        """The marker azul-storage-azul's `azul_keyring::MEMORY_KEYRING_MARKER` puts in a build with `memory-keyring`."""
-        return self.marker_in("examples/azul-storage-azul/src/azul_keyring.rs", "MEMORY_KEYRING_MARKER")
+        """The marker azul-storage's `azul_keyring::MEMORY_KEYRING_MARKER` puts in a build with `memory-keyring`."""
+        return self.marker_in("examples/azul-storage/src/azul_keyring.rs", "MEMORY_KEYRING_MARKER")
 
     def check(self, *args):
         return subprocess.run([sys.executable, CHECK, *args], capture_output=True, text=True)
@@ -594,9 +594,9 @@ class SignReleaseScript(unittest.TestCase):
         # Every marker the source can put in a binary has the shared prefix and the name of its feature: a marker
         # spelt another way would pass both scripts.
         for path, const, feature in (
-            ("examples/azul-appkit-config/src/anchors.rs", "TEST_HOOKS_MARKER", "test-hooks"),
+            ("examples/azul-appkit/src/anchors.rs", "TEST_HOOKS_MARKER", "test-hooks"),
             ("core/src/run_mode.rs", "TEST_HOOKS_MARKER", "test-hooks"),
-            ("examples/azul-storage-azul/src/azul_keyring.rs", "MEMORY_KEYRING_MARKER", "memory-keyring"),
+            ("examples/azul-storage/src/azul_keyring.rs", "MEMORY_KEYRING_MARKER", "memory-keyring"),
         ):
             marker = self.marker_in(path, const)
             self.assertTrue(marker.startswith("AZLIN-BUILD-MARKER:%s:" % feature), "%s %s: %s" % (path, const, marker))

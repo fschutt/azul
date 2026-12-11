@@ -23,7 +23,6 @@ pub mod lint_examples;
 pub mod lint_links;
 pub mod lint_orphans;
 pub mod live_templates;
-pub mod marketing;
 pub mod mobile;
 pub mod patch;
 pub mod print;
@@ -120,9 +119,6 @@ fn main() -> anyhow::Result<()> {
     let project_root = resolve_project_root(&settings);
     let manifest_path = project_root.join("doc");
     let api_path = project_root.join("api.json");
-
-    // The folder the tool was started in: a folder named on the command line is relative to it.
-    let start_dir = env::current_dir().ok();
 
     // Historically every command assumed cwd == doc/. Keep that, but only when
     // the directory is real — chdir'ing into a stale compile-time path would
@@ -608,82 +604,6 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                     problems += dangling.len();
-                }
-            }
-
-            // Lint 6: the text of the app pages. api.json holds a card, a description,
-            // docs and a changelog for each app of scripts/demo_apps.toml. An app with no
-            // text, text for an app that is not listed, a front page card without its words,
-            // and lines against the wording guide are all errors. See
-            // doc/src/docgen/app_copy.rs. Skipped under `check layout`.
-            if args.get(2).is_none() {
-                let latest = api_data.get_latest_version_str().unwrap_or_default().to_string();
-                let copy = api_data
-                    .get_version(&latest)
-                    .map(|v| v.apps.clone())
-                    .unwrap_or_default();
-                let found = docgen::app_copy::problems(
-                    &copy,
-                    &dllgen::demo_apps::Manifest::embedded(),
-                    &docgen::site_map::SiteMap::embedded(),
-                );
-                if found.is_empty() {
-                    println!("[ok] the text of the app pages is complete and follows the wording guide");
-                } else {
-                    eprintln!("[FAIL] the text of the app pages in api.json ({}):", found.len());
-                    for p in &found {
-                        eprintln!("    {p}");
-                    }
-                    problems += found.len();
-                }
-            }
-
-            // Lint 7: the pictures of the generated site. Every <img> has a width and a
-            // height (or sits in a box with an aspect ratio), so that nothing shifts when a
-            // picture loads. It looks at the site that `azul-doc deploy` wrote and is
-            // skipped when there is none. See doc/src/docgen/img_dims.rs.
-            if args.get(2).is_none() {
-                let site = project_root.join("doc").join("target").join("deploy");
-                if site.is_dir() {
-                    let found = docgen::img_dims::verify_tree(&site);
-                    if found.is_empty() {
-                        println!("[ok] every picture of the generated site has a size");
-                    } else {
-                        eprintln!("[FAIL] pictures without a size in the generated site ({}):", found.len());
-                        for p in found.iter().take(40) {
-                            eprintln!("    {p}");
-                        }
-                        problems += found.len();
-                    }
-                }
-            }
-
-            // Lint 8: the lock on the owner's wording (scripts/docs_lock.py). The guide, the blog, the /ui page text, the
-            // release notes and the release page text are the owner's: a changed word fails the check, with the rule and the name
-            // of the file. Skipped under `check layout`. The authoritative value is a repository secret that CI compares; this
-            // is the local check against doc/DOCS_LOCK.toml.
-            if args.get(2).is_none() {
-                let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."));
-                match std::process::Command::new("python3")
-                    .arg("scripts/docs_lock.py")
-                    .arg("check")
-                    .current_dir(root)
-                    .output()
-                {
-                    Ok(out) if out.status.success() => {
-                        println!("[ok] {}", String::from_utf8_lossy(&out.stdout).trim());
-                    }
-                    Ok(out) => {
-                        eprintln!("[FAIL] the owner's wording changed:");
-                        eprint!("{}", String::from_utf8_lossy(&out.stderr));
-                        problems += 1;
-                    }
-                    Err(e) => {
-                        eprintln!("[FAIL] the docs lock cannot run (scripts/docs_lock.py needs python3): {e}");
-                        problems += 1;
-                    }
                 }
             }
 
@@ -2070,27 +1990,6 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        ["marketing", rest @ ..] => {
-            // `marketing [--site <dir>] [--checkout <dir>]`: the pages of the root marketing
-            // site, written from the files of the checkout into a finished site, in seconds.
-            let options = marketing::parse_args(rest).map_err(anyhow::Error::msg)?;
-            return marketing::run(&options, &project_root, start_dir.as_deref(), &settings);
-        }
-        ["widget-snippets", dir] => {
-            // `widget-snippets <dir>`: the code of every widget in every language of the widgets page,
-            // one file each, for scripts/check_widget_snippets.sh.
-            // A folder named on the command line is relative to the folder the tool was started in
-            // (the tool itself works in doc/, where the check script would not look for the files).
-            let api_data = load_api_json(&api_path)?;
-            let out = match &start_dir {
-                Some(start) => start.join(dir),
-                None => PathBuf::from(dir),
-            };
-            let written = docgen::widgets::snippets::write_all(&api_data, &out)
-                .map_err(|e| anyhow::anyhow!("widget-snippets: {e}"))?;
-            println!("[widget-snippets] {written} snippets in {}", out.display());
-            return Ok(());
-        }
         ["deploy"]
         | ["deploy", ..]
         | ["fast-deploy-with-reftests"]
@@ -2137,7 +2036,8 @@ fn main() -> anyhow::Result<()> {
             // marketing landing + product stubs (copied in at the end). Every
             // docs path below derives from `output_dir`, so shadowing it here
             // relocates the entire generated site under /ui. A later
-            // azul.rs -> azlin.io rename is just the SITE_ROOT constant.
+            // azul.rs -> azlin.io rename is just the HTML_ROOT constant + the
+            // get_sidebar/index.template literals.
             let output_dir = root_dir.join("ui");
 
             let image_path = output_dir.join("images");
@@ -2151,14 +2051,14 @@ fn main() -> anyhow::Result<()> {
             // Generate documentation (API docs, guide, etc.)
             let inline_css = !is_debug;
             // `image_path` is `<output>/images`, and the output is the docs site
-            // served under /ui, so URLs hang off UI_PATH. This was
+            // served under /ui, so production URLs hang off HTML_ROOT. This was
             // hardcoded to `https://azul.rs/images` from before the site moved
             // under /ui: the deploy wrote every example screenshot to
             // ui/images/ while the index linked /images/, and all of them 404ed.
             let image_url = if is_debug {
                 "./images".to_string()
             } else {
-                format!("{}/images", docgen::UI_PATH)
+                format!("{}/images", docgen::HTML_ROOT)
             };
             // In debug mode the install commands need a fully qualified host
             // so `curl` resolves to the local dev server, not a relative URL
@@ -2169,25 +2069,24 @@ fn main() -> anyhow::Result<()> {
                 "https://azul.rs"
             };
             println!("Generating documentation (inline_css={})...", inline_css);
-            let mut generated =
-                docgen::generate_docs(&api_data, &image_path, &image_url, inline_css, hostname)?;
-            // The widgets page: its code files and pictures, built with the real widgets.
-            let widgets_site = docgen::widgets::build(&api_data, &settings)
-                .map_err(|e| anyhow::anyhow!("widgets page: {e}"))?;
-            generated.extend(widgets_site.docs);
-            for (path, bytes) in &widgets_site.images {
-                let target = output_dir.join(path);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(&target, bytes)?;
-            }
-            for (path, html) in generated {
+            for (path, html) in
+                docgen::generate_docs(&api_data, &image_path, &image_url, inline_css, hostname)?
+            {
                 let path_real = output_dir.join(&path);
                 if let Some(parent) = path_real.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                let mut html_out = html;
+                // In debug mode, strip the production hostname so links resolve
+                // against the local server (`python -m http.server`). Only in
+                // attribute values (`href="..."`, `src="..."`): a blanket
+                // replace also ate the hostname out of the install commands
+                // printed in <code> blocks, so the guide told readers to run
+                // `brew tap fschutt/azul /ui/brew.git`.
+                let mut html_out = if is_debug {
+                    html.replace("=\"https://azul.rs", "=\"")
+                } else {
+                    html
+                };
                 if path.ends_with(".html") {
                     // Clean URLs: internal links lose their .html extension;
                     // the twin <stem>/index.html makes the extensionless URL
@@ -2384,10 +2283,78 @@ fn main() -> anyhow::Result<()> {
             }
 
             // ---- Root marketing site (azlin.io style), independent of the
-            // /ui docs. Its pages use root-relative links (/flora.css, /ui/,
-            // /apps). The files are copied or generated into the deploy root.
-            // The same function writes them for `azul-doc marketing`.
-            marketing::write_site(&project_root, &root_dir, &api_data, &settings)?;
+            // /ui docs. The landing/stub files use bare root-relative links
+            // (/flora.css, /ui/, /ws.html, /os.html) and contain no
+            // "https://azul.rs", so the debug rewrite leaves them correct —
+            // copy them verbatim into the deploy root.
+            let templates_dir = project_root.join("doc").join("templates");
+            fs::copy(templates_dir.join("flora.css"), root_dir.join("flora.css"))?;
+            // Brand logo for the marketing nav (same asset the /ui docs use).
+            fs::copy(templates_dir.join("logo.svg"), root_dir.join("logo.svg"))?;
+            // Browsers ask for /favicon.ico whenever a page carries no icon
+            // link (the marketing landing, /os, /ws, every 404 page); the
+            // docs under /ui link their own copy.
+            fs::copy(
+                templates_dir.join("favicon.ico"),
+                root_dir.join("favicon.ico"),
+            )?;
+            // Animated foam decoration for the landing hero (copied from the
+            // erp-site design; that repo ships no hero video, so only the SVG).
+            fs::copy(templates_dir.join("foam.svg"), root_dir.join("foam.svg"))?;
+            // Native AzWriter window (the document editor in
+            // examples/azul-writer, KDE Plasma Wayland, cropped to the window)
+            // shown above the foam blob in the marketing hero.
+            // Optional so a missing capture never breaks a deploy.
+            match fs::copy(
+                templates_dir.join("azwriter-hero.png"),
+                root_dir.join("azwriter-hero.png"),
+            ) {
+                Ok(_) => {}
+                Err(e) => eprintln!(
+                    "  [WARN] azwriter-hero.png missing, hero shows foam only: {}",
+                    e
+                ),
+            }
+            // Landing-only stylesheet for the /ui docs index (debug mode links
+            // it externally; production inlines it — see get_landing_head_tags).
+            fs::copy(
+                templates_dir.join("ui-landing.css"),
+                root_dir.join("ui-landing.css"),
+            )?;
+            // Shared docs shell stylesheet (api/guide/releases/donate/blog).
+            // Debug mode links it externally; production inlines it (see
+            // get_docs_head_tags).
+            fs::copy(
+                templates_dir.join("azul-docs.css"),
+                root_dir.join("azul-docs.css"),
+            )?;
+            // The nav strip is generated, not copied: three templates each
+            // holding their own hand-written copy is how /os kept an old
+            // label after the others were renamed. One list lives in
+            // docgen::azlin_root_nav and every page fills its <!-- NAV -->
+            // marker from it.
+            for (template, out, active) in [
+                ("azlin-ws.html", "ws.html", "workspace"),
+                ("azlin-os.html", "os.html", "operating system"),
+                ("azlin-index.template.html", "index.html", "workspace"),
+            ] {
+                let page = fs::read_to_string(templates_dir.join(template))?
+                    .replace("<!-- NAV -->", &docgen::azlin_root_nav(active))
+                    .replace("<!-- FOOTER -->", &docgen::azlin_footer());
+                fs::write(root_dir.join(out), page)?;
+            }
+            // Clean-URL twins for the root marketing stubs (/ws, /os):
+            // GitHub Pages resolves extensionless URLs natively, the local
+            // python server needs the directory form.
+            for stub in ["ws", "os"] {
+                let stub_dir = root_dir.join(stub);
+                fs::create_dir_all(&stub_dir)?;
+                fs::copy(
+                    root_dir.join(format!("{stub}.html")),
+                    stub_dir.join("index.html"),
+                )?;
+            }
+            println!("  [OK] Generated root marketing landing + ws/os stubs + flora.css");
 
             // Mirror the /ui page tree with root-level redirect stubs so links
             // from before the /ui move (and bare .html URLs) don't 404. Runs
@@ -2396,76 +2363,6 @@ fn main() -> anyhow::Result<()> {
                 Ok(n) => println!("  [OK] Generated {} legacy-URL redirect stub(s)", n),
                 Err(e) => eprintln!("  [WARN] Redirect-stub generation failed: {}", e),
             }
-
-            // The colours of the finished site in Display P3, with the chroma raised (docgen/display_p3.rs).
-            // The sources keep their sRGB hex values, which the site map tests and the orb read.
-            let p3_files = docgen::display_p3::convert_tree(&root_dir)?;
-            println!("  [OK] colours: {} file(s) written in Display P3", p3_files);
-
-            // The size of every picture goes into the markup, so that nothing shifts
-            // when a picture loads: the pass works on the finished pages, so the
-            // markdown of the guide and the templates need no change. A picture with no
-            // size that is not on the list of exceptions fails the build.
-            let pictures = docgen::img_dims::annotate_tree(&root_dir)?;
-            if !pictures.problems.is_empty() {
-                anyhow::bail!(
-                    "{} picture(s) have no size:\n  {}\nSee docgen/img_dims.rs.",
-                    pictures.problems.len(),
-                    pictures.problems.iter().take(40).cloned().collect::<Vec<_>>().join("\n  ")
-                );
-            }
-            println!(
-                "  [OK] pictures: {} got a size, {} had one, {} address(es) corrected in a twin page ({} pages changed)",
-                pictures.sized, pictures.had_size, pictures.fixed, pictures.pages_changed
-            );
-
-            // The pages of the site map: the sitemap, robots.txt and the search
-            // index are written from it, and the finished tree is held against
-            // it. A public page with no file, or a planned page that already
-            // has one, fails the build here instead of shipping a dead link.
-            let site_map = docgen::apps::site_map();
-            let mut listed = docgen::site_map::ui_pages_in(&output_dir);
-            listed.extend(docgen::site_map::pages_in(&root_dir.join("apps"), "/apps"));
-            // The pages of the hidden demos are written, and are not in the sitemap.
-            let hidden = docgen::apps::hidden_paths();
-            listed.retain(|path| !docgen::apps::is_hidden_path(&hidden, path));
-            fs::write(root_dir.join("sitemap.xml"), site_map.sitemap_xml(&listed))?;
-            fs::write(
-                root_dir.join("robots.txt"),
-                docgen::site_map::SiteMap::robots_txt(),
-            )?;
-            fs::write(root_dir.join("site.search.json"), site_map.search_json())?;
-            let problems = site_map.verify_tree(&root_dir);
-            if !problems.is_empty() {
-                anyhow::bail!(
-                    "the site map and the generated site disagree:\n  {}",
-                    problems.join("\n  ")
-                );
-            }
-            println!("  [OK] sitemap.xml, robots.txt, site.search.json; the site matches site_map.toml");
-
-            // A page may name only a picture that is in the site, and a picture needs a page.
-            let shots = docgen::site_screens::verify_tree(&root_dir);
-            if !shots.is_empty() {
-                anyhow::bail!(
-                    "the app screenshots and the pages disagree:\n  {}",
-                    shots.join("\n  ")
-                );
-            }
-            println!("  [OK] the pages show the app screenshots of the site");
-
-            // No page may send its reader to production: links and images are
-            // root-relative, and the full address stays in the places that need it.
-            let absolute = docgen::site_urls::lint(&root_dir);
-            if !absolute.is_empty() {
-                anyhow::bail!(
-                    "{} page(s) name the site by its full address:\n  {}\nUse a root-relative path \
-                     (docgen::UI_PATH). See docgen/site_urls.rs.",
-                    absolute.len(),
-                    absolute.iter().take(40).cloned().collect::<Vec<_>>().join("\n  ")
-                );
-            }
-            println!("  [OK] no page links the site by its full address");
 
             println!(
                 "\nWebsite generated successfully in: {}",

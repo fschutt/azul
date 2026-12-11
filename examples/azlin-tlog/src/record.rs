@@ -32,7 +32,7 @@
 use std::fmt;
 
 use azlin_merkle::Hash;
-use azul_crypto::hash::sha256_parts;
+use sha2::{Digest as _, Sha256};
 
 use crate::codec::{hex_decode, hex_encode};
 
@@ -264,7 +264,7 @@ impl Digest {
     /// The SHA-256 of `bytes`. Seam: first callers are S45-INT-1 (AzCtl digests the signed manifest or release
     /// statement it logs) and the apps' start check of their own build (architecture 2.20 point 6).
     pub fn of(bytes: &[u8]) -> Digest {
-        Digest(sha256_parts(&[bytes]))
+        Digest(Sha256::digest(bytes).into())
     }
 
     /// A digest from its 32 bytes.
@@ -307,7 +307,7 @@ impl SignerId {
     /// The id of the signing key `public` (its bytes as the key's own encoding gives them). Seam: first caller
     /// is S45-INT-1 (AzCtl names the release key that signed the release it logs).
     pub fn of_public_key(public: &[u8]) -> SignerId {
-        let digest = sha256_parts(&[public]);
+        let digest: [u8; 32] = Sha256::digest(public).into();
         let [a, b, c, d, e, f, g, h, ..] = digest;
         SignerId([a, b, c, d, e, f, g, h])
     }

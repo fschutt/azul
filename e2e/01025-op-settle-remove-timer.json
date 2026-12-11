@@ -31,7 +31,7 @@
     },
     {
       "op": "add_timer",
-      "timer_id": 263,
+      "timer_id": 7,
       "interval_ms": 500,
       "node_id": 3,
       "text": "tock"
@@ -63,7 +63,7 @@
     },
     {
       "op": "remove_timer",
-      "timer_id": 263
+      "timer_id": 7
     },
     {
       "op": "tick_ms",

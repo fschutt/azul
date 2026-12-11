@@ -145,7 +145,7 @@ impl Clone for PropWalks {
         Self {
             #[cfg(feature = "std")]
             counts: std::sync::Mutex::new(
-                self.counts.lock().map_or_default(|counts| counts.clone()),
+                self.counts.lock().map(|counts| counts.clone()).unwrap_or_default(),
             ),
         }
     }
@@ -176,9 +176,10 @@ impl PropWalks {
         let taken = self
             .counts
             .lock()
-            .map_or_default(|mut counts| core::mem::take(&mut *counts));
+            .map(|mut counts| core::mem::take(&mut *counts))
+            .unwrap_or_default();
         let mut counts: Vec<_> = taken.into_iter().collect();
-        counts.sort_by_key(|a| core::cmp::Reverse(a.1));
+        counts.sort_by(|a, b| b.1.cmp(&a.1));
         counts
     }
 
@@ -6183,7 +6184,8 @@ impl CssPropertyCache {
                             let mut values = if parent_on_top {
                                 ancestors
                                     .last()
-                                    .map_or_default(|(_, values, _)| values.clone())
+                                    .map(|(_, values, _)| values.clone())
+                                    .unwrap_or_default()
                             } else {
                                 self.computed_values.values_for(pid.index())
                             };
@@ -7582,7 +7584,8 @@ impl CssPropertyCache {
                         let mut values = if parent_on_top {
                             ancestors
                                 .last()
-                                .map_or_default(|(_, values, _)| values.clone())
+                                .map(|(_, values, _)| values.clone())
+                                .unwrap_or_default()
                         } else {
                             self.computed_values.values_for(pid.index())
                         };
@@ -7677,7 +7680,8 @@ impl CssPropertyCache {
         let prev_font_hashes: Vec<u64> = self
             .compact_cache
             .as_ref()
-            .map_or_default(|c| c.prev_font_hashes.clone());
+            .map(|c| c.prev_font_hashes.clone())
+            .unwrap_or_default();
         // ... and of the nodes whose own style moved in place: their slots hold its values.
         let with_the_moved: Vec<bool>;
         let compact_rows: &[bool] = if any_moved {

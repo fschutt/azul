@@ -1,0 +1,56 @@
+{
+  "_source_hash": "44377ecaeea406af",
+  "_source": "[callback/bounded] call CallbackInfo::get_accessibility_preferences from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap",
+  "name": "get_accessibility_preferences_terminates_bounded_relayouts_44377eca",
+  "description": "Call CallbackInfo::get_accessibility_preferences from a callback and assert the event it runs in still terminates within the relayout iteration budget and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">Hello</div>",
+        "  <div class=\"box\" id=\"b\">World</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 50px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "get_accessibility_preferences"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "_source_hash": "3eb3c22504a7eb6f",
+  "_source": "[leak/parsed_fonts-control] Mount a form with three focusable fields and a submit button, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of parsed font bytes in the FontManager is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_parsed_fonts_form_three_fields_3eb3c225",
+  "description": "Mount a form with three focusable fields and a submit button, snapshot resource counters while live, unmount and run 3 GC frames, then assert parsed_fonts is strictly less than the live snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <div class=\"field\" id=\"f1\" tabindex=\"0\">Name</div>",
+        "  <div class=\"field\" id=\"f2\" tabindex=\"0\">Email</div>",
+        "  <div class=\"field\" id=\"f3\" tabindex=\"0\">Phone</div>",
+        "  <div class=\"submit\" id=\"submit\" tabindex=\"0\">Submit</div>",
+        "</form>"
+      ],
+      "css": [
+        "#form { display: flex; flex-direction: column; width: 300px; }",
+        ".field { height: 30px; font-family: MyFakeFormFont, \"Azul Mock Mono\"; font-size: 14px; background: #eeeeee; margin-bottom: 4px; }",
+        ".submit { height: 30px; font-family: MyFakeFormFont, \"Azul Mock Mono\"; font-size: 14px; background: #3366cc; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "parsed_fonts": "lt"
+    }
+  ]
+}

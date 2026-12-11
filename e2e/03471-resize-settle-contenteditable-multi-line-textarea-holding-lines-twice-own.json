@@ -1,0 +1,107 @@
+{
+  "_source_hash": "fcd107eb72a5abfa",
+  "_source": "[resize/settle] window starts at 640x480 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height and is resized to 1920x1080 (grow by more than 4x in area), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_settles_within_budget_contenteditable_textarea_fcd107eb",
+  "description": "Window at 640x480 holds a contenteditable multi-line textarea with 40 lines, twice its own height, then resizes to 1920x1080; the resize costs at least one layout pass and one DOM regeneration, damage returns to zero within 6 frames, stays zero 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 640,
+    "window_height": 480,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">",
+        "    <p>Line 1</p><p>Line 2</p><p>Line 3</p><p>Line 4</p><p>Line 5</p>",
+        "    <p>Line 6</p><p>Line 7</p><p>Line 8</p><p>Line 9</p><p>Line 10</p>",
+        "    <p>Line 11</p><p>Line 12</p><p>Line 13</p><p>Line 14</p><p>Line 15</p>",
+        "    <p>Line 16</p><p>Line 17</p><p>Line 18</p><p>Line 19</p><p>Line 20</p>",
+        "    <p>Line 21</p><p>Line 22</p><p>Line 23</p><p>Line 24</p><p>Line 25</p>",
+        "    <p>Line 26</p><p>Line 27</p><p>Line 28</p><p>Line 29</p><p>Line 30</p>",
+        "    <p>Line 31</p><p>Line 32</p><p>Line 33</p><p>Line 34</p><p>Line 35</p>",
+        "    <p>Line 36</p><p>Line 37</p><p>Line 38</p><p>Line 39</p><p>Line 40</p>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 100%; height: 100%; background: white; }",
+        "#editor { width: 400px; height: 200px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        "#editor p { margin: 0; height: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 6,
+      "vs": "before"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded"
+    }
+  ]
+}

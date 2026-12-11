@@ -1,7 +1,0 @@
-<widget class="InfoBar" stage="560x0">
-  <field name="text" value="Some pictures were blocked to protect your privacy."/>
-  <field name="icon" value="warning"/>
-  <field name="action" value="Download pictures"/>
-  <field name="kind" value="Warning"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

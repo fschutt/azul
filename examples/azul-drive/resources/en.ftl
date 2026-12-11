@@ -1027,8 +1027,6 @@ azdrive-content-items = { $count ->
     }
 azdrive-content-size = Size: { $size }
 azdrive-content-modified = Date modified: { $date }
-# The Date modified column of the list: a day of this year, its short date and its time (7 Dec 09:55).
-azdrive-modified-day-time = { $date } { $time }
 azdrive-folder-unreadable = This folder could not be read.
 azdrive-folder-unreadable-detail = The message above says why; Refresh (F5) tries again.
 azdrive-folder-empty = This folder is empty.
@@ -1299,7 +1297,6 @@ azdrive-devices-not-counted = The other devices were not counted: { $why }
 
 azdrive-contacts-no-name = Person { $n } has no name.
 azdrive-contacts-bad-key = That is not a contact key for { $name }: their AzDrive shows one starting with azlin-contact: (Options > Drives > Be someone's trusted contact).
-azdrive-contacts-old-key = That contact key is from an older AzDrive and cannot be used any more. Ask { $name } to update AzDrive and to send a new contact key.
 azdrive-contacts-key-twice = { $name } has the contact key of someone above.
 azdrive-contacts-two-shares = Two shares give the code back: paste the replies of two contacts (or type their printed shares).
 azdrive-contacts-shares-no-code = These two shares do not give a code back: one is mistyped, or of a code made before the last one.
@@ -1354,7 +1351,6 @@ azdrive-contacts-rebuilt-title = Your recovery code is back
 azdrive-contacts-check-code-first = This computer does not know the drive's recovery key yet: check the code once first (Options > Drives > Test).
 azdrive-contacts-no-share-held = This computer holds no share for anyone (Take a share first).
 azdrive-contacts-not-a-request = That is not a request (azlin-recover:...).
-azdrive-contacts-old-request = That request is from an older AzDrive. Ask the person who recovers to update AzDrive and to send a new request.
 azdrive-contacts-not-a-share = That is not a sealed share (azlin-share:...).
 azdrive-contacts-err-not-a-share = not a sealed share
 azdrive-contacts-err-other-key = it is sealed to a key this computer does not have
@@ -1835,15 +1831,6 @@ azdrive-tier-changed = "{ $drive }" is on { $tier } now{ $days ->
 azdrive-plan-cancel = Cancel the monthly plan
 azdrive-plan-cancelled = The monthly plan is cancelled: no more payments. The months paid stay.
 azdrive-plan-not-cancelled = The monthly plan was not cancelled: { $why }
-azdrive-confirm-notice = Your bank wants you to confirm the monthly payment for "{ $drive }". Confirm it to keep the drive paid.
-azdrive-confirm-warning = The monthly payment for "{ $drive }" is not confirmed. Your bank wants you to confirm it. The drive turns read-only on { $readonly }. It is locked on { $locked }.
-azdrive-confirm-alarm = "{ $drive }" is read-only. The monthly payment is not confirmed. Confirm it to write to the drive again. The drive is locked on { $locked }.
-azdrive-confirm-locked = "{ $drive }" is locked. The monthly payment was never confirmed. Confirm it to pay. Then you can get the drive back.
-azdrive-confirm-payment = Confirm the payment
-azdrive-confirm-opened = Your bank's page is open in the browser. Confirm the payment there, then come back.
-azdrive-confirm-not-opened = The page could not be opened. Try "Confirm the payment" again.
-azdrive-confirm-done = The payment for "{ $drive }" is confirmed.
-azdrive-confirm-notify = "{ $drive }": your bank wants you to confirm the monthly payment.
 azdrive-price-notice-new = Price notice from Azlin: from { $at } your { $tier } costs { $price } at its next renewal. You may renew before then at your current price, or end it. { $note }
 azdrive-price-notice-ends = Price notice from Azlin: the sale of { $tier } ends on { $at }. Choose another tier at your next renewal. { $note }
 azdrive-tier-back = { $tier } is on sale again.
@@ -2563,9 +2550,19 @@ azdrive-find-group-count = { $count ->
        *[other] { $count } items
     }
 
-## Quick Look
+## Quick Look and the command palette (Cmd+K)
 
+azdrive-palette-placeholder = Go to a file or folder, or run a command…
+azdrive-palette-recent-searches = Recent searches
+azdrive-palette-recent-places = Recent places
+azdrive-palette-folders = Folders
+azdrive-palette-files = Files
+azdrive-palette-commands = Commands
+azdrive-palette-search = Search
+azdrive-palette-search-all = Search all drives: “{ $text }”
+azdrive-palette-keys = ↑ ↓ move · ↩ open · ⌘↩ show in folder · esc close
 azdrive-shortcut-quick-look = Quick Look
+azdrive-shortcut-palette = The command palette
 
 # The file picker of other apps (--pick)
 azdrive-why-picking = Not while choosing a file for another app.
@@ -2652,16 +2649,12 @@ azdrive-git-back = Back
 azdrive-git-back-tip = Goes back to the list of branches without switching.
 
 ## The command bar at the foot of a folder
-azdrive-cli-info = The bar at the foot of the window searches the open folder and everything below it as you type. A line that starts with / is a command: type / to list them. /go <path> goes to a place or a folder (Home/Documents, ~/Pictures, /usr/share, ..). /sh <command> runs a command in your own shell, in the folder shown: your login shell, with your rights and your settings, nothing more. The window's commands (/options, /new window, /about, /add drive, /exit) and the items' commands (/copy, /paste, /new folder) are there too, and /help lists them. The output shows above the line, Ctrl+C stops a command, and the arrow keys bring back earlier lines. Ctrl+F (Cmd+F on a Mac) focuses the bar. Programs that take the whole screen, such as vim or less, need a real terminal: use Open in Terminal for them.
-azdrive-bar-go = Go to a place or a folder
-azdrive-bar-sh = Run a command in the shell
-azdrive-bar-undo = Undo
-azdrive-bar-exit = Close the window
-azdrive-bar-search-all = Search every drive
-azdrive-bar-scope-folder = Search this folder
-azdrive-bar-scope-drive = Search this drive
-azdrive-bar-scope-all = Search every drive
-azdrive-bar-path-hint = A path or a program needs a command in front: /go <path> goes to a folder, /sh <command> runs a command in the shell.
+azdrive-cli-field = Command
+azdrive-cli-folder-tip = Commands run in { $folder }.
+azdrive-cli-info = The command line at the foot of the window takes a search, a path or a command. A line that starts with ? searches the folder and everything below it as you type; a path such as Home/Documents or ~/Pictures goes there; a line that starts with : is a command of the window (:options, :new window, :about, :sign in, :exit; Tab completes its name); a line that starts with / runs one of AzDrive's own actions (type /help to list them). Anything else runs, one command at a time, in the folder shown, in your own shell: your login shell, with your rights and your settings, nothing more. The output shows above the line, Ctrl+C stops a command, and the arrow keys bring back earlier lines. Programs that take the whole screen, such as vim or less, need a real terminal: use Open in Terminal for them.
+azdrive-cli-run = Run
+azdrive-cli-run-tip = Runs the command in { $folder } (Return).
+azdrive-cli-why-empty = Type a command first.
 azdrive-cli-stop = Stop
 azdrive-cli-stop-tip = Interrupts the command, as Ctrl+C does. A second click ends it at once.
 azdrive-cli-show-output = Show output
@@ -2670,6 +2663,8 @@ azdrive-cli-output-tip = Shows or hides the output of the last command.
 azdrive-cli-why-no-output = No command has run yet.
 azdrive-cli-open-terminal = Open in Terminal
 azdrive-cli-open-terminal-tip = Opens your system's terminal in this folder, for programs that need a whole terminal.
+azdrive-cli-fold = Hide
+azdrive-cli-fold-tip = Folds the command bar into a thin line (Escape). The last output is kept.
 azdrive-cli-dismiss = Close
 azdrive-cli-dismiss-tip = Closes this message.
 azdrive-cli-output = Output of the command
@@ -2687,18 +2682,24 @@ azdrive-cli-why-no-folder = Open a folder on this computer to run commands in it
 azdrive-cli-cd-no-home = There is no home folder to go to.
 azdrive-cli-cd-missing = There is no folder { $folder }.
 azdrive-cli-cd-outside = { $folder } is not in a drive on this computer that AzDrive shows. Add the folder as a drive to go there.
+azdrive-cli-help-intro = The command bar runs a line in your shell, in the folder shown. These actions start with a /:
+azdrive-cli-action-help = Lists these actions.
 azdrive-cli-action-status = Shows the branch and the uncommitted changes (git status, short).
 azdrive-cli-action-log = Shows the last 30 commits as a graph.
 azdrive-cli-action-git = Runs git with what you type after it.
 azdrive-cli-action-switch = Opens the quick switcher, filtered by what you type.
 azdrive-cli-action-clear = Empties the output.
 azdrive-cli-action-terminal = Opens your system's terminal in this folder.
+azdrive-cli-action-unknown = There is no action /{ $name }. Type /help to list them.
 
 ## The frame: the sidebar, the location, the preview, the command line (the sidebar family)
 azdrive-pie-sync-label = Sync
 azdrive-pie-space-label = Space
 azdrive-side-help = Help
 azdrive-location-placeholder = Type a name to narrow the folder, or a path to go there
+azdrive-bar-placeholder = Type ? to search, a path to go there, : for a command ({ $keys })
+azdrive-bar-tip = Search the folder with ?, go to a path, run a window command with : (:options, :new window, :about, :sign in, :exit), an action with /, or any command in the folder ({ $keys }).
+azdrive-cmd-unknown = There is no command :{ $name }. The commands are { $names }.
 azdrive-group-navigate = Navigate
 azdrive-ribbon-back = Back
 azdrive-ribbon-forward = Forward

@@ -2,7 +2,7 @@
   "_source_hash": "4d5ec00c81ee3488",
   "_source": "[css/structural] mount a table with 20 rows and 5 columns and change its position from static to absolute via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
   "name": "position_static_to_absolute_damage_sound_table_20x5_4d5ec00c",
-  "description": "Mount a 20x5 table, change its position from static to absolute with set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is allowed because the change is structural, so a layout pass must have run), and assert the window settles. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Mount a 20x5 table, change its position from static to absolute with set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is allowed because the change is structural, so a layout pass must have run), and assert the window settles.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -97,6 +97,5 @@
       "op": "assert_idle_stable",
       "vs": "after"
     }
-  ],
-  "expect": "fail"
+  ]
 }

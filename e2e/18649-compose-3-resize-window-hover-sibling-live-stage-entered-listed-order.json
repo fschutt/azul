@@ -1,0 +1,102 @@
+{
+  "_source_hash": "cb50074fdf994418",
+  "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_resize_select_drag_hover_fixpoint_text_siblings_cb50074f",
+  "description": "In one timeline, resize the window, press and drag to start a text selection, hover a sibling node while the drag is live, then assert drag_active, selection_grew and hover_active were entered in that order and everything settles to a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" class=\"row\">Hello selectable text</div>",
+        "  <div id=\"b\" class=\"row sib\">Sibling hover target</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".row { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; }",
+        "#a { position: absolute; left: 0px; top: 0px; }",
+        "#b { position: absolute; left: 0px; top: 60px; background: #eeeeee; }",
+        ".sib:hover { background: #ccddff; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 350
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "mouse_move",
+      "x": 5,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 10,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 100,
+      "y": 80,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "drag_active",
+        "selection_grew",
+        "hover_active"
+      ]
+    }
+  ]
+}

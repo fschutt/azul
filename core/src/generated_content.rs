@@ -1314,7 +1314,7 @@ fn quote_marks(
         }
     }
     strings
-        .as_chunks::<2>().0.iter()
+        .chunks_exact(2)
         .map(|pair| (pair[0].clone(), pair[1].clone()))
         .collect()
 }

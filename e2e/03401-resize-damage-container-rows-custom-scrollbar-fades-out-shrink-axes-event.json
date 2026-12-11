@@ -2,7 +2,7 @@
   "_source_hash": "6cda812f1f1e67bf",
   "_source": "[resize/damage] window starts at 800x900 with a container of 40 rows with a custom scrollbar that fades out and is resized to 500x600 (shrink both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_shrink_bounded_patch_scrollbar_container_40_rows_6cda812f",
-  "description": "A window of 800x900 holds a 40-row container with a fading custom scrollbar and is shrunk to 500x600 by a resize event. The resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "A window of 800x900 holds a 40-row container with a fading custom scrollbar and is shrunk to 500x600 by a resize event. The resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch rather than a whole-window redraw.",
   "setup": {
     "window_width": 800,
     "window_height": 900,
@@ -120,13 +120,12 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "assert_damage",
       "kind": "rects",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

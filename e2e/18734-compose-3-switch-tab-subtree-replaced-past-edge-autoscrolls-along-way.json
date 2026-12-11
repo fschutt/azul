@@ -1,0 +1,203 @@
+{
+  "_source_hash": "9c0332a14dd50a7a",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_select_autoscroll_incremental_damage_tabbed_scroller_9c0332a1",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert every repaint is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div id=\"ta\" class=\"tab\">A</div><div id=\"tb\" class=\"tab\">B</div></div>",
+        "  <div id=\"content\">",
+        "    <div id=\"pa\" class=\"panel\"><p class=\"row\">Panel A first</p><p class=\"row\">Panel A second</p></div>",
+        "    <div id=\"pb\" class=\"panel hidden\">",
+        "      <p class=\"row\">Line one selectable text here</p>",
+        "      <p class=\"row\">Line two selectable text here</p>",
+        "      <p class=\"row\">Line three selectable text here</p>",
+        "      <p class=\"row\">Line four selectable text here</p>",
+        "      <p class=\"row\">Line five selectable text here</p>",
+        "      <p class=\"row\">Line six selectable text here</p>",
+        "      <p class=\"row\">Line seven selectable text here</p>",
+        "      <p class=\"row\">Line eight selectable text here</p>",
+        "      <p class=\"row\">Line nine selectable text here</p>",
+        "      <p class=\"row\">Line ten selectable text here</p>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: #dddddd; }",
+        "#root { width: 400px; height: 300px; background: #dddddd; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: #888888; }",
+        "#ta { width: 60px; height: 30px; background: #aaaaaa; }",
+        "#tb { width: 60px; height: 30px; background: #999999; }",
+        ".tab { font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#content { width: 300px; height: 100px; overflow: auto; background: #ffffff; }",
+        ".panel { width: 300px; }",
+        ".hidden { display: none; }",
+        ".row { margin: 0; height: 100px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pa",
+      "classes": [
+        "panel",
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#pb",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 70
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 200
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#content",
+      "y": 450,
+      "tolerance": 449
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_up",
+      "x": 120,
+      "y": 200,
+      "button": "left"
+    }
+  ]
+}

@@ -11,27 +11,17 @@
 //! result refused, BLAKE3 `derive_key` over the shared secret, the ephemeral and the member key,
 //! XChaCha20-Poly1305), with the header authenticated and the whole envelope signed.
 
-use azul_crypto::compat::{x25519_dh, x25519_public_of};
+use x25519_dalek::{PublicKey, StaticSecret};
 
-#[cfg(any(test, feature = "test-support"))]
 use super::alg_table::Alg;
-#[cfg(any(test, feature = "test-support"))]
 use super::combiner::{alg1_key, Alg1Input};
-#[cfg(any(test, feature = "test-support"))]
 use super::ctx::Ctx;
-#[cfg(any(test, feature = "test-support"))]
 use super::error::WrapError;
-#[cfg(any(test, feature = "test-support"))]
 use super::opening::seal_assembled;
-#[cfg(any(test, feature = "test-support"))]
 use super::wire::{Envelope, Header, Params, MAX_PLAINTEXT};
-#[cfg(any(test, feature = "test-support"))]
-use crate::ids::DeviceId;
-use crate::ids::KeyId;
-#[cfg(any(test, feature = "test-support"))]
+use crate::ids::{DeviceId, KeyId};
 use crate::seam::Entropy;
 use crate::secret::Secret;
-#[cfg(any(test, feature = "test-support"))]
 use crate::sign::SignKeypair;
 
 /// A recipient that has an X25519 key only: the public key an envelope of algorithm 1 is
@@ -53,17 +43,25 @@ impl RecipientX25519 {
     }
 }
 
-/// The X25519 public key of a secret: `mul_base` of the clamped scalar (`azul_crypto::compat`;
-/// the temporary key is wiped there when it drops).
+/// The X25519 public key of a secret: `mul_base` of the clamped scalar.
+///
+/// The temporary `StaticSecret` is wiped when it drops.
 pub(crate) fn public_of(secret: &Secret<32>) -> [u8; 32] {
-    x25519_public_of(secret.expose())
+    let key = StaticSecret::from(*secret.expose());
+    PublicKey::from(&key).to_bytes()
 }
 
 /// The X25519 shared secret of `secret` and the public key `public`, or `None` when it is the
 /// all-zero secret that a key of low order gives (it depends on the public key alone, never on
 /// the secret). Every caller refuses `None`: a non-contributory result never keys anything.
 pub(crate) fn dh(secret: &Secret<32>, public: &[u8; 32]) -> Option<Secret<32>> {
-    x25519_dh(secret.expose(), public).map(|shared| Secret::from_bytes(*shared))
+    let key = StaticSecret::from(*secret.expose());
+    let shared = key.diffie_hellman(&PublicKey::from(*public));
+    if shared.was_contributory() {
+        Some(Secret::from_bytes(*shared.as_bytes()))
+    } else {
+        None
+    }
 }
 
 /// Wraps `plaintext` to the X25519 key `r` as an envelope of algorithm 1 for the context `ctx`,
@@ -73,11 +71,8 @@ pub(crate) fn dh(secret: &Secret<32>, public: &[u8; 32]) -> Option<Secret<32>> {
 /// recipient key of low order ([`WrapError::NonContributory`]) and a plaintext longer than
 /// `MAX_PLAINTEXT` each return an error and NO envelope.
 ///
-/// Not built without the feature `test-support`: nothing writes algorithm 1 any more (crypto
-/// audit 2026-12-09, row CRYPTO-30). It makes the input of the tests of the readers.
-///
-/// Caller: the tests of the readers.
-#[cfg(any(test, feature = "test-support"))]
+/// Caller: INT-S15-1 (azul-storage wraps), S15c1 (member, group and space wraps for recipients
+/// without an ML-KEM key), S15d (alg 5 over alg 1).
 pub fn wrap_x25519(
     r: &RecipientX25519,
     ctx: &Ctx,

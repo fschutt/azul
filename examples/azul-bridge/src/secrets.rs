@@ -4,7 +4,7 @@
 //! for the account's), so AzMail and AzDrive read the same entries the bridge writes:
 //!
 //! - [`KeyringChoice::Os`]: the OS keyring through azul's blocking keyring calls
-//!   (`azul_storage_azul::azul_keyring::AzulKeyring`; the bridge built with its `os-keyring` feature,
+//!   (`azul_storage::azul_keyring::AzulKeyring`; the bridge built with its `os-keyring` feature,
 //!   which links libazul - what the apps ship with). Keychain on macOS, Credential Manager on
 //!   Windows, the Secret Service on Linux, all under azul's one service name.
 //! - [`KeyringChoice::File`]: azcloud-kit's [`FileSecrets`] - `secrets.json` in the bridge's state
@@ -26,12 +26,6 @@ pub const PASSWORD_ENTRY: &str = azcloud_kit::bridge::PASSWORD_ENTRY;
 #[must_use]
 pub fn dkim_entry(account_id: &str) -> String {
     azmail_core::send::dkim_keyring_key(account_id)
-}
-
-/// The entry of the key of a mail account's relay service: AzMail's keyring name for it.
-#[must_use]
-pub fn relay_entry(account_id: &str) -> String {
-    azmail_core::send::relay_keyring_key(account_id)
 }
 
 /// The entry of a mail account's password for signed-in submission: AzMail's keyring name.
@@ -125,7 +119,7 @@ pub fn open(choice: KeyringChoice, secrets: FileSecrets) -> Result<Arc<dyn Keyri
 #[cfg(feature = "os-keyring")]
 fn os_keyring() -> Result<Arc<dyn KeyringStore>, String> {
     // The namespace AzDrive and AzMail keep the drive sessions in.
-    Ok(Arc::new(azul_storage_azul::azul_keyring::azlin_keyring(
+    Ok(Arc::new(azul_storage::azul_keyring::azlin_keyring(
         azul_storage::keyring::Asking::User,
     )))
 }
@@ -177,7 +171,6 @@ mod tests {
         assert_eq!(keyring.get(PASSWORD_ENTRY).unwrap(), None);
         assert_eq!(dkim_entry("ada@example.org"), "AzMail/ada@example.org/dkim");
         assert_eq!(sign_in_entry("ada@example.org"), "AzMail/ada@example.org/imap");
-        assert_eq!(relay_entry("ada@example.org"), "AzMail/ada@example.org/relay");
     }
 
     /// X-TESTFIX-AZUL2-4: the OS keyring a bridge TEST build opens (`os-keyring`: libazul linked)

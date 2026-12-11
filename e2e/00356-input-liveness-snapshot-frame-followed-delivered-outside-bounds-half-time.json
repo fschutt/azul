@@ -1,0 +1,173 @@
+{
+  "_source_hash": "51d978c4160374dc",
+  "_source": "[input/liveness] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height, snapshot the frame, deliver a mouse_down on the node followed by a mouse_up delivered outside the window bounds to it one half at a time — asserting the pixels change after the FIRST half — and assert that after the SECOND half the frame is pixel-identical to the first snapshot again: the style must be both applied and undone, and comparing only the end state to the start state proves neither",
+  "name": "mouse_press_outside_release_restores_pixels_contenteditable_textarea_51d978c4",
+  "description": "Mount a 40-line contenteditable textarea twice its own height, snapshot, press the mouse on it and assert the pixels change, release outside the window and assert the frame is pixel-identical to the first snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"ta\" contenteditable=\"true\">",
+        "<div>Line 1</div>",
+        "<div>Line 2</div>",
+        "<div>Line 3</div>",
+        "<div>Line 4</div>",
+        "<div>Line 5</div>",
+        "<div>Line 6</div>",
+        "<div>Line 7</div>",
+        "<div>Line 8</div>",
+        "<div>Line 9</div>",
+        "<div>Line 10</div>",
+        "<div>Line 11</div>",
+        "<div>Line 12</div>",
+        "<div>Line 13</div>",
+        "<div>Line 14</div>",
+        "<div>Line 15</div>",
+        "<div>Line 16</div>",
+        "<div>Line 17</div>",
+        "<div>Line 18</div>",
+        "<div>Line 19</div>",
+        "<div>Line 20</div>",
+        "<div>Line 21</div>",
+        "<div>Line 22</div>",
+        "<div>Line 23</div>",
+        "<div>Line 24</div>",
+        "<div>Line 25</div>",
+        "<div>Line 26</div>",
+        "<div>Line 27</div>",
+        "<div>Line 28</div>",
+        "<div>Line 29</div>",
+        "<div>Line 30</div>",
+        "<div>Line 31</div>",
+        "<div>Line 32</div>",
+        "<div>Line 33</div>",
+        "<div>Line 34</div>",
+        "<div>Line 35</div>",
+        "<div>Line 36</div>",
+        "<div>Line 37</div>",
+        "<div>Line 38</div>",
+        "<div>Line 39</div>",
+        "<div>Line 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 200px; height: 200px; overflow: auto; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 10px; line-height: 10px; }",
+        "#ta div { height: 10px; line-height: 10px; font-size: 10px; }",
+        "#ta:active { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "mouse_up",
+      "x": 1000,
+      "y": 1000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    }
+  ]
+}

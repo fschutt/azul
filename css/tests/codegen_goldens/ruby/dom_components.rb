@@ -15,9 +15,8 @@ module AzulUi
       .with_child(render_badge(tag))
   end
 
+  # not expressible with the Ruby bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo
   def self.render_ui
-    Azul::Dom.create_body
-      .with_child(render_card("Hi", "Beta"))
-      .with_child(Azul::Button.create("OK").dom())
+    nil
   end
 end

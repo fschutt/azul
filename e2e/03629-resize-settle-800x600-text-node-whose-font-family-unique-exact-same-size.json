@@ -1,0 +1,96 @@
+{
+  "_source_hash": "3e7a6b7f2764d2df",
+  "_source": "[resize/settle] window starts at 800x600 with a text node whose font-family is unique to it and is resized to 800x600 (resize to the exact same size), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_same_size_settles_text_unique_font_3e7a6b7f",
+  "description": "Window at 800x600 with a text node in a unique font-family is resized to the same 800x600: the resize costs at least one layout pass and one DOM regeneration, damage drains to none within 6 frames, stays none 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"label\" class=\"txt\">Resize settle probe</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 800px; height: 600px; background: white; }",
+        ".txt { font-family: UniqueResizeFamilyQ, \"Azul Mock Mono\"; font-size: 20px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#label"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "before"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_work_bounded"
+    }
+  ]
+}

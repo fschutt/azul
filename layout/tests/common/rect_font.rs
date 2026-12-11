@@ -27,7 +27,7 @@ fn checksum(b: &[u8]) -> u32 {
         padded.push(0);
     }
     let mut total: u32 = 0;
-    for chunk in padded.as_chunks::<4>().0 {
+    for chunk in padded.chunks_exact(4) {
         let v = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         total = total.wrapping_add(v);
     }

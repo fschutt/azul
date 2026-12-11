@@ -14,7 +14,7 @@ use crate::{
 };
 
 fn service(status: u16, retry_after: Option<u64>) -> CloudError {
-    CloudError::Drive(DriveError::service(ServiceError {
+    CloudError::Drive(DriveError::Service(ServiceError {
         status,
         code: String::from("E"),
         retry_after,

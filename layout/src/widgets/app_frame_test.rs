@@ -212,7 +212,7 @@ fn a_phones_rail_stands_below_the_tab_row_out_of_the_flow() {
     let dom = phone().with_sidebar(sidebar(SidebarState::Rail)).dom();
     let slot = first(&dom, FRAME_RAIL_CLASS).expect("the rail's slot");
     assert!(first(slot, crate::widgets::sidebar::SIDEBAR_CLASS).is_some());
-    assert_eq!(top_of(slot), Some(62.0), "below the row of icon pills");
+    assert_eq!(top_of(slot), Some(48.0), "below the touch tab row");
     // the ribbon is the main column's first child, over the rail's whole width: the tab row stays full
     let main = first(&dom, FRAME_MAIN_CLASS).expect("the main column");
     assert!(has_class(&main.children.as_ref()[0], FRAME_HEADER_CLASS));
@@ -227,17 +227,17 @@ fn an_app_with_a_taller_status_band_says_where_the_rail_starts() {
     assert_eq!(top_of(first(&dom, FRAME_RAIL_CLASS).expect("the slot")), Some(72.0));
     for bad in [f32::NAN, -5.0, f32::INFINITY, 0.0] {
         let dom = phone().with_rail_top(bad).with_sidebar(sidebar(SidebarState::Rail)).dom();
-        assert_eq!(top_of(first(&dom, FRAME_RAIL_CLASS).expect("the slot")), Some(62.0), "{bad}");
+        assert_eq!(top_of(first(&dom, FRAME_RAIL_CLASS).expect("the slot")), Some(48.0), "{bad}");
     }
 }
 
 #[test]
 fn the_body_and_the_footer_keep_the_rails_room_and_the_tab_content_is_told_the_same_inset() {
     let rail = phone().with_sidebar(sidebar(SidebarState::Rail));
-    assert!((rail.rail_inset() - 29.0).abs() < 0.001);
+    assert!((rail.rail_inset() - 18.0).abs() < 0.001);
     let dom = rail.dom();
-    assert_eq!(margin_left(first(&dom, FRAME_BODY_CLASS).expect("the body slot")), Some(29.0));
-    assert_eq!(margin_left(first(&dom, FRAME_FOOTER_CLASS).expect("the footer slot")), Some(29.0));
+    assert_eq!(margin_left(first(&dom, FRAME_BODY_CLASS).expect("the body slot")), Some(18.0));
+    assert_eq!(margin_left(first(&dom, FRAME_FOOTER_CLASS).expect("the footer slot")), Some(18.0));
     let handle = phone().with_sidebar(sidebar(SidebarState::Handle));
     assert!((handle.rail_inset() - 16.0).abs() < 0.001);
 }

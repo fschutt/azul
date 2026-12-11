@@ -1,0 +1,116 @@
+{
+  "_source_hash": "e3e0bd5364c597d5",
+  "_source": "[cross/X6] run keyboard focus plus a blinking caret on the node and abort it halfway with an Escape keypress, then assert invariant X6 still holds: multi_cursor is Some only while a contenteditable node that exists has focus",
+  "name": "escape_abort_focus_caret_keeps_x6_contenteditable_e3e0bd53",
+  "description": "Focus a contenteditable node, let the caret blink, abort halfway with an Escape keypress, then assert cross-manager invariant X6 (multi_cursor is Some only while an existing contenteditable node has focus) still holds.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\" class=\"ed\">hello</div>",
+        "  <div id=\"other\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; background: white; }",
+        ".ed { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #eeeeee; }",
+        ".box { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.focused_node",
+      "not_equals": null
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X6"
+      ],
+      "managers": [
+        "focus",
+        "text_edit",
+        "selection"
+      ]
+    },
+    {
+      "op": "key_down",
+      "key": "Escape"
+    },
+    {
+      "op": "key_up",
+      "key": "Escape"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X6"
+      ],
+      "managers": [
+        "focus",
+        "text_edit",
+        "selection"
+      ]
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X6"
+      ]
+    }
+  ]
+}

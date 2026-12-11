@@ -1,0 +1,69 @@
+{
+  "_source_hash": "5f8059e9eb3af78c",
+  "_source": "[callback/headless] call CallbackInfo::get_loaded_fonts under AZ_BACKEND=headless where the underlying platform resource is absent, and assert it degrades cleanly (None/default, no panic, no abort)",
+  "name": "get_loaded_fonts_degrades_cleanly_headless_5f8059e9",
+  "description": "Call CallbackInfo::get_loaded_fonts under AZ_BACKEND=headless where the platform font resource may be absent, and assert it degrades cleanly (an answer, no panic, no abort).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"label\">hello</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_loaded_fonts"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_loaded_fonts"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "array"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#label"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_call"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after_call"
+    }
+  ]
+}

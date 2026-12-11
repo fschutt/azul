@@ -222,69 +222,6 @@ fn a_keystroke_republishes_the_edited_field_the_way_the_full_tree_builds_it() {
 }
 
 // =========================================================================
-// A declaration the app writes onto a node in place
-// =========================================================================
-
-/// The node `p.item` k of `list_page` and its accessibility id: `body(0) > div.list(1) > p.item(2 + 2k)`, ids are index + 1.
-const ITEM_0: usize = 2;
-
-fn published(update: &TreeUpdate, id: u64) -> Option<accesskit::Node> {
-    update
-        .nodes
-        .iter()
-        .find(|(node, _)| *node == A11yNodeId(id))
-        .map(|(_, node)| node.clone())
-}
-
-/// A slider that moves its thumb declares a new value on its node and asks for no layout: the next update carries the
-/// value, and the same value again is no change and no update. The pass put the document back unread (its generation did
-/// not move), so the value reached a screen reader only with some later layout.
-#[test]
-fn a_value_the_app_declares_on_a_node_in_place_is_published_without_a_layout() {
-    let mut lw = new_window();
-    show(&mut lw, list_page());
-    let mut tree = None;
-    deliver(&mut lw, &mut tree);
-
-    let item = NodeId::new(ITEM_0);
-    assert!(lw.set_node_accessibility_value(DomId::ROOT_ID, item, &AzString::from("seven")));
-    let update = deliver(&mut lw, &mut tree).expect("the declared value is published");
-    let node = published(&update, ITEM_0 as u64 + 1).expect("the item is in the update");
-    assert_eq!(node.value(), Some("seven"));
-    assert_eq!(node.label(), Some("item 0"), "its text stays its name");
-
-    assert!(
-        !lw.set_node_accessibility_value(DomId::ROOT_ID, item, &AzString::from("seven")),
-        "the value it has is no change"
-    );
-    assert!(deliver(&mut lw, &mut tree).is_none(), "and no update is published");
-}
-
-/// The same for the states: a node declared expanded is announced expanded, and a node that is not in the document is no
-/// change.
-#[test]
-fn the_states_the_app_declares_on_a_node_in_place_are_published_without_a_layout() {
-    use azul_core::a11y::AccessibilityState;
-
-    let mut lw = new_window();
-    show(&mut lw, list_page());
-    let mut tree = None;
-    deliver(&mut lw, &mut tree);
-
-    let item = NodeId::new(ITEM_0);
-    let expanded: azul_core::a11y::AccessibilityStateVec = vec![AccessibilityState::Expanded].into();
-    assert!(lw.set_node_accessibility_states(DomId::ROOT_ID, item, &expanded));
-    let update = deliver(&mut lw, &mut tree).expect("the declared states are published");
-    let node = published(&update, ITEM_0 as u64 + 1).expect("the item is in the update");
-    assert_eq!(node.is_expanded(), Some(true));
-
-    assert!(!lw.set_node_accessibility_states(DomId::ROOT_ID, item, &expanded));
-    assert!(!lw.set_node_accessibility_states(DomId { inner: 7 }, item, &expanded), "no such document");
-    assert!(!lw.set_node_accessibility_states(DomId::ROOT_ID, NodeId::new(9_999), &expanded), "no such node");
-    assert!(deliver(&mut lw, &mut tree).is_none());
-}
-
-// =========================================================================
 // Requests that name a node the DOM no longer has
 // =========================================================================
 

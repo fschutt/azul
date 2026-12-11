@@ -1,0 +1,219 @@
+{
+  "_source_hash": "e967d6b6da383c79",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then scroll a virtual-view list past its over-scan window, then re-run the interaction against the subtree that replaced the old one, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_virtual_view_scroll_fixpoint_e967d6b6",
+  "description": "Switch a tab so a whole subtree is replaced, scroll a virtual-view list past its over-scan window, repeat both against the subtree that replaced the old one, and assert the stages were entered in order and the window reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div><div class=\"tab\" id=\"tab-c\">C</div></div>",
+        "<div id=\"panel-a\" class=\"panel\"><div class=\"list\" id=\"list-a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; }",
+        ".panel { width: 400px; height: 240px; background: #eef; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">A row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 24px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab sel\" id=\"tab-b\">B</div><div class=\"tab\" id=\"tab-c\">C</div></div>",
+        "<div id=\"panel-b\" class=\"panel\"><div class=\"list\" id=\"list-b\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; }",
+        ".sel { background: orange; }",
+        ".panel { width: 400px; height: 240px; background: #fee; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">B row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 24px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -1200,
+      "repeat": 5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div><div class=\"tab sel\" id=\"tab-c\">C</div></div>",
+        "<div id=\"panel-c\" class=\"panel\"><div class=\"list\" id=\"list-c\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; }",
+        ".sel { background: orange; }",
+        ".panel { width: 400px; height: 240px; background: #efe; }",
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">C row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; height: 24px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -1200,
+      "repeat": 5
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_virtual_view_states"
+    },
+    {
+      "op": "assert_response",
+      "contains": "was_invoked"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "scroll_started",
+        "scroll_animating",
+        "damage_patch"
+      ]
+    }
+  ]
+}

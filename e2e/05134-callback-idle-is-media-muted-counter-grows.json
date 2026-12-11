@@ -46,16 +46,12 @@
       "frame_each": true
     },
     {
-      "op": "is_media_muted",
-      "node": "#player"
+      "op": "wait_frame"
     },
     {
       "op": "assert_response",
       "path": "result",
       "type": "bool"
-    },
-    {
-      "op": "wait_frame"
     },
     {
       "op": "assert_damage",

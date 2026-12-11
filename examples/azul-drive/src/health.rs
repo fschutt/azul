@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn the_options_line_says_this_computers_state_and_the_syncs_pace() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(
             line(&Device::DESK),
             "This computer: on mains power - syncing at full speed"
@@ -234,11 +234,11 @@ mod tests {
             }),
             "This computer: on mains power, offline - waiting for a network"
         );
-        let _language = azul_appkit::l10n::set_locale("de-DE");
+        azul_appkit::l10n::set_locale("de-DE");
         assert_eq!(
             line(&on_battery(23)),
             "Dieser Computer: im Akkubetrieb, 23 % - synchronisiert schonend"
         );
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
     }
 }

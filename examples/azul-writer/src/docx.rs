@@ -1,171 +1,300 @@
-//! Word (.docx) import: `azul-office-core` checks the package (size, entries, zip bombs) and reads it into its Word model, `office.rs` maps
-//! that to the editor's `RichTextDoc`. What the file has and the editor does not keep (notes, comments, headers, text boxes, charts, equations)
-//! is counted from the package and told to the person in a sentence.
+//! Word (.docx) import: `docx-parser`'s JSON wire format into the shared
+//! `RichTextDoc` - paragraphs with their runs (bold, italic, underline,
+//! strike), alignment, outline levels as headings, numbered and bulleted
+//! items (with their level), tables (cell text), page breaks. Anything else
+//! in the wire is skipped; a wire the deserializer refuses falls back to
+//! `docx-parser`'s Markdown.
 
-use azoffice::package::STANDARD;
-use azul::widgets::RichTextDoc;
+use azul::widgets::{
+    RichAlign, RichBlock, RichBlockKind, RichFormats, RichRun, RichTable, RichTableRow, RichTextDoc,
+};
+use serde::Deserialize;
 
-use crate::office::Picture;
+mod wire {
+    use super::Deserialize;
 
-/// A Word file as a document of the editor.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Imported {
-    /// The editor's document.
-    pub doc: RichTextDoc,
-    /// The pictures of the file, named by the `src` of the image blocks that show them (the report counts them as not kept until the
-    /// editor holds picture files).
-    pub pictures: Vec<Picture>,
-    /// The file itself when it is a Word package (not an old binary file, not decrypted): what a save of the unchanged document gives back.
-    pub original: Option<Vec<u8>>,
-    /// The sentence that says what the file has and the document does not, `None` when nothing is lost.
-    pub lost: Option<String>,
+    #[derive(Deserialize, Debug, Default)]
+    pub struct Doc {
+        #[serde(default)]
+        pub body: Vec<Body>,
+        /// Set when the file could not be read - a container that is no zip,
+        /// an unreadable body part: `docx-parser` then answers an empty
+        /// placeholder document with this error instead of failing.
+        #[serde(default, rename = "parseError")]
+        pub parse_error: Option<String>,
+    }
+
+    #[derive(Deserialize, Debug)]
+    #[serde(tag = "type", rename_all = "camelCase")]
+    pub enum Body {
+        Paragraph(Para),
+        Table(Table),
+        PageBreak {},
+        ColumnBreak,
+        SectionBreak {},
+        #[serde(other)]
+        Unknown,
+    }
+
+    #[derive(Deserialize, Debug, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct Para {
+        pub alignment: String,
+        pub outline_level: Option<u32>,
+        pub numbering: Option<Numbering>,
+        pub runs: Vec<Run>,
+    }
+
+    #[derive(Deserialize, Debug, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct Numbering {
+        pub format: String,
+        pub level: u32,
+    }
+
+    #[derive(Deserialize, Debug)]
+    #[serde(tag = "type", rename_all = "camelCase")]
+    pub enum Run {
+        Text(TextRun),
+        Break {},
+        #[serde(other)]
+        Unknown,
+    }
+
+    #[derive(Deserialize, Debug, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct TextRun {
+        pub text: String,
+        pub bold: bool,
+        pub italic: bool,
+        pub underline: bool,
+        pub strikethrough: bool,
+    }
+
+    #[derive(Deserialize, Debug, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct Table {
+        pub rows: Vec<TableRow>,
+    }
+
+    #[derive(Deserialize, Debug, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct TableRow {
+        pub cells: Vec<TableCell>,
+    }
+
+    #[derive(Deserialize, Debug, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct TableCell {
+        pub content: Vec<CellElement>,
+    }
+
+    #[derive(Deserialize, Debug)]
+    #[serde(tag = "type", rename_all = "camelCase")]
+    pub enum CellElement {
+        Paragraph(Para),
+        #[serde(other)]
+        Unknown,
+    }
 }
 
-/// Reads the Word file `data`.
-///
-/// # Errors
-/// The sentence the person reads: the file is no Word file, too big, a bomb, or damaged.
-pub fn from_docx_bytes(data: &[u8]) -> Result<Imported, String> {
-    use azoffice::{open::{Family, Origin}, package::Refusal};
-    let opened = azoffice::open::open(data, &STANDARD, None).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
-    if opened.family != Family::Word {
-        return Err(azul_appkit::office::refusal(&Refusal::WrongKind { found: opened.family.kind() }));
+/// The text of a paragraph's runs (a line break is a space).
+fn wire_text(runs: &[wire::Run]) -> String {
+    let mut s = String::new();
+    for run in runs {
+        match run {
+            wire::Run::Text(t) => s.push_str(&t.text),
+            wire::Run::Break {} => s.push(' '),
+            wire::Run::Unknown => {}
+        }
     }
-    let read = azoffice::docx_read::read(&opened.package, &STANDARD).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
-    let (doc, pictures) = crate::office::from_office(&read.document);
-    let old = azul_appkit::office::origin_note(opened.origin);
-    let original = (opened.origin == Origin::Package).then(|| data.to_vec());
-    Ok(Imported { doc, pictures, original, lost: lost_of(&read, old) })
+    s
 }
 
-/// The sentence that says what a Word file has and the document does not keep, how many blocks were left out for the limit, and (`old`)
-/// that the file is an old binary file read through a conversion; `None` when nothing is lost.
-#[must_use]
-pub fn lost_of(read: &azoffice::docx_read::Read, old: Option<String>) -> Option<String> {
-    let cut = (read.blocks_cut > 0).then(|| azul_appkit::office::cut(read.blocks_cut, azoffice::docx_read::MAX_BLOCKS));
-    let lost = [cut, azul_appkit::office::lost(&read.report), old].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    (!lost.is_empty()).then_some(lost)
-}
-
-/// The changes of text that turn the document `before` (as it was made from a Word file) into `after`, when that is all that changed: the same
-/// blocks of the same kinds, and in a changed block the same runs with other text. `None` for anything else (a block added, a format changed,
-/// a table or a picture touched): the file is then written from the document.
-#[must_use]
-pub fn text_edits(before: &RichTextDoc, after: &RichTextDoc) -> Option<Vec<azoffice::text_patch::TextEdit>> {
-    use azul::widgets::RichBlockKind;
-    use std::collections::HashMap;
-    let (old, new) = (before.blocks.as_slice(), after.blocks.as_slice());
-    if old.len() != new.len() {
-        return None;
-    }
-    let text_block = |kind: &RichBlockKind| matches!(kind, RichBlockKind::Paragraph | RichBlockKind::Heading(_) | RichBlockKind::Bullet(_) | RichBlockKind::Numbered(_) | RichBlockKind::Check(_));
-    // how many blocks have each text, and which of them a block is: equal paragraphs are told apart by their place
-    let mut of: HashMap<String, usize> = HashMap::new();
-    for block in old.iter().filter(|b| text_block(&b.kind)) {
-        *of.entry(block.get_text().as_str().to_string()).or_default() += 1;
-    }
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut edits = Vec::new();
-    for (x, y) in old.iter().zip(new) {
-        let paragraph = x.get_text().as_str().to_string();
-        let nth = if text_block(&x.kind) {
-            let n = seen.entry(paragraph.clone()).or_default();
-            *n += 1;
-            *n - 1
-        } else {
-            0
+/// A paragraph's runs as the model's.
+fn wire_runs(runs: &[wire::Run]) -> Vec<RichRun> {
+    let mut out: Vec<RichRun> = Vec::new();
+    for run in runs {
+        let (text, formats) = match run {
+            wire::Run::Text(t) if !t.text.is_empty() => (
+                t.text.clone(),
+                RichFormats {
+                    bold: t.bold,
+                    italic: t.italic,
+                    underline: t.underline,
+                    strike: t.strikethrough,
+                    code: false,
+                },
+            ),
+            wire::Run::Break {} => (" ".to_string(), RichFormats::create()),
+            _ => continue,
         };
-        if x == y {
-            continue;
-        }
-        if x.kind != y.kind || x.align != y.align || x.quote_depth != y.quote_depth || !text_block(&x.kind) {
-            return None;
-        }
-        let (runs_x, runs_y) = (x.runs.as_slice(), y.runs.as_slice());
-        if runs_x.len() != runs_y.len() {
-            return None;
-        }
-        let mut run_start = 0usize;
-        for (a, b) in runs_x.iter().zip(runs_y) {
-            if !a.same_format(b) {
-                return None;
+        out.push(RichRun::create(text.as_str()).with_formats(formats));
+    }
+    out
+}
+
+/// One paragraph of the wire as a block.
+fn wire_block(p: &wire::Para) -> RichBlock {
+    let align = match p.alignment.as_str() {
+        "center" => RichAlign::Center,
+        "right" => RichAlign::Right,
+        "both" | "justify" => RichAlign::Justify,
+        _ => RichAlign::Left,
+    };
+    let level = |n: u32| u8::try_from(n.min(8)).unwrap_or(0);
+    let kind = match (&p.numbering, p.outline_level) {
+        (Some(n), _) if n.format == "bullet" => RichBlockKind::Bullet(level(n.level)),
+        (Some(n), _) => RichBlockKind::Numbered(level(n.level)),
+        (None, Some(outline)) => RichBlockKind::Heading(level(outline.saturating_add(1)).clamp(1, 6)),
+        (None, None) => RichBlockKind::Paragraph,
+    };
+    RichBlock::create(kind, wire_runs(&p.runs)).with_align(align)
+}
+
+/// The wire JSON of `docx-parser` as a document; a wire that says the file
+/// could not be read (`parseError`) is that error.
+pub fn from_docx_wire(json: &str) -> Result<RichTextDoc, String> {
+    let doc: wire::Doc = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    from_wire(doc)
+}
+
+/// The deserialized wire as a document, or the file's read error.
+fn from_wire(doc: wire::Doc) -> Result<RichTextDoc, String> {
+    if let Some(broken) = doc.parse_error {
+        return Err(broken);
+    }
+    let mut blocks: Vec<RichBlock> = Vec::new();
+    for element in doc.body {
+        match element {
+            wire::Body::Paragraph(p) => blocks.push(wire_block(&p)),
+            wire::Body::Table(t) => {
+                let rows: Vec<RichTableRow> = t
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let cells: Vec<azul::str::String> = row
+                            .cells
+                            .iter()
+                            .map(|cell| {
+                                cell.content
+                                    .iter()
+                                    .filter_map(|el| match el {
+                                        wire::CellElement::Paragraph(p) => Some(wire_text(&p.runs)),
+                                        wire::CellElement::Unknown => None,
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                                    .into()
+                            })
+                            .collect();
+                        RichTableRow::create(cells)
+                    })
+                    .collect();
+                if !rows.is_empty() {
+                    blocks.push(RichBlock::create(
+                        RichBlockKind::Table(RichTable::create(rows, false)),
+                        Vec::<RichRun>::new(),
+                    ));
+                }
             }
-            let (text_a, text_b) = (a.text.as_str(), b.text.as_str());
-            if text_a != text_b {
-                edits.push(azoffice::text_patch::TextEdit {
-                    paragraph: paragraph.clone(),
-                    nth,
-                    of: of.get(&paragraph).copied().unwrap_or(1),
-                    run_start,
-                    old: text_a.to_string(),
-                    new: text_b.to_string(),
-                });
+            wire::Body::PageBreak {} => {
+                blocks.push(RichBlock::create(RichBlockKind::PageBreak, Vec::<RichRun>::new()));
             }
-            run_start += text_a.chars().count();
+            wire::Body::ColumnBreak | wire::Body::SectionBreak {} | wire::Body::Unknown => {}
         }
     }
-    Some(edits)
+    if blocks.is_empty() {
+        blocks.push(RichBlock::create_paragraph(""));
+    }
+    Ok(RichTextDoc::create_from_blocks(blocks))
 }
 
-/// The blocks of `doc` as `azoffice::para_patch` sees them. A paragraph, a heading and a list item are text blocks: what makes two of them the
-/// same kind is the kind, the alignment and the depth of the quote. Any other block (a table, a picture, a rule, a page break, code, a to-do
-/// item) stands for all that it is.
-fn patch_blocks(doc: &RichTextDoc) -> Vec<azoffice::para_patch::Block> {
-    use azul::widgets::RichBlockKind;
-    doc.blocks
-        .as_slice()
-        .iter()
-        .map(|block| {
-            let text_block = matches!(block.kind, RichBlockKind::Paragraph | RichBlockKind::Heading(_) | RichBlockKind::Bullet(_) | RichBlockKind::Numbered(_));
-            if text_block {
-                let key = format!("{:?}|{:?}|{}", block.kind, block.align, block.quote_depth);
-                azoffice::para_patch::Block { key, text_block, runs: block.runs.as_slice().iter().map(crate::office::run_out).collect() }
-            } else {
-                azoffice::para_patch::Block { key: format!("{block:?}"), text_block, runs: Vec::new() }
-            }
-        })
-        .collect()
-}
-
-/// The changes of paragraphs that turn the document `before` (as it was made from a Word file) into `after`: paragraphs added or removed (Enter,
-/// Backspace, delete, paste) and runs that were formatted or have other text. `None` when something else changed (a table, a picture, the kind
-/// of a paragraph that no other paragraph of the file has): the file is then written from the document.
-#[must_use]
-pub fn paragraph_changes(before: &RichTextDoc, after: &RichTextDoc) -> Option<Vec<azoffice::para_patch::Change>> {
-    azoffice::para_patch::plan(&patch_blocks(before), &patch_blocks(after))
+/// A .docx file's bytes as a document: the wire format, else (a wire the
+/// deserializer refuses) the Markdown `docx-parser` makes of it. A file
+/// `docx-parser` could not read is an error, not an empty document (its
+/// Markdown is the same empty placeholder, so there is no fallback then).
+pub fn from_docx_bytes(data: &[u8]) -> Result<RichTextDoc, String> {
+    let json = docx_parser::parse_docx_native(data)?;
+    match serde_json::from_str::<wire::Doc>(&json) {
+        Ok(doc) => from_wire(doc),
+        Err(wire_err) => docx_parser::to_markdown_native(data)
+            .map(|md| RichTextDoc::create_from_markdown(md.as_str()))
+            .map_err(|md_err| format!("wire: {wire_err}; markdown: {md_err}")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use azul::widgets::RichBlockKind;
 
     fn texts(doc: &RichTextDoc) -> Vec<String> {
-        doc.blocks.as_slice().iter().map(|b| b.get_text().as_str().to_string()).collect()
+        doc.blocks
+            .as_slice()
+            .iter()
+            .map(|b| b.get_text().as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_docx_wire_subset_becomes_blocks_and_skips_the_unknown() {
+        let json = r#"{
+            "section": {},
+            "body": [
+                {"type":"paragraph","alignment":"left","outlineLevel":0,
+                 "runs":[{"type":"text","text":"Heading","bold":false,"italic":false,
+                          "underline":false,"strikethrough":false,"fontSize":16.0}]},
+                {"type":"paragraph","alignment":"both",
+                 "runs":[{"type":"text","text":"Body ","bold":false,"italic":false,
+                          "underline":false,"strikethrough":false,"fontSize":11.0},
+                         {"type":"text","text":"bold","bold":true,"italic":false,
+                          "underline":false,"strikethrough":false,"fontSize":11.0},
+                         {"type":"shape","whatever":123}]},
+                {"type":"paragraph","alignment":"left",
+                 "numbering":{"numId":1,"level":1,"format":"bullet","text":"x"},
+                 "runs":[{"type":"text","text":"a bullet","bold":false,"italic":false,
+                          "underline":false,"strikethrough":false,"fontSize":11.0}]},
+                {"type":"pageBreak"},
+                {"type":"someFutureThing","payload":{}}
+            ]
+        }"#;
+        let doc = from_docx_wire(json).expect("the subset deserializes");
+        let blocks = doc.blocks.as_slice();
+        assert_eq!(blocks.len(), 4, "the unknown element is dropped");
+        assert_eq!(blocks[0].kind, RichBlockKind::Heading(1), "outline level 0 is heading 1");
+        assert_eq!(blocks[1].align, RichAlign::Justify);
+        assert_eq!(blocks[1].runs.as_slice().len(), 2);
+        assert!(blocks[1].runs.as_slice()[1].formats.bold);
+        assert_eq!(blocks[2].kind, RichBlockKind::Bullet(1), "the item keeps its level");
+        assert_eq!(blocks[3].kind, RichBlockKind::PageBreak);
+        assert_eq!(texts(&doc)[..3], ["Heading", "Body bold", "a bullet"]);
+    }
+
+    #[test]
+    fn a_wire_that_says_the_file_could_not_be_read_is_an_error() {
+        let json = r#"{"body":[],"parseError":"the container is no zip archive"}"#;
+        assert_eq!(
+            from_docx_wire(json).err().as_deref(),
+            Some("the container is no zip archive")
+        );
+        assert!(from_docx_bytes(b"not a zip").is_err(), "no empty document");
     }
 
     #[test]
     fn a_real_docx_lands_in_the_document() {
         let bytes = include_bytes!("../testdata/sample.docx");
-        let imported = from_docx_bytes(bytes).expect("the docx loads");
-        let blocks = imported.doc.blocks.as_slice();
+        let doc = from_docx_bytes(bytes).expect("the docx loads");
+        let blocks = doc.blocks.as_slice();
         assert_eq!(blocks[0].kind, RichBlockKind::Heading(1), "{:?}", blocks.first());
         assert_eq!(blocks[0].get_text().as_str(), "A Real Heading");
         assert_eq!(blocks[1].get_text().as_str(), "Plain then bold italic");
         let runs = blocks[1].runs.as_slice();
         assert!(runs.iter().any(|r| r.formats.bold), "a bold run survives");
         assert!(runs.iter().any(|r| r.formats.italic), "an italic run survives");
-        assert!(blocks.iter().any(|b| b.kind == RichBlockKind::PageBreak), "the page break survives");
-        assert_eq!(texts(&imported.doc).last().map(String::as_str), Some("After the break"));
-        assert_eq!(crate::model::title_of(&imported.doc), "A Real Heading");
-        assert!(imported.lost.is_none(), "nothing in this file is lost");
-    }
-
-    #[test]
-    fn a_file_that_is_no_word_file_is_a_sentence_not_a_document() {
-        let _words = crate::l10n::in_english();
-        let error = from_docx_bytes(b"not a zip at all").expect_err("no document");
-        assert_eq!(error, "This is not an Office file.");
-        assert!(from_docx_bytes(b"").is_err());
+        assert!(
+            blocks.iter().any(|b| b.kind == RichBlockKind::PageBreak),
+            "the page break survives"
+        );
+        assert_eq!(crate::model::title_of(&doc), "A Real Heading");
     }
 }

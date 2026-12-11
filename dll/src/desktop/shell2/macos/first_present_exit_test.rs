@@ -41,26 +41,3 @@ fn one_function_ends_the_process() {
         "the exit lives in one place; the two callers use it"
     );
 }
-
-/// E40: the shell reveals a window only after its first frame. Showing the window at `ordered_in`
-/// with the theme colour and filling it in later would put an unfinished frame on screen, and a popover
-/// that shows its bare background for one frame flashes white. The rule is deliberate, so it is pinned
-/// by the one place that makes a window opaque.
-#[test]
-fn a_window_becomes_opaque_in_one_place_and_only_after_a_frame_showed_its_document() {
-    assert_eq!(
-        SOURCE.matches("setAlphaValue(1.0)").count(),
-        1,
-        "the shell makes a window opaque in one place, `reveal_after_first_frame`"
-    );
-    let reveal = function_text("fn reveal_after_first_frame(");
-    let opaque_at = reveal.find("setAlphaValue(1.0)").expect("the one place is the reveal");
-    let guard_at = reveal
-        .find("shown_after_draw(shows_document, self.blank_first_draws)")
-        .expect("the reveal asks whether a draw showed the document");
-    assert!(guard_at < opaque_at, "the window is made opaque inside the question, never before it");
-    assert!(
-        reveal.contains("if !self.awaiting_first_frame {\n            return;\n        }"),
-        "a window that is not waiting for its first frame is left as it is"
-    );
-}

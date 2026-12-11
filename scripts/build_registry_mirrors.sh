@@ -111,70 +111,35 @@ HTML
 }
 
 build_maven() {
-  # The maven job uploads these jars: azul-natives-$V.jar (libazul for three platforms as
-  # JNA resources), azul-$V.jar (the Java classes), azul-kotlin-$V.jar (the Kotlin classes),
-  # and the sources and javadoc jars of the Java binding. `ls | head -1` sorted them
+  # The maven job uploads THREE jars: azul-$V.jar (classes + JNA natives),
+  # azul-$V-sources.jar and azul-$V-javadoc.jar. `ls | head -1` sorted them
   # and picked "-javadoc" ("-" < "."), so the live rs.azul:azul:0.2.0 was the
-  # javadoc jar - 0 .class files - and every Maven/Gradle/scala-cli user got a
+  # javadoc jar — 0 .class files — and every Maven/Gradle/scala-cli user got a
   # NoClassDefFoundError. Select by exact name, and refuse to publish anything
-  # that is not demonstrably what its name says.
-  # The natives are 89 MB packed. Both bindings used to carry a copy, 178 MB in all, and the
-  # Pages artifact is capped at 1 GB. Now they sit in azul-natives once, and the poms of
-  # azul and azul-kotlin depend on it.
+  # that is not demonstrably the classes jar.
   # No maven-jar artifact dir at all = this run did not build the jar (a local
   # run, a CI mode without the maven job): skip like the other channels. The
-  # dir existing but a jar missing/broken is an error: the docs point every
-  # Java/Kotlin/Scala user at these coordinates.
-  [ -d "$ART/maven-jar" ] || { echo "  [maven] no maven-jar artifacts - skip"; return; }
-  local natives='libazul\.so|libazul\.dylib|azul\.dll'
-
-  # rs.azul:azul-natives
-  local njar="$ART/maven-jar/azul-natives-$V.jar"
-  [ -f "$njar" ] || { echo "::error::[maven] $njar missing - the maven job must upload azul-natives-$V.jar (libazul for three platforms)"; return 1; }
-  local native
-  for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
-    unzip -l "$njar" | grep -q "$native" \
-      || { echo "::error::[maven] $njar carries no $native - JNA would fail at runtime; refusing to publish"; return 1; }
-  done
-  local ndir="$SITE/ui/maven/rs/azul/azul-natives/$V"
-  mkdir -p "$ndir"
-  cp "$njar" "$ndir/azul-natives-$V.jar"
-  cat > "$ndir/azul-natives-$V.pom" <<POM
-<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <modelVersion>4.0.0</modelVersion>
-  <groupId>rs.azul</groupId>
-  <artifactId>azul-natives</artifactId>
-  <version>$V</version>
-  <packaging>jar</packaging>
-  <name>Azul Natives</name>
-  <description>libazul for Linux x86-64, macOS arm64 and Windows x64, as JNA resources.</description>
-  <url>https://azul.rs/</url>
-  <licenses><license><name>MIT</name><url>https://opensource.org/licenses/MIT</url></license></licenses>
-</project>
-POM
-  write_maven_metadata azul-natives
-  echo "  [maven] published azul-natives-$V.jar"
-
-  # rs.azul:azul
+  # dir existing but the classes jar missing/broken is an error: the docs
+  # point every Java/Kotlin/Scala user at rs.azul:azul.
+  [ -d "$ART/maven-jar" ] || { echo "  [maven] no maven-jar artifacts — skip"; return; }
   local jar="$ART/maven-jar/azul-$V.jar"
-  [ -f "$jar" ] || { echo "::error::[maven] $jar missing - the maven job must upload azul-$V.jar (the Java classes)"; return 1; }
+  [ -f "$jar" ] || { echo "::error::[maven] $jar missing — the maven job must upload azul-$V.jar (classes + natives)"; return 1; }
   if ! unzip -l "$jar" | grep -qE '\.class$'; then
-    echo "::error::[maven] $jar contains no .class files - refusing to publish it as rs.azul:azul:$V"; return 1
+    echo "::error::[maven] $jar contains no .class files — refusing to publish it as rs.azul:azul:$V"; return 1
   fi
-  if unzip -l "$jar" | grep -qE "$natives"; then
-    echo "::error::[maven] $jar carries a native library - it belongs in azul-natives, and a second copy adds 89 MB to the site"; return 1
+  if ! unzip -l "$jar" | grep -qE 'libazul\.so|libazul\.dylib|azul\.dll'; then
+    echo "::error::[maven] $jar carries no native library — JNA would fail at runtime; refusing to publish"; return 1
   fi
   local dir="$SITE/ui/maven/rs/azul/azul/$V"
   mkdir -p "$dir"
   cp "$jar" "$dir/azul-$V.jar"
-  # NO sources jar. It is 12 MB, and Maven only fetches it when a human asks an IDE to attach
-  # sources, which degrades to "sources not available" exactly as it does for the many Central
-  # artifacts that publish none. The Pages artifact is capped at 1 GB.
+  # NO sources jar. It is 61 MB — the single largest thing the mirror hosted —
+  # and Maven only fetches it when a human asks an IDE to attach sources, which
+  # degrades to "sources not available" exactly as it does for the many Central
+  # artifacts that publish none. The Pages artifact is capped at 1 GB and was
+  # at 917 MB (2026-09-08); the binding jar users actually resolve stays.
   echo "  [maven] published azul-$V.jar ($(unzip -l "$jar" | grep -cE '\.class$') classes)"
-  # Consumer POM (declares the natives and the JNA runtime dep; matches the maven-central pom).
+  # Consumer POM (declares the JNA runtime dep; matches the maven-central pom).
   cat > "$dir/azul-$V.pom" <<POM
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -191,11 +156,6 @@ POM
   <licenses><license><name>MIT</name><url>https://opensource.org/licenses/MIT</url></license></licenses>
   <dependencies>
     <dependency>
-      <groupId>rs.azul</groupId>
-      <artifactId>azul-natives</artifactId>
-      <version>$V</version>
-    </dependency>
-    <dependency>
       <groupId>net.java.dev.jna</groupId>
       <artifactId>jna</artifactId>
       <version>5.14.0</version>
@@ -203,42 +163,12 @@ POM
   </dependencies>
 </project>
 POM
-  write_maven_metadata azul
-  echo "  [maven] built rs/azul/azul/$V (jar+pom+metadata+checksums)"
-
-  # rs.azul:azul-kotlin - the compiled Kotlin binding (Azul.kt); a separate artifact
-  # because both bindings live in package com.azul with the same class names and can
-  # never share a classpath. The maven job writes the consumer pom next to the jar
-  # (it knows the Kotlin version it compiled with).
-  local kjar="$ART/maven-jar/azul-kotlin-$V.jar" kpom="$ART/maven-jar/azul-kotlin-$V.pom"
-  [ -f "$kjar" ] || { echo "::error::[maven] $kjar missing - the maven job must upload azul-kotlin-$V.jar (the Kotlin Maven route depends on rs.azul:azul-kotlin:$V)"; return 1; }
-  [ -f "$kpom" ] || { echo "::error::[maven] $kpom missing - the maven job writes it next to the jar"; return 1; }
-  if ! unzip -l "$kjar" | grep -qE '\.class$'; then
-    echo "::error::[maven] $kjar contains no .class files - refusing to publish it as rs.azul:azul-kotlin:$V"; return 1
-  fi
-  if unzip -l "$kjar" | grep -qE "$natives"; then
-    echo "::error::[maven] $kjar carries a native library - it belongs in azul-natives, and a second copy adds 89 MB to the site"; return 1
-  fi
-  if ! grep -q '<artifactId>azul-natives</artifactId>' "$kpom"; then
-    echo "::error::[maven] $kpom does not depend on azul-natives - JNA would fail at runtime; refusing to publish"; return 1
-  fi
-  local kdir="$SITE/ui/maven/rs/azul/azul-kotlin/$V"
-  mkdir -p "$kdir"
-  cp "$kjar" "$kdir/azul-kotlin-$V.jar"
-  cp "$kpom" "$kdir/azul-kotlin-$V.pom"
-  write_maven_metadata azul-kotlin
-  echo "  [maven] published azul-kotlin-$V.jar ($(unzip -l "$kjar" | grep -cE '\.class$') classes)"
-}
-
-# maven-metadata.xml, so that version resolution and `latest`/`release` work, and the .sha1/.md5
-# sidecars that Maven verifies for every artifact it downloads. $1 = artifactId.
-write_maven_metadata() {
-  local id="$1" base="$SITE/ui/maven/rs/azul/$1" f
-  cat > "$base/maven-metadata.xml" <<META
+  # maven-metadata.xml so version resolution + `latest`/`release` work.
+  cat > "$SITE/ui/maven/rs/azul/azul/maven-metadata.xml" <<META
 <?xml version="1.0" encoding="UTF-8"?>
 <metadata>
   <groupId>rs.azul</groupId>
-  <artifactId>$id</artifactId>
+  <artifactId>azul</artifactId>
   <versioning>
     <latest>$V</latest>
     <release>$V</release>
@@ -247,9 +177,44 @@ write_maven_metadata() {
   </versioning>
 </metadata>
 META
-  for f in "$base/$V/$id-$V.jar" "$base/$V/$id-$V.pom" "$base/maven-metadata.xml"; do
+  # Maven verifies .sha1/.md5 sidecars for every artifact it downloads.
+  local f
+  for f in "$dir/azul-$V.jar" "$dir/azul-$V.pom" "$SITE/ui/maven/rs/azul/azul/maven-metadata.xml"; do
     sha1_of "$f" > "$f.sha1"; md5_of "$f" > "$f.md5"
   done
+  echo "  [maven] built rs/azul/azul/$V (jar+pom+metadata+checksums)"
+  # rs.azul:azul-kotlin - the compiled Kotlin binding (Azul.kt) with the same
+  # natives; a separate artifact because both bindings live in package
+  # com.azul with the same class names and can never share a classpath. The
+  # maven job writes the consumer pom next to the jar (it knows the Kotlin
+  # version it compiled with).
+  local kjar="$ART/maven-jar/azul-kotlin-$V.jar" kpom="$ART/maven-jar/azul-kotlin-$V.pom"
+  [ -f "$kjar" ] || { echo "::error::[maven] $kjar missing — the maven job must upload azul-kotlin-$V.jar (the Kotlin Maven route depends on rs.azul:azul-kotlin:$V)"; return 1; }
+  [ -f "$kpom" ] || { echo "::error::[maven] $kpom missing — the maven job writes it next to the jar"; return 1; }
+  if ! unzip -l "$kjar" | grep -qE '\.class$'; then
+    echo "::error::[maven] $kjar contains no .class files — refusing to publish it as rs.azul:azul-kotlin:$V"; return 1
+  fi
+  if ! unzip -l "$kjar" | grep -qE 'libazul\.so|libazul\.dylib|azul\.dll'; then
+    echo "::error::[maven] $kjar carries no native library — JNA would fail at runtime; refusing to publish"; return 1
+  fi
+  local kdir="$SITE/ui/maven/rs/azul/azul-kotlin/$V"
+  mkdir -p "$kdir"
+  cp "$kjar" "$kdir/azul-kotlin-$V.jar"
+  cp "$kpom" "$kdir/azul-kotlin-$V.pom"
+  echo "  [maven] published azul-kotlin-$V.jar ($(unzip -l "$kjar" | grep -cE '\.class$') classes)"
+  cat > "$SITE/ui/maven/rs/azul/azul-kotlin/maven-metadata.xml" <<META
+<?xml version="1.0" encoding="UTF-8"?>
+<metadata>
+  <groupId>rs.azul</groupId>
+  <artifactId>azul-kotlin</artifactId>
+  <versioning>
+    <latest>$V</latest>
+    <release>$V</release>
+    <versions><version>$V</version></versions>
+    <lastUpdated>$(date -u +%Y%m%d%H%M%S)</lastUpdated>
+  </versioning>
+</metadata>
+META
 }
 
 # --------------------------------------------------------------------------
@@ -1359,13 +1324,6 @@ choco install libazul --source https://azul.rs/ui/nuget/index.json"
 brew install fschutt/azul/azul"
   landing ui/scoop.git "Scoop bucket" "scoop bucket add azul https://azul.rs/ui/scoop.git
 scoop install azul"
-  landing ui/crystal.git "Crystal shard" "# shard.yml
-dependencies:
-  azul:
-    git: https://azul.rs/ui/crystal.git
-    version: ~&gt; $V
-
-shards install"
 }
 
 echo "==> Building self-hosted registry mirrors under $SITE (v$V)"

@@ -4,7 +4,7 @@
 name = "azlin-enroll"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin enroll: enrollment holds, recovery paths and escrow-opening waits"
@@ -13,8 +13,5 @@ publish = false
 [dependencies]
 azlin-seams = { path = "../azlin-seams" }
 azlin-policy = { path = "../azlin-policy" }
+blake3 = "1.8"
 thiserror = "2"
-
-[dev-dependencies]
-# The independent oracle of tests/phrase.rs: the key-derivation role, same bytes as the hash the phrase uses.
-azul-crypto = { path = "../azul-crypto", default-features = false }

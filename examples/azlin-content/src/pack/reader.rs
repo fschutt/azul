@@ -14,7 +14,6 @@
 use core::ops::Range;
 
 use azlin_keys::SpaceId;
-use azul_crypto::hash::blake3_256;
 
 use super::header::PackHeader;
 use super::padding::keystream;
@@ -90,7 +89,7 @@ pub fn rebuild_entries(
     let (body, padding) = rest
         .split_at_checked(header.body_len.as_usize())
         .ok_or(PackError::SizesInconsistent)?;
-    if blake3_256(body) != opened.body_hash {
+    if *blake3::hash(body).as_bytes() != opened.body_hash {
         return Err(PackError::Auth);
     }
 

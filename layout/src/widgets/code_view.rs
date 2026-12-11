@@ -60,10 +60,7 @@
 //! when the clipboard has as many lines as there are cursors), +Z / +Shift+Z
 //! / +Y undo / redo, +D selects the word, then adds its next occurrence as
 //! a cursor; Escape drops the extra cursors. Keys the view does not take
-//! (Ctrl/Cmd+F, +S, +G, F-keys) bubble to the app. The app can take more
-//! of them: the chords named in [`CodeView::app_keys`] are left to the
-//! window's handlers, so an app with a keymap of its own (Ctrl+A to the
-//! line's start) is not fought by the view's.
+//! (Ctrl/Cmd+F, +S, +G, F-keys) bubble to the app.
 //!
 //! POINTER: a press places the caret (Shift extends, Alt adds a cursor), a
 //! drag selects (scrolling at the edges), a double-click selects a word, a
@@ -395,38 +392,7 @@ impl_vec_debug!(CodeViewSpan, CodeViewSpanVec);
 impl_vec_mut!(CodeViewSpan, CodeViewSpanVec);
 impl_vec_partialeq!(CodeViewSpan, CodeViewSpanVec);
 
-/// A mark in a line's gutter: how bad the problem is that a compiler or a linter found in the line. The gutter draws a bar in the mark's colour at the left edge of the line number.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum CodeViewMark {
-    /// No mark.
-    #[default]
-    None,
-    /// A hint (the faintest bar).
-    Hint,
-    /// A note.
-    Info,
-    /// A warning.
-    Warning,
-    /// An error.
-    Error,
-}
-
-impl CodeViewMark {
-    /// The look's skin of this mark: its place in `CodeViewLook::marks` (`None` for no mark).
-    #[must_use]
-    pub(crate) const fn slot(self) -> Option<usize> {
-        match self {
-            Self::None => None,
-            Self::Hint => Some(0),
-            Self::Info => Some(1),
-            Self::Warning => Some(2),
-            Self::Error => Some(3),
-        }
-    }
-}
-
-/// Single line returned by `CodeViewDataSource`: text without line break plus sorted, non-overlapping token `spans` (uncovered bytes default to `CodeTokenKind::Plain`), and a gutter `mark`.
+/// Single line returned by `CodeViewDataSource`: text without line break plus sorted, non-overlapping token `spans` (uncovered bytes default to `CodeTokenKind::Plain`).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeViewLine {
@@ -434,8 +400,6 @@ pub struct CodeViewLine {
     pub text: AzString,
     /// The coloured runs.
     pub spans: CodeViewSpanVec,
-    /// The mark in the line's gutter (default: none).
-    pub mark: CodeViewMark,
 }
 
 impl CodeViewLine {
@@ -451,7 +415,7 @@ impl CodeViewLine {
     /// A newly constructed `CodeViewLine` instance ready for configuration or use.
     #[must_use]
     pub const fn create(text: AzString, spans: CodeViewSpanVec) -> Self {
-        Self { text, spans, mark: CodeViewMark::None }
+        Self { text, spans }
     }
 
     /// A plain line of `text` (no colors).
@@ -468,32 +432,7 @@ impl CodeViewLine {
         Self {
             text,
             spans: CodeViewSpanVec::from_const_slice(&[]),
-            mark: CodeViewMark::None,
         }
-    }
-
-    /// Sets the mark in the line's gutter.
-    ///
-    /// # Arguments
-    ///
-    /// * `mark` - The mark (`CodeViewMark::Error`, `Warning`, `Info`, `Hint`, or `None` for no mark).
-    pub const fn set_mark(&mut self, mark: CodeViewMark) {
-        self.mark = mark;
-    }
-
-    /// Builder method for `set_mark`.
-    ///
-    /// # Arguments
-    ///
-    /// * `mark` - The mark in the line's gutter.
-    ///
-    /// # Returns
-    ///
-    /// The line with the mark set.
-    #[must_use]
-    pub const fn with_mark(mut self, mark: CodeViewMark) -> Self {
-        self.set_mark(mark);
-        self
     }
 
     /// An empty line.
@@ -878,13 +817,6 @@ pub struct CodeView {
     pub tab_width: u32,
     /// Widget theme pinned via `with_theme`, or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
-    /// The chords the view leaves to the app: space-separated, such as `"Ctrl+A Ctrl+D Alt+X"`
-    /// (modifiers `Ctrl`, `Alt`, `Shift`, `Cmd`, `Mod` = Cmd on macOS and Ctrl elsewhere; a key
-    /// by its name: a letter, `F5`, `Left`, `Tab`, `Return`, `Back`, `PageUp`). A key in the list
-    /// is not handled by the view, it bubbles to the window's handlers as the keys the view does
-    /// not know do. An app with a keymap of its own (the keys of another editor) takes the
-    /// view's keys this way. Empty by default: the view keeps all its keys.
-    pub app_keys: AzString,
     /// Show the line-number gutter (default on).
     pub show_line_numbers: bool,
     /// A view that is read, not edited: no edits (moving, selecting,
@@ -892,15 +824,6 @@ pub struct CodeView {
     pub read_only: bool,
     /// Tint the caret's line (default on).
     pub highlight_current_line: bool,
-    /// Typing an opening bracket (or a double quote, or a backtick) writes the closing one with it.
-    /// Typing the closing one steps over it, and Backspace between the two deletes both. With a
-    /// selection the pair wraps it. Off by default.
-    pub auto_pairs: bool,
-    /// Enter between a pair of brackets puts the closing one on a line of its own. A closing
-    /// bracket typed on a blank line moves back one level. Off by default.
-    pub smart_indent: bool,
-    /// Mark the bracket at the caret and the one that closes or opens it. Off by default.
-    pub match_brackets: bool,
 }
 
 impl Default for CodeView {
@@ -938,10 +861,6 @@ impl CodeView {
             show_line_numbers: true,
             read_only: false,
             highlight_current_line: true,
-            app_keys: AzString::from_const_str(""),
-            auto_pairs: false,
-            smart_indent: false,
-            match_brackets: false,
         }
     }
 
@@ -1139,54 +1058,6 @@ impl CodeView {
         self
     }
 
-    /// Pair the brackets and quotes typed (see the field `auto_pairs`).
-    pub const fn set_auto_pairs(&mut self, pairs: bool) {
-        self.auto_pairs = pairs;
-    }
-
-    /// Builder method for `set_auto_pairs`.
-    #[must_use]
-    pub const fn with_auto_pairs(mut self, pairs: bool) -> Self {
-        self.set_auto_pairs(pairs);
-        self
-    }
-
-    /// Split a pair of brackets on Enter and pull a closing bracket back (see the field `smart_indent`).
-    pub const fn set_smart_indent(&mut self, indent: bool) {
-        self.smart_indent = indent;
-    }
-
-    /// Builder method for `set_smart_indent`.
-    #[must_use]
-    pub const fn with_smart_indent(mut self, indent: bool) -> Self {
-        self.set_smart_indent(indent);
-        self
-    }
-
-    /// Mark the bracket at the caret and its partner (see the field `match_brackets`).
-    pub const fn set_match_brackets(&mut self, mark: bool) {
-        self.match_brackets = mark;
-    }
-
-    /// Builder method for `set_match_brackets`.
-    #[must_use]
-    pub const fn with_match_brackets(mut self, mark: bool) -> Self {
-        self.set_match_brackets(mark);
-        self
-    }
-
-    /// The chords the view leaves to the app (see the field `app_keys`).
-    pub fn set_app_keys(&mut self, keys: AzString) {
-        self.app_keys = keys;
-    }
-
-    /// Builder method for `set_app_keys`.
-    #[must_use]
-    pub fn with_app_keys(mut self, keys: AzString) -> Self {
-        self.set_app_keys(keys);
-        self
-    }
-
     /// Pins the view to `theme` (instead of following the app theme).
     pub fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = Some(theme).into();
@@ -1252,11 +1123,6 @@ pub(crate) fn text_end(lines: &dyn Lines) -> CodeViewPosition {
 /// A text's length in bytes, as a column.
 pub(crate) fn len32(text: &str) -> u32 {
     u32::try_from(text.len()).unwrap_or(u32::MAX)
-}
-
-/// A count of bytes as a column.
-fn len32_of(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 // ---- columns: bytes and what the eye sees ----
@@ -1644,12 +1510,6 @@ pub(crate) enum Piece {
         kind: CodeTokenKind,
         selected: bool,
     },
-    /// The one character of a bracket that the caret's bracket pairs with (`CodeView::match_brackets`), marked.
-    Bracket {
-        text: String,
-        kind: CodeTokenKind,
-        selected: bool,
-    },
     /// A caret between two runs.
     Caret,
 }
@@ -1709,7 +1569,6 @@ fn push_run(pieces: &mut Vec<Piece>, text: String, kind: CodeTokenKind, selected
 /// Line `text` cut into its pieces: at its spans' edges, its selections'
 /// edges and its carets, tabs expanded, only visual columns
 /// `left..left + columns` kept; equal neighbours merged.
-#[cfg(test)]
 pub(crate) fn line_pieces(
     text: &str,
     spans: &[CodeViewSpan],
@@ -1719,28 +1578,6 @@ pub(crate) fn line_pieces(
     left: u32,
     columns: u32,
 ) -> LinePieces {
-    let marks = LineMarks { selected, carets, brackets: &[] };
-    line_pieces_marked(text, spans, &marks, tab, left, columns)
-}
-
-/// What a line shows besides its text: the selected byte ranges, the carets and the bytes of the marked brackets.
-pub(crate) struct LineMarks<'a> {
-    pub selected: &'a [(u32, u32)],
-    pub carets: &'a [u32],
-    pub brackets: &'a [u32],
-}
-
-/// [`line_pieces`] with the marked brackets: a bracket is a piece of its own ([`Piece::Bracket`]).
-pub(crate) fn line_pieces_marked(
-    text: &str,
-    spans: &[CodeViewSpan],
-    marks: &LineMarks<'_>,
-    tab: u32,
-    left: u32,
-    columns: u32,
-) -> LinePieces {
-    let (selected, carets) = (marks.selected, marks.carets);
-    let brackets: Vec<u32> = marks.brackets.iter().map(|&b| clamp_to_char(text, b)).collect();
     let len = len32(text);
     let right = left.saturating_add(columns);
     let carets: Vec<u32> = carets.iter().map(|&c| clamp_to_char(text, c)).collect();
@@ -1754,10 +1591,6 @@ pub(crate) fn line_pieces_marked(
         cuts.push(clamp_to_char(text, b.min(len)));
     }
     cuts.extend(carets.iter().copied());
-    for &b in &brackets {
-        cuts.push(b);
-        cuts.push(next_char(text, b));
-    }
     cuts.sort_unstable();
     cuts.dedup();
     let kind_at = |b: u32| {
@@ -1783,11 +1616,7 @@ pub(crate) fn line_pieces_marked(
                 .skip((from - column) as usize)
                 .take((to - from) as usize)
                 .collect();
-            if brackets.contains(&a) {
-                pieces.push(Piece::Bracket { text: shown, kind: kind_at(a), selected: selected_at(a) });
-            } else {
-                push_run(&mut pieces, shown, kind_at(a), selected_at(a));
-            }
+            push_run(&mut pieces, shown, kind_at(a), selected_at(a));
         }
         column = column.saturating_add(width);
     }
@@ -1913,18 +1742,6 @@ pub(crate) fn apply_changes(
     per_cursor: Vec<Vec<Change>>,
     rule: CaretRule,
 ) -> (Vec<CodeViewEdit>, CodeViewView) {
-    apply_changes_tail(view, per_cursor, rule, &[])
-}
-
-/// [`apply_changes`] where a cursor's caret may stop before the end of what its last change inserted:
-/// `tails[i]` is how many bytes of that text stay after the caret of cursor `i` (a closing bracket
-/// written with the opening one). A cursor without an entry gets its caret at the end.
-pub(crate) fn apply_changes_tail(
-    view: &CodeViewView,
-    per_cursor: Vec<Vec<Change>>,
-    rule: CaretRule,
-    tails: &[usize],
-) -> (Vec<CodeViewEdit>, CodeViewView) {
     let mut all: Vec<(usize, Change)> = per_cursor
         .into_iter()
         .enumerate()
@@ -1942,12 +1759,7 @@ pub(crate) fn apply_changes_tail(
     }
     let changes: Vec<Change> = kept.iter().map(|(_, c)| c.clone()).collect();
     let mut shift = Shift::default();
-    let mut starts: Vec<CodeViewPosition> = Vec::with_capacity(changes.len());
-    let mut ends: Vec<CodeViewPosition> = Vec::with_capacity(changes.len());
-    for c in &changes {
-        starts.push(shift.moved(c.start));
-        ends.push(shift.step(c));
-    }
+    let ends: Vec<CodeViewPosition> = changes.iter().map(|c| shift.step(c)).collect();
     let moved: Vec<CodeViewCursor> = view
         .cursors
         .as_slice()
@@ -1955,16 +1767,7 @@ pub(crate) fn apply_changes_tail(
         .enumerate()
         .map(|(ci, cursor)| match rule {
             CaretRule::AfterInsert => match kept.iter().rposition(|(i, _)| *i == ci) {
-                Some(k) => {
-                    let tail = tails.get(ci).copied().unwrap_or(0);
-                    if tail == 0 {
-                        CodeViewCursor::create(ends[k])
-                    } else {
-                        let text = changes[k].text.as_str();
-                        let keep = clamp_to_char(text, len32(text).saturating_sub(len32_of(tail)));
-                        CodeViewCursor::create(end_of_insert(starts[k], &text[..keep as usize]))
-                    }
-                }
+                Some(k) => CodeViewCursor::create(ends[k]),
                 None => CodeViewCursor::create(map_position(&changes, cursor.head)),
             },
             CaretRule::Carry => CodeViewCursor::create_selection(
@@ -2083,21 +1886,10 @@ fn changed(
     per: Vec<Vec<Change>>,
     rule: CaretRule,
 ) -> Option<CodeViewEvent> {
-    changed_tail(cv, lines, per, rule, &[])
-}
-
-/// [`changed`] with the carets stopping `tails[i]` bytes before the end of what cursor `i` inserted.
-fn changed_tail(
-    cv: &CodeView,
-    lines: &dyn Lines,
-    per: Vec<Vec<Change>>,
-    rule: CaretRule,
-    tails: &[usize],
-) -> Option<CodeViewEvent> {
     if per.iter().all(Vec::is_empty) {
         return None;
     }
-    let (edits, view) = apply_changes_tail(&cv.view, per, rule, tails);
+    let (edits, view) = apply_changes(&cv.view, per, rule);
     if edits.is_empty() {
         return None;
     }
@@ -2372,11 +2164,6 @@ fn delete_back(cv: &CodeView, lines: &dyn Lines, mods: Mods) -> Option<CodeViewE
             }];
         }
         let head = c.head;
-        if cv.auto_pairs && !mods.word && !mods.line {
-            if let Some(both) = pair_delete(lines, head) {
-                return alloc::vec![both];
-            }
-        }
         let start = if head.column > 0 && mods.line {
             CodeViewPosition::create(head.line, 0)
         } else {
@@ -2437,14 +2224,12 @@ fn indent_unit(text: &str, tab: u32) -> String {
 }
 
 /// Enter: a line break and the line's indentation (one level more after
-/// an opening bracket) at every cursor. With `smart_indent`, Enter between an
-/// opening and its closing bracket puts the closing one on a line of its own.
+/// an opening bracket) at every cursor.
 fn enter(cv: &CodeView, lines: &dyn Lines) -> Option<CodeViewEvent> {
     if cv.read_only {
         return None;
     }
     let tab = cv.tab_width.max(1);
-    let mut tails: Vec<usize> = Vec::new();
     let per = per_cursor(cv, lines, |c| {
         let start = c.start();
         let text = lines.text(start.line);
@@ -2455,23 +2240,13 @@ fn enter(cv: &CodeView, lines: &dyn Lines) -> Option<CodeViewEvent> {
         if text[..caret].trim_end().ends_with(&['{', '(', '['][..]) {
             inserted.push_str(&indent_unit(&text, tab));
         }
-        let split = if cv.smart_indent && c.is_empty() { pair_split(&text, caret) } else { None };
-        let (end, tail) = match split {
-            Some(blank) => {
-                let tail = alloc::format!("\n{}", &text[..indent_end]);
-                inserted.push_str(&tail);
-                (CodeViewPosition::create(start.line, len32_of(caret + blank)), tail.len())
-            }
-            None => (c.end(), 0),
-        };
-        tails.push(tail);
         alloc::vec![Change {
             start,
-            end,
+            end: c.end(),
             text: inserted,
         }]
     });
-    changed_tail(cv, lines, per, CaretRule::AfterInsert, &tails)
+    changed(cv, lines, per, CaretRule::AfterInsert)
 }
 
 /// The lines a cursor covers for indenting: its first to its last, the
@@ -2563,253 +2338,12 @@ fn escape(cv: &CodeView) -> Option<CodeViewEvent> {
     Some(CodeViewEvent::create(CodeViewEventKind::Move, view))
 }
 
-/// Typed text replacing every selection. One character typed may also pair, step over a closing
-/// bracket or pull a closing bracket back (`auto_pairs`, `smart_indent`).
+/// Typed text replacing every selection.
 pub(crate) fn typed_event(cv: &CodeView, lines: &dyn Lines, typed: &str) -> Option<CodeViewEvent> {
     if cv.read_only || typed.is_empty() {
         return None;
     }
-    let mut chars = typed.chars();
-    if let (Some(c), None) = (chars.next(), chars.next()) {
-        if cv.auto_pairs || cv.smart_indent {
-            if let Some(event) = typed_char_event(cv, lines, c) {
-                return Some(event);
-            }
-        }
-    }
     replace_selections(cv, lines, typed)
-}
-
-/// The brackets that pair.
-static BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
-
-/// The characters that close themselves: a second one closes the first.
-static QUOTES: [char; 2] = ['"', '`'];
-
-/// What may stand right after a new pair: the line's end, blank, or the end of a thing around it.
-static BEFORE_PAIR: &str = ")]};,.:";
-
-/// The closing character that `c` brings when typed: its bracket, or itself for a quote.
-fn closer_of(c: char) -> Option<char> {
-    BRACKETS
-        .iter()
-        .find(|(open, _)| *open == c)
-        .map(|(_, close)| *close)
-        .or_else(|| QUOTES.contains(&c).then_some(c))
-}
-
-/// Whether `c` closes a bracket or is a quote (the characters typing steps over).
-fn closes(c: char) -> bool {
-    QUOTES.contains(&c) || BRACKETS.iter().any(|(_, close)| *close == c)
-}
-
-/// Whether typing `c` (an opening bracket or a quote) with the text `before` it and the character
-/// `next` after it writes the closing one too.
-fn pair_wanted(c: char, before: &str, next: Option<char>) -> bool {
-    let fits_next = next.is_none_or(|n| n.is_whitespace() || BEFORE_PAIR.contains(n));
-    if !fits_next {
-        return false;
-    }
-    if QUOTES.contains(&c) {
-        // `don't`, `"" ` and the like: no quote after a word or after the same quote
-        return before.chars().next_back().is_none_or(|p| !(is_word_char(p) || p == c));
-    }
-    true
-}
-
-/// The change that deletes both characters of a pair the caret stands in (`(|)`, `"|"`).
-fn pair_delete(lines: &dyn Lines, head: CodeViewPosition) -> Option<Change> {
-    let text = lines.text(head.line);
-    let col = head.column as usize;
-    let open = text.get(..col)?.chars().next_back()?;
-    let next = text.get(col..)?.chars().next()?;
-    (closer_of(open)? == next).then(|| Change {
-        start: CodeViewPosition::create(head.line, head.column.saturating_sub(len32_of(open.len_utf8()))),
-        end: CodeViewPosition::create(head.line, head.column.saturating_add(len32_of(next.len_utf8()))),
-        text: String::new(),
-    })
-}
-
-/// Whether the caret at byte `caret` of `text` stands between an opening bracket and its closing one
-/// (only blanks between): the blanks after the caret that go when the line is split.
-fn pair_split(text: &str, caret: usize) -> Option<usize> {
-    let open = text.get(..caret)?.trim_end().chars().next_back()?;
-    let close = BRACKETS.iter().find(|(o, _)| *o == open).map(|(_, c)| *c)?;
-    let rest = text.get(caret..)?;
-    let trimmed = rest.trim_start();
-    trimmed.starts_with(close).then(|| rest.len() - trimmed.len())
-}
-
-/// How many bytes one step back out of the indentation `before` removes: one tab, or the spaces
-/// down to the previous tab stop.
-fn dedent_len(before: &str, tab: u32) -> usize {
-    if before.ends_with('\t') {
-        return 1;
-    }
-    let spaces = before.bytes().rev().take_while(|b| *b == b' ').count();
-    let tab = tab.max(1) as usize;
-    let step = if spaces % tab == 0 { tab } else { spaces % tab };
-    step.min(spaces)
-}
-
-/// One typed character `c` for an editor that pairs and pulls back: `None` when it is plain typing.
-fn typed_char_event(cv: &CodeView, lines: &dyn Lines, c: char) -> Option<CodeViewEvent> {
-    let tab = cv.tab_width.max(1);
-    if cv.auto_pairs && closes(c) {
-        // a closing character right after the caret is stepped over, not typed again
-        let cursors: Vec<CodeViewCursor> = cv
-            .view
-            .cursors
-            .as_slice()
-            .iter()
-            .map(|cur| CodeViewCursor {
-                anchor: clamp_pos(lines, cur.anchor),
-                head: clamp_pos(lines, cur.head),
-                goal: cur.goal,
-            })
-            .collect();
-        let steps = cursors.iter().all(|cur| {
-            cur.is_empty() && lines.text(cur.head.line).get(cur.head.column as usize..).is_some_and(|rest| rest.starts_with(c))
-        });
-        if steps {
-            let mut view = cv.view.clone();
-            let moved: Vec<CodeViewCursor> = cursors
-                .iter()
-                .map(|cur| {
-                    let to = CodeViewPosition::create(cur.head.line, cur.head.column.saturating_add(len32_of(c.len_utf8())));
-                    CodeViewCursor { anchor: to, head: to, goal: CODE_VIEW_NO_GOAL }
-                })
-                .collect();
-            view.cursors = CodeViewCursorVec::from_vec(normalized(moved));
-            return Some(move_event(cv, lines, view));
-        }
-    }
-    let mut tails: Vec<usize> = Vec::new();
-    let mut any = false;
-    let per = per_cursor(cv, lines, |cur| {
-        let (start, end) = (cur.start(), cur.end());
-        let text = lines.text(start.line);
-        let before = text.get(..start.column as usize).unwrap_or("");
-        let end_text;
-        let after: &str = if end.line == start.line {
-            &text
-        } else {
-            end_text = lines.text(end.line);
-            &end_text
-        };
-        let next = after.get(end.column as usize..).and_then(|rest| rest.chars().next());
-        if cv.auto_pairs {
-            if let Some(close) = closer_of(c) {
-                if !cur.is_empty() {
-                    let mut wrapped = String::from(c);
-                    wrapped.push_str(&range_text(lines, start, end));
-                    wrapped.push(close);
-                    any = true;
-                    tails.push(0);
-                    return alloc::vec![Change { start, end, text: wrapped }];
-                }
-                if pair_wanted(c, before, next) {
-                    let mut both = String::from(c);
-                    both.push(close);
-                    any = true;
-                    tails.push(close.len_utf8());
-                    return alloc::vec![Change { start, end, text: both }];
-                }
-            }
-        }
-        if cv.smart_indent
-            && cur.is_empty()
-            && matches!(c, '}' | ')' | ']')
-            && !before.is_empty()
-            && before.chars().all(|b| b == ' ' || b == '\t')
-        {
-            let cut = dedent_len(before, tab);
-            any = true;
-            tails.push(0);
-            return alloc::vec![Change {
-                start: CodeViewPosition::create(start.line, start.column.saturating_sub(len32_of(cut))),
-                end,
-                text: String::from(c),
-            }];
-        }
-        tails.push(0);
-        alloc::vec![Change { start, end, text: String::from(c) }]
-    });
-    if !any {
-        return None;
-    }
-    changed_tail(cv, lines, per, CaretRule::AfterInsert, &tails)
-}
-
-// ---- matching brackets ----
-
-/// The most lines the search for a bracket's partner reads each way.
-const MATCH_SCAN_LINES: u32 = 1500;
-
-/// The bracket touching `head` (the one before it first) and its partner, as two positions: where the
-/// bracket is and where its partner is. Strings and comments are not told from code.
-pub(crate) fn matching_brackets(lines: &dyn Lines, head: CodeViewPosition) -> Option<(CodeViewPosition, CodeViewPosition)> {
-    let head = clamp_pos(lines, head);
-    let text = lines.text(head.line);
-    let col = head.column as usize;
-    let before = text[..col].chars().next_back().map(|c| (col - c.len_utf8(), c));
-    let after = text[col..].chars().next().map(|c| (col, c));
-    [before, after]
-        .into_iter()
-        .flatten()
-        .find_map(|(at, c)| {
-            let here = CodeViewPosition::create(head.line, len32_of(at));
-            partner_of(lines, here, c).map(|there| (here, there))
-        })
-}
-
-/// Where the bracket `c` at `here` has its partner.
-fn partner_of(lines: &dyn Lines, here: CodeViewPosition, c: char) -> Option<CodeViewPosition> {
-    let (open, close, forward) = BRACKETS.iter().find_map(|&(o, x)| {
-        if o == c {
-            Some((o, x, true))
-        } else if x == c {
-            Some((o, x, false))
-        } else {
-            None
-        }
-    })?;
-    let last = last_line(lines);
-    let mut depth = 0_u32;
-    if forward {
-        let stop = here.line.saturating_add(MATCH_SCAN_LINES).min(last);
-        for line in here.line..=stop {
-            let text = lines.text(line);
-            let from = if line == here.line { here.column as usize + c.len_utf8() } else { 0 };
-            for (i, ch) in text.get(from..)?.char_indices() {
-                if ch == open {
-                    depth += 1;
-                } else if ch == close {
-                    if depth == 0 {
-                        return Some(CodeViewPosition::create(line, len32_of(from + i)));
-                    }
-                    depth -= 1;
-                }
-            }
-        }
-    } else {
-        let stop = here.line.saturating_sub(MATCH_SCAN_LINES);
-        for line in (stop..=here.line).rev() {
-            let text = lines.text(line);
-            let to = if line == here.line { here.column as usize } else { text.len() };
-            for (i, ch) in text.get(..to)?.char_indices().rev() {
-                if ch == close {
-                    depth += 1;
-                } else if ch == open {
-                    if depth == 0 {
-                        return Some(CodeViewPosition::create(line, len32_of(i)));
-                    }
-                    depth -= 1;
-                }
-            }
-        }
-    }
-    None
 }
 
 /// The clipboard's text pasted at every cursor (one line each when there
@@ -3236,8 +2770,6 @@ pub(crate) const TEXT_CLASS_NAME: &str = "__azul-native-code-view-text";
 pub(crate) const TOKEN_CLASS_NAME: &str = "__azul-native-code-view-token";
 /// A caret.
 pub(crate) const CARET_CLASS_NAME: &str = "__azul-native-code-view-caret";
-/// A line's gutter mark.
-pub(crate) const MARK_CLASS_NAME: &str = "__azul-native-code-view-mark";
 /// The selected line break at the end of a line.
 pub(crate) const EOL_CLASS_NAME: &str = "__azul-native-code-view-eol";
 /// The scroll bar's track.
@@ -3353,10 +2885,6 @@ pub(crate) struct CodeViewLook {
     pub selection: Vec<CssPropertyWithConditions>,
     /// The caret's bar.
     pub caret: Vec<CssPropertyWithConditions>,
-    /// Added to the bracket at the caret and its partner (`CodeView::match_brackets`).
-    pub bracket: Vec<CssPropertyWithConditions>,
-    /// The bar of a gutter mark, by [`CodeViewMark::slot`]: hint, note, warning, error.
-    pub marks: [Vec<CssPropertyWithConditions>; 4],
     /// The scroll bar's track.
     pub track: Vec<CssPropertyWithConditions>,
     /// The scroll bar's thumb.
@@ -3451,9 +2979,6 @@ pub(crate) static CODE_VIEW_OVERLAY_BASE: &[CssPropertyWithConditions] = &[
 /// The caret's bar's width, px.
 pub(crate) const CARET_PX: f32 = 2.0;
 
-/// A gutter mark's bar's width, px.
-pub(crate) const MARK_PX: f32 = 3.0;
-
 /// The view node's `VirtualView`, the box its lines are rendered into: all
 /// of the view, a flex item of the view's column (as the explorer of a file
 /// tree places its view).
@@ -3485,7 +3010,6 @@ static CURRENT_LINE_CLASS: &[IdOrClass] = &[
 static GUTTER_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(GUTTER_CLASS_NAME))];
 static TEXT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TEXT_CLASS_NAME))];
 static CARET_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(CARET_CLASS_NAME))];
-static MARK_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(MARK_CLASS_NAME))];
 static EOL_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(EOL_CLASS_NAME))];
 static TRACK_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TRACK_CLASS_NAME))];
 static THUMB_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(THUMB_CLASS_NAME))];
@@ -3566,24 +3090,14 @@ pub(crate) fn build_lines(resolved: CodeViewResolved, look: &CodeViewLook) -> Do
     let tab = cv.tab_width.max(1);
     let lh = geo.line_height;
     let mut children: Vec<Dom> = Vec::with_capacity(lines.len() + 1);
-    let brackets = if cv.match_brackets && view.primary().is_empty() {
-        matching_brackets(&lines_of(&cv), primary).map(<[_; 2]>::from)
-    } else {
-        None
-    };
     for resolved_line in &lines {
         let index = resolved_line.index;
         let (selected, carets) = line_marks(view, index);
-        let marked: Vec<u32> = brackets
-            .iter()
-            .flatten()
-            .filter(|at| at.line == index)
-            .map(|at| at.column)
-            .collect();
-        let built = line_pieces_marked(
+        let built = line_pieces(
             resolved_line.line.text.as_str(),
             resolved_line.line.spans.as_slice(),
-            &LineMarks { selected: &selected, carets: &carets, brackets: &marked },
+            &selected,
+            &carets,
             tab,
             geo.left,
             geo.columns,
@@ -3601,42 +3115,26 @@ pub(crate) fn build_lines(resolved: CodeViewResolved, look: &CodeViewLook) -> Do
                 g.extend(look.gutter_current.iter().cloned());
             }
             g.push(px_width(geo.gutter_width));
-            let mut gutter = Dom::create_div()
-                .with_child(text_run(
-                    AzString::from(alloc::format!("{}", index.saturating_add(1))),
-                    CODE_VIEW_TOKEN_BASE.to_vec(),
-                ));
-            // A mark: a bar at the gutter's left edge, as tall as the line, over the number's place.
-            if let Some(skin) = resolved_line.line.mark.slot().and_then(|slot| look.marks.get(slot)) {
-                g.push(simple(CssProperty::const_position(LayoutPosition::Relative)));
-                let mut bar = part(CODE_VIEW_OVERLAY_BASE, skin);
-                bar.extend(place(0.0, 0.0, MARK_PX, lh));
-                gutter = gutter.with_child(
-                    Dom::create_div()
-                        .with_ids_and_classes(IdOrClassVec::from_const_slice(MARK_CLASS))
-                        .with_css_props(CssPropertyWithConditionsVec::from_vec(bar)),
-                );
-            }
             line_children.push(
-                gutter
+                Dom::create_div()
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(GUTTER_CLASS))
-                    .with_css_props(CssPropertyWithConditionsVec::from_vec(g)),
+                    .with_css_props(CssPropertyWithConditionsVec::from_vec(g))
+                    .with_child(text_run(
+                        AzString::from(alloc::format!("{}", index.saturating_add(1))),
+                        CODE_VIEW_TOKEN_BASE.to_vec(),
+                    )),
             );
         }
         let mut runs: Vec<Dom> = Vec::with_capacity(built.pieces.len() + 1);
         for piece in built.pieces {
-            let is_bracket = matches!(piece, Piece::Bracket { .. });
             match piece {
-                Piece::Text { text, kind, selected } | Piece::Bracket { text, kind, selected } => {
+                Piece::Text { text, kind, selected } => {
                     let mut p = part(
                         CODE_VIEW_TOKEN_BASE,
                         look.tokens.get(kind as usize).map_or(&[][..], Vec::as_slice),
                     );
                     if selected {
                         p.extend(look.selection.iter().cloned());
-                    }
-                    if is_bracket {
-                        p.extend(look.bracket.iter().cloned());
                     }
                     runs.push(
                         text_run(AzString::from(text), p).with_ids_and_classes(IdOrClassVec::from_vec(
@@ -4032,85 +3530,6 @@ fn to_clipboard(info: &mut CallbackInfo, text: &str) {
     });
 }
 
-/// The modifiers held while a key goes down, to match against the chords of [`CodeView::app_keys`].
-// Four independent keys, each down or up in any combination: no enum of two states says that better.
-#[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Held {
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-    /// Cmd on macOS, the Windows key elsewhere.
-    pub logo: bool,
-}
-
-/// Whether the chord `key` with `held` is in `spec` (the field `app_keys`). The modifiers must be
-/// exactly the chord's; `mac` says what `Mod` stands for.
-pub(crate) fn app_key_taken(spec: &str, key: VirtualKeyCode, held: Held, mac: bool) -> bool {
-    if spec.is_empty() {
-        return false;
-    }
-    let name = alloc::format!("{key:?}");
-    spec.split_whitespace().any(|chord| chord_matches(chord, &name, held, mac))
-}
-
-/// One chord of the list (`Ctrl+Shift+A`) against the held modifiers and the key's name.
-fn chord_matches(chord: &str, key_name: &str, held: Held, mac: bool) -> bool {
-    let mut want = Held::default();
-    let mut token: Option<&str> = None;
-    for part in chord.split('+').filter(|p| !p.is_empty()) {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => want.ctrl = true,
-            "alt" | "option" | "opt" => want.alt = true,
-            "shift" => want.shift = true,
-            "cmd" | "command" | "super" | "win" => want.logo = true,
-            "mod" if mac => want.logo = true,
-            "mod" => want.ctrl = true,
-            _ => token = Some(part),
-        }
-    }
-    match token {
-        Some(token) => want == held && key_matches(token, key_name),
-        None => false,
-    }
-}
-
-/// Whether the key token of a chord (`A`, `F5`, `Esc`, `PgUp`, `1`) names the key `key_name`
-/// (`VirtualKeyCode`'s own name: `A`, `F5`, `Escape`, `PageUp`, `Key1`).
-fn key_matches(token: &str, key_name: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    let canon: String = match lower.as_str() {
-        "esc" => "escape".into(),
-        "enter" => "return".into(),
-        "backspace" => "back".into(),
-        "pgup" => "pageup".into(),
-        "pgdn" | "pagedn" => "pagedown".into(),
-        "del" => "delete".into(),
-        "backtick" | "`" => "grave".into(),
-        "." => "period".into(),
-        "," => "comma".into(),
-        ";" => "semicolon".into(),
-        "/" => "slash".into(),
-        "\\" => "backslash".into(),
-        "-" => "minus".into(),
-        "=" => "equals".into(),
-        "'" => "apostrophe".into(),
-        "[" => "lbracket".into(),
-        "]" => "rbracket".into(),
-        digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => alloc::format!("key{digit}"),
-        other => other.into(),
-    };
-    key_name.eq_ignore_ascii_case(&canon)
-}
-
-#[cfg(test)]
-#[path = "code_view_app_keys_test.rs"]
-mod app_keys_tests;
-
-#[cfg(test)]
-#[path = "code_view_pairs_test.rs"]
-mod pairs_tests;
-
 /// The keys (see the module's KEYBOARD).
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut cv, mut geo)) = shared_of(&mut data) else {
@@ -4132,16 +3551,6 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     // Ctrl/Cmd+V: the Paste event brings the clipboard's text.
     if primary && key == VirtualKeyCode::V {
-        return Update::DoNothing;
-    }
-    // A chord the app took (`CodeView::app_keys`): not the view's, the window's handlers hear it.
-    let held = Held {
-        shift: ks.shift_down(),
-        ctrl: ks.ctrl_down(),
-        alt,
-        logo: ks.super_down(),
-    };
-    if app_key_taken(cv.app_keys.as_str(), key, held, mac) {
         return Update::DoNothing;
     }
     measure(&mut cv, &mut geo, &info);

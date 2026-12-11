@@ -213,7 +213,7 @@ fn drive_error_of(e: &TokenError) -> DriveError {
         // signing in again helps. That is the errors table's credentials_revoked, as a node's
         // refusal of revoked credentials is; `Denied` would read as the drive's own refusal
         // (a read-only grant), which keeps its own words.
-        TokenError::SignIn(_) => DriveError::service(ServiceError {
+        TokenError::SignIn(_) => DriveError::Service(ServiceError {
             status: 401,
             code: String::from("Unauthorized"),
             message: e.to_string(),
@@ -228,7 +228,7 @@ fn drive_error_of(e: &TokenError) -> DriveError {
             status,
             code,
             message,
-        } => DriveError::service(ServiceError {
+        } => DriveError::Service(ServiceError {
             status: *status,
             code: code.clone(),
             message: message.clone(),
@@ -243,7 +243,7 @@ fn drive_error_of(e: &TokenError) -> DriveError {
             message,
             retry_after,
             ..
-        } => DriveError::service(ServiceError {
+        } => DriveError::Service(ServiceError {
             status: *status,
             code: code.clone(),
             message: message.clone(),
@@ -338,7 +338,7 @@ impl AzlinAccount {
     /// itself.
     #[must_use]
     pub(crate) fn with_nodes_file(self, path: &Path) -> Self {
-        self.with_nodes_file_for(azul_appkit_config::anchors::layers_honoured(), path)
+        self.with_nodes_file_for(azul_appkit::anchors::layers_honoured(), path)
     }
 
     /// [`AzlinAccount::with_nodes_file`] with the build's choice as an argument (the tests set
@@ -1070,7 +1070,7 @@ pub struct AzlinTarget {
 /// entry carries (`account_url` in `drives.json`), and [`open_azlin`] asks this one. A shipped build
 /// answers `fallback` (the run's, the live server's), whatever the entry says: `drives.json` is a file any
 /// process of the user can write, and a hostile token server can seed the address of a drive it hands out.
-/// A test build answers the entry's, else `fallback` ([`azul_appkit_config::anchors::token_server_choice`]). `None` for
+/// A test build answers the entry's, else `fallback` ([`azul_appkit::anchors::token_server_choice`]). `None` for
 /// every other drive, and for one with no server to name.
 ///
 /// The function that takes the build's choice as a `bool` is the kit's own: it was `pub`, and any crate could send a
@@ -1095,7 +1095,7 @@ pub struct AzlinTarget {
 /// ```
 #[must_use]
 pub fn azlin_target(entry: &DriveEntry, fallback: Option<&str>) -> Option<AzlinTarget> {
-    azlin_target_choice(azul_appkit_config::anchors::layers_honoured(), entry, fallback)
+    azlin_target_choice(azul_appkit::anchors::layers_honoured(), entry, fallback)
 }
 
 /// [`azlin_target`] with the build's choice as an argument: the kit's own tests set both (a build under test has the
@@ -1119,7 +1119,7 @@ pub(crate) fn azlin_target_choice(
     else {
         return None;
     };
-    let url = azul_appkit_config::anchors::token_server_choice(
+    let url = azul_appkit::anchors::token_server_choice(
         honour_entry,
         account_url,
         fallback.unwrap_or_default(),

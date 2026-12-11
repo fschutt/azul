@@ -79,8 +79,6 @@ impl W {
 /// Member names a generated type must not declare: the protocol requirements
 /// the traits fill in, and Swift's own.
 fn reserved_member(name: &str) -> bool {
-    // allow-api-name: these are the names Swift itself reserves for its protocols (`copy`, `hash`,
-    // `description`), not API items. An API function with one of them is renamed (see its uses).
     matches!(
         name,
         "description"

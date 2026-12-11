@@ -21,11 +21,7 @@ use azul_appkit::l10n::label;
 use crate::{
     actions::{self, Action},
     app::AppState,
-    commands,
-    nav::NavCommand,
-    panes::PaneCommand,
-    repo::RepoCommand,
-    ui,
+    commands, ui,
     workspace::RECENT_MAX,
 };
 
@@ -38,11 +34,6 @@ fn run_from_menu(data: &mut RefAny, info: &mut CallbackInfo, action: Action) -> 
 /// Recent folder `index` opened from File > Open Recent.
 fn open_recent(data: &mut RefAny, info: &mut CallbackInfo, index: usize) -> Update {
     ui::with_state(data, info, |st, info, app| commands::open_recent(st, info, app, index))
-}
-
-/// The callback of a command the menu bar has no item for (the palette and the keys run it).
-extern "C" fn on_not_in_menu(_data: RefAny, _info: CallbackInfo) -> Update {
-    Update::DoNothing
 }
 
 /// One callback per command: `fn(app, info)` running it.
@@ -58,7 +49,6 @@ macro_rules! action_callbacks {
         fn callback_of(action: Action) -> CallbackType {
             match action {
                 $(Action::$action => $name,)*
-                _ => on_not_in_menu,
             }
         }
     };
@@ -95,81 +85,6 @@ action_callbacks! {
     on_about => About,
 }
 
-/// One callback per navigation command the Go menu has.
-macro_rules! nav_callbacks {
-    ($($name:ident => $command:ident),* $(,)?) => {
-        $(
-            extern "C" fn $name(mut data: RefAny, mut info: CallbackInfo) -> Update {
-                run_from_menu(&mut data, &mut info, Action::Nav(NavCommand::$command))
-            }
-        )*
-
-        /// The callback of `command`, when the Go menu has an item for it.
-        fn nav_callback_of(command: NavCommand) -> CallbackType {
-            match command {
-                $(NavCommand::$command => $name,)*
-                _ => on_not_in_menu,
-            }
-        }
-    };
-}
-
-nav_callbacks! {
-    on_go_to_definition => GoToDefinition,
-    on_navigate_back => NavigateBack,
-    on_go_to_symbol_in_file => GoToSymbolInFile,
-    on_go_to_symbol => GoToSymbol,
-    on_find_usages => FindUsages,
-}
-
-/// One callback per pane command the View menu has.
-macro_rules! pane_callbacks {
-    ($($name:ident => $command:ident),* $(,)?) => {
-        $(
-            extern "C" fn $name(mut data: RefAny, mut info: CallbackInfo) -> Update {
-                run_from_menu(&mut data, &mut info, Action::Pane(PaneCommand::$command))
-            }
-        )*
-
-        /// The callback of `command`, when the View menu has an item for it.
-        fn pane_callback_of(command: PaneCommand) -> CallbackType {
-            match command {
-                $(PaneCommand::$command => $name,)*
-                _ => on_not_in_menu,
-            }
-        }
-    };
-}
-
-pane_callbacks! {
-    on_split_right => SplitRight,
-    on_other_window => OtherWindow,
-    on_only_this_window => OnlyThisWindow,
-}
-
-/// One callback per command of the Repository page the View menu has.
-macro_rules! repo_callbacks {
-    ($($name:ident => $command:ident),* $(,)?) => {
-        $(
-            extern "C" fn $name(mut data: RefAny, mut info: CallbackInfo) -> Update {
-                run_from_menu(&mut data, &mut info, Action::Repo(RepoCommand::$command))
-            }
-        )*
-
-        /// The callback of `command`, when the View menu has an item for it.
-        fn repo_callback_of(command: RepoCommand) -> CallbackType {
-            match command {
-                $(RepoCommand::$command => $name,)*
-                _ => on_not_in_menu,
-            }
-        }
-    };
-}
-
-repo_callbacks! {
-    on_show_repository => Show,
-}
-
 /// One callback per place in the recent list.
 macro_rules! recent_callbacks {
     ($($name:ident => $index:literal),* $(,)?) => {
@@ -199,13 +114,7 @@ recent_callbacks! {
 
 /// An item running `action`.
 fn item(app: &RefAny, action: Action) -> MenuItem {
-    let callback = match action {
-        Action::Nav(command) => nav_callback_of(command),
-        Action::Pane(command) => pane_callback_of(command),
-        Action::Repo(command) => repo_callback_of(command),
-        other => callback_of(other),
-    };
-    MenuItem::string(StringMenuItem::create(label(action.label())).with_callback(app.clone(), callback))
+    MenuItem::string(StringMenuItem::create(label(action.label())).with_callback(app.clone(), callback_of(action)))
 }
 
 /// A menu of the bar.
@@ -267,32 +176,15 @@ pub fn menu_bar(app: &RefAny, st: &AppState) -> Menu {
                 item(app, Action::ShowExplorer),
                 item(app, Action::FindInFiles),
                 item(app, Action::ShowSourceControl),
-                item(app, Action::Repo(RepoCommand::Show)),
                 item(app, Action::ShowRun),
                 item(app, Action::ToggleSideBar),
                 MenuItem::separator(),
                 item(app, Action::ToggleTerminal),
                 item(app, Action::ShowProblems),
                 item(app, Action::ShowOutput),
-                MenuItem::separator(),
-                item(app, Action::Pane(PaneCommand::SplitRight)),
-                item(app, Action::Pane(PaneCommand::OtherWindow)),
-                item(app, Action::Pane(PaneCommand::OnlyThisWindow)),
             ],
         ),
-        menu(
-            "azcode-menu-go",
-            vec![
-                item(app, Action::QuickOpen),
-                item(app, Action::GoToLine),
-                MenuItem::separator(),
-                item(app, Action::Nav(NavCommand::GoToDefinition)),
-                item(app, Action::Nav(NavCommand::NavigateBack)),
-                item(app, Action::Nav(NavCommand::GoToSymbolInFile)),
-                item(app, Action::Nav(NavCommand::GoToSymbol)),
-                item(app, Action::Nav(NavCommand::FindUsages)),
-            ],
-        ),
+        menu("azcode-menu-go", vec![item(app, Action::QuickOpen), item(app, Action::GoToLine)]),
         menu(
             "azcode-action-terminal",
             vec![item(app, Action::NewTerminal), item(app, Action::KillTerminal)],

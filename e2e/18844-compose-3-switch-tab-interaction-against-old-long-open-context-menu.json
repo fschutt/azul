@@ -1,0 +1,159 @@
+{
+  "_source_hash": "3878bee6a54fbe4a",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then long-press a node and open a context menu for it with open_menu_for_node, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_tab_swap_longpress_menu_manager_invariants_3878bee6",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the interaction against the replacing subtree, long-press a node and open a context menu for it with open_menu_for_node, asserting the managers never point at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div id=\"tab-a\" class=\"tab\"></div>",
+        "    <div id=\"tab-b\" class=\"tab\"></div>",
+        "  </div>",
+        "  <div id=\"panel\">",
+        "    <div id=\"pane-a\" class=\"pane\">",
+        "      <div id=\"btn-a\" class=\"btn\" tabindex=\"0\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; width: 400px; }",
+        ".tab { width: 100px; height: 40px; background: gray; }",
+        "#panel { width: 400px; height: 260px; background: white; }",
+        ".pane { width: 400px; height: 100px; background: lightblue; }",
+        ".btn { width: 100px; height: 40px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "click",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "id": "pane-b",
+      "classes": [
+        "pane"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#pane-b",
+      "node_type": "div",
+      "id": "btn-b",
+      "classes": [
+        "btn"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "click",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 60,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Delete"
+      ],
+      "node_id": "#btn-b"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

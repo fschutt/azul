@@ -128,7 +128,7 @@ fn a_scroll_container_with_direct_text_still_paints_after_scrolling_past_its_own
          scrollable: the necessity check missed the IFC's          own content extension",
         dl.items.len(),
     );
-    for scroll_id in lr.scroll_ids.values() {
+    for (_layout_idx, scroll_id) in lr.scroll_ids.iter() {
         offsets.insert(*scroll_id, (0.0, 140.0));
     }
     let state1 = cpurender::CpuRenderState::new(offsets);

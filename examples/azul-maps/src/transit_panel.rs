@@ -323,8 +323,7 @@ fn legs(journey: &Journey) -> Dom {
         if let Some(delay) = delay_text(leg.departure_delay_min()).filter(|_| leg.kind.is_transit()) {
             row.add_child(Dom::create_div().with_css(DELAY).with_child(Dom::create_span_with_text(delay)));
         }
-        // The arrow of "line -> headsign" is an icon of the icon font (no face an app bundles draws U+2192).
-        row.add_child(Dom::create_key_hint(AzString::from(leg_title(leg))));
+        row.add_child(Dom::create_span_with_text(leg_title(leg)));
         if leg.kind.is_transit() {
             if !leg.from.name.is_empty() {
                 row.add_child(Dom::create_span_with_text(format!("\u{b7} {}", leg.from.name)));

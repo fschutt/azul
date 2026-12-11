@@ -1,0 +1,180 @@
+{
+  "_source_hash": "8c1cf4c5ff871f5b",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then long-press a node and open a context menu for it with open_menu_for_node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "tab_swap_hover_longpress_menu_pixel_identity_tabbed_panels_8c1cf4c5",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the hover interaction on the replacement subtree, then long-press a node and open a context menu for it with open_menu_for_node, asserting the damage-driven buffer matches the full-repaint oracle at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab sel\" id=\"tab1\"></div>",
+        "    <div class=\"tab\" id=\"tab2\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div class=\"item a\" id=\"a1\"></div>",
+        "    <div class=\"item a\" id=\"a2\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 100px; height: 40px; background: gray; }",
+        ".sel { background: black; }",
+        "#content { display: flex; flex-direction: column; }",
+        ".item { width: 200px; height: 50px; }",
+        ".a { background: #88aaff; }",
+        ".a:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c1"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab1\"></div>",
+        "    <div class=\"tab sel\" id=\"tab2\"></div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div class=\"item b\" id=\"b1\"></div>",
+        "    <div class=\"item b\" id=\"b2\"></div>",
+        "    <div class=\"item b\" id=\"b3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 100px; height: 40px; background: gray; }",
+        ".sel { background: black; }",
+        "#content { display: flex; flex-direction: column; }",
+        ".item { width: 200px; height: 50px; }",
+        ".b { background: #88dd88; }",
+        ".b:hover { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#b1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c2",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c3"
+    },
+    {
+      "op": "long_press",
+      "x": 100,
+      "y": 115,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#b2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c3",
+      "pixel_identity": true
+    }
+  ]
+}

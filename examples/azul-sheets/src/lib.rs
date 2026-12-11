@@ -28,8 +28,7 @@
 //! `AZSHEETS_CELL <A1> <shown text>` (the active cell after a reply),
 //! `AZSHEETS_STATS count=<n> sum=<s>`, `AZSHEETS_FROZEN <rows> <columns>`,
 //! `AZSHEETS_SAVED <id>`, `AZSHEETS_OPENED <id>`, `AZSHEETS_EXPORTED <path>`,
-//! `AZSHEETS_SHEETS <name>,..`, `AZSHEETS_DOC <title>` (the title of the workbook `start()` made
-//! before a window existed, told once the window is up: a phone's output is not read earlier).
+//! `AZSHEETS_SHEETS <name>,..`.
 
 pub mod args;
 pub mod books;
@@ -37,14 +36,12 @@ pub mod chart_data;
 pub mod conditional_panel;
 pub mod csv_tsv;
 pub mod engine;
-pub mod easy;
 pub mod fake_engine;
 pub mod format_cells;
 mod format_dialog;
 pub mod functions;
 pub mod ids;
 pub mod ironcalc_engine;
-pub mod lossless;
 pub mod limits;
 mod l10n;
 #[cfg(test)]
@@ -55,14 +52,10 @@ pub mod refs;
 pub mod sample;
 pub mod storage;
 mod ui_chart;
-mod ui_commands;
 mod ui_frame;
-mod ui_location;
 mod ui_pane;
 mod ui_sheet;
 mod ui_sidebar;
-mod unlock;
-pub mod undo_groups;
 pub mod worker;
 
 use std::{
@@ -106,9 +99,6 @@ use azul::{
     },
 };
 use azul_appkit::{
-    home_band::{Binding, HomeBand, Row},
-    job::{Board, JobId, Outcome, Stop, Token},
-    job_ui,
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
     ribbon::{column, group, icon_button, large, row, small, toggle, RibbonCommand},
     shell,
@@ -192,9 +182,6 @@ pub const BACKSTAGE_ITEMS: [&str; 9] = [
 /// "Options" in [`BACKSTAGE_ITEMS`].
 pub const OPTIONS_PANE: usize = 7;
 
-/// The tab the window starts on: Home, the three rows of the band.
-const START_TAB: usize = 1;
-
 /// A side panel over the grid's right edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -226,15 +213,12 @@ pub enum Pending {
     RemoveDuplicates,
     /// `Reply::count`: rows hidden by the filter.
     Filter,
-    /// The workbook `id` was loaded: the job that reports it on the board, and the sentences to add to "Opened X." (what the file has that
-    /// the app does not keep).
-    Opened { id: String, job: Option<JobId>, note: String },
+    /// The workbook `id` was loaded.
+    Opened(String),
     /// The workbook was written (`AZSHEETS_SAVED`).
     Saved,
     /// The CSV was written.
     Exported,
-    /// `Reply::saved` is the workbook as a file for the person to save where they choose, under this name.
-    Copy(String),
 }
 
 /// The workbook on screen.
@@ -245,8 +229,6 @@ pub struct DocInfo {
     pub title: String,
     /// Changed since the last save.
     pub dirty: bool,
-    /// The file it was opened from on a desktop, which a save writes back to ([`Sidecar::origin`]).
-    pub origin: Option<String>,
 }
 
 /// The snapshot the grid draws from, indexed: (row, column), 1-based, to
@@ -335,8 +317,6 @@ pub struct AppState {
     pub panel: Panel,
     /// The Find / Replace dialog's fields, options and result line.
     pub find: String,
-    /// The state of the band's search and command bar.
-    pub bar: azul_appkit::command_bar::BarState,
     pub replace: String,
     pub find_opts: ops::FindOptions,
     pub find_status: String,
@@ -347,16 +327,6 @@ pub struct AppState {
     /// A workbook the person asked for is being read ("Opening ..." is the message): when it is open the message says so. A workbook
     /// opened at the start is no such request, and says nothing.
     pub opening: bool,
-    /// The running jobs of the app: the status bar says "Opening ..." and offers Cancel for the one in front.
-    pub board: Board,
-    /// The workbook each opening job is for (the job's number, the file id), until its load answers or it is stopped.
-    pub opening_jobs: Vec<(JobId, String)>,
-    /// The question "What is the password of this file?", while the dialog is open (`azul_appkit::office_password_ui`).
-    pub password_ask: Option<azul_appkit::office_password::PasswordAsk>,
-    /// The file the question is about, and how it was asked to open (`unlock`).
-    pub unlock: Option<unlock::Unlock>,
-    /// The jobs of the messages to an engine that take a while (a save, a CSV export), by the number of the message, until it is answered.
-    pub engine_jobs: Vec<(u64, JobId)>,
     /// The internal clipboard of the ribbon's Copy / Cut: the range, cut?,
     /// its inputs.
     pub clipboard: Option<(CellArea, bool, Vec<Vec<String>>)>,
@@ -399,8 +369,6 @@ pub struct AppState {
     pub last_change: u64,
     /// The sidebar: the 18 px rail, or the open drawer.
     pub sidebar: SidebarState,
-    /// How many quick buttons the phone's rail left out the last time (said once per change).
-    pub rail_note: azul_appkit::rail_budget_rules::RailNote,
     /// The form (phone or not) the sidebar's state was last decided for (`shell::follow_form_factor`).
     pub form_seen: Option<bool>,
     /// The system's text size as the last layout read it (1.0 is the normal size): the grid is a px grid and pins the system's size, so the
@@ -418,26 +386,7 @@ pub struct AppState {
     pub chart: ui_chart::ChartDraft,
 }
 
-/// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
-impl azul_appkit::notice::NoticeHost for AppState {
-    fn notice(&self) -> &str {
-        &self.message
-    }
-
-    fn clear_notice(&mut self) {
-        self.message.clear();
-    }
-}
-
 impl AppState {
-    /// The save or export message `seq` was answered, or its workbook is gone: its job leaves the board.
-    fn finish_engine_job(&mut self, seq: u64) {
-        if let Some(at) = self.engine_jobs.iter().position(|(q, _)| *q == seq) {
-            let (_, job) = self.engine_jobs.remove(at);
-            self.board.finish(job);
-        }
-    }
-
     /// A fresh state for the data folder `data_root`, nothing open yet.
     #[must_use]
     pub fn new(data_root: PathBuf) -> Self {
@@ -457,11 +406,10 @@ impl AppState {
                 id: id.clone(),
                 title: model::next_book_title(&[]),
                 dirty: false,
-                origin: None,
             },
             screen: Screen::Workbook,
             backstage_pane: 0,
-            ribbon_tab: START_TAB,
+            ribbon_tab: 0,
             name_box: None,
             renaming: None,
             panel: Panel::None,
@@ -469,15 +417,9 @@ impl AppState {
             replace: String::new(),
             find_opts: ops::FindOptions::default(),
             find_status: String::new(),
-            bar: azul_appkit::command_bar::BarState::default(),
             show_replace: false,
             message: String::new(),
             opening: false,
-            board: Board::default(),
-            opening_jobs: Vec::new(),
-            password_ask: None,
-            unlock: None,
-            engine_jobs: Vec::new(),
             clipboard: None,
             drive: Arc::new(LocalDrive::new(data_root.clone())),
             data_root,
@@ -497,7 +439,6 @@ impl AppState {
             blank: true,
             last_change: 0,
             sidebar: SidebarState::Rail,
-            rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
             form_seen: None,
             text_scale: 1.0,
             phone: false,
@@ -804,23 +745,6 @@ fn failed(key: &str, why: &dyn std::fmt::Display) -> Text {
     Text::from(Phrase::new(key).arg("why", why.to_string()))
 }
 
-/// The name of the file at `path` without its folder, for a sentence the person reads (a status line names the file, not the folder it lies
-/// in): the whole path when it has no name (`/`, `..`).
-#[must_use]
-pub(crate) fn file_name_of(path: &std::path::Path) -> String {
-    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
-}
-
-/// The file the workbook was opened from, written with the workbook's new version (nothing for a workbook made here).
-fn write_back(sidecar: &Sidecar, bytes: &[u8]) -> Result<(), Text> {
-    let Some(origin) = &sidecar.origin else {
-        return Ok(());
-    };
-    azul_storage::durable::replace(std::path::Path::new(origin), bytes, azul_storage::durable::Mode::Shared).map_err(|e| {
-        Text::from(Phrase::new("azsheets-write-origin-failed").arg("name", file_name_of(std::path::Path::new(origin))).arg("why", e.to_string()))
-    })
-}
-
 /// The post step of a reply.
 fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
     match post {
@@ -829,10 +753,8 @@ fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
             let bytes = reply.saved.as_ref()?;
             Some(
                 storage::save(&*drive, &id, bytes, &sidecar)
-                    .map_err(|e| failed("azsheets-save-failed", &e))
-                    // the file the workbook came from is written only when nothing of it is lost (the engine's own file is not)
-                    .and_then(|()| if reply.lossy.is_empty() { write_back(&sidecar, bytes) } else { Ok(()) })
-                    .map(|()| id),
+                    .map(|()| id)
+                    .map_err(|e| failed("azsheets-save-failed", &e)),
             )
         }
         Post::Csv { drive, name } => {
@@ -886,14 +808,6 @@ fn send(
         return;
     };
     s.seq += 1;
-    // a save or an export takes a while on the engine's thread, and so may an edit of a heavy workbook (every edit calculates the whole
-    // of it): the status bar says so until the message is answered, an edit only when it takes longer than a second
-    let verb = match &command {
-        Command::Save => Some(("kit-job-saving", true)),
-        Command::ExportCsv { .. } => Some(("kit-job-exporting", true)),
-        Command::Fetch | Command::Load { .. } | Command::Find { .. } | Command::SumRange { .. } => None,
-        _ => Some(("kit-job-calculating", false)),
-    };
     let (tx, rx) = std::sync::mpsc::channel();
     let msg = EngineMsg {
         seq: s.seq,
@@ -905,11 +819,6 @@ fn send(
         s.engine = None;
         s.message = t("azsheets-engine-stopped");
         return;
-    }
-    if let Some((verb, at_once)) = verb {
-        let (job, _) = if at_once { s.board.start_fixed(verb, &s.doc.title) } else { s.board.start_quiet(verb, &s.doc.title) };
-        s.engine_jobs.push((s.seq, job));
-        job_ui::ensure_poll(info, &s.board, Some(job_hooks(app)));
     }
     s.in_flight += 1;
     s.pending.insert(s.seq, pending);
@@ -961,9 +870,7 @@ fn send_changing(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, comman
 /// Fetches the window again if the snapshot does not hold it (a scroll, a
 /// sheet switch) and nothing is on its way that will.
 fn fetch_if_needed(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
-    // while the workbook loads, a view message is answered at once from the first picture, so it need not wait for the load's answer
-    let loading = s.pending.values().any(|p| matches!(p, Pending::Opened { .. }));
-    if (s.in_flight == 0 || loading) && !s.window_fetched() {
+    if s.in_flight == 0 && !s.window_fetched() {
         send(info, app, s, Command::Fetch, Pending::Other, Post::None);
     }
 }
@@ -1037,10 +944,6 @@ fn apply_reply(
                 // the write covers the changes sent before it, not the ones sent after it
                 s.doc.dirty = dirty_after_save(s.last_change, reply.seq);
                 s.message = t_args("azsheets-saved", &[("title", Arg::from(&s.doc.title))]);
-                if let (false, Some(origin)) = (reply.lossy.is_empty(), s.doc.origin.as_ref()) {
-                    let list = reply.lossy.iter().map(|key| t(key)).collect::<Vec<_>>().join(", ");
-                    s.message = t_args("azsheets-saved-origin-kept", &[("name", Arg::from(file_name_of(std::path::Path::new(origin)))), ("list", Arg::from(list.as_str()))]);
-                }
                 println!("AZSHEETS_SAVED {text}");
                 if s.close_after_save && s.saving_total() == 0 {
                     // "Save" in the close question: every workbook is written, now the window goes.
@@ -1076,16 +979,8 @@ fn apply_reply(
                 let cell = to_cell(at);
                 go_to(s, at.sheet, CellGridRange { first: cell, last: cell });
                 s.find_status = t_args("azsheets-found-in", &[("cell", Arg::from(a1(at)))]);
-                s.bar.set_search_status(azul_appkit::command_bar::SearchStatus { total: 1, current: 1 });
             }
-            None => {
-                s.bar.set_search_status(azul_appkit::command_bar::SearchStatus::default());
-                s.find_status = t_args("azsheets-not-found", &[("text", Arg::from(&s.find))]);
-                // the search line has no dialog to say it in
-                if s.panel != Panel::Find {
-                    s.message = s.find_status.clone();
-                }
-            }
+            None => s.find_status = t_args("azsheets-not-found", &[("text", Arg::from(&s.find))]),
         },
         Pending::Replaced => {
             if let Some(n) = reply.count {
@@ -1119,34 +1014,15 @@ fn apply_reply(
                 s.message = t_args("azsheets-rows-filtered", &[("count", Arg::from(n))]);
             }
         }
-        Pending::Opened { id, job, note } => {
-            if let Some(job) = job {
-                s.opening_jobs.retain(|(j, _)| j != job);
-                s.board.finish(*job);
-            }
+        Pending::Opened(id) => {
             if reply.result.is_ok() {
-                said_opened(s);
-                if !note.is_empty() {
-                    s.message = format!("{} {note}", s.message);
-                }
                 println!("AZSHEETS_OPENED {id}");
-            } else {
-                s.opening = false;
             }
         }
-        Pending::Copy(name) => match reply.saved.clone() {
-            Some(bytes) => azul_appkit::share::save_copy(name, XLSX_MIME, bytes, app.clone(), on_copy_saved),
-            None => s.message = t("azsheets-copy-failed"),
-        },
         Pending::Other | Pending::Saved | Pending::Exported => {}
     }
-    // The answer to a load is the finished workbook: it is shown although the views asked for while it loaded (the first picture) carry
-    // higher numbers.
-    let loaded = matches!(pending, Pending::Opened { .. });
-    // A view answered from the first picture that arrives after the answer to the load is out of date: the workbook is on screen.
-    let stale_picture = reply.provisional && !s.pending.values().any(|p| matches!(p, Pending::Opened { .. }));
-    if !stale_picture && (reply.seq >= s.applied || loaded) {
-        s.applied = s.applied.max(reply.seq);
+    if reply.seq >= s.applied {
+        s.applied = reply.seq;
         let snapshot = reply.snapshot;
         if snapshot.sheet != s.sheet {
             // The sheet shown is gone (deleted): the engine clamped it.
@@ -1157,17 +1033,6 @@ fn apply_reply(
         announce(s);
     }
     fetch_if_needed(info, app, s);
-}
-
-/// The MIME type of an Excel workbook.
-const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
-/// The person answered the "Save a copy" dialog (a cancel says nothing).
-extern "C" fn on_copy_saved(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(answer) = azul_appkit::share::copy_answer(result) else {
-        return Update::DoNothing;
-    };
-    with_app(&mut data, &mut info, |_info, _app, s| s.message = azul_appkit::share::copy_sentence(&answer))
 }
 
 /// The writeback of a reply.
@@ -1183,7 +1048,6 @@ extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    s.finish_engine_job(reply.seq);
     let book = s.current_id(&book);
     if s.is_open(&book) {
         // a workbook that is not on screen is on screen for the moment its reply is applied
@@ -1205,74 +1069,63 @@ enum Job {
     Load { drive: Arc<dyn Drive>, id: String },
     /// An `.xlsx` the user picked from anywhere on disk (outside the data
     /// tree: read once, saved into the tree like any workbook).
-    Import { path: PathBuf, in_place: bool },
-    /// The same file once the person typed the password it asked for: the bytes it was read as, so the disk is not read twice.
-    ImportProtected { path: PathBuf, in_place: bool, bytes: Arc<Vec<u8>>, password: String },
+    Import { path: PathBuf },
     /// A CSV file the user picked from anywhere on disk: read, its delimiter found, turned into the table the engine pastes.
     ImportCsv { path: PathBuf },
     /// Bytes to `key` in the data tree (the PDF export).
     Write { drive: Arc<dyn Drive>, key: String, bytes: Vec<u8> },
 }
 
-/// A workbook a job loaded.
-struct LoadedBook {
-    id: String,
-    bytes: Vec<u8>,
-    sidecar: Sidecar,
-    /// Read from a file outside the data tree.
-    imported: bool,
-    /// What the file has that the app does not keep (`None` for a workbook of the data tree).
-    lost: Option<azoffice::report::Report>,
-    /// The person opened the file in place, but the copy has another form (the file is old or protected), so it is not written back.
-    left_alone: bool,
-    /// How the file was read: as a package, an old binary file read through a conversion, or a file whose end was missing.
-    origin: azoffice::open::Origin,
-    /// The first picture of a workbook that is heavy: what the grid shows while the engine loads it.
-    peek: Option<Arc<azoffice::xlsx_peek::Peek>>,
-}
-
 /// What a job answers (its failure as words the UI thread says: a worker has no language).
 enum JobDone {
     Listed(Result<Vec<(String, Sidecar)>, Text>),
-    Loaded(Result<LoadedBook, Text>),
-    /// The file is protected, or the password was not its own: the question for the person, with the file's bytes.
-    Asks { path: PathBuf, in_place: bool, refusal: azoffice::package::Refusal, bytes: Arc<Vec<u8>> },
+    /// (id, bytes, sidecar, imported?)
+    Loaded(Result<(String, Vec<u8>, Sidecar, bool), Text>),
     Wrote(Result<String, Text>),
     /// (id, the table, the title): a CSV file read.
     LoadedCsv(Result<(String, csv_tsv::Parsed, String), Text>),
 }
 
-/// `Err` with the sentence of the stop when the job was cancelled or ran out of time: the work of a job asks between its steps.
-fn stopped(token: &Token) -> Result<(), Text> {
-    token.check().map_err(|stop| Text::from(Phrase::new(stop.key())))
+struct JobInit {
+    job: Option<Job>,
 }
 
-fn run_job(job: Job, token: &Token) -> JobDone {
+struct JobMsg {
+    done: Option<JobDone>,
+}
+
+fn run_job(job: Job) -> JobDone {
     match job {
         Job::List { drive } => JobDone::Listed(
             storage::list(&*drive).map_err(|e| failed("azsheets-list-failed", &e)),
         ),
         Job::Load { drive, id } => JobDone::Loaded(
             storage::load(&*drive, &id)
-                .map_err(|e| failed("azsheets-open-failed", &e))
-                .and_then(|(bytes, sidecar)| {
-                    token.progress(0.35, "kit-job-word-checking");
-                    stopped(token)?;
-                    checked_xlsx(&bytes)?;
-                    token.progress(0.7, "kit-job-word-parsing");
-                    stopped(token)?;
-                    let peek = first_look(&bytes, Some(sidecar.sheet as usize))?;
-                    Ok(LoadedBook { id: id.clone(), bytes, sidecar, imported: false, lost: None, left_alone: false, origin: azoffice::open::Origin::Package, peek })
+                .map(|(bytes, sidecar)| (id.clone(), bytes, sidecar, false))
+                .map_err(|e| failed("azsheets-open-failed", &e)),
+        ),
+        Job::Import { path } => JobDone::Loaded(
+            std::fs::read(&path)
+                .map(|bytes| {
+                    let title = path
+                        .file_stem()
+                        .map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
+                    (storage::new_id(), bytes, Sidecar::titled(&title), true)
+                })
+                .map_err(|e| {
+                    Text::from(
+                        Phrase::new("azsheets-read-failed")
+                            .arg("path", path.display().to_string())
+                            .arg("why", e.to_string()),
+                    )
                 }),
         ),
-        Job::Import { path, in_place } => import_file(&path, in_place, None, token),
-        Job::ImportProtected { path, in_place, bytes, password } => import_file(&path, in_place, Some((bytes, password)), token),
         Job::ImportCsv { path } => JobDone::LoadedCsv(
             std::fs::read(&path)
                 .map_err(|e| {
                     Text::from(
                         Phrase::new("azsheets-read-failed")
-                            .arg("name", file_name_of(&path))
+                            .arg("path", path.display().to_string())
                             .arg("why", e.to_string()),
                     )
                 })
@@ -1280,7 +1133,7 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                     csv_tsv::to_tsv(&String::from_utf8_lossy(&bytes)).map_err(|why| {
                         Text::from(
                             Phrase::new("azsheets-read-failed")
-                                .arg("name", file_name_of(&path))
+                                .arg("path", path.display().to_string())
                                 .arg("why", why),
                         )
                     })
@@ -1297,165 +1150,40 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                 .put(&key, &bytes)
                 .map(|()| storage::shown_path(&*drive, &key))
                 .map_err(|e| {
-                    Text::from(Phrase::new("azsheets-write-failed").arg("name", file_name_of(std::path::Path::new(&key))).arg("why", e.to_string()))
+                    Text::from(Phrase::new("azsheets-write-failed").arg("path", key.clone()).arg("why", e.to_string()))
                 }),
         ),
     }
 }
 
-/// The workbook file at `path`, read, checked and made ready for an engine. `unlocked` is the file's bytes and the password the person typed
-/// for it, when the file asked for one before: the disk is not read twice. A protected file without its password is a question
-/// ([`JobDone::Asks`]), not a failure.
-fn import_file(path: &std::path::Path, in_place: bool, unlocked: Option<(Arc<Vec<u8>>, String)>, token: &Token) -> JobDone {
-    token.progress(0.1, "kit-job-word-reading");
-    let (file, password) = match unlocked {
-        Some((bytes, password)) => (bytes, Some(password)),
-        None => match std::fs::read(path) {
-            Ok(file) => (Arc::new(file), None),
-            Err(e) => {
-                let said = Phrase::new("azsheets-read-failed").arg("name", file_name_of(path)).arg("why", e.to_string());
-                return JobDone::Loaded(Err(Text::from(said)));
-            }
-        },
+extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some(job) = init.downcast_mut::<JobInit>().and_then(|mut i| i.job.take()) else {
+        return;
     };
-    token.progress(0.35, "kit-job-word-checking");
-    if let Err(text) = stopped(token) {
-        return JobDone::Loaded(Err(text));
-    }
-    let checked = match checked_xlsx_with(&file, password.as_deref()) {
-        Ok(checked) => checked,
-        Err(Unchecked::Asks(refusal)) => return JobDone::Asks { path: path.to_path_buf(), in_place, refusal, bytes: file },
-        Err(Unchecked::Said(text)) => return JobDone::Loaded(Err(text)),
-    };
-    JobDone::Loaded(loaded_book(path, in_place, checked, token))
+    let done = run_job(job);
+    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
+        on_job_done,
+        RefAny::new(JobMsg { done: Some(done) }),
+    )));
 }
 
-/// The workbook of a file that was checked: its title, where a save goes, and the first picture of a heavy one.
-fn loaded_book(path: &std::path::Path, in_place: bool, checked: Checked, token: &Token) -> Result<LoadedBook, Text> {
-    let Checked { package: bytes, report: lost, origin } = checked;
-    token.progress(0.7, "kit-job-word-parsing");
-    stopped(token)?;
-    let title = path.file_stem().map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
-    let mut sidecar = Sidecar::titled(&title);
-    // a desktop's file is saved back to where it came from, as long as the save loses nothing of it
-    // (`lossless`); a phone's is the system's working copy
-    // (an old or protected file is never written back: the copy has another form)
-    let left_alone = in_place && origin != azoffice::open::Origin::Package;
-    sidecar.origin = (in_place && !left_alone).then(|| path.display().to_string());
-    let peek = first_look(&bytes, None)?;
-    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone, origin, peek })
-}
-
-/// The workbook limits: a sheet of a million cells inflates to a few hundred MiB of XML, so a part may be bigger than a document's.
-static WORKBOOK_LIMITS: azoffice::package::Limits = azoffice::package::Limits {
-    max_file_bytes: 64 << 20,
-    max_entries: 10_000,
-    max_part_bytes: 256 << 20,
-    max_xml_bytes: 256 << 20,
-    max_total_bytes: 768 << 20,
-    max_ratio: 250,
-    ratio_from_bytes: 8 << 20,
-    max_legacy_sheet_bytes: 12 << 20,
-};
-
-/// A workbook file checked before the engine sees it: within the limits, no zip bomb, an Excel file; and what it has that the app does
-/// not keep (charts, pivot tables, notes, pictures on the sheet), for the status bar. An old `.xls` file or one with a default
-/// password comes back as the package the engine reads.
-struct Checked {
-    package: Vec<u8>,
-    report: azoffice::report::Report,
-    origin: azoffice::open::Origin,
-}
-
-fn checked_xlsx(bytes: &[u8]) -> Result<Checked, Text> {
-    checked_xlsx_with(bytes, None).map_err(|why| match why {
-        Unchecked::Said(text) => text,
-        Unchecked::Asks(refusal) => Text::from(azul_appkit::office::refusal_phrase(&refusal)),
-    })
-}
-
-/// Why a workbook file was not checked: a sentence, or the question for its password.
-enum Unchecked {
-    Said(Text),
-    Asks(azoffice::package::Refusal),
-}
-
-/// [`checked_xlsx`] with the password of a protected file; a protected file without it, or with a wrong one, is [`Unchecked::Asks`].
-fn checked_xlsx_with(bytes: &[u8], password: Option<&str>) -> Result<Checked, Unchecked> {
-    use azoffice::{open::Family, package::Refusal};
-    let said = |refusal: &Refusal| Unchecked::Said(Text::from(azul_appkit::office::refusal_phrase(refusal)));
-    let opened = match azoffice::open::open(bytes, &WORKBOOK_LIMITS, password) {
-        Ok(opened) => opened,
-        Err(refusal) if unlock::asks_for_a_password(&refusal) => return Err(Unchecked::Asks(refusal)),
-        Err(refusal) => return Err(said(&refusal)),
-    };
-    if opened.family != Family::Excel {
-        return Err(said(&Refusal::WrongKind { found: opened.family.kind() }));
-    }
-    azoffice::xlsx::check_sheets(&opened.package).map_err(|r| said(&r))?;
-    let report = azoffice::report::xlsx(&opened.package, &opened.info, &[]);
-    Ok(Checked { package: opened.package, report, origin: opened.origin })
-}
-
-/// The most a workbook may take to open before the app gives up on it: the load runs on, nobody waits for it, and the window says so.
-const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_secs(600);
-
-/// The pre-analysis of a workbook file, before an engine sees it: a file over the limits of what an engine holds is refused with a
-/// sentence, and a heavy workbook gets the first picture that is shown while the engine loads it (the saved values of one sheet).
-fn first_look(bytes: &[u8], sheet: Option<usize>) -> Result<Option<Arc<azoffice::xlsx_peek::Peek>>, Text> {
-    let limits = if cfg!(any(target_os = "android", target_os = "ios")) {
-        &azoffice::xlsx_scan::PHONE_LIMITS
-    } else {
-        &azoffice::xlsx_scan::DESKTOP_LIMITS
-    };
-    let scan = azoffice::xlsx_scan::scan(bytes).map_err(|refusal| Text::from(azul_appkit::office::refusal_phrase(&refusal)))?;
-    scan.within(limits).map_err(|refusal| Text::from(azul_appkit::office::refusal_phrase(&refusal)))?;
-    Ok(scan.is_heavy().then(|| azoffice::xlsx_peek::Peek::open(bytes, sheet).ok()).flatten().map(Arc::new))
-}
-
-/// What a job says it does, to what, and how the status bar shows it: the listing of the workbooks is no news until it takes a while, and
-/// a write has no Cancel.
-fn job_label(job: &Job) -> (&'static str, String, job_ui::How) {
-    let name_of = |path: &std::path::Path| path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    match job {
-        Job::List { .. } => ("kit-job-opening", String::new(), job_ui::How::Quiet),
-        Job::Load { id, .. } => ("kit-job-opening", id.clone(), job_ui::How::Cancellable),
-        Job::Import { path, .. } | Job::ImportProtected { path, .. } | Job::ImportCsv { path } => ("kit-job-opening", name_of(path), job_ui::How::Cancellable),
-        Job::Write { key, .. } => ("kit-job-exporting", key.rsplit('/').next().unwrap_or(key).to_string(), job_ui::How::Fixed),
-    }
-}
-
-/// Starts `job` on a thread as a job of the board: the window stays free, the status bar says what it does, and Cancel stops it.
-fn spawn_job(info: &mut CallbackInfo, app: &RefAny, board: &Board, job: Job) {
-    let (verb, subject, how) = job_label(&job);
-    let spec = job_ui::Spec { verb, subject: &subject, budget: Some(OPEN_BUDGET) };
-    job_ui::spawn_as(info, app, board, spec, how, move |token| Ok(run_job(job, token)), on_job_done, Some(on_job_stopped));
+fn spawn_job(info: &mut CallbackInfo, app: &RefAny, job: Job) {
+    info.add_thread(
+        ThreadId::unique(),
+        Thread::create(RefAny::new(JobInit { job: Some(job) }), app.clone(), job_thread),
+    );
 }
 
 /// A job's answer.
 extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(done) = msg.downcast_mut::<JobMsg>().and_then(|mut m| m.done.take()) else {
+        return Update::DoNothing;
+    };
     let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    let Some((_, outcome)) = job_ui::finished::<JobDone>(&mut msg, &s.board) else {
-        return Update::DoNothing;
-    };
-    let done = match outcome {
-        Outcome::Done(done) => done,
-        // cancelled or out of time: the window said so when it stopped, and what the work made is thrown away
-        Outcome::Stopped(stop) => {
-            s.opening = false;
-            s.message = t(stop.key());
-            return Update::RefreshDom;
-        }
-        Outcome::Failed(text) => {
-            s.opening = false;
-            s.message = t_text(&text);
-            return Update::RefreshDom;
-        }
-    };
     match done {
         JobDone::Listed(Ok(list)) => s.workbooks = list,
         JobDone::Listed(Err(e)) | JobDone::Wrote(Err(e)) | JobDone::Loaded(Err(e)) | JobDone::LoadedCsv(Err(e)) => {
@@ -1463,31 +1191,12 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             s.opening = false;
         }
         JobDone::LoadedCsv(Ok((id, parsed, title))) => open_csv(&mut info, &handle, s, id, parsed, title),
-        JobDone::Asks { path, in_place, refusal, bytes } => {
-            s.opening = false;
-            unlock::ask_for_password(s, &refusal, path, in_place, bytes);
-        }
         JobDone::Wrote(Ok(path)) => {
             s.message = share_out(&mut info, s, &path);
             println!("AZSHEETS_EXPORTED {path}");
         }
-        JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, imported, lost, left_alone, origin, peek })) => {
-            // said after "Opened X.": what the file has that the app does not show (a save keeps it in the file), that it is an old
-            // file read through a conversion or a file whose end was missing, and that it is not written back
-            let mut note = lost.as_ref().and_then(azul_appkit::office::lost_kept).unwrap_or_default();
-            if let Some(how) = azul_appkit::office::origin_note(origin) {
-                if !note.is_empty() {
-                    note.push(' ');
-                }
-                note.push_str(&how);
-            }
-            if left_alone {
-                if !note.is_empty() {
-                    note.push(' ');
-                }
-                note.push_str(&t("azsheets-origin-left-alone"));
-            }
-            open_bytes(&mut info, &handle, s, OpenedBook { id, bytes, sidecar, imported, peek, note });
+        JobDone::Loaded(Ok((id, bytes, sidecar, imported))) => {
+            open_bytes(&mut info, &handle, s, id, bytes, sidecar, imported);
         }
     }
     Update::RefreshDom
@@ -1501,58 +1210,17 @@ fn said_opened(s: &mut AppState) {
     }
 }
 
-/// A workbook file that was read and checked, on its way to an engine.
-struct OpenedBook {
+/// Shows a loaded workbook: the engine loads the bytes, the view comes
+/// from the sidecar.
+fn open_bytes(
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    s: &mut AppState,
     id: String,
     bytes: Vec<u8>,
     sidecar: Sidecar,
     imported: bool,
-    /// The first picture of a heavy workbook.
-    peek: Option<Arc<azoffice::xlsx_peek::Peek>>,
-    /// The sentences said after "Opened X.".
-    note: String,
-}
-
-/// The app's part of a job that was stopped from the outside (Cancel, the time budget): its book is taken out of the open ones, the
-/// engine thread of it is let go (it finishes its load alone and finds nobody), and the window says so.
-fn on_job_stopped(app: &mut RefAny, info: &mut CallbackInfo, job: JobId, stop: Stop) {
-    let _ = with_app(app, info, |info, app, s| {
-        s.opening = false;
-        s.message = t(stop.key());
-        // A job on a thread of the kit stays on the board until its result arrives (`job_ui::finished` ignores it). The load of a
-        // workbook is the engine's: it has no result to wait for once its book is gone.
-        let Some(at) = s.opening_jobs.iter().position(|(j, _)| *j == job) else {
-            return;
-        };
-        let (_, book) = s.opening_jobs.remove(at);
-        s.board.finish(job);
-        abandon_book(info, app, s, &book);
-    });
-}
-
-/// The part of the app the board's timer and the Cancel button tell.
-fn job_hooks(app: &RefAny) -> job_ui::Hooks {
-    job_ui::Hooks { app: app.clone(), on_stopped: on_job_stopped }
-}
-
-/// Takes the workbook `id` out of the open ones without writing it: what Cancel does to a workbook that is still loading. The only open
-/// workbook is replaced by a new blank one.
-fn abandon_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
-    s.sheet_book = None;
-    if !s.is_open(id) {
-        return;
-    }
-    if s.open_count() == 1 {
-        new_workbook(info, app, s, false);
-    }
-    s.drop_book(id);
-    s.screen = Screen::Workbook;
-}
-
-/// Shows a loaded workbook: the engine loads the bytes, the view comes
-/// from the sidecar.
-fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: OpenedBook) {
-    let OpenedBook { id, bytes, sidecar, imported, peek, note } = book;
+) {
     if s.is_open(&id) {
         // the same file twice: the one that is open is shown
         switch_book(info, app, s, &id);
@@ -1576,8 +1244,8 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
             sidecar.title.clone()
         },
         dirty: imported,
-        origin: sidecar.origin.clone(),
     };
+    said_opened(s);
     s.zoom = sidecar.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
     s.screen = Screen::Workbook;
     let active = to_cell(CellAddr::new(sidecar.sheet, sidecar.active.0.max(1), sidecar.active.1.max(1)));
@@ -1585,18 +1253,14 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
     s.view.top_row = u32::try_from(sidecar.top_left.0 - 1).unwrap_or(0);
     s.view.left_column = u32::try_from(sidecar.top_left.1 - 1).unwrap_or(0);
     let name = s.doc.title.clone();
-    // The load is a job on the board: the status bar says "Opening ..." with its progress and Cancel stops it. The engine builds the
-    // workbook in the background; the view message sent right behind it is answered at once, from the first picture.
-    let (job, token) = s.board.start("kit-job-opening", &name, Some(OPEN_BUDGET));
-    s.opening_jobs.push((job, id.clone()));
-    job_ui::ensure_poll(info, &s.board, Some(job_hooks(app)));
-    let has_picture = peek.is_some();
-    let command = Command::Load { bytes: Arc::new(bytes), name, peek, token: Some(token) };
-    send(info, app, s, command, Pending::Opened { id, job: Some(job), note }, Post::None);
-    // the window is drawn from the first picture while the workbook is built; a workbook with none is drawn when it is built
-    if has_picture {
-        send(info, app, s, Command::Fetch, Pending::Other, Post::None);
-    }
+    send(
+        info,
+        app,
+        s,
+        Command::Load { bytes, name },
+        Pending::Opened(id),
+        Post::None,
+    );
 }
 
 /// Shows a CSV file as a new workbook: the engine starts an empty one and the table is pasted at A1 (a workbook nobody saved yet).
@@ -1614,7 +1278,6 @@ fn open_csv(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: String,
         id,
         title: title.clone(),
         dirty: true,
-        origin: None,
     };
     said_opened(s);
     s.sheet = 0;
@@ -1653,7 +1316,6 @@ fn sidecar_of(s: &AppState) -> Sidecar {
             i32::try_from(s.view.left_column).unwrap_or(0) + 1,
         ),
         modified: storage::now_secs(),
-        origin: s.doc.origin.clone(),
     }
 }
 
@@ -1680,7 +1342,7 @@ fn save_all(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
 
 /// The engine of a workbook opened beside the others: its own thread.
 fn spawn_book_engine() -> std::io::Result<Sender<EngineMsg>> {
-    worker::spawn_engine_with(make_engine, ironcalc_builder())
+    worker::spawn_engine(make_engine)
 }
 
 /// Shows the open workbook `id` (the one on screen is parked in its place).
@@ -1714,30 +1376,25 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
     s.screen = Screen::Workbook;
 }
 
-/// Whether a save writes the file the workbook was opened from: a desktop's own file, never a phone's working copy.
-const fn writes_back() -> bool {
-    cfg!(not(any(target_os = "android", target_os = "ios")))
-}
-
 /// The biggest `.xlsx` AzSheets reads to open it: the file is a zip of XML, which unpacks to many times its size.
 const OPEN_CAP_BYTES: u64 = 32 << 20;
 
 /// The ONE function of AzSheets for a file that comes from outside the data tree (the Open dialog's pick, the command line; the file
 /// the system hands to the app, when that API is on master): refused with a sentence above the cap, else read on a worker thread and
 /// saved into the tree like any workbook.
-fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: PathBuf, in_place: bool) {
+fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: PathBuf) {
     if let Some(sentence) = azul_appkit::share::open_refusal_at(&path, OPEN_CAP_BYTES) {
         s.message = sentence;
         return;
     }
-    s.message = t_args("azsheets-opening-path", &[("name", Arg::from(file_name_of(&path)))]);
+    s.message = t_args("azsheets-opening-path", &[("path", Arg::from(path.display().to_string()))]);
     s.opening = true;
     let job = if csv_tsv::is_csv(&path) {
         Job::ImportCsv { path }
     } else {
-        Job::Import { path, in_place: in_place && writes_back() }
+        Job::Import { path }
     };
-    spawn_job(info, app, &s.board, job);
+    spawn_job(info, app, job);
 }
 
 /// The ONE function of AzSheets for a file that goes out: what the person is told once the export is written into the data tree's
@@ -1850,8 +1507,7 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
     // no lines: a dot where the corners of the cells would be (the workbook's gridlines setting turns the dots on or off)
     .with_show_grid_lines(false)
     .with_grid_dots(snap.grid_lines)
-    // A phone shows no column letters and no row numbers: the address of the selection stands in the band.
-    .with_show_headers(s.show_headers && !s.phone)
+    .with_show_headers(s.show_headers)
     .with_data_source(source.clone(), cell_data as CellGridDataSourceCallbackType)
     .with_style_source(source, cell_look as CellGridStyleSourceCallbackType)
     .with_on_event(app.clone(), on_grid_event as CellGridOnEventCallbackType)
@@ -1911,8 +1567,6 @@ pub enum Action {
     DeleteRow,
     DeleteColumn,
     InsertSheet,
-    /// Collaboration of the workbook on screen: on when it is off, off when it is on (the command `/collaboration`; UI only).
-    ToggleCollab,
     DeleteSheet,
     RenameSheet,
     SheetLeft,
@@ -1947,8 +1601,6 @@ pub enum Action {
     Save,
     ExportCsv,
     ExportPdf,
-    /// Save a copy as an Excel file where the person chooses (the system's save dialog).
-    SaveCopyFile,
     /// The tick of the File band: enter what is typed in the formula field.
     CommitEdit,
     /// The cross of the File band: give up what is typed.
@@ -2234,15 +1886,13 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
             ),
         ],
     );
-    // File (tab 0) is the location of the workbook. Home (tab 1) is the three rows: on a phone they are the whole tab, on a desktop the
-    // groups follow them. The other tabs are the bands.
+    // File (tab 0) is the selected range and the formula in two rows, with the editing buttons; the other tabs are the bands
     let file = RibbonTab::create(label("azsheets-tab-file"))
         .with_icon("folder")
-        .with_location(crate::ui_location::location(s, app));
-    let home = if strip.phone { tab("azsheets-tab-home", Vec::new()) } else { home };
+        .with_location(band(s, app, strip.phone));
     let tabs = vec![
         file,
-        home.with_icon("home").with_location(band(s, app, strip.phone, strip.width)),
+        home.with_icon("home"),
         insert.with_icon("add_circle"),
         formulas.with_icon("functions"),
         data.with_icon("table_chart"),
@@ -2295,65 +1945,78 @@ struct SuggestionRef {
     name: &'static str,
 }
 
-/// One button of the band's grid: an icon, a name for a screen reader, the action it runs. A button that has nothing to do says why.
-fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: Option<&str>, phone: bool) -> Dom {
-    azul_appkit::edit_line::band_button(
-        icon,
-        key,
-        action_ref(app, action),
-        on_action as ButtonOnClickCallbackType,
-        false,
-        unavailable,
-        phone,
-    )
-}
-
-/// The Home tab's band, three rows.
-///
-/// - The selected range, small, in a fixed-width face, with a pencil.
-/// - The content of the cell, or what is being typed, big and without a box, with a pencil. Beside both rows stand four buttons of one
-///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages (the fourth slot, the
-///   menu). On a phone and on a touch platform the pencils are left out (a tap on the text edits it) and the quadrant stands over the
-///   whole height of the band.
-/// - A search bar for the sheet. A line that starts with a slash is a command.
-///
-/// On a phone the band is the whole tab. On a desktop it stands at the left of the groups.
-///
-/// The function catalogue is the rail's button, and the sum is the rail's too; both are here for a mouse as well.
-fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
+/// The File tab's band (tab 0): the selected range and the formula in two rows on top of each other, with the editing buttons: `fx`
+/// opens the functions pane, the tick enters what is typed, the cross gives it up, the sigma sums, the dots open the File pages.
+fn band(s: &AppState, app: &RefAny, phone: bool) -> Dom {
     let at = s.active();
     let range = s.name_box.clone().unwrap_or_else(|| range_text(s.current_area()));
-    let editing = s.view.edit_mode != CellGridEditMode::None;
-    let formula = if editing {
-        s.view.edit_text.as_str().to_string()
-    } else {
+    let formula = if s.view.edit_mode == CellGridEditMode::None {
         s.cache.input(at.row, at.column)
-    };
-    let reporting = |which: Field| RefAny::new(FieldRef { app: app.clone(), field: which });
-    let binding = |id: &str, text: &str, name: &str, which: Field| {
-        Binding::create(id, text, name)
-            .with_on_text(reporting(which), on_field_text as TextInputOnTextInputCallbackType)
-            .with_on_key(reporting(which), on_field_key as TextInputOnVirtualKeyDownCallbackType)
-    };
-    let idle = (!editing).then_some("azsheets-not-editing");
-    let band = HomeBand::create(
-        ids::FORMULA_ROW.as_str(),
-        Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox)),
-        Row::Edit(binding(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar", Field::Formula)),
-        azul_appkit::command_bar::command_bar::<AppState>(app, s, window_width),
-    )
-    .with_buttons(vec![
-        band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone),
-        band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone),
-        band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone),
-        band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone),
-    ])
-    .with_phone(phone);
-    if phone {
-        band.dom()
     } else {
-        band.with_width(azul_appkit::home_band::LEAD_PX).dom()
+        s.view.edit_text.as_str().to_string()
+    };
+    let icon = |name: &str, key: &str, action: Action| {
+        Button::create(AzString::from(""))
+            .with_icon(AzString::from(name))
+            .with_on_click(action_ref(app, action), on_action as ButtonOnClickCallbackType)
+            .dom()
+            .with_accessibility_name(label(key))
+            .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 4px;")
+    };
+    let fx = Button::create(AzString::from("fx"))
+        .with_on_click(action_ref(app, Action::InsertFunction), on_action as ButtonOnClickCallbackType)
+        .dom()
+        .with_accessibility_name(label("azsheets-insert-function"))
+        .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 4px;");
+    // A fixed-width box around the name box on a desktop: the field's own (inline) style makes it grow, which beats a sheet on its
+    // root. A phone's grows to the room the buttons leave.
+    let name_box_box = if phone {
+        "flex-grow: 1; min-width: 0px;"
+    } else {
+        "width: 180px; flex-grow: 0; flex-shrink: 0;"
+    };
+    // a touch screen's fields and buttons are 48 px tall: two rows must still fit the band, so a phone keeps its padding tight
+    let (padding, gap) = if phone { ("2px 8px", "0px") } else { ("6px 12px", "6px") };
+    let mut top = Dom::create_div().with_css(format!(
+        "display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px; margin-bottom: {gap};"
+    ));
+    if !phone {
+        top.add_child(
+            Dom::create_p_with_text(label("azsheets-range"))
+                .with_css("margin: 0px 8px 0px 0px; flex-grow: 0; flex-shrink: 0; font-size: 0.8rem;"),
+        );
     }
+    top.add_child(
+        Dom::create_div()
+            .with_css(format!("display: flex; flex-direction: row; min-width: 0px; {name_box_box}"))
+            .with_child(
+                field(app, Field::NameBox, &range, "azsheets-name-box")
+                    .with_accessibility_name(label("azsheets-name-box"))
+                    .dom()
+                    .with_id(ids::NAME_BOX),
+            ),
+    );
+    top.add_child(fx);
+    top.add_child(icon("check", "azsheets-enter-edit", Action::CommitEdit));
+    top.add_child(icon("close", "azsheets-cancel-edit", Action::CancelEdit));
+    top.add_child(icon("functions", "azsheets-autosum", Action::AutoSum));
+    top.add_child(icon("more_horiz", "azsheets-file-pages", Action::FilePages));
+    let input = field(app, Field::Formula, &formula, "")
+        .with_accessibility_name(label("azsheets-formula-bar"))
+        .dom()
+        .with_id(ids::FORMULA)
+        .with_css("flex-grow: 1; min-width: 0px;");
+    let bottom = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; min-width: 0px;")
+        .with_child(input);
+    Dom::create_div()
+        .with_id(ids::FORMULA_ROW)
+        .with_css(format!(
+            "display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px; \
+             padding: {padding}; box-sizing: border-box;"
+        ))
+        .with_child(top)
+        .with_child(bottom)
 }
 
 /// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`
@@ -2402,10 +2065,7 @@ fn workbook_body(s: &AppState, app: &RefAny) -> Dom {
             .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px;")
             .with_child(grid(s, app)),
     );
-    // A phone lists the sheets in its sidebar and keeps the room for the grid.
-    if !s.phone {
-        document.add_child(sheet_tabs(s, app));
-    }
+    document.add_child(sheet_tabs(s, app));
     if let Some(d) = &s.format {
         document.add_child(format_dialog::dialog(d, app));
     }
@@ -2539,27 +2199,9 @@ fn action_ref(app: &RefAny, action: Action) -> RefAny {
     })
 }
 
-/// The thin bar of a phone. It exists only while the app has something to say: a job that runs (its line and Cancel) or a message.
-fn message_bar(s: &AppState, app: &RefAny) -> Dom {
-    let mut segments = job_ui::segments(&s.board, Some(job_hooks(app)));
-    if !s.message.is_empty() {
-        segments.push(StatusBarSegment::create(AzString::from(s.message.as_str())));
-    }
-    StatusBar::create(segments).dom()
-}
-
-/// Whether a phone's thin bar has something to say.
-pub(crate) fn has_to_say(s: &AppState) -> bool {
-    !s.message.is_empty() || s.board.line().is_some()
-}
-
 fn status_bar(s: &AppState, app: &RefAny) -> Dom {
-    // While a job runs the status bar says what it does, how far it is, and offers Cancel (the kit's one place for it).
-    let mut segments = job_ui::segments(&s.board, Some(job_hooks(app)));
-    if segments.is_empty() {
-        let state = if s.in_flight > 0 { "azsheets-calculating" } else { "azsheets-ready" };
-        segments.push(StatusBarSegment::create(label(state)));
-    }
+    let state = if s.in_flight > 0 { "azsheets-calculating" } else { "azsheets-ready" };
+    let mut segments = vec![StatusBarSegment::create(label(state))];
     if !s.message.is_empty() {
         segments.push(StatusBarSegment::create(AzString::from(s.message.as_str())));
     }
@@ -2767,9 +2409,6 @@ fn backstage(s: &AppState, app: &RefAny) -> Dom {
                 "azsheets-save-pane",
                 &[("title", Arg::from(&s.doc.title)), ("file", Arg::from(format!("sheets/{}.xlsx", s.doc.id)))],
             )));
-            if let Some(origin) = &s.doc.origin {
-                pane.add_child(line(&t_args("azsheets-save-origin", &[("path", Arg::from(origin.as_str()))])));
-            }
             pane.add_child(button("azsheets-save", Action::Save));
         }
         "Save As" => {
@@ -2780,7 +2419,6 @@ fn backstage(s: &AppState, app: &RefAny) -> Dom {
                     .dom()
                     .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
             );
-            pane.add_child(button("azsheets-save-copy-file", Action::SaveCopyFile));
         }
         "Export" => {
             pane.add_child(line("azsheets-export-pane"));
@@ -2840,6 +2478,7 @@ fn title_row(s: &AppState) -> Dom {
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());
@@ -2900,15 +2539,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // "Save changes?" before the window closes with unsaved work: the close
     // request is held while a workbook is dirty (the standard question
     // over the window, the answer in on_close_guard).
-    let mut guarded = kit::close_guard(content, &s.doc.title)
+    let guarded = kit::close_guard(content, &s.doc.title)
         .with_dirty(s.any_dirty())
         .with_asking(s.asking_close)
         .with_on_event(app.clone(), on_close_guard as CloseGuardOnEventCallbackType)
         .dom();
-    // A protected file asks for its password in a dialog over the window (`unlock::ask_for_password`).
-    if let Some(ask) = &s.password_ask {
-        guarded.add_child(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
-    }
     // The scope as the window's body (SMALL6's engine fix): no UA margin,
     // the full window height - the shell's rows share it, the grid takes
     // what is left and clips, the status bar stays on screen.
@@ -3321,10 +2956,6 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             s.sheet = next;
             s.view = CellGridView::create();
         }
-        Action::ToggleCollab => {
-            let on = s.toggle_collab();
-            s.message = if on { t(azul_appkit::docs::COLLAB_NOTE_KEY) } else { String::new() };
-        }
         Action::DeleteSheet => {
             if s.cache.snapshot.sheets.len() > 1 {
                 run(info, app, s, Command::DeleteSheet { sheet });
@@ -3457,13 +3088,7 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::CancelEdit => cancel_edit(s),
         Action::FilePages => backstage_pane(info, app, s, 0),
         Action::ExportChartPdf => export_chart_pdf(info, app, s),
-        Action::Chart => {
-            s.panel = Panel::Chart;
-            // A phone's pane opens at 60 % of the window height the first time. The default peek is too short to show the chart.
-            if s.phone && s.pane_size <= 0.0 {
-                s.pane_size = (s.window.1 * 0.6).round();
-            }
-        }
+        Action::Chart => s.panel = Panel::Chart,
         Action::InsertFunction => s.panel = Panel::Functions,
         Action::NameManager => s.panel = Panel::Names,
         Action::DefineName => {
@@ -3508,10 +3133,6 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             send(info, app, s, Command::ExportCsv { sheet }, Pending::Exported, post);
         }
         Action::ExportPdf => export_pdf(info, app, s),
-        Action::SaveCopyFile => {
-            let name = format!("{}.xlsx", safe_name(&s.doc.title));
-            send(info, app, s, Command::Save, Pending::Copy(name), Post::None);
-        }
     }
 }
 
@@ -3569,7 +3190,6 @@ fn export_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
     spawn_job(
         info,
         app,
-        &s.board,
         Job::Write {
             drive: Arc::clone(&s.drive),
             key: storage::export_key(&safe_name(&s.doc.title), "pdf"),
@@ -3601,7 +3221,6 @@ fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
     spawn_job(
         info,
         app,
-        &s.board,
         Job::Write {
             drive: Arc::clone(&s.drive),
             key: storage::export_key(&format!("{}-chart", safe_name(&s.doc.title)), "pdf"),
@@ -3877,7 +3496,6 @@ fn backstage_pane(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, pane:
         spawn_job(
             info,
             app,
-            &s.board,
             Job::List {
                 drive: Arc::clone(&s.drive),
             },
@@ -4017,7 +3635,6 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
         id,
         title: title.clone(),
         dirty: sample,
-        origin: None,
     };
     s.sheet = 0;
     s.view = CellGridView::create();
@@ -4049,8 +3666,6 @@ extern "C" fn on_new_sample(mut data: RefAny, mut info: CallbackInfo) -> Update 
 extern "C" fn on_save_as(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |info, app, s| {
         s.rename_shown(&storage::new_id());
-        // the copy is a workbook of its own: a save does not write over the file the first one came from
-        s.doc.origin = None;
         s.doc.title = t_args("azsheets-copy-title", &[("title", Arg::from(&s.doc.title))]);
         save(info, app, s);
         s.screen = Screen::Workbook;
@@ -4072,7 +3687,6 @@ extern "C" fn on_open_entry(mut data: RefAny, mut info: CallbackInfo) -> Update 
             spawn_job(
                 info,
                 app,
-                &s.board,
                 Job::Load {
                     drive: Arc::clone(&s.drive),
                     id,
@@ -4101,7 +3715,7 @@ extern "C" fn on_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny
         return Update::DoNothing; // cancelled
     };
     let path = PathBuf::from(path.as_string().as_str());
-    with_app(&mut data, &mut info, |info, app, s| open_external(info, app, s, path, true))
+    with_app(&mut data, &mut info, |info, app, s| open_external(info, app, s, path))
 }
 
 /// The shortcuts no widget takes (the grid has its own keys).
@@ -4123,6 +3737,7 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         Some(VirtualKeyCode::B) if command => Some(Action::Bold),
         Some(VirtualKeyCode::I) if command => Some(Action::Italic),
         Some(VirtualKeyCode::U) if command => Some(Action::Underline),
+        Some(VirtualKeyCode::F) if command => Some(Action::Find),
         Some(VirtualKeyCode::H) if command => Some(Action::Replace),
         Some(VirtualKeyCode::Key1) if command => Some(Action::FormatCells(0)),
         Some(VirtualKeyCode::F9) => Some(Action::CalculateNow),
@@ -4198,7 +3813,7 @@ extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, move |info, app, s| {
         for file in arrived {
             match file {
-                azul_appkit::share::Arrived::File { path, .. } => open_external(info, app, s, path, false),
+                azul_appkit::share::Arrived::File { path, .. } => open_external(info, app, s, path),
                 azul_appkit::share::Arrived::Failed { sentence } => s.message = sentence,
             }
         }
@@ -4211,16 +3826,13 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         if let Some(kit_ref) = s.kit.clone() {
             kit::on_window_created(&kit_ref, info);
         }
-        println!("AZSHEETS_DOC {}", s.doc.title);
         let args = s.args.take().unwrap_or_default();
         // the app's life: what is open is written when the app leaves the foreground
         info.set_lifecycle_handler(app.clone(), on_lifecycle);
         // what the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked
         info.set_open_handler(app.clone(), on_open);
-        // what the app said stays for the time its length asks, then the timer takes it away
-        azul_appkit::notice::watch::<AppState>(app, info);
         if let Some(path) = args.open.clone() {
-            open_external(info, app, s, path, true);
+            open_external(info, app, s, path);
         } else if args.sample() {
             new_workbook(info, app, s, true);
         } else {
@@ -4257,13 +3869,6 @@ fn make_engine() -> Box<dyn engine::SheetEngine> {
     Box::new(IronCalcEngine::new_empty())
 }
 
-/// Builds the workbook of an `.xlsx` file with IronCalc, on the loader thread of a load (`worker::Command::Load`).
-fn ironcalc_builder() -> Arc<worker::Builder> {
-    Arc::new(|bytes, name, token| {
-        IronCalcEngine::from_xlsx_bytes_with(bytes, name, token).map(|engine| Box::new(engine) as Box<dyn engine::SheetEngine>)
-    })
-}
-
 /// The data root the kit resolved (`--data-dir`, `AZLIN_DATA`, the user's
 /// data folder).
 fn kit_data_root(kit_ref: &RefAny) -> PathBuf {
@@ -4282,23 +3887,22 @@ pub fn start(args: Args) {
     // The words first: from here on everything is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let mut state = AppState::new(kit_data_root(&kit_ref));
     state.kit = Some(kit_ref.clone());
-    match worker::spawn_engine_with(make_engine, ironcalc_builder()) {
+    match worker::spawn_engine(make_engine) {
         Ok(tx) => state.engine = Some(tx),
         Err(e) => state.message = t_args("azsheets-engine-start-failed", &[("why", Arg::from(e.to_string()))]),
     }
     state.window = args.size().unwrap_or((1280.0, 800.0));
     eprintln!("[azsheets] data folder {}", state.data_root.display());
     state.args = Some(args);
-    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band, as in the other apps.
-    let window = shell::for_the_phone(kit::window_options(&kit_ref, layout, (1280.0, 800.0), (720.0, 480.0), startup));
+    let window = kit::window_options(&kit_ref, layout, (1280.0, 800.0), (720.0, 480.0), startup);
     App::create(RefAny::new(state), config).run(window);
 }
 
@@ -4314,14 +3918,6 @@ fn azul_android_init() {
 #[cfg(test)]
 #[path = "lib_test.rs"]
 mod lib_test;
-
-#[cfg(test)]
-#[path = "recovered_test.rs"]
-mod recovered_test;
-
-#[cfg(test)]
-#[path = "odf_test.rs"]
-mod odf_test;
 
 #[cfg(test)]
 mod tests {
@@ -4364,7 +3960,6 @@ mod tests {
     /// window title a second time, in both themes.
     #[test]
     fn the_backstage_leaves_the_window_title_to_the_shells_title_row() {
-        let _words = crate::l10n::in_english();
         let s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
         let mut shown = Vec::new();
         texts(&backstage(&s, &RefAny::new(())), &mut shown);
@@ -4376,7 +3971,6 @@ mod tests {
 
     #[test]
     fn replace_with_a_cell_in_edit_replaces_in_the_edit() {
-        let _words = crate::l10n::in_english();
         let mut s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
         let opts = ops::FindOptions::default();
         s.view.edit_mode = CellGridEditMode::Edit;
@@ -4495,7 +4089,6 @@ mod tests {
 
     #[test]
     fn a_new_state_asks_for_its_window_and_selection() {
-        let _words = crate::l10n::in_english();
         let s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
         let request = s.view_request();
         assert_eq!(request.sheet, 0);
@@ -4508,7 +4101,6 @@ mod tests {
 
     #[test]
     fn the_grid_shows_what_the_engine_answered_for_the_window() {
-        let _words = crate::l10n::in_english();
         let mut engine = FakeEngine::new();
         engine.set_cell_input(CellAddr::new(0, 1, 1), "4").unwrap();
         engine.set_cell_input(CellAddr::new(0, 2, 1), "5").unwrap();

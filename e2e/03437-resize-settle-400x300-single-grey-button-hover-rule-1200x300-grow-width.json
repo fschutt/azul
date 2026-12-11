@@ -60,6 +60,9 @@
       "ms": 16
     },
     {
+      "op": "wait_frame"
+    },
+    {
       "op": "assert_window_state",
       "property": "width",
       "expected": 1200
@@ -67,7 +70,7 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "snapshot_frame",

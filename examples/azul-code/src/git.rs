@@ -176,9 +176,6 @@ pub enum Status {
     Unavailable(String),
     /// The folder is in no repository.
     NoRepository,
-    /// The folder is no repository but holds some (a folder of projects): each one's branch and how many files
-    /// it lists as changed, the most a few dozen ([`MAX_REPOS`]).
-    Repositories(Vec<RepoSummary>),
     /// The repository's state: the branch, the changes (at most [`MAX_CHANGES`]; how many more
     /// there were), and the folder's place in the repository (`""` at the root, else `src/app/`):
     /// the prefix a change's path has before it is the workspace's key.
@@ -188,75 +185,6 @@ pub enum Status {
         more: usize,
         prefix: String,
     },
-}
-
-/// The deepest folder below a workspace that is looked into for repositories (1 is a folder of repositories, 2 a folder
-/// of folders of them).
-pub const REPO_DEPTH: usize = 2;
-/// The most repositories a folder of projects lists (the rest are counted by the note under them).
-pub const MAX_REPOS: usize = 80;
-/// The most folders looked into while the repositories are searched.
-const MAX_REPO_SCAN: usize = 2000;
-
-/// A repository found below the workspace's folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoSummary {
-    /// Its folder, relative to the workspace's, folders joined by `/`.
-    pub path: String,
-    /// The branch it is on.
-    pub branch: Option<String>,
-    /// How many files `git status` lists in it.
-    pub changes: usize,
-}
-
-/// The folders of repositories at most [`REPO_DEPTH`] levels below `folder` (relative paths, sorted). A folder with a
-/// `.git` is a repository and is not looked into; hidden folders and the build folders are skipped.
-#[must_use]
-pub fn find_repos(folder: &Path) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    let mut scanned = 0_usize;
-    let mut level: Vec<(PathBuf, String)> = vec![(folder.to_path_buf(), String::new())];
-    for _ in 0..REPO_DEPTH {
-        let mut next: Vec<(PathBuf, String)> = Vec::new();
-        for (dir, rel) in &level {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                continue;
-            };
-            let mut names: Vec<(String, PathBuf)> = entries
-                .filter_map(Result::ok)
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                .filter_map(|e| e.file_name().into_string().ok().map(|n| (n, e.path())))
-                .filter(|(n, _)| !n.starts_with('.') && !matches!(n.as_str(), "node_modules" | "target" | "vendor" | "build" | "dist"))
-                .collect();
-            names.sort();
-            for (name, path) in names {
-                scanned += 1;
-                if scanned > MAX_REPO_SCAN || found.len() >= MAX_REPOS {
-                    return found;
-                }
-                let rel_path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-                if git_dir(&path).is_some() {
-                    found.push(rel_path);
-                } else {
-                    next.push((path, rel_path));
-                }
-            }
-        }
-        level = next;
-    }
-    found.sort();
-    found
-}
-
-/// The key of a file of the repository at `scope` (a folder of the workspace, `""` for the workspace itself) whose key
-/// inside the repository is `key`.
-#[must_use]
-pub fn scoped_key(scope: &str, key: &str) -> String {
-    if scope.is_empty() {
-        key.to_string()
-    } else {
-        format!("{}/{key}", scope.trim_end_matches('/'))
-    }
 }
 
 /// Runs `git` in `folder` with `args`, its output when it succeeded; `Err(None)` when there is no
@@ -285,8 +213,8 @@ pub fn status(folder: &Path) -> Status {
     let prefix = match run_git(folder, &["rev-parse", "--show-prefix"]) {
         Ok(p) => p.trim().to_string(),
         Err(None) => return Status::Unavailable("git".to_string()),
-        // `git` runs and says the folder is no repository (the words differ by version): maybe a folder of them.
-        Err(Some(_)) => return repositories_below(folder),
+        // `git` runs and says the folder is no repository (the words differ by version).
+        Err(Some(_)) => return Status::NoRepository,
     };
     let listing = match run_git(folder, &["status", "--porcelain=v1", "-z"]) {
         Ok(out) => out,
@@ -297,23 +225,6 @@ pub fn status(folder: &Path) -> Status {
     let more = changes.len().saturating_sub(MAX_CHANGES);
     changes.truncate(MAX_CHANGES);
     Status::Repository { branch: branch(folder), changes, more, prefix }
-}
-
-/// What a folder that is no repository holds: its repositories with their branches and change counts, or nothing.
-fn repositories_below(folder: &Path) -> Status {
-    let repos = find_repos(folder);
-    if repos.is_empty() {
-        return Status::NoRepository;
-    }
-    let summaries = repos
-        .into_iter()
-        .map(|path| {
-            let at = folder.join(&path);
-            let changes = run_git(&at, &["status", "--porcelain=v1", "-z"]).map_or(0, |out| parse_status(&out).len());
-            RepoSummary { branch: branch(&at), path, changes }
-        })
-        .collect();
-    Status::Repositories(summaries)
 }
 
 /// A change's path as a workspace key: its path less the folder's place in the repository; `None`
@@ -330,7 +241,3 @@ mod tests;
 #[cfg(test)]
 #[path = "git_status_test.rs"]
 mod status;
-
-#[cfg(test)]
-#[path = "git_repos_test.rs"]
-mod repos;

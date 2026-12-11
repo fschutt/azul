@@ -221,7 +221,8 @@ pub(crate) const fn memory_face(
 pub(crate) fn cmap_coverage(bytes: &[u8]) -> Vec<UnicodeRange> {
     rust_fontconfig::FcParseFontPatterns(bytes)
         .and_then(|faces| faces.into_iter().next())
-        .map_or_default(|pattern| pattern.unicode_ranges)
+        .map(|pattern| pattern.unicode_ranges)
+        .unwrap_or_default()
 }
 
 /// The font GC's grace pool: faces evicted from `parsed_fonts` wait here for
@@ -333,6 +334,13 @@ pub struct FontManager<T> {
     /// Accumulated across DOMs. Used by font collection and text shaping to
     /// resolve compact cache hashes without `get_property_slow`.
     pub font_hash_to_families: HashMap<u64, azul_css::props::basic::font::StyleFontFamilyVec>,
+    /// Optional link back to the live `FcFontRegistry`. When present,
+    /// chain resolution uses
+    /// [`rust_fontconfig::registry::FcFontRegistry::request_and_resolve_with_scripts`]
+    /// which lazy-parses system fonts as the DOM requests them
+    /// (scout-on-demand). `None` falls back to querying whatever is
+    /// already in the shared cache.
+    pub registry: Option<Arc<rust_fontconfig::registry::FcFontRegistry>>,
     /// The host's wait for the system's fonts ([`SystemFontsGate`]): this window's own, not shared by
     /// [`Self::clone_shared`]. `None` never waits.
     pub system_fonts_gate: Option<Arc<dyn SystemFontsGate>>,
@@ -348,12 +356,16 @@ pub struct FontManager<T> {
     /// mock test fonts): normalized family name → the `FontMatch` the
     /// resolver should emit for it.
     ///
-    /// WHY THIS EXISTS (architectural): the cache's own resolver finds a
-    /// family by name among the faces it parsed from FILES. A family
-    /// registered with `FcFontCache::with_memory_fonts` is not one of
-    /// them and would silently fall back to a system font. This index is
-    /// consulted FIRST (`split_memory_matches`), before the cache, so a
-    /// memory-registered family wins exactly as CSS says it should.
+    /// WHY THIS EXISTS (architectural, see `resolve_font_chains_fast`):
+    /// the fast chain resolver in rust-fontconfig 4.4
+    /// (`FcFontRegistry::request_fonts_fast`) resolves families purely
+    /// against `known_paths` — i.e. fonts that exist as FILES ON DISK.
+    /// In-memory fonts are invisible to it, so a family registered with
+    /// `FcFontCache::with_memory_fonts` could never be matched by name
+    /// on the production path (which always has a live registry): it
+    /// silently fell back to a system font. This index is consulted
+    /// FIRST, before the disk probe, so a memory-registered family wins
+    /// exactly as CSS says it should.
     pub memory_families: HashMap<String, Vec<MemoryFace>>,
     /// [`Self::get_loaded_fonts`]' snapshot, with the size and fingerprint of
     /// the pool it was taken from. Shared like `parsed_fonts`: a face added
@@ -369,7 +381,7 @@ pub struct FontManager<T> {
     /// registry, so a face registered through one window is seen by all of them. [`Self::new`]
     /// makes a registry of its own (a window built alone, a test, a text image);
     /// [`Self::with_registered_fonts`] and [`Self::set_registered_fonts`] hand a manager one that
-    /// others hold too. Not rust-fontconfig's scanner of the system's fonts.
+    /// others hold too. Not [`Self::registry`], rust-fontconfig's scanner of the system's fonts.
     pub registered_fonts: Arc<RegisteredFonts>,
     /// What this manager's text is shaped, traced and drawn under
     /// ([`crate::settings::TextSettings`]): the traces of the font resolution and its garbage
@@ -389,7 +401,7 @@ pub struct FontManager<T> {
 impl<T: ParsedFontTrait> FontManager<T> {
     /// A second manager sharing this one's font pool.
     ///
-    /// `fc_cache` and `parsed_fonts` are shared handles — a font
+    /// `fc_cache`, `parsed_fonts` and `registry` are shared handles — a font
     /// parsed through either manager is visible to both — and the resolved
     /// chain/name caches are copied. Use this to lay out the same content
     /// OUTSIDE the window pipeline (e.g. DOM→PDF from a callback) with
@@ -417,6 +429,7 @@ impl<T: ParsedFontTrait> FontManager<T> {
             embedded_fonts: Arc::clone(&self.embedded_fonts),
             condemned_embedded_fonts: Arc::clone(&self.condemned_embedded_fonts),
             font_hash_to_families: self.font_hash_to_families.clone(),
+            registry: self.registry.clone(),
             // A window's own: what it waited for is its report, and its host installs it again.
             system_fonts_gate: None,
             // Deliberately reset: the sig gates a chain-resolver skip that is
@@ -429,25 +442,6 @@ impl<T: ParsedFontTrait> FontManager<T> {
             settings: self.settings,
             chain_key_memo: Mutex::default(),
         }
-    }
-
-    /// [`Self::clone_shared`] for laying out PAGES: a PDF, a print, a pagination that is exported.
-    ///
-    /// A window draws a variable face at the nearest optical size of a few
-    /// ([`TextSettings::quantize_optical_size`](crate::settings::TextSettings::quantize_optical_size));
-    /// the page keeps the exact size, as `font-optical-sizing: auto` says. The copy therefore
-    /// quantizes nothing and holds none of the chains the window resolved under the steps
-    /// (their faces are instances at the steps): the page resolves its own, from the same cache,
-    /// and every instance it needs that the window did not is made once. The window is not touched.
-    /// A manager that quantizes nothing is copied as it is ([`Self::clone_shared`]).
-    #[must_use]
-    pub fn clone_shared_for_pages(&self) -> Self {
-        let mut pages = self.clone_shared();
-        if pages.settings.quantize_optical_size {
-            pages.settings.quantize_optical_size = false;
-            pages.font_chain_cache.clear();
-        }
-        pages
     }
 
     /// A manager over `fc_cache` with registered fonts of its own: no face registered through
@@ -498,6 +492,7 @@ impl<T: ParsedFontTrait> FontManager<T> {
             embedded_fonts: Arc::new(Mutex::new(HashMap::new())),
             condemned_embedded_fonts: Arc::default(),
             font_hash_to_families: HashMap::new(),
+            registry: None,
             system_fonts_gate: None,
             last_resolved_font_stacks_sig: None,
             memory_families: HashMap::new(),
@@ -594,9 +589,6 @@ impl<T: ParsedFontTrait> FontManager<T> {
         style_of: impl FnOnce() -> FaceStyle,
     ) -> FontId {
         let norm = rust_fontconfig::utils::normalize_family_name(family);
-        // What the chains ask of a face's coverage they ask with a binary search (`prune_chain_to_used_chars`, `faces_covering`):
-        // sorted and disjoint, as the cache holds a face's ranges, whatever order the caller listed them in.
-        let coverage = FcFontCache::normalize_unicode_ranges(coverage);
 
         // The weight/style come from the font BYTES (OS/2), not the registration
         // name: registering `Helvetica-Bold.ttf` under either "Helvetica-Bold" or
@@ -807,6 +799,18 @@ impl<T: ParsedFontTrait> FontManager<T> {
         parsed_fonts: Arc<Mutex<HashMap<FontId, T>>>,
     ) -> Result<Self, LayoutError> {
         Ok(Self::from_parts(fc_cache, parsed_fonts, Arc::default()))
+    }
+
+    /// Attach a `FcFontRegistry` to this `FontManager` so subsequent
+    /// chain-resolution calls use the on-demand path
+    /// ([`rust_fontconfig::registry::FcFontRegistry::request_and_resolve_with_scripts`]).
+    #[must_use]
+    pub fn with_registry(
+        mut self,
+        registry: Arc<rust_fontconfig::registry::FcFontRegistry>,
+    ) -> Self {
+        self.registry = Some(registry);
+        self
     }
 
     /// This manager with the text settings `settings` ([`Self::settings`]): what the
@@ -1276,7 +1280,7 @@ impl<T: ParsedFontTrait> FontManager<T> {
     {
         let loaded = self.get_loaded_fonts();
         let fc_cache = self.fc_cache.clone();
-        let settings = self.settings;
+        let registry = self.registry.clone();
         let additions = {
             let cache = &self.font_chain_cache;
             missing_coverage_faces(
@@ -1286,10 +1290,11 @@ impl<T: ParsedFontTrait> FontManager<T> {
                         cache
                             .get(key)
                             .cloned()
-                            .unwrap_or_else(|| resolve_chain_on_miss(key, &fc_cache, &settings)),
+                            .unwrap_or_else(|| resolve_chain_on_miss(key, &fc_cache)),
                     )
                 },
                 &fc_cache,
+                registry.as_deref(),
                 &loaded,
                 self.system_fonts_gate.as_deref(),
             )
@@ -1303,7 +1308,7 @@ impl<T: ParsedFontTrait> FontManager<T> {
             let chain = self
                 .font_chain_cache
                 .entry(key.clone())
-                .or_insert_with(|| resolve_chain_on_miss(&key, &fc_cache, &settings));
+                .or_insert_with(|| resolve_chain_on_miss(&key, &fc_cache));
             added += faces.len();
             append_coverage_faces(chain, faces);
             resolved

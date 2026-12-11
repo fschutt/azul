@@ -1,9 +1,8 @@
 //! The window's sidebar (azul's `Sidebar`), the one AzSheets shares with the other document apps: the OPEN WORKBOOKS (the tabs: each
-//! row is marked only when there is news, the sync pie of an unsaved workbook and the people glyph of a shared one; a "New or open" row after them), then the SHEETS of the shown workbook and the
-//! NAMES defined in it. Collapsed it is the 18 px rail: the open workbooks' icons at the top, the quick access (fill colour, percent,
-//! undo, the function catalogue, chart: the chart nearest to the thumb; the sum is in the Home band's quadrant and not offered twice) at
-//! the bottom, then the status slot (the shown workbook's save) and the toggle. A phone's rail holds as many quick buttons as its
-//! window's height leaves room for (`azul_appkit::rail_budget`).
+//! row with its sync pie and its collaboration icon, a "New or open" row after them), then the SHEETS of the shown workbook and the
+//! NAMES defined in it. Collapsed it is the 18 px rail: the open workbooks' icons at the top, the quick access (fill colour, sum,
+//! percent, undo, chart: the chart nearest to the thumb) at the bottom, then the status slot (the shown workbook's save) and the
+//! toggle.
 //!
 //! What the rows are and how their tags are told apart is azul-appkit's `docs` and the tags below; this file turns it into widgets and
 //! runs what the sidebar reports. UI only for the sync and the collaboration: the sync kit that would fill them is a TODO.
@@ -24,7 +23,7 @@ use azul_appkit::{
 
 use crate::{ids, Action, AppState};
 
-/// The icon of an open workbook's row: with `azul-appkit/haiku-icons`, flora draws a table for it.
+/// The icon of an open workbook's row: azul's Haiku pack draws a table for it under flora.
 const DOC_ICON: &str = "table_chart";
 
 /// What a row of a workbook that has no name says.
@@ -33,9 +32,6 @@ const UNTITLED: &str = "Book";
 /// The most sheets and the most names the sidebar lists (a workbook may hold far more; the rest is in the sheet tabs and the Name
 /// Manager).
 pub(crate) const MAX_ROWS: usize = 200;
-
-/// The sidebar tag of the row that adds a sheet (a phone has no sheet tab strip with a plus).
-pub(crate) const NEW_SHEET_TAG: usize = docs::APP_TAG_BASE + 2_000;
 
 /// The sidebar tag of the sheet at `index`: the app's own rows start at [`docs::APP_TAG_BASE`].
 #[must_use]
@@ -72,17 +68,17 @@ pub(crate) const fn name_of_tag(tag: usize) -> Option<usize> {
 pub(crate) enum Quick {
     /// A fill colour for the selection.
     Fill,
+    /// The sum of the selection (proposed in the cell, entered with the tick).
+    Sum,
     /// The percent number format.
     Percent,
     Undo,
-    /// The function catalogue (Insert Function), moved here from the formula band.
-    Function,
     /// The chart pane: options and a live preview, then insert.
     Chart,
 }
 
 /// The quick access in the rail's order.
-pub(crate) static QUICK: [Quick; 5] = [Quick::Fill, Quick::Percent, Quick::Undo, Quick::Function, Quick::Chart];
+pub(crate) static QUICK: [Quick; 5] = [Quick::Fill, Quick::Sum, Quick::Percent, Quick::Undo, Quick::Chart];
 
 impl Quick {
     /// The tag a tap reports (below 1000, one per action).
@@ -90,10 +86,10 @@ impl Quick {
     pub(crate) const fn tag(self) -> usize {
         match self {
             Self::Fill => 1,
+            Self::Sum => 2,
             Self::Percent => 3,
             Self::Undo => 4,
             Self::Chart => 5,
-            Self::Function => 6,
         }
     }
 
@@ -108,11 +104,10 @@ impl Quick {
     pub(crate) const fn icon(self) -> &'static str {
         match self {
             Self::Fill => "format_color_fill",
+            Self::Sum => "functions",
             Self::Percent => "percent",
             Self::Undo => "undo",
             Self::Chart => "insert_chart",
-            // the kit's fx glyph
-            Self::Function => "function",
         }
     }
 
@@ -130,10 +125,10 @@ impl Quick {
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Self::Fill => "azsheets-quick-fill",
+            Self::Sum => "azsheets-quick-sum",
             Self::Percent => "azsheets-quick-percent",
             Self::Undo => "azsheets-quick-undo",
             Self::Chart => "azsheets-quick-chart",
-            Self::Function => "azsheets-quick-function",
         }
     }
 
@@ -142,10 +137,10 @@ impl Quick {
     pub(crate) const fn action(self) -> Action {
         match self {
             Self::Fill => Action::FillYellow,
+            Self::Sum => Action::AutoSum,
             Self::Percent => Action::FormatPercent,
             Self::Undo => Action::Undo,
             Self::Chart => Action::Chart,
-            Self::Function => Action::InsertFunction,
         }
     }
 }
@@ -195,13 +190,11 @@ pub(crate) fn shown_sync(s: &AppState) -> DocSync {
 /// The sidebar of the window now, with the window's width and the room of its controls.
 #[must_use]
 pub(crate) fn sidebar(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> Sidebar {
-    let sidebar = azul_appkit::rail_budget::fit(build(s, app), 0, s.phone, "AzSheets", &s.rail_note, info);
-    azul_appkit::frame::sidebar_in_window(sidebar, info)
+    azul_appkit::frame::sidebar_in_window(build(s, app), info)
 }
 
 /// The SHEETS section: the visible sheets of the shown workbook, the shown one selected. `None` before the first snapshot.
 fn sheets_section(s: &AppState) -> Option<SidebarSection> {
-    let phone = s.phone;
     let rows: Vec<SidebarRow> = s
         .cache
         .snapshot
@@ -216,11 +209,6 @@ fn sheets_section(s: &AppState) -> Option<SidebarSection> {
                 .with_selected(u32::try_from(i).is_ok_and(|i| i == s.sheet))
         })
         .collect();
-    // A phone has no sheet tab strip, so the plus that adds a sheet is a row of the list.
-    let mut rows = rows;
-    if phone && !rows.is_empty() {
-        rows.push(SidebarRow::create(label("azsheets-new-sheet")).with_tag(NEW_SHEET_TAG));
-    }
     (!rows.is_empty()).then(|| SidebarSection::create(label("azsheets-sheets-title")).with_rows(rows))
 }
 
@@ -276,11 +264,6 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
 
 /// A row of the app's own was chosen: a sheet is shown, a name is gone to.
 fn on_own_row(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, tag: usize) {
-    if tag == NEW_SHEET_TAG {
-        crate::act(info, app, s, Action::InsertSheet);
-        after_choice(s);
-        return;
-    }
     if let Some(index) = sheet_of_tag(tag) {
         if let Ok(sheet) = u32::try_from(index) {
             crate::switch_sheet(info, app, s, sheet);

@@ -130,8 +130,7 @@ fn a_jpeg_and_a_pdf_stored_as_they_were_are_replaced_by_their_transforms() {
         assert_ne!(object_of(&drive, path), old, "{path}");
         assert_eq!(drive.get(path).unwrap(), plain, "{path}");
         let object = drive.inner().get(&object_of(&drive, path).bucket_key()).unwrap();
-        let header = crate::crypto::azl1::PublicHeader::parse(&object).unwrap();
-        assert_eq!(header.version, 2, "{path}: a version 2 object");
+        assert_eq!(u16::from_le_bytes([object[4], object[5]]), 2, "{path}: a version 2 object");
         let entry = drive.entry(path).unwrap();
         assert_eq!(entry.size, plain.len() as u64, "{path}: the size stays the file's");
         assert!(entry.object.unwrap().compressed, "{path}");

@@ -14,26 +14,15 @@
 //!   is [`VerifyError::BadKey`], a signature of the wrong length is [`VerifyError::Malformed`],
 //!   and a signature that does not verify is [`VerifyError::BadSignature`]. Whether it verifies
 //!   is decided by `azlin-keys` alone.
-//! - [`SetVerifier`] checks a signature SET of azul-crypto (`SigAlg::Set(suite)`): every component
-//!   of the suite must verify, so a suite 3 signature is Ed25519 and ML-DSA-87 together. The key is
-//!   the bundle of the suite's public keys and the signature is the binary form of the set, so no
-//!   length is fixed here: both come from the suite. [`sign_set`] makes such a signature.
-//! - A signature algorithm this crate cannot check is `Unsupported(alg)`, never a pass: a bare
-//!   ML-DSA (`MlDsa65`, a post-quantum signature is never accepted alone) and ECDSA P-256
-//!   (`EcdsaP256`, WebAuthn is S17d) fail closed. A chain that requires one of them fails closed
-//!   too (DRIFT 3 of the brief).
+//! - A signature algorithm this crate cannot check is `Unsupported(alg)`, never a pass: ML-DSA
+//!   (`MlDsa65`, no vetted crate in either lock) and ECDSA P-256 (`EcdsaP256`, WebAuthn is S17d)
+//!   fail closed. A chain that requires one of them fails closed too (DRIFT 3 of the brief).
 //! - [`FakeScheme`] is a keyed-hash "signature" for tests: it verifies only what
 //!   `FakeScheme::sign` made for the same key and preimage. It is NOT a signature scheme and
 //!   anybody can forge it: it never appears in a production composition.
 
 use azlin_keys::sign::verify_preimage;
 use azlin_keys::{KeyId, Signature, VerifyKey};
-use azul_crypto::compat::{ed25519_public_check, Ed25519Public};
-use azul_crypto::ct::ct_eq;
-use azul_crypto::kdf::Blake3Derive;
-use azul_crypto::policy::Policy;
-use azul_crypto::sig::{self, sigset_len_max, SigSet, SigningKeys, Verdict, VerifyKeys};
-use azul_crypto::{CryptoError, Rng, SuiteId};
 
 /// The signature algorithms the engine's formats name.
 ///
@@ -46,15 +35,10 @@ use azul_crypto::{CryptoError, Rng, SuiteId};
 pub enum SigAlg {
     /// Ed25519 (RFC 8032), checked with `verify_strict`.
     Ed25519,
-    /// A bare ML-DSA-65 signature: `Unsupported` here, on purpose. A post-quantum signature is
-    /// only ever checked as one component of a signature set ([`SigAlg::Set`]), never alone.
+    /// ML-DSA-65: no vetted crate is in either lockfile, so it is `Unsupported` here.
     MlDsa65,
     /// ECDSA over P-256: the passkey assertions of S17d, so it is `Unsupported` here.
     EcdsaP256,
-    /// A signature set of azul-crypto under this suite (suite 3 is Ed25519 and ML-DSA-87). The
-    /// public key is the bundle of the suite's public keys, the signature is the binary set. Only
-    /// [`SetVerifier`] checks it.
-    Set(SuiteId),
 }
 
 /// Why a signature is not accepted. One small `Copy` enum, no data that could carry a secret.
@@ -115,9 +99,9 @@ impl Ed25519Verifier {
     /// (decided by the curve library's own parsing and its small-order test, only to NAME the
     /// refusal), anything else is `BadSignature`.
     fn refusal(key: &[u8; 32]) -> VerifyError {
-        match ed25519_public_check(key) {
-            Ed25519Public::Usable => VerifyError::BadSignature,
-            Ed25519Public::SmallOrder | Ed25519Public::NotAPoint => VerifyError::BadKey,
+        match ed25519_dalek::VerifyingKey::from_bytes(key) {
+            Ok(parsed) if !parsed.is_weak() => VerifyError::BadSignature,
+            _ => VerifyError::BadKey,
         }
     }
 }
@@ -153,15 +137,15 @@ const FAKE_CONTEXT: &str = "azlin-seams fake scheme v1 (tests only, forgeable by
 const FAKE_SIG_LEN: usize = 32;
 
 /// A keyed hash of `(key, preimage)`, length-framed.
-fn fake_tag(key: &[u8], preimage: &[u8]) -> [u8; FAKE_SIG_LEN] {
-    let mut hasher = Blake3Derive::new(FAKE_CONTEXT);
+fn fake_tag(key: &[u8], preimage: &[u8]) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new_derive_key(FAKE_CONTEXT);
     if !mutant!("seams_fake_scheme_ignores_key") {
         hasher.update(&(key.len() as u64).to_le_bytes());
         hasher.update(key);
     }
     hasher.update(&(preimage.len() as u64).to_le_bytes());
     hasher.update(preimage);
-    *hasher.finish()
+    hasher.finalize()
 }
 
 /// A test double of the signature scheme: `FakeScheme::sign(key_id, preimage)` makes a 32-byte tag
@@ -193,7 +177,7 @@ impl FakeScheme {
 
     /// The fake signature of `preimage` by the key `key_id`.
     pub fn sign(key_id: &KeyId, preimage: &[u8]) -> Vec<u8> {
-        fake_tag(key_id.as_bytes(), preimage).to_vec()
+        fake_tag(key_id.as_bytes(), preimage).as_bytes().to_vec()
     }
 }
 
@@ -212,129 +196,11 @@ impl SignatureVerifier for FakeScheme {
             return Err(VerifyError::BadKey);
         }
         let tag = <[u8; FAKE_SIG_LEN]>::try_from(sig).map_err(|_| VerifyError::Malformed)?;
-        if ct_eq(&fake_tag(public_key, preimage), &tag) {
+        // `blake3::Hash` compares in constant time.
+        if fake_tag(public_key, preimage) == blake3::Hash::from(tag) {
             Ok(())
         } else {
             Err(VerifyError::BadSignature)
         }
     }
-}
-
-/// The domain string a signature set of the seam is signed under. The preimage the seam takes is
-/// already framed with the structure's own domain; this one only names the seam, so a set made
-/// for another use of azul-crypto never verifies here.
-///
-/// Implements planning/architecture.md section 2.5 (signed structures, each with its own domain
-/// string).
-///
-/// Caller: `sign_set` and `SetVerifier`, and any test that signs a set by hand.
-pub const SET_DOMAIN: &str = "azlin-seams signature set v1";
-
-/// The verifier of signature sets: `SigAlg::Set(suite)` with the bundle of the suite's public keys
-/// as the key and the binary set of azul-crypto as the signature. Every component of the suite
-/// must verify. The suite must be one the policy accepts, so a policy that reads old data also
-/// reads suite 1 and one that does not refuses it.
-///
-/// Nothing here has a fixed length: the key and the signature are as long as the suite says, and
-/// the caps are those of the policy's limits. Another algorithm answers `Unsupported`.
-///
-/// Implements planning/architecture.md section 2.5 (signed structures, each with its own domain
-/// string) and section 5.9 (every entry is signed by a device whose role allows it, with a
-/// signature of the strongest suite).
-///
-/// Caller: the production compositions of S17c, S16a and the verifiers of azlin-chain once a device
-/// key is a bundle (WP-keys, WP-tokens); `Ed25519Verifier` stays for the keys of today.
-#[derive(Clone, Debug)]
-pub struct SetVerifier {
-    policy: Policy,
-}
-
-impl SetVerifier {
-    /// A verifier that judges sets under `policy`. The clock of the policy decides which peer rules
-    /// are active, so a caller builds it per operation.
-    pub fn new(policy: Policy) -> SetVerifier {
-        SetVerifier { policy }
-    }
-
-    /// The reason a set is not verified, in the words of the seam: a set that is cut, empty or
-    /// too long is `Malformed`, a suite or a component this build does not check is `Unsupported`
-    /// and anything else is `BadSignature`.
-    fn refusal(alg: SigAlg, reason: sig::Reason) -> VerifyError {
-        match reason {
-            sig::Reason::NoSignature | sig::Reason::MissingComponent | sig::Reason::TooLarge => {
-                VerifyError::Malformed
-            }
-            sig::Reason::UnknownSuite | sig::Reason::NotAccepted | sig::Reason::NoVerifier => {
-                VerifyError::Unsupported(alg)
-            }
-            sig::Reason::UnknownKey | sig::Reason::BadSignature => VerifyError::BadSignature,
-        }
-    }
-}
-
-impl SignatureVerifier for SetVerifier {
-    fn verify(
-        &self,
-        alg: SigAlg,
-        public_key: &[u8],
-        preimage: &[u8],
-        sig: &[u8],
-    ) -> Result<(), VerifyError> {
-        let SigAlg::Set(suite) = alg else {
-            return Err(VerifyError::Unsupported(alg));
-        };
-        let keys = VerifyKeys::from_bytes(suite, public_key).map_err(|_| VerifyError::BadKey)?;
-        let set =
-            SigSet::from_bytes(sig, &self.policy.limits).map_err(|_| VerifyError::Malformed)?;
-        if set.suite != suite {
-            return Err(VerifyError::Malformed);
-        }
-        match sig::verify(&self.policy, &keys, SET_DOMAIN, preimage, &set) {
-            Verdict::Verified(_) => Ok(()),
-            Verdict::Unverified(failure) => Err(SetVerifier::refusal(alg, failure.reason)),
-        }
-    }
-}
-
-/// Signs the framed `preimage` with every component of `keys` and returns the binary set that
-/// [`SetVerifier`] checks. The suite must be one the policy may produce.
-///
-/// # Errors
-///
-/// The refusal of azul-crypto: a suite the policy does not produce, or a message over its limits.
-///
-/// Implements planning/architecture.md section 2.5 and section 5.9 (the signer of a structure
-/// signs the framed preimage).
-///
-/// Caller: the signing side of S17c, S16a and the tests of azlin-chain, azlin-sync and
-/// azlin-teamlog once a device key is a bundle.
-pub fn sign_set(
-    policy: &Policy,
-    keys: &SigningKeys,
-    preimage: &[u8],
-    rng: &mut dyn Rng,
-) -> Result<Vec<u8>, CryptoError> {
-    sig::sign(policy, keys, SET_DOMAIN, preimage, rng).map(|set| set.to_bytes())
-}
-
-/// The step a signature cap is rounded up to: 4 KiB.
-const SIG_CAP_STEP: usize = 4096;
-
-/// The longest signature an entry of a chain may carry, in bytes: the longest binary signature set
-/// of a suite that ordinary records use (`sigset_len_max` of azul-crypto, 4,765 today for Ed25519
-/// with ML-DSA-87), rounded up to a multiple of 4 KiB. It is 8,192 today.
-///
-/// The number comes from the registry, so a suite that grows or a new one raises it and no chain
-/// keeps a constant of its own. A signature over the cap is refused with a diagnostic, never
-/// stored. A set of a suite for roots only is longer and is no entry signature.
-///
-/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up
-/// front) and section 5.9 (`sig`, `pq_sig`).
-///
-/// Caller: the shape check of azlin-teamlog (`verify_signatures`) and of azlin-spaces
-/// (`verify_entry`), and the tests of azlin-sync.
-pub fn max_sig_len() -> usize {
-    sigset_len_max()
-        .checked_next_multiple_of(SIG_CAP_STEP)
-        .unwrap_or(usize::MAX)
 }

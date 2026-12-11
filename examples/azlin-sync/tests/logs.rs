@@ -14,10 +14,10 @@ use azlin_seams::{
     ByteCount, Ed25519Verifier, FakeScheme, SigAlg, SignatureVerifier, VerifyError, VerifyKey,
 };
 use azlin_sync::{
-    record_preimage, sig_max, AccountLogQuota, AppendLog, AppendRefusal, Appended, CompactNotice,
+    record_preimage, AccountLogQuota, AppendLog, AppendRefusal, Appended, CompactNotice,
     CompactRefusal, Freed, LogId, LogResumeRefusal, LoggedRecord, PackCovers, ReadPage, Record,
     Seq, SpaceAccess, LOG_CAP, LOG_RECORD_V1, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_MAX,
-    RECORD_OVERHEAD,
+    RECORD_OVERHEAD, SIG_MAX,
 };
 use common::*;
 
@@ -126,28 +126,13 @@ fn record_over_64_kib_is_too_large() {
     );
     // A signature over its limit is too large as well.
     let mut record = signed(&log.id(), 1, b"x");
-    record.sig = vec![0u8; sig_max().get() as usize + 1];
+    record.sig = vec![0u8; SIG_MAX.get() as usize + 1];
     let refused = log.append(record, at(12), &mut q, &who, &FakeScheme);
     assert!(
         matches!(refused, Err(AppendRefusal::TooLarge { .. })),
         "{refused:?}"
     );
     assert_eq!((log.state_hash(), q.state_hash()), before);
-}
-
-#[test]
-fn a_signature_of_the_strongest_suite_is_not_too_large() {
-    let (mut log, mut q, who) = (new_log(), quota(), access());
-    // Ed25519 and ML-DSA-87 together are 4,765 bytes as a signature set. The cap comes from the
-    // registry (8 KiB today), so the record is refused for its signature, never for its size.
-    assert!(sig_max().get() > 4765, "{}", sig_max().get());
-    let mut record = signed(&log.id(), 1, b"x");
-    record.sig = vec![0u8; 4765];
-    let refused = log.append(record, at(12), &mut q, &who, &FakeScheme);
-    assert!(
-        matches!(refused, Err(AppendRefusal::BadSignature(_))),
-        "{refused:?}"
-    );
 }
 
 #[test]

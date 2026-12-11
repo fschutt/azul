@@ -9,8 +9,8 @@ use azul_css::{impl_option, impl_vec, impl_vec_clone, impl_vec_debug, impl_vec_p
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::speech::{
     BuiltinSpeechStatus, HeardStatus, OptionSpeechEvent, OptionSpeechWord, Speech, SpeechEvent, SpeechEventKind,
-    SpeechEventVec, SpeechEventVecDestructor, SpeechEventVecDestructorType, SpeechEventVecSlice, SpeechFeed,
-    SpeechHeard, SpeechLimits, SpeechModelDownload, SpeechModelPhase, SpeechModelState, SpeechPreference, SpeechRecognizer,
+    SpeechEventVec, SpeechEventVecDestructor, SpeechEventVecDestructorType, SpeechEventVecSlice, SpeechHeard,
+    SpeechLimits, SpeechModelDownload, SpeechModelPhase, SpeechModelState, SpeechPreference, SpeechRecognizer,
     SpeechSession, SpeechStandby, SpeechState, SpeechStatus, SpeechStream, SpeechStreamOptions, SpeechWord,
     SpeechWordVec, SpeechWordVecDestructor, SpeechWordVecDestructorType, SpeechWordVecSlice,
 };
@@ -296,7 +296,6 @@ pub struct SpeechEvent {
     pub kind: SpeechEventKind,
     pub at_ms: u32,
     pub heard: SpeechHeard,
-    pub source: AzString,
 }
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
@@ -339,66 +338,6 @@ impl Default for SpeechStreamOptions {
             max_utterances: 0,
             pre_roll_ms: 1_000,
         }
-    }
-}
-
-/// wasm stub of the desktop `SpeechFeed`; `#[repr(C)]` layout MUST match.
-#[cfg(any(target_arch = "wasm32", az_engine_stubs))]
-#[repr(C)]
-pub struct SpeechFeed {
-    pub ptr: *mut core::ffi::c_void,
-    pub run_destructor: bool,
-}
-
-#[cfg(any(target_arch = "wasm32", az_engine_stubs))]
-impl core::fmt::Debug for SpeechFeed {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("SpeechFeed(closed)")
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", az_engine_stubs))]
-impl Default for SpeechFeed {
-    fn default() -> Self {
-        Self {
-            ptr: core::ptr::null_mut(),
-            run_destructor: false,
-        }
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", az_engine_stubs))]
-impl Clone for SpeechFeed {
-    fn clone(&self) -> Self {
-        Self::default()
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", az_engine_stubs))]
-impl SpeechFeed {
-    /// A feed that takes nothing on wasm.
-    pub fn create(_label: AzString, _sample_rate: u32) -> Self {
-        Self::default()
-    }
-    /// No-op on wasm.
-    pub fn push(&self, _samples: azul_css::F32Vec) {}
-    /// No-op on wasm.
-    pub fn close(&self) {}
-    /// Always `true` on wasm.
-    pub fn is_closed(&self) -> bool {
-        true
-    }
-    /// Always `0` on wasm.
-    pub fn dropped_samples(&self) -> u64 {
-        0
-    }
-    /// Always `0` on wasm.
-    pub fn silence_ms(&self) -> u64 {
-        0
-    }
-    /// Nothing is kept to a limit on wasm.
-    pub fn note(&self) -> AzString {
-        AzString::from(String::new())
     }
 }
 
@@ -448,10 +387,6 @@ impl SpeechStream {
     pub fn stop(&self) {}
     /// No-op on wasm.
     pub fn cancel(&self) {}
-    /// No speech on wasm: nothing takes the feed.
-    pub fn add_feed(&self, _feed: &SpeechFeed) -> AzString {
-        AzString::from("no speech recognition on the web yet".to_string())
-    }
     /// Always returns `false` on wasm.
     pub fn is_running(&self) -> bool {
         false
@@ -514,10 +449,6 @@ impl SpeechSession {
     pub fn set_preference(&self, _preference: SpeechPreference) {}
     /// No speech on wasm: a stream that is over at once.
     pub fn start_stream(&self, _language: AzString, _options: SpeechStreamOptions) -> SpeechStream {
-        SpeechStream::default()
-    }
-    /// No speech on wasm: a stream that is over at once.
-    pub fn start_feed_stream(&self, _language: AzString, _options: SpeechStreamOptions) -> SpeechStream {
         SpeechStream::default()
     }
     /// Always returns `SpeechState::Cold` on wasm.

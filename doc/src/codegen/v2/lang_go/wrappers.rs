@@ -59,7 +59,7 @@ use super::super::managed_host_invoker::{
     host_invoker_kinds, layout_callback_factory_info, to_snake_case, wrapper_name,
     LayoutCallbackFactoryInfo,
 };
-use super::super::managed_lang_helpers::{is_refany_type, vec_list, VecItems};
+use super::super::managed_lang_helpers::is_refany_type;
 use super::{ffi_type_name, idiomatic_method_name, sanitize_identifier};
 
 /// Generate the contents of `wrappers.go`.
@@ -416,29 +416,6 @@ pub(crate) fn has_destructor(class_name: &str, ir: &CodegenIR) -> bool {
         .any(|f| f.class_name == class_name && f.kind == FunctionKind::Delete)
 }
 
-/// Is `name` a top-level type name of the generated Go package?
-///
-/// `types.go` declares the bare name of every enum, type alias and callback
-/// typedef, and of every struct (as an alias, or as the wrapper that
-/// `wrappers.go` emits). `AzulError` comes from `emit_optional_helpers`.
-fn is_emitted_type_name(name: &str, ir: &CodegenIR, config: &CodegenConfig) -> bool {
-    if name == "AzulError" {
-        return true;
-    }
-    ir.enums
-        .iter()
-        .any(|e| config.should_include_type(&e.name) && sanitize_identifier(&e.name) == name)
-        || ir.structs
-            .iter()
-            .any(|s| config.should_include_type(&s.name) && sanitize_identifier(&s.name) == name)
-        || ir.type_aliases
-            .iter()
-            .any(|t| config.should_include_type(&t.name) && sanitize_identifier(&t.name) == name)
-        || ir.callback_typedefs
-            .iter()
-            .any(|c| config.should_include_type(&c.name) && sanitize_identifier(&c.name) == name)
-}
-
 // ============================================================================
 // Wrapper struct emission
 // ============================================================================
@@ -513,8 +490,6 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR, confi
         }
     }
 
-    emit_vec_from_list(b, s, &go_name, ir);
-
     // Instance methods.
     for f in ir.functions_for_class(&s.name) {
         match f.kind {
@@ -565,116 +540,6 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, s: &StructDef, ir: &CodegenIR, confi
         b.dedent();
         b.line("}");
         b.blank();
-    }
-}
-
-/// `<Vec>FromList(items)`: a Vec built from a Go slice. `copyFromPtr` clones the items, so the
-/// caller keeps its own.
-///
-/// The items are Go `string`s, Go numbers or wrapper pointers. A Vec of anything else has no
-/// list constructor.
-fn emit_vec_from_list(b: &mut CodeBuilder, s: &StructDef, go_name: &str, ir: &CodegenIR) {
-    let Some(list) = vec_list(s, ir) else {
-        return;
-    };
-    let copy = format!("{}_copyFromPtr", ffi_type_name(&s.name));
-    let wrap = |b: &mut CodeBuilder| {
-        b.line(&format!("self := &{go_name}{{ inner: &self_val }}"));
-        b.line(&format!("runtime.SetFinalizer(self, func(x *{go_name}) {{ x.Close() }})"));
-        b.line("return self");
-    };
-    match &list.items {
-        VecItems::Prim(p) => {
-            let ty = match p.as_str() {
-                "u8" => "uint8",
-                "i8" => "int8",
-                "u16" => "uint16",
-                "i16" => "int16",
-                "u32" => "uint32",
-                "i32" => "int32",
-                "u64" => "uint64",
-                "i64" => "int64",
-                "usize" => "uintptr",
-                "f32" => "float32",
-                "f64" => "float64",
-                _ => return,
-            };
-            b.line(&format!(
-                "// {go_name}FromList builds a `{}` from a slice (`copyFromPtr` copies the items).",
-                s.name
-            ));
-            b.line(&format!("func {go_name}FromList(items []{ty}) *{go_name} {{"));
-            b.indent();
-            b.line(&format!("var first *{ty}"));
-            b.line("if len(items) > 0 {");
-            b.line("    first = &items[0]");
-            b.line("}");
-            b.line(&format!("self_val := {copy}(first, uintptr(len(items)))"));
-            b.line("runtime.KeepAlive(items)");
-            wrap(b);
-            b.dedent();
-            b.line("}");
-            b.blank();
-        }
-        VecItems::Str => {
-            b.line(&format!(
-                "// {go_name}FromList builds a `{}` from Go strings (`copyFromPtr` clones them).",
-                s.name
-            ));
-            b.line(&format!("func {go_name}FromList(items []string) *{go_name} {{"));
-            b.indent();
-            b.line("raw := make([]AzString, len(items))");
-            b.line("for i, item := range items {");
-            b.line("    raw[i] = azGoAzString(item)");
-            b.line("}");
-            b.line("var first *AzString");
-            b.line("if len(raw) > 0 {");
-            b.line("    first = &raw[0]");
-            b.line("}");
-            b.line(&format!("self_val := {copy}(first, uintptr(len(raw)))"));
-            b.line("for i := range raw {");
-            b.line("    AzString_delete(&raw[i])");
-            b.line("}");
-            wrap(b);
-            b.dedent();
-            b.line("}");
-            b.blank();
-        }
-        VecItems::Wrapper(item) | VecItems::Raw(item) => {
-            let owning = has_destructor(item, ir);
-            let item_go = sanitize_identifier(item);
-            let item_ffi = ffi_type_name(item);
-            b.line(&format!(
-                "// {go_name}FromList builds a `{}` from clones of the items (the caller keeps its own).",
-                s.name
-            ));
-            b.line(&format!(
-                "func {go_name}FromList(items []*{item_go}) *{go_name} {{"
-            ));
-            b.indent();
-            b.line(&format!("raw := make([]{item_ffi}, len(items))"));
-            b.line("for i, item := range items {");
-            if owning {
-                b.line("    if item == nil || item.inner == nil {");
-                b.line("        panic(\"azul: an item of the list is closed\")");
-                b.line("    }");
-                b.line("    raw[i] = *item.inner");
-            } else {
-                // a plain struct: the wrapper holds its value
-                b.line("    raw[i] = item.inner");
-            }
-            b.line("}");
-            b.line(&format!("var first *{item_ffi}"));
-            b.line("if len(raw) > 0 {");
-            b.line("    first = &raw[0]");
-            b.line("}");
-            b.line(&format!("self_val := {copy}(first, uintptr(len(raw)))"));
-            b.line("runtime.KeepAlive(items)");
-            wrap(b);
-            b.dedent();
-            b.line("}");
-            b.blank();
-        }
     }
 }
 
@@ -1029,23 +894,13 @@ fn emit_static_factory(
     has_delete: bool,
 ) {
     // `new` becomes `New<Type>` so users write `azul.NewApp(...)`.
-    let mut method_label = if f.method_name == "new" {
+    let method_label = if f.method_name == "new" {
         go_name.to_string()
     } else {
         // `default` -> `Default`, `from_string` -> `FromString`, etc.
         let pascal = idiomatic_method_name(&f.method_name);
         format!("{}{}", go_name, pascal)
     };
-
-    // A class+method label can be a type name: `Keyring::support` produced
-    // `KeyringSupport`, which `types.go` already declares as the alias of the
-    // `KeyringSupport` enum, and the Go compiler rejected the package
-    // (`KeyringSupport redeclared`, AZ_E2E scripting-b, 2026-12-04). Go has
-    // one file-wide namespace, so a free function must not take a type's
-    // name. `Fn` marks the free-function form; loop in case that is a type too.
-    while method_label != go_name && is_emitted_type_name(&method_label, ir, config) {
-        method_label.push_str("Fn");
-    }
 
     for d in &f.doc {
         b.line(&format!("// {}", d));
@@ -1594,61 +1449,11 @@ fn emit_enum_trait_methods(b: &mut CodeBuilder, ir: &CodegenIR, config: &Codegen
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::ir::{EnumVariantDef, EnumVariantKind};
     use super::super::super::lang_csharp::wrappers::tests::field_fixture_ir;
-    use super::super::types::tests::{plain_enum, plain_struct};
     use super::*;
 
     fn gen() -> String {
         generate(&field_fixture_ir(), &CodegenConfig::c_header()).expect("wrappers.go")
-    }
-
-    /// `Keyring::support` (a static method) is labelled `KeyringSupport` by the
-    /// class+method rule, which is already the enum alias `types.go` declares.
-    /// Go has one namespace, so the package did not compile (AZ_E2E
-    /// scripting-b, 2026-12-04). The free function gets an `Fn` suffix instead.
-    #[test]
-    fn a_static_factory_does_not_take_a_type_name() {
-        let mut ir = CodegenIR::new();
-        ir.enums.push(plain_enum(
-            "KeyringSupport",
-            "C",
-            vec![EnumVariantDef {
-                name: "Hardware".into(),
-                doc: None,
-                kind: EnumVariantKind::Unit,
-            }],
-        ));
-        ir.structs.push(plain_struct("Keyring", vec![]));
-        ir.functions.push(FunctionDef {
-            c_name: "AzKeyring_support".into(),
-            class_name: "Keyring".into(),
-            method_name: "support".into(),
-            kind: FunctionKind::StaticMethod,
-            args: vec![],
-            return_type: Some("KeyringSupport".into()),
-            fn_body: Some("body".into()),
-            doc: vec![],
-            is_const: false,
-            is_unsafe: false,
-        });
-
-        let config = CodegenConfig::c_header();
-        let types = super::super::types::generate(&ir, &config).expect("types.go");
-        let wrappers = generate(&ir, &config).expect("wrappers.go");
-
-        assert!(
-            types.contains("type KeyringSupport = AzKeyringSupport"),
-            "the enum alias is declared:\n{types}"
-        );
-        assert!(
-            !wrappers.contains("func KeyringSupport("),
-            "a free function took the enum's name:\n{wrappers}"
-        );
-        assert!(
-            wrappers.contains("func KeyringSupportFn("),
-            "the colliding free function is renamed:\n{wrappers}"
-        );
     }
 
     /// The text of `func (self *<recv>) <name>(` up to its closing brace.

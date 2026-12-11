@@ -1,0 +1,91 @@
+{
+  "_source_hash": "b949944062dd8ae4",
+  "_source": "[op/repeat] drive the add_image_to_cache debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "add_image_to_cache_repeat_50_bounded_counters_settles_b9499440",
+  "description": "Issue the add_image_to_cache debug op 50 times in a row against a mounted DOM, assert no resource counter grows without bound and the frame still settles to idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"pic\" class=\"pic\"></div>",
+        "  <div id=\"label\" class=\"label\">cache</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".pic { width: 100px; height: 100px; background-image: url(\"cache_pic\"); }",
+        ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "add_image_to_cache",
+      "css_id": "cache_pic",
+      "width": 32,
+      "height": 32,
+      "color": "red",
+      "repeat": 50,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "images": 1,
+      "image_key_map": "le",
+      "fonts": "eq",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

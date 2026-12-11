@@ -1,0 +1,142 @@
+{
+  "_source_hash": "ce4f01ca8adcfef3",
+  "_source": "[op/interleave] drive the gamepad_disconnect debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "gamepad_disconnect_during_scroll_settles_scroller_ce4f01ca",
+  "description": "Start a smooth wheel scroll on a scroller, issue gamepad_disconnect while the scroll animation is still gliding, then assert the scroll completes, the disconnect is recorded, and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"r1\">One</div>",
+        "  <div class=\"row\" id=\"r2\">Two</div>",
+        "  <div class=\"row\" id=\"r3\">Three</div>",
+        "  <div class=\"row\" id=\"r4\">Four</div>",
+        "  <div class=\"row\" id=\"r5\">Five</div>",
+        "  <div class=\"row\" id=\"r6\">Six</div>",
+        "  <div class=\"row\" id=\"r7\">Seven</div>",
+        "  <div class=\"row\" id=\"r8\">Eight</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 150px; overflow: auto; background: white; }",
+        ".row { height: 60px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: lightblue; border-bottom: 1px solid blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "gamepad_connect",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": true
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "gamepad_disconnect",
+      "id": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_gamepad_state",
+      "id": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result.connected",
+      "equals": false
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "_source_hash": "ace143909efc0559",
   "_source": "[resize/damage] window starts at 400x300 with an image node inside a flex row and is resized to 1200x300 (grow only the width) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_width_grow_bounded_patch_image_flex_row_ace14390",
-  "description": "Mount an image node inside a flex row at 400x300, grow the window to 1200x300 via a resize event, and assert a layout pass and a DOM regeneration were spent and the repaint is a bounded patch rather than a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Mount an image node inside a flex row at 400x300, grow the window to 1200x300 via a resize event, and assert a layout pass and a DOM regeneration were spent and the repaint is a bounded patch rather than a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -64,17 +64,16 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "assert_damage",
       "kind": "rects",
-      "max_area_ratio": 0.68
+      "max_area_ratio": 0.5
     },
     {
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

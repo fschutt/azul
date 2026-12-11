@@ -75,7 +75,7 @@
       "op": "assert_work_bounded",
       "exact_relayouts": 1,
       "exact_dom_regens": 0,
-      "min_relayouts": 1
+      "min_layout_passes": 1
     }
   ]
 }

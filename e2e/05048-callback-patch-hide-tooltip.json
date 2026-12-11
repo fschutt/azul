@@ -1,0 +1,100 @@
+{
+  "_source_hash": "df84910e44ca9fde",
+  "_source": "[callback/patch] call CallbackInfo::hide_tooltip from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
+  "name": "hide_tooltip_patch_is_incremental_rects_sound_df84910e",
+  "description": "Call CallbackInfo::hide_tooltip from a callback after showing a tooltip, and assert the repaint is an incremental Rects patch, never a full redraw, matching the full-repaint oracle pixel for pixel.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"btn\" class=\"box\">Hide</div>",
+        "  <div id=\"side\" class=\"box2\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; width: 400px; height: 300px; }",
+        ".box { width: 120px; height: 60px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".box2 { width: 80px; height: 60px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "show_tooltip",
+      "text": "Tooltip text"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "tip_shown"
+    },
+    {
+      "op": "hide_tooltip"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "tip_shown",
+      "forbid_full": true,
+      "pixel_identity": true
+    }
+  ]
+}

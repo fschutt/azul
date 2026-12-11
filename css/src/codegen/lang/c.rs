@@ -133,7 +133,7 @@ impl ExprSyntax for C {
                 "(",
                 vec![
                     Doc::cat(vec![
-                        Doc::text(format!("({}[])", super::c_element_type(elem))),
+                        Doc::text(format!("(Az{elem}[])")),
                         Doc::list("{", items, ", ", "}", true, broken, true),
                     ]),
                     Doc::text(n.to_string()),

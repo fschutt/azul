@@ -1,0 +1,73 @@
+{
+  "_source_hash": "8038ee8be4537531",
+  "_source": "[css/layout] mount a virtual-view list with 5000 virtual rows and change its line-height from 1.0 to 2.0 via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "line_height_override_repaints_without_underpaint_virtual_view_list_8038ee8b",
+  "description": "Mount a 5000-row virtual-view list, change its line-height from 1.0 to 2.0 via set_node_css_override, and assert the change is repainted, the damage covers every changed pixel, and nothing stale is left on screen.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width: 300px; height: 200px; overflow: auto; background: white; line-height: 1.0; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 40,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { height: 40px; font-family: \"Azul Mock Mono\"; font-size: 14px; background-color: #ccddff; color: black; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#list",
+      "property": "line-height",
+      "value": "2.0"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

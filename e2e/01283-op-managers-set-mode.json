@@ -1,0 +1,100 @@
+{
+  "_source_hash": "f7d630318f857245",
+  "_source": "[op/managers] drive the set_mode debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "set_mode_manager_invariants_basic_dom_f7d63031",
+  "description": "Drive the set_mode op against a mounted DOM, then assert no manager key points at a node that does not exist afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">A</div>",
+        "  <div class=\"box\" id=\"b\">B</div>",
+        "  <div class=\"box\" id=\"c\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "set_mode",
+      "mode": "dark"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_mode"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.resolved",
+      "equals": "dark"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 3
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "set_mode",
+      "mode": "light"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "set_mode",
+      "mode": "system"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

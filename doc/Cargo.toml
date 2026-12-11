@@ -43,21 +43,14 @@ comrak = { version = "0.48.0", default-features = false }
 # NB: `a11y` is required — layout/src/window.rs references managers::a11y::A11yManager
 # unconditionally, so azul-layout cannot compile without it (the Cargo `a11y` feature
 # is effectively mandatory). Without it this dep build fails with unresolved `accesskit`.
-# `widgets`, `icons`, `materials` and `codegen`: the widgets page builds every widget of api.json with
-# its real constructor, draws it with its icons and the flora materials, and prints the code of its
-# XML definition in every language (`azul_core::codegen`).
 # `e2e-server` pulls in the ported debug-server op dispatcher + headless runner
 # (azul_layout::e2e) that backs `azul-doc e2e <dir>`. It is NOT in azul-layout's
 # default features, so the published/lean crate and the DLL are unaffected.
-# `probe` is the resident-memory reader `assert_memory_growth` needs: without it the op refuses to pass (it would measure nothing), and the
-# ~60 scenarios of the corpus that bound a gesture's memory growth could only fail.
-azul-layout = { version = "0.0.22", path = "../layout", default-features = false, features = ["std", "xml", "text_layout", "text_layout_hyphenation", "font_loading", "font_async_registry", "cpurender", "a11y", "e2e-server", "probe", "widgets", "icons", "materials", "codegen"]}
-azul-core = { version = "0.0.22", path = "../core", default-features = false, features = ["std"]}
-azul-css = { version = "0.0.22", path = "../css", default-features = false, features = ["parser"]}
+azul-layout = { version = "0.0.21", path = "../layout", default-features = false, features = ["std", "xml", "text_layout", "text_layout_hyphenation", "font_loading", "font_async_registry", "cpurender", "a11y", "e2e-server"]}
+azul-core = { version = "0.0.21", path = "../core", default-features = false, features = ["std"]}
+azul-css = { version = "0.0.21", path = "../css", default-features = false, features = ["parser"]}
 chrono = "0.4.40"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
-# The preview pictures of the widgets page are indexed PNGs (docgen/widgets/images.rs); image writes none.
-png = { version = "0.18", default-features = false }
 base64 = "0.22.1"
 serde_yaml = "0.9"
 # For source code parsing and analysis (from gem project)
@@ -76,14 +69,10 @@ colored = "2.1"
 tiktoken-rs = "0.6"
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.2" }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.0" }
 webpki-roots = "1.0"
 libc = "0.2"
 nanospinner = "0.3"
-rust-fontconfig = { version = "5.3", default-features = false, features = ["std", "parsing", "async-registry"] }
+rust-fontconfig = { version = "5.2", default-features = false, features = ["std", "parsing", "async-registry"] }
 tungstenite = "0.24"
 sha2 = "0.10"
-
-[build-dependencies]
-# doc/build.rs reads api.json to write the dispatch table of the widget evaluator.
-serde_json = { version = "1", default-features = false, features = ["std"] }

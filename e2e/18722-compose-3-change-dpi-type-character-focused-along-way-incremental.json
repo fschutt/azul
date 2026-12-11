@@ -2,7 +2,7 @@
   "_source_hash": "6e862ab5330c682d",
   "_source": "[compose/3] in one timeline, change the DPI, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then type a character into the focused node, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "dpi_click_select_all_type_incremental_damage_editable_paragraph_6e862ab5",
-  "description": "Change the DPI, click into a contenteditable paragraph to focus it, select it all with ctrl+a, type a character, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Change the DPI, click into a contenteditable paragraph to focus it, select it all with ctrl+a, type a character, and assert every repaint along the way is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -119,6 +119,5 @@
       "kind": "rects",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

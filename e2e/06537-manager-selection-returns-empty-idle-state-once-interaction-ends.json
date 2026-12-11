@@ -1,0 +1,117 @@
+{
+  "_source_hash": "79349904c176432c",
+  "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it returns to an empty/idle state once the interaction ends",
+  "name": "selection_clears_to_idle_after_click_away_text_block_79349904",
+  "description": "Select a word of text with a double click, check the selection manager holds a selection, then click on a non-text area and assert the selection is empty and every state machine and the selection manager are idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"text\">hello world</p>",
+        "  <div id=\"empty\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#text { width: 100px; height: 40px; margin: 0; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#empty { width: 200px; height: 100px; background: lightgray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "base"
+    },
+    {
+      "op": "double_click",
+      "selector": "#text"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "has_selection"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "click",
+      "selector": "#empty"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "has_selection"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
+    },
+    {
+      "op": "get_selection_count"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 0
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection"
+      ]
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

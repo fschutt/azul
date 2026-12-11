@@ -14,9 +14,9 @@
 //! +----+-----------------------------------+      +--------------------------+
 //! ```
 //!
-//! - The LEFT sidebar (`ui_sidebar`) lists the open documents (marked only for news), the
-//!   outline and the pages; collapsed it is the 18 px rail with the quick access the Home band's
-//!   quadrant has not at the bottom, where the thumb is.
+//! - The LEFT sidebar (`ui_sidebar`) lists the open documents (sync pie, collaboration icon), the
+//!   outline, the pages and the styles; collapsed it is the 18 px rail with the formatting quick
+//!   access at the bottom, where the thumb is.
 //! - The tab strip is the title bar (there is no title row): File shows the location of the
 //!   document (`ui_location`), then Home, Insert, Layout, Review, View (`ribbon`). On a phone the
 //!   strip stands IN the status bar's band, round the camera cutout: AzWriter draws under the
@@ -57,8 +57,5 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
         },
     );
     // no Preview: the text gets all the room
-    let frame =
-        shell.frame(header, body, pages::status_bar(app, st, phone), None, ui_sheet::sheet(st, app, phone), ids::FRAME);
-    // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar
-    azul_appkit::command_bar::attach_shortcut::<AppState>(frame, app)
+    shell.frame(header, body, pages::status_bar(app, st, phone), None, ui_sheet::sheet(st, app, phone), ids::FRAME)
 }

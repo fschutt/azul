@@ -15,7 +15,7 @@ use azul_storage::{
 };
 
 use crate::{
-    account::{Account, AuthKind, AzlinLink, Protocol, Secret, Security, Server},
+    account::{Account, AuthKind, AzlinLink, Secret, Security, Server},
     azlin::{self, AzlinSession},
     store::MailStore,
     sync::{SyncError, SyncReport},
@@ -102,7 +102,6 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
             token_url: String::from(TOKEN_SERVER),
             drive_id: String::from(DRIVE),
         }),
-        protocol: Protocol::Imap,
     };
     keyring
         .set(
@@ -118,8 +117,6 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
         azmail_root: local.folder(),
         extra_ca: None,
         dkim_key: None,
-        relay_key: None,
-        window: None,
         endpoints: azlin::Endpoints::default(),
         keyring: azcloud_kit::SharedKeyring::with_lock_root(
             keyring,
@@ -127,8 +124,6 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
             &locks.0,
         ),
         store_first: false,
-        categorize: false,
-        tls_memory: azmail_core::tls::TlsMemory::new(),
     };
     (job, AzlinSession::with_token(DRIVE, "dt_f.6.older"))
 }
@@ -405,7 +400,7 @@ fn x_delta_keys5_4_the_sync_of_the_app_tells_the_user_that_mail_waits_for_a_drop
         Some(crate::mail_drive::DropsWait::KeyChangeUnfinished),
         "the report says that mail waits and why: {report:?}"
     );
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let said = crate::azlin_sync::drive_sentences(&report);
     assert!(
         said.iter().any(
@@ -456,7 +451,7 @@ fn x_delta_keys5_4_the_report_carries_exactly_the_wait_the_drops_reported() {
         )
         .unwrap();
         assert_eq!(report.drops_waiting, filed.waiting, "{filed:?}");
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = crate::azlin_sync::drive_sentences(&report);
         assert_eq!(
             said.iter()

@@ -79,10 +79,6 @@
       "frame_each": true
     },
     {
-      "op": "inspect_cut_changeset",
-      "target": "#label"
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "inspect_cut_changeset"

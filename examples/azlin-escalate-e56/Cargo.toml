@@ -5,7 +5,7 @@
 name = "azlin-escalate-e56"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin escalate E5 and E6: commands before sign-in, hostile text and rows"

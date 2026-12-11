@@ -1,39 +1,140 @@
-//! The command bar's shell model, without azul types: what a `/sh` line is (a shell command or a `cd`), how the shell runs a line
-//! (the user's login shell in the open folder, the pagers off, a terminal type the bar's screen understands) and which programs need a
-//! whole terminal.
+//! The command bar's model, without azul types: what a typed line is (a shell command, a "/"
+//! micro-action, a `cd`, a search after a "?", a window's command after a ":"), how the shell runs a line (the user's login shell in the open folder,
+//! the pagers off, a terminal type the bar's screen understands), which programs need a whole
+//! terminal, and the history of the lines run (up / down; kept per profile in the data tree by
+//! `ui_command_bar`).
 //!
-//! The bar itself is the kit's (`azul_appkit::command_bar`): a line is a search, or a `/` command. `/sh <line>` hands the line to this
-//! module. The history of the lines run is the kit's too ([`azul_appkit::command_bar_rules::History`]); `ui_command_bar` keeps it per
-//! profile in the data tree.
-//!
-//! The bar runs one line at a time as `<shell> -l -c <line>`: the user's own shell with the user's rights and profile (a login shell
-//! reads the PATH a GUI app does not get on macOS), nothing hidden and nothing elevated. A `cd` alone would change only that shell's
-//! folder and end with it, so the bar takes it as a navigation of the folder view instead.
+//! The bar runs one line at a time as `<shell> -l -c <line>`: the user's own shell with the
+//! user's rights and profile (a login shell reads the PATH a GUI app does not get on macOS),
+//! nothing hidden and nothing elevated. A `cd` alone would change only that shell's folder and
+//! end with it, so the bar takes it as a navigation of the folder view instead.
 
 use std::path::{Component, Path, PathBuf};
 
-/// What the text after `/sh` is.
+/// What a typed line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShellLine {
+pub enum Line {
+    /// Nothing typed.
+    Empty,
+    /// `?text`: the folder is searched for `text` (names, then contents). A bare `?` is an empty
+    /// search: the search view with the recent searches.
+    Search(String),
+    /// `:name`: a command of the window (`:options`, `:new window`). The name is as
+    /// [`command_name`] normalizes it; a bare `:` has none and lists the commands.
+    Command(String),
+    /// `/name args`: a micro-action of the registry (`micro_actions`). A bare `/` is `/help`
+    /// (an empty name).
+    Action { name: String, args: String },
     /// `cd <folder>` alone: the folder view goes there (`~` for a bare `cd`).
     ChangeFolder(String),
     /// Anything else: the shell runs it.
-    Run(String),
+    Shell(String),
 }
 
-/// What the text after `/sh` asks for.
+/// Whether `word` is a micro-action's name (`help`, `git`): a lower-case letter, then letters,
+/// digits and dashes. `/usr/bin/env` is no name, so a program's path stays a shell command.
+fn is_action_name(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The name of a `:` command as the window knows it: lower case, the words one space apart.
 #[must_use]
-pub fn shell_line(text: &str) -> ShellLine {
+pub fn command_name(text: &str) -> String {
+    text.split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What a `:` command asks of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colon {
+    /// The Options.
+    Options,
+    NewWindow,
+    NewTab,
+    About,
+    /// Add drive: where a provider's sign-in and Azlin's storage are.
+    SignIn,
+    /// The window closes.
+    Exit,
+    /// The Options at the keyboard shortcuts.
+    Shortcuts,
+    /// The list of what the bar takes (`/help`).
+    Help,
+}
+
+/// The `:` commands: each name (normalized) and what it asks. Several names may ask the same.
+pub static COLON: [(&str, Colon); 12] = [
+    ("options", Colon::Options),
+    ("settings", Colon::Options),
+    ("new window", Colon::NewWindow),
+    ("new tab", Colon::NewTab),
+    ("about", Colon::About),
+    ("sign in", Colon::SignIn),
+    ("add drive", Colon::SignIn),
+    ("exit", Colon::Exit),
+    ("quit", Colon::Exit),
+    ("shortcuts", Colon::Shortcuts),
+    ("help", Colon::Help),
+    ("commands", Colon::Help),
+];
+
+/// What the `:` command called `name` (as [`command_name`] normalizes it) asks; `None` for a
+/// name that is none.
+#[must_use]
+pub fn colon_command(name: &str) -> Option<Colon> {
+    let name = command_name(name);
+    COLON.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+}
+
+/// The names that start with `prefix` (normalized), sorted: what Tab completes after a ":".
+#[must_use]
+pub fn colon_complete(prefix: &str) -> Vec<&'static str> {
+    let prefix = command_name(prefix);
+    let mut names: Vec<&'static str> = COLON
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// What `text` asks for.
+#[must_use]
+pub fn classify(text: &str) -> Line {
     let line = text.trim();
+    if line.is_empty() {
+        return Line::Empty;
+    }
+    if let Some(query) = line.strip_prefix('?') {
+        return Line::Search(query.trim().to_string());
+    }
+    if let Some(name) = line.strip_prefix(':') {
+        return Line::Command(command_name(name));
+    }
+    if let Some(rest) = line.strip_prefix('/') {
+        let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        if name.is_empty() || is_action_name(name) {
+            return Line::Action {
+                name: name.to_string(),
+                args: args.trim().to_string(),
+            };
+        }
+        return Line::Shell(line.to_string());
+    }
     if line == "cd" {
-        return ShellLine::ChangeFolder(String::from("~"));
+        return Line::ChangeFolder(String::from("~"));
     }
     if let Some(arg) = line.strip_prefix("cd ") {
         if let Some(folder) = plain_argument(arg.trim()) {
-            return ShellLine::ChangeFolder(folder);
+            return Line::ChangeFolder(folder);
         }
     }
-    ShellLine::Run(line.to_string())
+    Line::Shell(line.to_string())
 }
 
 /// `arg` as ONE plain folder name: unquoted from matching quotes, `\ ` read as a space; `None`
@@ -316,4 +417,105 @@ fn git_needing_terminal(args: &[&str]) -> Option<String> {
 #[must_use]
 pub fn program_name(word: &str) -> &str {
     word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+/// The lines run, oldest first, and a walk through them with up / down that keeps the line
+/// being typed when the walk began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History {
+    entries: Vec<String>,
+    /// The most lines kept; the oldest leave first.
+    limit: usize,
+    /// Where the up / down walk is (an index into `entries`); `None` when not walking.
+    cursor: Option<usize>,
+    /// What was typed when the walk began: down past the newest gives it back.
+    draft: String,
+}
+
+/// The lines a history keeps unless told otherwise.
+pub const HISTORY_LIMIT: usize = 500;
+
+impl History {
+    /// An empty history of at most `limit` lines.
+    #[must_use]
+    pub fn new(limit: usize) -> History {
+        History {
+            entries: Vec::new(),
+            limit: limit.max(1),
+            cursor: None,
+            draft: String::new(),
+        }
+    }
+
+    /// The history kept in `text` (one line each, oldest first), its newest `limit` lines.
+    #[must_use]
+    pub fn from_text(text: &str, limit: usize) -> History {
+        let mut history = History::new(limit);
+        for line in text.lines() {
+            history.push(line);
+        }
+        history
+    }
+
+    /// The file's text: one line each, oldest first.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        self.entries.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    /// The lines, oldest first.
+    #[must_use]
+    pub fn entries(&self) -> &[String] {
+        &self.entries
+    }
+
+    /// `line` was run: it becomes the newest (once, not again right after itself) and the walk
+    /// starts anew. A blank line is not kept, nor one starting with a space - the shells' habit
+    /// for a line with a secret in it.
+    pub fn push(&mut self, line: &str) {
+        self.cursor = None;
+        self.draft.clear();
+        if line.trim().is_empty() || line.starts_with(' ') {
+            return;
+        }
+        let line = line.replace(['\n', '\r'], " ");
+        if self.entries.last() == Some(&line) {
+            return;
+        }
+        self.entries.push(line);
+        let over = self.entries.len().saturating_sub(self.limit);
+        self.entries.drain(..over);
+    }
+
+    /// Up: the line before the one shown (the newest at first; `typed` is kept as the draft).
+    /// `None` when there is nothing older.
+    pub fn up(&mut self, typed: &str) -> Option<String> {
+        let next = match self.cursor {
+            None => {
+                self.draft = typed.to_string();
+                self.entries.len().checked_sub(1)?
+            }
+            Some(0) => return None,
+            Some(at) => at - 1,
+        };
+        self.cursor = Some(next);
+        self.entries.get(next).cloned()
+    }
+
+    /// Down: the line after the one shown, and past the newest what was typed before the walk.
+    /// `None` when not walking.
+    pub fn down(&mut self) -> Option<String> {
+        let at = self.cursor?;
+        if at + 1 < self.entries.len() {
+            self.cursor = Some(at + 1);
+            return self.entries.get(at + 1).cloned();
+        }
+        self.cursor = None;
+        Some(std::mem::take(&mut self.draft))
+    }
+
+    /// The line was edited: the next up starts from the newest again.
+    pub fn reset_walk(&mut self) {
+        self.cursor = None;
+    }
 }

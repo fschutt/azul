@@ -1,0 +1,149 @@
+{
+  "_source_hash": "ba43f656adff221e",
+  "_source": "[compose/3] in one timeline, resize the window, then press and drag to start a text selection, then copy the selection to the clipboard, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "resize_select_copy_incremental_text_paragraph_ba43f656",
+  "description": "In one timeline, resize the window, then press and drag to start a text selection, then copy the selection to the clipboard, and assert every repaint along the way is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <p id=\"text\" class=\"txt\">Hello selectable world of text for dragging across</p>",
+        "  <div id=\"side\" class=\"side\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        ".txt { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; margin: 10px; width: 300px; }",
+        ".side { width: 50px; height: 50px; background: blue; margin: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 420,
+      "height": 300
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 420
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 22
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 24
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "selection_grew"
+      ],
+      "fixpoint": false
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 24,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

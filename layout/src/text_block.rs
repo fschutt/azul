@@ -773,30 +773,6 @@ impl LayoutWindow {
                 || self.text_blocks_within(node).contains(&block))
     }
 
-    /// The block an app call naming `node` works in: the editing session's when `node` means it
-    /// ([`Self::names_session_block`]), else the block `node` names.
-    fn block_of_app_call(&self, node: DomNodeId) -> Option<TextBlock> {
-        if self.names_session_block(node) {
-            self.text_edit_manager.get_editing_block()
-        } else {
-            self.text_block_named_by(node)
-        }
-    }
-
-    /// `range`, the carets an app call named in the block of `node`, as the engine names those
-    /// places itself ([`BlockContent::canonical_caret`](crate::block_content::BlockContent::canonical_caret)):
-    /// the end of a text is the same place for `move_cursor(len)` and for the End key.
-    pub(crate) fn canonical_app_range(&self, node: DomNodeId, range: SelectionRange) -> SelectionRange {
-        let Some(block) = self.block_of_app_call(node) else {
-            return range;
-        };
-        let content = self.block_content(block);
-        SelectionRange {
-            start: content.canonical_caret(&range.start),
-            end: content.canonical_caret(&range.end),
-        }
-    }
-
     /// The app's `AddCursor` (`CallbackChange::AddCursor`): a caret at `cursor`
     /// in the block `node` names.
     ///
@@ -813,8 +789,8 @@ impl LayoutWindow {
                 start: cursor,
                 end: cursor,
             },
-            |mc, canonical| {
-                let _ = mc.add_cursor(canonical.start);
+            |mc| {
+                let _ = mc.add_cursor(cursor);
             },
         )
     }
@@ -822,8 +798,8 @@ impl LayoutWindow {
     /// The app's `AddSelectionRange` (`CallbackChange::AddSelectionRange`):
     /// [`Self::add_app_cursor`] for a range.
     pub fn add_app_selection_range(&mut self, node: DomNodeId, range: SelectionRange) -> bool {
-        self.add_app_selection(node, range, |mc, canonical| {
-            let _ = mc.add_selection(canonical);
+        self.add_app_selection(node, range, |mc| {
+            let _ = mc.add_selection(range);
         })
     }
 
@@ -834,12 +810,11 @@ impl LayoutWindow {
         &mut self,
         node: DomNodeId,
         range: SelectionRange,
-        add: impl FnOnce(&mut MultiCursorState, SelectionRange),
+        add: impl FnOnce(&mut MultiCursorState),
     ) -> bool {
-        let range = self.canonical_app_range(node, range);
         if self.names_session_block(node) {
             if let Some(mc) = self.text_edit_manager.multi_cursor.as_mut() {
-                add(mc, range);
+                add(mc);
             }
             self.text_edit_manager.mark_dirty();
             return true;
@@ -870,7 +845,6 @@ impl LayoutWindow {
             },
             Selection::Range(range) => range,
         };
-        let range = self.canonical_app_range(node, range);
         if self.names_session_block(node) {
             self.text_edit_manager.clear_cross_block_selection();
             self.text_edit_manager.typing_style = None;

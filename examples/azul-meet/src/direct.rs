@@ -16,7 +16,6 @@
 //! byte, a version byte, then JSON. This module is the pure part: the messages, the safety words,
 //! the address forms and the recent calls. `lib.rs` wires them to the endpoint and the window.
 
-use azul_appkit::l10n::Text;
 use serde::{Deserialize, Serialize};
 
 /// Kind byte of a direct-call message (1 is the audio state, 2 to 5 video, 6 the sync, 7 the
@@ -251,15 +250,14 @@ pub struct DirectState {
     pub expected: Vec<RosterPeer>,
     /// The safety words of the call with the first person in it, for the header.
     pub words: String,
-    /// What the last call came to, under the Call field; empty for nothing. It is said in the language of the layout pass.
-    pub note: Text,
+    /// What the last call came to, under the Call field; empty for nothing.
+    pub note: String,
     /// The recent calls, newest first.
     pub recents: Vec<Recent>,
 }
 
 impl DirectState {
-    /// No call, the recent calls `recents` (what the tests build one with).
-    #[cfg(test)]
+    /// No call, the recent calls `recents`.
     #[must_use]
     pub fn new(recents: Vec<Recent>) -> Self {
         DirectState {

@@ -412,7 +412,7 @@ impl ReceiveTrack {
             self.stats.dropped += 1;
             let due = stream
                 .requested_at
-                .is_none_or(|at| now_ms.saturating_sub(at) >= REQUEST_RETRY_MS);
+                .map_or(true, |at| now_ms.saturating_sub(at) >= REQUEST_RETRY_MS);
             if due {
                 stream.requested_at = Some(now_ms);
                 self.stats.requests += 1;
@@ -503,7 +503,7 @@ impl KeyframePolicy {
         let fresh = self.last_keyframe_ms.is_none();
         let spaced = self
             .last_forced_ms
-            .is_none_or(|at| now_ms.saturating_sub(at) >= MIN_FORCED_GAP_MS);
+            .map_or(true, |at| now_ms.saturating_sub(at) >= MIN_FORCED_GAP_MS);
         let asked = self.pending && spaced;
         let periodic = self
             .last_keyframe_ms
@@ -1453,7 +1453,7 @@ mod tests {
     fn the_test_pattern_is_eight_colour_bars_moving_left() {
         let first = test_pattern(320, 180, 0);
         assert_eq!(first.len(), 320 * 180 * 4);
-        assert!(first.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "opaque");
+        assert!(first.chunks_exact(4).all(|p| p[3] == 255), "opaque");
         assert_eq!(pixel(&first, 0), [235, 235, 235, 255], "white first");
         assert_eq!(pixel(&first, 40), [235, 235, 16, 255], "then yellow");
         assert_eq!(pixel(&first, 319), [16, 16, 16, 255], "black last");

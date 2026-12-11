@@ -196,7 +196,7 @@ impl FakeFontBuilder {
 
         // Directory records are sorted by tag; we lay the data out in the same
         // order for reproducibility.
-        tables.sort_by_key(|a| a.0);
+        tables.sort_by(|a, b| a.0.cmp(&b.0));
 
         let num_tables = tables.len();
         let offset_table_size = 12 + 16 * num_tables;

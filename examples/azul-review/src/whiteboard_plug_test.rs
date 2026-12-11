@@ -153,7 +153,7 @@ fn the_panel_is_offered_what_was_done_since_the_last_snapshot() {
 
 #[test]
 fn the_settings_page_offers_the_times_a_loop_may_wait_and_five_lines_of_help() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let s = app_with_file();
     let section = settings_section(&s, &RefAny::new(0u8));
     // the band's title is the whiteboard's, in the person's language

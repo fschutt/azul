@@ -1,8 +1,8 @@
 //! How a request leaves the process: the one seam between the S3 client (which
 //! builds and signs its requests, and reads the answers) and the network.
 //!
-//! The apps send through `AzulTransport` (azul's `HttpRequestConfig`, in
-//! azul-storage-azul); the tests through a fake that records the calls.
+//! The apps send through `AzulTransport` (azul's `HttpRequestConfig`, feature
+//! `azul`); the tests through a fake that records the calls.
 //!
 //! Every call says what it may take and what its answer may weigh ([`CallLimits`]): the
 //! caller knows its body and what it reads back, a shared transport does not. An upload's time
@@ -328,9 +328,8 @@ impl HttpCall {
     }
 }
 
-/// Header values that must not show up in logs or `Debug` output. `x-api-key` and `x-goog-api-key` carry the key of a provider
-/// the person pasted (Anthropic, Google Gemini).
-const HIDDEN_HEADERS: &[&str] = &["authorization", "x-amz-security-token", "x-api-key", "x-goog-api-key"];
+/// Header values that must not show up in logs or `Debug` output.
+const HIDDEN_HEADERS: &[&str] = &["authorization", "x-amz-security-token"];
 
 impl fmt::Debug for HttpCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

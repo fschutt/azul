@@ -139,26 +139,19 @@ pub(crate) fn open_form(
         return Update::DoNothing;
     };
     if s.editor.is_some() {
-        s.notice = azul_appkit::l10n::Text::key("azcalendar-editor-already-open");
+        s.notice = t("azcalendar-editor-already-open");
         return Update::RefreshDom;
     }
     let title = form.window_title();
-    // a phone shows it over the whole screen (the engine's pushed view); a desktop run asked to look
-    // like a phone gets the phone's window
-    let size = if crate::ui_frame::phone_now(&s) {
-        crate::ui_frame::PHONE_WINDOW
-    } else {
-        (760.0, 820.0)
-    };
     s.editor_opened = Some(form.clone());
     s.editor_asking = false;
     s.editor = Some(form);
     s.editor_occurrence = occurrence;
     s.draft = None;
-    s.notice = azul_appkit::l10n::Text::default();
+    s.notice.clear();
     println!("AZCAL_EDITOR open");
     let mut window = WindowCreateOptions::create(editor_layout);
-    window.window_state.size.dimensions = LogicalSize::create(size.0, size.1);
+    window.window_state.size.dimensions = LogicalSize::create(760.0, 820.0);
     window.window_state.title = AzString::from(title.as_str());
     window.window_state.window_id = AzString::from(EDITOR_WINDOW_ID);
     window.window_state.flags.decorations = WindowDecorations::NoTitle;
@@ -183,6 +176,7 @@ fn closed(s: &mut CalState) {
 // ==== The window ====
 
 extern "C" fn editor_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let app = data.clone();
@@ -190,11 +184,7 @@ extern "C" fn editor_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let s = &*guard;
-    // A phone shows the editor as a pushed view over the whole screen: no title row and no ribbon,
-    // the form's own buttons (Save & Close, Cancel, Delete) are its actions.
-    let phone = crate::ui_frame::is_phone(s.form, info.get_window_width(), crate::ui_frame::touch_platform());
     let shell = match &s.editor {
-        Some(form) if phone => phone_editor(s, form, &app),
         Some(form) => OfficeShell::create()
             .with_title_row(
                 Titlebar::create(form.window_title().as_str())
@@ -203,7 +193,7 @@ extern "C" fn editor_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             )
             .with_ribbon(ribbon(s, form, &app))
             .with_pane(
-                ShellPane::create(ids::EDITOR_FORM, form_dom(s, form, &app, false))
+                ShellPane::create(ids::EDITOR_FORM, form_dom(s, form, &app))
                     .with_kind(ShellPaneKind::Main)
                     .with_label(form.window_title().as_str()),
             )
@@ -242,39 +232,6 @@ extern "C" fn editor_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                 .with_accent(ShellThemeAccent::Blue)
                 .dom(),
         )
-}
-
-/// The editor on a phone: its name over the form, one column, the form's buttons at the foot.
-fn phone_editor(s: &CalState, form: &EditorForm, app: &RefAny) -> Dom {
-    // The header: the name (it gives way with an ellipsis), Cancel and Save & Close: a long form must
-    // not hide them at its foot.
-    let header = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; padding: 12px 16px 0 16px; min-width: 0px;")
-        .with_child(
-            Dom::create_span_with_text(form.window_title().as_str()).with_css(
-                "font-size: 1.125rem; font-weight: bold; flex-grow: 1; flex-shrink: 1; min-width: 0px; \
-                 overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-right: 8px;",
-            ),
-        )
-        .with_child(
-            Button::create(label("kit-button-cancel"))
-                .with_on_click(app.clone(), on_cancel)
-                .dom()
-                .with_id(ids::EDITOR_CANCEL)
-                .with_css("flex-shrink: 0; margin-right: 8px;"),
-        )
-        .with_child(
-            Button::with_type(label("azcalendar-save-close"), ButtonType::Primary)
-                .with_on_click(app.clone(), on_save)
-                .dom()
-                .with_id(ids::EDITOR_SAVE)
-                .with_css("flex-shrink: 0;"),
-        );
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0;")
-        .with_id(ids::EDITOR_FORM)
-        .with_child(header)
-        .with_child(form_dom(s, form, app, true))
 }
 
 /// The editor's ribbon: APPOINTMENT (or MEETING) - Save & Close, Delete, Delete This
@@ -320,28 +277,12 @@ fn ribbon(s: &CalState, form: &EditorForm, app: &RefAny) -> Dom {
     .dom_desktop()
 }
 
-/// One labelled row of the form: on a desktop the label column, then the controls; on a phone the
-/// label over its controls, which wrap where the line is full (a date, a time and "All day" do not
-/// stand in one line of 411 dp).
-fn row(phone: bool, text: &str, controls: Vec<Dom>) -> Dom {
-    if phone {
-        let mut line = Dom::create_div()
-            .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center;");
-        for c in controls {
-            line.add_child(c);
-        }
-        return Dom::create_div()
-            .with_css("display: flex; flex-direction: column; margin-top: 12px;")
-            .with_child(
-                Dom::create_span_with_text(label(text))
-                    .with_css(format!("font-size: 0.8125rem; margin-bottom: 4px; {SECONDARY}")),
-            )
-            .with_child(line);
-    }
+/// One labelled row of the form: the label column, then the controls.
+fn row(text: &str, controls: Vec<Dom>) -> Dom {
     let mut line = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; margin-top: 10px;")
         .with_child(Dom::create_span_with_text(label(text)).with_css(format!(
-            "width: 6rem; flex-shrink: 0; font-size: 0.8125rem; {SECONDARY}"
+            "width: 96px; flex-shrink: 0; font-size: 13px; {SECONDARY}"
         )));
     for c in controls {
         line.add_child(c);
@@ -452,12 +393,11 @@ fn repeat_rows(form: &EditorForm, app: &RefAny) -> Vec<Dom> {
 
 /// The form (`ids::EDITOR_FORM` holds it): every field of `editor.rs`'s form, the error line and
 /// the buttons.
-fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
+fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny) -> Dom {
     let mut page = Dom::create_div().with_css(PAGE);
     // Opened on an occurrence of a series: this occurrence alone, or the whole series.
     if let Some(day) = form.occurrence {
         page.add_child(row(
-            phone,
             "azcalendar-editor-edit",
             vec![Segmented::create(StringVec::from(vec![
                 AzString::from(t_args(
@@ -473,7 +413,6 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
         ));
     }
     page.add_child(row(
-        phone,
         "azcalendar-editor-subject",
         vec![crate::text_field(
             &form.title,
@@ -486,14 +425,12 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
     ));
     let attendees = || {
         row(
-            phone,
             "azcalendar-editor-attendees",
             vec![attendees_input(app, form)],
         )
     };
     let location = || {
         row(
-            phone,
             "azcalendar-editor-location",
             vec![crate::text_field(
                 &form.location,
@@ -536,7 +473,7 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
         app,
         on_all_day,
     ));
-    page.add_child(row(phone, "azcalendar-editor-start", start));
+    page.add_child(row("azcalendar-editor-start", start));
     let mut end = Vec::new();
     if form.all_day {
         end.push(date_picker(
@@ -555,14 +492,13 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
             on_end_time,
         ));
     }
-    page.add_child(row(phone, "azcalendar-editor-end", end));
+    page.add_child(row("azcalendar-editor-end", end));
     // Repeat: the date repeat picker (daily / weekly on days / monthly / yearly, every N, the
     // end), or the event's own rule when it is one the editor cannot show.
-    page.add_child(row(phone, "azcalendar-editor-repeat", repeat_rows(form, app)));
+    page.add_child(row("azcalendar-editor-repeat", repeat_rows(form, app)));
 
     let reminders: Vec<String> = REMINDERS.iter().map(|(_, l)| l.to_string()).collect();
     page.add_child(row(
-        phone,
         "azcalendar-editor-reminder",
         vec![crate::drop_down(
             reminders,
@@ -580,7 +516,6 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
         .position(|c| c.id == form.calendar)
         .unwrap_or(0);
     page.add_child(row(
-        phone,
         "azcalendar-editor-calendar",
         vec![crate::drop_down(
             calendars,
@@ -607,10 +542,10 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
             None => t(timegrid::WILL_MINT),
         };
         meet.push(
-            Dom::create_span_with_text(text).with_css(format!("font-size: 0.75rem; {SECONDARY}")),
+            Dom::create_span_with_text(text).with_css(format!("font-size: 12px; {SECONDARY}")),
         );
     }
-    page.add_child(row(phone, "AzMeet", meet));
+    page.add_child(row("AzMeet", meet));
     page.add_child(Dom::create_span_with_text(label("azcalendar-notes")).with_css(LABEL));
     page.add_child(
         TextArea::create()
@@ -629,45 +564,30 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
                 .with_css(ERROR),
         );
     }
-    let mut buttons = Dom::create_div().with_css(if phone {
-        "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 20px;"
-    } else {
-        "display: flex; flex-direction: row; align-items: center; margin-top: 20px;"
-    });
+    let mut buttons = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; margin-top: 20px;");
     if form.existing {
         buttons.add_child(
             Button::with_type(label("azcalendar-delete"), ButtonType::Danger)
                 .with_on_click(app.clone(), on_delete)
                 .dom()
-                .with_id(ids::EDITOR_DELETE)
-                .with_css("margin-right: 8px;"),
-        );
-        if phone && s.editor_occurrence.is_some() {
-            buttons.add_child(
-                Button::create(label("azcalendar-delete-occurrence"))
-                    .with_on_click(app.clone(), on_delete_occurrence)
-                    .dom()
-                    .with_id(ids::EDITOR_DELETE_OCCURRENCE)
-                    .with_css("margin-right: 8px;"),
-            );
-        }
-    }
-    if !phone {
-        buttons.add_child(Dom::create_div().with_css("flex-grow: 1;"));
-        buttons.add_child(
-            Button::create(label("kit-button-cancel"))
-                .with_on_click(app.clone(), on_cancel)
-                .dom()
-                .with_id(ids::EDITOR_CANCEL)
-                .with_css("margin-right: 8px;"),
-        );
-        buttons.add_child(
-            Button::with_type(label("azcalendar-save-close"), ButtonType::Primary)
-                .with_on_click(app.clone(), on_save)
-                .dom()
-                .with_id(ids::EDITOR_SAVE),
+                .with_id(ids::EDITOR_DELETE),
         );
     }
+    buttons.add_child(Dom::create_div().with_css("flex-grow: 1;"));
+    buttons.add_child(
+        Button::create(label("kit-button-cancel"))
+            .with_on_click(app.clone(), on_cancel)
+            .dom()
+            .with_id(ids::EDITOR_CANCEL)
+            .with_css("margin-right: 8px;"),
+    );
+    buttons.add_child(
+        Button::with_type(label("azcalendar-save-close"), ButtonType::Primary)
+            .with_on_click(app.clone(), on_save)
+            .dom()
+            .with_id(ids::EDITOR_SAVE),
+    );
     page.with_child(buttons)
 }
 
@@ -1033,7 +953,7 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
             return Update::RefreshDom;
         }
     }
-    s.notice = crate::l10n::say("azcalendar-saved-event", &[("title", Arg::from(&title))]);
+    s.notice = t_args("azcalendar-saved-event", &[("title", Arg::from(&title))]);
     closed(s);
     timegrid::reveal(s, info, date, start);
     info.close_window();
@@ -1044,7 +964,7 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
 extern "C" fn on_cancel(mut data: RefAny, mut info: CallbackInfo) -> Update {
     // An edited appointment asks first (Outlook's "Do you want to save changes?"): the close
     // guard holds the close and asks; a clean one closes (`on_editor_close_requested`).
-    if data.downcast_ref::<CalState>().is_none_or(|s| s.editor.is_none()) {
+    if data.downcast_ref::<CalState>().map_or(true, |s| s.editor.is_none()) {
         return Update::DoNothing;
     }
     info.close_window();
@@ -1070,7 +990,7 @@ extern "C" fn on_delete(mut data: RefAny, mut info: CallbackInfo) -> Update {
         s.announce_on_landing(&event::object_key(&id), format!("AZCAL_DELETED {id}"));
         s.events.retain(|e| e.id != id);
         s.selected = None;
-        s.notice = crate::l10n::say("azcalendar-deleted-event", &[("title", Arg::from(&title))]);
+        s.notice = t_args("azcalendar-deleted-event", &[("title", Arg::from(&title))]);
     }
     closed(s);
     info.close_window();
@@ -1098,7 +1018,7 @@ extern "C" fn on_delete_occurrence(mut data: RefAny, mut info: CallbackInfo) -> 
     match stored {
         Ok(_) => {
             s.selected = None;
-            s.notice = crate::l10n::say(
+            s.notice = t_args(
                 "azcalendar-occurrence-removed",
                 &[(
                     "day",

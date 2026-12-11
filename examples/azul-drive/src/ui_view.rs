@@ -2,9 +2,8 @@
 //! flora's paper in a thin rule with a soft cast shadow on the linen, Office's white on silver
 //! in flat) holding This PC (the drives as tiles in groups), Quick access (the pinned folders
 //! and the recent places), or a folder in one of Explorer's eight layouts - Details by default
-//! (the file-type icon and name, Date modified as a short date, Size - the Type column is one
-//! click away in "Add columns" - under sortable headers on a raised face, the rows in quiet
-//! stripes), the icon layouts on azul's IconGrid - grouped or not, with
+//! (the file-type icon and name, Date modified, Type, Size under sortable headers on a raised
+//! face, the rows in quiet stripes), the icon layouts on azul's IconGrid - grouped or not, with
 //! item check boxes or not (a selected hand-built icon cell or tile lifts off the paper) -
 //! with the InfoBar over it for an error (no path bar or status line at its foot; notices are
 //! toasts at the window's foot). Every item takes
@@ -246,7 +245,7 @@ pub(crate) fn content(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
     }
     let grid = uses_icon_grid(s);
     // The search view (of This PC and Quick access too) is a folder's view of rows.
-    let searching = s.search_in_leaf();
+    let searching = s.search_open || s.find.is_some();
     let folder = matches!(s.place, Place::Folder { .. }) || searching;
     // A closed drive in view shows when and why it was closed, and nothing else.
     let closed = crate::ban::closed_view(s);
@@ -1135,20 +1134,15 @@ fn details_row(s: &DriveState, app: &RefAny, entry: &Entry, alt: bool) -> Dom {
             ),
         };
         let grow = if c.column == Column::Name { "flex-grow: 1;" } else { "" };
-        let mut holder = Dom::create_div()
-            .with_css(format!(
-                "width: {width}px; min-width: {width}px; flex-shrink: 0; {grow} \
-                 padding-left: 8px; overflow: hidden; white-space: nowrap; \
-                 text-overflow: ellipsis; {extra}"
-            ))
-            .with_child(cell);
-        // The short date says the day; the tooltip has the full stamp (Properties has it too).
-        if c.column == Column::Modified && entry.modified.is_some() {
-            holder = holder.with_attribute(AttributeType::Title(AzString::from(
-                browse::format_modified(entry.modified, &chrono::Local),
-            )));
-        }
-        row.add_child(holder);
+        row.add_child(
+            Dom::create_div()
+                .with_css(format!(
+                    "width: {width}px; min-width: {width}px; flex-shrink: 0; {grow} \
+                     padding-left: 8px; overflow: hidden; white-space: nowrap; \
+                     text-overflow: ellipsis; {extra}"
+                ))
+                .with_child(cell),
+        );
     }
     interactive(s, app, entry, row)
 }
@@ -1360,7 +1354,7 @@ fn tile_cell(s: &DriveState, app: &RefAny, entry: &Entry) -> Dom {
 /// The height (px) of one line of items in `layout`: every line of a layout is this high, so
 /// the virtual view knows where any line is without laying out the ones before it.
 pub(crate) fn line_px(s: &DriveState, layout: ViewLayout) -> f32 {
-    if s.search_in_leaf() && s.find.is_some() {
+    if s.find.is_some() {
         return ui_find::row_px(s);
     }
     match layout {
@@ -1410,12 +1404,7 @@ pub(crate) struct FolderModel<'a> {
 pub(crate) fn folder_model(s: &DriveState, width: f32) -> FolderModel<'_> {
     let layout = s.view_layout();
     let visible = s.visible_entries();
-    let search_groups = s
-        .find
-        .as_ref()
-        .filter(|_| s.search_in_leaf())
-        .map(|find| find.groups())
-        .unwrap_or_default();
+    let search_groups = s.find.as_ref().map(|find| find.groups()).unwrap_or_default();
     let grouped = s.view_grouping() != model::GroupBy::None || !search_groups.is_empty();
     let (order, groups) = if !search_groups.is_empty() {
         // The search's results, ranked and grouped by their folder (`FindState::shown` is in
@@ -1572,7 +1561,7 @@ extern "C" fn folder_lines(mut data: RefAny, info: VirtualViewCallbackInfo) -> V
 
 /// The Details columns' width, the check boxes' column with them.
 fn details_width(s: &DriveState) -> f32 {
-    if s.search_in_leaf() && s.find.is_some() {
+    if s.find.is_some() {
         return ui_find::width(s);
     }
     let checks = if s.settings.item_checkboxes { 28.0 } else { 0.0 };
@@ -1585,7 +1574,7 @@ fn line_dom(s: &DriveState, app: &RefAny, model: &FolderModel<'_>, index: usize)
     match model.lines[index] {
         Line::Header { group } => {
             let (label, count) = model.groups.get(group).cloned().unwrap_or_default();
-            if s.search_in_leaf() && s.find.is_some() {
+            if s.find.is_some() {
                 ui_find::group_header(&label, count, s.header_px())
             } else {
                 group_header(s, app, &label, count)
@@ -1596,7 +1585,7 @@ fn line_dom(s: &DriveState, app: &RefAny, model: &FolderModel<'_>, index: usize)
             let items = &model.order[start..end];
             match layout {
                 // A search's result: its folder and the line it matched on.
-                ViewLayout::Details if s.search_in_leaf() && s.find.is_some() => {
+                ViewLayout::Details if s.find.is_some() => {
                     ui_find::row(s, app, items[0], start % 2 == 1)
                 }
                 ViewLayout::Details => details_row(s, app, items[0], start % 2 == 1),
@@ -1830,7 +1819,7 @@ pub(crate) fn reveal_item(info: &mut CallbackInfo, s: &mut DriveState, key: &str
 /// The open folder in its layout, grouped or not: the Details header over a virtual view of
 /// the lines (only the lines in view and a screen either side are ever built).
 fn folder_view(s: &DriveState, app: &RefAny) -> Dom {
-    if s.search_in_leaf() {
+    if s.search_open || s.find.is_some() {
         return search_view(s, app);
     }
     if s.visible_entries().is_empty() {
@@ -1984,7 +1973,7 @@ fn icon_grid(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
         .iter()
         .enumerate()
         .filter(|(_, e)| show_hidden || !e.is_hidden())
-        .filter(|(_, e)| s.search_popover || browse::matches_search(e, &s.search))
+        .filter(|(_, e)| browse::matches_search(e, &s.search))
         .map(|(i, _)| i)
         .collect();
     let keys: Vec<&str> = order.iter().map(|&i| s.entries[i].key.as_str()).collect();

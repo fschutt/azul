@@ -1,0 +1,69 @@
+{
+  "_source_hash": "2f51a00229e60227",
+  "_source": "[op/managers] drive the focus debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "focus_node_manager_invariants_no_dangling_nodes_2f51a002",
+  "description": "Drive the focus_node debug op against a mounted DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"a\" tabindex=\"0\">A</div>",
+        "  <div id=\"b\" tabindex=\"0\">B</div>",
+        "  <div id=\"c\" tabindex=\"0\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        "#root div { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before_focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.focused_node",
+      "not_equals": null
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before_focus",
+      "changed": [
+        "focus"
+      ]
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

@@ -412,7 +412,7 @@ impl SvgCubicCurve {
             } else {
                 hi = t;
             }
-            t = f64::midpoint(lo, hi);
+            t = (lo + hi) * 0.5;
         }
         self.get_y_at_t(t)
     }

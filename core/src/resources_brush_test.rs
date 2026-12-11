@@ -1,7 +1,7 @@
 //! Deterministic tests for `RawImage::paint_dot` and `RawImage::paint_stroke`.
 //!
 //! Verifies operation counts via [`BrushMeter`], output parity against the reference
-//! implementation ([`reference_dot`], [`reference_stroke`]).
+//! implementation ([`reference_dot`], [`reference_stroke`]), and manual release timings.
 
 use super::*;
 
@@ -704,5 +704,150 @@ fn a_pixel_under_the_hard_core_of_an_opaque_dab_is_the_colour() {
         assert_eq!(&px[centre..centre + 4], &expected, "{format:?}");
         // A corner of the image, outside the disc, is as it was.
         assert_eq!(&px[0..4], &[77, 77, 77, 77]);
+    }
+}
+
+// Manual timing benchmark
+
+/// Manual timing benchmark comparing reference and current brush paths (run in `--release`).
+#[test]
+#[ignore = "X-EDGE-C-2: a measurement, not a check (run by hand, see the doc comment)"]
+fn how_long_the_brush_takes() {
+    use std::{hint::black_box, time::Instant};
+
+    fn best_of(reps: usize, mut f: impl FnMut()) -> f64 {
+        let mut best = f64::MAX;
+        for _ in 0..reps {
+            let start = Instant::now();
+            f();
+            best = best.min(start.elapsed().as_secs_f64());
+        }
+        best
+    }
+    // The two timed the same work: their pictures differ in none of their bytes (or, where the platform's `hypotf` is
+    // not the correctly rounded one, in a few by a level).
+    let same_work = |a: &RawImage, b: &RawImage| {
+        let d = diff(&bytes_of(a), &bytes_of(b));
+        eprintln!("BRUSH_BENCH   the pictures differ in {} bytes (max {} levels)", d.bytes, d.max);
+    };
+    let row = |what: &str, old_ns: f64, new_ns: f64, unit: &str| {
+        eprintln!("BRUSH_BENCH {what:<46} old {old_ns:>12.1} {unit}   new {new_ns:>12.1} {unit}   {:>6.2}x", old_ns / new_ns);
+    };
+
+    // The time of one dab by radius (the pen's own brush: hardness 0.6, opaque), at random places of a 512 x 512 image.
+    for radius in [1.0_f32, 3.0, 8.0, 20.0] {
+        let dabs = ((2.0e6 / f64::from(radius * radius)) as usize).clamp(4_000, 200_000);
+        let b = brush(radius, 0.6);
+        let mut rng = Rng(5);
+        let places: Vec<(f32, f32)> = (0..dabs).map(|_| (rng.range(30.0, 480.0), rng.range(30.0, 480.0))).collect();
+        let mut old_img = image(512, 512, RawImageFormat::RGBA8, || 9);
+        let mut new_img = old_img.clone();
+        let old = best_of(5, || {
+            for &(x, y) in &places {
+                reference_dot(&mut old_img, black_box(x), black_box(y), b, &mut NoMeter);
+            }
+        });
+        let new = best_of(5, || {
+            for &(x, y) in &places {
+                new_img.paint_dot(black_box(x), black_box(y), b);
+            }
+        });
+        same_work(&old_img, &new_img);
+        row(&format!("one dab, radius {radius}"), old * 1e9 / dabs as f64, new * 1e9 / dabs as f64, "ns");
+    }
+
+    // A segment of 5,000 px that lies off a 256 x 256 image (right of it), and one that crosses it.
+    for radius in [3.0_f32, 8.0] {
+        let mut b = brush(radius, 0.85);
+        b.spacing = 0.5;
+        let mut old_img = blank(256, 256);
+        let mut new_img = old_img.clone();
+        let calls = 200;
+        let old = best_of(5, || {
+            for i in 0..calls {
+                let y = 20.0 + i as f32;
+                reference_stroke(&mut old_img, black_box(1000.0), y, black_box(6000.0), y, b, &mut NoMeter);
+            }
+        });
+        let new = best_of(5, || {
+            for i in 0..calls {
+                let y = 20.0 + i as f32;
+                new_img.paint_stroke(black_box(1000.0), y, black_box(6000.0), y, b);
+            }
+        });
+        row(&format!("segment of 5000 px off the image, radius {radius}"), old * 1e6 / f64::from(calls), new * 1e6 / f64::from(calls), "us");
+    }
+    {
+        let b = brush(3.0, 0.85);
+        let mut old_img = blank(256, 256);
+        let mut new_img = old_img.clone();
+        let calls = 200;
+        let old = best_of(5, || {
+            for i in 0..calls {
+                let y = 20.0 + i as f32;
+                reference_stroke(&mut old_img, black_box(-2000.0), y, black_box(2000.0), y, b, &mut NoMeter);
+            }
+        });
+        let new = best_of(5, || {
+            for i in 0..calls {
+                let y = 20.0 + i as f32;
+                new_img.paint_stroke(black_box(-2000.0), y, black_box(2000.0), y, b);
+            }
+        });
+        same_work(&old_img, &new_img);
+        row("segment of 4000 px crossing the image, radius 3", old * 1e6 / f64::from(calls), new * 1e6 / f64::from(calls), "us");
+    }
+
+    // The whiteboard of AzReview at 2x: a 2560 x 1490 overlay over a board three times its area, 399 pieces (the
+    // cutouts' outlines, the arrows between them), a nib of 3 to 5 px, hardness 0.85, a dab every half radius.
+    {
+        let mut rng = Rng(399);
+        let pieces: Vec<(Vec<(f32, f32)>, Brush)> = (0..399)
+            .map(|k| {
+                let mut p = (rng.range(-1500.0, 4000.0), rng.range(-900.0, 2400.0));
+                let mut line = vec![p];
+                // an arrow is one long segment, an outline a few short ones
+                let hops = if k % 2 == 0 { 1 } else { 4 };
+                for _ in 0..hops {
+                    let len = if k % 2 == 0 { rng.range(150.0, 1500.0) } else { rng.range(40.0, 300.0) };
+                    let angle = rng.range(0.0, core::f32::consts::TAU);
+                    p = (p.0 + len * angle.cos(), p.1 + len * angle.sin());
+                    line.push(p);
+                }
+                let mut b = brush(rng.range(3.0, 5.0), 0.85);
+                b.spacing = 0.5;
+                (line, b)
+            })
+            .collect();
+        let mut old_img = blank(2560, 1490);
+        let mut new_img = old_img.clone();
+        let old = best_of(5, || {
+            for (line, b) in &pieces {
+                for w in line.windows(2) {
+                    reference_stroke(&mut old_img, w[0].0, w[0].1, w[1].0, w[1].1, *b, &mut NoMeter);
+                }
+            }
+        });
+        let new = best_of(5, || {
+            for (line, b) in &pieces {
+                for w in line.windows(2) {
+                    new_img.paint_stroke(w[0].0, w[0].1, w[1].0, w[1].1, *b);
+                }
+            }
+        });
+        same_work(&old_img, &new_img);
+        let (mut old_counts, mut new_counts) = (Counts::default(), Counts::default());
+        let (mut count_old, mut count_new) = (blank(2560, 1490), blank(2560, 1490));
+        for (line, b) in &pieces {
+            for w in line.windows(2) {
+                reference_stroke(&mut count_old, w[0].0, w[0].1, w[1].0, w[1].1, *b, &mut old_counts);
+                count_new.paint_stroke_metered(w[0].0, w[0].1, w[1].0, w[1].1, *b, &mut new_counts);
+            }
+        }
+        row("whiteboard of 399 pieces at 2x (one frame)", old * 1e3, new * 1e3, "ms");
+        eprintln!(
+            "BRUSH_BENCH   work of that frame: dabs {} -> {}, pixels tested {} -> {}, square roots {} -> {}, composited {}",
+            old_counts.dabs, new_counts.dabs, old_counts.pixels, new_counts.pixels, old_counts.roots, new_counts.roots, new_counts.blends
+        );
     }
 }

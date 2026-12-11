@@ -13,10 +13,6 @@
 #                 and a recording of each run, in <out>/tabs/<orientation>/; AZ_QA_IOS_DEVICE="iPhone 16 Pro" names the device type.
 #            startup: cold starts of the app with the engine's startup timeline on (AZ_STARTUP=1; scripts/ci/ios_startup.py, AZ_QA_STARTS=2): the
 #                 first_present row, the layout passes, the font cache rows (startup.md, the console of each start);
-#            azmaps: the map of AzMaps on the CPU renderer (ledger E62b): AZ_QA_MAPS_STARTS (3) cold starts, the Simulator's own picture 20, 45 and 75 s
-#                 after each, and the console of each start (the engine's log at info: the renderer that ran, every failed tile fetch is a warning):
-#                 <out>/azmaps/start<N>/NN-<seconds>s.png and console.txt. A launch the system denies is retried once and the system's log of it is kept
-#                 (denied-system-log.txt); <out>/bundle/ holds what the system was given (Info.plist, signature, binary, listapps);
 #            flicker: scripts/ci/flicker_audit.py ios: the idle pictures and the flash frames (a recording of the cold start, the dark
 #                 appearance, rotation when the Simulator's menu can be pressed, leaving the app and back; AZ_QA_BACKEND=gpu for the GPU path).
 #
@@ -230,49 +226,6 @@ if [ "$session" = fontwait ]; then
 fi
 if [ "$session" = startup ]; then
   python3 "$here/ios_startup.py" --out "$out" --udid "$udid" --bundle "$bid" --exe "$exe" --app "$appdir" --starts "${AZ_QA_STARTS:-2}" 2>&1 | tee "$out/startup.log"
-fi
-if [ "$session" = azmaps ]; then
-  # E62b: the app's map shows its tiles. The renderer is asked for by name (AZ_BACKEND=cpu: the path whose VirtualView updates the shells never drained
-  # before f4cd213b60), the log is the engine's info log (the line `[render] backend=` says which renderer ran), the console of the start is kept.
-  xcrun simctl install "$udid" "$appdir" >"$out/install.log" 2>&1 || echo "the app did not install: $(tail -n 2 "$out/install.log")"
-  xcrun simctl list devices | grep "$udid" | head -n 1 >"$out/device.txt" || true
-  # what the system was given, for a launch it denies (run 47907288131: "denied by service delegate (SBMainWorkspace)" in every start)
-  mkdir -p "$out/bundle"
-  plutil -p "$appdir/Info.plist" >"$out/bundle/Info.plist.txt" 2>&1 || true
-  codesign -dv --verbose=2 "$appdir" >"$out/bundle/codesign.txt" 2>&1 || true
-  { lipo -archs "$appdir/$exe"; xcrun vtool -show-build "$appdir/$exe"; } >"$out/bundle/binary.txt" 2>&1 || true
-  xcrun simctl listapps "$udid" 2>&1 | grep -B2 -A24 "$bid" | head -n 60 >"$out/bundle/listapps.txt" || true
-  # the console files are opened by the Simulator's process, whose working folder is not this one: a relative path made every launch fail with
-  # "denied by service delegate (SBMainWorkspace)" (runs 47907288131 and 47936992755: the same launch without the files worked)
-  out_abs="$(cd "$out" && pwd)"
-  for n in $(seq 1 "${AZ_QA_MAPS_STARTS:-3}"); do
-    d="$out_abs/azmaps/start$n"; mkdir -p "$d"
-    xcrun simctl terminate "$udid" "$bid" >/dev/null 2>&1 || true
-    sleep 2
-    env SIMCTL_CHILD_AZ_BACKEND=cpu SIMCTL_CHILD_AZ_LOG=info SIMCTL_CHILD_AZMAPS_STATS=1 \
-      xcrun simctl launch --stdout="$d/console.txt" --stderr="$d/console-err.txt" "$udid" "$bid" >"$d/launch.log" 2>&1
-    if grep -q "denied by service delegate" "$d/launch.log"; then
-      # a denied launch: what the system said about it, then the same launch again after a wait, and a plain launch without the console files
-      xcrun simctl spawn "$udid" log show --last 3m --style compact \
-        --predicate 'process == "SpringBoard" OR process == "runningboardd" OR process == "installd" OR process == "FrontBoard" OR eventMessage CONTAINS[c] "AzMaps"' \
-        2>&1 | tail -n 300 >"$d/denied-system-log.txt" || true
-      sleep 20
-      env SIMCTL_CHILD_AZ_BACKEND=cpu SIMCTL_CHILD_AZ_LOG=info SIMCTL_CHILD_AZMAPS_STATS=1 \
-        xcrun simctl launch --stdout="$d/console.txt" --stderr="$d/console-err.txt" "$udid" "$bid" >"$d/launch-again.log" 2>&1
-      if grep -q "denied by service delegate" "$d/launch-again.log"; then
-        xcrun simctl launch "$udid" "$bid" >"$d/launch-plain.log" 2>&1 || true
-      fi
-    fi
-    waited=0
-    for s in 20 45 75; do
-      sleep $(( s - waited )); waited=$s
-      xcrun simctl io "$udid" screenshot "$d/$(printf '%02d' "$s")-${s}s.png" >/dev/null 2>&1 || true
-    done
-    # the tile lines and every warning that names a fetch
-    cat "$d/console.txt" "$d/console-err.txt" 2>/dev/null | grep -E "AZ_MAP_TILES|AZ_MAP_TILE|AZ_MAP_RENDER|\[render\]|tile" | head -n 120 >"$d/tile-lines.txt" || true
-    cat "$d/console.txt" "$d/console-err.txt" 2>/dev/null | grep -iE "warn|error|failed" | grep -iE "tile|fetch|http|dns|timeout|ssl|connect" | head -n 120 >"$d/fetch-warnings.txt" || true
-  done
-  xcrun simctl terminate "$udid" "$bid" >/dev/null 2>&1 || true
 fi
 if [ "$session" = flicker ]; then
   # the recording is cut into frames with ffmpeg, which a macOS runner may not have

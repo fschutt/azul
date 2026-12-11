@@ -8,7 +8,7 @@
 [package]
 readme = "../README.md"
 name = "azul-layout"
-version = "0.0.22"
+version = "0.0.21"
 authors = ["Felix Schütt <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Layout solver + font and image loader the Azul GUI framework"
@@ -29,10 +29,6 @@ exclude = [
     "benches",
     "examples",
     "fuzz",
-    # Three test modules read scenarios of the repository's e2e/ directory, which is not part of the package.
-    "src/e2e/scroll_frames_whole_pixel_tests.rs",
-    "src/e2e/select_all_ops_tests.rs",
-    "src/e2e/selection_drag_tests.rs",
     # The two ~5 KiB mock fonts (azul-mock-mono/wide) under assets/fonts/test/ are NOT
     # excluded: they're include_bytes!'d into the library (src/text3/mock_fonts.rs) and
     # also serve as the #[cfg(test)] positive-control face, so they must ship.
@@ -61,11 +57,11 @@ autotests = false
 [dependencies]
 # `codegen` only with this crate's `codegen` feature (below); layout's `GetHash`
 # imports use the ungated `azul_css::hash`.
-azul-css                = { version = "0.0.22", path = "../css", default-features = false, features = ["parser"] }
+azul-css                = { version = "0.0.21", path = "../css", default-features = false, features = ["parser"] }
 # The parts of azul-core that need the CSS parser (above) or the system font
 # cache are on in every feature set, std or not: layout's loaders and callback
 # infos use them.
-azul-core              = { version = "0.0.22", path = "../core", default-features = false, features = ["css_parser", "system_fonts"] }
+azul-core              = { version = "0.0.21", path = "../core", default-features = false, features = ["css_parser", "system_fonts"] }
 # `pattern` form validation (11b-i-b). MINIMAL on purpose: only the string API,
 # no dependencies of its own. NOT optional-on-std, though -- regex-lite's own
 # lib.rs is `#[cfg(not(feature = "std"))] compile_error!("'std' is currently a
@@ -80,7 +76,7 @@ image                   = { version = "0.25", default-features = false, optional
 # 0.5.8 (SIMD calls outside `unsafe` blocks, https://github.com/image-rs/image/issues/2705), so this asks
 # for 0.5.8 or newer; image_formats_test.rs pins the manifest and the lock to it.
 zune-jpeg               = { version = "0.5.8", default-features = false, features = ["std"], optional = true }
-rust-fontconfig = { version = "5.3", default-features = false, optional = true }
+rust-fontconfig = { version = "5.2", default-features = false, optional = true }
 libc                    = { version = "0.2", default-features = false, optional = true }
 serde                   = { version = "1.0", features = ["derive"] }
 brotli-decompressor     = { version = "5", default-features = false, features = ["std"], optional = true }
@@ -116,6 +112,7 @@ strfmt = { version = "0.2", optional = true }
 # ICU4X dependencies for internationalization
 # compiled_data is enabled by default to include all locale data
 icu = { version = "2.1", optional = true }
+icu_provider_blob = { version = "2.1", default-features = false, optional = true }
 writeable = { version = "0.6", default-features = false, optional = true }
 
 # Optional: chrono for getting current date/time
@@ -125,6 +122,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 fluent = { version = "0.17", default-features = false, optional = true }
 fluent-syntax = { version = "0.12", default-features = false, optional = true }
 unic-langid = { version = "0.9", default-features = false, optional = true }
+intl-memoizer = { version = "0.5", default-features = false, optional = true }
 
 # ZIP file support for language packs
 zip = { version = "2.1", default-features = false, features = ["deflate"], optional = true }
@@ -378,7 +376,7 @@ coretext_tests = ["dep:core-foundation", "dep:core-graphics", "dep:core-text", "
 wpt_tests = ["std", "cpurender", "text_layout", "font_loading"]
 
 # ICU4X internationalization support (number/date/list formatting, pluralization)
-icu = ["dep:icu", "dep:writeable", "std"]
+icu = ["dep:icu", "dep:icu_provider_blob", "dep:writeable", "std"]
 
 # macOS Foundation ICU backend — uses NSNumberFormatter / NSDateFormatter /
 # NSListFormatter instead of bundling ICU4X data blobs (~3.3 MB savings).
@@ -395,7 +393,7 @@ icu_windows = []
 icu_chrono = ["icu", "dep:chrono"]
 
 # Fluent localization support (Project Fluent FTL files, language packs)
-fluent = ["dep:fluent", "dep:fluent-syntax", "dep:unic-langid", "zip", "strfmt", "std"]
+fluent = ["dep:fluent", "dep:fluent-syntax", "dep:unic-langid", "dep:intl-memoizer", "zip", "strfmt", "std"]
 
 # HTTP client support for downloading resources
 http = ["dep:ureq", "azul-core/url", "azul-core/tls-roots", "dep:rustls", "dep:rustls-rustcrypto", "dep:webpki-roots", "std"]
@@ -488,12 +486,6 @@ materials = ["std", "dep:brotli-decompressor"]
 # `e2e::hooks`), so a headless library caller can run E2E JSON scenarios with
 # just this feature.
 e2e-server = ["std", "json", "cpurender", "zip", "widgets", "text_layout", "font_loading", "a11y", "xml", "codegen", "dep:spmc"]
-
-# Builds the `e2e_json` scenario target. It is separate from `e2e-server` so a
-# step that runs the module's unit tests enables those without building the
-# corpus target, which another step runs alone. Cargo skips a target whose
-# required features are off.
-e2e-json = ["e2e-server"]
 
 # Request transport for the debug server: the spmc channel, the debug timer and
 # `handle_event_request`. Opt-in ON TOP of `e2e-server`; the core op-dispatch and
@@ -625,23 +617,21 @@ required-features = ["cpurender", "text_layout", "font_loading", "a11y", "widget
 [[test]]
 name = "text3_suite"
 path = "tests/text3/mod.rs"
-# The formerly-dormant text3 tests (SHAPED_TEXT_REFACTOR_PLAN task
+# The 57 formerly-dormant text3 tests (SHAPED_TEXT_REFACTOR_PLAN task
 # T0), ported 2026-08-10 from the dead FontProviderTrait generation to
-# the LoadedFonts pipeline via the compat wrappers in tests/text3/mod.rs
-# (incl. the only shape-outside + dictionary-hyphenation pins in the
-# repo). Twelve of them pinned a hard-coded coordinate of the old
-# generation and were ignored from 2026-08-20; 2026-12-03 each was
-# judged against CSS: the stale copies of a test that a live file
-# already holds were removed, and the others got the expectation the
-# engine now has by the standard (half-leading, `text-align: start`
-# following `direction`, the leading space of a wrapped line removed,
-# one caret stop per letter).
+# the LoadedFonts pipeline via the compat wrappers in tests/text3/mod.rs.
+# 45 live (incl. the only shape-outside + dictionary-hyphenation pins in
+# the repo); 12 #[ignore]d. Those 12 were TRIAGED 2026-08-20 by actually
+# running them (`--test text3_suite -- --ignored`): all 12 are RED, each
+# pinning a hard-coded coordinate from the old generation. They are not
+# hardware-gated and run in milliseconds, so this is a real behavioural
+# delta someone must adjudicate per test — see the reason strings.
 required-features = ["text_layout"]
 
 [[test]]
 name = "e2e_json"
 path = "tests/e2e_json.rs"
-required-features = ["e2e-json"]
+required-features = ["e2e-server"]
 
 # Renderer and hit test derive a VirtualView's child placement independently,
 # in different modules; nothing else ties them together. Source-level, so it
@@ -658,10 +648,9 @@ path = "tests/virtualview_hit_matches_render.rs"
 # decoded before the caller sees it; the size cap (`HttpRequestConfig::max_response_size`) counts the
 # DECODED bytes, so a decompression bomb is refused at the cap. flate2 (pure-Rust miniz_oxide) and
 # brotli-decompressor are in Cargo.lock already.
-ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "brotli", "socks-proxy"], optional = true }
+ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "brotli", "socks-proxy"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"], optional = true }
-# `ureq` is the key exchange memory and the TLS connector of the agents (src/http_tls.rs).
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", features = ["ureq"], optional = true }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.0", optional = true }
 webpki-roots = { version = "1.0", optional = true }
 
 # `socks-proxy` above: a `socks5://` proxy (corporate networks, Tor) carries the requests. On Windows
@@ -669,13 +658,13 @@ webpki-roots = { version = "1.0", optional = true }
 # ProxyServer): without it only ALL_PROXY, HTTPS_PROXY and HTTP_PROXY of the environment count, which
 # a Windows user behind a proxy has not set. One crate more on Windows only (winreg).
 [target.'cfg(windows)'.dependencies]
-ureq = { version = "3.5", default-features = false, features = ["win-system-proxy"], optional = true }
+ureq = { version = "3.3", default-features = false, features = ["win-system-proxy"], optional = true }
 
 [dev-dependencies]
 # Signing side of minisign — TESTS ONLY, to mint real signature vectors.
 minisign = "0.9"
 # The throwaway authorities and the TLS test server (azul-core's tls_testing), TESTS ONLY.
-azul-core = { version = "0.0.22", path = "../core", default-features = false, features = ["tls-testing"] }
+azul-core = { version = "0.0.21", path = "../core", default-features = false, features = ["tls-testing"] }
 # Compressed HTTP bodies for the tests of the client's decoding (gzip, brotli, a decompression
 # bomb), TESTS ONLY. Both are in Cargo.lock already (zip, allsorts, the dll's web backend).
 flate2 = "1"

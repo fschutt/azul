@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_phone_a_long_mailbox_names_the_row_at_the_top_edge_exactly_at_text_scale_2",
-    "description": "AzMail's phone layout at 360 x 640 with a long sample mailbox (the test hooks: AZMAIL_SAMPLE_MESSAGES=2000 synthetic messages, one date group, message k at slot k under the strip) at the system text size 2.0, which the file sets itself (`set_system_accessibility`). The rows and the strip are drawn in rem, so a message row is 88 px and the strip 40 px; the list reads the scale from a rendered row. The list is scrolled by the mouse wheel to the row that is the 101st, 480th, 1st, 1900th and 101st message, each time half a row (44 px) into its row, and after each scroll it stands at exactly that offset, the Preview shows exactly that message and the selected row is 88 px tall. The 480th is past the edge of the 200-row window the app renders: the window slides under the view and the list does not jump. The same as list_scroll.json at the text size where a wrong scale would show first.",
+    "description": "AzMail's phone layout at 360 x 640 with a long sample mailbox (the test hooks: AZMAIL_SAMPLE_MESSAGES=2000 synthetic messages, one date group, message k at slot k under the strip) at the system text size 2.0, which the file sets itself (`set_system_accessibility`). The rows and the strip are drawn in rem, so a message row is 128 px and the strip 48 px; the list reads the scale from a rendered row. The list is scrolled by the mouse wheel to the row that is the 101st, 480th, 1st, 1900th and 101st message, each time half a row (64 px) into its row, and after each scroll it stands at exactly that offset, the Preview shows exactly that message and the selected row is 128 px tall. The 480th is past the edge of the 200-row window the app renders: the window slides under the view and the list does not jump. The same as list_scroll.json at the text size where a wrong scale would show first.",
     "steps": [
       {
         "op": "set_mode",
@@ -52,7 +52,7 @@
         "x": 200,
         "y": 380,
         "delta_x": 0,
-        "delta_y": -8884
+        "delta_y": -12912
       },
       {
         "op": "wait",
@@ -131,7 +131,7 @@
       {
         "op": "assert_scroll",
         "selector": ".__azul-native-summary-list-rows",
-        "y": 8884,
+        "y": 12912,
         "tolerance": 2
       },
       {
@@ -146,7 +146,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-summary-list-row-selected",
         "property": "height",
-        "expected": 88,
+        "expected": 128,
         "tolerance": 1.2
       },
       {
@@ -154,7 +154,7 @@
         "x": 200,
         "y": 382,
         "delta_x": 0,
-        "delta_y": -33352
+        "delta_y": -48512
       },
       {
         "op": "wait",
@@ -233,7 +233,7 @@
       {
         "op": "assert_scroll",
         "selector": ".__azul-native-summary-list-rows",
-        "y": 42236,
+        "y": 61424,
         "tolerance": 2
       },
       {
@@ -248,7 +248,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-summary-list-row-selected",
         "property": "height",
-        "expected": 88,
+        "expected": 128,
         "tolerance": 1.2
       },
       {
@@ -256,7 +256,7 @@
         "x": 200,
         "y": 384,
         "delta_x": 0,
-        "delta_y": 42152
+        "delta_y": 61312
       },
       {
         "op": "wait",
@@ -335,7 +335,7 @@
       {
         "op": "assert_scroll",
         "selector": ".__azul-native-summary-list-rows",
-        "y": 84,
+        "y": 112,
         "tolerance": 2
       },
       {
@@ -350,7 +350,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-summary-list-row-selected",
         "property": "height",
-        "expected": 88,
+        "expected": 128,
         "tolerance": 1.2
       },
       {
@@ -358,7 +358,7 @@
         "x": 200,
         "y": 386,
         "delta_x": 0,
-        "delta_y": -167112
+        "delta_y": -243072
       },
       {
         "op": "wait",
@@ -437,7 +437,7 @@
       {
         "op": "assert_scroll",
         "selector": ".__azul-native-summary-list-rows",
-        "y": 167196,
+        "y": 243184,
         "tolerance": 2
       },
       {
@@ -452,7 +452,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-summary-list-row-selected",
         "property": "height",
-        "expected": 88,
+        "expected": 128,
         "tolerance": 1.2
       },
       {
@@ -460,7 +460,7 @@
         "x": 200,
         "y": 388,
         "delta_x": 0,
-        "delta_y": 158312
+        "delta_y": 230272
       },
       {
         "op": "wait",
@@ -539,7 +539,7 @@
       {
         "op": "assert_scroll",
         "selector": ".__azul-native-summary-list-rows",
-        "y": 8884,
+        "y": 12912,
         "tolerance": 2
       },
       {
@@ -554,7 +554,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-summary-list-row-selected",
         "property": "height",
-        "expected": 88,
+        "expected": 128,
         "tolerance": 1.2
       }
     ]

@@ -103,7 +103,7 @@ fn set_field(patch: &mut PolicyPatch, field: Field, rng: &mut Rng) {
         Field::DeviceApproval => {
             patch.device_approval = pick(
                 rng,
-                DeviceApproval::ALL,
+                &DeviceApproval::ALL.iter().copied().collect::<Vec<_>>(),
             );
         }
         Field::MaxDevicesPerMember => {
@@ -112,7 +112,7 @@ fn set_field(patch: &mut PolicyPatch, field: Field, rng: &mut Rng) {
         Field::ManagedDefault => {
             patch.managed_default = pick(
                 rng,
-                ManagedDefault::ALL,
+                &ManagedDefault::ALL.iter().copied().collect::<Vec<_>>(),
             );
         }
         Field::SsoRequired => patch.sso_required = Some(flip(rng)),
@@ -121,7 +121,7 @@ fn set_field(patch: &mut PolicyPatch, field: Field, rng: &mut Rng) {
         Field::PasskeyRecovery => patch.passkey_recovery = Some(flip(rng)),
         Field::EscrowOpenWait => patch.escrow_open_wait = Some(some_span(rng, &[1, 24, 72, 120])),
         Field::AuditLevel => {
-            patch.audit_level = pick(rng, AuditLevel::ALL);
+            patch.audit_level = pick(rng, &AuditLevel::ALL.iter().copied().collect::<Vec<_>>());
         }
         Field::AdminQuorum => {
             let people = 1 + below(rng, 4) as u8;
@@ -160,14 +160,14 @@ fn set_field(patch: &mut PolicyPatch, field: Field, rng: &mut Rng) {
         Field::ExternalSharing => {
             patch.external_sharing = pick(
                 rng,
-                ExternalSharing::ALL,
+                &ExternalSharing::ALL.iter().copied().collect::<Vec<_>>(),
             );
         }
         Field::Updates => {
-            patch.updates = pick(rng, UpdatePolicy::ALL);
+            patch.updates = pick(rng, &UpdatePolicy::ALL.iter().copied().collect::<Vec<_>>());
         }
         Field::Padding => {
-            patch.padding = pick(rng, PaddingPolicy::ALL);
+            patch.padding = pick(rng, &PaddingPolicy::ALL.iter().copied().collect::<Vec<_>>());
         }
     }
 }

@@ -1,0 +1,166 @@
+{
+  "_source_hash": "71828c5e8efcb1ec",
+  "_source": "[input/over-invalidation] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and focus its contenteditable node with focus_node, then deliver a text_input of a single character to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "text_input_inert_no_overinvalidation_nested_scrollers_71828c5e",
+  "description": "Focus a contenteditable inside a 40-row scroller nested in another 40-row scroller, deliver a one-character text_input that cannot change anything rendered, assert no damage, identical pixels and no layout or DOM regeneration, then recolour the node as a positive control that does produce damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div id=\"editor\" contenteditable=\"true\">a</div>",
+        "    <div class=\"irow\">i2</div><div class=\"irow\">i3</div><div class=\"irow\">i4</div><div class=\"irow\">i5</div><div class=\"irow\">i6</div>",
+        "    <div class=\"irow\">i7</div><div class=\"irow\">i8</div><div class=\"irow\">i9</div><div class=\"irow\">i10</div><div class=\"irow\">i11</div>",
+        "    <div class=\"irow\">i12</div><div class=\"irow\">i13</div><div class=\"irow\">i14</div><div class=\"irow\">i15</div><div class=\"irow\">i16</div>",
+        "    <div class=\"irow\">i17</div><div class=\"irow\">i18</div><div class=\"irow\">i19</div><div class=\"irow\">i20</div><div class=\"irow\">i21</div>",
+        "    <div class=\"irow\">i22</div><div class=\"irow\">i23</div><div class=\"irow\">i24</div><div class=\"irow\">i25</div><div class=\"irow\">i26</div>",
+        "    <div class=\"irow\">i27</div><div class=\"irow\">i28</div><div class=\"irow\">i29</div><div class=\"irow\">i30</div><div class=\"irow\">i31</div>",
+        "    <div class=\"irow\">i32</div><div class=\"irow\">i33</div><div class=\"irow\">i34</div><div class=\"irow\">i35</div><div class=\"irow\">i36</div>",
+        "    <div class=\"irow\">i37</div><div class=\"irow\">i38</div><div class=\"irow\">i39</div><div class=\"irow\">i40</div>",
+        "  </div>",
+        "  <div class=\"orow\">o2</div><div class=\"orow\">o3</div><div class=\"orow\">o4</div><div class=\"orow\">o5</div><div class=\"orow\">o6</div>",
+        "  <div class=\"orow\">o7</div><div class=\"orow\">o8</div><div class=\"orow\">o9</div><div class=\"orow\">o10</div><div class=\"orow\">o11</div>",
+        "  <div class=\"orow\">o12</div><div class=\"orow\">o13</div><div class=\"orow\">o14</div><div class=\"orow\">o15</div><div class=\"orow\">o16</div>",
+        "  <div class=\"orow\">o17</div><div class=\"orow\">o18</div><div class=\"orow\">o19</div><div class=\"orow\">o20</div><div class=\"orow\">o21</div>",
+        "  <div class=\"orow\">o22</div><div class=\"orow\">o23</div><div class=\"orow\">o24</div><div class=\"orow\">o25</div><div class=\"orow\">o26</div>",
+        "  <div class=\"orow\">o27</div><div class=\"orow\">o28</div><div class=\"orow\">o29</div><div class=\"orow\">o30</div><div class=\"orow\">o31</div>",
+        "  <div class=\"orow\">o32</div><div class=\"orow\">o33</div><div class=\"orow\">o34</div><div class=\"orow\">o35</div><div class=\"orow\">o36</div>",
+        "  <div class=\"orow\">o37</div><div class=\"orow\">o38</div><div class=\"orow\">o39</div><div class=\"orow\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; background: #dddddd; }",
+        "#editor { width: 200px; height: 30px; flex-shrink: 0; overflow: hidden; background: blue; color: transparent; }",
+        "#editor:focus { outline: none; }",
+        "#editor { caret-color: transparent; }",
+        "#editor { font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#editor { box-sizing: border-box; }",
+        "#editor { margin: 0; padding: 0; }",
+        "#editor { display: block; }",
+        "#editor { border: none; }",
+        "#editor { position: static; }",
+        "#editor { text-align: left; }",
+        "#editor { white-space: nowrap; }",
+        "#editor { line-height: 30px; }",
+        "#editor { opacity: 1; }",
+        "#editor { cursor: text; }",
+        "#editor { user-select: text; }",
+        "#editor { z-index: 0; }",
+        "#editor { flex-grow: 0; }",
+        "#editor { min-height: 30px; }",
+        "#editor { max-height: 30px; }",
+        "#editor { min-width: 200px; }",
+        "#editor { max-width: 200px; }",
+        "#editor { overflow-x: hidden; }",
+        "#editor { overflow-y: hidden; }",
+        "#editor { visibility: visible; }",
+        "#editor { text-overflow: clip; }",
+        "#editor { font-weight: normal; }",
+        "#editor { font-style: normal; }",
+        "#editor { letter-spacing: 0; }",
+        "#editor { word-spacing: 0; }",
+        "#editor { text-indent: 0; }",
+        "#editor { vertical-align: top; }",
+        "#editor { box-shadow: none; }",
+        "#editor { border-radius: 0; }",
+        "#editor { transform: none; }",
+        "#editor { filter: none; }",
+        "#editor { text-shadow: none; }",
+        "#editor { background-image: none; }",
+        "#editor { background-repeat: no-repeat; }",
+        "#editor { background-position: 0 0; }",
+        "#editor { background-size: auto; }",
+        "#editor { background-clip: border-box; }",
+        "#editor { background-origin: padding-box; }",
+        "#editor { text-decoration: none; }",
+        "#editor { text-transform: none; }",
+        "#editor { direction: ltr; }",
+        "#editor { unicode-bidi: normal; }",
+        "#editor { writing-mode: horizontal-tb; }",
+        "#editor { tab-size: 4; }",
+        "#editor { word-break: normal; }",
+        "#editor { overflow-wrap: normal; }",
+        "#editor { hyphens: none; }",
+        "#editor { pointer-events: auto; }",
+        "#editor { resize: none; }",
+        ".irow { width: 280px; height: 30px; flex-shrink: 0; background: #bbbbff; }",
+        ".orow { width: 380px; height: 30px; flex-shrink: 0; background: #ffbbbb; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

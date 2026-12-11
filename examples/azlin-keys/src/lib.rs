@@ -18,17 +18,12 @@
 //! | `envelope` | envelope v2: the wrap format, algorithms 1 and 2, the signer, the key-less shape and signature checks | S15b |
 //! | `member`, `group`, `space` | the key hierarchy: member and device key bundles, group keys, space keys per epoch (`K_seal`, `K_chunk`), the epoch chain, the history modes | S15c1 |
 //! | `epoch`, `reg_wrap`, `rekey`, `recovery`, `binding` | stubs: `//! owned by lane W1-S15x` | S15c2 to S15e |
-//! | [`strong`] | the envelope and the signature set of suite 3, the key hierarchy, the epoch chain and the recovery paths (a 256-bit code, shares for contacts) on the roles of `azul-crypto` | crypto audit 2026-12-09 (CRYPTO-30 to 34, 13b) |
 //!
-//! Features: `os-rng` (default: `OsEntropy` over `getrandom`), `pq` (envelope algorithm 2, X25519
-//! and ML-KEM-768, which is suite 2: it is still read, and written only for a named peer; it adds
-//! no dependency, the ML-KEM-768 code is a helper of `azul-crypto`), `binding` (the hardware
-//! binding, S15e) and `test-support` (`SeededEntropy`, `FailingEntropy`, `ManualClock`,
-//! `MapDirectory`, `MapChainView`: test doubles, never in a production build).
+//! Features: `os-rng` (default: `OsEntropy` over `getrandom`), `pq` (ML-KEM-768, envelope
+//! algorithm 2; NOT default until the owner has reviewed the crate: ARCH29 9.13 decision 3),
+//! `binding` (the hardware binding, S15e) and `test-support` (`SeededEntropy`, `FailingEntropy`,
+//! `ManualClock`, `MapDirectory`, `MapChainView`: test doubles, never in a production build).
 //! Every dependent uses this crate with `default-features = false`.
-//!
-//! New wraps and signatures are written by [`strong`] (suite 3). The envelopes of algorithm 1 and 2
-//! stay readable, and no crate outside this one names them.
 //!
 //! No unsafe code, no clock, file, network or thread, no `serde` (the formats are CBOR through
 //! `azlin-cbor`): a pure library whose I/O is a parameter. It builds for
@@ -76,7 +71,6 @@ pub mod recovery;
 pub mod reg_wrap;
 pub mod rekey;
 pub mod space;
-pub mod strong;
 
 #[cfg(feature = "binding")]
 pub mod binding;

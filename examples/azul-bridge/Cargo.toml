@@ -23,8 +23,6 @@ publish = false
 azul-mail-core = { path = "../azul-mail-core", default-features = false }
 # The `Drive` trait WebDAV serves and the mailbox is kept in, the S3 drive, the key checks.
 azul-storage = { path = "../azul-storage" }
-# The system keyring through azul (feature `os-keyring`).
-azul-storage-azul = { path = "../azul-storage-azul", optional = true }
 # The bridge's own device account: its state folder, its token family (signup / join), the
 # credentials refreshed before they run out, the secrets file.
 azcloud-kit = { path = "../azcloud-kit" }
@@ -39,7 +37,7 @@ roxmltree = { version = "0.21.1", default-features = false }
 # features azul-layout's `http` builds it with (rustls, the pure-Rust RustCrypto provider, the
 # Mozilla roots), so no crate enters Cargo.lock.
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", features = ["ureq"] }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.0" }
 # The per-install password (the OS's random source).
 getrandom = "0.2"
 # HTTP Digest for WebDAV (Windows' WebClient takes no Basic over http): RustCrypto's MD5, already in
@@ -74,7 +72,7 @@ encryption = ["azul-mail-core/encryption", "azcloud-kit/encryption", "azul-stora
 # The OS keyring (Keychain, Credential Manager, the Secret Service) through azul's blocking keyring
 # calls: azul-storage's AzulKeyring, which links libazul (AZ_LINK_PATH) - the build the apps
 # ship. Without it the secrets are the state folder's 0600 file.
-os-keyring = ["dep:azul-storage-azul"]
+os-keyring = ["azul-storage/azul"]
 # azul-bridge-tray (src/tray_main.rs): `serve` with a menu-bar / tray item, with the OS keyring and the
 # kit's secret clipboard (the password it copies is concealed and taken off again: azul-appkit's
 # `azul` feature links libazul the same way).
@@ -87,11 +85,9 @@ test-hooks = ["azcloud-kit/test-hooks"]
 [dev-dependencies]
 # A temporary folder for the tests (azul_storage::testing::TempDir), and - in a build with `os-keyring`
 # - the keyring a test reaches (`azlin_keyring()`): a map of the process, never the owner's system
-# keychain (X-TESTFIX-AZUL2-4). The feature does nothing without azul-storage-azul's `azul` feature,
-# which `os-keyring` turns on (the default features of the normal dependency).
+# keychain (X-TESTFIX-AZUL2-4). The feature does nothing without `azul`, which `os-keyring` turns on.
 # Dev only: azul-srcgate's memory_keyring_gate refuses the name in any other table.
-azul-storage = { path = "../azul-storage", features = ["testing"] }
-azul-storage-azul = { path = "../azul-storage-azul", default-features = false, features = ["memory-keyring"] }
+azul-storage = { path = "../azul-storage", features = ["testing", "memory-keyring"] }
 # The one-connection SMTP sink the sending tests deliver to (azmail_core::testutil).
 azul-mail-core = { path = "../azul-mail-core", default-features = false, features = ["testing"] }
 # Throwaway roots and a loopback TLS server (azul-core's tls_testing) for the trust tests.

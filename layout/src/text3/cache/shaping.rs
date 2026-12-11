@@ -237,6 +237,9 @@ pub fn shape_bidi_runs_with_per_item_cache<T: ParsedFontTrait>(
                             // hitting item's whole logical text: the key holds
                             // the bidi run's text only, and the cached
                             // cluster's offset moves into this item below.
+                            if let Some(text) = &current.text {
+                                sc.source_text = text.clone();
+                            }
                             sc.source_content_index = current.source;
                             sc.source_cluster_id.source_run = current.source.run_index;
                             // The byte is relative to the item's LOGICAL run:
@@ -247,9 +250,6 @@ pub fn shape_bidi_runs_with_per_item_cache<T: ParsedFontTrait>(
                                 + i64::try_from(current.run_byte_offset).unwrap_or(0);
                             sc.source_cluster_id.start_byte_in_run =
                                 u32::try_from(byte.max(0)).unwrap_or(u32::MAX);
-                            if let Some(text) = &current.text {
-                                sc.stamp_source_text(text.clone());
-                            }
                             sc.source_node_id = current.source_node_id;
                             sc.style = restamped_style(&sc.style, &current.style);
                         }
@@ -549,7 +549,7 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
     fc_cache: &FcFontCache,
     loaded_fonts: &LoadedFonts<T>,
     // What the shaping runs under (`FontManager::settings`): the basis of the advances.
-    settings: crate::settings::TextSettings,
+    settings: &crate::settings::TextSettings,
 ) -> Vec<Glyph> {
     if text.is_empty() {
         return Vec::new();
@@ -558,7 +558,7 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
     let language = script_to_language(script, text);
     match &style.font_stack {
         FontStack::Ref(font_ref) => font_ref
-            .shape_text_with(text, script, language, BidiDirection::Ltr, style, &settings)
+            .shape_text_with(text, script, language, BidiDirection::Ltr, style, settings)
             .unwrap_or_default(),
         FontStack::Stack(selectors) => {
             let cache_key = FontChainKey::from_selectors(selectors);
@@ -573,7 +573,7 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
             let font_chain = if let Some(chain) = font_chain_cache.get(&cache_key) {
                 chain
             } else {
-                resolved = resolve_chain_on_miss(&cache_key, fc_cache, &settings);
+                resolved = resolve_chain_on_miss(&cache_key, fc_cache);
                 &resolved
             };
             // v1: the FIRST loaded face of the chain shapes the whole prompt
@@ -593,7 +593,7 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
             else {
                 return Vec::new();
             };
-            font.shape_text_with(text, script, language, BidiDirection::Ltr, style, &settings)
+            font.shape_text_with(text, script, language, BidiDirection::Ltr, style, settings)
                 .unwrap_or_default()
         }
     }
@@ -612,7 +612,7 @@ pub(crate) fn shape_ellipsis<T: ParsedFontTrait>(
     fc_cache: &FcFontCache,
     loaded_fonts: &LoadedFonts<T>,
     // What the shaping runs under (`FontManager::settings`): the basis of the advances.
-    settings: crate::settings::TextSettings,
+    settings: &crate::settings::TextSettings,
 ) -> Vec<Glyph> {
     let ellipsis = shape_placeholder_text(
         "\u{2026}",
@@ -716,7 +716,7 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
                 style,
                 source_index,
                 source_node_id,
-                tally.settings,
+                &tally.settings,
             );
         }
         let mut clusters = shape_text_with_caps(
@@ -728,7 +728,7 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
             style,
             source_index,
             source_node_id,
-            tally.settings,
+            &tally.settings,
         )?;
         if *seg_start > 0 {
             for cluster in &mut clusters {
@@ -769,7 +769,7 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
             style,
             source_index,
             source_node_id,
-            tally.settings,
+            &tally.settings,
         )?;
         // Fix byte offsets: shape_text_correctly produces offsets relative to
         // segment_text, but callers expect offsets relative to the full text.
@@ -1005,7 +1005,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                 style,
                                 *source,
                                 *source_node_id,
-                                tally.settings,
+                                &tally.settings,
                             ),
                             FontStack::Stack(selectors) => {
                                 let cache_key = FontChainKey::from_selectors(selectors);
@@ -1013,8 +1013,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                 let font_chain = if let Some(c) = font_chain_cache.get(&cache_key) {
                                     c
                                 } else {
-                                    resolved_on_miss =
-                                        resolve_chain_on_miss(&cache_key, fc_cache, &tally.settings);
+                                    resolved_on_miss = resolve_chain_on_miss(&cache_key, fc_cache);
                                     &resolved_on_miss
                                 };
                                 // Per-character font fallback: split text by font coverage
@@ -1070,7 +1069,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                 (byte_pos - range_start + *orig_run_offset) as u32;
                             // §3.2 3c: the finalized offset is item-relative, so
                             // stamp the item's shared text Arc it slices into.
-                            cluster.stamp_source_text(orig_text.clone());
+                            cluster.source_text = orig_text.clone();
                             if let Some(is_outside) = orig_mpo {
                                 cluster.marker_position_outside = Some(*is_outside);
                             }
@@ -1110,7 +1109,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                 style,
                                 *source,
                                 *source_node_id,
-                                tally.settings,
+                                &tally.settings,
                             )
                         }
                         FontStack::Stack(selectors) => {
@@ -1139,8 +1138,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                         cache_key.font_families
                                     )));
                                 }
-                                resolved_on_miss =
-                                    resolve_chain_on_miss(&cache_key, fc_cache, &tally.settings);
+                                resolved_on_miss = resolve_chain_on_miss(&cache_key, fc_cache);
                                 &resolved_on_miss
                             };
 
@@ -1184,7 +1182,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                 } = &item.logical_source
                 {
                     for cluster in &mut shaped_clusters {
-                        cluster.stamp_source_text(item_text.clone());
+                        cluster.source_text = item_text.clone();
                     }
                 }
 
@@ -1367,8 +1365,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                         let font_chain = if let Some(c) = font_chain_cache.get(&cache_key) {
                             c
                         } else {
-                            resolved_on_miss =
-                                resolve_chain_on_miss(&cache_key, fc_cache, &tally.settings);
+                            resolved_on_miss = resolve_chain_on_miss(&cache_key, fc_cache);
                             &resolved_on_miss
                         };
 
@@ -1679,7 +1676,7 @@ pub(super) fn shape_text_with_caps<T: ParsedFontTrait>(
     source_index: ContentIndex,
     source_node_id: Option<NodeId>,
     // What the shaping runs under (the advance basis follows the hinting switches).
-    settings: crate::settings::TextSettings,
+    settings: &crate::settings::TextSettings,
 ) -> Result<Vec<ShapedCluster>, LayoutError> {
     let Some((small, all)) = synthesized_small_caps(style, font, script) else {
         return shape_text_correctly(
@@ -1746,13 +1743,13 @@ pub(super) fn shape_text_correctly<T: ParsedFontTrait>(
     source_index: ContentIndex,
     source_node_id: Option<NodeId>,
     // What the shaping runs under (the advance basis follows the hinting switches).
-    settings: crate::settings::TextSettings,
+    settings: &crate::settings::TextSettings,
 ) -> Result<Vec<ShapedCluster>, LayoutError> {
     unsafe {
         crate::az_mark(0x60864_u32, 0xC0DE_0864_u32);
     } // [g123] shape_text_correctly ENTERED
     let direction = bidi_level.direction();
-    let glyphs = font.shape_text_with(text, script, language, direction, style.as_ref(), &settings)?;
+    let glyphs = font.shape_text_with(text, script, language, direction, style.as_ref(), settings)?;
     unsafe {
         crate::az_mark(0x60868_u32, (glyphs.len() as u32) | 0x8000_0000_u32);
     } // [g123] font.shape_text returned (high bit set); low bits = glyph count
@@ -2052,7 +2049,7 @@ mod audit_a8_tests {
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
         let mut chains = HashMap::new();
         chains.insert(key.clone(), chain.clone());
         let mut resolved = crate::solver3::getters::ResolvedFontChains::default();

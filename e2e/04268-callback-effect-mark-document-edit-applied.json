@@ -1,0 +1,62 @@
+{
+  "_source_hash": "b93edf57f5b54aba",
+  "_source": "[callback/effect] call CallbackInfo::mark_document_edit_applied from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "mark_document_edit_applied_refreshes_frame_click_box_b93edf57",
+  "description": "Call CallbackInfo::mark_document_edit_applied from a click callback and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "  <div id=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#box { width: 120px; height: 80px; background: blue; }",
+        "#other { width: 60px; height: 80px; background: green; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "click",
+      "selector": "#box"
+    },
+    {
+      "op": "mark_document_edit_applied",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

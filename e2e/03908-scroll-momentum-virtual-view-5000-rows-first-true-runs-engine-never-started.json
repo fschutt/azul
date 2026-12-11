@@ -1,0 +1,99 @@
+{
+  "_source_hash": "d83ca9b94622b1b2",
+  "_source": "[scroll/momentum] perform a wheel scroll with momentum on a virtual-view list of 5000 rows, assert has_active_animations() is FIRST true while the animation runs — so an engine that never started one fails too — and that the animation then terminates: has_active_animations() goes false and the window reaches zero damage",
+  "name": "wheel_momentum_starts_then_terminates_virtual_view_5000_d83ca9b9",
+  "description": "Wheel-scroll a 5000-row virtual-view list with momentum, assert a momentum animation is running right after the wheel, then that it terminates and the window reaches zero damage.",
+  "pending": "no op calls has_active_animations(): the 'running' check reads get_scroll_momentum_phase and the 'terminated' check uses assert_state_machines_idle (no running scroll animation)",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\" id=\"list\"></div>"
+      ],
+      "css": [
+        ".list { width:400px; height:300px; overflow:auto; background:white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size:14px; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "get_scroll_momentum_phase"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "None"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_scroll_momentum_phase"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "None"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250,
+      "repeat": 10,
+      "frame_each": true
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": true
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16
+    }
+  ]
+}

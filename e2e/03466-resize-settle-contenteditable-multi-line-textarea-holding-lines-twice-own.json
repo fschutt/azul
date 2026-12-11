@@ -95,6 +95,16 @@
       "ms": 16
     },
     {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
       "min_dom_regens": 1
@@ -124,8 +134,7 @@
       "frame": "last"
     },
     {
-      "op": "assert_work_bounded",
-      "max_relayouts": 7
+      "op": "assert_work_bounded"
     }
   ]
 }

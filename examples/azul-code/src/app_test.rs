@@ -14,7 +14,7 @@ fn hit(line: usize) -> Hit {
 
 #[test]
 fn the_search_results_list_each_file_then_its_matches_unless_folded() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut s = FolderSearch {
         query: "picked".to_string(),
         complete: true,

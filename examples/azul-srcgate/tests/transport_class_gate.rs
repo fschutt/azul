@@ -8,8 +8,8 @@
 //! site cannot leave the class unsaid. What this gate keeps is the other direction: a call site
 //! that takes `foreign` because it is easier. A token server, a drive's endpoint or a node is
 //! Azlin's; the sites below are the ones that are not - a data source the user typed, an OAuth
-//! provider, a feed, a model file from a public host, a link that is signed and never sent. A new
-//! one is a decision, and a decision gets a line here with its reason; the counts only go down.
+//! provider, a feed, a link that is signed and never sent. A new one is a decision, and a
+//! decision gets a line here with its reason; the counts only go down.
 //!
 //! What it finds is a call of `AzulTransport::foreign` in shipped code. Comments and test items
 //! are not read.
@@ -56,56 +56,14 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "examples/azul-mail/src/lib.rs",
         FOREIGN,
-        2,
-        "the OAuth refresh of an IMAP account at its provider, and the discovery of a new account's \
-         servers: the autoconfig files of the address's own domain (the wizard, once per address)",
-    ),
-    Allow::exactly(
-        "examples/azul-mail/src/sources.rs",
-        FOREIGN,
         1,
-        "the JMAP server of an account: the host the user typed, with the account's own sign-in",
+        "the OAuth refresh of an IMAP account at its provider",
     ),
     Allow::exactly(
         "examples/azul-news/src/jobs.rs",
         FOREIGN,
         4,
         "a feed, an article and its pictures are anybody's",
-    ),
-    Allow::exactly(
-        "examples/azul-appkit/src/ai_remote.rs",
-        FOREIGN,
-        1,
-        "a request to the provider the person chose and pasted their own key for, only for the use they allowed (sorting mail, \
-         writing meeting notes) and for the test button, whose request holds no text of theirs: api.openai.com, openrouter.ai, \
-         api.mistral.ai, api.groq.com, api.anthropic.com, generativelanguage.googleapis.com, a server on this computer (Ollama, \
-         LM Studio) and the address the person types for another OpenAI-compatible server; never an Azlin host, the key is kept \
-         in the keyring and sent in one header",
-    ),
-    Allow::exactly(
-        "examples/azul-appkit/src/ai_page.rs",
-        FOREIGN,
-        1,
-        "the download of a model file the person asked for, from the host the catalog names (a public \
-         model host, never an Azlin service); nothing of the person's is sent",
-    ),
-    Allow::exactly(
-        "examples/azul-workspace/src/ws.rs",
-        FOREIGN,
-        1,
-        "the DNS provider and the registry of the user's domain: the Domain Connect settings and \
-         template of the host that the domain's own _domainconnect record names, and the RDAP \
-         service of its ending; the public release list of the mail program (GitHub's, asked \
-         with a conditional request and no data of the user); all anybody's, never an Azlin \
-         host; the one transport of the app's services, nothing of Azlin's is sent",
-    ),
-    Allow::exactly(
-        "examples/azul-code/src/repo.rs",
-        FOREIGN,
-        1,
-        "the forge doors of the repository page: the HTTPS API of the git host that the remote of the folder names (GitHub, GitLab, \
-         a server of the user's own), with the account's own token; the host is the remote's, never an Azlin host, and nothing of \
-         Azlin's is sent",
     ),
 ];
 
@@ -138,6 +96,25 @@ fn gate(roots: &'static [Root], allowed: &'static [Allow]) -> Gate<'static> {
 #[test]
 fn a_foreign_transport_is_made_only_in_the_listed_files() {
     gate(ROOTS, ALLOWED).run();
+}
+
+/// Prints every site: `cargo test -p azul-srcgate --test transport_class_gate -- --ignored
+/// --nocapture print_reads`, to write the list above.
+#[test]
+#[ignore = "X-EDGE-C-1: prints the sites; the list above is written from it"]
+fn print_reads() {
+    let hits = azul_srcgate::hits(
+        &azul_srcgate::files(&azul_srcgate::workspace(), ROOTS, Orphans::Ignore)
+            .unwrap_or_else(|wrong| panic!("{wrong:#?}")),
+        &rules(),
+    );
+    let mut per_file: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for h in &hits {
+        *per_file.entry(h.rel.as_str()).or_default() += 1;
+    }
+    for (file, n) in per_file {
+        println!("{n:>3} {file}");
+    }
 }
 
 /// A tree on disk below a fresh base: (path below the base, text).

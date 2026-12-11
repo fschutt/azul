@@ -6,7 +6,6 @@
 //!
 //! - `notes`: T1-T7. `cosign`: T8-T10. `policy`: T11-T15. `witness`: T16-T20. `records`: T21-T25.
 //! - `bundles`: T26-T29. `monitor`: T30-T32. `props`: T33. `limits`: T34, T35. `hygiene`: the crate's rules.
-//! - `strong`: S1-S12, the strong note types of CRYPTO-38 (signature sets of `azul-crypto`).
 
 #![allow(
     clippy::needless_range_loop,
@@ -25,5 +24,4 @@ mod notes;
 mod policy;
 mod props;
 mod records;
-mod strong;
 mod witness;

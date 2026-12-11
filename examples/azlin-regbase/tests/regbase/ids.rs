@@ -7,7 +7,6 @@ use azlin_regbase::{
     CredentialNonce, FamilyId, Generation, IdParseError, KeyEpoch, LogIndex, MetaGroupEpoch,
     MetaGroupId, TokenHash, VoterId,
 };
-use azul_crypto::kdf::blake3_derive_key;
 
 use crate::common::{Counting, Failing, Rng};
 
@@ -181,14 +180,14 @@ fn s9a_23_a_token_hash_is_the_domain_separated_hash_of_the_secret() {
     let hash = TokenHash::of_secret(&secret);
     assert_eq!(
         hash.as_bytes(),
-        &*blake3_derive_key("azlin-token-hash-v1", &[7u8; 32])
+        &blake3::derive_key("azlin-token-hash-v1", &[7u8; 32])
     );
     // another secret, another hash; another domain, another hash
     let other = TokenHash::of_secret(&Secret::<32>::from_bytes([8u8; 32]));
     assert_ne!(hash, other);
     assert_ne!(
         hash.as_bytes(),
-        &*blake3_derive_key("azlin-token-hash-v2", &[7u8; 32])
+        &blake3::derive_key("azlin-token-hash-v2", &[7u8; 32])
     );
     // a secret of another length hashes too (S9b picks the token's secret length)
     let long = TokenHash::of_secret(&Secret::<48>::from_bytes([7u8; 48]));

@@ -1,0 +1,100 @@
+{
+  "_source_hash": "95f36ebab5d4e1f9",
+  "_source": "[op/resources] drive the set_theme debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "set_theme_resource_counters_return_to_baseline_text_image_95f36eba",
+  "description": "Drive the set_theme op against a mounted DOM with a text node and a picture, then after 3 GC frames assert every resource counter is back at its pre-op baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"label\">Theme probe</p>",
+        "  <img id=\"pic\" class=\"pic\" />",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; background: white; width: 400px; height: 300px; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        ".pic { width: 40px; height: 40px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "set_theme",
+      "theme": "flora"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "get_theme"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "flora"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

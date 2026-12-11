@@ -3208,59 +3208,6 @@
         assert_eq!(no_clusters.get_last_cluster_cursor(), None);
     }
 
-    /// The first and the last cursor of a text are the start and the end of what is READ, not the first and the last
-    /// item on the line: the items of a right-to-left text stand in visual order, so its first item is its last letter.
-    /// A four-letter Hebrew word, items from the right edge of the window to the left: (0, 6) stands first.
-    #[test]
-    fn unified_layout_cluster_cursors_follow_the_reading_order_of_right_to_left_text() {
-        let word = layout_of(vec![
-            pos(cl_at("d", 10.0, 0, 6), 0.0, 0.0, 0),
-            pos(cl_at("c", 10.0, 0, 4), 10.0, 0.0, 0),
-            pos(cl_at("b", 10.0, 0, 2), 20.0, 0.0, 0),
-            pos(cl_at("a", 10.0, 0, 0), 30.0, 0.0, 0),
-        ]);
-        assert_eq!(
-            word.get_first_cluster_cursor(),
-            Some(TextCursor {
-                cluster_id: gid(0, 0),
-                affinity: CursorAffinity::Leading
-            })
-        );
-        assert_eq!(
-            word.get_last_cluster_cursor(),
-            Some(TextCursor {
-                cluster_id: gid(0, 6),
-                affinity: CursorAffinity::Trailing
-            })
-        );
-
-        // Two letters: the first and the last item are the two ends of the text, in the wrong order.
-        let two = layout_of(vec![
-            pos(cl_at("b", 10.0, 0, 2), 0.0, 0.0, 0),
-            pos(cl_at("a", 10.0, 0, 0), 10.0, 0.0, 0),
-        ]);
-        let (first, last) = (
-            two.get_first_cluster_cursor().expect("a first cursor"),
-            two.get_last_cluster_cursor().expect("a last cursor"),
-        );
-        assert_eq!((first.cluster_id, first.affinity), (gid(0, 0), CursorAffinity::Leading));
-        assert_eq!((last.cluster_id, last.affinity), (gid(0, 2), CursorAffinity::Trailing));
-
-        // The runs count first: a later run's first byte is after an earlier run's last.
-        let runs = layout_of(vec![
-            pos(cl_at("c", 10.0, 1, 0), 0.0, 0.0, 0),
-            pos(cl_at("b", 10.0, 0, 5), 10.0, 0.0, 0),
-            pos(cl_at("a", 10.0, 0, 1), 20.0, 0.0, 0),
-        ]);
-        assert_eq!(runs.get_first_cluster_cursor().map(|c| c.cluster_id), Some(gid(0, 1)));
-        assert_eq!(runs.get_last_cluster_cursor().map(|c| c.cluster_id), Some(gid(1, 0)));
-
-        // The dense view says the same.
-        let dense = crate::text3::dense::DenseText::from_unified(&word);
-        assert_eq!(dense.first_cluster_cursor(), word.get_first_cluster_cursor());
-        assert_eq!(dense.last_cluster_cursor(), word.get_last_cluster_cursor());
-    }
-
     #[test]
     fn unified_layout_grapheme_stops_sorts_dedups_and_folds_combining_marks() {
         // Deliberately out of order, with a duplicate id and a combining mark.
@@ -3953,6 +3900,7 @@
             assert!(m.get_font_chain_cache().is_empty());
             assert!(m.get_loaded_fonts().is_empty());
             assert!(m.get_loaded_font_ids().is_empty());
+            assert!(m.registry.is_none());
             assert_eq!(m.last_resolved_font_stacks_sig, None);
             assert!(m.get_font_by_hash(0).is_none());
             assert!(m.get_embedded_font_by_hash(u64::MAX).is_none());
@@ -4124,6 +4072,7 @@
         assert!(ctx.font_chain_cache.is_empty());
         assert!(ctx.embedded_fonts.is_empty());
         assert!(ctx.font_hash_to_families.is_empty());
+        assert!(ctx.registry.is_none());
         assert!(ctx.parsed_fonts.lock().unwrap().is_empty());
 
         // Warming an empty chain set must be a no-op (and must not hit the disk).
@@ -4132,6 +4081,7 @@
 
         let mgr = ctx.to_font_manager();
         assert!(mgr.get_font_chain_cache().is_empty());
+        assert!(mgr.registry.is_none());
         assert_eq!(mgr.last_resolved_font_stacks_sig, None);
         assert!(
             Arc::ptr_eq(&mgr.parsed_fonts, &ctx.parsed_fonts),

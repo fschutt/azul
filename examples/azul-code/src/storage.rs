@@ -31,7 +31,7 @@ use crate::{
     git,
     highlight::{HighlightJob, JobResult},
     search::{preview_of, Hit},
-    tasks::ALL as TASK_SOURCES,
+    tasks::Source,
     workspace::{hidden_entry, skipped_folder, Root, HIDDEN_ENTRIES, SKIPPED_FOLDERS},
 };
 
@@ -62,7 +62,7 @@ pub enum DriveJob {
     Branch { folder: PathBuf },
     /// The source control view: what `git status` says of the folder on disk.
     Status { folder: PathBuf },
-    /// The root files the Run view reads its tasks from, as they are named in [`crate::tasks::Source::file`].
+    /// The root files the Run view reads its tasks from, as they are named in [`Source::file`].
     TaskFiles,
 }
 
@@ -141,7 +141,7 @@ pub fn run_jobs(drive: &dyn Drive, prefix: &str, jobs: Vec<DriveJob>) -> Vec<Dri
 /// The task files of the workspace's root that exist and are small enough, read.
 fn task_files(drive: &dyn Drive, prefix: &str) -> DriveOutcome {
     let mut files = Vec::new();
-    for source in TASK_SOURCES {
+    for source in [Source::Cargo, Source::Npm, Source::Make] {
         let name = source.file();
         // A manifest's size is the folder's decision: the drive refuses a bigger one before it reads it.
         let Ok(bytes) = drive.get_limited(&format!("{prefix}{name}"), Limit::new("a project file", TASK_FILE_MAX as u64)) else {

@@ -15,7 +15,7 @@ use azul_storage::{DriveError, ServiceError};
 use crate::l10n::{drive_error_text, sources, DE, EN};
 
 fn unpaid() -> DriveError {
-    DriveError::service(ServiceError {
+    DriveError::Service(ServiceError {
         status: 403,
         code: String::from("AccessDenied"),
         message: String::from("read-only"),
@@ -52,13 +52,13 @@ fn the_engine_gets_azdrives_words_appkits_and_the_kits_error_table_in_english_an
 
 #[test]
 fn switching_the_language_changes_a_label_of_azdrive() {
-    let _words = keep(&sources());
-    let _language = set_locale("en-US");
+    keep(&sources());
+    set_locale("en-US");
     assert_eq!(t("azdrive-tab-home"), "Home");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(t("azdrive-tab-home"), "Start");
     assert!(t(&Code::ReadOnlyUnpaid.message_id()).starts_with("Dein bezahlter Zeitraum"));
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 #[test]
@@ -86,8 +86,8 @@ fn a_storage_error_is_the_tables_message_with_its_error_id_and_a_local_one_its_o
 /// system's own words as they are.
 #[test]
 fn a_users_own_error_is_said_in_the_windows_language() {
-    let _words = keep(&sources());
-    let _language = set_locale("de-DE");
+    keep(&sources());
+    set_locale("de-DE");
     let missing = DriveError::NotFound {
         key: String::from("docs/a.txt"),
     };
@@ -102,7 +102,7 @@ fn a_users_own_error_is_said_in_the_windows_language() {
         reason: "it climbs out of its folder",
     };
     assert!(t_text(&drive_error_text(&bad)).starts_with("„a/../b“ ist kein gültiger Name"));
-    let _language = set_locale("en-US");
+    set_locale("en-US");
     assert_eq!(t_text(&drive_error_text(&missing)), "\"a.txt\" does not exist.");
 }
 
@@ -145,8 +145,8 @@ fn a_storage_reason_is_said_in_the_windows_language_even_from_a_worker() {
     let said = std::thread::spawn(move || drive_error_text(&bad))
         .join()
         .unwrap();
-    let _words = keep(&sources());
-    let _language = set_locale("de-DE");
+    keep(&sources());
+    set_locale("de-DE");
     assert_eq!(
         t_text(&said),
         "„Fotos“ ist kein gültiger Name: ein Ordner hat diesen Namen"
@@ -155,7 +155,7 @@ fn a_storage_reason_is_said_in_the_windows_language_even_from_a_worker() {
         let german = named("AzDrive", "reason", reason);
         assert_ne!(german, *reason, "{reason}: no German");
     }
-    let _language = set_locale("en-US");
+    set_locale("en-US");
     assert_eq!(
         t_text(&said),
         "\"Fotos\" is not a valid name: a folder has this name"
@@ -171,12 +171,12 @@ fn a_storage_reason_is_said_in_the_windows_language_even_from_a_worker() {
 /// languages, and they are not the same words.
 #[test]
 fn x_delta_azdrive_keys_32_the_remove_dialog_says_what_becomes_of_the_keys_in_both_languages() {
-    let _words = keep(&sources());
+    keep(&sources());
     for (locale, goes, stays) in [
         ("en-US", "AzMail", "never checked"),
         ("de-DE", "AzMail", "nie geprüft"),
     ] {
-        let _language = set_locale(locale);
+        set_locale(locale);
         let go = t("azdrive-forget-what");
         let stay = t("azdrive-forget-what-keys-stay");
         assert_ne!(go, stay, "{locale}");
@@ -184,7 +184,7 @@ fn x_delta_azdrive_keys_32_the_remove_dialog_says_what_becomes_of_the_keys_in_bo
         assert!(stay.contains(stays), "{locale}: {stay}");
         assert!(!go.contains(stays), "{locale}: {go}");
     }
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// X-DELTA-AZDRIVE-KEYS-31: "nothing in the drive opens with the old key any more" was said after
@@ -193,7 +193,7 @@ fn x_delta_azdrive_keys_32_the_remove_dialog_says_what_becomes_of_the_keys_in_bo
 #[test]
 fn x_delta_azdrive_keys_31_the_re_encrypted_message_does_not_claim_that_nothing_opens_with_the_old_key(
 ) {
-    let _words = keep(&sources());
+    keep(&sources());
     for (locale, old_claim, true_words) in [
         (
             "en-US",
@@ -206,12 +206,12 @@ fn x_delta_azdrive_keys_31_the_re_encrypted_message_does_not_claim_that_nothing_
             "älteren Versionen",
         ),
     ] {
-        let _language = set_locale(locale);
+        set_locale(locale);
         let said = t("azdrive-enc-reencrypted");
         assert!(!said.contains(old_claim), "{locale}: {said}");
         assert!(said.contains(true_words), "{locale}: {said}");
     }
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// X-DELTA-KEYS2-6: a key change that never finished (a new key kept, no journal written) keeps the drive's keys

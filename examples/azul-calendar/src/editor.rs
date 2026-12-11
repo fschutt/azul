@@ -625,7 +625,7 @@ pub fn reminder_index(minutes: Option<u32>) -> usize {
         .enumerate()
         .filter(|(_, (m, _))| m.is_some_and(|m| m <= minutes))
         .map(|(i, _)| i)
-        .next_back()
+        .last()
         .unwrap_or(1)
 }
 
@@ -705,7 +705,6 @@ mod tests {
 
     #[test]
     fn an_interval_and_an_end_go_into_the_rule() {
-        let _words = crate::l10n::in_english();
         let mut f = form();
         f.repeat = Repeat::Weekly;
         f.interval = 2;
@@ -753,7 +752,7 @@ mod tests {
 
     #[test]
     fn a_rule_the_form_has_no_choice_for_is_kept_as_it_is() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut event = form().event(None).unwrap();
         let rule = Rule::parse("FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU").unwrap();
         event.repeat = Some(rule.clone());
@@ -770,7 +769,7 @@ mod tests {
 
     #[test]
     fn the_repeat_list_names_each_choice_by_the_first_day() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let labels: Vec<String> = repeat_choices(d(2026, 10, 13), None)
             .into_iter()
             .map(|(_, l)| l)
@@ -808,7 +807,7 @@ mod tests {
 
     #[test]
     fn an_all_day_event_spans_its_days_and_one_with_times_ends_on_its_day() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut f = form();
         f.set_all_day(true);
         f.set_last_day(d(2026, 10, 2));
@@ -842,7 +841,7 @@ mod tests {
 
     #[test]
     fn the_attendees_line_takes_names_and_addresses_and_names_a_bad_one() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(
             parse_attendees("Ana <ana@example.com>, bo@example.org;\n ANA@example.com ; "),
             Ok(vec![
@@ -865,7 +864,7 @@ mod tests {
 
     #[test]
     fn a_form_without_a_title_or_with_the_end_first_says_why() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut f = form();
         f.title = String::from("  ");
         assert_eq!(f.event(None), Err(String::from("Give the event a title.")));
@@ -888,7 +887,7 @@ mod tests {
 
     #[test]
     fn the_window_says_what_it_edits() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut f = form();
         assert_eq!(f.window_title(), "Team sync - Appointment");
         f.title.clear();
@@ -912,7 +911,6 @@ mod tests {
     /// series (skipping that day) and makes the occurrence an event of its own with the edits.
     #[test]
     fn an_occurrence_is_edited_alone_and_saved_as_an_event_of_its_own() {
-        let _words = crate::l10n::in_english();
         let series = series();
         let day = d(2026, 10, 14);
         let mut f = EditorForm::from_occurrence(2, &series, day);
@@ -1023,7 +1021,6 @@ mod tests {
     /// is invited too when the event is saved, checked like the rest.
     #[test]
     fn an_attendee_still_typed_is_invited_with_the_tokens() {
-        let _words = crate::l10n::in_english();
         let mut f = form();
         f.attendees = String::from("ada@example.org");
         f.attendees_typed = String::from(" ben@example.org ");

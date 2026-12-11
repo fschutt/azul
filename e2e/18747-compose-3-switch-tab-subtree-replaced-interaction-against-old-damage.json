@@ -2,7 +2,7 @@
   "_source_hash": "7f4e207c139e1122",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "tab_switch_then_drag_select_damage_pixel_identical_replaced_subtree_7f4e207c",
-  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, then switch again and re-run the drag against the replacing subtree, checking at each checkpoint that damage-driven output is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, then switch again and re-run the drag against the replacing subtree, checking at each checkpoint that damage-driven output is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -201,6 +201,5 @@
       "vs": "cp3",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

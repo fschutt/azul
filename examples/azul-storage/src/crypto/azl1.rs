@@ -79,20 +79,14 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
 };
 
-use azul_crypto::{
-    aead::{aead_open_with_nonce, aead_seal_with_nonce, stream_nonce, AeadAlg},
-    ct::ct_eq,
-    hash::{blake3_256, Blake3Hasher},
-    header::{Header as AzxHeader, Kind as AzxKind, HEADER_BYTES as AZX_LEN},
-    kdf::{blake3_derive_key, blake3_keyed},
-    registry::SUITE_STRONG_1024,
-    KeyId as AzxKeyId,
+use chacha20poly1305::{
+    aead::{
+        stream::{NewStream, Nonce as StreamNonce, StreamBE32, StreamPrimitive},
+        Aead, Payload,
+    },
+    Key, KeyInit, XChaCha20Poly1305, XNonce,
 };
 use zeroize::{Zeroize, Zeroizing};
-
-/// What the segment and header tests of this file need to seal a field by hand.
-#[cfg(test)]
-use chacha20poly1305::{aead::Payload, XNonce};
 
 use azlin_compress::{
     transform::{self, Forward},
@@ -170,25 +164,6 @@ const OFF_TRANSFORM_NONCE: usize = 300;
 const OFF_TRANSFORM: usize = 324;
 const HEADER_USED_TRANSFORMED: usize = OFF_TRANSFORM + TRANSFORM_LEN + TAG_LEN;
 
-/// How the [`HEADER_LEN`] bytes of the header sit in an object. The fields, their order and their
-/// sizes are the same in both layouts. Only where they start differs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Layout {
-    /// The fields start at byte 0, with the file magic `AZL1`. The objects written before the AZX
-    /// header have it. It is read for good. The writers that give it serve the tests that pin its
-    /// bytes and the files that exist.
-    Legacy,
-    /// The 24-byte AZX header comes first. It names the kind File, the strong suite 3, the drive
-    /// key's id and the object's format version. The same fields follow, shifted by 24 bytes,
-    /// inside the zero bytes that closed the legacy header. The object is as long as a legacy one.
-    Axz,
-}
-
-/// The layout the drive writes new objects in. Every write of production goes through it. It is
-/// [`Layout::Axz`]: a new object starts with the AZX header. The objects written before
-/// (magic `AZL1`) are read for good ([`Layout::Legacy`]).
-pub const DRIVE_LAYOUT: Layout = Layout::Axz;
-
 /// BLAKE3 `derive_key` contexts of the keys derived from a file key (one key, one purpose).
 const SEGMENT_KEY_CONTEXT: &str = "Azlin 2026-10-08 AZL1 segment key";
 const INFO_KEY_CONTEXT: &str = "Azlin 2026-10-08 AZL1 header info key";
@@ -198,6 +173,12 @@ const COMMITMENT_INPUT: &[u8] = b"AZL1 key commitment v1";
 /// Appended to the header context in the transform block's associated data: the block and the
 /// info share the info key, and neither opens in the other's place.
 const TRANSFORM_AAD: &[u8] = b"AZL1 transform v2";
+
+/// The segments' cipher: aead's STREAM over XChaCha20-Poly1305 (nonce = prefix || counter ||
+/// last-segment flag).
+type SegmentStream = StreamBE32<XChaCha20Poly1305>;
+/// The STREAM's nonce prefix as the cipher takes it (19 bytes).
+type Prefix = StreamNonce<XChaCha20Poly1305, SegmentStream>;
 
 fn damaged(why: impl Into<String>) -> CryptoError {
     CryptoError::Damaged(why.into())
@@ -290,83 +271,33 @@ pub fn stored_object_len(plaintext_size: u64, segment_size: u32) -> u64 {
 
 /// The key commitment of `file_key`: BLAKE3 in keyed mode, keyed with the file key. Finding
 /// two keys with one commitment is finding a BLAKE3 collision.
-fn commitment_of(file_key: &FileKey) -> [u8; COMMITMENT_LEN] {
-    blake3_keyed(file_key.as_bytes(), COMMITMENT_INPUT)
+fn commitment_of(file_key: &FileKey) -> blake3::Hash {
+    blake3::keyed_hash(file_key.as_bytes(), COMMITMENT_INPUT)
 }
 
-/// One key of an object: XChaCha20-Poly1305 through the aead role. The bytes are wiped when the
-/// key is dropped.
-struct SubKey(Zeroizing<[u8; 32]>);
-
-impl SubKey {
-    /// `plaintext` sealed under `nonce` and `aad`: `ciphertext || tag`.
-    fn seal(&self, nonce: &[u8], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        aead_seal_with_nonce(AeadAlg::XChaCha20Poly1305, &self.0[..], nonce, aad, plaintext)
-            .map_err(|_| damaged("the cipher refused to seal"))
-    }
-
-    /// The plaintext of `sealed` under `nonce` and `aad`.
-    fn open(
-        &self,
-        nonce: &[u8],
-        aad: &[u8],
-        sealed: &[u8],
-    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-        aead_open_with_nonce(AeadAlg::XChaCha20Poly1305, &self.0[..], nonce, aad, sealed)
-            .map_err(|_| damaged("the sealed bytes do not authenticate"))
-    }
-
-    /// The cipher call of the header tests, in the form they were written in.
-    #[cfg(test)]
-    fn encrypt(&self, nonce: &XNonce, payload: Payload<'_, '_>) -> Result<Vec<u8>, ()> {
-        self.seal(nonce, payload.aad, payload.msg).map_err(|_| ())
-    }
-}
-
-/// The keys of one object, derived from its file key. The derived bytes are wiped when the keys
-/// are dropped.
+/// The keys of one object, derived from its file key. The ciphers wipe their keys when
+/// dropped, and the derived bytes are wiped as soon as the ciphers have them.
 struct ObjectKeys {
-    segments: SubKey,
-    /// The nonce prefix of the segments.
-    prefix: [u8; PREFIX_LEN],
-    info: SubKey,
-    trailer: SubKey,
+    segments: SegmentStream,
+    info: XChaCha20Poly1305,
+    trailer: XChaCha20Poly1305,
 }
 
 impl ObjectKeys {
     fn derive(file_key: &FileKey, prefix: &[u8; PREFIX_LEN]) -> ObjectKeys {
-        let subkey = |context: &str| SubKey(blake3_derive_key(context, file_key.as_bytes()));
+        let subkey =
+            |context: &str| Zeroizing::new(blake3::derive_key(context, file_key.as_bytes()));
+        let segments = subkey(SEGMENT_KEY_CONTEXT);
+        let info = subkey(INFO_KEY_CONTEXT);
+        let trailer = subkey(TRAILER_KEY_CONTEXT);
         ObjectKeys {
-            segments: subkey(SEGMENT_KEY_CONTEXT),
-            prefix: *prefix,
-            info: subkey(INFO_KEY_CONTEXT),
-            trailer: subkey(TRAILER_KEY_CONTEXT),
+            segments: SegmentStream::from_aead(
+                XChaCha20Poly1305::new(Key::from_slice(&segments[..])),
+                Prefix::from_slice(prefix),
+            ),
+            info: XChaCha20Poly1305::new(Key::from_slice(&info[..])),
+            trailer: XChaCha20Poly1305::new(Key::from_slice(&trailer[..])),
         }
-    }
-
-    /// Segment `index`, sealed (the last one when `last`): the nonce is the prefix, the index
-    /// (32 bits, big endian) and the last-segment flag.
-    fn seal_segment(
-        &self,
-        index: u32,
-        last: bool,
-        context: &[u8],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
-        self.segments
-            .seal(&stream_nonce(&self.prefix, index, last), context, plaintext)
-    }
-
-    /// The plaintext of segment `index` from its sealed bytes.
-    fn open_segment(
-        &self,
-        index: u32,
-        last: bool,
-        context: &[u8],
-        sealed: &[u8],
-    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-        self.segments
-            .open(&stream_nonce(&self.prefix, index, last), context, sealed)
     }
 }
 
@@ -516,7 +447,7 @@ fn header_context(
     segment_size: u32,
     object_id: &ObjectId,
     prefix: &[u8; PREFIX_LEN],
-    commitment: &[u8; COMMITMENT_LEN],
+    commitment: &blake3::Hash,
 ) -> [u8; CONTEXT_LEN] {
     let mut context = [0u8; CONTEXT_LEN];
     context[..MAGIC.len()].copy_from_slice(&MAGIC);
@@ -526,33 +457,8 @@ fn header_context(
     context[OFF_SEGMENT_SIZE..OFF_SEGMENT_SIZE + 4].copy_from_slice(&segment_size.to_le_bytes());
     context[OFF_OBJECT_ID..OFF_OBJECT_ID + OBJECT_ID_LEN].copy_from_slice(&object_id.0);
     context[OFF_PREFIX..OFF_PREFIX + PREFIX_LEN].copy_from_slice(prefix);
-    context[OFF_COMMITMENT..OFF_COMMITMENT + COMMITMENT_LEN].copy_from_slice(commitment);
+    context[OFF_COMMITMENT..OFF_COMMITMENT + COMMITMENT_LEN].copy_from_slice(commitment.as_bytes());
     context
-}
-
-/// The header of an object in [`Layout::Axz`], made of the fields of the legacy one: the AZX
-/// header, then the fields shifted by [`AZX_LEN`] bytes. The format version and the key id of
-/// the AZX header are the ones the fields carry.
-fn axz_header(
-    body: &[u8; HEADER_LEN],
-    wrapped_key: &WrappedKey,
-) -> Result<Box<[u8; HEADER_LEN]>, CryptoError> {
-    let (fields, room) = body.split_at(HEADER_LEN - AZX_LEN);
-    if room.iter().any(|b| *b != 0) {
-        return Err(damaged("the header fields do not leave room for the AZX header"));
-    }
-    let version = u8::try_from(le_u16(body, OFF_VERSION)?)
-        .map_err(|_| damaged("the format version does not fit the AZX header"))?;
-    let azx = AzxHeader::new(
-        AzxKind::File,
-        version,
-        SUITE_STRONG_1024,
-        AzxKeyId(wrapped_key.key_id.0),
-    );
-    let mut out = Box::new([0u8; HEADER_LEN]);
-    out[..AZX_LEN].copy_from_slice(&azx.to_bytes());
-    out[AZX_LEN..].copy_from_slice(fields);
-    Ok(out)
 }
 
 /// How an object is written.
@@ -650,7 +556,6 @@ pub struct Azl1Writer<W: Write> {
     sink: W,
     object_id: ObjectId,
     wrapped_key: WrappedKey,
-    layout: Layout,
     keys: ObjectKeys,
     context: [u8; CONTEXT_LEN],
     segment_size: usize,
@@ -658,7 +563,7 @@ pub struct Azl1Writer<W: Write> {
     pending: Zeroizing<Vec<u8>>,
     /// The sealed length of every segment written.
     lengths: Vec<u32>,
-    hasher: Blake3Hasher,
+    hasher: blake3::Hasher,
     /// Bytes given to the writer: the file, or its transformed stream.
     plaintext_size: u64,
     /// Bytes handed to the sink.
@@ -679,34 +584,7 @@ impl<W: Write> Azl1Writer<W> {
         drive_key: &DriveKey,
         options: &WriteOptions,
     ) -> Result<Azl1Writer<W>, CryptoError> {
-        Azl1Writer::start(
-            sink,
-            object_id,
-            drive_key,
-            options,
-            &FileHint::default(),
-            None,
-            Layout::Legacy,
-        )
-    }
-
-    /// [`Azl1Writer::new`] for an object in `layout`.
-    pub fn new_in(
-        layout: Layout,
-        sink: W,
-        object_id: ObjectId,
-        drive_key: &DriveKey,
-        options: &WriteOptions,
-    ) -> Result<Azl1Writer<W>, CryptoError> {
-        Azl1Writer::start(
-            sink,
-            object_id,
-            drive_key,
-            options,
-            &FileHint::default(),
-            None,
-            layout,
-        )
+        Azl1Writer::start(sink, object_id, drive_key, options, &FileHint::default(), None)
     }
 
     /// [`Azl1Writer::new`] with what is known of the file; with `transforming`, the writer of
@@ -718,7 +596,6 @@ impl<W: Write> Azl1Writer<W> {
         options: &WriteOptions,
         hint: &FileHint,
         transforming: Option<Transforming>,
-        layout: Layout,
     ) -> Result<Azl1Writer<W>, CryptoError> {
         check_segment_size(options.segment_size)?;
         let file_key = FileKey::generate()?;
@@ -749,13 +626,12 @@ impl<W: Write> Azl1Writer<W> {
             sink,
             object_id,
             wrapped_key,
-            layout,
             keys: ObjectKeys::derive(&file_key, &prefix),
             context,
             segment_size,
             pending: Zeroizing::new(Vec::with_capacity(segment_size)),
             lengths: Vec::new(),
-            hasher: Blake3Hasher::new(),
+            hasher: blake3::Hasher::new(),
             plaintext_size: 0,
             written: 0,
             encoder,
@@ -776,13 +652,15 @@ impl<W: Write> Azl1Writer<W> {
             Encoded::Stored => &self.pending,
             Encoded::Compressed { data, .. } => data,
         };
-        // The codec byte and the data, wiped when dropped; what is sealed is ciphertext.
-        let mut plain = Zeroizing::new(Vec::with_capacity(data.len() + 1));
-        plain.push(encoded.codec().byte());
-        plain.extend_from_slice(data);
-        let segment = self
-            .keys
-            .seal_segment(index, last, &self.context, &plain)
+        // The capacity holds the tag too: the buffer never moves (and never leaves a copy).
+        let mut segment =
+            Zeroizing::new(Vec::with_capacity(data.len() + SEGMENT_OVERHEAD as usize));
+        segment.push(encoded.codec().byte());
+        segment.extend_from_slice(data);
+        // Nonce: the prefix, `index` (32 bits, big endian) and the last-segment flag.
+        self.keys
+            .segments
+            .encrypt_in_place(index, last, &self.context, &mut *segment)
             .map_err(|_| damaged("the cipher refused a segment"))?;
         let sealed_len = u32::try_from(segment.len())
             .map_err(|_| CryptoError::Unsupported(String::from("a segment over 4 GiB")))?;
@@ -808,7 +686,13 @@ impl<W: Write> Azl1Writer<W> {
         let sealed_info = self
             .keys
             .info
-            .seal(&info_nonce, &self.context, &info.to_bytes())
+            .encrypt(
+                XNonce::from_slice(&info_nonce),
+                Payload {
+                    msg: &info.to_bytes(),
+                    aad: &self.context,
+                },
+            )
             .map_err(|_| damaged("the cipher refused the header info"))?;
         if sealed_info.len() != INFO_LEN + TAG_LEN {
             return Err(damaged("the sealed header info has the wrong length"));
@@ -825,7 +709,13 @@ impl<W: Write> Azl1Writer<W> {
             let sealed = self
                 .keys
                 .info
-                .seal(&nonce, &transform_aad(&self.context), &block.to_bytes())
+                .encrypt(
+                    XNonce::from_slice(&nonce),
+                    Payload {
+                        msg: &block.to_bytes(),
+                        aad: &transform_aad(&self.context),
+                    },
+                )
                 .map_err(|_| damaged("the cipher refused the transform block"))?;
             if sealed.len() != TRANSFORM_LEN + TAG_LEN {
                 return Err(damaged("the sealed transform block has the wrong length"));
@@ -833,10 +723,7 @@ impl<W: Write> Azl1Writer<W> {
             header[OFF_TRANSFORM_NONCE..OFF_TRANSFORM_NONCE + NONCE_LEN].copy_from_slice(&nonce);
             header[OFF_TRANSFORM..HEADER_USED_TRANSFORMED].copy_from_slice(&sealed);
         }
-        match self.layout {
-            Layout::Legacy => Ok(header),
-            Layout::Axz => axz_header(&header, &self.wrapped_key),
-        }
+        Ok(header)
     }
 
     /// Seals the last segment (an empty one for an empty file), writes the trailer and its
@@ -858,12 +745,18 @@ impl<W: Write> Azl1Writer<W> {
         let trailer = self
             .keys
             .trailer
-            .seal(&trailer_nonce, &self.context, &table)
+            .encrypt(
+                XNonce::from_slice(&trailer_nonce),
+                Payload {
+                    msg: &table,
+                    aad: &self.context,
+                },
+            )
             .map_err(|_| damaged("the cipher refused the trailer"))?;
         self.sink.write_all(&trailer)?;
         self.sink.write_all(&(trailer.len() as u64).to_le_bytes())?;
         self.sink.flush()?;
-        let stream_hash = self.hasher.snapshot();
+        let stream_hash = *self.hasher.finalize().as_bytes();
         // Version 2: the info names the original file, the block the stream the segments hold.
         let (plaintext_size, blake3, block) = match self.original {
             Some(original) => (
@@ -957,7 +850,7 @@ fn transform_of(
                 original: Original {
                     id: transformed.id,
                     len: file.len() as u64,
-                    blake3: blake3_256(file),
+                    blake3: *blake3::hash(file).as_bytes(),
                 },
                 kind: transform::codec_kind(plan.kind, transformed.id),
                 stream_len: transformed.bytes.len() as u64,
@@ -977,19 +870,10 @@ fn seal_in_memory(
     options: &WriteOptions,
     hint: &FileHint,
     transforming: Option<Transforming>,
-    layout: Layout,
 ) -> Result<(Vec<u8>, ObjectSummary), CryptoError> {
     let mut sink = vec![0u8; HEADER_LEN];
     sink.reserve(stream.len() + stream.len() / 4096 + 1024);
-    let mut writer = Azl1Writer::start(
-        sink,
-        object_id,
-        drive_key,
-        options,
-        hint,
-        transforming,
-        layout,
-    )?;
+    let mut writer = Azl1Writer::start(sink, object_id, drive_key, options, hint, transforming)?;
     writer.write_all(stream)?;
     let Finished {
         mut sink,
@@ -1000,9 +884,7 @@ fn seal_in_memory(
     Ok((sink, summary))
 }
 
-/// A new object of `plaintext` in memory, its file key wrapped with `drive_key`, in
-/// [`Layout::Legacy`]. The drive writes through [`encrypt_in`] with [`DRIVE_LAYOUT`]. This name is
-/// for the tests that pin the old bytes.
+/// A new object of `plaintext` in memory, its file key wrapped with `drive_key`.
 pub fn encrypt(
     plaintext: &[u8],
     object_id: ObjectId,
@@ -1012,32 +894,9 @@ pub fn encrypt(
     encrypt_as(plaintext, object_id, drive_key, options, &FileHint::default())
 }
 
-/// [`encrypt`] in `layout`.
-pub fn encrypt_in(
-    layout: Layout,
-    plaintext: &[u8],
-    object_id: ObjectId,
-    drive_key: &DriveKey,
-    options: &WriteOptions,
-) -> Result<(Vec<u8>, ObjectSummary), CryptoError> {
-    encrypt_as_in(layout, plaintext, object_id, drive_key, options, &FileHint::default())
-}
-
 /// [`encrypt`] with what is known of the file (its name's extension). A JPEG, PDF, Office,
 /// ZIP, PNG or gzip file whose transform pays becomes a version 2 object.
 pub fn encrypt_as(
-    plaintext: &[u8],
-    object_id: ObjectId,
-    drive_key: &DriveKey,
-    options: &WriteOptions,
-    hint: &FileHint,
-) -> Result<(Vec<u8>, ObjectSummary), CryptoError> {
-    encrypt_as_in(Layout::Legacy, plaintext, object_id, drive_key, options, hint)
-}
-
-/// [`encrypt_as`] in `layout`.
-pub fn encrypt_as_in(
-    layout: Layout,
     plaintext: &[u8],
     object_id: ObjectId,
     drive_key: &DriveKey,
@@ -1056,9 +915,8 @@ pub fn encrypt_as_in(
             options,
             &hint,
             Some(transforming),
-            layout,
         ),
-        None => seal_in_memory(plaintext, object_id, drive_key, options, &hint, None, layout),
+        None => seal_in_memory(plaintext, object_id, drive_key, options, &hint, None),
     }
 }
 
@@ -1075,52 +933,11 @@ pub fn encrypt_stream<R: Read + ?Sized, W: Write + Seek>(
     encrypt_stream_as(source, sink, object_id, drive_key, options, &FileHint::default())
 }
 
-/// [`encrypt_stream`] in `layout`.
-pub fn encrypt_stream_in<R: Read + ?Sized, W: Write + Seek>(
-    layout: Layout,
-    source: &mut R,
-    sink: &mut W,
-    object_id: ObjectId,
-    drive_key: &DriveKey,
-    options: &WriteOptions,
-) -> Result<ObjectSummary, CryptoError> {
-    encrypt_stream_as_in(
-        layout,
-        source,
-        sink,
-        object_id,
-        drive_key,
-        options,
-        &FileHint::default(),
-    )
-}
-
 /// [`encrypt_stream`] with what is known of the file. A file whose first bytes name a kind with
 /// a whole-file transform (a JPEG, PDF, Office, ZIP, PNG or gzip file) is read into memory when
 /// it ends within the transforms' 64 MiB, and becomes a version 2 object when its transform
 /// pays; every other file streams with one segment in memory.
 pub fn encrypt_stream_as<R: Read + ?Sized, W: Write + Seek>(
-    source: &mut R,
-    sink: &mut W,
-    object_id: ObjectId,
-    drive_key: &DriveKey,
-    options: &WriteOptions,
-    hint: &FileHint,
-) -> Result<ObjectSummary, CryptoError> {
-    encrypt_stream_as_in(
-        Layout::Legacy,
-        source,
-        sink,
-        object_id,
-        drive_key,
-        options,
-        hint,
-    )
-}
-
-/// [`encrypt_stream_as`] in `layout`.
-pub fn encrypt_stream_as_in<R: Read + ?Sized, W: Write + Seek>(
-    layout: Layout,
     source: &mut R,
     sink: &mut W,
     object_id: ObjectId,
@@ -1167,21 +984,13 @@ pub fn encrypt_stream_as_in<R: Read + ?Sized, W: Write + Seek>(
                 options,
                 &hint,
                 Some(transforming),
-                layout,
             )?;
             writer.write_all(&transformed.bytes)?;
             writer.finish()?
         }
         None => {
-            let mut writer = Azl1Writer::start(
-                &mut *sink,
-                object_id,
-                drive_key,
-                options,
-                &hint,
-                None,
-                layout,
-            )?;
+            let mut writer =
+                Azl1Writer::start(&mut *sink, object_id, drive_key, options, &hint, None)?;
             writer.write_all(&head)?;
             io::copy(source, &mut writer)?;
             writer.finish()?
@@ -1245,8 +1054,6 @@ pub struct PublicHeader {
     pub wrapped_key: WrappedKey,
     /// The format version: [`VERSION`], or [`VERSION_TRANSFORMED`] for a transformed file.
     pub version: u16,
-    /// How the header lies in the object.
-    pub layout: Layout,
     context: [u8; CONTEXT_LEN],
     prefix: [u8; PREFIX_LEN],
     commitment: [u8; COMMITMENT_LEN],
@@ -1265,45 +1072,13 @@ impl PublicHeader {
         self.prefix
     }
 
-    /// The header in the first [`HEADER_LEN`] bytes of `bytes`: the AZX header and then the
-    /// fields ([`Layout::Axz`]), or the fields from byte 0 ([`Layout::Legacy`]). The magic,
-    /// version, length and segment size are checked, the unused bytes are zero.
+    /// The header in the first [`HEADER_LEN`] bytes of `bytes`: its magic, version, length and
+    /// segment size checked, its unused bytes zero.
     #[deny(clippy::indexing_slicing)]
     pub fn parse(bytes: &[u8]) -> Result<PublicHeader, CryptoError> {
         let Some(bytes) = bytes.get(..HEADER_LEN) else {
             return Err(damaged("the object is shorter than an AZL1 header"));
         };
-        if bytes.starts_with(&azul_crypto::header::MAGIC) {
-            return PublicHeader::parse_axz(bytes);
-        }
-        PublicHeader::parse_fields(bytes, Layout::Legacy)
-    }
-
-    /// An object that starts with the AZX header: its kind, suite and format version checked
-    /// first, then the fields behind it, then that the two agree on the version and the key.
-    #[deny(clippy::indexing_slicing)]
-    fn parse_axz(bytes: &[u8]) -> Result<PublicHeader, CryptoError> {
-        let azx = AzxHeader::from_bytes(bytes)
-            .map_err(|e| damaged(format!("the AZX header of the object: {e}")))?;
-        azx.accepted(
-            AzxKind::File,
-            VERSION_TRANSFORMED as u8,
-            &[SUITE_STRONG_1024],
-        )
-        .map_err(|e| CryptoError::Unsupported(format!("the AZX header of the object: {e}")))?;
-        let header = PublicHeader::parse_fields(field(bytes, AZX_LEN..)?, Layout::Axz)?;
-        if u16::from(azx.fmt_ver) != header.version {
-            return Err(damaged("the AZX header names another format version than the fields"));
-        }
-        if azx.key_id.0 != header.wrapped_key.key_id.0 {
-            return Err(damaged("the AZX header names another key than the wrapped file key"));
-        }
-        Ok(header)
-    }
-
-    /// The fields, which are `bytes` (as many as the layout leaves of the header's 4096).
-    #[deny(clippy::indexing_slicing)]
-    fn parse_fields(bytes: &[u8], layout: Layout) -> Result<PublicHeader, CryptoError> {
         if !bytes.starts_with(&MAGIC) {
             return Err(damaged("not an AZL1 object"));
         }
@@ -1348,7 +1123,6 @@ impl PublicHeader {
             object_id: ObjectId(array_at::<OBJECT_ID_LEN>(bytes, OFF_OBJECT_ID)?),
             wrapped_key,
             version,
-            layout,
             sealed_transform,
             context: array_at::<CONTEXT_LEN>(bytes, 0)?,
             prefix: array_at::<PREFIX_LEN>(bytes, OFF_PREFIX)?,
@@ -1371,13 +1145,19 @@ impl PublicHeader {
         }
         // The key commitment first (constant time): nothing is decrypted under a key the
         // object does not commit to.
-        if !ct_eq(&commitment_of(file_key), &self.commitment) {
+        if commitment_of(file_key) != self.commitment {
             return Err(CryptoError::KeyMismatch);
         }
         let keys = ObjectKeys::derive(file_key, &self.prefix);
         let info = keys
             .info
-            .open(&self.info_nonce, &self.context, &self.sealed_info)
+            .decrypt(
+                XNonce::from_slice(&self.info_nonce),
+                Payload {
+                    msg: &self.sealed_info,
+                    aad: &self.context,
+                },
+            )
             .map_err(|_| damaged("the header does not authenticate"))?;
         let mut info = Info::parse(&info)?;
         let block = match &self.sealed_transform {
@@ -1385,7 +1165,13 @@ impl PublicHeader {
             Some((nonce, sealed)) => {
                 let plain = keys
                     .info
-                    .open(nonce, &transform_aad(&self.context), sealed)
+                    .decrypt(
+                        XNonce::from_slice(nonce),
+                        Payload {
+                            msg: sealed,
+                            aad: &transform_aad(&self.context),
+                        },
+                    )
                     .map_err(|_| damaged("the transform block does not authenticate"))?;
                 let block = TransformBlock::parse(&plain, info.plaintext_size)?;
                 info.stream_len = block.transformed_len;
@@ -1415,7 +1201,13 @@ impl PublicHeader {
         }
         let table = keys
             .trailer
-            .open(&self.trailer_nonce, &self.context, field(tail, ..trailer)?)
+            .decrypt(
+                XNonce::from_slice(&self.trailer_nonce),
+                Payload {
+                    msg: field(tail, ..trailer)?,
+                    aad: &self.context,
+                },
+            )
             .map_err(|_| damaged("the trailer does not authenticate"))?;
         let segment_size = u64::from(self.segment_size);
         let mut offsets = Vec::with_capacity(table.len() / TRAILER_ENTRY + 1);
@@ -1597,7 +1389,7 @@ impl OpenObject {
         sealed: &[u8],
         first: u64,
         last: u64,
-        mut hasher: Option<&mut Blake3Hasher>,
+        mut hasher: Option<&mut blake3::Hasher>,
         mut each: impl FnMut(u64, &[u8]),
     ) -> Result<(), CryptoError> {
         let base = self.offsets[first as usize];
@@ -1676,7 +1468,7 @@ impl OpenObject {
             )));
         }
         let mut stream = Zeroizing::new(Vec::with_capacity(reserve(self.info.stream_len)));
-        let mut hasher = Blake3Hasher::new();
+        let mut hasher = blake3::Hasher::new();
         self.decrypt_segments(
             body,
             0,
@@ -1685,12 +1477,12 @@ impl OpenObject {
             |_, plain| stream.extend_from_slice(plain),
         )?;
         let Some(block) = self.transform else {
-            if !ct_eq(&hasher.snapshot(), &self.info.blake3) {
+            if hasher.finalize() != self.info.blake3 {
                 return Err(damaged("the plaintext does not match its hash"));
             }
             return Ok(std::mem::take(&mut *stream));
         };
-        if !ct_eq(&hasher.snapshot(), &block.blake3) {
+        if hasher.finalize() != block.blake3 {
             return Err(damaged("the transformed stream does not match its hash"));
         }
         let limits = Limits {
@@ -1712,7 +1504,7 @@ impl OpenObject {
             )?;
         }
         if out.len() as u64 != self.info.plaintext_size
-            || !ct_eq(&blake3_256(&out), &self.info.blake3)
+            || blake3::hash(&out) != self.info.blake3
         {
             out.zeroize();
             return Err(damaged("the decoded file does not match its hash"));
@@ -1729,7 +1521,7 @@ impl OpenObject {
             next: 0,
             current: Zeroizing::new(Vec::new()),
             at: 0,
-            hasher: Blake3Hasher::new(),
+            hasher: blake3::Hasher::new(),
             checked: false,
         }
     }
@@ -1747,9 +1539,10 @@ fn open_sealed_segment(
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let position =
         u32::try_from(index).map_err(|_| damaged("a segment index past the STREAM's counter"))?;
+    let mut buffer = Zeroizing::new(sealed);
     // Nonce: the prefix, `position` (32 bits, big endian) and the last-segment flag.
-    let mut buffer = keys
-        .open_segment(position, last, context, &sealed)
+    keys.segments
+        .decrypt_in_place(position, last, context, &mut *buffer)
         .map_err(|_| {
             damaged(format!(
                 "segment {index} does not authenticate (changed, moved or cut off)"
@@ -1981,7 +1774,7 @@ pub struct Azl1Reader<S: ObjectSource> {
     current: Zeroizing<Vec<u8>>,
     /// How much of `current` was handed out.
     at: usize,
-    hasher: Blake3Hasher,
+    hasher: blake3::Hasher,
     checked: bool,
 }
 
@@ -2024,7 +1817,7 @@ where
             if self.next == self.object.info.segment_count {
                 if !self.checked {
                     self.checked = true;
-                    if !ct_eq(&self.hasher.snapshot(), &self.object.info.blake3) {
+                    if self.hasher.finalize() != self.object.info.blake3 {
                         return Err(damaged("the plaintext does not match its hash").into());
                     }
                 }
@@ -2213,10 +2006,3 @@ mod hostile_headers {
         assert_eq!(reserve(RESERVE_CAP as u64 + 1), RESERVE_CAP);
     }
 }
-
-#[cfg(test)]
-#[path = "azl1_axz_test.rs"]
-mod azl1_axz_test;
-#[cfg(test)]
-#[path = "azl1_legacy_vector_test.rs"]
-mod azl1_legacy_vector_test;

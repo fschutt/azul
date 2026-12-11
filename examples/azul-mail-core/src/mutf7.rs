@@ -106,9 +106,10 @@ fn decode_run(run: &str) -> Option<String> {
     if nbits >= 6 || bits != 0 || bytes.is_empty() || bytes.len() % 2 != 0 {
         return None;
     }
-    // The length is even (checked above), so no byte is left out of the pairs.
-    let (pairs, _) = bytes.as_chunks::<2>();
-    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_be_bytes(*pair)).collect();
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect();
     String::from_utf16(&units).ok()
 }
 

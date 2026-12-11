@@ -23,7 +23,7 @@ use std::{
 use azul::{prelude::*, task::TerminateTimer, time::SystemTimeDiff};
 use azul_appkit::{
     args::AppArgs,
-    l10n::{t_text},
+    l10n::{begin_layout, t_text},
     ui as kit,
 };
 
@@ -76,6 +76,7 @@ fn with_recorder(app: &mut RefAny, f: &mut dyn FnMut(&mut RecorderApp)) -> bool 
 }
 
 extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    begin_layout(&info);
     recorder_ui::hud(&Host { app: data, with: with_recorder }, &info)
 }
 
@@ -159,7 +160,7 @@ pub fn run() {
     };
     let kit_ref = kit::create_kit(crate::SPEC, crate::ABOUT, &crate::SHORTCUTS, &[], args);
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config);
     let data_root: PathBuf = {
         let mut k = kit_ref.clone();
         k.downcast_ref::<kit::Kit>().map(|k| k.data_root.clone()).unwrap_or_default()

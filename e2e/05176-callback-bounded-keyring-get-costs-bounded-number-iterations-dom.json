@@ -1,0 +1,57 @@
+{
+  "_source_hash": "8939903c2092a58d",
+  "_source": "[callback/bounded] call CallbackInfo::keyring_get from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "keyring_get_callback_bounded_work_static_box_8939903c",
+  "description": "Call CallbackInfo::keyring_get from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 50px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "keyring_get",
+      "key": "api_token"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "keyring_get"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

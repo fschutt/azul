@@ -52,7 +52,7 @@ fn a_removal_is_said_with_the_device_and_the_drive() {
 fn az_k4_the_removal_does_not_say_the_device_can_no_longer_open_the_drive() {
     use azul_appkit::l10n::{keep, set_locale, t_text, Text};
 
-    let _words = keep(&crate::l10n::sources());
+    keep(&crate::l10n::sources());
     for (locale, keeps, new_keys, old_claim) in [
         (
             "en-US",
@@ -67,7 +67,7 @@ fn az_k4_the_removal_does_not_say_the_device_can_no_longer_open_the_drive() {
             "nicht mehr öffnen",
         ),
     ] {
-        let _language = set_locale(locale);
+        set_locale(locale);
         let said = t_text(&Text::from(crate::devices::removed_text(
             "Work", "pickup-2",
         )));
@@ -85,5 +85,5 @@ fn az_k4_the_removal_does_not_say_the_device_can_no_longer_open_the_drive() {
             "{locale}: it no longer claims the lock-out: {said}"
         );
     }
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

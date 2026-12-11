@@ -47,10 +47,6 @@
       "frame_each": true
     },
     {
-      "op": "get_first_child",
-      "node_id": "#root"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "type": "object"

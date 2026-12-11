@@ -931,11 +931,6 @@ pub struct TransientWindowManager {
     /// The overlay the USER closed last (an outside press, Escape, its close box): where the focus
     /// that is still inside it, hidden now, is owed back to the opener from.
     dismissed_overlay: Option<NodeId>,
-    /// The last frame of each surface, for a shell that has no screen to capture. They are in the
-    /// order the app opened the windows ([`Self::set_surface_pictures`]).
-    surface_pictures: Vec<crate::transient_surface::SurfacePicture>,
-    /// The last [`Self::set_surface_pictures`] was offered more than it keeps. It said so.
-    surface_pictures_cut: bool,
 }
 
 /// What changed between two parent layouts, so the backend knows which
@@ -1017,8 +1012,6 @@ impl TransientWindowManager {
             laid_out_overlays: alloc::collections::BTreeMap::new(),
             pending_overlay_focus: Vec::new(),
             dismissed_overlay: None,
-            surface_pictures: Vec::new(),
-            surface_pictures_cut: false,
         }
     }
 
@@ -1054,40 +1047,6 @@ impl TransientWindowManager {
     #[must_use]
     pub fn open_windows(&self) -> &[OpenTransientWindow] {
         &self.open
-    }
-
-    /// The shell gives the pixels each open surface showed in its last frame
-    /// ([`crate::transient_surface`]), in the order the app opened the windows. A screenshot of this
-    /// window paints them over the page. They replace the ones given before. A window keeps the first
-    /// [`crate::transient_surface::MAX_SURFACE_PICTURES`] of them and says so once.
-    pub fn set_surface_pictures(
-        &mut self,
-        mut pictures: Vec<crate::transient_surface::SurfacePicture>,
-    ) {
-        use crate::transient_surface::{say_surfaces_were_cut, MAX_SURFACE_PICTURES};
-        let cut = pictures.len() > MAX_SURFACE_PICTURES;
-        if cut && !self.surface_pictures_cut {
-            say_surfaces_were_cut(MAX_SURFACE_PICTURES, pictures.len());
-        }
-        self.surface_pictures_cut = cut;
-        pictures.truncate(MAX_SURFACE_PICTURES);
-        self.surface_pictures = pictures;
-    }
-
-    /// What the shell gave last ([`Self::set_surface_pictures`]).
-    #[must_use]
-    pub fn surface_pictures(&self) -> &[crate::transient_surface::SurfacePicture] {
-        &self.surface_pictures
-    }
-
-    /// The pictures of the surfaces that are still open. A window that closed since the shell gave its
-    /// picture is not in a screenshot.
-    pub fn shown_surface_pictures(
-        &self,
-    ) -> impl Iterator<Item = &crate::transient_surface::SurfacePicture> + '_ {
-        self.surface_pictures
-            .iter()
-            .filter(|picture| self.open.iter().any(|w| w.content_dom == picture.owner))
     }
 
     /// The open window whose content is laid out under `dom`, if any.

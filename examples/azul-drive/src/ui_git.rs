@@ -49,7 +49,7 @@ use crate::{
         self, chip_text, filter_branches, AheadBehind, Branch, Changes, Head, Limits, RepoInfo,
         Stamp, SwitchPlan, Unknown,
     },
-    hot_row, look, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
+    look, palette, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
     DriveState,
 };
 
@@ -428,7 +428,7 @@ fn heard_an_edit(wake: &azcloud_kit::sync::watcher::Wake) -> bool {
 // ==== The chip ====
 
 /// The chip's words: the branch (cut when long), the commit of a detached HEAD, the dot for
-/// uncommitted changes. The counts against the upstream are drawn after them ([`chip_counts`]).
+/// uncommitted changes, the counts against the upstream.
 fn chip_label(s: &DriveState) -> String {
     let Some(info) = s.git.info() else {
         return t("azdrive-git-chip-unreadable");
@@ -446,23 +446,16 @@ fn chip_label(s: &DriveState) -> String {
     if chip.dirty {
         label.push_str(" \u{2022}");
     }
+    if !chip.counts.is_empty() {
+        label.push_str("  ");
+        label.push_str(&chip.counts);
+    }
     label
-}
-
-/// The counts against the upstream that the chip draws after its words ("up 2, down 1"), or
-/// `None` where nothing is apart. The arrows are icons of the icon font: U+2191 and U+2193 are in
-/// no face an app bundles, and a text that holds one makes the layout wait for the system's fonts.
-fn chip_counts(info: &RepoInfo) -> Option<Dom> {
-    let counts = chip_text(info).counts;
-    (!counts.is_empty()).then(|| {
-        Dom::create_key_hint(AzString::from(counts)).with_css("margin-left: 8px; flex-shrink: 0;")
-    })
 }
 
 /// The chip's tooltip: what it says, in sentences, and what a click does.
 fn chip_tooltip(s: &DriveState) -> String {
-    // In words: the tooltip is read aloud and set in a text, and U+2318 is in no face an app bundles.
-    let keys = if cfg!(target_os = "macos") { "Cmd+B" } else { "Ctrl+B" };
+    let keys = if cfg!(target_os = "macos") { "\u{2318}B" } else { "Ctrl+B" };
     let info = match &s.git.repo {
         Some(Ok(info)) => info,
         Some(Err(why)) => {
@@ -535,14 +528,11 @@ pub(crate) fn chip(s: &DriveState, app: &RefAny, anchor: TransientAnchor) -> Opt
     } else {
         button = button.with_disabled(AzString::from(chip_tooltip(s)));
     }
-    let mut chip = button
+    let chip = button
         .dom()
         .with_id(CHIP_ID)
         .with_attribute(AttributeType::Title(AzString::from(chip_tooltip(s))))
         .with_accessibility_name(AzString::from(chip_tooltip(s)));
-    if let Some(counts) = s.git.info().and_then(chip_counts) {
-        chip.add_child(counts);
-    }
     if !switchable {
         return Some(chip);
     }
@@ -662,8 +652,7 @@ fn switcher_content(s: &DriveState, app: &RefAny) -> Dom {
     panel.add_child(
         Dom::create_div()
             .with_css(look::PALETTE_FOOT)
-            // The keys of the switcher: the arrows and the return key are icons of the icon font.
-            .with_child(Dom::create_key_hint(AzString::from(t("azdrive-git-switcher-keys")))),
+            .with_child(Dom::create_span_with_text(label("azdrive-git-switcher-keys"))),
     );
     panel
 }
@@ -783,7 +772,7 @@ extern "C" fn on_filter_key(
             everywhere(with_state(&mut data, &mut info, |_info, _app, s| {
                 let count = shown_branches(s).len();
                 let switcher = &mut s.git.switcher;
-                switcher.hot = hot_row::step(switcher.hot, delta, count);
+                switcher.hot = palette::step(switcher.hot, delta, count);
             }))
         }
         Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {
@@ -1091,7 +1080,3 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
         }
     }))
 }
-
-#[cfg(test)]
-#[path = "ui_git_counts_test.rs"]
-mod counts_test;

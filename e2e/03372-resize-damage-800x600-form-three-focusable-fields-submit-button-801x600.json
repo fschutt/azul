@@ -1,0 +1,81 @@
+{
+  "_source_hash": "015a5984e7276b0f",
+  "_source": "[resize/damage] window starts at 800x600 with a form with three focusable fields and a submit button and is resized to 801x600 (grow the width by a single pixel) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
+  "name": "resize_one_pixel_grow_bounded_patch_form_015a5984",
+  "description": "Start at 800x600 with a form of three focusable fields and a submit button, resize to 801x600, assert the resize spent at least one layout pass and one DOM regeneration, and that the repaint is a bounded patch rather than a whole-window redraw.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<form id=\"form\">",
+        "  <input id=\"f1\" class=\"field\" type=\"text\" />",
+        "  <input id=\"f2\" class=\"field\" type=\"text\" />",
+        "  <input id=\"f3\" class=\"field\" type=\"text\" />",
+        "  <button id=\"submit\" class=\"btn\" type=\"submit\">Submit</button>",
+        "</form>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#form { display: flex; flex-direction: column; width: 400px; padding: 10px; background: #eeeeee; }",
+        ".field { width: 200px; height: 30px; margin-bottom: 8px; background: #ffffff; border: 1px solid #333333; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".btn { width: 100px; height: 32px; background: #3366cc; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 801,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 801
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

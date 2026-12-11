@@ -1,0 +1,174 @@
+{
+  "_source_hash": "c5ca115c3643b3df",
+  "_source": "[leak/hover_histories-control] snapshot the resource counters on an empty window, then sweep the pointer across a 10x10 grid of coloured boxes and, WITHOUT unmounting it, assert the count of hover hit-test histories is STRICTLY GREATER than that snapshot — the positive control for the whole hover_histories family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "hover_histories_grow_after_pointer_sweep_grid_control_c5ca115c",
+  "description": "Snapshot resource counters on an empty window, mount a 10x10 grid of coloured boxes, sweep the pointer across it without unmounting, and check that hover hit-test history has accumulated (the positive control for the hover_histories family).",
+  "pending": "no op reads the hover hit-test history count and assert_resource_counts has no hover_histories counter; the closest honest check is has_sufficient_history_for_gestures after the sweep",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "base"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"grid\">",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div></div>",
+        "<div class=\"row\"><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "<div class=\"row\"><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div></div>",
+        "<div class=\"row\"><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div></div>",
+        "<div class=\"row\"><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div></div>",
+        "<div class=\"row\"><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div></div>",
+        "<div class=\"row\"><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div></div>",
+        "<div class=\"row\"><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#grid { width: 300px; }",
+        ".row { display: flex; flex-direction: row; height: 30px; }",
+        ".b { width: 30px; height: 30px; flex-shrink: 0; }",
+        ".b:hover { opacity: 0.5; }",
+        ".c0 { background: red; }",
+        ".c1 { background: green; }",
+        ".c2 { background: blue; }",
+        ".c3 { background: orange; }",
+        ".c4 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 15,
+      "y": 15
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 45,
+      "y": 45
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 75,
+      "y": 75
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 105,
+      "y": 105
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 135,
+      "y": 135
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 165,
+      "y": 165
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 195
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 225,
+      "y": 225
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 255,
+      "y": 255
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 285,
+      "y": 285
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 285,
+      "y": 15
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 255,
+      "y": 45
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "has_sufficient_history_for_gestures"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    }
+  ]
+}

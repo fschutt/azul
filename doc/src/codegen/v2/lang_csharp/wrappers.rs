@@ -649,18 +649,6 @@ fn emit_wrapper_storage(
         if has_delete { "__store" } else { "_inner" }
     ));
     builder.blank();
-    if !has_delete {
-        // A plain struct (`ChartPoint`, `ColorU`) crosses into a method as its raw value, and its
-        // builders return this class: the conversion lets the class stand where the raw value goes.
-        builder.line(
-            "/// <summary>The raw value, where a method takes the plain struct.</summary>",
-        );
-        builder.line(&format!(
-            "public static implicit operator {}({} wrapper) => wrapper.Raw;",
-            ffi_name, class_name
-        ));
-        builder.blank();
-    }
 }
 
 fn emit_wrapper_class(
@@ -863,7 +851,6 @@ fn emit_wrapper_class(
         } else {
             emit_cs_vec_primitive_array(builder, s, elem);
         }
-        emit_cs_vec_from_list(builder, s, elem, ir, config);
     }
 
     // IDisposable boilerplate (only for owning types) + __Consume/__Borrow.
@@ -1274,159 +1261,6 @@ fn emit_cs_vec_primitive_array(builder: &mut CodeBuilder, _s: &StructDef, elem_r
     builder.line("}");
     builder.blank();
     let _ = copy_arr_ty;
-}
-
-/// The C-ABI symbol of the `copy_from_ptr` export of Vec class `class`, if it has one.
-fn vec_copy_from_ptr_symbol(class: &str, ir: &CodegenIR) -> Option<String> {
-    ir.functions
-        .iter()
-        .find(|f| {
-            f.class_name == class
-                && f.method_name
-                    .chars()
-                    .filter(|c| *c != '_')
-                    .collect::<String>()
-                    .eq_ignore_ascii_case("copyfromptr")
-        })
-        .map(managed_c_symbol)
-}
-
-/// `FromList(params T[] items)`: a Vec built from native items. The items are copied into one
-/// native buffer and `copyFromPtr` clones them, so the caller keeps its own items.
-///
-/// Items are `string`s, the C# number of a primitive, or an owning wrapper class. Any other
-/// element has no list constructor.
-fn emit_cs_vec_from_list(
-    builder: &mut CodeBuilder,
-    s: &StructDef,
-    elem: &str,
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-) {
-    let Some(copy) = vec_copy_from_ptr_symbol(&s.name, ir) else {
-        return;
-    };
-    let class = sanitize_class_name(&s.name);
-    let ffi_elem = format!("Az{}", elem);
-    let is_string = ir
-        .find_struct(elem)
-        .is_some_and(|e| matches!(e.category, TypeCategory::String));
-    let marshal = "global::System.Runtime.InteropServices.Marshal";
-    let prim = match elem.trim() {
-        "u8" | "i8" | "bool" => Some("byte"),
-        "u16" | "i16" => Some("short"),
-        "u32" | "i32" => Some("int"),
-        "u64" | "i64" | "usize" | "isize" => Some("long"),
-        "f32" => Some("float"),
-        "f64" => Some("double"),
-        _ => None,
-    };
-    if let Some(cs) = prim {
-        builder.line(&format!(
-            "/// <summary>A `{}` of the items (one copy into native memory, then `copyFromPtr`).</summary>",
-            s.name
-        ));
-        builder.line(&format!("public static {} FromList(params {}[] items)", class, cs));
-        builder.line("{");
-        builder.indent();
-        builder.line("var __n = items.Length;");
-        builder.line(&format!(
-            "var __buf = {marshal}.AllocHGlobal(global::System.Math.Max(1, __n * {marshal}.SizeOf<{cs}>()));"
-        ));
-        builder.line("try");
-        builder.line("{");
-        builder.indent();
-        builder.line(&format!("{marshal}.Copy(items, 0, __buf, __n);"));
-        builder.line(&format!("var __raw = NativeMethods.{copy}(__buf, (UIntPtr)__n);"));
-        builder.line(&format!("return new {class}(__raw);"));
-        builder.dedent();
-        builder.line("}");
-        builder.line(&format!("finally {{ {marshal}.FreeHGlobal(__buf); }}"));
-        builder.dedent();
-        builder.line("}");
-        builder.blank();
-    } else if is_string {
-        builder.line(&format!(
-            "/// <summary>A `{}` of the strings (they are copied into native memory, then `copyFromPtr` clones them).</summary>",
-            s.name
-        ));
-        builder.line(&format!("public static {} FromList(params string[] items)", class));
-        builder.line("{");
-        builder.indent();
-        builder.line("var __n = items.Length;");
-        builder.line(&format!("var __sz = {marshal}.SizeOf<AzString>();"));
-        builder.line(&format!(
-            "var __buf = {marshal}.AllocHGlobal(global::System.Math.Max(1, __n * __sz));"
-        ));
-        builder.line("var __made = new AzString[__n];");
-        builder.line("var __done = 0;");
-        builder.line("try");
-        builder.line("{");
-        builder.indent();
-        builder.line("for (; __done < __n; __done++)");
-        builder.line("{");
-        builder.indent();
-        builder.line("var __bytes = global::System.Text.Encoding.UTF8.GetBytes(items[__done]);");
-        builder.line(&format!(
-            "var __p = {marshal}.AllocHGlobal(global::System.Math.Max(1, __bytes.Length));"
-        ));
-        builder.line(&format!("{marshal}.Copy(__bytes, 0, __p, __bytes.Length);"));
-        builder.line("__made[__done] = NativeMethods.AzString_fromUtf8(__p, (UIntPtr)__bytes.Length);");
-        builder.line(&format!("{marshal}.FreeHGlobal(__p);"));
-        builder.line(&format!(
-            "{marshal}.StructureToPtr(__made[__done], global::System.IntPtr.Add(__buf, __done * __sz), false);"
-        ));
-        builder.dedent();
-        builder.line("}");
-        builder.line(&format!("var __raw = NativeMethods.{copy}(__buf, (UIntPtr)__n);"));
-        builder.line(&format!("return new {class}(__raw);"));
-        builder.dedent();
-        builder.line("}");
-        builder.line("finally");
-        builder.line("{");
-        builder.indent();
-        builder.line(
-            "for (var __i = 0; __i < __done; __i++) __AzDerive.Consume(__made[__i], NativeMethods.AzString_delete);",
-        );
-        builder.line(&format!("{marshal}.FreeHGlobal(__buf);"));
-        builder.dedent();
-        builder.line("}");
-        builder.dedent();
-        builder.line("}");
-        builder.blank();
-    } else if ir.find_struct(elem).is_some_and(|e| should_emit_wrapper(e, ir, config)) {
-        // an owning class, or a plain struct whose class only hosts its builders: both have `Raw`
-        let item = sanitize_class_name(elem);
-        builder.line(&format!(
-            "/// <summary>A `{}` of clones of the items (the caller keeps its own).</summary>",
-            s.name
-        ));
-        builder.line(&format!("public static {} FromList(params {}[] items)", class, item));
-        builder.line("{");
-        builder.indent();
-        builder.line("var __n = items.Length;");
-        builder.line(&format!("var __sz = {marshal}.SizeOf<{ffi_elem}>();"));
-        builder.line(&format!(
-            "var __buf = {marshal}.AllocHGlobal(global::System.Math.Max(1, __n * __sz));"
-        ));
-        builder.line("try");
-        builder.line("{");
-        builder.indent();
-        builder.line("for (var __i = 0; __i < __n; __i++)");
-        builder.indent();
-        builder.line(&format!(
-            "{marshal}.StructureToPtr(items[__i].Raw, global::System.IntPtr.Add(__buf, __i * __sz), false);"
-        ));
-        builder.dedent();
-        builder.line(&format!("var __raw = NativeMethods.{copy}(__buf, (UIntPtr)__n);"));
-        builder.line(&format!("return new {class}(__raw);"));
-        builder.dedent();
-        builder.line("}");
-        builder.line(&format!("finally {{ {marshal}.FreeHGlobal(__buf); }}"));
-        builder.dedent();
-        builder.line("}");
-        builder.blank();
-    }
 }
 
 fn emit_cs_vec_enumerator(

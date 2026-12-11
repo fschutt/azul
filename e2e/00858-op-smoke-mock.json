@@ -1,0 +1,64 @@
+{
+  "_source_hash": "d8dc935924660f5d",
+  "_source": "[op/smoke] drive the mock debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "mock_op_accepted_mounted_dom_d8dc9359",
+  "description": "Drive the mock debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mock",
+      "set": {}
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "assert_no_unmocked_requests"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    }
+  ]
+}

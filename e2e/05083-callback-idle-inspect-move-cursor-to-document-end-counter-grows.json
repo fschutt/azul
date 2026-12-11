@@ -18,7 +18,6 @@
         "</div>"
       ],
       "css": [
-        "body { margin: 0; }",
         "#root { width: 400px; height: 300px; background: white; }",
         "#editor { width: 200px; height: 40px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
       ]
@@ -58,20 +57,13 @@
     {
       "op": "inspect_move_cursor_to_document_end",
       "target": "#editor",
-      "repeat": 19,
+      "repeat": 20,
       "frame_each": true
-    },
-    {
-      "op": "inspect_move_cursor_to_document_end",
-      "target": "#editor"
     },
     {
       "op": "assert_response",
       "path": "method",
       "equals": "inspect_move_cursor_to_document_end"
-    },
-    {
-      "op": "wait_frame"
     },
     {
       "op": "assert_damage",

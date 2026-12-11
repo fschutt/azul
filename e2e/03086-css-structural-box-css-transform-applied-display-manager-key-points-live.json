@@ -1,0 +1,66 @@
+{
+  "_source_hash": "66a56c4ff079c9fe",
+  "_source": "[css/structural] mount a box with a CSS transform applied and change its display from block to none via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "display_none_transformed_box_manager_invariants_66a56c4f",
+  "description": "Mount a box with a CSS transform, set its display from block to none via set_node_css_override, and assert every manager key still points at a live node afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"box\">box</div>",
+        "  <div id=\"sibling\">sibling</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { display: block; width: 100px; height: 60px; background: red; transform: translate(20px, 10px) rotate(10deg); font-family: \"Azul Mock Mono\"; }",
+        "#sibling { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_css",
+      "selector": "#box",
+      "property": "display",
+      "expected": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

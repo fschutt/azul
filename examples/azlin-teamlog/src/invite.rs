@@ -14,7 +14,7 @@
 
 use azlin_seams::{hash32, DeviceId, Hash32, MemberId, Stamp};
 
-use crate::admit::{check_keys, Invalid, Refusal};
+use crate::admit::{Invalid, Refusal};
 use crate::devices::PublicKeys;
 use crate::members::MemberState;
 use crate::ops::InviteSecret;
@@ -99,7 +99,15 @@ pub(crate) fn check_join(
         return Err(Refusal::Invalid(Invalid::Limit("devices")));
     }
     for keys in [args.member_keys, args.device_keys] {
-        check_keys(keys)?;
+        if keys
+            .pq
+            .as_ref()
+            .is_some_and(|pq| pq.len() > PublicKeys::PQ_MAX_LEN)
+        {
+            return Err(Refusal::Invalid(Invalid::Args(
+                "a post-quantum key is too long",
+            )));
+        }
     }
     Ok(vec![confirmer])
 }

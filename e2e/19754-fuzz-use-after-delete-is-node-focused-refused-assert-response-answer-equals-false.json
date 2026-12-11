@@ -82,14 +82,14 @@
       "may_refuse": true
     },
     {
-      "op": "assert_response",
-      "path": "result",
-      "equals": false
-    },
-    {
       "op": "assert_node_count",
       "selector": "#t",
       "expected": 0
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
     },
     {
       "op": "wait_frame"

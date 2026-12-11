@@ -1,0 +1,125 @@
+{
+  "_source_hash": "34e92310fccac4c8",
+  "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then copy the selection to the clipboard, and assert no manager key points at a dead node at any checkpoint",
+  "name": "select_all_copy_manager_invariants_paragraph_34e92310",
+  "description": "Click into a text node to give it focus, select the whole paragraph with ctrl+a, copy it to the clipboard, and assert after each step that no manager key points at a dead node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <p id=\"para\" contenteditable=\"true\">Hello azul selection world</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 300px; height: 40px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.focused_node",
+      "type": "object"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "selection"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_clipboard_content"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "contains": "Hello azul selection world"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#para"
+    }
+  ]
+}

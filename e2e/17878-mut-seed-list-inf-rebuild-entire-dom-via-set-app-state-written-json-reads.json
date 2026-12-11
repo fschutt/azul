@@ -2,7 +2,7 @@
   "_source_hash": "32fe64e1b90bef71",
   "_source": "[mut/seed/list] with a vertically scrollable list of 40 rows mounted, run a wheel scroll (with delta_y = -inf) of its scroll container, then rebuild the entire DOM via set_app_state; HOSTILE VALUE: the wheel delta_y, which the original line left at an ordinary value, is -inf (written as the JSON string \"-inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "wheel_hostile_neg_inf_then_rebuild_survives_list_40_rows_32fe64e1",
-  "description": "Mount a vertically scrollable list of 40 rows, wheel-scroll its container with delta_y = -inf, rebuild the whole DOM via set_app_state, then assert the window still renders, settles, keeps manager invariants and accepts a mouse_move. [known failure 2026-12-09, E151: an infinite wheel delta leaves a glide that is still moving 2 s later (scroll-y 997.5, then 999.8 within 116 ms), so frame N+1 differs from frame N with no input]",
+  "description": "Mount a vertically scrollable list of 40 rows, wheel-scroll its container with delta_y = -inf, rebuild the whole DOM via set_app_state, then assert the window still renders, settles, keeps manager invariants and accepts a mouse_move.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -166,6 +166,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "expect": "fail"
+  ]
 }

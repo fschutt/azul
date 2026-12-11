@@ -1,0 +1,152 @@
+{
+  "_source_hash": "5cdaedfb39ff8d3a",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then long-press a node and open a context menu for it with open_menu_for_node, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_switch_longpress_menu_fixpoint_tabbed_panels_5cdaedfb",
+  "description": "Switch a tab so a whole subtree is replaced, re-run hover and click against the replacement subtree, long-press a node and open a context menu with open_menu_for_node; every stage is entered in order and everything reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "  <div id=\"panel-a\"><div class=\"btn\" id=\"btn-a\" tabindex=\"0\">Alpha</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 60px; height: 40px; background: gray; }",
+        "#panel-a, #panel-b { width: 400px; height: 200px; }",
+        "#panel-a { background: #dde; }",
+        "#panel-b { background: #ded; }",
+        ".btn { width: 120px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }",
+        ".btn:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 300,
+      "y": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\">A</div><div class=\"tab\" id=\"tab-b\">B</div></div>",
+        "  <div id=\"panel-b\"><div class=\"btn\" id=\"btn-b\" tabindex=\"0\">Beta</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 60px; height: 40px; background: gray; }",
+        "#panel-a, #panel-b { width: 400px; height: 200px; }",
+        "#panel-a { background: #dde; }",
+        "#panel-b { background: #ded; }",
+        ".btn { width: 120px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }",
+        ".btn:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#btn-a"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "selector": "#btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "long_press",
+      "x": 60,
+      "y": 60,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#btn-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_patch",
+        "hover_active",
+        "focus_set"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,165 @@
+{
+  "_source_hash": "8442a1f80331b39d",
+  "_source": "[css/structural] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its position from static to absolute via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "nested_scroll_position_absolute_manager_keys_live_8442a1f8",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, change the inner one's position from static to absolute via set_node_css_override, and assert every manager key still points at a live node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"orow\" id=\"o0\">o0</div>",
+        "<div id=\"inner\">",
+        "<div class=\"irow\" id=\"i0\">i0</div>",
+        "<div class=\"irow\" id=\"i1\">i1</div>",
+        "<div class=\"irow\" id=\"i2\">i2</div>",
+        "<div class=\"irow\" id=\"i3\">i3</div>",
+        "<div class=\"irow\" id=\"i4\">i4</div>",
+        "<div class=\"irow\" id=\"i5\">i5</div>",
+        "<div class=\"irow\" id=\"i6\">i6</div>",
+        "<div class=\"irow\" id=\"i7\">i7</div>",
+        "<div class=\"irow\" id=\"i8\">i8</div>",
+        "<div class=\"irow\" id=\"i9\">i9</div>",
+        "<div class=\"irow\" id=\"i10\">i10</div>",
+        "<div class=\"irow\" id=\"i11\">i11</div>",
+        "<div class=\"irow\" id=\"i12\">i12</div>",
+        "<div class=\"irow\" id=\"i13\">i13</div>",
+        "<div class=\"irow\" id=\"i14\">i14</div>",
+        "<div class=\"irow\" id=\"i15\">i15</div>",
+        "<div class=\"irow\" id=\"i16\">i16</div>",
+        "<div class=\"irow\" id=\"i17\">i17</div>",
+        "<div class=\"irow\" id=\"i18\">i18</div>",
+        "<div class=\"irow\" id=\"i19\">i19</div>",
+        "<div class=\"irow\" id=\"i20\">i20</div>",
+        "<div class=\"irow\" id=\"i21\">i21</div>",
+        "<div class=\"irow\" id=\"i22\">i22</div>",
+        "<div class=\"irow\" id=\"i23\">i23</div>",
+        "<div class=\"irow\" id=\"i24\">i24</div>",
+        "<div class=\"irow\" id=\"i25\">i25</div>",
+        "<div class=\"irow\" id=\"i26\">i26</div>",
+        "<div class=\"irow\" id=\"i27\">i27</div>",
+        "<div class=\"irow\" id=\"i28\">i28</div>",
+        "<div class=\"irow\" id=\"i29\">i29</div>",
+        "<div class=\"irow\" id=\"i30\">i30</div>",
+        "<div class=\"irow\" id=\"i31\">i31</div>",
+        "<div class=\"irow\" id=\"i32\">i32</div>",
+        "<div class=\"irow\" id=\"i33\">i33</div>",
+        "<div class=\"irow\" id=\"i34\">i34</div>",
+        "<div class=\"irow\" id=\"i35\">i35</div>",
+        "<div class=\"irow\" id=\"i36\">i36</div>",
+        "<div class=\"irow\" id=\"i37\">i37</div>",
+        "<div class=\"irow\" id=\"i38\">i38</div>",
+        "<div class=\"irow\" id=\"i39\">i39</div>",
+        "</div>",
+        "<div class=\"orow\" id=\"o1\">o1</div>",
+        "<div class=\"orow\" id=\"o2\">o2</div>",
+        "<div class=\"orow\" id=\"o3\">o3</div>",
+        "<div class=\"orow\" id=\"o4\">o4</div>",
+        "<div class=\"orow\" id=\"o5\">o5</div>",
+        "<div class=\"orow\" id=\"o6\">o6</div>",
+        "<div class=\"orow\" id=\"o7\">o7</div>",
+        "<div class=\"orow\" id=\"o8\">o8</div>",
+        "<div class=\"orow\" id=\"o9\">o9</div>",
+        "<div class=\"orow\" id=\"o10\">o10</div>",
+        "<div class=\"orow\" id=\"o11\">o11</div>",
+        "<div class=\"orow\" id=\"o12\">o12</div>",
+        "<div class=\"orow\" id=\"o13\">o13</div>",
+        "<div class=\"orow\" id=\"o14\">o14</div>",
+        "<div class=\"orow\" id=\"o15\">o15</div>",
+        "<div class=\"orow\" id=\"o16\">o16</div>",
+        "<div class=\"orow\" id=\"o17\">o17</div>",
+        "<div class=\"orow\" id=\"o18\">o18</div>",
+        "<div class=\"orow\" id=\"o19\">o19</div>",
+        "<div class=\"orow\" id=\"o20\">o20</div>",
+        "<div class=\"orow\" id=\"o21\">o21</div>",
+        "<div class=\"orow\" id=\"o22\">o22</div>",
+        "<div class=\"orow\" id=\"o23\">o23</div>",
+        "<div class=\"orow\" id=\"o24\">o24</div>",
+        "<div class=\"orow\" id=\"o25\">o25</div>",
+        "<div class=\"orow\" id=\"o26\">o26</div>",
+        "<div class=\"orow\" id=\"o27\">o27</div>",
+        "<div class=\"orow\" id=\"o28\">o28</div>",
+        "<div class=\"orow\" id=\"o29\">o29</div>",
+        "<div class=\"orow\" id=\"o30\">o30</div>",
+        "<div class=\"orow\" id=\"o31\">o31</div>",
+        "<div class=\"orow\" id=\"o32\">o32</div>",
+        "<div class=\"orow\" id=\"o33\">o33</div>",
+        "<div class=\"orow\" id=\"o34\">o34</div>",
+        "<div class=\"orow\" id=\"o35\">o35</div>",
+        "<div class=\"orow\" id=\"o36\">o36</div>",
+        "<div class=\"orow\" id=\"o37\">o37</div>",
+        "<div class=\"orow\" id=\"o38\">o38</div>",
+        "<div class=\"orow\" id=\"o39\">o39</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { position: relative; width: 300px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#inner { position: static; top: 0px; left: 0px; width: 150px; height: 100px; overflow: auto; background: lightblue; }",
+        ".orow { height: 20px; font-size: 12px; background: yellow; }",
+        ".irow { height: 20px; font-size: 12px; background: lightgreen; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#outer",
+      "delta_x": 0,
+      "delta_y": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#inner",
+      "delta_x": 0,
+      "delta_y": 60
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#inner"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "position",
+      "value": "absolute"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_css",
+      "selector": "#inner",
+      "property": "position",
+      "expected": "absolute"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

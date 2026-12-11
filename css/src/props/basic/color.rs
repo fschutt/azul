@@ -2017,7 +2017,7 @@ impl_display! {CssColorParseError<'a>, {
     FloatValueOutOfRange(v) => format!("CSS color component: Value not in range between 0.0 - 1.0: \"{}\"", v),
     MissingColorComponent(c) => format!("CSS color is missing {:?} component", c),
     ExtraArguments(a) => format!("Extra argument to CSS color: \"{}\"", a),
-    EmptyInput => "Empty color string.",
+    EmptyInput => format!("Empty color string."),
     UnclosedColor(i) => format!("Unclosed color: \"{}\"", i),
     DirectionParseError(e) => format!("Could not parse direction argument for CSS color: \"{}\"", e),
     UnsupportedDirection(d) => format!("Unsupported direction type for CSS color: \"{}\"", d),
@@ -4060,7 +4060,7 @@ mod autotest_generated {
             assert_eq!(ctor().a, 255);
         }
         // Each light/dark pair must actually differ.
-        for pair in APPLE.as_chunks::<2>().0 {
+        for pair in APPLE.chunks_exact(2) {
             assert_ne!(
                 pair[0](),
                 pair[1](),

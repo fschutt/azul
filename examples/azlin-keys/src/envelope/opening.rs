@@ -11,9 +11,7 @@
 //! signature is checked or any byte decrypted.
 //!
 //! Algorithms 3 to 5 have their keys derived by lane W1-S15d and algorithms 6 and 7 by S17:
-//! `open_with_key` is the same pipeline for a key the caller holds. `seal_with_key` is its writer
-//! for the tests of the readers (feature `test-support`); the live writer of algorithm 4 calls
-//! `seal_assembled`.
+//! `seal_with_key` and `open_with_key` are the same pipeline for a key the caller holds.
 
 use zeroize::Zeroizing;
 
@@ -71,11 +69,8 @@ pub(crate) fn seal_assembled(
 /// makes it impossible to forget what the key's envelope must bind (the header, the context, the
 /// parameters) or to skip the signature.
 ///
-/// Not built without the feature `test-support`: the retired writers of algorithms 3 and 5 are the
-/// callers, and they make the input of the tests of the readers.
-///
-/// Seam: the tests of the readers.
-#[cfg(any(test, feature = "test-support"))]
+/// Seam: W1-S15d (`wrap_with_code`, `wrap_with_prf`, `seal_share_to_contact`) and S17 (algorithms
+/// 6 and 7).
 pub fn seal_with_key(
     header: &Header,
     key: &Secret<32>,

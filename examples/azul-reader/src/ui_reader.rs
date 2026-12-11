@@ -242,9 +242,10 @@ pub fn pages(app: &RefAny, st: &AppState) -> Dom {
              overflow: hidden; background: system:under-page-background;",
         );
     let open = st.open.as_ref();
-    // The chapter laid out for what is on screen now: until the pagination has caught up with a new type size or a new window the page says so
-    // instead of cutting a page of the old pagination through the lines of the new.
-    let chapter = st.fresh_chapter();
+    let chapter = st
+        .chapter
+        .as_ref()
+        .filter(|c| open.is_some_and(|o| o.info.id == c.book_id));
     let head = match (open, chapter) {
         (Some(o), Some(c)) => o.book.chapter_title(c.chapter),
         (Some(o), None) => o.info.title.clone(),

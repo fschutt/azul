@@ -619,7 +619,6 @@ mod tests {
 
     #[test]
     fn labels_read_as_a_person_writes_them() {
-        let _words = crate::l10n::in_english();
         assert_eq!(day_label(day(2026, 9, 30)), "Wed 30");
         assert_eq!(day_label(day(2026, 10, 4)), "Sun 4");
         assert_eq!(
@@ -638,7 +637,6 @@ mod tests {
 
     #[test]
     fn a_draft_names_its_day_and_times() {
-        let _words = crate::l10n::in_english();
         assert_eq!(
             draft_label(day(2026, 9, 30), at(10, 30), at(11, 30)),
             "Wednesday 30 September, 10:30 - 11:30"

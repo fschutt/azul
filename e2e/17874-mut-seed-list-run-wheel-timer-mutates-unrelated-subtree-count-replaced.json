@@ -33,7 +33,7 @@
     {
       "op": "add_timer",
       "may_refuse": true,
-      "timer_id": 257,
+      "timer_id": 1,
       "interval_ms": 16,
       "node_id": 7,
       "text": "tick"
@@ -70,7 +70,7 @@
     {
       "op": "remove_timer",
       "may_refuse": true,
-      "timer_id": 257
+      "timer_id": 1
     },
     {
       "op": "wait_frame"

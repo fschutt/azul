@@ -336,7 +336,7 @@ pub(crate) fn matches_html_element_metered(
                 let known = sibling_memo
                     .as_ref()
                     .and_then(|memo| memo.0.nearest.get(&key(current_node, memo)).copied());
-                let found = known.unwrap_or_else(|| {
+                let found = known.map_or_else(|| {
                     let mut sibling =
                         find_non_anonymous_prev_sibling(current_node, node_hierarchy, node_data);
                     let mut found = None;
@@ -372,7 +372,7 @@ pub(crate) fn matches_html_element_metered(
                         }
                     }
                     found
-                });
+                }, |known| known);
                 match found {
                     Some(sib) => current_node = sib,
                     None => return false,

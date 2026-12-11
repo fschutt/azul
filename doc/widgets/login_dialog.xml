@@ -1,6 +1,0 @@
-<widget class="LoginDialog">
-  <field name="title" value="Sign in to AzOffice"/>
-  <field name="message" value="Enter your account details to continue."/>
-  <field name="error" value="Wrong user name or password."/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

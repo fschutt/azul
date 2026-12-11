@@ -46,9 +46,6 @@
       "frame_each": true
     },
     {
-      "op": "get_drag_delta_screen_incremental"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": null

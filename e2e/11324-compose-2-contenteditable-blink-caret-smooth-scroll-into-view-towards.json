@@ -2,7 +2,7 @@
   "_source_hash": "38ff59f27893b424",
   "_source": "[compose/2] in one timeline, focus a contenteditable node and blink the caret, then start a smooth scroll_into_view towards an off-screen node, and assert no manager key points at a dead node at any checkpoint",
   "name": "focus_blink_then_smooth_scroll_manager_invariants_contenteditable_38ff59f2",
-  "description": "Focus a contenteditable node and blink its caret, then start a smooth scroll_into_view towards an off-screen node, and assert after each step that no manager key points at a dead node. [known failure, E97: a smooth scroll_into_view toward a far node leaves its scroller at scroll_y 0 after 1150 ms while an editor holds the focus and its caret blinks]",
+  "description": "Focus a contenteditable node and blink its caret, then start a smooth scroll_into_view towards an off-screen node, and assert after each step that no manager key points at a dead node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -149,6 +149,5 @@
       ],
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

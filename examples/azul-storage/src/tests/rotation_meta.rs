@@ -31,8 +31,7 @@ fn cheap() -> RecoveryKdf {
     RecoveryKdf::with_cost(64, 1, 1).unwrap()
 }
 
-/// Whether every object of the repository is sealed with `key`: the AZX header (`"AZX" | kind 4 |
-/// version | suite | key id | ...`) or the form before it (`"AZM1" | key id | ...`).
+/// Whether every object of the repository is sealed with `key` (`"AZM1" | key id | ...`).
 fn repository_sealed_by(bucket: &MemoryBucket, key: &DriveKey) -> bool {
     let objects: Vec<(String, Vec<u8>)> = bucket
         .objects()
@@ -42,11 +41,7 @@ fn repository_sealed_by(bucket: &MemoryBucket, key: &DriveKey) -> bool {
     !objects.is_empty()
         && objects
             .iter()
-            .all(|(_, bytes)| {
-                let new_form = bytes.len() >= 23 && bytes[..4] == *b"AZX\x04" && bytes[7..23] == key.id().0;
-                let old_form = bytes.len() >= 20 && bytes[..4] == *b"AZM1" && bytes[4..20] == key.id().0;
-                new_form || old_form
-            })
+            .all(|(_, bytes)| bytes.len() >= 20 && bytes[..4] == *b"AZM1" && bytes[4..20] == key.id().0)
 }
 
 #[test]

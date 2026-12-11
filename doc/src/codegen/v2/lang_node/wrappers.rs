@@ -708,7 +708,6 @@ fn emit_struct_wrapper(b: &mut CodeBuilder, ir: &CodegenIR, s: &StructDef) {
     // Phase I.1.7 (Node): if this wrapper is a Vec (ptr/len/cap/destructor
     // shape), expose Symbol.iterator so `for (const x of vec)` works.
     emit_node_iterator_if_vec(b, s, ir);
-    emit_node_from_list(b, s, &class, ir);
 
     // Explicit `delete()` for callers who need deterministic disposal.
     if has_delete {
@@ -1163,51 +1162,6 @@ fn emit_enum_wrapper(b: &mut CodeBuilder, ir: &CodegenIR, e: &EnumDef) {
 // ============================================================================
 // Method emission helpers
 // ============================================================================
-
-/// `Vec.fromList(items)`: a Vec built from a JS array. `copyFromPtr` clones the items, so the
-/// caller keeps its own.
-///
-/// The items are JS strings, JS numbers or wrappers of a class. A Vec of anything else has no
-/// list constructor.
-fn emit_node_from_list(b: &mut CodeBuilder, s: &StructDef, class: &str, ir: &CodegenIR) {
-    use super::super::managed_lang_helpers::{vec_list, VecItems};
-    let Some(list) = vec_list(s, ir) else {
-        return;
-    };
-    let copy = &list.copy.c_name;
-    let (doc, prep, cleanup) = match &list.items {
-        VecItems::Prim(_) => (
-            "A Vec of the numbers (copied into native memory by `copyFromPtr`).",
-            "const _raw = Array.from(items);",
-            "",
-        ),
-        VecItems::Str => (
-            "A Vec of the strings (`copyFromPtr` clones them).",
-            "const _raw = Array.from(items, (x) => _azString(x));",
-            "for (const x of _raw) lib.AzString_delete(x);",
-        ),
-        VecItems::Wrapper(_) | VecItems::Raw(_) => (
-            "A Vec of clones of the items (the caller keeps its own).",
-            "const _raw = Array.from(items, (x) => {\n            if (x._ptr == null) throw new TypeError('azul: an item of the list is closed or moved');\n            return x._ptr;\n        });",
-            "",
-        ),
-    };
-    b.line("/**");
-    b.line(&format!(" * {doc}"));
-    b.line(" * @param {Iterable} items");
-    b.line(" */");
-    b.line("static fromList(items) {");
-    b.indent();
-    b.line(prep);
-    b.line(&format!("const _ret = lib.{copy}(_raw, _raw.length);"));
-    if !cleanup.is_empty() {
-        b.line(cleanup);
-    }
-    b.line(&format!("return new {class}(_ret);"));
-    b.dedent();
-    b.line("}");
-    b.blank();
-}
 
 /// Vec → host-iterable. Three element shapes (mirrors the
 /// Java/Kotlin/C#/Ruby/Lua Vec-iterator clone-via-_clone fix):

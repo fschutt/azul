@@ -1,8 +1,0 @@
-<widget class="MediaControls">
-  <field name="playing" value="true"/>
-  <field name="accessibility_name" value="Podcast player"/>
-  <field name="show_skip" value="true"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="volume" value="0.7"/>
-  <field name="size"/>
-</widget>

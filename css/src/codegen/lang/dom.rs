@@ -299,6 +299,9 @@ pub fn is_dom_item(item: &Item) -> bool {
     !item.params.is_empty() || item.ty == "Dom"
 }
 
+/// The api.json classes the DOM lowering (`azul_core::xml`) constructs.
+pub static DOM_CLASSES: &[&str] = &["Dom", "SmallAriaInfo"];
+
 /// How a printer spells DOM items through its binding's wrapper layer (the
 /// managed classes: native strings, `dom.withChild(..)` chains).
 ///
@@ -310,11 +313,6 @@ pub trait WrapperDomSyntax {
     fn base(&self) -> &dyn ExprSyntax;
     /// A native string literal (what the wrapper methods take).
     fn native_string(&self, s: &str) -> Doc;
-    /// A text item of a list: the language's own string. Defaults to
-    /// [`Self::native_string`]; Go's `native_string` wraps `azul.Str(..)`.
-    fn list_string(&self, s: &str) -> Doc {
-        self.native_string(s)
-    }
     /// The wrapper's static factory `class::method(args)`.
     fn factory(&self, class: &str, method: &str, args: Vec<Doc>, broken: bool) -> Doc;
     /// The wrapper's by-value `self` method `recv.method(args)`.
@@ -326,19 +324,6 @@ pub trait WrapperDomSyntax {
         args: Vec<Doc>,
         layout: MethodLayout,
     ) -> Doc;
-    /// A unit or tagged enum variant as the wrapper methods take it: the
-    /// binding's own enum, a number, or its option type. `ty` is the api.json
-    /// enum, `args` the payload (empty for a unit variant).
-    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, broken: bool) -> Doc;
-    /// A list the wrapper methods take: the binding's native list or array of
-    /// `items` (`ty` is the api.json Vec class, `elem` its item type).
-    fn list(&self, ty: &str, elem: &str, items: Vec<Doc>, broken: bool) -> Doc;
-    /// Why the printer cannot spell `e` in this binding, or `None`. The default
-    /// rejects a struct literal: the wrapper classes build a struct through
-    /// its constructor, which the DOM lowering emits as a call.
-    fn limitation(&self, e: &Expr) -> Option<String> {
-        wrapper_struct_limitation(e)
-    }
     /// Item parameter `name` (a native string).
     fn param(&self, name: &Ident) -> Doc;
     /// A native string joined from `parts`.
@@ -368,10 +353,9 @@ pub trait WrapperDomSyntax {
     }
 }
 
-/// The [`ExprSyntax`] of a [`WrapperDomSyntax`].
-///
-/// Literals come from its base syntax and enums and lists from its own hooks. A node the wrapper
-/// classes do not take (see [`WrapperDomSyntax::limitation`]) is a limitation, not wrong code.
+/// The [`ExprSyntax`] of a [`WrapperDomSyntax`]: literals come from its
+/// base syntax, and a node the wrapper classes do not take (see
+/// [`wrapper_dom_limitation`]) is a limitation instead of wrong code.
 #[derive(Debug, Copy, Clone, Default)]
 pub struct WrapperDom<W>(pub W);
 
@@ -392,25 +376,21 @@ impl<W: WrapperDomSyntax> ExprSyntax for WrapperDom<W> {
         self.0.native_string(s)
     }
 
-    fn list_string(&self, s: &str) -> Doc {
-        self.0.list_string(s)
-    }
-
     fn call(&self, class: &str, method: &str, args: Vec<Doc>, broken: bool) -> Doc {
         self.0.factory(class, method, args, broken)
     }
 
+    // The next three are never reached: `limitation` rejects their nodes.
     fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, broken: bool) -> Doc {
-        self.0.variant(ty, shape, variant, args, broken)
+        self.0.base().variant(ty, shape, variant, args, broken)
     }
 
-    // Never reached: `limitation` rejects a struct literal.
     fn strukt(&self, ty: &str, fields: Vec<(String, Doc)>, broken: bool) -> Doc {
         self.0.base().strukt(ty, fields, broken)
     }
 
     fn vec(&self, ty: &str, elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
-        self.0.list(ty, elem, items, broken)
+        self.0.base().vec(ty, elem, items, broken)
     }
 
     fn unsupported(&self, what: &str) -> Doc {
@@ -418,7 +398,7 @@ impl<W: WrapperDomSyntax> ExprSyntax for WrapperDom<W> {
     }
 
     fn limitation(&self, e: &Expr) -> Option<String> {
-        self.0.limitation(e)
+        wrapper_dom_limitation(e)
     }
 
     fn dom_limitation(&self) -> Option<&'static str> {
@@ -450,54 +430,26 @@ impl<W: WrapperDomSyntax> ExprSyntax for WrapperDom<W> {
     }
 }
 
-/// Why a struct literal has no spelling in a DOM built through wrapper
-/// classes: they build a struct through its constructor.
+/// Why node `e` has no spelling in a DOM built through wrapper classes: a
+/// raw struct, variant or Vec value, or a class the DOM lowering does not
+/// construct (see [`DOM_CLASSES`]).
 #[must_use]
-pub fn wrapper_struct_limitation(e: &Expr) -> Option<String> {
+pub fn wrapper_dom_limitation(e: &Expr) -> Option<String> {
     match e {
-        Expr::Struct { ty, .. } => Some(format!(
-            "a raw {ty} struct literal: the wrapper classes build a {ty} through its constructor"
+        Expr::Call { class, method, .. } | Expr::Method { class, method, .. }
+            if !DOM_CLASSES.contains(&class.as_str()) =>
+        {
+            Some(format!(
+                "{class}.{method}: this DOM export builds through the wrapper classes of {}",
+                DOM_CLASSES.join(" / ")
+            ))
+        }
+        Expr::Variant { ty, .. } | Expr::Struct { ty, .. } | Expr::Vec { ty, .. } => Some(format!(
+            "a raw {ty} value: this DOM export builds through the wrapper classes, which take \
+             native values"
         )),
         _ => None,
     }
-}
-
-/// Why a variant of a tagged enum has no spelling in a DOM built through wrapper classes: the
-/// wrapper methods take an optional as a native optional and a unit variant as a native enum,
-/// and nothing else.
-#[must_use]
-pub fn optional_or_unit_limitation(e: &Expr) -> Option<String> {
-    match e {
-        Expr::Variant {
-            ty, shape, variant, ..
-        } if *shape != EnumShape::CLike && !(ty.starts_with("Option") && matches!(variant.as_str(), "Some" | "None")) => {
-            Some(format!(
-                "{ty}.{variant}: the wrapper methods take an enum with a payload as a raw union, \
-                 which has no native spelling"
-            ))
-        }
-        _ => None,
-    }
-}
-
-/// The api.json classes the module's calls, methods and lists name (sorted, each
-/// once): the wrapper classes a printer imports.
-#[must_use]
-pub fn wrapper_classes(m: &Module) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in &m.items {
-        item.value.walk(&mut |e| {
-            match e {
-                Expr::Call { class, .. } | Expr::Method { class, .. } => out.push(class.clone()),
-                // a list is built by the `fromList` of its Vec class
-                Expr::Vec { ty, .. } => out.push(ty.clone()),
-                _ => {}
-            }
-        });
-    }
-    out.sort();
-    out.dedup();
-    out
 }
 
 /// `recv.link` in a method chain that breaks lines with the dot at the end of a
@@ -582,7 +534,3 @@ pub fn registration_note(lib: &LibrarySpec, reason: &str) -> Vec<String> {
         "functions above build its components.".to_string(),
     ]
 }
-
-#[cfg(test)]
-#[path = "dom_test.rs"]
-mod dom_test;

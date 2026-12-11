@@ -83,7 +83,7 @@ fn a_deck_whose_first_write_is_on_its_way_stays_open_when_another_opens() {
 
 #[test]
 fn one_deck_more_than_the_most_is_refused_with_a_notice_and_nothing_opens() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut st = state();
     for i in 0..limits::MAX_OPEN_DECKS {
         assert!(open_deck(&mut st, deck(&format!("d{i}"), "Deck"), HashMap::new(), true));
@@ -132,26 +132,3 @@ fn a_new_slide_from_the_rails_plus_is_the_ribbons_new_slide() {
         Command::NewSlide(LayoutKind::TitleAndContent)
     );
 }
-
-#[test]
-fn the_command_collaboration_switches_it_for_the_shown_deck_and_says_the_sync_kit_is_not_there() {
-    let _words = crate::l10n::in_english();
-    let mut st = state();
-    assert!(open_deck(&mut st, deck("a", "Alpha"), HashMap::new(), true));
-    assert!(open_deck(&mut st, deck("b", "Beta"), HashMap::new(), true));
-    st.show_deck(1);
-    assert_eq!(toggle_collab(&mut st), Update::RefreshDom);
-    assert!(!st.open[0].collab && st.open[1].collab, "only the shown deck");
-    assert!(st.message.contains("sync kit"), "the status says why nothing is connected: {}", st.message);
-    assert_eq!(toggle_collab(&mut st), Update::RefreshDom);
-    assert!(!st.open[1].collab, "the same command switches it off again");
-    assert!(st.message.is_empty());
-}
-
-#[test]
-fn the_command_collaboration_with_no_deck_open_does_nothing() {
-    let mut st = state();
-    st.open.clear();
-    assert_eq!(toggle_collab(&mut st), Update::DoNothing);
-}
-

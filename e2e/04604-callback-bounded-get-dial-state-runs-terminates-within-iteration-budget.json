@@ -36,16 +36,16 @@
       "op": "get_dial_state"
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "get_dial_state"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_dial_state"
     },
     {
       "op": "assert_work_bounded",

@@ -15,7 +15,7 @@ use azlin_chain::{
     ChainId, ChainRefusal, Checkpoint, Head, PeerVerdict, PinVerdict, RestoreRecord,
     RestoreRefusal, SignedHead,
 };
-use azlin_seams::{ChainSeq, Hash32, RestoreEpoch};
+use azlin_seams::{ChainSeq, Hash32, RestoreEpoch, Stamp};
 
 use crate::config::{MAX_JOBS_PER_NODE, MAX_OPEN_JOBS};
 use crate::coverage::OpKind;
@@ -277,7 +277,7 @@ pub(crate) struct Job {
     pub from: usize,
     /// Tries of a proposal.
     pub attempts: u8,
-    /// The time (the node's monotonic clock, seconds) at which a waiting job may run again.
+    /// The time (the node's own clock, seconds) at which a waiting job may run again.
     pub wake_at: u64,
     /// The chain the job is about.
     pub chain: Option<ChainId>,
@@ -325,6 +325,10 @@ pub(crate) struct Job {
     pub tips: Vec<Head>,
     /// The restore epoch a leader job read.
     pub epoch: RestoreEpoch,
+    /// The stamp of the entry at a checkpoint's head.
+    pub stamp: Option<Stamp>,
+    /// The state hash a checkpoint carries.
+    pub state_hash: Option<Hash32>,
     /// The checkpoint a leader job made.
     pub checkpoint: Option<Checkpoint>,
     /// The index of the record a device job wrote to its log.
@@ -387,6 +391,8 @@ impl Job {
             acked_sent: false,
             tips: Vec::new(),
             epoch: RestoreEpoch::ZERO,
+            stamp: None,
+            state_hash: None,
             checkpoint: None,
             wal_idx: None,
             will_log: false,
@@ -477,8 +483,8 @@ impl Sched {
     }
 
     /// Takes the first job of `node` that may run now: not waiting, or waiting with its wake time
-    /// reached on the node's monotonic clock `now`. A finished job is retired on the way (it ran
-    /// all its phases; it only waited to be a crash point).
+    /// reached on the node's own clock `now`. A finished job is retired on the way (it ran all its
+    /// phases; it only waited to be a crash point).
     pub fn take_runnable(&mut self, node: usize, now: u64) -> Option<Job> {
         let queue = self.queues.get_mut(&node)?;
         let retired: Vec<u64> = queue

@@ -78,16 +78,16 @@
       "op": "get_current_window_state"
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "get_current_window_state"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_current_window_state"
     },
     {
       "op": "assert_damage",

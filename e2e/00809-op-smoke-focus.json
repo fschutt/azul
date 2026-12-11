@@ -1,0 +1,71 @@
+{
+  "_source_hash": "4c06f4ff043136a5",
+  "_source": "[op/smoke] drive the focus debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "focus_op_accepted_mounted_div_4c06f4ff",
+  "description": "Drive the focus debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\"></div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "focused",
+      "expected": true
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "object"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2
+    }
+  ]
+}

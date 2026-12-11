@@ -19,7 +19,6 @@ pub mod device;
 pub mod files;
 pub mod lifecycle;
 pub mod media;
-pub mod network;
 pub mod pending;
 pub mod platform;
 pub mod render;
@@ -116,7 +115,6 @@ pub fn all() -> Vec<&'static ProbeDef> {
         system::PROBES,
         files::PROBES,
         platform::PROBES,
-        network::PROBES,
         render::PROBES,
         pending::PROBES,
     ]

@@ -4,9 +4,9 @@
 //! ```text
 //! tab strip (the title bar): File (the location) | Home | Send / Receive | Folder | View
 //! sidebar (accounts'   | message list          | Preview: the message
-//!  folder trees, the   | (grouped two-line rows;| itself, its details
-//!  module buttons,     |  the search is row 3 of| behind (?) buttons)
-//!  rail: quick access) |  the Home band)        |
+//!  folder trees, the   | (search, Arrange By:   | itself, its details
+//!  module buttons,     |  Date, grouped two-line| behind (?) buttons)
+//!  rail: quick access) |  rows)                 |
 //! status bar: Items, Unread, a notice | All folders are up to date. Connected to ... | zoom
 //! ```
 //!
@@ -32,8 +32,7 @@ use azul::{
         ModalOnCloseCallbackType, SummaryListOnEventCallbackType,
         ResumeCallbackType, RibbonGalleryOnSelectCallbackType, RibbonOnTabClickCallbackType,
         SliderOnValueChangeCallbackType,
-        StandardDialogOnEventCallbackType, TimerCallbackInfo, TimerCallbackReturn, ToDoBarOnEventCallbackType,
-        WriteBackCallbackType,
+        StandardDialogOnEventCallbackType, ToDoBarOnEventCallbackType, WriteBackCallbackType,
     },
     dom::VirtualKeyCode,
     error::ResultRawImageDecodeImageError,
@@ -44,17 +43,15 @@ use azul::{
     prelude::*,
     shells::ShellEmptyState,
     str::String as AzString,
-    task::{Timer, TimerId},
-    time::{Duration, SystemTimeDiff},
     vec::U8VecRef,
     widgets::{
         AboutDialog, CheckBoxState, ComboBox, ComboBoxState, SummaryList,
         SummaryListEvent, Modal, ModalState, StandardDialogEvent,
         SummaryListEventKind, SummaryRow,
-        Ribbon, RibbonArrow, RibbonBehavior, RibbonButton, RibbonGallery,
+        Ribbon, RibbonArrow, RibbonBehavior, RibbonButton, RibbonButtonFace, RibbonGallery,
         RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
         StatusBar, SliderState, StatusBarSegment, StatusBarSync, StatusBarSyncKind, StatusBarZoom,
-        SummaryListMark, TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
+        TabLabels, TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
     },
 };
 
@@ -65,23 +62,19 @@ use crate::{
     folders::Role,
     html, ids,
     listing::{self, ListRow},
-    message, pictures, ui_account, ui_ai_rules, ui_ask, ui_backstage, ui_compose, ui_frame,
-    ui_location, ui_options, ui_share, with_app, MailApp, SyncState,
+    message, pictures, ui_account, ui_backstage, ui_compose, ui_frame, ui_location, ui_options,
+    ui_share, with_app, MailApp, SyncState,
 };
 
-/// The libraries AzMail is built on and their licences (the About box, File > Help): the icon
-/// sets in the build are the kit's ([`azul_appkit::about::ICON_CREDITS`]).
-pub(crate) fn credits() -> Vec<(&'static str, &'static str)> {
-    let mut credits = vec![("azul", "MIT")];
-    credits.extend_from_slice(azul_appkit::about::ICON_CREDITS);
-    credits.extend([
-        ("imap", "MIT / Apache-2.0"),
-        ("mail-parser", "MIT / Apache-2.0"),
-        ("micromail", "MIT"),
-        ("rustls", "MIT / Apache-2.0 / ISC"),
-    ]);
-    credits
-}
+/// The libraries AzMail is built on and their licences (the About box, File > Help).
+pub(crate) const CREDITS: [(&str, &str); 6] = [
+    ("azul", "MIT"),
+    azul_icons_haiku::CREDIT,
+    ("imap", "MIT / Apache-2.0"),
+    ("mail-parser", "MIT / Apache-2.0"),
+    ("micromail", "MIT"),
+    ("rustls", "MIT / Apache-2.0 / ISC"),
+];
 
 /// The view settings remembered across restarts (the kit's settings.json `values`).
 pub(crate) const SET_READING_PANE: &str = "reading_pane";
@@ -89,15 +82,6 @@ pub(crate) const SET_TODO_BAR: &str = "todo_bar";
 pub(crate) const SET_NAVIGATION_COLLAPSED: &str = "navigation_collapsed";
 pub(crate) const SET_PLAIN_TEXT: &str = "plain_text";
 pub(crate) const SET_NEWEST_FIRST: &str = "newest_first";
-/// Download only recent mail at the first Send/Receive of a folder (default on), how many months and how
-/// many messages at most (settings.json: `window_months`, `window_max`; 0 leaves a limit out).
-pub(crate) const SET_THREADS: &str = "threads";
-pub(crate) const SET_ISP_DATABASE: &str = "isp_database";
-/// The category chips over the Inbox (beta, default off).
-pub(crate) const SET_CHIPS: &str = "show_categories";
-pub(crate) const SET_RECENT_ONLY: &str = "recent_only";
-pub(crate) const SET_WINDOW_MONTHS: &str = "window_months";
-pub(crate) const SET_WINDOW_MAX: &str = "window_max";
 pub(crate) const SET_ZOOM: &str = "zoom";
 
 /// The reading pane's zoom: the status bar's range in percent, and one click of `-` / `+`.
@@ -114,49 +98,16 @@ pub(crate) fn zoom_setting(value: Option<&str>) -> f32 {
         .map_or(100.0, |z| z.clamp(ZOOM_MIN, ZOOM_MAX))
 }
 
-/// The window of the first Send/Receive of a folder as the settings say it: `recent_only` off is none
-/// (everything is downloaded); months and messages are numbers, a limit of 0 is left out, and a number that
-/// is no number is the default.
-pub(crate) fn window_setting(
-    recent_only: bool,
-    months: Option<&str>,
-    max_messages: Option<&str>,
-) -> Option<crate::sync::Window> {
-    let number = |value: Option<&str>, default: u32, most: u32| {
-        value
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .map_or(default, |n| n.min(most))
-    };
-    recent_only.then(|| crate::sync::Window {
-        months: number(months, crate::sync::Window::RECENT.months, 1200),
-        max_messages: number(max_messages, crate::sync::Window::RECENT.max_messages, 1_000_000),
-    })
-}
-
 /// The View tab's switches and the reading pane's zoom as `settings` (the kit's settings.json
 /// values) have them: read at the start, and again after File > Options' Cancel put the
 /// settings back (the Options window's reload, `ui_options.rs`).
 pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSettings) {
     let view = |key: &str, default: bool| settings.get_bool(key, default);
     s.nav_collapsed = view(SET_NAVIGATION_COLLAPSED, false);
-    s.sidebar = azul_appkit::form::initial_sidebar(s.form, azul_appkit::form::touch_platform(), s.nav_collapsed);
+    s.sidebar = ui_frame::initial_sidebar(s.form, ui_frame::touch_platform(), s.nav_collapsed);
     s.show_reading = view(SET_READING_PANE, true);
     s.show_todo = view(SET_TODO_BAR, true);
     s.plain_text = view(SET_PLAIN_TEXT, false);
-    s.threads = view(SET_THREADS, true);
-    s.isp_database = view(SET_ISP_DATABASE, false);
-    let chips = view(SET_CHIPS, false);
-    if chips != s.show_chips {
-        s.show_chips = chips;
-        s.category = None;
-        s.reload_messages();
-    }
-    s.migration_method = crate::ui_migrate::method_setting(settings.get(crate::ui_migrate::SET_MIGRATION_METHOD));
-    s.window = window_setting(
-        view(SET_RECENT_ONLY, true),
-        settings.get(SET_WINDOW_MONTHS),
-        settings.get(SET_WINDOW_MAX),
-    );
     s.zoom = zoom_setting(settings.get(SET_ZOOM));
     let newest_first = view(SET_NEWEST_FIRST, true);
     if newest_first != s.newest_first {
@@ -194,9 +145,6 @@ const LIST_WINDOW: usize = 200;
 /// mailbox of thousands stands and name the row at the top edge exactly. 64 holds a row's two lines
 /// and its padding in both themes at every text scale.
 const ROW_HEIGHT: usize = 64;
-/// A phone's rows are denser: two lines in 44 pt, a finger's size, with the strip 20 pt.
-const ROW_HEIGHT_PHONE: usize = 44;
-const GROUP_HEIGHT_PHONE: usize = 20;
 /// A date group's strip height in the list, px at text scale 1.0 (1.5 rem).
 const GROUP_HEIGHT: usize = 24;
 
@@ -236,14 +184,11 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
     // Reading the mode makes a light / dark switch rebuild the window; the layout's language
     // says the words (a switch of it too).
     let _mode = info.get_mode();
+    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
-    // Whether this window is a phone's (the engine's rule, asked while the DOM is built): what an
-    // event handler asks, and the form the sidebar's state follows.
+    // The width the window is laid out in: what an event handler asks whether it is a phone's.
     if let Some(mut s) = data.downcast_mut::<MailApp>() {
-        let s = &mut *s;
-        s.phone = azul_appkit::form::phone_of(s.form);
-        let rail = s.nav_collapsed || azul_appkit::form::touch_platform();
-        ui_frame::follow_form(&mut s.form_seen, &mut s.sidebar, s.phone, rail);
+        s.window_width = info.get_window_width();
     }
     let Some(guard) = data.downcast_ref::<MailApp>() else {
         return Dom::create_body();
@@ -262,11 +207,6 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
             app.clone(),
             on_main_key,
-        )
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::Resized),
-            app.clone(),
-            on_main_resized,
         )
         .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
@@ -317,9 +257,6 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
     with_app(&mut data, |s, app| {
         // what the system asks the app to open (a `mailto:` link): once, here
         info.set_open_handler(app.clone(), crate::ui_open::on_open);
-        // the window's clock: marks set on the server, Send / Receive by itself
-        crate::ui_tick::start(&mut info, &app);
-        let for_the_first_message = app.clone();
         match s.screen {
             crate::args::Screen::Compose => {
                 ui_compose::open_compose(s, &mut info, app, ComposeKind::New);
@@ -340,91 +277,17 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
                 }
             }
             crate::args::Screen::Options => {
-                let category = ui_options::launch_category(s);
-                ui_options::open(s, &mut info, &category);
+                ui_options::open(s, &mut info, crate::args::APP_CATEGORIES[0]);
             }
             _ => azul_appkit::ui::on_window_created(&s.kit, &mut info),
         }
-        // a phone shows the message at the top of the list from the start (`on_start_peek`)
-        s.peek_armed = true;
-        arm_start_peek(&mut info, for_the_first_message);
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
 }
 
-/// How often the first message waits for a layout that is a phone's, ms.
-const START_PEEK_MS: u64 = 50;
-/// How many times it waits before it gives up (the window never had a layout).
-const START_PEEK_TRIES: usize = 40;
-/// How many times it waits for a window that is no phone's yet.
-const START_PEEK_GRACE: usize = 6;
-
-/// Starts the timer of [`on_start_peek`].
-fn arm_start_peek(info: &mut CallbackInfo, app: RefAny) {
-    let get_time = info.get_system_time_fn();
-    info.add_timer(
-        TimerId::unique(),
-        Timer::create(app, on_start_peek, get_time)
-            .with_interval(Duration::System(SystemTimeDiff::from_millis(START_PEEK_MS))),
-    );
-}
-
-/// The window was resized: a window that was no phone's when it opened and is one now (a display
-/// preset, a window made narrow) still gets its first message, so the timer starts again while
-/// none was shown.
-extern "C" fn on_main_resized(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let app = data.clone();
-    let due = with_app(&mut data, |s, _| {
-        let due = !s.peeked && !s.peek_armed && s.module == 0;
-        s.peek_armed |= due;
-        due
-    })
-    .unwrap_or(false);
-    if due {
-        arm_start_peek(&mut info, app);
-    }
-    Update::DoNothing
-}
-
-/// A phone starts with the message at the top edge of the list in the Preview, as the wireframe has
-/// it: the pane is never an empty hint. The message is shown without being marked read.
-///
-/// A layout says whether the window is a phone's, so the timer waits for one that is. A tap or a
-/// scroll before the tick has shown a message already, and then nothing happens. A window that is
-/// no phone's ends the timer: [`on_main_resized`] starts it again when the window changes.
-extern "C" fn on_start_peek(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let tries = info.call_count;
-    let mut callback_info = info.callback_info;
-    let outcome = with_app(&mut data, |s, app| {
-        s.form_seen?;
-        if s.peeked || s.module != 0 {
-            return Some(false);
-        }
-        // a window that is no phone's yet gets a moment: a resize is on its way to the layout
-        if !s.phone {
-            return (tries >= START_PEEK_GRACE).then_some(false);
-        }
-        // a phone whose list has no message yet waits for the sync
-        let (row, uid) = crate::nav::first_message(&s.rows)?;
-        s.selection = azul::widgets::ListSelection::create().apply(row as u64, false, false);
-        follow_top(s, &mut callback_info, &app, uid);
-        Some(true)
-    })
-    .flatten();
-    let done = outcome.is_some() || tries > START_PEEK_TRIES;
-    if done {
-        let _ = with_app(&mut data, |s, _| s.peek_armed = false);
-    }
-    match outcome {
-        Some(true) => TimerCallbackReturn::terminate_and_refresh_dom(),
-        _ if done => TimerCallbackReturn::terminate_unchanged(),
-        _ => TimerCallbackReturn::continue_unchanged(),
-    }
-}
-
-/// Window keys: Ctrl/Cmd+N new mail, Ctrl/Cmd+R reply, Ctrl/Cmd+Shift+R reply all, Ctrl/Cmd+Shift+F
-/// forward (Ctrl/Cmd+F is the shared search bar's), F9 Send / Receive, Escape (the system's BACK arrives as one) closes the nearest layer:
+/// Window keys: Ctrl/Cmd+N new mail, Ctrl/Cmd+R reply, Ctrl/Cmd+Shift+R reply all, Ctrl/Cmd+F
+/// forward, F9 Send / Receive, Escape (the system's BACK arrives as one) closes the nearest layer:
 /// the phone's sheet, the backstage (the open drawer of a phone closes itself); the kit's keys open
 /// File > Options' window - Ctrl/Cmd+, at the Mail page, F1 at the shortcuts (the window handles them itself
 /// once it is open, `ui_options.rs`).
@@ -439,7 +302,7 @@ extern "C" fn on_main_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         VirtualKeyCode::N if primary => Action::NewMail,
         VirtualKeyCode::R if primary && modifiers.shift => Action::ReplyAll,
         VirtualKeyCode::R if primary => Action::Reply,
-        VirtualKeyCode::F if primary && modifiers.shift => Action::Forward,
+        VirtualKeyCode::F if primary => Action::Forward,
         VirtualKeyCode::Comma if primary => Action::Options,
         VirtualKeyCode::F1 => Action::Shortcuts,
         VirtualKeyCode::F9 => Action::SendReceive,
@@ -465,9 +328,9 @@ pub(crate) fn about_dialog(app: &RefAny) -> Dom {
         .with_description(azul_appkit::l10n::app_word("AzMail", "about-summary", about.summary))
         .with_labels(label("azmail-about-credits"), label("kit-button-ok"))
         .with_on_event(app.clone(), on_about_event as StandardDialogOnEventCallbackType);
-    let dialog = credits()
-        .into_iter()
-        .fold(dialog, |dialog, (name, license)| dialog.with_credit(name, license));
+    let dialog = CREDITS
+        .iter()
+        .fold(dialog, |dialog, (name, license)| dialog.with_credit(*name, *license));
     Modal::create(dialog.dom())
         .with_title(t_args("kit-about-title", &[("app", Arg::from(about.name))]))
         .with_open(true)
@@ -493,10 +356,9 @@ extern "C" fn on_about_closed(mut data: RefAny, _info: CallbackInfo, _state: Mod
     .unwrap_or(Update::DoNothing)
 }
 
-/// File > Options' own categories ("Mail" and "On-device AI", before the kit's Appearance, Data,
-/// Shortcuts, About): the View tab's switches as check boxes, as Outlook's Options dialog has its
-/// Mail page, and the models that sort the mail (azul-appkit's `ai_page`). The page is in a window
-/// of its own (`ui_options.rs`).
+/// File > Options' own category ("Mail", before the kit's Appearance, Data, Shortcuts, About):
+/// the View tab's switches as check boxes, as Outlook's Options dialog has its Mail page. The
+/// page is in a window of its own (`ui_options.rs`).
 pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::AppSection> {
     let check = |label: &str, on: bool, action: Action, id: AzString| {
         azul_appkit::ui::row(
@@ -509,17 +371,6 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 .dom()
                 .with_id(id),
         )
-    };
-    let ai = azul_appkit::ui::AppSection {
-        category: 1,
-        title: String::from("azmail-category-on-device-ai"),
-        content: azul_appkit::pieces::column(
-            "",
-            vec![
-                azul_appkit::ai_page::content(&s.ai),
-                azul_appkit::look::section("azmail-ai-sort-title", ui_ai_rules::section(s, app)),
-            ],
-        ),
     };
     vec![azul_appkit::ui::AppSection {
         category: 0,
@@ -537,15 +388,10 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 ),
                 check("azmail-newest-on-top", s.newest_first, Action::ReverseSort, ids::OPTION_NEWEST_FIRST),
                 check("azmail-option-plain-text", s.plain_text, Action::PlainText, ids::OPTION_PLAIN_TEXT),
-                check("azmail-option-threads", s.threads, Action::ToggleThreads, ids::OPTION_THREADS),
-                check("azmail-option-isp-database", s.isp_database, Action::IspDatabase, ids::OPTION_ISP_DATABASE),
-                check("azmail-option-chips", s.show_chips, Action::ToggleChips, ids::OPTION_CHIPS),
-                check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
-                azul_appkit::ui::row("azmail-option-migration-method", crate::ui_migrate::method_picker(s, app)),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
-    }, ai]
+    }]
 }
 
 /// A check box of File > Options' Mail page: the View tab's action of the same name - the main
@@ -583,8 +429,6 @@ pub(crate) enum Action {
     ShareAttachment(usize),
     /// The open message's n-th attachment offered only to the apps that can open it.
     OpenAttachment(usize),
-    /// The open message's n-th attachment in a file the user names (a desktop's Save as).
-    SaveAttachment(usize),
     /// Into Junk E-mail, the spam folder (Azlin accounts).
     Junk,
     /// The menu of the folders to move into (Azlin accounts).
@@ -610,12 +454,6 @@ pub(crate) enum Action {
     LoadPictures,
     AddAccount,
     AccountSettings,
-    /// File > Info > Move Mail: copy an old account's mail into a new one.
-    MoveMail,
-    /// File > Info > Rules: file, mark or delete the new mail of the Inbox by rules.
-    Rules,
-    /// File > Info > Spam check: a second look at the Inbox and the Junk folder.
-    SpamCheck,
     /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
     /// File's pages (`nav::back_target`); the open drawer of a phone closes itself (`AppFrame`).
     Back,
@@ -652,30 +490,6 @@ pub(crate) enum Action {
     NavigationPaneMenu,
     ReadingPaneMenu,
     TodoBarMenu,
-    /// Folder > New Folder / Rename Folder / Delete Folder / Delete All: a question first (`ui_ask.rs`).
-    NewFolder,
-    RenameFolder,
-    DeleteFolder,
-    DeleteAll,
-    /// Home > Copy to: the menu of the folders to copy the selected messages into.
-    CopyMenu,
-    /// Ask Mozilla's database of mail providers when nothing else knows a domain (the Mail options' switch).
-    IspDatabase,
-    /// The category chips over the Inbox (the Mail options' switch, beta).
-    ToggleChips,
-    /// Home > Categorize: the menu of the categories to put the selected messages in.
-    CategorizeMenu,
-    /// Put the selected messages in this category.
-    SetCategory(crate::categories::Category),
-    /// Group the messages of a folder by conversation (the Mail options' switch).
-    ToggleThreads,
-    /// Folder > Open conversation: all messages of the conversation of the selected message have a row, or
-    /// are folded to the newest again.
-    ToggleConversation,
-    /// The Mail options' switch: download only recent mail at the first Send/Receive of a folder.
-    RecentOnly,
-    /// Folder > Load older mail: the next messages the first Send/Receive left on the server.
-    LoadOlder,
     /// Show (`true`) or hide the navigation pane, the reading pane, the To-Do bar.
     ShowNavigation(bool),
     ShowReading(bool),
@@ -744,12 +558,6 @@ pub(crate) fn shows_azlin(s: &MailApp) -> bool {
     s.current_account().is_some_and(crate::account::Account::is_azlin)
 }
 
-/// The account shown keeps its mail where AzMail can change it: in an Azlin drive or on an IMAP
-/// server. Local Folders (no account) have no folders to move mail between.
-pub(crate) fn can_change_folders(s: &MailApp) -> bool {
-    s.current_account().is_some()
-}
-
 /// The messages an action is for: the selected ones, else the one open in the reading pane.
 fn action_uids(s: &MailApp) -> Vec<u32> {
     let mut uids = selected_uids(s);
@@ -784,52 +592,18 @@ fn move_to(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, to: String) {
         s.notice = t("azmail-notice-select-first");
         return;
     }
-    if shows_azlin(s) {
-        crate::spawn_azlin(s, info, app, crate::AzlinAction::Move { from, uids, to });
-    } else {
-        crate::spawn_imap(s, info, app, crate::ImapAction::Move { from, uids, to });
-    }
-}
-
-/// Home > Copy to: the selected (or the open) messages of an IMAP account copied into the local folder `to`.
-fn copy_to(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, to: String) {
-    let Some(from) = s.folder.clone() else {
-        return;
-    };
-    let uids = action_uids(s);
-    if uids.is_empty() {
-        s.notice = t("azmail-notice-select-first");
-        return;
-    }
-    crate::spawn_imap(s, info, app, crate::ImapAction::CopyTo { from, uids, to });
+    crate::spawn_azlin(s, info, app, crate::AzlinAction::Move { from, uids, to });
 }
 
 /// Archive, Junk: into the account's folder of `role` (Archive, Junk E-mail).
 fn move_to_role(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, role: Role) {
-    if !can_change_folders(s) {
+    if !shows_azlin(s) {
         s.notice = t(READ_ONLY);
         return;
     }
-    let Some(to) = role.key() else {
-        return;
-    };
-    // An IMAP server may have no such folder (no Archive, no Junk): the window says so.
-    let has = |key: &str| {
-        s.current
-            .and_then(|i| s.folders.get(i))
-            .is_some_and(|list| list.iter().any(|f| f.key == key))
-    };
-    let mut to = to;
-    if !shows_azlin(s) && !has(to) {
-        // Gmail files the archive under All Mail: moving a message there takes it out of the Inbox.
-        if role == Role::Archive && has("all") {
-            to = "all";
-        } else {
-            s.notice = t("azmail-notice-no-such-folder");
-            return;
-        }
+    if let Some(to) = role.key() {
+        move_to(s, info, app, to.to_string());
     }
-    move_to(s, info, app, to.to_string());
 }
 
 /// What Delete does to the Outbox's selected rows ([`remove_from_outbox`]).
@@ -933,20 +707,8 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
         delete_from_outbox(s);
         return;
     }
-    if !can_change_folders(s) {
-        s.notice = t(READ_ONLY);
-        return;
-    }
-    // An IMAP server decides what Delete does (the Trash, or for good in the Trash).
     if !shows_azlin(s) {
-        let (Some(folder), uids) = (s.folder.clone(), action_uids(s)) else {
-            return;
-        };
-        if uids.is_empty() {
-            s.notice = t("azmail-notice-select-first");
-            return;
-        }
-        crate::spawn_imap(s, info, app, crate::ImapAction::Delete { folder, uids });
+        s.notice = t(READ_ONLY);
         return;
     }
     if s.folder.as_deref() != Role::Trash.key() {
@@ -967,13 +729,11 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
 struct MoveRef {
     app: RefAny,
     to: String,
-    /// Copy the messages there (Home > Copy to) instead of moving them.
-    copy: bool,
 }
 
 /// Home > Move: the account's folders (all but the shown one and the Outbox), each moving the
 /// selected messages there.
-fn move_menu(s: &MailApp, app: &RefAny, copy: bool) -> Vec<MenuItem> {
+fn move_menu(s: &MailApp, app: &RefAny) -> Vec<MenuItem> {
     let folders = s.current.and_then(|i| s.folders.get(i)).cloned().unwrap_or_default();
     folders
         .iter()
@@ -982,7 +742,6 @@ fn move_menu(s: &MailApp, app: &RefAny, copy: bool) -> Vec<MenuItem> {
             let data = RefAny::new(MoveRef {
                 app: app.clone(),
                 to: f.key.clone(),
-                copy,
             });
             let label = listing::label_of(f);
             MenuItem::String(StringMenuItem::create(label.as_str()).with_callback(data, on_move_to))
@@ -992,18 +751,14 @@ fn move_menu(s: &MailApp, app: &RefAny, copy: bool) -> Vec<MenuItem> {
 
 /// A folder picked in Home > Move.
 extern "C" fn on_move_to(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, to, copy)) = data
+    let Some((mut app, to)) = data
         .downcast_ref::<MoveRef>()
-        .map(|r| (r.app.clone(), r.to.clone(), r.copy))
+        .map(|r| (r.app.clone(), r.to.clone()))
     else {
         return Update::DoNothing;
     };
     with_app(&mut app, |s, app| {
-        if copy {
-            copy_to(s, &mut info, app, to);
-        } else {
-            move_to(s, &mut info, app, to);
-        }
+        move_to(s, &mut info, app, to);
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
@@ -1083,138 +838,6 @@ pub(crate) fn azlin_action_done(
     Update::RefreshDom
 }
 
-/// An IMAP account's action is done (`crate::run_imap_action`): the folders and the list as the
-/// files are now, and a line in the status bar.
-pub(crate) fn imap_action_done(s: &mut MailApp, action: crate::ImapAction, result: Result<u64, String>) -> Update {
-    match (action, result) {
-        (crate::ImapAction::CreateFolder { .. }, result) => {
-            s.reload_folders();
-            s.notice = match result {
-                Ok(_) => t("azmail-notice-folder-made"),
-                Err(e) => t_args("azmail-notice-folder-not-made", &[("why", Arg::from(e))]),
-            };
-        }
-        (crate::ImapAction::RenameFolder { .. }, result) => {
-            s.reload_folders();
-            s.reload_messages();
-            s.notice = match result {
-                Ok(_) => t("azmail-notice-folder-renamed"),
-                Err(e) => t_args("azmail-notice-folder-not-renamed", &[("why", Arg::from(e))]),
-            };
-        }
-        (crate::ImapAction::DeleteFolder { .. }, result) => {
-            s.reload_folders();
-            s.reload_messages();
-            s.notice = match result {
-                Ok(_) => t("azmail-notice-folder-deleted"),
-                Err(e) => t_args("azmail-notice-folder-not-deleted", &[("why", Arg::from(e))]),
-            };
-        }
-        (crate::ImapAction::CopyTo { to, .. }, result) => {
-            let label = s
-                .current
-                .and_then(|i| s.folders.get(i))
-                .and_then(|list| list.iter().find(|f| f.key == to))
-                .map_or(to.clone(), listing::label_of);
-            s.notice = match result {
-                Ok(n) => t_args(
-                    "azmail-notice-copied",
-                    &[("count", Arg::from(n)), ("folder", Arg::from(label))],
-                ),
-                Err(e) => t_args(
-                    "azmail-notice-not-copied",
-                    &[("folder", Arg::from(label)), ("why", Arg::from(e))],
-                ),
-            };
-            s.reload_folders();
-        }
-        (crate::ImapAction::LoadOlder { .. }, result) => {
-            s.reload_folders();
-            s.reload_messages();
-            s.notice = match result {
-                Ok(n) if s.not_downloaded == 0 => {
-                    t_args("azmail-notice-loaded-older-all", &[("count", Arg::from(n))])
-                }
-                Ok(n) => t_args(
-                    "azmail-notice-loaded-older",
-                    &[("count", Arg::from(n)), ("left", Arg::from(s.not_downloaded))],
-                ),
-                Err(e) => t_args("azmail-notice-not-loaded-older", &[("why", Arg::from(e))]),
-            };
-        }
-        (crate::ImapAction::Refresh { .. }, Ok(_)) => {
-            // New mail the watch saw: the list shows it.
-            s.reload_folders();
-            s.reload_messages();
-        }
-        // The next poll says what is wrong; a refresh is no command the user gave.
-        (crate::ImapAction::Refresh { .. }, Err(_)) => {}
-        (crate::ImapAction::PushMarks { .. }, Ok(_)) => {
-            // The marks are the server's now: the index says so, flags.json keeps none.
-            s.reload_folders();
-            s.reload_messages();
-        }
-        (crate::ImapAction::PushMarks { .. }, Err(e)) => {
-            s.notice = t_args("azmail-notice-marks-wait", &[("why", Arg::from(e))]);
-        }
-        // The messages that were moved say so like any move; a word on spam that moves nothing says only if it failed.
-        (crate::ImapAction::Judge { folder, uids, to: Some(to), .. }, result) => {
-            return imap_action_done(s, crate::ImapAction::Move { from: folder, uids, to }, result);
-        }
-        (crate::ImapAction::Judge { to: None, .. } | crate::ImapAction::SetKeywords { .. }, result) => {
-            if let Err(e) = result {
-                s.notice = t_args("azmail-notice-keywords-not-set", &[("why", Arg::from(e))]);
-            }
-            s.reload_messages();
-        }
-        (crate::ImapAction::Move { to, .. }, result) => {
-            let label = s
-                .current
-                .and_then(|i| s.folders.get(i))
-                .and_then(|list| list.iter().find(|f| f.key == to))
-                .map_or(to.clone(), listing::label_of);
-            s.notice = match result {
-                Ok(n) => t_args(
-                    "azmail-notice-moved",
-                    &[("count", Arg::from(n)), ("folder", Arg::from(label))],
-                ),
-                Err(e) => t_args(
-                    "azmail-notice-not-moved",
-                    &[("folder", Arg::from(label)), ("why", Arg::from(e))],
-                ),
-            };
-            s.selection = azul::widgets::ListSelection::create();
-            s.reload_folders();
-            s.reload_messages();
-        }
-        (crate::ImapAction::Delete { .. }, result) => {
-            s.notice = match result {
-                Ok(n) => t_args("azmail-notice-deleted", &[("count", Arg::from(n))]),
-                Err(e) => t_args("azmail-notice-not-deleted", &[("why", Arg::from(e))]),
-            };
-            s.selection = azul::widgets::ListSelection::create();
-            s.reload_folders();
-            s.reload_messages();
-        }
-    }
-    Update::RefreshDom
-}
-
-/// Folder > Load older mail: the next messages of the shown folder that the first Send/Receive left on the
-/// server (as many as the window's limit, 5000 where it has none).
-fn load_older(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
-    let Some(folder) = s.folder.clone().filter(|_| s.not_downloaded > 0 && !shows_azlin(s)) else {
-        s.notice = t("azmail-notice-nothing-older");
-        return;
-    };
-    let count = s
-        .window
-        .map(|window| window.max_messages as usize)
-        .filter(|count| *count > 0)
-        .unwrap_or(5000);
-    crate::spawn_imap(s, info, app, crate::ImapAction::LoadOlder { folder, count });
-}
-
 /// Sets AzMail's read mark of `uids` (all read, or all unread) and saves the folder's marks.
 fn mark_read(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, uids: &[u32], read: bool) {
     if uids.is_empty() {
@@ -1250,321 +873,251 @@ const fn nav_state(collapsed: bool) -> azul::widgets::SidebarState {
 
 /// Runs `action` on the app.
 pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Action) -> Update {
-    with_app(data, |s, app| run_action_in(s, info, app, action)).unwrap_or(Update::DoNothing)
-}
-
-/// Runs `action` on the state of an app, for a caller that holds the state already: the command bar.
-pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, action: Action) -> Update {
-    match action {
-        Action::NewMail => ui_compose::open_compose(s, info, app, ComposeKind::New),
-        Action::Reply | Action::ReplyAll | Action::Forward => {
-            let kind = match action {
-                Action::Reply => ComposeKind::Reply,
-                Action::ReplyAll => ComposeKind::ReplyAll,
-                _ => ComposeKind::Forward,
-            };
-            if s.open.as_ref().is_some_and(|o| o.view.is_some()) {
-                ui_compose::open_compose(s, info, app, kind);
-            } else {
-                s.notice = t("azmail-notice-select-first");
-            }
-        }
-        Action::Delete => delete_messages(s, info, app),
-        Action::Archive => move_to_role(s, info, app, Role::Archive),
-        Action::ShareMessage => ui_share::share_message(s, info),
-        Action::ShareAttachment(index) => ui_share::share_attachment(s, info, index, false),
-        Action::OpenAttachment(index) => ui_share::share_attachment(s, info, index, true),
-        Action::SaveAttachment(index) => ui_share::save_attachment(s, index),
-        Action::Junk => move_to_role(s, info, app, Role::Spam),
-        Action::Move if can_change_folders(s) => {
-            open_menu_below(info, move_menu(s, &app, false));
-            return Update::DoNothing;
-        }
-        Action::Move => s.notice = t(READ_ONLY),
-        Action::Done => {
-            let uids = selected_uids(s);
-            mark_read(s, info, app, &uids, true);
-        }
-        // No account shown (none at all, or Local Folders): their Outbox goes out.
-        Action::SendReceive if s.current_account().is_none() => {
-            crate::send_local_outbox(s, info, app);
-        }
-        Action::SendReceive => crate::start_sync(s, info, app),
-        Action::CancelSendReceive => crate::stop_sync(s, info),
-        Action::ToggleRead => {
-            let uids = selected_uids(s);
-            let all_read = uids.iter().all(|uid| {
-                s.entries
-                    .iter()
-                    .find(|e| e.uid == *uid)
-                    .is_some_and(|e| s.flags.is_read(e))
-            });
-            mark_read(s, info, app, &uids, !all_read);
-        }
-        Action::ToggleFlag => {
-            let uids = selected_uids(s);
-            for uid in &uids {
-                let flagged = s
-                    .entries
-                    .iter()
-                    .find(|e| e.uid == *uid)
-                    .is_some_and(|e| s.flags.is_flagged(e));
-                s.flags.flagged.insert(*uid, !flagged);
-            }
-            if !uids.is_empty() {
-                let flags = s.flags.clone();
-                crate::save_flags(s, info, app, flags);
-            }
-        }
-        Action::MarkAllRead => {
-            let uids: Vec<u32> = s.entries.iter().map(|e| e.uid).collect();
-            mark_read(s, info, app, &uids, true);
-        }
-        Action::ReverseSort => {
-            s.newest_first = !s.newest_first;
-            s.first_row = 0;
-            s.rebuild_view();
-            remember(s, info, SET_NEWEST_FIRST, s.newest_first);
-        }
-        Action::ToggleNavigation => {
-            s.nav_collapsed = !s.nav_collapsed;
-            s.sidebar = nav_state(s.nav_collapsed);
-            remember_nav(s, info);
-        }
-        Action::ToggleReading => {
-            s.show_reading = !s.show_reading;
-            remember(s, info, SET_READING_PANE, s.show_reading);
-        }
-        Action::ToggleTodo => {
-            s.show_todo = !s.show_todo;
-            remember(s, info, SET_TODO_BAR, s.show_todo);
-        }
-        Action::PlainText => {
-            s.plain_text = !s.plain_text;
-            remember(s, info, SET_PLAIN_TEXT, s.plain_text);
-        }
-        Action::IspDatabase => {
-            s.isp_database = !s.isp_database;
-            remember(s, info, SET_ISP_DATABASE, s.isp_database);
-        }
-        Action::ToggleChips => {
-            s.show_chips = !s.show_chips;
-            s.category = None;
-            s.reload_messages();
-            remember(s, info, SET_CHIPS, s.show_chips);
-        }
-        Action::CategorizeMenu => {
-            let current = selected_uids(s)
-                .first()
-                .and_then(|uid| s.entries.iter().find(|e| e.uid == *uid))
-                .map(|e| crate::chips::category_of(e, &s.categories));
-            let items = crate::categories::Category::ALL
-                .into_iter()
-                .map(|category| {
-                    check_item(
-                        &app,
-                        &format!("azmail-category-{}", category.word()),
-                        Action::SetCategory(category),
-                        current == Some(category),
-                    )
-                })
-                .collect();
-            open_menu_below(info, items);
-            return Update::DoNothing;
-        }
-        Action::SetCategory(category) => crate::ui_chips::correct(s, info, app.clone(), category),
-        Action::ToggleThreads => {
-            s.threads = !s.threads;
-            s.thread_open = None;
-            s.selection = azul::widgets::ListSelection::create();
-            s.first_row = 0;
-            s.rebuild_view();
-            remember(s, info, SET_THREADS, s.threads);
-        }
-        Action::ToggleConversation => {
-            let uid = selected_uids(s).first().copied().or_else(|| s.open.as_ref().map(|o| o.entry.uid));
-            match uid.and_then(|uid| s.conversation_of(uid)) {
-                Some(key) => {
-                    s.thread_open = if s.thread_open == Some(key) { None } else { Some(key) };
-                    s.selection = azul::widgets::ListSelection::create();
-                    s.rebuild_view();
+    with_app(data, |s, app| {
+        match action {
+            Action::NewMail => ui_compose::open_compose(s, info, app, ComposeKind::New),
+            Action::Reply | Action::ReplyAll | Action::Forward => {
+                let kind = match action {
+                    Action::Reply => ComposeKind::Reply,
+                    Action::ReplyAll => ComposeKind::ReplyAll,
+                    _ => ComposeKind::Forward,
+                };
+                if s.open.as_ref().is_some_and(|o| o.view.is_some()) {
+                    ui_compose::open_compose(s, info, app, kind);
+                } else {
+                    s.notice = t("azmail-notice-select-first");
                 }
-                None => s.notice = t("azmail-notice-select-first"),
             }
-        }
-        Action::RecentOnly => {
-            let on = s.window.is_none();
-            s.window = window_setting(on, None, None);
-            remember(s, info, SET_RECENT_ONLY, on);
-        }
-        Action::LoadOlder => load_older(s, info, app),
-        Action::NewFolder => ui_ask::new_folder(s),
-        Action::RenameFolder => ui_ask::rename_folder(s),
-        Action::DeleteFolder => ui_ask::delete_folder(s),
-        Action::DeleteAll => ui_ask::delete_all(s),
-        Action::CopyMenu if can_change_folders(s) && !shows_azlin(s) => {
-            open_menu_below(info, move_menu(s, &app, true));
-            return Update::DoNothing;
-        }
-        Action::CopyMenu => s.notice = t(READ_ONLY),
-        Action::ZoomOut | Action::ZoomIn => {
-            let steps = if action == Action::ZoomIn { 1.0 } else { -1.0 };
-            let zoom = zoom_by(s.zoom, steps);
-            set_zoom(s, info, zoom);
-        }
-        // File is the ribbon's first tab: clicked while open, it leaves (Outlook 2010).
-        Action::OpenFile if s.backstage.is_some() => leave_backstage(s),
-        Action::OpenFile => s.backstage = Some(ui_backstage::PAGE_INFO),
-        Action::LoadPictures => load_pictures(s, info, &app),
-        Action::AddAccount => ui_account::open_wizard(s, None),
-        Action::AccountSettings => ui_account::open_settings(s),
-        Action::MoveMail => crate::ui_migrate::open(s),
-        Action::Rules => crate::ui_rules::open(s),
-        Action::SpamCheck => crate::ui_spam::open(s, info, app),
-        Action::Back => back(s),
-        Action::Print => ui_backstage::print_now(s, info, app),
-        Action::Shortcuts | Action::Options => {
-            // A window of its own, as Outlook 2010's Options dialog; File (or whatever
-            // this window shows) stays behind it. Open already: it shows the category.
-            let category = if action == Action::Shortcuts {
-                "Shortcuts"
-            } else {
-                crate::args::APP_CATEGORIES[0]
-            };
-            ui_options::open(s, info, category);
-            return Update::RefreshDomAllWindows;
-        }
-        Action::About => s.about_open = true,
-        Action::Notice(text) => s.notice = t_label(text),
-        Action::NewItemsMenu => {
-            open_menu_below(
-                info,
-                vec![
-                    menu_item(&app, "azmail-menu-mail-message", Action::NewMail),
-                    MenuItem::Separator,
-                    greyed_item("azmail-menu-appointment"),
-                    greyed_item("azmail-menu-meeting"),
-                    greyed_item("azmail-menu-contact"),
-                    greyed_item("azmail-menu-task"),
-                ],
-            );
-            return Update::DoNothing;
-        }
-        Action::MoreRespondMenu => {
-            open_menu_below(
-                info,
-                vec![
-                    menu_item(&app, "azmail-cmd-forward", Action::Forward),
-                    greyed_item("azmail-menu-forward-attachment"),
-                    greyed_item("azmail-menu-reply-meeting"),
-                ],
-            );
-            return Update::DoNothing;
-        }
-        Action::FollowUpMenu => {
-            open_menu_below(info, vec![menu_item(&app, "azmail-menu-flag", Action::ToggleFlag)]);
-            return Update::DoNothing;
-        }
-        Action::FilterMenu => {
-            open_menu_below(
-                info,
-                vec![
-                    check_item(&app, "azmail-menu-all-mail", Action::FilterUnread(false), s.scope == 0),
-                    check_item(&app, "azmail-menu-unread", Action::FilterUnread(true), s.scope == 1),
-                ],
-            );
-            return Update::DoNothing;
-        }
-        Action::SendReceiveGroupsMenu => {
-            open_menu_below(
-                info,
-                vec![menu_item(&app, "azmail-menu-all-accounts", Action::SendReceive)],
-            );
-            return Update::DoNothing;
-        }
-        Action::NavigationPaneMenu => {
-            open_menu_below(
-                info,
-                vec![
-                    check_item(&app, "azmail-menu-normal", Action::ShowNavigation(true), !s.nav_collapsed),
-                    check_item(&app, "azmail-menu-minimized", Action::ShowNavigation(false), s.nav_collapsed),
-                ],
-            );
-            return Update::DoNothing;
-        }
-        Action::ReadingPaneMenu => {
-            open_menu_below(
-                info,
-                vec![
-                    check_item(&app, "azmail-menu-right", Action::ShowReading(true), s.show_reading),
-                    check_item(&app, "azmail-menu-off", Action::ShowReading(false), !s.show_reading),
-                ],
-            );
-            return Update::DoNothing;
-        }
-        Action::TodoBarMenu => {
-            open_menu_below(
-                info,
-                vec![
-                    check_item(&app, "azmail-menu-normal", Action::ShowTodo(true), s.show_todo),
-                    check_item(&app, "azmail-menu-off", Action::ShowTodo(false), !s.show_todo),
-                ],
-            );
-            return Update::DoNothing;
-        }
-        Action::FilterUnread(unread) => {
-            s.scope = usize::from(unread);
-            s.first_row = 0;
-            s.rebuild_view();
-        }
-        Action::AddressBook => s.module = 2,
-        Action::ShowProgress => {
-            s.notice = match &s.sync {
-                SyncState::Running {
-                    status, percent, ..
-                } => t_args(
-                    "azmail-progress",
-                    &[
-                        ("status", Arg::from(t_label(status))),
-                        ("percent", Arg::from(format!("{percent:.0}"))),
+            Action::Delete => delete_messages(s, info, app),
+            Action::Archive => move_to_role(s, info, app, Role::Archive),
+            Action::ShareMessage => ui_share::share_message(s, info),
+            Action::ShareAttachment(index) => ui_share::share_attachment(s, info, index, false),
+            Action::OpenAttachment(index) => ui_share::share_attachment(s, info, index, true),
+            Action::Junk => move_to_role(s, info, app, Role::Spam),
+            Action::Move if shows_azlin(s) => {
+                open_menu_below(info, move_menu(s, &app));
+                return Update::DoNothing;
+            }
+            Action::Move => s.notice = t(READ_ONLY),
+            Action::Done => {
+                let uids = selected_uids(s);
+                mark_read(s, info, app, &uids, true);
+            }
+            // No account shown (none at all, or Local Folders): their Outbox goes out.
+            Action::SendReceive if s.current_account().is_none() => {
+                crate::send_local_outbox(s, info, app);
+            }
+            Action::SendReceive => crate::start_sync(s, info, app),
+            Action::CancelSendReceive => crate::stop_sync(s, info),
+            Action::ToggleRead => {
+                let uids = selected_uids(s);
+                let all_read = uids.iter().all(|uid| {
+                    s.entries
+                        .iter()
+                        .find(|e| e.uid == *uid)
+                        .is_some_and(|e| s.flags.is_read(e))
+                });
+                mark_read(s, info, app, &uids, !all_read);
+            }
+            Action::ToggleFlag => {
+                let uids = selected_uids(s);
+                for uid in &uids {
+                    let flagged = s
+                        .entries
+                        .iter()
+                        .find(|e| e.uid == *uid)
+                        .is_some_and(|e| s.flags.is_flagged(e));
+                    s.flags.flagged.insert(*uid, !flagged);
+                }
+                if !uids.is_empty() {
+                    let flags = s.flags.clone();
+                    crate::save_flags(s, info, app, flags);
+                }
+            }
+            Action::MarkAllRead => {
+                let uids: Vec<u32> = s.entries.iter().map(|e| e.uid).collect();
+                mark_read(s, info, app, &uids, true);
+            }
+            Action::ReverseSort => {
+                s.newest_first = !s.newest_first;
+                s.first_row = 0;
+                s.rebuild_view();
+                remember(s, info, SET_NEWEST_FIRST, s.newest_first);
+            }
+            Action::ToggleNavigation => {
+                s.nav_collapsed = !s.nav_collapsed;
+                s.sidebar = nav_state(s.nav_collapsed);
+                remember_nav(s, info);
+            }
+            Action::ToggleReading => {
+                s.show_reading = !s.show_reading;
+                remember(s, info, SET_READING_PANE, s.show_reading);
+            }
+            Action::ToggleTodo => {
+                s.show_todo = !s.show_todo;
+                remember(s, info, SET_TODO_BAR, s.show_todo);
+            }
+            Action::PlainText => {
+                s.plain_text = !s.plain_text;
+                remember(s, info, SET_PLAIN_TEXT, s.plain_text);
+            }
+            Action::ZoomOut | Action::ZoomIn => {
+                let steps = if action == Action::ZoomIn { 1.0 } else { -1.0 };
+                let zoom = zoom_by(s.zoom, steps);
+                set_zoom(s, info, zoom);
+            }
+            // File is the ribbon's first tab: clicked while open, it leaves (Outlook 2010).
+            Action::OpenFile if s.backstage.is_some() => leave_backstage(s),
+            Action::OpenFile => s.backstage = Some(ui_backstage::PAGE_INFO),
+            Action::LoadPictures => load_pictures(s, info, &app),
+            Action::AddAccount => ui_account::open_wizard(s, None),
+            Action::AccountSettings => ui_account::open_settings(s),
+            Action::Back => back(s),
+            Action::Print => ui_backstage::print_now(s, info, app),
+            Action::Shortcuts | Action::Options => {
+                // A window of its own, as Outlook 2010's Options dialog; File (or whatever
+                // this window shows) stays behind it. Open already: it shows the category.
+                let category = if action == Action::Shortcuts {
+                    "Shortcuts"
+                } else {
+                    crate::args::APP_CATEGORIES[0]
+                };
+                ui_options::open(s, info, category);
+                return Update::RefreshDomAllWindows;
+            }
+            Action::About => s.about_open = true,
+            Action::Notice(text) => s.notice = t_label(text),
+            Action::NewItemsMenu => {
+                open_menu_below(
+                    info,
+                    vec![
+                        menu_item(&app, "azmail-menu-mail-message", Action::NewMail),
+                        MenuItem::Separator,
+                        greyed_item("azmail-menu-appointment"),
+                        greyed_item("azmail-menu-meeting"),
+                        greyed_item("azmail-menu-contact"),
+                        greyed_item("azmail-menu-task"),
                     ],
-                ),
-                SyncState::Done(text)
-                | SyncState::Waiting(text)
-                | SyncState::Stopped(text)
-                | SyncState::Failed(text) => {
-                    t_args("azmail-progress-last", &[("text", Arg::from(t_label(text)))])
-                }
-                SyncState::Idle => t("azmail-nothing-running"),
-            };
+                );
+                return Update::DoNothing;
+            }
+            Action::MoreRespondMenu => {
+                open_menu_below(
+                    info,
+                    vec![
+                        menu_item(&app, "azmail-cmd-forward", Action::Forward),
+                        greyed_item("azmail-menu-forward-attachment"),
+                        greyed_item("azmail-menu-reply-meeting"),
+                    ],
+                );
+                return Update::DoNothing;
+            }
+            Action::FollowUpMenu => {
+                open_menu_below(info, vec![menu_item(&app, "azmail-menu-flag", Action::ToggleFlag)]);
+                return Update::DoNothing;
+            }
+            Action::FilterMenu => {
+                open_menu_below(
+                    info,
+                    vec![
+                        check_item(&app, "azmail-menu-all-mail", Action::FilterUnread(false), s.scope == 0),
+                        check_item(&app, "azmail-menu-unread", Action::FilterUnread(true), s.scope == 1),
+                    ],
+                );
+                return Update::DoNothing;
+            }
+            Action::SendReceiveGroupsMenu => {
+                open_menu_below(
+                    info,
+                    vec![menu_item(&app, "azmail-menu-all-accounts", Action::SendReceive)],
+                );
+                return Update::DoNothing;
+            }
+            Action::NavigationPaneMenu => {
+                open_menu_below(
+                    info,
+                    vec![
+                        check_item(&app, "azmail-menu-normal", Action::ShowNavigation(true), !s.nav_collapsed),
+                        check_item(&app, "azmail-menu-minimized", Action::ShowNavigation(false), s.nav_collapsed),
+                    ],
+                );
+                return Update::DoNothing;
+            }
+            Action::ReadingPaneMenu => {
+                open_menu_below(
+                    info,
+                    vec![
+                        check_item(&app, "azmail-menu-right", Action::ShowReading(true), s.show_reading),
+                        check_item(&app, "azmail-menu-off", Action::ShowReading(false), !s.show_reading),
+                    ],
+                );
+                return Update::DoNothing;
+            }
+            Action::TodoBarMenu => {
+                open_menu_below(
+                    info,
+                    vec![
+                        check_item(&app, "azmail-menu-normal", Action::ShowTodo(true), s.show_todo),
+                        check_item(&app, "azmail-menu-off", Action::ShowTodo(false), !s.show_todo),
+                    ],
+                );
+                return Update::DoNothing;
+            }
+            Action::FilterUnread(unread) => {
+                s.scope = usize::from(unread);
+                s.first_row = 0;
+                s.rebuild_view();
+            }
+            Action::AddressBook => s.module = 2,
+            Action::ShowProgress => {
+                s.notice = match &s.sync {
+                    SyncState::Running {
+                        status, percent, ..
+                    } => t_args(
+                        "azmail-progress",
+                        &[
+                            ("status", Arg::from(t_label(status))),
+                            ("percent", Arg::from(format!("{percent:.0}"))),
+                        ],
+                    ),
+                    SyncState::Done(text)
+                    | SyncState::Waiting(text)
+                    | SyncState::Stopped(text)
+                    | SyncState::Failed(text) => {
+                        t_args("azmail-progress-last", &[("text", Arg::from(t_label(text)))])
+                    }
+                    SyncState::Idle => t("azmail-nothing-running"),
+                };
+            }
+            Action::FolderProperties => {
+                let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
+                let folder = current_folder_label(s).unwrap_or_else(|| t("azmail-no-folder"));
+                s.notice = t_args(
+                    "azmail-folder-facts",
+                    &[
+                        ("folder", Arg::from(folder)),
+                        ("items", Arg::from(s.entries.len())),
+                        ("unread", Arg::from(unread)),
+                    ],
+                );
+            }
+            Action::ShowNavigation(on) => {
+                s.nav_collapsed = !on;
+                s.sidebar = nav_state(s.nav_collapsed);
+                remember_nav(s, info);
+            }
+            Action::ShowReading(on) => {
+                s.show_reading = on;
+                remember(s, info, SET_READING_PANE, s.show_reading);
+            }
+            Action::ShowTodo(on) => {
+                s.show_todo = on;
+                remember(s, info, SET_TODO_BAR, s.show_todo);
+            }
         }
-        Action::FolderProperties => {
-            let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
-            let folder = current_folder_label(s).unwrap_or_else(|| t("azmail-no-folder"));
-            s.notice = t_args(
-                "azmail-folder-facts",
-                &[
-                    ("folder", Arg::from(folder)),
-                    ("items", Arg::from(s.entries.len())),
-                    ("unread", Arg::from(unread)),
-                ],
-            );
-        }
-        Action::ShowNavigation(on) => {
-            s.nav_collapsed = !on;
-            s.sidebar = nav_state(s.nav_collapsed);
-            remember_nav(s, info);
-        }
-        Action::ShowReading(on) => {
-            s.show_reading = on;
-            remember(s, info, SET_READING_PANE, s.show_reading);
-        }
-        Action::ShowTodo(on) => {
-            s.show_todo = on;
-            remember(s, info, SET_TODO_BAR, s.show_todo);
-        }
-    }
-    Update::RefreshDom
+        Update::RefreshDom
+    })
+    .unwrap_or(Update::DoNothing)
 }
 
 // ==== Menus (a ribbon button's ▾) ====
@@ -1629,7 +1182,7 @@ fn back(s: &mut MailApp) {
 /// of one or two lines, a menu's ▾ under it), small ones stacked three to a column, Follow Up a
 /// split button, Quick Steps a list gallery, Find a Contact a combo box. What AzMail cannot do
 /// (it receives read-only) says why in the status bar, or is greyed with its reason.
-pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_appkit::shell::Strip) -> Dom {
+pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &ui_frame::Strip) -> Dom {
     // The pieces take keys of the resources (appkit's label).
     let button = |icon: &str, text: &str, action: Action| {
         RibbonButton::create(icon, label(text))
@@ -1711,13 +1264,16 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         .with_group(
             RibbonGroup::create(label("azmail-group-move"))
                 .with_item(big_menu("drive_file_move", "azmail-cmd-move", Action::Move))
-                .with_item(big_menu("file_copy", "azmail-cmd-copy-to", Action::CopyMenu))
                 .with_item(big_menu("rule", "azmail-cmd-rules", Action::Notice(READ_ONLY))),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-tags"))
                 .with_item(big("mark_email_unread", "azmail-cmd-unread-read", Action::ToggleRead))
-                .with_item(big_menu("label", "azmail-cmd-categorize", Action::CategorizeMenu))
+                .with_item(big_menu(
+                    "label",
+                    "azmail-cmd-categorize",
+                    Action::Notice("azmail-notice-categories"),
+                ))
                 .with_item(RibbonItem::LargeButton(follow_up)),
         )
         .with_group(
@@ -1766,15 +1322,19 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         .with_icon("folder_open")
         .with_group(
             RibbonGroup::create(label("azmail-group-new"))
-                .with_item(big("create_new_folder", "azmail-cmd-new-folder", Action::NewFolder))
+                .with_item(RibbonItem::LargeButton(off("create_new_folder", "azmail-cmd-new-folder", READ_ONLY)))
                 .with_item(RibbonItem::LargeButton(off("saved_search", "azmail-cmd-new-search-folder", READ_ONLY))),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-actions"))
-                .with_item(big("drive_file_rename_outline", "azmail-cmd-rename-folder", Action::RenameFolder))
+                .with_item(RibbonItem::LargeButton(off(
+                    "drive_file_rename_outline",
+                    "azmail-cmd-rename-folder",
+                    READ_ONLY,
+                )))
                 .with_item(RibbonItem::SmallButton(off("file_copy", "azmail-cmd-copy-folder", READ_ONLY)))
                 .with_item(RibbonItem::SmallButton(off("drive_file_move", "azmail-cmd-move-folder", READ_ONLY)))
-                .with_item(small("folder_delete", "azmail-cmd-delete-folder", Action::DeleteFolder)),
+                .with_item(RibbonItem::SmallButton(off("folder_delete", "azmail-cmd-delete-folder", READ_ONLY))),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-clean-up"))
@@ -1783,13 +1343,11 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
                 .with_item(RibbonItem::LargeButton(
                     off("cleaning_services", "azmail-cmd-clean-up-folder", READ_ONLY).with_arrow(RibbonArrow::Menu),
                 ))
-                .with_item(big("delete_sweep", "azmail-cmd-delete-all", Action::DeleteAll)),
+                .with_item(RibbonItem::LargeButton(off("delete_sweep", "azmail-cmd-delete-all", READ_ONLY))),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-properties"))
-                .with_item(big("info", "azmail-cmd-folder-properties", Action::FolderProperties))
-                .with_item(big("download", "azmail-cmd-load-older", Action::LoadOlder))
-                .with_item(big("unfold_more", "azmail-cmd-conversation", Action::ToggleConversation)),
+                .with_item(big("info", "azmail-cmd-folder-properties", Action::FolderProperties)),
         );
 
     // View: Arrangement | Layout | Message.
@@ -1823,28 +1381,24 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
             RibbonGroup::create(label("azmail-group-message"))
                 .with_item(toggle("notes", "azmail-cmd-plain-text", Action::PlainText, s.plain_text)),
         );
-    // The Home tab's band, the same three rows as in the other document apps (`ui_home`). On a phone it
-    // is the whole tab, tiny rows instead of the Outlook ribbon; on a desktop the groups follow it.
-    let home = if strip.phone {
-        RibbonTab::create(label("azmail-tab-home")).with_icon("home")
-    } else {
-        home
-    };
-    let home = home.with_location(crate::ui_home::band(s, app, strip.phone, strip.width));
     let phone = strip.phone;
-    // The options every heavy app sets (the kit's `dress_ribbon`): the tab row is the window's title bar,
-    // icon squares on a phone and words on a desktop, a button shows its words OR its icon (the label is
-    // the name and the tooltip of an icon), the phone's rail keeps clear of the band, the window's ONE
-    // chevron folds the band away, and the strip takes the status bar's band round the camera.
-    let mut ribbon = azul_appkit::shell::dress_ribbon(
-        Ribbon::create(vec![file, home, send_receive, folder, view])
-            .with_active_tab(if file_open { 0 } else { s.ribbon_tab })
-            .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
-            .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills }),
-        strip,
-    )
-    // the backstage has the strip only: no band to fold
-    .with_content_toggle(phone && !file_open);
+    let mut ribbon = Ribbon::create(vec![file, home, send_receive, folder, view])
+        .with_active_tab(if file_open { 0 } else { s.ribbon_tab })
+        .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
+        // No title row over the ribbon: its tabs are the title bar.
+        .with_tabs_in_titlebar(ui_frame::strip_offsets(strip))
+        // The tabs are buttons on the leather: a finger's size and ONE ICON each on a phone, text
+        // on a desktop.
+        .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills })
+        .with_labels(TabLabels::Auto)
+        // Apple's rule, as the wireframe has it: a button shows its words OR its icon, never both
+        // (the label is the name and the tooltip of an icon): words on a desktop, icons on a phone.
+        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Text })
+        // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
+        .with_content_inset(strip.content_inset)
+        // the window's ONE chevron at the left end of a phone's tab row folds the band away
+        .with_content_toggle(phone && !file_open)
+        .with_available_width(strip.width);
     if file_open {
         // File is lit and its band is hidden; no double click can bring the band back (the
         // widget's documented public-field case).
@@ -1917,10 +1471,6 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
 // ==== The status bar ====
 
 pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
-    // A phone has no status bar and no footer: the sync and the unread mail are the rail's status slot.
-    if phone {
-        return Dom::create_div();
-    }
     let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
     let mut segments = Vec::new();
     if !s.search.is_empty() || s.scope == 1 {
@@ -1930,12 +1480,6 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
         "azmail-status-items",
         &[("count", Arg::from(s.view.len()))],
     )));
-    if s.not_downloaded > 0 {
-        segments.push(StatusBarSegment::create(t_args(
-            "azmail-status-not-downloaded",
-            &[("count", Arg::from(s.not_downloaded))],
-        )));
-    }
     if unread > 0 {
         segments.push(StatusBarSegment::create(t_args(
             "azmail-status-unread",
@@ -1951,7 +1495,11 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
         on_action as ButtonOnClickCallbackType,
     ));
     // Outlook's zoom at the right end: the reading pane's, `-` / `+` by ten, the slider over the
-    // buttons' whole range.
+    // buttons' whole range. A phone has no room for it (the counts would shrink to "I. U"): its zoom
+    // is the View tab's.
+    if phone {
+        return bar.dom();
+    }
     let zoom = StatusBarZoom::create(s.zoom, ZOOM_MIN, ZOOM_MAX)
         .with_on_zoom_out(action_ref(app, Action::ZoomOut), on_action as ButtonOnClickCallbackType)
         .with_on_zoom_in(action_ref(app, Action::ZoomIn), on_action as ButtonOnClickCallbackType)
@@ -2050,10 +1598,6 @@ extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToD
                 };
                 println!("AZMAIL_TASK_ADDED {}", task.key());
                 s.task_text.clear();
-                // The line follows the app's text again: the engine is told that the model holds
-                // what was typed, as AzTasks does, or the line keeps the old words.
-                let revision = info.get_document_text_revision();
-                info.mark_text_revision_synced(revision);
                 s.tasks.push(task.clone());
                 vec![task]
             }
@@ -2176,16 +1720,16 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                 } else {
                     entry.subject.clone()
                 };
-                // A folded conversation says how many messages it holds.
-                let who = match s.thread_counts.get(uid) {
-                    Some(count) => t_args("azmail-list-conversation", &[("who", Arg::from(who)), ("count", Arg::from(*count))]),
-                    None => who,
-                };
                 let read = s.flags.is_read(entry);
-                let flagged = s.flags.is_flagged(entry);
+                let icon = match role {
+                    _ if outbox => "outbox",
+                    Role::Drafts => "drafts",
+                    Role::Sent => "send",
+                    _ if read => "drafts",
+                    _ => "mail",
+                };
                 // The Outbox says why a mail waits and when it goes, not when it was written.
-                let waiting = s.outbox_waiting.get(&entry.path).filter(|_| outbox);
-                let date = match waiting {
+                let date = match s.outbox_waiting.get(&entry.path).filter(|_| outbox) {
                     Some(waiting) => listing::outbox_line(
                         waiting,
                         chrono::Utc::now().timestamp(),
@@ -2194,49 +1738,43 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                     ),
                     None => listing::list_date(&entry.date, today, &chrono::Local),
                 };
-                // The row is named for a screen reader with everything it shows and the long
-                // date; the date's tooltip has the whole stamp. A waiting mail's date is its
-                // status line: the tooltip says nothing more of it.
-                let said_date = if waiting.is_some() {
-                    date.clone()
-                } else {
-                    listing::list_date_spoken(&entry.date, today, &chrono::Local)
-                };
-                let name = listing::row_name(!read, flagged, &who, &subject, &said_date);
-                let stamp = if waiting.is_some() {
-                    String::new()
-                } else {
-                    listing::list_date_stamp(&entry.date, &chrono::Local).unwrap_or_default()
-                };
                 Some(
                     SummaryRow::create(u64::from(*uid), who, subject)
                         .with_date(date)
+                        .with_icon(icon)
                         .with_unread(!read)
-                        .with_flagged(flagged)
-                        .with_accessible_name(name)
-                        .with_tooltip(stamp)
+                        .with_flagged(s.flags.is_flagged(entry))
                         .with_selected(s.selection.contains((first + offset) as u64)),
                 )
             }
         })
         .collect();
+    let folder = current_folder_label(s).unwrap_or_else(|| t("azmail-module-mail"));
     SummaryList::create(rows)
         .with_window(first, total)
-        .with_row_height(if s.phone { ROW_HEIGHT_PHONE } else { ROW_HEIGHT })
-        .with_group_height(if s.phone { GROUP_HEIGHT_PHONE } else { GROUP_HEIGHT })
-        // A phone's row has no boxed flag button: a flagged message wears a flag glyph. An unread
-        // mail has a dot instead of the envelope column, a read one has no mark.
-        .with_mark(if s.phone { SummaryListMark::None } else { SummaryListMark::Flag })
-        .with_unread_dot(true)
+        .with_row_height(ROW_HEIGHT)
+        .with_group_height(GROUP_HEIGHT)
         .with_group_slots(crate::nav::group_slots(&s.rows))
         .with_fixed_heights(true)
-        // the list has no header: the Home band's bar searches, and the order is a command of the View tab
-        .with_header(false)
+        .with_search(s.search.as_str())
+        .with_search_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
+        .with_sort(
+            label("azmail-arrange-by"),
+            label("azmail-cmd-date"),
+            s.newest_first,
+        )
+        .with_sort_direction_label(label(if s.newest_first {
+            "azmail-newest-on-top"
+        } else {
+            "azmail-oldest-on-top"
+        }))
         .with_on_select(app.clone(), on_list_event as SummaryListOnEventCallbackType)
         .with_on_open(app.clone(), on_list_event as SummaryListOnEventCallbackType)
         .with_on_long_press(app.clone(), on_list_event as SummaryListOnEventCallbackType)
         .with_on_flag(app.clone(), on_list_event as SummaryListOnEventCallbackType)
         .with_on_delete(app.clone(), on_list_event as SummaryListOnEventCallbackType)
+        .with_on_sort(app.clone(), on_list_event as SummaryListOnEventCallbackType)
+        .with_on_search(app.clone(), on_list_event as SummaryListOnEventCallbackType)
         .with_on_scroll(app.clone(), on_list_event as SummaryListOnEventCallbackType)
         .dom()
         .with_id(ids::MESSAGE_LIST)
@@ -2324,11 +1862,25 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
                 crate::save_flags(s, &mut info, app, flags);
             }
             SummaryListEventKind::Delete => delete_messages(s, &mut info, app),
-            // the header says these, and the list has none
-            SummaryListEventKind::Sort
-            | SummaryListEventKind::SortDirection
-            | SummaryListEventKind::Search
-            | SummaryListEventKind::Scope => return Update::DoNothing,
+            SummaryListEventKind::Sort => {
+                s.notice = t("azmail-notice-by-date");
+            }
+            SummaryListEventKind::SortDirection => {
+                s.newest_first = !s.newest_first;
+                s.first_row = 0;
+                s.rebuild_view();
+            }
+            SummaryListEventKind::Search => {
+                s.search = event.text.as_str().to_string();
+                s.first_row = 0;
+                s.selection = azul::widgets::ListSelection::create();
+                s.rebuild_view();
+            }
+            SummaryListEventKind::Scope => {
+                s.scope = event.index.min(1);
+                s.first_row = 0;
+                s.rebuild_view();
+            }
             SummaryListEventKind::Scroll => {
                 let (start, end) = (event.index, event.end);
                 // The SELECTION and the Preview follow the message at the list's top edge (the
@@ -2342,10 +1894,6 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
                     .filter(|o| s.folder.as_deref() == Some(o.folder.as_str()))
                     .map(|o| o.entry.uid);
                 let moved = s.scroll.scrolled(&s.rows, start, end, shown);
-                println!(
-                    "AZMAIL_LIST_SCROLL {start} {end} {}",
-                    if matches!(moved, crate::nav::Follow::Move { .. }) { "follow" } else { "keep" }
-                );
                 let followed = match moved {
                     crate::nav::Follow::Move { row, uid } => {
                         s.selection = azul::widgets::ListSelection::create().apply(row as u64, false, false);
@@ -2371,7 +1919,7 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
 
 /// Shows message `uid` in the Preview WITHOUT marking it read (the phone's list was scrolled and the
 /// message is at its top edge): its pictures and its download, as a tap has them.
-pub(crate) fn follow_top(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, uid: u32) {
+fn follow_top(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, uid: u32) {
     stop_pictures(s, info);
     s.peek_message(uid);
     show_own_pictures(s, info, app);
@@ -3233,14 +2781,14 @@ mod tests {
             "nothing was removed"
         );
         // The notice says what to do, in both languages.
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(
             t("azmail-notice-outbox-busy"),
             "Send/Receive is using the Outbox: try again in a moment."
         );
-        let _language = azul_appkit::l10n::set_locale("de-DE");
+        azul_appkit::l10n::set_locale("de-DE");
         let german = t("azmail-notice-outbox-busy");
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert!(
             german.starts_with("Senden/Empfangen benutzt den Postausgang"),
             "{german}"
@@ -3250,7 +2798,3 @@ mod tests {
         assert_eq!((done.removed, done.busy), (1, false));
     }
 }
-
-#[cfg(test)]
-#[path = "ui_window_setting_test.rs"]
-mod ui_window_setting_test;

@@ -1,0 +1,102 @@
+{
+  "_source_hash": "4f2e4919df427066",
+  "_source": "[leak/parsed_fonts-control] Mount a table with 20 rows and 5 columns, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of parsed font bytes in the FontManager is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_parsed_fonts_table_20x5_4f2e4919",
+  "description": "Mount a 20-row, 5-column table, snapshot the resource counters while it is live, unmount it and run 3 GC frames, then assert parsed_fonts is strictly below the live snapshot, proving the release path runs.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\"><span class=\"cell\">r0c0</span><span class=\"cell\">r0c1</span><span class=\"cell\">r0c2</span><span class=\"cell\">r0c3</span><span class=\"cell\">r0c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r1c0</span><span class=\"cell\">r1c1</span><span class=\"cell\">r1c2</span><span class=\"cell\">r1c3</span><span class=\"cell\">r1c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r2c0</span><span class=\"cell\">r2c1</span><span class=\"cell\">r2c2</span><span class=\"cell\">r2c3</span><span class=\"cell\">r2c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r3c0</span><span class=\"cell\">r3c1</span><span class=\"cell\">r3c2</span><span class=\"cell\">r3c3</span><span class=\"cell\">r3c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r4c0</span><span class=\"cell\">r4c1</span><span class=\"cell\">r4c2</span><span class=\"cell\">r4c3</span><span class=\"cell\">r4c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r5c0</span><span class=\"cell\">r5c1</span><span class=\"cell\">r5c2</span><span class=\"cell\">r5c3</span><span class=\"cell\">r5c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r6c0</span><span class=\"cell\">r6c1</span><span class=\"cell\">r6c2</span><span class=\"cell\">r6c3</span><span class=\"cell\">r6c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r7c0</span><span class=\"cell\">r7c1</span><span class=\"cell\">r7c2</span><span class=\"cell\">r7c3</span><span class=\"cell\">r7c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r8c0</span><span class=\"cell\">r8c1</span><span class=\"cell\">r8c2</span><span class=\"cell\">r8c3</span><span class=\"cell\">r8c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r9c0</span><span class=\"cell\">r9c1</span><span class=\"cell\">r9c2</span><span class=\"cell\">r9c3</span><span class=\"cell\">r9c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r10c0</span><span class=\"cell\">r10c1</span><span class=\"cell\">r10c2</span><span class=\"cell\">r10c3</span><span class=\"cell\">r10c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r11c0</span><span class=\"cell\">r11c1</span><span class=\"cell\">r11c2</span><span class=\"cell\">r11c3</span><span class=\"cell\">r11c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r12c0</span><span class=\"cell\">r12c1</span><span class=\"cell\">r12c2</span><span class=\"cell\">r12c3</span><span class=\"cell\">r12c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r13c0</span><span class=\"cell\">r13c1</span><span class=\"cell\">r13c2</span><span class=\"cell\">r13c3</span><span class=\"cell\">r13c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r14c0</span><span class=\"cell\">r14c1</span><span class=\"cell\">r14c2</span><span class=\"cell\">r14c3</span><span class=\"cell\">r14c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r15c0</span><span class=\"cell\">r15c1</span><span class=\"cell\">r15c2</span><span class=\"cell\">r15c3</span><span class=\"cell\">r15c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r16c0</span><span class=\"cell\">r16c1</span><span class=\"cell\">r16c2</span><span class=\"cell\">r16c3</span><span class=\"cell\">r16c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r17c0</span><span class=\"cell\">r17c1</span><span class=\"cell\">r17c2</span><span class=\"cell\">r17c3</span><span class=\"cell\">r17c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r18c0</span><span class=\"cell\">r18c1</span><span class=\"cell\">r18c2</span><span class=\"cell\">r18c3</span><span class=\"cell\">r18c4</span></div>",
+        "<div class=\"row\"><span class=\"cell\">r19c0</span><span class=\"cell\">r19c1</span><span class=\"cell\">r19c2</span><span class=\"cell\">r19c3</span><span class=\"cell\">r19c4</span></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { display: flex; flex-direction: column; width: 400px; }",
+        ".row { display: flex; flex-direction: row; height: 14px; }",
+        ".cell { width: 80px; font-size: 10px; font-family: TableFakeFamily, \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".row",
+      "expected": 20
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": ".row"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "parsed_fonts": "lt"
+    }
+  ]
+}

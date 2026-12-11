@@ -894,7 +894,6 @@ mod tests {
 
     #[test]
     fn an_asset_says_what_keeps_it_from_being_saved() {
-        let _words = crate::l10n::in_english();
         let ok = Asset::new("a", "A-1", "Press", day(2026, 1, 1), 1_000_000, 5);
         assert!(ok.problems().is_empty(), "{:?}", ok.problems());
         let mut a = ok.clone();

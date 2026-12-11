@@ -35,19 +35,6 @@ pub const THUMBS_WIDTH: f32 = 184.0;
 
 const _: () = assert!(THUMB_WIDTH + THUMBS_CHROME <= THUMBS_WIDTH, "a thumbnail must fit its column");
 
-/// The least width of the main view, in pixels, for the status bar to show the document language as well. A narrower window, a phone
-/// in landscape with its sidebar open for one, keeps the room for the slide number, the notes toggle, the views and the zoom.
-pub const STATUS_ROOM_FOR_LANGUAGE: f32 = 760.0;
-
-/// Whether the status bar of a main view `main_width` pixels wide shows the document language.
-#[must_use]
-pub fn status_shows_language(main_width: f32) -> bool {
-    main_width >= STATUS_ROOM_FOR_LANGUAGE
-}
-
-/// The width of a thumbnail in the grid under a phone's slide. Three of them with their gaps fit the width beside the rail.
-pub const PHONE_THUMB_WIDTH: f32 = 112.0;
-
 /// The width of the outline's column beside the slide in the outline view.
 pub const OUTLINE_WIDTH: f32 = 300.0;
 

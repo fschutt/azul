@@ -2,7 +2,7 @@
   "_source_hash": "b4bc71272018b70d",
   "_source": "[resize/damage] window starts at 640x480 with a form with three focusable fields and a submit button and is resized to 1920x1080 (grow by more than 4x in area) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_grow_bounded_damage_form_b4bc7127",
-  "description": "Window starts at 640x480 with a form of three focusable fields and a submit button, is resized to 1920x1080 via a resize event; assert the resize spends at least one layout pass and one DOM regeneration, and the repaint is a bounded patch, not a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Window starts at 640x480 with a form of three focusable fields and a submit button, is resized to 1920x1080 via a resize event; assert the resize spends at least one layout pass and one DOM regeneration, and the repaint is a bounded patch, not a whole-window redraw.",
   "setup": {
     "window_width": 640,
     "window_height": 480,
@@ -66,12 +66,11 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

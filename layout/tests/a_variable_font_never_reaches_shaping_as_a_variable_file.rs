@@ -67,14 +67,14 @@ fn a_static_face_is_drawn_as_the_file() {
 }
 
 /// B as the desktop meets it: the variable font is an INSTALLED file, found by the registry's scan,
-/// and the chain is resolved over the cache the scan filled (the resolver every window uses),
-/// which makes the instances in that cache.
+/// and the chain is resolved by the registry-backed resolver every window uses
+/// (`resolve_font_chains_fast`), which makes the instances in the registry's own cache.
 #[test]
 fn an_installed_variable_font_is_drawn_as_a_static_instance_through_the_registry() {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
 
     use azul_layout::{
-        solver3::getters::{resolve_font_chains_with_memory_faces, CollectedFontStacks},
+        solver3::getters::{resolve_font_chains_fast, CollectedFontStacks},
         text3::cache::{FontRequest, FontSelector},
     };
 
@@ -94,6 +94,7 @@ fn an_installed_variable_font_is_drawn_as_a_static_instance_through_the_registry
     registry.spawn_scout_and_builders();
     registry.wait_for_scout();
 
+    let used: BTreeSet<char> = ['a', 'b'].into_iter().collect();
     for (weight, coordinates) in [
         (400.0, Vec::new()),
         (650.0, vec![(*b"wght", 650.0)]),
@@ -109,10 +110,10 @@ fn an_installed_variable_font_is_drawn_as_a_static_instance_through_the_registry
             hash_to_index: HashMap::new(),
             font_refs: HashMap::new(),
         };
-        let resolved = resolve_font_chains_with_memory_faces(
+        let resolved = resolve_font_chains_fast(
             &collected,
-            &registry.shared_cache(),
-            Some(&[]),
+            &registry,
+            &used,
             &HashMap::new(),
             &azul_layout::settings::TextSettings::default(),
         );

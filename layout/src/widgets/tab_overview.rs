@@ -31,6 +31,7 @@ use azul_css::{
     props::{
         basic::{
             color::ColorU,
+            font::{StyleFontFamily, StyleFontFamilyVec},
             length::FloatValue,
             StyleFontSize, PixelValue, PercentageValue,
         },
@@ -45,7 +46,6 @@ use crate::{
     callbacks::CallbackInfo,
     widgets::{
         button::{ButtonOnClick, ButtonOnClickCallback, OptionButtonOnClick},
-        key_hint,
         themes::{decl, flat, flora, OptionUiTheme, UiTheme},
     },
 };
@@ -271,6 +271,11 @@ static SCRIM: (ColorU, ColorU) = (ColorU::new(40, 38, 34, 82), ColorU::new(0, 0,
 /// The list's cast shadow (`--shadow-pop`'s far layer), by day and night.
 static POP_SHADOW: (ColorU, ColorU) = (ColorU::new(48, 45, 38, 46), ColorU::new(0, 0, 0, 140));
 
+const SYSTEM_UI: AzString = AzString::from_const_str("system:ui");
+static SYSTEM_UI_FAMILIES: &[StyleFontFamily] = &[StyleFontFamily::System(SYSTEM_UI)];
+/// The system font, for the shortcut keys (the UI hand has no ⌃ ⌘ ⇧).
+const SYSTEM_FONT: StyleFontFamilyVec = StyleFontFamilyVec::from_const_slice(SYSTEM_UI_FAMILIES);
+
 /// What every callback of the overview carries: the row it sits on, how
 /// many rows there are, the highlighted one and the app's hook.
 #[derive(Clone)]
@@ -384,30 +389,6 @@ fn text(words: AzString, ink: (ColorU, ColorU), px: isize, extra: Vec<C>) -> Dom
     v.extend(extra);
     crate::widgets::widget_p_with_text(words).with_css_props(CssPropertyWithConditionsVec::from_vec(v))
 }
-
-/// A shortcut hint ("⌃T", "⌃T new tab · ⌃W close"): the words in `ink` at `px`, and each key symbol
-/// the icon font has (control, command, option) as an icon beside them. `extra` styles the node
-/// (a hint with no key symbol is the one text, as before).
-fn hint(keys: &AzString, ink: (ColorU, ColorU), px: isize, extra: Vec<C>) -> Dom {
-    let mut row = alloc::vec![
-        decl::display_flex(),
-        decl::flex_direction(LayoutFlexDirection::Row),
-        C::simple(P::const_align_items(LayoutAlignItems::Center)),
-    ];
-    row.extend(extra.clone());
-    let key = |icon: &'static str| {
-        let mut style = alloc::vec![decl::font_size(px + KEY_ICON_GROWTH_PX), decl::no_shrink()];
-        style.extend(decl::themed_ink(ink.0, ink.1));
-        Dom::create_icon(AzString::from_const_str(icon))
-            .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
-    };
-    let words = |words: String| text(AzString::from(words), ink, px, Vec::new());
-    key_hint::with_keys(keys.as_str(), row, &words, &key)
-        .unwrap_or_else(|| text(keys.clone(), ink, px, extra))
-}
-
-/// How much larger than the words a key icon is drawn, px: the glyph of the key sits in a square.
-const KEY_ICON_GROWTH_PX: isize = 3;
 
 impl TabOverview {
     /// Creates a tab overview for `items` with `current` active, no row highlighted, and default English labels.
@@ -551,10 +532,11 @@ impl TabOverview {
         list_children.push(self.new_row(tabs, &pal, data(tabs)));
 
         if !self.footer.as_str().is_empty() {
-            let mut foot = decl::padding(7, 14, 9, 14).to_vec();
+            let mut foot = alloc::vec![C::simple(P::const_font_family(SYSTEM_FONT))];
+            foot.extend(decl::padding(7, 14, 9, 14));
             foot.extend(decl::border_top(1));
             foot.extend(decl::themed_border_top_color(pal.sep2.0, pal.sep2.1));
-            list_children.push(hint(&self.footer, pal.soft2, 11, foot));
+            list_children.push(text(self.footer.clone(), pal.soft2, 11, foot));
         }
 
         let mut list = alloc::vec![
@@ -683,7 +665,12 @@ impl TabOverview {
             words,
         ];
         if !item.key.as_str().is_empty() {
-            children.push(hint(&item.key, pal.soft2, 11, alloc::vec![decl::no_shrink()]));
+            children.push(text(
+                item.key.clone(),
+                pal.soft2,
+                11,
+                alloc::vec![C::simple(P::const_font_family(SYSTEM_FONT)), decl::no_shrink()],
+            ));
         }
         // The x shows on the highlighted row and lights under the pointer.
         let mut x = alloc::vec![
@@ -763,7 +750,12 @@ impl TabOverview {
             words,
         ];
         if !self.new_tab_key.as_str().is_empty() {
-            children.push(hint(&self.new_tab_key, pal.soft2, 11, alloc::vec![decl::no_shrink()]));
+            children.push(text(
+                self.new_tab_key.clone(),
+                pal.soft2,
+                11,
+                alloc::vec![C::simple(P::const_font_family(SYSTEM_FONT)), decl::no_shrink()],
+            ));
         }
         let mut names = alloc::vec![TAB_OVERVIEW_NEW_CLASS];
         if i == self.highlighted {
@@ -893,6 +885,7 @@ impl TabOverviewButton {
                 C::simple(P::const_min_width(LayoutMinWidth::const_px(13))),
                 C::simple(P::const_height(LayoutHeight::const_px(13))),
                 C::simple(P::const_line_height(StyleLineHeight::Length(PixelValue::const_px(13)))),
+                C::simple(P::const_font_family(SYSTEM_FONT)),
                 decl::font_size(9),
                 decl::semibold(),
                 C::simple(P::const_text_align(StyleTextAlign::Center)),
@@ -1002,68 +995,5 @@ mod tests {
         let mut badges = Vec::new();
         all(&three, TAB_OVERVIEW_BADGE_CLASS, &mut badges);
         assert_eq!(badges.len(), 1, "three tabs: the count");
-    }
-
-    /// The texts of the DOM and the names of its icons.
-    fn drawn(dom: &Dom, texts: &mut Vec<String>, icons: &mut Vec<String>) {
-        match dom.root.get_node_type() {
-            azul_core::dom::NodeType::Text(t) if !t.as_ref().as_str().is_empty() => {
-                texts.push(String::from(t.as_ref().as_str()));
-            }
-            azul_core::dom::NodeType::Icon(name) => icons.push(String::from(name.as_str())),
-            _ => {}
-        }
-        for c in dom.children.as_ref() {
-            drawn(c, texts, icons);
-        }
-    }
-
-    #[test]
-    fn the_control_key_of_a_hint_is_an_icon_and_no_text_holds_u2303() {
-        // U+2303 is in no face an app bundles: a text that holds it made the layout wait for the
-        // listing of the system's fonts, and the keys were set in the system font for that. The
-        // key is the icon of the icon font; the words beside it are the widget's own text.
-        let overview = TabOverview::create(items(2), 0).with_theme(UiTheme::Flora).with_words(
-            AzString::from("Tabs"),
-            AzString::from("New tab"),
-            AzString::from("\u{2303}T"),
-            AzString::from("\u{2303}T new tab \u{00B7} \u{2303}W close"),
-        );
-        let dom = overview.dom();
-        let (mut texts, mut icons) = (Vec::new(), Vec::new());
-        drawn(&dom, &mut texts, &mut icons);
-        for text in &texts {
-            assert!(!text.contains('\u{2303}'), "U+2303 is drawn as text in {text:?}");
-        }
-        // The key of the New tab row and of the footer's two chords, and the key of each tab.
-        assert_eq!(icons.iter().filter(|i| *i == "keyboard_control_key").count(), 1 + 2 + 2);
-        assert!(texts.contains(&String::from("T")), "the letter of the new tab key: {texts:?}");
-        assert!(
-            texts.contains(&String::from("T new tab \u{00B7}\u{00A0}")),
-            "the words of the footer keep their spaces: {texts:?}"
-        );
-        assert!(texts.contains(&String::from("W close")), "{texts:?}");
-        assert!(texts.contains(&String::from("1")) && texts.contains(&String::from("2")), "{texts:?}");
-    }
-
-    #[test]
-    fn a_hint_with_no_key_symbol_is_the_one_text_it_was() {
-        let plain = TabOverviewItemVec::from_vec(alloc::vec![TabOverviewItem::create(
-            AzString::from_const_str("folder"),
-            AzString::from("Folder"),
-            AzString::from("Home / Folder"),
-            AzString::from("Ctrl+1"),
-        )]);
-        let overview = TabOverview::create(plain, 0).with_theme(UiTheme::Flora).with_words(
-            AzString::from("Tabs"),
-            AzString::from("New tab"),
-            AzString::from("Ctrl+T"),
-            AzString::from(""),
-        );
-        let (mut texts, mut icons) = (Vec::new(), Vec::new());
-        drawn(&overview.dom(), &mut texts, &mut icons);
-        assert!(texts.contains(&String::from("Ctrl+T")), "{texts:?}");
-        assert!(texts.contains(&String::from("Ctrl+1")), "{texts:?}");
-        assert!(!icons.iter().any(|i| i.starts_with("keyboard_")), "{icons:?}");
     }
 }

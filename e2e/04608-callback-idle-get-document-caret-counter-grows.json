@@ -79,9 +79,6 @@
       "frame_each": true
     },
     {
-      "op": "get_document_caret"
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "get_document_caret"

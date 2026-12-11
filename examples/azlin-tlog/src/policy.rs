@@ -13,7 +13,7 @@
 //!
 //! [`Policy::check`] takes a note and the current time and returns a [`Witnessed`] checkpoint or a typed
 //! error. The checks, in order: the text is a checkpoint (T7); its origin is the policy's (T14); the log's own
-//! signature (type `0x01` or a strong log type) is present and verifies (T14); every cosignature of a configured witness
+//! signature of type `0x01` is present and verifies (T14); every cosignature of a configured witness
 //! verifies (a bad one is an error, not a missing vote: T11) and is not later than `now + max_future`
 //! (T13); at least `quorum` different witnesses cosigned (T11); signatures of unknown keys are ignored (T5).
 //!
@@ -28,7 +28,7 @@
 use std::fmt;
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
-use crate::names::{KeyName, Origin};
+use crate::names::{KeyName, Origin, SigKind};
 use crate::note::{Check, Known, Note, Verifier};
 use crate::time::{Span, UnixTime};
 
@@ -48,11 +48,9 @@ pub enum PolicyError {
     DuplicateWitness,
     /// A witness whose public key is the log's: the log's operator would cosign alone.
     WitnessIsLog,
-    /// A configured public key is not usable (not on the curve, of small order, of the wrong size, or of a
-    /// suite that may not sign a note).
+    /// A configured public key is not usable (not on the curve, or of small order).
     BadKey,
-    /// A verifier of the wrong signature type: the log's must be type `0x01` or a strong log type, a
-    /// witness's type `0x04` or a strong cosignature type.
+    /// A verifier of the wrong signature type: the log's must be type `0x01`, a witness's type `0x04`.
     WrongKind,
     /// The note text is not a checkpoint.
     Checkpoint(CheckpointError),
@@ -116,8 +114,7 @@ impl std::error::Error for PolicyError {
     }
 }
 
-/// A log a verifier or a witness trusts: its origin and the key that signs its checkpoints (type `0x01` or a
-/// strong log type).
+/// A log a verifier or a witness trusts: its origin and the key that signs its checkpoints (type `0x01`).
 /// C2SP `tlog-checkpoint` recommends that the key name is the origin (drift row X-DELTA-W1S45C-9).
 ///
 /// Seam: first callers are the policy data of S45-INT-2 and the witnesses of S45-INT-1.
@@ -125,7 +122,7 @@ impl std::error::Error for PolicyError {
 pub struct LogKey {
     /// The log's origin.
     pub origin: Origin,
-    /// The key of type [`SigKind::Ed25519`](crate::SigKind::Ed25519) or [`SigKind::StrongLog`](crate::SigKind::StrongLog) that signs the log's checkpoints.
+    /// The key of type [`SigKind::Ed25519`] that signs the log's checkpoints.
     pub verifier: Verifier,
 }
 
@@ -172,8 +169,8 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// A policy: the log, the witnesses (type `0x04` or a strong cosignature type, at most
-    /// [`MAX_WITNESSES`], each name and each public key once, none the log's key), the quorum (`1 <= quorum <= witnesses.len()`) and the slack for a
+    /// A policy: the log, the witnesses (type `0x04`, at most [`MAX_WITNESSES`], each name and each public
+    /// key once, none the log's key), the quorum (`1 <= quorum <= witnesses.len()`) and the slack for a
     /// witness clock that runs ahead (T15).
     pub fn new(
         log: LogKey,
@@ -190,22 +187,22 @@ impl Policy {
         if usize::from(quorum) > witnesses.len() {
             return Err(PolicyError::QuorumTooHigh);
         }
-        if !log.verifier.kind.is_log() {
+        if log.verifier.kind != SigKind::Ed25519 {
             return Err(PolicyError::WrongKind);
         }
         let log_key = Known::new(&log.verifier).map_err(|_| PolicyError::BadKey)?;
         let mut known: Vec<Known> = Vec::new();
         for witness in &witnesses {
-            if !witness.kind.is_cosignature() {
+            if witness.kind != SigKind::Cosignature {
                 return Err(PolicyError::WrongKind);
             }
             let key = Known::new(witness).map_err(|_| PolicyError::BadKey)?;
-            if key.shares_key_with(&log_key) {
+            if witness.public == log.verifier.public {
                 return Err(PolicyError::WitnessIsLog);
             }
-            let duplicate = known
-                .iter()
-                .any(|other| other.name() == &witness.name || other.shares_key_with(&key));
+            let duplicate = known.iter().any(|other| {
+                other.name() == &witness.name || other.verifier().public == witness.public
+            });
             if duplicate {
                 return Err(PolicyError::DuplicateWitness);
             }

@@ -1824,10 +1824,8 @@ fn has_readable_text_label(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// How a finding names its node: its index, the azul widget it belongs to,
 /// its ids and classes (the selectors a developer searches the app for) and
 /// the start of its text. "node 40" alone is a puzzle; "node 40 (a Slider
-/// #volume .settings-row)" is a call site. A node with none of these is named by its
-/// element type and the events it listens to ("node 0 (<Div> on Hover(MouseDown))").
-/// The startup timeline names the node of the callback that asked for a layout pass
-/// the same way.
+/// #volume .settings-row)" is a call site. The startup timeline names the node of
+/// the callback that asked for a layout pass the same way.
 #[must_use]
 pub fn describe_node(styled_dom: &StyledDom, node_id: NodeId) -> String {
     let nodes = styled_dom.node_data.as_container();
@@ -1853,21 +1851,10 @@ pub fn describe_node(styled_dom: &StyledDom, node_id: NodeId) -> String {
         parts.push(snippet_of(&text));
     }
     if parts.is_empty() {
-        // no widget, id, class or text: what it is and what it listens to is all there is to find it by (a bare "node 0" was the whole
-        // answer of the nameless control AzMaps reports on the iOS Simulator)
-        parts.push(format!("<{}>", node_type_name(node)));
-        let events: Vec<String> = node.get_callbacks().as_ref().iter().take(3).map(|cb| format!("{:?}", cb.event)).collect();
-        if !events.is_empty() {
-            parts.push(format!("on {}", events.join(", ")));
-        }
+        format!("node {}", node_id.index())
+    } else {
+        format!("node {} ({})", node_id.index(), parts.join(" "))
     }
-    format!("node {} ({})", node_id.index(), parts.join(" "))
-}
-
-/// The name of a node's element type: the variant, without its content ("Div", "Text", "Button").
-fn node_type_name(node: &azul_core::dom::NodeData) -> String {
-    let debug = format!("{:?}", node.get_node_type());
-    debug.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_string()
 }
 
 /// The first non-blank text at or beneath `node_id` (bounded walk).
@@ -2002,7 +1989,7 @@ pub fn warn_composite_navigation(styled_dom: &StyledDom) {
             if stops > 1
                 && report_once(styled_dom, node_id, A11Y_NAV_SUPPRESS_TAG, || {
                     let who = describe_node(styled_dom, node_id);
-                    let role = role.map_or_default(|r| format!("{r:?}"));
+                    let role = role.map(|r| format!("{r:?}")).unwrap_or_default();
                     format!(
                         "[azul][a11y-nav] {who} is a {role} with {stops} Tab stops inside it. A \
                          composite is ONE stop in the Tab order and the arrow keys move between \
@@ -2304,7 +2291,3 @@ fn shape_finding(
         && !has_readable_text_label(styled_dom, node_id);
     anonymous.then_some(ShapeFinding::Anonymous)
 }
-
-#[cfg(test)]
-#[path = "dom_lint_test.rs"]
-mod dom_lint_test;

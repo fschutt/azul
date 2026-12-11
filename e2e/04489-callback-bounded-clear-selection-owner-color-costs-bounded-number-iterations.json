@@ -1,0 +1,79 @@
+{
+  "_source_hash": "507c012360110a0f",
+  "_source": "[callback/bounded] call CallbackInfo::clear_selection_owner_color from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "clear_selection_owner_color_bounded_work_text_row_507c0123",
+  "description": "Call CallbackInfo::clear_selection_owner_color from a callback and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"other\">world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#editor { width: 200px; height: 40px; background: lightblue; caret-color: red; }",
+        "#other { width: 200px; height: 40px; background: yellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "set_selection_owner_color",
+      "owner": 1,
+      "color": "#00ff00",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "clear_selection_owner_color",
+      "owner": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "clear_selection_owner_color"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

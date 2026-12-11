@@ -31,7 +31,6 @@ fn made(package: &str, platforms: &[Platform]) -> App {
         known_failing: BTreeMap::new(),
         mobile_lib: None,
         qa_only: false,
-        status: None,
     }
 }
 
@@ -52,41 +51,33 @@ fn section(m: &Manifest) -> String {
     demos_section_html(VERSION, m, deploy::asset_url)
 }
 
-/// The `<li class='release-os'...>` columns of the section, each as (heading, html of the column).
-fn columns_of_section(html: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut rest = html;
-    while let Some(at) = rest.find("<li class='release-os") {
-        rest = &rest[at..];
-        let end = rest.find("</ul></li>").expect("a column is closed") + "</ul></li>".len();
-        let column = &rest[..end];
-        let head_a = column.find("<strong>").expect("a column has a heading") + "<strong>".len();
-        let head_b = column.find("</strong>").expect("a heading is closed");
-        out.push((column[head_a..head_b].to_string(), column.to_string()));
-        rest = &rest[end..];
-    }
-    out
+/// The html of the row of `package`, from its `<tr>` to the end of the row.
+fn row<'a>(html: &'a str, package: &str) -> &'a str {
+    let open = format!("<tr id='demo-{package}'>");
+    let start = html
+        .find(&open)
+        .unwrap_or_else(|| panic!("the section has no row {open}"));
+    let end = html[start..]
+        .find("</tr>")
+        .map(|i| start + i)
+        .expect("a row is closed");
+    &html[start..end]
 }
 
-/// The column of `column` of the page: its html, or None when the page does not write it.
-fn column_of(html: &str, column: Column) -> Option<String> {
-    let heading = esc(&column.release_heading());
-    columns_of_section(html)
-        .into_iter()
-        .find(|(h, _)| *h == heading)
-        .map(|(_, c)| c)
-}
-
-/// The names of the links of a column, in the order of the column.
-fn link_texts(column_html: &str) -> Vec<String> {
-    column_html
-        .split("<li><a href='")
-        .skip(1)
-        .map(|p| {
-            let after = p.split("'>").nth(1).expect("a link has a text");
-            after.split("</a>").next().unwrap().to_string()
-        })
-        .collect()
+/// The html of the cell of `column` in a row.
+fn cell_of<'a>(row: &'a str, column: Column) -> &'a str {
+    let marker = format!("data-column='{}'", column.id());
+    let at = row
+        .find(&marker)
+        .unwrap_or_else(|| panic!("the row has no cell {marker}: {row}"));
+    let start = row[..at]
+        .rfind("<td")
+        .expect("a cell opens before its column");
+    let end = row[at..]
+        .find("</td>")
+        .map(|i| at + i + "</td>".len())
+        .expect("a cell is closed");
+    &row[start..end]
 }
 
 /// `python3 scripts/demo_apps.py assets <package>`, as that script prints it: app, column, staged
@@ -122,12 +113,8 @@ AzWidgets\tios-device\tAzWidgets-ios-device.app.zip\tAzWidgets-ios-device.app.zi
 AzWidgets\tios-sim\tAzWidgets-ios-sim.app.zip\tAzWidgets-ios-sim.app.zip
 ";
 
-/// What `python3 scripts/demo_apps.py assets AzCompanion` prints (desktop and phone, as every app that has both: the owner, 2026-12-08).
+/// What `python3 scripts/demo_apps.py assets AzCompanion` prints (a phone-only app).
 const GOLDEN_AZCOMPANION: &str = "\
-AzCompanion\tlinux\tAzCompanion-linux\tAzCompanion-linux.tar.gz
-AzCompanion\tmacos-arm64\tAzCompanion-macos\tAzCompanion-macos.tar.gz
-AzCompanion\tmacos-intel\tAzCompanion-macos-intel\tAzCompanion-macos-intel.tar.gz
-AzCompanion\twindows\tAzCompanion-windows.exe\tAzCompanion-windows.exe.tar.gz
 AzCompanion\tandroid-arm64\tAzCompanion-android-arm64.apk\tAzCompanion-android-arm64.apk
 AzCompanion\tandroid-x86_64\tAzCompanion-android-x86_64.apk\tAzCompanion-android-x86_64.apk
 AzCompanion\tios-device\tAzCompanion-ios-device.app.zip\tAzCompanion-ios-device.app.zip
@@ -255,8 +242,13 @@ fn an_app_is_shown_by_its_name_and_by_its_package_when_it_has_none() {
     // the files keep the package's name, whatever the page calls the app
     assert_eq!(staged_name(&app, Column::Linux), "AzBare-linux");
     let html = section(&manifest_of(vec![app]));
-    assert!(html.contains(">The Bare App</a>"), "{html}");
+    assert!(html.contains("<strong>The Bare App</strong>"), "{html}");
+    assert!(html.contains("<tr id='demo-AzBare'>"), "{html}");
     assert!(html.contains("AzBare-linux.tar.gz"), "{html}");
+    assert!(
+        html.contains("aria-label='The Bare App for Linux'"),
+        "{html}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -512,8 +504,7 @@ fn the_asset_routing_gives_the_release_name_for_every_app_and_column() {
         }
     }
     println!("{checked} files route to the GitHub release under their release name");
-    let built: usize = m.apps.iter().map(|a| columns_of(a).len()).sum();
-    assert_eq!(checked, built);
+    assert_eq!(checked, numbers(&m).built_files);
 }
 
 #[test]
@@ -556,124 +547,110 @@ fn a_blank_reason_names_no_known_failure_and_a_column_is_asked_before_its_platfo
 }
 
 // ---------------------------------------------------------------------------------------------
-// The Demos section
+// The table
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn the_section_is_a_list_of_columns_with_a_link_for_each_binary_and_nothing_else() {
-    let html = section(&manifest());
-    assert!(
-        html.starts_with("<ul class='release-demos' id='demo-list'>"),
-        "{}",
-        &html[..60]
-    );
-    assert!(html.ends_with("</ul>"));
-    // no table, no sentence, no dash, no reason, no picture: a heading and links
-    for not_on_the_page in [
-        "<table", "<td", "<th", "<tr", "<p>", "<p ", "<h3", "<h4", "<img", "<small", "<div",
-        "title=", "aria-label", "demo-none", "demo-cell", "demo-app", "tabindex", "not available",
-        "not built", "Needs ", "unsigned", "self-contained", "Dockerfile</a>", "release-builder",
-    ] {
-        assert!(
-            !html.contains(not_on_the_page),
-            "the section has {not_on_the_page:?}: {html}"
-        );
-    }
-    let tags: BTreeSet<String> = html
-        .split('<')
-        .skip(1)
-        .map(|t| {
-            t.split(|c: char| c == '>' || c.is_whitespace())
-                .next()
-                .unwrap()
-                .trim_start_matches('/')
-                .to_string()
-        })
-        .collect();
-    assert_eq!(
-        tags,
-        ["a", "code", "li", "pre", "strong", "ul"]
-            .iter()
-            .map(|t| t.to_string())
-            .collect::<BTreeSet<_>>()
-    );
-}
-
-#[test]
-fn the_columns_are_the_files_in_the_order_of_the_manifest_and_each_holds_its_apps_in_order() {
+fn the_section_lists_every_app_once_in_the_order_of_the_manifest() {
     let m = manifest();
     let html = section(&m);
-    let page: Vec<String> = columns_of_section(&html)
-        .into_iter()
-        .map(|(h, _)| h)
-        .filter(|h| !h.starts_with("Web "))
+    let table = downloads_table_html(VERSION, &m, deploy::asset_url);
+    let rows: Vec<&str> = table
+        .split("<tr id='demo-")
+        .skip(1)
+        .map(|r| r.split('\'').next().unwrap())
         .collect();
-    let want: Vec<String> = COLUMNS
-        .iter()
-        .copied()
-        .filter(|c| {
-            m.apps
-                .iter()
-                .any(|a| matches!(cell(a, *c), Cell::Download { .. }))
-        })
-        .map(|c| esc(&c.release_heading()))
-        .collect();
-    assert_eq!(page, want);
-    assert!(want.len() >= 6, "the page has the columns of the manifest: {want:?}");
-    for column in COLUMNS.iter().copied() {
-        let apps: Vec<String> = m
-            .apps
-            .iter()
-            .filter(|a| matches!(cell(a, column), Cell::Download { .. }))
-            .map(|a| esc(a.display_name()))
-            .collect();
-        match column_of(&html, column) {
-            Some(c) => assert_eq!(link_texts(&c), apps, "{}", column.id()),
-            None => assert!(apps.is_empty(), "{} has apps but no column", column.id()),
-        }
-    }
-}
-
-#[test]
-fn the_headings_are_the_ones_of_the_old_page_and_the_phone_files_say_what_they_are() {
-    for (column, heading) in [
-        (Column::Linux, "Linux"),
-        (Column::MacosArm64, "macOS (M1+)"),
-        (Column::MacosIntel, "macOS (Intel, 10.12+)"),
-        (Column::Windows, "Windows"),
-        (Column::AndroidArm64, "Android (.apk, sideload)"),
-        (Column::AndroidX86_64, "Android emulator (.apk)"),
-        (Column::IosDevice, "iOS device (.app)"),
-        (Column::IosSim, "iOS Simulator (.app)"),
-    ] {
-        assert_eq!(column.release_heading(), heading, "{}", column.id());
-    }
-    // the apps pages keep their own headings
-    assert_eq!(Column::AndroidArm64.heading(), "Android arm64 APK");
-    assert_eq!(Column::MacosIntel.heading(), "macOS Intel");
-    let headings: BTreeSet<String> = COLUMNS.iter().map(|c| c.release_heading()).collect();
-    assert_eq!(headings.len(), COLUMNS.len(), "two columns share a heading");
-}
-
-#[test]
-fn the_headings_come_from_the_data_file_and_are_not_spelled_in_the_generator() {
-    let table: toml::Table = toml::from_str(HEADINGS_TOML).expect("the headings parse");
-    let columns = table["column"].as_table().expect("a [column] table");
-    assert_eq!(columns.len(), COLUMNS.len(), "a heading for every column and no other");
-    for c in COLUMNS.iter().copied() {
+    let want: Vec<&str> = m.apps.iter().map(|a| a.package.as_str()).collect();
+    assert_eq!(rows, want);
+    assert_eq!(html.matches("<tr id='demo-").count(), m.apps.len());
+    for app in &m.apps {
         assert_eq!(
-            columns[c.id()].as_str().expect("a string"),
-            c.release_heading()
+            html.matches(&format!("<tr id='demo-{}'>", app.package))
+                .count(),
+            1,
+            "{} has one row",
+            app.package
         );
-    }
-    assert_eq!(web_heading(), "Web (Docker, experimental)");
-    let source = include_str!("demo_apps.rs");
-    for spelled in ["macOS (M1+)", "Android (.apk, sideload)", "iOS Simulator (.app)", "Web (Docker"] {
+        let r = row(&html, &app.package);
         assert!(
-            !source.contains(spelled),
-            "demo_apps.rs spells {spelled:?}: the headings are in doc/templates/release-demos.toml"
+            r.contains(&format!("<strong>{}</strong>", app.display_name())),
+            "{r}"
+        );
+        assert_eq!(
+            r.matches("<td ").count(),
+            COLUMNS.len(),
+            "{}: one cell per column",
+            app.package
         );
     }
+}
+
+#[test]
+fn the_cells_of_a_row_are_in_the_order_of_the_headings() {
+    let m = manifest();
+    let table = downloads_table_html(VERSION, &m, deploy::asset_url);
+    let head = &table[..table.find("</thead>").expect("a head")];
+    let ids = |text: &str| -> Vec<String> {
+        text.split("data-column='")
+            .skip(1)
+            .map(|p| p.split('\'').next().unwrap().to_string())
+            .collect()
+    };
+    let want: Vec<String> = COLUMNS.iter().map(|c| c.id().to_string()).collect();
+    assert_eq!(ids(head), want);
+    for app in &m.apps {
+        assert_eq!(ids(row(&table, &app.package)), want, "{}", app.package);
+    }
+    assert!(
+        head.contains("scope='col'") && row(&table, &m.apps[0].package).contains("<th scope='row'")
+    );
+}
+
+#[test]
+fn every_heading_says_what_the_file_is_and_the_ios_device_one_says_who_signs_it() {
+    let table = downloads_table_html(VERSION, &manifest(), deploy::asset_url);
+    for c in COLUMNS.iter().copied() {
+        assert!(
+            table.contains(&format!(
+                "title='{}'>{}<small>{}</small></th>",
+                c.hint(),
+                c.heading(),
+                c.note()
+            )),
+            "{}",
+            c.id()
+        );
+        assert!(!c.hint().is_empty() && !c.note().is_empty());
+    }
+    assert_eq!(Column::IosDevice.note(), "unsigned .app");
+    assert_eq!(
+        Column::IosDevice.hint(),
+        "an unsigned .app (zipped): AzReview signs it for your phone"
+    );
+    assert!(
+        intro_html().contains("The iOS device .app is unsigned: AzReview signs it for your phone.")
+    );
+    assert_eq!(Column::AndroidArm64.heading(), "Android arm64 APK");
+    assert_eq!(Column::AndroidX86_64.heading(), "Android emulator APK");
+    assert_eq!(Column::MacosArm64.heading(), "macOS Apple Silicon");
+    assert_eq!(Column::MacosIntel.heading(), "macOS Intel");
+    assert_eq!(Column::IosDevice.heading(), "iOS device");
+    assert_eq!(Column::IosSim.heading(), "iOS Simulator .app");
+}
+
+#[test]
+fn the_table_sits_in_a_box_that_scrolls_on_a_narrow_screen() {
+    let table = downloads_table_html(VERSION, &manifest(), deploy::asset_url);
+    assert!(
+        table.starts_with("<div class='release-demo-table'"),
+        "{}",
+        &table[..80]
+    );
+    assert!(
+        table.contains("tabindex='0'"),
+        "a scrolling box has to be reachable with the keyboard"
+    );
+    assert!(table.ends_with("</table>\n</div>"));
 }
 
 #[test]
@@ -681,92 +658,238 @@ fn a_link_exists_for_exactly_the_built_columns_that_are_not_known_failing() {
     let m = manifest();
     let html = section(&m);
     let mut links = 0;
+    let mut dashes = 0;
+    let mut unavailable = 0;
     for app in &m.apps {
+        let r = row(&html, &app.package);
         let built = columns_of(app);
         for column in COLUMNS.iter().copied() {
+            let c = cell_of(r, column);
             let failing = known_failing(app, column).is_some();
             let want_link = built.contains(&column) && !failing;
-            let url = deploy::asset_url(VERSION, &asset_path(app, column));
-            let entry = format!("<li><a href='{url}'>{}</a></li>", esc(app.display_name()));
             assert_eq!(
-                html.matches(&entry).count(),
+                c.matches("<a ").count(),
                 usize::from(want_link),
-                "{} {}: {entry}",
+                "{} {}: {c}",
                 app.package,
                 column.id()
             );
-            links += usize::from(want_link);
+            assert_eq!(
+                c.contains("href"),
+                want_link,
+                "{} {}: {c}",
+                app.package,
+                column.id()
+            );
+            if want_link {
+                let url = deploy::asset_url(VERSION, &asset_path(app, column));
+                assert!(
+                    c.contains(&format!("<a href='{url}'")),
+                    "{} {}: wanted {url} in {c}",
+                    app.package,
+                    column.id()
+                );
+                assert!(
+                    c.contains(&format!("title='{}'", release_name(app, column))),
+                    "{c}"
+                );
+                assert!(c.contains(&format!(">{}</a>", column.file_kind())), "{c}");
+                links += 1;
+            } else if !built.contains(&column) {
+                assert!(
+                    c.contains("class='demo-none'") && c.contains(">-</td>"),
+                    "{} {}: {c}",
+                    app.package,
+                    column.id()
+                );
+                dashes += 1;
+            } else {
+                unavailable += 1;
+            }
         }
     }
-    let web = m.apps.iter().filter(|a| a.docker).count();
-    assert_eq!(html.matches("<a ").count(), links, "one link for each file");
+    let n = numbers(&m);
     assert_eq!(
-        html.matches("<li>").count(),
-        links + web,
-        "an entry of a column is a link, an entry of the web column is a command"
+        (links, dashes, unavailable),
+        (n.downloads, n.dashes, n.unavailable),
+        "{n}"
     );
-    println!("{links} links in {} columns", columns_of_section(&html).len());
+}
+
+/// What a cell of a build that the manifest lists as failing holds: the reason, "not available", and
+/// no link.
+fn assert_known_failing_cell(c: &str, reason: &str, what: &str) {
+    assert!(
+        c.contains(&esc(reason)),
+        "{what}: the reason {reason:?} is not in {c}"
+    );
+    assert!(c.contains("not available"), "{what}: {c}");
+    assert!(c.contains("is-missing"), "{what}: {c}");
+    assert!(
+        !c.contains("href") && !c.contains("<a "),
+        "{what}: a build that fails has no link: {c}"
+    );
+    assert!(
+        c.contains(&format!("title='not available: {}'", esc(reason))),
+        "{what}: {c}"
+    );
 }
 
 #[test]
-fn an_app_that_is_not_built_for_a_platform_or_known_failing_has_no_entry_and_no_text() {
-    let phone = with_known_failing(
-        made("AzPhone", &[Platform::Android, Platform::Ios]),
-        "ios",
-        "no bin yet, <b>see</b> the log",
-    );
-    let desk = made("AzDesk", &[Platform::Linux, Platform::Windows]);
-    let m = manifest_of(vec![desk, phone]);
-    let html = section(&m);
-    // the iOS build fails: the app is in the Android columns and in no iOS column
-    assert_eq!(
-        link_texts(&column_of(&html, Column::AndroidArm64).expect("an Android column")),
-        ["AzPhone"]
-    );
-    assert!(column_of(&html, Column::IosDevice).is_none(), "{html}");
-    assert!(column_of(&html, Column::IosSim).is_none(), "{html}");
-    // a desktop app is in no phone column, a phone app in no desktop column
-    assert!(column_of(&html, Column::MacosArm64).is_none(), "{html}");
-    assert_eq!(
-        link_texts(&column_of(&html, Column::Linux).expect("a Linux column")),
-        ["AzDesk"]
-    );
-    // nothing says why, and nothing marks the hole
-    for text in ["no bin yet", "the log", "not available", "-</", "not built"] {
-        assert!(!html.contains(text), "{text:?} is in {html}");
+fn a_known_failing_cell_has_the_reason_and_no_link() {
+    // the real manifest: every build it lists as failing (none at all once every app builds)
+    let m = manifest();
+    let real = section(&m);
+    let mut listed = 0;
+    for app in &m.apps {
+        let r = row(&real, &app.package);
+        for column in columns_of(app) {
+            if let Some(reason) = known_failing(app, column) {
+                let what = format!("{} {}", app.package, column.id());
+                assert_known_failing_cell(cell_of(r, column), reason, &what);
+                listed += 1;
+            }
+        }
     }
-    assert_eq!(html.matches("<a ").count(), 4, "{html}");
-}
-
-#[test]
-fn a_column_nothing_is_built_as_is_not_written() {
-    let only_linux = manifest_of(vec![made("AzDesk", &[Platform::Linux])]);
-    let html = section(&only_linux);
-    assert_eq!(columns_of_section(&html).len(), 1, "{html}");
-    let failing = manifest_of(vec![with_known_failing(
-        made("AzFail", &[Platform::Linux]),
-        "linux",
-        "does not link",
-    )]);
+    println!("{listed} builds of the manifest are listed as failing");
     assert_eq!(
-        section(&failing),
-        "<ul class='release-demos' id='demo-list'>\n                \n              </ul>"
+        real.matches("<span class='demo-na'>not available</span>")
+            .count(),
+        listed,
+        "every cell that says \"not available\" is a build the manifest lists as failing"
     );
+
+    // a phone-only app whose phone builds are all failing (the key of a platform names both files)
+    let phone = with_known_failing(
+        with_known_failing(
+            made("AzPhone", &[Platform::Android, Platform::Ios]),
+            "android",
+            "no cdylib yet",
+        ),
+        "ios",
+        "no bin yet",
+    );
+    let m = manifest_of(vec![phone.clone()]);
+    let html = section(&m);
+    let r = row(&html, "AzPhone");
+    let mut checked = 0;
+    for column in columns_of(&phone) {
+        let reason = known_failing(&phone, column).expect("the build is listed as failing");
+        assert_known_failing_cell(cell_of(r, column), reason, column.id());
+        checked += 1;
+    }
+    assert_eq!(checked, 4);
+    // the desktop columns of a phone-only app are dashes, not failures
+    for column in [
+        Column::Linux,
+        Column::MacosArm64,
+        Column::MacosIntel,
+        Column::Windows,
+    ] {
+        assert!(
+            cell_of(r, column).contains("class='demo-none'"),
+            "{}",
+            column.id()
+        );
+    }
+    assert_eq!(numbers(&m).unavailable, 4);
+    assert_eq!(numbers(&m).downloads, 0);
+    assert_eq!(html.matches("<a ").count(), 0, "{html}");
 }
 
 #[test]
-fn the_name_of_an_app_is_escaped_and_is_the_text_of_its_link() {
+fn a_reason_given_for_one_column_leaves_the_other_file_of_the_platform_a_link() {
+    let m = manifest_of(vec![with_known_failing(
+        made("AzTwo", &[Platform::Android, Platform::Linux]),
+        "android-x86_64",
+        "the emulator build needs <a newer> NDK & more",
+    )]);
+    let html = section(&m);
+    let r = row(&html, "AzTwo");
+    assert!(cell_of(r, Column::AndroidArm64).contains(
+        "<a href='https://github.com/fschutt/azul/releases/download/0.2.0/AzTwo-android-arm64.apk'"
+    ));
+    let c = cell_of(r, Column::AndroidX86_64);
+    assert!(!c.contains("href"), "{c}");
+    // the manifest's text is escaped, the angle brackets and the ampersand do not become markup
+    assert!(
+        c.contains("the emulator build needs &lt;a newer&gt; NDK &amp; more"),
+        "{c}"
+    );
+    assert!(!c.contains("<a newer>"), "{c}");
+}
+
+#[test]
+fn the_text_of_the_manifest_is_escaped_and_a_code_span_is_code() {
     let mut app = made("AzText", &[Platform::Linux]);
     app.description = "an <b>app</b> that's \"quoted\" & done".to_string();
-    app.needs = vec!["a meeting server (the `meet` worker)".to_string()];
+    app.needs = vec![
+        "a meeting server (the `meet` worker)".to_string(),
+        "an `unclosed span".to_string(),
+    ];
     app.name = Some("Az <Text>".to_string());
     let html = section(&manifest_of(vec![app]));
-    assert!(html.contains(">Az &lt;Text&gt;</a>"), "{html}");
-    assert!(!html.contains("<Text>"), "{html}");
-    // what the manifest says about the app besides its name is not on the page
-    for text in ["quoted", "meet", "worker", "<b>"] {
-        assert!(!html.contains(text), "{text:?} is in {html}");
+    assert!(
+        html.contains("an &lt;b&gt;app&lt;/b&gt; that&#39;s &quot;quoted&quot; &amp; done"),
+        "{html}"
+    );
+    assert!(html.contains("<strong>Az &lt;Text&gt;</strong>"), "{html}");
+    assert!(
+        html.contains(
+            "Needs a meeting server (the <code>meet</code> worker); an `unclosed span</span>"
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("<b>app</b>"), "{html}");
+    assert_eq!(
+        inline("a `b` c `d` e"),
+        "a <code>b</code> c <code>d</code> e"
+    );
+    assert_eq!(inline("no code"), "no code");
+    assert_eq!(inline("one ` tick"), "one ` tick");
+}
+
+#[test]
+fn an_app_that_needs_something_says_so_under_its_name() {
+    let m = manifest();
+    let html = section(&m);
+    for app in &m.apps {
+        let r = row(&html, &app.package);
+        assert_eq!(
+            r.contains("demo-needs"),
+            !app.needs.is_empty(),
+            "{}",
+            app.package
+        );
+        if !app.needs.is_empty() {
+            let needs: Vec<String> = app.needs.iter().map(|n| inline(n)).collect();
+            assert!(
+                r.contains(&format!("Needs {}", needs.join("; "))),
+                "{}",
+                app.package
+            );
+        }
+        assert!(
+            r.contains(&format!(
+                "<span class='demo-desc'>{}</span>",
+                inline(&app.description)
+            )),
+            "{}",
+            app.package
+        );
     }
+    let mut app = made("AzNeedy", &[Platform::Linux]);
+    app.needs = vec![
+        "a network connection for the map tiles".to_string(),
+        "a meeting server (the `meet` worker)".to_string(),
+    ];
+    let html = section(&manifest_of(vec![app]));
+    assert!(
+        html.contains(
+            "<span class='demo-needs'>Needs a network connection for the map tiles; a meeting server (the <code>meet</code> worker)</span>"
+        ),
+        "{html}"
+    );
 }
 
 /// The first fault in the nesting of the tags of generated html (every tag is closed, in order), or
@@ -802,7 +925,7 @@ fn unbalanced_tag(html: &str) -> Option<String> {
 }
 
 #[test]
-fn the_section_is_well_formed_html_and_its_only_ids_are_the_list_and_the_anchors_of_the_web_rows() {
+fn the_section_is_well_formed_html_and_every_id_of_it_is_used_once() {
     let m = manifest();
     let html = section(&m);
     assert_eq!(unbalanced_tag(&html), None);
@@ -811,14 +934,15 @@ fn the_section_is_well_formed_html_and_its_only_ids_are_the_list_and_the_anchors
         .skip(1)
         .map(|p| p.split('\'').next().unwrap())
         .collect();
-    // The list, then the anchor of the commands of each web app (the buttons of the pages of the
-    // apps link to them), in the order of the manifest. No other id.
-    let mut want = vec!["demo-list".to_string()];
-    want.extend(m.apps.iter().filter_map(web_anchor));
-    assert_eq!(ids, want);
+    let unique: BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(ids.len(), unique.len(), "an id is used twice: {ids:?}");
+    // a row per app, a web row per Docker app and the heading of the web part
+    let n = numbers(&m);
+    assert_eq!(ids.len(), n.apps + n.web_rows + 1, "{n}");
     // a manifest with every awkward text is well formed too
     let mut app = made("AzText", &[Platform::Linux, Platform::Android]);
-    app.name = Some("an <b>app</b> & \"more\"".to_string());
+    app.description = "an <b>app</b> & \"more\"".to_string();
+    app.needs = vec!["a `<code>` span".to_string()];
     app.known_failing
         .insert("android".to_string(), "<i>no</i> cdylib".to_string());
     app.docker = true;
@@ -830,128 +954,100 @@ fn the_section_is_well_formed_html_and_its_only_ids_are_the_list_and_the_anchors
     assert!(unbalanced_tag("<p x='1'>x</p>").is_none());
 }
 
-#[test]
-fn the_release_page_has_no_text_of_its_own_under_demos() {
-    // the AzBuilder block, the sentences and the table were taken off the page: the Demos
-    // section is the generator above and the heading, nothing else
-    let deploy_source = include_str!("deploy.rs");
-    let template = include_str!("../../templates/release-page.template.html");
-    for (file, text) in [("deploy.rs", deploy_source), ("release-page.template.html", template)] {
-        for junk in [
-            "release-builder",
-            "AzBuilder",
-            "demo-table",
-            "release-demo-table",
-            "One row per demo app",
-            "A dash means",
-        ] {
-            assert!(!text.contains(junk), "{file} has {junk:?} again");
-        }
-    }
-    let css = include_str!("../../templates/docs-release.css");
-    for junk in ["release-builder", "release-demo-table", "demo-na", "demo-reason"] {
-        assert!(!css.contains(junk), "docs-release.css has {junk:?} again");
-    }
-    assert!(
-        template.contains("<h2 id='demos'>Demos</h2>\n              $$demos_section$$\n"),
-        "the heading is followed by the section and nothing else"
-    );
-}
-
 // ---------------------------------------------------------------------------------------------
-// The web (Docker) column
+// The web (Docker) rows
 // ---------------------------------------------------------------------------------------------
 
-/// The web column of a section, or "".
-fn web_column(html: &str) -> String {
-    columns_of_section(html)
-        .into_iter()
-        .find(|(h, _)| h.starts_with("Web "))
-        .map(|(_, c)| c)
-        .unwrap_or_default()
-}
-
 #[test]
-fn the_web_column_holds_exactly_the_docker_apps_with_the_two_commands_that_run_them() {
+fn the_docker_rows_are_exactly_the_docker_apps() {
     let m = manifest();
-    let web = web_column(&section(&m));
-    assert!(
-        web.starts_with(
-            "<li class='release-os release-os-web'><strong>Web (Docker, experimental)</strong>"
-        ),
-        "{web}"
-    );
-    let names: Vec<&str> = web
-        .split("<li><strong>")
+    let web = web_html(VERSION, &m, deploy::asset_url);
+    let rows: Vec<&str> = web
+        .split("<li id='demo-web-")
         .skip(1)
-        .map(|r| r.split("</strong>").next().unwrap())
+        .map(|r| r.split('\'').next().unwrap())
         .collect();
     let want: Vec<&str> = m
         .apps
         .iter()
         .filter(|a| a.docker)
-        .map(|a| a.display_name())
+        .map(|a| a.package.as_str())
         .collect();
-    assert_eq!(names, want);
-    assert!(!want.is_empty(), "the page has a web column");
-    for app in m.apps.iter().filter(|a| a.docker) {
-        // the command is copied out of the page, so it names the site
-        let url = format!("https://azul.rs{}", deploy::asset_url(VERSION, &dockerfile_name(app)));
-        assert!(url.starts_with("https://azul.rs/ui/release/0.2.0/"), "{url}");
+    assert_eq!(rows, want);
+    assert!(!want.is_empty(), "the page has web rows");
+    for app in &m.apps {
+        // an app without a Dockerfile has no row and no link (the old page linked one for nearly every app)
+        let url = deploy::asset_url(VERSION, &dockerfile_name(app));
+        assert_eq!(web.contains(&url), app.docker, "{}: {url}", app.package);
+        assert_eq!(
+            web.contains(&format!("<li id='demo-web-{}'>", app.package)),
+            app.docker,
+            "{}",
+            app.package
+        );
+    }
+}
+
+#[test]
+fn a_docker_row_links_the_dockerfile_on_the_pages_tree_and_names_the_commands_that_run_it() {
+    let mut app = made("AzDock", &[Platform::Linux]);
+    app.docker = true;
+    let m = manifest_of(vec![app, made("AzPlain", &[Platform::Linux])]);
+    let web = web_html(VERSION, &m, deploy::asset_url);
+    let url = "https://azul.rs/ui/release/0.2.0/AzDock.Dockerfile";
+    assert_eq!(
+        deploy::asset_url(VERSION, "AzDock.Dockerfile"),
+        url,
+        "a Dockerfile is a small asset on Pages"
+    );
+    assert!(
+        web.contains(&format!("<a href='{url}'>Dockerfile</a>")),
+        "{web}"
+    );
+    assert!(
+        web.contains(&format!(
+            "docker build {url} -t azdock\ndocker run -p 8080:8080 azdock</code></pre>"
+        )),
+        "{web}"
+    );
+    assert!(web.contains("<h3 id='demos-web'>Web (Docker, experimental)</h3>"));
+    assert!(!web.contains("AzPlain"), "{web}");
+
+    // the real manifest: the same shape for each of its Docker apps
+    let real = manifest();
+    let web = web_html(VERSION, &real, deploy::asset_url);
+    for app in real.apps.iter().filter(|a| a.docker) {
+        let url = deploy::asset_url(VERSION, &dockerfile_name(app));
         let tag = app.package.to_lowercase();
         assert!(
+            url.starts_with("https://azul.rs/ui/release/0.2.0/"),
+            "{url}"
+        );
+        assert!(
+            web.contains(&format!("<a href='{url}'>Dockerfile</a>")),
+            "{}",
+            app.package
+        );
+        assert!(
             web.contains(&format!(
-                "docker build {url} -t {tag}\ndocker run -p 8080:8080 {tag}</code></pre></li>"
+                "docker build {url} -t {tag}\ndocker run -p 8080:8080 {tag}</code></pre>"
             )),
             "{}",
             app.package
         );
     }
-    // an app without a Dockerfile is not in it
-    for app in m.apps.iter().filter(|a| !a.docker) {
-        assert!(!web.contains(&dockerfile_name(app)), "{}", app.package);
-    }
-    // the column holds commands: no link, no sentence
-    assert!(!web.contains("<a "), "{web}");
-    assert!(!web.contains("<p>") && !web.contains("<p "), "{web}");
 }
 
 #[test]
-fn the_commands_of_a_web_app_have_the_anchor_the_pages_of_the_apps_link_to_and_other_apps_have_none() {
-    let m = manifest();
+fn without_a_docker_app_the_page_has_no_web_part() {
+    let m = manifest_of(vec![made("AzPlain", &[Platform::Linux])]);
+    assert_eq!(web_html(VERSION, &m, deploy::asset_url), "");
     let html = section(&m);
-    for app in &m.apps {
-        match web_anchor(app) {
-            Some(anchor) => {
-                assert!(app.docker, "{}", app.package);
-                assert_eq!(anchor, format!("demo-web-{}", app.package));
-                assert_eq!(html.matches(&format!("<pre id='{anchor}'>")).count(), 1, "{}", app.package);
-            }
-            None => {
-                assert!(!app.docker, "{}", app.package);
-                assert!(!html.contains(&format!("demo-web-{}", app.package)), "{}", app.package);
-            }
-        }
-    }
+    assert!(!html.contains("Docker") && !html.contains("<h3"), "{html}");
 }
 
 #[test]
-fn the_web_column_comes_last_and_is_not_written_without_a_docker_app() {
-    let m = manifest();
-    let html = section(&m);
-    let columns = columns_of_section(&html);
-    assert!(columns.last().expect("columns").0.starts_with("Web "));
-    assert_eq!(
-        columns.iter().filter(|(h, _)| h.starts_with("Web ")).count(),
-        1
-    );
-    let plain = section(&manifest_of(vec![made("AzPlain", &[Platform::Linux])]));
-    assert!(!plain.contains("Docker") && !plain.contains("docker"), "{plain}");
-    assert_eq!(web_column(&plain), "");
-}
-
-#[test]
-fn the_dockerfiles_the_deploy_copies_are_the_ones_the_page_names() {
+fn the_dockerfiles_the_deploy_copies_are_the_ones_the_page_links() {
     let m = manifest();
     let copies = dockerfile_copies(&m);
     let want: Vec<(String, String)> = m
@@ -966,15 +1062,15 @@ fn the_dockerfiles_the_deploy_copies_are_the_ones_the_page_names() {
         })
         .collect();
     assert_eq!(copies, want);
-    let web = web_column(&section(&m));
+    let web = web_html(VERSION, &m, deploy::asset_url);
     for (_, published) in &copies {
         assert!(
-            web.contains(&format!("/{published} ")),
-            "the page does not name {published}"
+            web.contains(&format!("/{published}'")),
+            "the page does not link {published}"
         );
     }
     // the Dockerfile is published under the PACKAGE name (not the directory's: the old copy wrote
-    // azul-paint.Dockerfile where the page named AzPaint.Dockerfile)
+    // azul-paint.Dockerfile where the page linked AzPaint.Dockerfile)
     let mut docker = made("AzDock", &[Platform::Linux]);
     docker.docker = true;
     docker.dir = "examples/azul-dock/".to_string();
@@ -989,11 +1085,99 @@ fn the_dockerfiles_the_deploy_copies_are_the_ones_the_page_names() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The README of examples.zip
+// The numbers
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn the_readme_of_the_examples_calls_the_demos_self_contained_and_separate_downloads() {
+fn the_links_of_the_section_are_the_count_the_manifest_implies() {
+    let m = manifest();
+    let n = numbers(&m);
+    let html = section(&m);
+    let anchors = html.matches("<a ").count();
+    println!("demo section: {n}");
+    assert_eq!(
+        anchors,
+        n.links(),
+        "the section has {anchors} links but the manifest implies {}: {n}",
+        n.links()
+    );
+    assert_eq!(
+        html.matches("<a href='https://github.com/fschutt/azul/releases/download/")
+            .count(),
+        n.downloads,
+        "{n}"
+    );
+    assert_eq!(
+        html.matches("<a href='https://azul.rs/ui/release/").count(),
+        n.web_rows,
+        "{n}"
+    );
+    // the same numbers counted without numbers()
+    let built: usize = m.apps.iter().map(|a| columns_of(a).len()).sum();
+    let failing: usize = m
+        .apps
+        .iter()
+        .map(|a| {
+            columns_of(a)
+                .into_iter()
+                .filter(|c| known_failing(a, *c).is_some())
+                .count()
+        })
+        .sum();
+    assert_eq!(n.apps, m.apps.len());
+    assert_eq!(n.built_files, built);
+    assert_eq!(n.unavailable, failing);
+    assert_eq!(n.downloads, built - failing);
+    assert_eq!(n.dashes, m.apps.len() * COLUMNS.len() - built);
+    assert_eq!(n.web_rows, m.apps.iter().filter(|a| a.docker).count());
+}
+
+#[test]
+fn the_numbers_of_a_small_manifest_are_the_ones_one_counts_by_hand() {
+    let mut desktop_only = made("AzDesk", &[Platform::Linux, Platform::Windows]);
+    desktop_only.docker = true;
+    let phone = with_known_failing(
+        made("AzPhone", &[Platform::Android, Platform::Ios]),
+        "ios",
+        "no bin yet",
+    );
+    let both = made("AzBoth", &[Platform::MacosArm64, Platform::Android]);
+    let m = manifest_of(vec![desktop_only, phone, both]);
+    let n = numbers(&m);
+    // AzDesk: 2 files; AzPhone: 4 files, 2 of them failing; AzBoth: 3 files
+    assert_eq!(
+        n,
+        Numbers {
+            apps: 3,
+            built_files: 9,
+            downloads: 7,
+            unavailable: 2,
+            dashes: 3 * 8 - 9,
+            web_rows: 1
+        }
+    );
+    assert_eq!(n.links(), 8);
+    assert_eq!(section(&m).matches("<a ").count(), 8);
+    assert!(
+        n.to_string()
+            .contains("3 apps x 8 columns: 9 built files = 7 downloads + 2 not available"),
+        "{n}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The wording
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_page_and_the_readme_call_the_demos_self_contained_and_separate_downloads() {
+    let html = section(&manifest());
+    assert!(html.contains("self-contained"), "{}", intro_html());
+    assert!(
+        html.contains("linked statically against the prebuilt libazul"),
+        "{}",
+        intro_html()
+    );
     let readme = deploy::examples_readme(VERSION);
     assert!(readme.contains("self-contained"), "{readme}");
     assert!(
@@ -1006,7 +1190,6 @@ fn the_readme_of_the_examples_calls_the_demos_self_contained_and_separate_downlo
         "{readme}"
     );
     assert!(readme.contains("example sources"), "{readme}");
-    let html = section(&manifest());
     for old in [
         "one dll, many small binaries",
         "instead of bundling",
@@ -1279,11 +1462,9 @@ fn the_release_page_and_the_deploy_keep_no_list_of_apps_of_their_own() {
         }
     }
     let deploy_source = include_str!("deploy.rs");
-    let template = include_str!("../../templates/release-page.template.html");
     assert!(
         deploy_source.contains("demo_apps::demos_section_html(")
-            && deploy_source.contains("(\"demos_section\", &demos_section)")
-            && template.contains("$$demos_section$$"),
+            && deploy_source.contains("{demos_section}"),
         "the release page does not take its Demos section from the manifest"
     );
 }
@@ -1305,6 +1486,7 @@ fn a_qa_only_app_is_no_app_of_the_page() {
     // not listed, not found, not counted, not rendered: the page is the page of the manifest without it
     assert!(with.app("AzSelfTestStandIn").is_none());
     assert_eq!(with.apps.len(), without.apps.len());
+    assert_eq!(numbers(&with).to_string(), numbers(&without).to_string());
     assert_eq!(section(&with), section(&without));
     assert!(!section(&with).contains("AzSelfTestStandIn"));
     assert_eq!(dockerfile_copies(&with), dockerfile_copies(&without));

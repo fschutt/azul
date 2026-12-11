@@ -1,7 +1,7 @@
 # AzCalendar's words in English (azul's Fluent; the keys are `azcalendar-<area>-<what>`).
 # Every key the source names is here and in the other language's file (l10n_tests.rs).
 
-azcalendar-tab-home = Home
+azcalendar-tab-home = HOME
 
 ## The window: the ribbon, the panes, FILE's pages
 
@@ -28,13 +28,18 @@ azcalendar-file-print = Print
 azcalendar-file-calendars = Calendars
 azcalendar-file-options = Options
 azcalendar-file-about = About
+azcalendar-module-mail = Mail
 azcalendar-module-calendar = Calendar
+azcalendar-module-contacts = Contacts
+azcalendar-module-tasks = Tasks
 azcalendar-new-appointment = New Appointment
 azcalendar-new-meeting = New Meeting
 azcalendar-today = Today
 azcalendar-next-7-days = Next 7 Days
 azcalendar-open-calendar = Open Calendar
+azcalendar-share-calendar = Share Calendar
 azcalendar-navigation-pane = Navigation Pane
+azcalendar-todo-bar = To-Do Bar
 azcalendar-calendar-information = Calendar information
 azcalendar-meeting-server = Meeting server
 azcalendar-import-icalendar-file-ics = Import an iCalendar file (.ics)
@@ -61,22 +66,26 @@ azcalendar-import-into = Import into
 azcalendar-calendar-export = Calendar to export
 azcalendar-new-calendar-named-after = A new calendar named after the file
 azcalendar-all-calendars = All calendars
+azcalendar-show-todo-bar = Show the To-Do bar
 azcalendar-show-navigation-pane = Show the navigation pane
-azcalendar-tab-view = View
+azcalendar-tab-view = VIEW
 azcalendar-arrange = Arrange
 azcalendar-new = New
 azcalendar-go-to = Go To
 azcalendar-manage-calendars = Manage Calendars
+azcalendar-share = Share
 azcalendar-current-view = Current View
 azcalendar-layout = Layout
 azcalendar-look = Look
-azcalendar-tab-file = File
+azcalendar-tab-file = FILE
 azcalendar-navigation-pane-label = Navigation pane
 azcalendar-date-navigator = Date navigator
 azcalendar-my-calendars = My calendars
 azcalendar-into = Into
 azcalendar-theme-mode = Theme and mode
 azcalendar-remove = Remove
+azcalendar-no-upcoming-appointments = No upcoming appointments.
+azcalendar-type-new-task = Type a new task
 azcalendar-appearance = Appearance
 azcalendar-status-sending = { $count ->
     [one] Sending 1 meeting link…
@@ -112,6 +121,12 @@ azcalendar-keys-views = Day, Work Week, Week, Month, Schedule View, List
 azcalendar-keys-back-forward = Back, forward
 azcalendar-keys-pane = The next / previous pane
 azcalendar-keys-save-close = Save & Close, in the event window
+azcalendar-share-later = Sharing calendars comes later. Meanwhile, FILE > Open & Export saves a calendar as an .ics file anyone can import, and FILE > Print makes a PDF of it.
+azcalendar-opening = Opening { $app }…
+azcalendar-app-not-started = { $app } could not be started: { $why }
+azcalendar-app-missing = { $app } is not installed next to AzCalendar.
+azcalendar-this-module = This module
+azcalendar-module-not-built = { $module } is not part of this build yet.
 azcalendar-import-dialog = Import an iCalendar file
 azcalendar-import-give-file = Give the file to import, or Browse for it.
 azcalendar-reading = Reading { $file }…
@@ -134,7 +149,6 @@ azcalendar-agenda-today = Today, { $day }
 azcalendar-agenda-tomorrow = Tomorrow, { $day }
 azcalendar-dismiss = Dismiss
 azcalendar-empty-calendar = This calendar has no events yet: click a time to make one, or import an iCalendar (.ics) file.
-azcalendar-empty-calendar-touch = This calendar has no events yet: tap a time to make one, or import an iCalendar (.ics) file.
 azcalendar-import-more = Import…
 azcalendar-back = Back
 azcalendar-forward = Forward
@@ -210,7 +224,6 @@ azcalendar-program-missing = { $path } does not exist
 azcalendar-program-folder-unknown = the AzCalendar program's folder is unknown
 azcalendar-opening-azmeet = Opening AzMeet for "{ $title }"…
 azcalendar-azmeet-not-started = AzMeet could not be started ({ $why }), so the meeting link was copied: { $link }
-azcalendar-azmeet-no-handler = no app on this device opens the link
 
 ## The event window
 
@@ -247,8 +260,8 @@ azcalendar-delete = Delete
 azcalendar-delete-occurrence = Delete This Occurrence
 azcalendar-ribbon-add-meet = Add AzMeet Link
 azcalendar-close = Close
-azcalendar-tab-meeting = Meeting
-azcalendar-tab-appointment = Appointment
+azcalendar-tab-meeting = MEETING
+azcalendar-tab-appointment = APPOINTMENT
 azcalendar-occurrence-only = This occurrence only - choose "The whole series" to change how it repeats.
 azcalendar-replace = Replace
 azcalendar-editor-edit = Edit
@@ -277,11 +290,6 @@ azcalendar-deleted-event = Deleted "{ $title }".
 ## Import notes
 
 azcalendar-import-not-icalendar = This is no iCalendar file (no BEGIN:VCALENDAR).
-azcalendar-import-too-big = { $file } is larger than an import reads ({ $max } MB): nothing was imported.
-azcalendar-import-capped = The file has more events than an import keeps: { $left } were left out.
-azcalendar-open-capped = A request holds { $count } files: the first { $max } were opened.
-azcalendar-open-failed = { $name } could not be opened: { $why }
-azcalendar-share-failed = { $title } is kept in { $path }, but the share sheet could not be shown: { $why }
 azcalendar-import-zone-without-rules = The time zone "{ $zone }" has no rules in the file: its times are kept as written.
 azcalendar-import-no-start = "{ $title }" has no start: it is left out.
 azcalendar-import-past-midnight = "{ $title }" runs past midnight: here it ends at 23:59 on its first day.
@@ -295,58 +303,3 @@ azcalendar-import-not-events = { $count ->
 ## Calendars
 
 azcalendar-default-calendar = Calendar
-
-## The frame: the sidebar, the location, the Preview, the sheets
-
-azcalendar-tasks-section = To-Do
-azcalendar-add-a-calendar = Add a calendar
-azcalendar-status-links-label = Meeting links
-azcalendar-goto-placeholder = Go to a date: 24 Dec, 2026-12-24, +1w, today
-azcalendar-goto-not-a-date = That is not a date. Try 24 Dec, 2026-12-24, +1w or today.
-azcalendar-select-event = Select an event
-azcalendar-select-event-detail = Its time, place and calendar show here.
-azcalendar-preview-title = Event
-azcalendar-preview-pane = Preview
-azcalendar-show-preview = Show the Preview
-azcalendar-sheet-edit = Edit
-azcalendar-sheet-join = Join meeting
-azcalendar-sheet-copy-link = Copy meeting link
-azcalendar-copy-link = Copy link
-azcalendar-link-copied = The meeting link is on the clipboard.
-azcalendar-when-time = { $day }, { $time }
-azcalendar-when-all-day = { $day }, all day
-azcalendar-when-all-day-range = { $first } - { $last }, all day
-azcalendar-detail-attendees = Attendees
-azcalendar-detail-notes = Notes
-azcalendar-detail-reminder = Reminder
-azcalendar-detail-link = Meeting link
-azcalendar-more-attendees = And { $count } more
-azcalendar-preview-link-waiting = The meeting link waits for the meeting server.
-azcalendar-preview-link-refused = The meeting server did not take the link.
-azcalendar-file-sheet-title = AzCalendar
-azcalendar-file-sheet-detail = Calendars, import and export, print, options
-azcalendar-undo = Undo
-azcalendar-restored-event = Restored "{ $title }".
-azcalendar-print-kept = There is no save dialog here: the printout is kept in { $path }.
-azcalendar-week-grid = Hours of the week
-azcalendar-day-column = { $day }: drag over the hours to make an appointment
-azcalendar-bar-scope = Search events
-azcalendar-needs-an-event = Select an event first.
-azcalendar-needs-a-meeting = The selected event has no meeting link.
-azcalendar-cmd-new-appointment = New appointment
-azcalendar-cmd-new-meeting = New meeting with an AzMeet link
-azcalendar-cmd-today = Go to today
-azcalendar-cmd-next-seven-days = List the next 7 days
-azcalendar-cmd-day = Show the day
-azcalendar-cmd-work-week = Show the work week
-azcalendar-cmd-week = Show the week
-azcalendar-cmd-month = Show the month
-azcalendar-cmd-schedule = Show the schedule view
-azcalendar-cmd-go = Go to a date
-azcalendar-cmd-print = Print the view
-azcalendar-cmd-calendars = Manage the calendars
-azcalendar-cmd-options = Open the options
-azcalendar-cmd-about = About AzCalendar
-azcalendar-cmd-join-meeting = Join the meeting of the selected event
-azcalendar-cmd-copy-link = Copy the meeting link of the selected event
-azcalendar-cmd-delete = Delete the selected event

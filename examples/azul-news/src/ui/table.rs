@@ -869,7 +869,7 @@ mod tests {
 
     #[test]
     fn the_date_column_reads_like_mails() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(list_date(NOW - 3_600, today(), 0), "Today 11:00");
         assert_eq!(list_date(NOW - DAY, today(), 0), "Yesterday 12:00");
         assert_eq!(

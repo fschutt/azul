@@ -1,0 +1,168 @@
+{
+  "_source_hash": "41426a62d7459c95",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_longpress_menu_thumb_drag_autoscroll_fixpoint_41426a62",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert every stage was entered in order and everything reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\" id=\"target\">Target row</div>",
+        "  <div class=\"row\">Row two</div>",
+        "  <div class=\"row\">Row three</div>",
+        "  <div class=\"row\">Row four</div>",
+        "  <div class=\"row\">Row five</div>",
+        "  <div class=\"row\">Row six</div>",
+        "  <div class=\"row\">Row seven</div>",
+        "  <div class=\"row\">Row eight</div>",
+        "  <div class=\"row\">Row nine</div>",
+        "  <div class=\"row\">Row ten</div>",
+        "  <div class=\"row\">Row eleven</div>",
+        "  <div class=\"row\">Row twelve</div>",
+        "  <div class=\"row\">Row thirteen</div>",
+        "  <div class=\"row\">Row fourteen</div>",
+        "  <div class=\"row\">Row fifteen</div>",
+        "  <div class=\"row\">Row sixteen</div>",
+        "  <div class=\"row\">Row seventeen</div>",
+        "  <div class=\"row\">Row eighteen</div>",
+        "  <div class=\"row\">Row nineteen</div>",
+        "  <div class=\"row\">Row twenty</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: auto; background: #eeeeee; }",
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; background: #cce; }",
+        "#target:hover { background: #88f; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 15,
+      "duration_ms": 600
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#target"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 15
+    },
+    {
+      "op": "mouse_down",
+      "x": 194,
+      "y": 15,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 70
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 194,
+      "y": 70,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 120
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 290
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 50,
+      "y": 290,
+      "button": "left"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active",
+        "drag_active",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ]
+}

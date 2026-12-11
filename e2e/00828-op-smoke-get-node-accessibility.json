@@ -1,0 +1,71 @@
+{
+  "_source_hash": "60232127fe992971",
+  "_source": "[op/smoke] drive the get_node_accessibility debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_node_accessibility_smoke_button_label_60232127",
+  "description": "Drive the get_node_accessibility debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <button id=\"btn\">Submit</button>",
+        "  <p id=\"label\">Hello world</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; }",
+        "#btn { width: 120px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }",
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_accessibility",
+      "selector": "#btn"
+    },
+    {
+      "op": "assert_response",
+      "path": "selector",
+      "not_equals": null
+    },
+    {
+      "op": "get_node_accessibility",
+      "selector": "#label"
+    },
+    {
+      "op": "get_node_accessibility",
+      "text": "Hello world"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#btn"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#root",
+      "expected": 1
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "contains": "{"
+    }
+  ]
+}

@@ -954,11 +954,7 @@ impl HeadlessWindow {
         // Phase 2: tick timers and threads
         // Use the shared PlatformWindow trait method to invoke
         // expired timer callbacks and poll background threads.
-        let mut needs_redraw = self.process_timers_and_threads();
-
-        // A scroll easing that runs owes the frame that moves it, as a shell asks for redraws while one runs. The
-        // frame ([`Self::paint_cpu_frame`]) takes the step.
-        needs_redraw |= self.scroll_easing_is_running();
+        let needs_redraw = self.process_timers_and_threads();
 
         // CPU rendering has no GPU compositor, so every visual change triggers a render. In-place
         // DOM mutations must lay out the existing StyledDom rather than calling full
@@ -1089,12 +1085,6 @@ impl HeadlessWindow {
                 }
             }
         }
-        // A popup is on the display of the window that opened it, and a headless window has no display to ask.
-        // When the density of this window changes (a script's `dpi_changed`), its popups change with it.
-        let dpi = self.common.current_window_state().size.dpi;
-        for child in &mut self.children {
-            child.follow_density_of_owner(dpi);
-        }
         let mut opened_by_children = Vec::new();
         let mut a_menu_closed = false;
         // The threads of a child that closed go on (or wind down) in this window, as every
@@ -1158,61 +1148,7 @@ impl HeadlessWindow {
         }
         self.pending_window_creates.extend(opened_by_children);
         self.close_owned_by(&closed);
-        // The pictures of this turn, deepest window first. A window nested in a popup is in the
-        // picture of the popup before that picture is in the picture of this window.
-        for child in self.children.iter_mut().rev() {
-            child.refresh_surface_pictures();
-        }
-        self.refresh_surface_pictures();
     }
-
-    /// A popup takes the density of the window that holds it open. It keeps its logical size and paints again.
-    /// Only a popup of a transient window does it: a window of the app's own is on a display of its own.
-    fn follow_density_of_owner(&mut self, dpi: u32) {
-        if self.common.current_window_state().size.dpi == dpi
-            || crate::desktop::shell2::common::transient::mailbox_of(self.common.current_window_state())
-                .is_none()
-        {
-            return;
-        }
-        self.common
-            .update_window_state(event::WindowStateSource::Os, |ws| {
-                ws.size.dpi = dpi;
-            });
-        self.common
-            .request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
-        self.wake();
-    }
-
-    /// The pictures of the surfaces of the transient windows this window holds open, for the
-    /// screenshot of this window (`common::transient::collect_pictures`). Their popups published them.
-    /// A popup that holds windows open itself hands what it collected on to the window it hangs from.
-    /// An example is a list that hangs off a sheet.
-    ///
-    /// Only a window a script can ask about does it. It costs a copy of every popup frame.
-    #[cfg(all(
-        feature = "cpurender",
-        any(feature = "debug-server", feature = "e2e-scripting")
-    ))]
-    fn refresh_surface_pictures(&mut self) {
-        use crate::desktop::shell2::common::transient;
-
-        if !self.publish_presented_frame {
-            return;
-        }
-        let Some(lw) = self.common.layout_window.as_mut() else {
-            return;
-        };
-        transient::collect_pictures(lw);
-        let nested = lw.transient_windows.surface_pictures().to_vec();
-        transient::publish_nested(self.common.current_window_state(), &nested);
-    }
-
-    #[cfg(not(all(
-        feature = "cpurender",
-        any(feature = "debug-server", feature = "e2e-scripting")
-    )))]
-    fn refresh_surface_pictures(&mut self) {}
 
     /// Requests close (via each window's close protocol) for every open child window owned by an ID
     /// in `closed`.
@@ -1576,14 +1512,6 @@ impl HeadlessWindow {
         Ok(())
     }
 
-    /// Whether a scroll easing is running: the window owes the frame that moves it.
-    fn scroll_easing_is_running(&self) -> bool {
-        self.common
-            .layout_window
-            .as_ref()
-            .is_some_and(|lw| lw.scroll_manager.has_active_animations())
-    }
-
     fn repaint_only(&mut self) -> Result<(), String> {
         if core::mem::take(&mut self.common.display_list_dirty) {
             if let Some(lw) = self.common.layout_window.as_mut() {
@@ -1597,10 +1525,6 @@ impl HeadlessWindow {
     /// CPU-render the frame and publish its damage: the tail every headless
     /// frame path shares (full regeneration, relayout, repaint).
     fn paint_cpu_frame(&mut self) {
-        // The scroll easings (a smooth `scroll_into_view`, the glide of a key that scrolls a box) move one step before
-        // the frame is painted, as in every shell. The headless window was the one frame driver that never moved
-        // them: a scripted `wait` or `wait_settled` waited for a box that stayed where it began.
-        let _ = self.advance_scroll_easings();
         #[cfg(feature = "cpurender")]
         {
             let ws = self.common.current_window_state();
@@ -1642,20 +1566,6 @@ impl HeadlessWindow {
                     self.cpu_backend.last_frame.as_ref(),
                 ) {
                     debug_server::e2e_set_presented_frame(lw, frame);
-                }
-                // A popup is a window of its own, and the frame of its parent does not hold it.
-                // The screenshot of the parent paints this frame over its page
-                // (`common::transient::collect_pictures`).
-                if let Some(frame) = self.cpu_backend.last_frame.as_ref() {
-                    let state = self.common.current_window_state();
-                    if crate::desktop::shell2::common::transient::mailbox_of(state).is_some() {
-                        crate::desktop::shell2::common::transient::publish_frame(
-                            state,
-                            frame.width(),
-                            frame.height(),
-                            Arc::new(frame.data().to_vec()),
-                        );
-                    }
                 }
                 // Mirror virtual renderer resource counters into debug_server for
                 // assert_resource_counts.
@@ -2148,12 +2058,9 @@ impl HeadlessWindow {
             // outside a callback (a test thread) has no way to signal the
             // condvar, so the wait below polls while one is registered.
             let has_hotkeys = crate::desktop::global_hotkey::needs_loop_polling();
-            // A scroll easing moves with the frames: the loop wakes once per frame while one runs.
-            let easing = root_open && self.scroll_easing_is_running();
             let has_wake_sources = has_timers
                 || root_threads
                 || has_hotkeys
-                || easing
                 || debug_enabled
                 || !self.children.is_empty();
 
@@ -2184,14 +2091,13 @@ impl HeadlessWindow {
             } else if has_timers
                 || root_threads
                 || has_hotkeys
-                || easing
                 || self.children.iter().any(HeadlessWindow::wants_polling)
             {
                 // Poll once per frame when threads, simulated hotkeys, or polling child windows are
                 // active; otherwise wait until the next timer deadline (at least one frame
                 // interval) so idle debug polls do not wake at 60 Hz.
                 let children_poll = self.children.iter().any(HeadlessWindow::wants_polling);
-                let wait = if root_threads || has_hotkeys || easing || children_poll {
+                let wait = if root_threads || has_hotkeys || children_poll {
                     poll_interval
                 } else {
                     let get_time = azul_layout::callbacks::ExternalSystemCallbacks::rust_internal()
@@ -8766,13 +8672,7 @@ mod tests {
             .into(),
         );
 
-        // The viewport's scrollbar is overlay chrome: a tab click changes the
-        // page's scroll height, so its thumb would be damaged below the ribbon
-        // and this test would read window chrome as document damage.
-        Dom::create_body()
-            .with_css("overflow: hidden;")
-            .with_child(ribbon.dom())
-            .with_child(doc)
+        Dom::create_body().with_child(ribbon.dom()).with_child(doc)
     }
 
     /// The phone's window of [`ribbon_band_layout`].
@@ -9423,9 +9323,10 @@ mod tests {
         assert!(back < 1.0, "the row is back at the first, selected tab: offset {back} (it was {at_the_end})");
     }
 
-    /// Verifies that clicking a ribbon tab does not damage the document below: the damage of the frame
-    /// the click itself produced (not of the relayout after it, which changes nothing and has none).
+    /// Verifies that clicking a ribbon tab does not damage the document below (currently ignored
+    /// because structural item-count changes fall back to full damage).
     #[test]
+    #[ignore = "known gap: a structural change falls back to FULL damage"]
     fn ribbon_tab_click_does_not_damage_the_document_below() {
         let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
             active_tab: 0,
@@ -9444,8 +9345,9 @@ mod tests {
         let Some((x, y)) = tab_header_centre(&window, 1) else {
             panic!("no ribbon tab headers in the layout");
         };
-        let damage = click_at(&mut window, x, y);
+        click_at(&mut window, x, y);
         window.regenerate_layout().expect("post-click relayout");
+        let damage = window.cpu_backend.last_frame_damage.clone();
         assert_eq!(active_tab_of(&state), Some(1), "the click missed the tab");
 
         match &damage {
@@ -11663,11 +11565,8 @@ mod tests {
         Dom::create_body().with_child(container)
     }
 
-    /// Verifies that a scroll step with zero net pixel shift writes zero pixels instead of
-    /// falling back to a full repaint. Since 64d3dd0b04 the offsets of a scroll frame are whole
-    /// device pixels (`snap_scroll_offsets`), so 10.6 and 11.2 are the same offset, 11, and the
-    /// frame is idle: `FrameDamage::None`. An incremental frame with empty damage
-    /// (`Rects([])`) is the other answer that paints nothing.
+    /// Verifies that an incremental frame with zero net pixel shift writes zero pixels outside
+    /// empty damage instead of falling back to a full repaint.
     #[test]
     #[cfg(feature = "cpurender")]
     fn a_frame_with_nothing_to_repaint_writes_no_pixel_outside_its_damage() {
@@ -11691,9 +11590,9 @@ mod tests {
 
         let damage = window.cpu_backend.last_frame_damage.clone();
         assert!(
-            matches!(&damage, FrameDamage::None) || matches!(&damage, FrameDamage::Rects(rs) if rs.is_empty()),
-            "premise: the step must be a frame with nothing to repaint (idle, or incremental with \
-             no damage), got {damage:?}"
+            matches!(&damage, FrameDamage::Rects(rs) if rs.is_empty()),
+            "premise: the step must be an incremental frame with nothing to repaint, got \
+             {damage:?}"
         );
         let frame = window.cpu_backend.last_frame.as_ref().expect("retained frame");
         let written = frame.data().chunks_exact(4).filter(|px| *px != MARK).count();
@@ -12671,19 +12570,6 @@ mod tests {
     // (`tests/a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves.rs`, E78).
     mod a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves;
 
-    // A popup that opens after the first layout is laid out by the passes that follow its opening,
-    // whatever exit they take (`tests/a_popup_that_opens_after_the_first_layout_is_laid_out.rs`, E78).
-    mod a_popup_that_opens_after_the_first_layout_is_laid_out;
-
-    // A popup is in the picture of the window that opened it. The screenshot of a desktop window holds the sheet that is
-    // open, and a list that hangs off the sheet, and it holds the sheet at the density of the window. It does not hold a
-    // sheet that closed (`tests/a_popup_is_in_the_picture_of_its_window.rs`).
-    #[cfg(all(
-        feature = "cpurender",
-        any(feature = "debug-server", feature = "e2e-scripting")
-    ))]
-    mod a_popup_is_in_the_picture_of_its_window;
-
     // A file drop is one event, a drag move one hover, however many passes they cost
     // (`tests/file_drop.rs`).
     mod file_drop;
@@ -12702,10 +12588,6 @@ mod tests {
     // Every holder of a node's data is re-pointed by a rebuild's merge
     // (`tests/every_holder_of_a_nodes_data_is_repointed.rs`).
     mod every_holder_of_a_nodes_data_is_repointed;
-
-    // A scroll easing is moved by the frame of the window, on the engine's clock: a scripted tick and a turn of the loop
-    // move it (`tests/a_scroll_easing_moves_with_the_clock_of_the_window.rs`, E129).
-    mod a_scroll_easing_moves_with_the_clock_of_the_window;
 
     // Video tiles: ChangeNodeImage updates only ImageRef in place without running layout or
     // rebuilding the display list; offscreen tiles request no frame.

@@ -1012,7 +1012,7 @@ impl GpuValueCache {
             .get(&node)
             .zip(self.css_current_transform_values.get(&node))
             .map(|(key, transform)| (*key, *transform));
-        self.frame_of_channels(node, css, None)
+        self.frame_of_channels(node, css)
     }
 
     /// The one frame of `node` ([`Self::reference_frame_of`]) with `css` as
@@ -1022,7 +1022,6 @@ impl GpuValueCache {
         &self,
         node: NodeId,
         css: Option<(TransformKey, ComputedTransform3D)>,
-        sticky_now: Option<ComputedTransform3D>,
     ) -> Option<(TransformKey, ComputedTransform3D)> {
         // The two other channels are empty in almost every DOM: no lookup then.
         let animation = if self.anim_current_transform_values.is_empty() {
@@ -1038,7 +1037,7 @@ impl GpuValueCache {
         } else {
             self.sticky_transform_keys
                 .get(&node)
-                .zip(sticky_now.as_ref().or_else(|| self.sticky_current_transform_values.get(&node)))
+                .zip(self.sticky_current_transform_values.get(&node))
                 .map(|(key, transform)| (*key, *transform))
         };
         let mut frame: Option<(TransformKey, ComputedTransform3D)> = None;
@@ -1077,21 +1076,6 @@ impl GpuValueCache {
         node: NodeId,
         size: (f32, f32),
     ) -> Option<(TransformKey, ComputedTransform3D)> {
-        self.reference_frame_with_sticky(styled_dom, node, size, None)
-    }
-
-    /// [`Self::reference_frame_at`] with `sticky` as the value of the sticky channel of `node`,
-    /// where `Some`: a list built in a layout pass is built before the channel has been written for
-    /// the boxes that pass placed, and takes the value from the pass itself. The channel keeps its
-    /// key; only the value it holds is not read.
-    #[must_use]
-    pub fn reference_frame_with_sticky(
-        &self,
-        styled_dom: &StyledDom,
-        node: NodeId,
-        size: (f32, f32),
-        sticky: Option<ComputedTransform3D>,
-    ) -> Option<(TransformKey, ComputedTransform3D)> {
         let css = self
             .css_transform_keys
             .get(&node)
@@ -1110,10 +1094,7 @@ impl GpuValueCache {
         // The CSS channel at this pass's size, with the node's other channels
         // on top of it; a node whose cascade holds no transform any more
         // keeps what the cache has for it until the next sync removes it.
-        css.map_or_else(
-            || self.frame_of_channels(node, None, sticky),
-            |css| self.frame_of_channels(node, Some(css), sticky),
-        )
+        css.map_or_else(|| self.reference_frame_of(node), |css| self.frame_of_channels(node, Some(css)))
     }
 
     /// The matrix `node` is painted with now ([`Self::reference_frame_of`]),

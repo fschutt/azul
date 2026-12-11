@@ -91,46 +91,6 @@ pub fn optical_size_for(font_size_px: f32) -> u16 {
     }
 }
 
-/// The optical sizes (CSS px) a screen draws a variable face with an `opsz` axis at, when
-/// [`TextSettings::quantize_optical_size`](crate::settings::TextSettings::quantize_optical_size)
-/// is on. The ladder is dense where text is set (2 to 4 px apart from 8 to 28 px) and wide where
-/// it is large (a heading changes its design slowly with its size). 17 is a step because the
-/// system font of Apple has its text design ("SF Pro Text") at the bottom of its axis (17) and
-/// the type scale of its interface guidelines starts there.
-///
-/// `font-optical-sizing: auto` of CSS Fonts 4 draws the face at the used size in whole CSS px, and
-/// every optical size is another static instance of the face: a window that sets text from 17 px
-/// to 28 px makes up to twelve of them, each about 12 ms of CPU on a desktop and several times
-/// that on a phone. With the steps it makes at most four in that range (17, 20, 24, 28).
-pub static OPTICAL_SIZE_STEPS: [u16; 13] = [8, 10, 12, 14, 17, 20, 24, 28, 36, 48, 72, 96, 144];
-
-/// `optical_size` (CSS px, as [`optical_size_for`] gives it) moved to the nearest of
-/// [`OPTICAL_SIZE_STEPS`]. Halfway between two steps it is the smaller one: 22 px is drawn at 20,
-/// 13 px at 12. A size below the first step is drawn at the first, a size above the last at the
-/// last. `0` (no optical size: `font-optical-sizing: none`, or a request that was never told a
-/// size) stays `0`.
-#[must_use]
-pub fn optical_size_step(optical_size: u16) -> u16 {
-    if optical_size == 0 {
-        return 0;
-    }
-    // The first step that is not below the size; the one before it is the step below.
-    let at = OPTICAL_SIZE_STEPS.partition_point(|&step| step < optical_size);
-    let below = at.checked_sub(1).map(|i| OPTICAL_SIZE_STEPS[i]);
-    let above = OPTICAL_SIZE_STEPS.get(at).copied();
-    match (below, above) {
-        (Some(below), Some(above)) => {
-            if optical_size - below <= above - optical_size {
-                below
-            } else {
-                above
-            }
-        }
-        (Some(only), None) | (None, Some(only)) => only,
-        (None, None) => optical_size,
-    }
-}
-
 /// Font stack that can be either a list of font selectors (resolved via fontconfig)
 /// or a direct `FontRef` (bypasses fontconfig entirely).
 ///
@@ -237,11 +197,6 @@ pub struct FontHash {
     /// `font_hash` alone, so a reader that cannot thicken draws the face as
     /// it is. Part of the run's identity, so a run that turns bold repaints.
     pub synthetic_bold: bool,
-    /// Draw the face slanted (synthetic italic): the text asks for an italic or oblique style
-    /// and the face it matched has no such design. Read by the renderers like `synthetic_bold`;
-    /// lookups by face use `font_hash` alone, so a reader that cannot slant draws the face
-    /// upright. Part of the run's identity, so a run that turns italic repaints.
-    pub synthetic_italic: bool,
 }
 
 impl FontHash {
@@ -250,7 +205,6 @@ impl FontHash {
         Self {
             font_hash: 0,
             synthetic_bold: false,
-            synthetic_italic: false,
         }
     }
 
@@ -259,7 +213,6 @@ impl FontHash {
         Self {
             font_hash,
             synthetic_bold: false,
-            synthetic_italic: false,
         }
     }
 
@@ -267,17 +220,8 @@ impl FontHash {
     #[must_use]
     pub const fn with_synthetic_bold(self, on: bool) -> Self {
         Self {
+            font_hash: self.font_hash,
             synthetic_bold: on,
-            ..self
-        }
-    }
-
-    /// This face, drawn slanted when `on` ([`Self::synthetic_italic`]).
-    #[must_use]
-    pub const fn with_synthetic_italic(self, on: bool) -> Self {
-        Self {
-            synthetic_italic: on,
-            ..self
         }
     }
 }
@@ -290,14 +234,6 @@ impl FontHash {
 #[must_use]
 pub fn needs_synthetic_bold(asks_for_bold: bool, face_weight: Option<u16>) -> bool {
     asks_for_bold && face_weight.is_some_and(|w| w > 0 && w < 600)
-}
-
-/// Whether text is drawn slanted (synthetic italic): it asks for an italic or oblique style
-/// ([`StyleProperties::asks_for_synthetic_italic`]) and the face it matched says it has no italic
-/// design (`Some(false)`). A face that does not say is never slanted.
-#[must_use]
-pub fn needs_synthetic_italic(asks_for_italic: bool, face_has_italic: Option<bool>) -> bool {
-    asks_for_italic && face_has_italic == Some(false)
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -924,15 +860,6 @@ impl StyleProperties {
         self.font_synthesis.weight && self.asks_for_bold()
     }
 
-    /// Whether a face without an italic design is drawn slanted for this text: it asks for an
-    /// italic or oblique style ([`Self::is_italic`]) and `font-synthesis-style` is not `none`.
-    /// The one question every synthetic italic - the display list's, the PDF run's - is decided
-    /// by.
-    #[must_use]
-    pub fn asks_for_synthetic_italic(&self) -> bool {
-        self.font_synthesis.style && self.is_italic()
-    }
-
     /// Whether the text reads as italic: oblique is a slanted rendering of an
     /// upright face, and every format this feeds collapses it into italic.
     #[must_use]
@@ -1454,7 +1381,3 @@ pub(super) mod audit_a8_tests {
         assert_eq!(key(&base), key(&base.clone()), "equal styles hash alike");
     }
 }
-
-#[cfg(test)]
-#[path = "styles_test.rs"]
-mod styles_test;

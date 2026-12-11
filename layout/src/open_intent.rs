@@ -107,10 +107,11 @@ pub fn classify(info: &IntentInfo) -> Option<OpenPlan> {
         // a clip may carry a link (a place shared as geo:...): only content and file URIs are files
         match scheme_of(uri.trim()) {
             Some(scheme) if is_file_scheme(&scheme) => add_file(uri, &mut files),
-            Some(_) if info.data.is_none()
-                && !links.iter().any(|l| l == uri.trim()) => {
+            Some(_) if info.data.is_none() => {
+                if !links.iter().any(|l| l == uri.trim()) {
                     links.push(uri.trim().to_string());
                 }
+            }
             _ => {}
         }
     }

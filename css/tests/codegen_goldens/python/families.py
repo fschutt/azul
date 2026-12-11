@@ -7,7 +7,7 @@ def _with(value, **fields):
     return value
 
 # CSS: .text
-# dropped a value these bindings cannot build: StyleFontFamily.System has a String payload, which the Python bindings do not expose
+# dropped a value these bindings cannot build: the Python bindings cannot build a StyleFontFamilyVec of 2+ items (only create() / from_item())
 # dropped a value these bindings cannot build: StyleFontFamily.System has a String payload, which the Python bindings do not expose
 def style_text():
     return [
@@ -83,7 +83,7 @@ def style_text():
     ]
 
 # CSS: .shorthands
-# dropped a value these bindings cannot build: StyleFontFamily.System has a String payload, which the Python bindings do not expose
+# dropped a value these bindings cannot build: the Python bindings cannot build a StyleFontFamilyVec of 2+ items (only create() / from_item())
 def style_shorthands():
     return [
         CssPropertyWithConditions.simple(CssProperty.font_style(StyleFontStyle.Italic())),
@@ -181,52 +181,14 @@ def style_flex():
 
 # CSS: .grid
 # dropped `grid-auto-rows: minmax(10px, 100fr)`: grid `minmax()` tracks hold raw pointers in the C ABI and cannot be built from the bindings
+# dropped a value these bindings cannot build: the Python bindings cannot build a GridTrackSizingVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a GridTrackSizingVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a GridAreaDefinitionVec of 2+ items (only create() / from_item())
 def style_grid():
     return [
-        CssPropertyWithConditions.simple(
-            CssProperty.GridTemplateColumns(
-                LayoutGridTemplateColumnsValue.Exact(
-                    _with(
-                        GridTemplate.default(),
-                        tracks=[
-                            GridTrackSizing.Fr(100),
-                            GridTrackSizing.Fixed(PixelValue.px(200.0)),
-                            GridTrackSizing.Auto(),
-                        ]
-                    )
-                )
-            )
-        ),
-        CssPropertyWithConditions.simple(
-            CssProperty.GridTemplateRows(
-                LayoutGridTemplateRowsValue.Exact(
-                    _with(
-                        GridTemplate.default(),
-                        tracks=[
-                            GridTrackSizing.Fixed(PixelValue.px(100.0)),
-                            GridTrackSizing.Fr(100),
-                        ]
-                    )
-                )
-            )
-        ),
-        CssPropertyWithConditions.simple(CssProperty.GridAutoColumns(LayoutGridAutoColumnsValue.Exact(_with(GridAutoTracks.default(), tracks=[GridTrackSizing.Fixed(PixelValue.px(50.0))])))),
+        CssPropertyWithConditions.simple(CssProperty.GridAutoColumns(LayoutGridAutoColumnsValue.Exact(_with(GridAutoTracks.default(), tracks=GridTrackSizingVec.from_item(GridTrackSizing.Fixed(PixelValue.px(50.0))))))),
         CssPropertyWithConditions.simple(CssProperty.GridColumn(LayoutGridColumnValue.Exact(_with(GridPlacement.default(), grid_start=GridLine.Line(1), grid_end=GridLine.Line(3))))),
         CssPropertyWithConditions.simple(CssProperty.GridRow(LayoutGridRowValue.Exact(_with(GridPlacement.default(), grid_start=GridLine.Span(2), grid_end=GridLine.Auto())))),
-        CssPropertyWithConditions.simple(
-            CssProperty.GridTemplateAreas(
-                LayoutGridTemplateAreasValue.Exact(
-                    _with(
-                        GridTemplateAreas.default(),
-                        areas=[
-                            _with(GridAreaDefinition.default(), name="header", row_start=1, row_end=2, column_start=1, column_end=3),
-                            _with(GridAreaDefinition.default(), name="main", row_start=2, row_end=3, column_start=2, column_end=3),
-                            _with(GridAreaDefinition.default(), name="sidebar", row_start=2, row_end=3, column_start=1, column_end=2),
-                        ]
-                    )
-                )
-            )
-        ),
         CssPropertyWithConditions.simple(CssProperty.grid_auto_flow(LayoutGridAutoFlow.Column)),
         CssPropertyWithConditions.simple(CssProperty.justify_self(LayoutJustifySelf.Center)),
         CssPropertyWithConditions.simple(CssProperty.justify_items(LayoutJustifyItems.Start)),
@@ -284,19 +246,19 @@ def style_scroll():
 # dropped `text-shadow: 1px 1px 2px`: CssProperty::TextShadow holds a BoxOrStaticStyleBoxShadow (a pointer wrapper) and api.json has no constructor for it
 def style_effects():
     return [
-        CssPropertyWithConditions.simple(CssProperty.background_content([StyleBackgroundContent.Color(_with(ColorU.default(), r=0, g=0, b=0, a=0))])),
+        CssPropertyWithConditions.simple(CssProperty.background_content(StyleBackgroundContentVec.from_item(StyleBackgroundContent.Color(_with(ColorU.default(), r=0, g=0, b=0, a=0))))),
         CssPropertyWithConditions.simple(CssProperty.background_color(StyleBackgroundContent.Color(_with(ColorU.default(), r=250, g=250, b=250, a=255)))),
-        CssPropertyWithConditions.simple(CssProperty.background_position([_with(StyleBackgroundPosition.default(), horizontal=BackgroundPositionHorizontal.Center(), vertical=BackgroundPositionVertical.Center())])),
-        CssPropertyWithConditions.simple(CssProperty.background_size([StyleBackgroundSize.Cover()])),
-        CssPropertyWithConditions.simple(CssProperty.background_repeat([StyleBackgroundRepeat.NoRepeat])),
-        CssPropertyWithConditions.simple(CssProperty.background_clip([StyleBackgroundClip.PaddingBox])),
-        CssPropertyWithConditions.simple(CssProperty.background_origin([StyleBackgroundOrigin.ContentBox])),
-        CssPropertyWithConditions.simple(CssProperty.transform([StyleTransform.Rotate(_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(45.0)))])),
+        CssPropertyWithConditions.simple(CssProperty.background_position(StyleBackgroundPositionVec.from_item(_with(StyleBackgroundPosition.default(), horizontal=BackgroundPositionHorizontal.Center(), vertical=BackgroundPositionVertical.Center())))),
+        CssPropertyWithConditions.simple(CssProperty.background_size(StyleBackgroundSizeVec.from_item(StyleBackgroundSize.Cover()))),
+        CssPropertyWithConditions.simple(CssProperty.background_repeat(StyleBackgroundRepeatVec.from_item(StyleBackgroundRepeat.NoRepeat))),
+        CssPropertyWithConditions.simple(CssProperty.background_clip(StyleBackgroundClipVec.from_item(StyleBackgroundClip.PaddingBox))),
+        CssPropertyWithConditions.simple(CssProperty.background_origin(StyleBackgroundOriginVec.from_item(StyleBackgroundOrigin.ContentBox))),
+        CssPropertyWithConditions.simple(CssProperty.transform(StyleTransformVec.from_item(StyleTransform.Rotate(_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(45.0)))))),
         CssPropertyWithConditions.simple(CssProperty.transform_origin(_with(StyleTransformOrigin.default(), x=PixelValue.percent(50.0), y=PixelValue.percent(50.0)))),
         CssPropertyWithConditions.simple(CssProperty.perspective_origin(_with(StylePerspectiveOrigin.default(), x=PixelValue.px(10.0), y=PixelValue.px(20.0)))),
         CssPropertyWithConditions.simple(CssProperty.backface_visibility(StyleBackfaceVisibility.Hidden)),
-        CssPropertyWithConditions.simple(CssProperty.Filter(StyleFilterVecValue.Exact([StyleFilter.Blur(_with(StyleBlur.default(), width=PixelValue.px(2.0), height=PixelValue.px(2.0)))]))),
-        CssPropertyWithConditions.simple(CssProperty.BackdropFilter(StyleFilterVecValue.Exact([StyleFilter.Grayscale(_with(PercentageValue.default(), number=FloatValue.create(50.0)))]))),
+        CssPropertyWithConditions.simple(CssProperty.Filter(StyleFilterVecValue.Exact(StyleFilterVec.from_item(StyleFilter.Blur(_with(StyleBlur.default(), width=PixelValue.px(2.0), height=PixelValue.px(2.0))))))),
+        CssPropertyWithConditions.simple(CssProperty.BackdropFilter(StyleFilterVecValue.Exact(StyleFilterVec.from_item(StyleFilter.Grayscale(_with(PercentageValue.default(), number=FloatValue.create(50.0))))))),
         CssPropertyWithConditions.simple(CssProperty.MixBlendMode(StyleMixBlendModeValue.Exact(StyleMixBlendMode.Multiply))),
     ]
 
@@ -357,9 +319,9 @@ def style_table():
 def style_content():
     return [
         CssPropertyWithConditions.simple(CssProperty.content(_with(Content.default(), inner="\"Hello\""))),
-        CssPropertyWithConditions.simple(CssProperty.counter_reset(_with(CounterReset.default(), counters=[_with(CounterEntry.default(), counter_name="section", value=1)]))),
-        CssPropertyWithConditions.simple(CssProperty.counter_increment(_with(CounterIncrement.default(), counters=[_with(CounterEntry.default(), counter_name="section", value=1)]))),
-        CssPropertyWithConditions.simple(CssProperty.counter_set(_with(CounterSet.default(), counters=[_with(CounterEntry.default(), counter_name="section", value=3)]))),
+        CssPropertyWithConditions.simple(CssProperty.counter_reset(_with(CounterReset.default(), counters=CounterEntryVec.from_item(_with(CounterEntry.default(), counter_name="section", value=1))))),
+        CssPropertyWithConditions.simple(CssProperty.counter_increment(_with(CounterIncrement.default(), counters=CounterEntryVec.from_item(_with(CounterEntry.default(), counter_name="section", value=1))))),
+        CssPropertyWithConditions.simple(CssProperty.counter_set(_with(CounterSet.default(), counters=CounterEntryVec.from_item(_with(CounterEntry.default(), counter_name="section", value=3))))),
         CssPropertyWithConditions.simple(CssProperty.quotes(_with(StyleQuotes.default(), inner="\"<<\" \">>\""))),
         CssPropertyWithConditions.simple(CssProperty.list_style_type(StyleListStyleType.UpperRoman())),
         CssPropertyWithConditions.simple(CssProperty.list_style_position(StyleListStylePosition.Inside)),
@@ -369,7 +331,7 @@ def style_content():
 # CSS: .anim
 def style_anim():
     return [
-        CssPropertyWithConditions.simple(CssProperty.Animation(StyleAnimationVecValue.Exact([_with(StyleAnimation.default(), name="fadeIn", duration=_with(CssDuration.default(), inner=300, unit=CssDurationUnit.Milliseconds), delay=_with(CssDuration.default(), inner=0, unit=CssDurationUnit.Milliseconds), iterations=AnimationIterationCount.Count(1), timing=AnimationTiming.EaseInOut(), clip=True)]))),
-        CssPropertyWithConditions.simple(CssProperty.AnimationIn(StyleAnimationVecValue.Exact([_with(StyleAnimation.default(), name="flyInLeft", duration=_with(CssDuration.default(), inner=500, unit=CssDurationUnit.Milliseconds), delay=_with(CssDuration.default(), inner=0, unit=CssDurationUnit.Milliseconds), iterations=AnimationIterationCount.Count(1), timing=AnimationTiming.Spring(), clip=True)]))),
-        CssPropertyWithConditions.simple(CssProperty.AnimationOut(StyleAnimationVecValue.Exact([_with(StyleAnimation.default(), name="fadeOut", duration=_with(CssDuration.default(), inner=200, unit=CssDurationUnit.Milliseconds), delay=_with(CssDuration.default(), inner=0, unit=CssDurationUnit.Milliseconds), iterations=AnimationIterationCount.Count(1), timing=AnimationTiming.Linear(), clip=True)]))),
+        CssPropertyWithConditions.simple(CssProperty.Animation(StyleAnimationVecValue.Exact(StyleAnimationVec.from_item(_with(StyleAnimation.default(), name="fadeIn", duration=_with(CssDuration.default(), inner=300, unit=CssDurationUnit.Milliseconds), delay=_with(CssDuration.default(), inner=0, unit=CssDurationUnit.Milliseconds), iterations=AnimationIterationCount.Count(1), timing=AnimationTiming.EaseInOut(), clip=True))))),
+        CssPropertyWithConditions.simple(CssProperty.AnimationIn(StyleAnimationVecValue.Exact(StyleAnimationVec.from_item(_with(StyleAnimation.default(), name="flyInLeft", duration=_with(CssDuration.default(), inner=500, unit=CssDurationUnit.Milliseconds), delay=_with(CssDuration.default(), inner=0, unit=CssDurationUnit.Milliseconds), iterations=AnimationIterationCount.Count(1), timing=AnimationTiming.Spring(), clip=True))))),
+        CssPropertyWithConditions.simple(CssProperty.AnimationOut(StyleAnimationVecValue.Exact(StyleAnimationVec.from_item(_with(StyleAnimation.default(), name="fadeOut", duration=_with(CssDuration.default(), inner=200, unit=CssDurationUnit.Milliseconds), delay=_with(CssDuration.default(), inner=0, unit=CssDurationUnit.Milliseconds), iterations=AnimationIterationCount.Count(1), timing=AnimationTiming.Linear(), clip=True))))),
     ]

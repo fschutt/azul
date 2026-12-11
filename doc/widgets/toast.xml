@@ -1,7 +1,0 @@
-<widget class="Toast" stage="420x120">
-  <field name="message" value="Your changes were saved."/>
-  <field name="toast_kind" value="Success"/>
-  <field name="dismissible"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="auto_dismiss" value="5000"/>
-</widget>

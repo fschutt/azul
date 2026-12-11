@@ -44,7 +44,7 @@
     },
     {
       "op": "remove_timer",
-      "timer_id": 263,
+      "timer_id": 7,
       "repeat": 50,
       "may_refuse": true
     },

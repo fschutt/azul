@@ -54,50 +54,14 @@ impl EnvSource for ProcessEnv {
     }
 }
 
-/// Creates an `AppConfig` for the `azul` crate and C API, initializing `text_antialiasing` from `AZ_TEXT_AA` and `AZ_LCD_*` via [`ProcessEnv::new`], and `system_style.language` from the platform.
+/// Creates an `AppConfig` for the `azul` crate and C API, initializing `text_antialiasing` from `AZ_TEXT_AA` and `AZ_LCD_*` via [`ProcessEnv::new`].
 ///
 /// - Unlike `azul_core::resources::AppConfig::create` (which reads no environment variables), reads process environment variables once before `App::create`; caller overrides applied afterward take precedence.
-/// - The language is the one the system reports now, so the words an app says in `start()`, before a window exists, are in it. Linux reads `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`. Windows and macOS ask the system. iOS reads `NSLocale.preferredLanguages`. Android reads the tag its Java shell put in the environment before the library loaded (`AZ_SYSTEM_LANGUAGE`). `App::create` or the shell discovers the whole style later and replaces it.
 #[must_use]
 pub fn app_config_create() -> azul_core::resources::AppConfig {
-    app_config_with(&ProcessEnv::new())
-}
-
-/// The variable the Android Java shell (`AzulActivity.prepareLanguage`) fills with the first language of the phone as a BCP 47 tag (`de-DE`,
-/// `zh-Hans-CN`) before `System.loadLibrary`. The app's load-time constructor, which runs `start()`, comes before the first JNI call of the Rust
-/// side and before the activity is known to it, so this is the one way the words of a start say the phone's language.
-#[cfg(any(target_os = "android", test))]
-pub(crate) const SYSTEM_LANGUAGE_VAR: &str = "AZ_SYSTEM_LANGUAGE";
-
-/// The first of `tags` that names a language, resolved against `known`: the languages a phone lists in the person's order (iOS
-/// `NSLocale.preferredLanguages`) or the one tag Android reports. A tag that names none (`und`, empty) is passed over.
-#[cfg(any(target_os = "android", target_os = "ios", test))]
-pub(crate) fn first_language<S: AsRef<str>>(
-    tags: &[S],
-    known: &[azul_css::system::SystemLanguage],
-) -> Option<azul_css::system::SystemLanguage> {
-    tags.iter()
-        .find_map(|tag| azul_css::system::SystemLanguage::from_platform_tag(tag.as_ref(), known))
-}
-
-/// The language the Android Java shell handed over in [`SYSTEM_LANGUAGE_VAR`], or `None` where it handed none (an app with no Java shell, a
-/// phone that lists no language): the first window tells it later.
-#[cfg(any(target_os = "android", test))]
-pub(crate) fn language_from_shell(env: &dyn EnvSource) -> Option<azul_css::system::SystemLanguage> {
-    first_language(&[env.var(SYSTEM_LANGUAGE_VAR)?], &[])
-}
-
-/// [`app_config_create`] with the environment `env` (a test makes its own).
-#[must_use]
-pub(crate) fn app_config_with(env: &dyn EnvSource) -> azul_core::resources::AppConfig {
     let mut config = azul_core::resources::AppConfig::create();
-    config.text_antialiasing = azul_core::resources::TextAntialiasing::from_lookup(env);
-    #[cfg(az_desktop)]
-    {
-        if let Some(language) = crate::desktop::app::system_language_at_start(env) {
-            config.system_style.language = language;
-        }
-    }
+    config.text_antialiasing =
+        azul_core::resources::TextAntialiasing::from_lookup(&ProcessEnv::new());
     config
 }
 

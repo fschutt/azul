@@ -581,7 +581,7 @@ fn contenteditable_initial_render() {
     // Verify 1: something rendered (not all white)
     let total = (frame.width() * frame.height()) as usize;
     let mut non_white = 0;
-    for chunk in frame.data().as_chunks::<4>().0 {
+    for chunk in frame.data().chunks_exact(4) {
         if chunk[0] != 255 || chunk[1] != 255 || chunk[2] != 255 {
             non_white += 1;
         }

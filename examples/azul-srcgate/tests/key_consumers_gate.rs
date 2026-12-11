@@ -45,10 +45,6 @@ const ROOTS: &[Root] = &[
         min_files: 55,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
-        min_files: 5,
-    },
-    Root {
         dir: "examples/azcloud-kit/src",
         min_files: 55,
     },
@@ -58,11 +54,7 @@ const ROOTS: &[Root] = &[
     },
     Root {
         dir: "examples/azul-appkit/src",
-        min_files: 14,
-    },
-    Root {
-        dir: "examples/azul-appkit-config/src",
-        min_files: 7,
+        min_files: 20,
     },
     Root {
         dir: "examples/azul-bridge/src",
@@ -119,7 +111,7 @@ const NEEDLES: &[(&str, &[&str])] = &[
     ("RecoveryWrap", &["seal"]),
     ("MemberWrap", &["seal"]),
     ("DropKeyFile", &["seal"]),
-    ("azl1", &["encrypt", "encrypt_in", "decrypt"]),
+    ("azl1", &["encrypt", "decrypt"]),
     ("DriveKey", &["derive", "wrap_file_key", "unwrap_file_key"]),
     ("store_key_chain", &[""]),
 ];
@@ -212,10 +204,7 @@ fn writes_the_drop_key_file(body: &[Located]) -> bool {
             && !(i > 0 && body[i - 1].tok.is_ident("fn"))
             && arguments_of(body, i + 1)
                 .iter()
-                .any(|argument| {
-                    argument.tok.is_ident("DROP_KEY_FILE")
-                        || argument.tok.is_ident("HYBRID_DROP_KEY_FILE")
-                })
+                .any(|argument| argument.tok.is_ident("DROP_KEY_FILE"))
     })
 }
 
@@ -535,7 +524,7 @@ fn check(base: &Path, roots: &[Root]) -> Result<usize, Vec<String>> {
 /// tree (2026-11-12), not a count written from a read of the sources. A list that grows or shrinks on purpose
 /// changes its number here in the same commit.
 const BASELINE: Counts = Counts {
-    consumers: 31,
+    consumers: 27,
     data_path: 11,
     harness: 1,
 };
@@ -720,39 +709,6 @@ pub fn creates_another_file(bucket: &dyn Drive) {\n\
             && !w.contains("creates_another_file")),
         "{wrong:?}"
     );
-}
-
-/// The mail server's hybrid drop key file (`_drop-hybrid.key`) is read the same way as the drop key file: a
-/// function that writes or takes it away is a consumer of the drive key, one that only reads it is none.
-#[test]
-fn a_planted_writer_of_the_hybrid_drop_key_file_is_found_and_a_reader_is_not() {
-    let lib = "pub fn turn_off(bucket: &dyn Drive) {\n\
-    bucket.delete(HYBRID_DROP_KEY_FILE);\n\
-}\n\
-pub fn turn_on(bucket: &dyn Drive) {\n\
-    bucket.put(HYBRID_DROP_KEY_FILE, &bytes);\n\
-}\n\
-pub fn creates_it(bucket: &dyn Drive) {\n\
-    device::put_new(bucket, HYBRID_DROP_KEY_FILE, &bytes);\n\
-}\n\
-pub fn looks_at_it(bucket: &dyn Drive) {\n\
-    let bytes = bucket.get(HYBRID_DROP_KEY_FILE);\n\
-}\n";
-    let base = base_with(
-        "hybrid-drop-key-file",
-        &[("examples/azul-storage/src/lib.rs", lib), (REGISTRY, "")],
-    );
-    let wrong = check(&base, SMALL).expect_err("three writers that are in no consumer");
-    let _ = std::fs::remove_dir_all(&base);
-    for (name, line) in [("turn_off", 1), ("turn_on", 4), ("creates_it", 7)] {
-        assert!(
-            wrong
-                .iter()
-                .any(|w| w.contains(&format!("lib.rs:{line}")) && w.contains(name)),
-            "{name} is found at line {line}: {wrong:?}"
-        );
-    }
-    assert!(wrong.iter().all(|w| !w.contains("looks_at_it")), "{wrong:?}");
 }
 
 /// X-DELTA-STRUCT-KEYSTATE-8: the spellings that hid a use of the key from the scanner are found, as items of

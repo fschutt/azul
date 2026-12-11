@@ -2552,7 +2552,8 @@ pub fn text_input(mut ti: TextInput) -> Dom {
         .inner
         .placeholder
         .as_ref()
-        .map_or_default(|s| s.as_str().to_string());
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_default();
 
     // Resolved before `ti.text_input_state` is moved out below, and through the
     // widget's own resolver rather than a second copy of its default — the point
@@ -3318,7 +3319,8 @@ pub fn text_area(mut ta: crate::widgets::text_area::TextArea) -> Dom {
         .inner
         .placeholder
         .as_ref()
-        .map_or_default(|s| s.as_str().to_string());
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_default();
 
     let state_ref = RefAny::new(ta.text_area_state);
 
@@ -8759,11 +8761,11 @@ pub(crate) fn address_bar_look() -> crate::widgets::address_bar::AddressBarLook 
             v.extend(decl::themed_ink(LIGHT_SOFT2, DARK_SOFT2));
             v
         }),
-        // The design's key cap: 10.5px in the soft ink, a 4px-round hairline of `--fl-bd4`. No
-        // face of its own: the key symbol is an icon of the icon font, and the letter beside it
-        // is set in the face of the bar.
+        // The design's key cap: the system face at 10.5px in the soft ink,
+        // a 4px-round hairline of `--fl-bd4`.
         search_hint: {
             let mut v = vec![
+                C::simple(CssProperty::const_font_family(SYSTEM_UI_FAMILY)),
                 C::simple(CssProperty::const_font_size(StyleFontSize::px(10.5))),
                 C::simple(CssProperty::const_line_height(StyleLineHeight::Length(
                     PixelValue::const_px(15),
@@ -9487,9 +9489,6 @@ pub(crate) fn summary_list_look() -> crate::widgets::summary_list::SummaryListLo
     let mut date = vec![decl::font_size(12)];
     date.extend(decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1));
     date.extend(decl::margin(0, 0, 2, 10));
-    // The unread dot: round, in the theme's accent.
-    let mut unread_dot = decl::radius(4).to_vec();
-    unread_dot.extend(decl::themed_fill(LIGHT_ACC, DARK_ACC));
     let mut attachment = vec![decl::font_size(14)];
     attachment.extend(decl::themed_ink(LIGHT_QT, DARK_QT));
 
@@ -9513,7 +9512,6 @@ pub(crate) fn summary_list_look() -> crate::widgets::summary_list::SummaryListLo
         preview,
         date,
         attachment,
-        unread_dot,
         flag: decl::margin(0, 0, 0, 4).to_vec(),
         marker: Some(super::style_kit::FLORA_CLASS),
     }
@@ -11194,14 +11192,6 @@ const CODE_VIEW_INKS: [(ColorU, ColorU); crate::widgets::code_view::CODE_TOKEN_K
     (ColorU::new(242, 139, 130, 255), ColorU::new(242, 139, 130, 255)),
 ];
 
-/// The ink of the gutter marks (day, night): hint, note, warning, error, in the code view's warm palette.
-static CODE_VIEW_MARKS: [(ColorU, ColorU); 4] = [
-    (ColorU::new(150, 144, 126, 255), ColorU::new(140, 140, 140, 255)),
-    (ColorU::new(138, 180, 248, 255), ColorU::new(138, 180, 248, 255)),
-    (ColorU::new(226, 184, 99, 255), ColorU::new(226, 184, 99, 255)),
-    (ColorU::new(242, 139, 130, 255), ColorU::new(242, 139, 130, 255)),
-];
-
 /// Flora's code-view look.
 #[must_use]
 pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
@@ -11217,9 +11207,6 @@ pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
     let mut thumb = decl::themed_fill(ColorU::new(96, 89, 76, 255), ColorU::new(84, 84, 84, 255)).to_vec();
     thumb.extend(decl::radius(4));
 
-    let mut bracket = decl::themed_fill(ColorU::new(112, 102, 80, 255), ColorU::new(92, 92, 108, 255)).to_vec();
-    bracket.extend(decl::radius(2));
-
     crate::widgets::code_view::CodeViewLook {
         view,
         gutter,
@@ -11227,8 +11214,6 @@ pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
         current_line: decl::themed_fill(ColorU::new(45, 42, 37, 255), ColorU::new(32, 32, 32, 255)).to_vec(),
         selection: decl::themed_fill(ColorU::new(86, 76, 58, 255), ColorU::new(66, 66, 76, 255)).to_vec(),
         caret: decl::themed_fill(CODE_VIEW_FG.0, CODE_VIEW_FG.1).to_vec(),
-        bracket,
-        marks: CODE_VIEW_MARKS.map(|(day, night)| decl::themed_fill(day, night).to_vec()),
         track: decl::themed_fill(ColorU::new(40, 38, 33, 255), ColorU::new(28, 28, 28, 255)).to_vec(),
         thumb,
         tokens: CODE_VIEW_INKS

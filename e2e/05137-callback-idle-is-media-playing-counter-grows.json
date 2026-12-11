@@ -48,10 +48,6 @@
       "frame_each": true
     },
     {
-      "op": "is_media_playing",
-      "node": "#player"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": false

@@ -54,8 +54,6 @@ pub mod ids;
 pub mod l10n;
 #[cfg(test)]
 mod l10n_tests;
-#[cfg(test)]
-mod find_bar_tests;
 pub mod scroll;
 // The shell on a PTY and its screen: shared with AzCode's terminal panel.
 pub use azul_termkit::{sample, session, vt};
@@ -688,12 +686,12 @@ pub fn start() {
     // appkit's words and AzTerm's, before the first tab's notice could be said; the language
     // chosen (Settings, `--language`) says them from here.
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let mut st = AppState::new(kit_ref.clone(), args.sample);
     st.open_tab();
     if args.screen.as_deref() == Some("settings") {
@@ -862,9 +860,7 @@ fn tab_dom(app: &RefAny, index: usize, tab: &Tab, active: bool) -> Dom {
         );
     }
     if let Some(label) = number_label(index) {
-        // The chord is a row of the command key (an icon of the icon font: no face an app bundles
-        // draws U+2318) and the digit.
-        dom.add_child(Dom::create_key_hint(AzString::from(label)).with_css(TAB_NUMBER_CSS));
+        dom.add_child(Dom::create_div_with_text(AzString::from(label)).with_css(TAB_NUMBER_CSS));
     }
     dom
 }
@@ -916,16 +912,6 @@ fn find_bar(app: &RefAny, find: &FindState) -> Dom {
             Dom::create_div_with_text(AzString::from(t("azterm-find-none"))).with_css(FIND_NOTE_CSS),
         );
     }
-    // The arrows are icons of the icon font: U+2191 and U+2193 are in no face an app bundles, and a
-    // text that holds one makes the layout wait for the system's fonts.
-    let icon_button = |icon: &str, name: &str, cb: ButtonOnClickCallbackType, id: AzString| {
-        Button::create(AzString::from(""))
-            .with_icon(AzString::from(icon))
-            .with_on_click(app.clone(), cb)
-            .dom()
-            .with_accessibility_name(label(name))
-            .with_id(id)
-    };
     let button = |glyph: &str, name: &str, cb: ButtonOnClickCallbackType, id: AzString| {
         Button::create(AzString::from(glyph))
             .with_on_click(app.clone(), cb)
@@ -933,8 +919,8 @@ fn find_bar(app: &RefAny, find: &FindState) -> Dom {
             .with_accessibility_name(label(name))
             .with_id(id)
     };
-    bar.with_child(icon_button("arrow_upward", "azterm-find-older", on_find_older, ids::FIND_OLDER))
-        .with_child(icon_button("arrow_downward", "azterm-find-newer", on_find_newer, ids::FIND_NEWER))
+    bar.with_child(button("\u{2191}", "azterm-find-older", on_find_older, ids::FIND_OLDER))
+        .with_child(button("\u{2193}", "azterm-find-newer", on_find_newer, ids::FIND_NEWER))
         .with_child(button("\u{00d7}", "azterm-find-close", on_find_close, ids::FIND_CLOSE))
         .with_id(ids::FIND_BAR)
 }
@@ -1122,6 +1108,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // window (the terminal palette is the theme's); the layout's language says the words.
     let _mode = info.get_mode();
     let _theme = info.get_theme();
+    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();

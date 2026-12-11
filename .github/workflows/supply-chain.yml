@@ -72,7 +72,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.100.1
+          toolchain: 1.91.0
 
       - name: Cache cargo-vet
         id: cache-cargo-vet
@@ -204,13 +204,6 @@ jobs:
             EXEMPT+=(--exempt ironcalc --exempt ironcalc_base)
             echo "cooldown: ironcalc, ironcalc_base exempt until 2026-11-05 (off zip 0.6 and zstd 0.11, RUSTSEC-2026-0403)"
           fi
-          # serde_json 1.0.157 (published 2026-12-07): RUSTSEC-2026-0649 and RUSTSEC-2026-0650 fix (RawValue from a Map
-          # skips validation, and a nested RawValue bypasses the depth limit); cargo-vet exemption in supply-chain/config.toml.
-          # Exempt until it is 14 days old on every hour of the day.
-          if [[ "$(date -u +%F)" < "2026-12-22" ]]; then
-            EXEMPT+=(--exempt serde_json)
-            echo "cooldown: serde_json exempt until 2026-12-22 (RUSTSEC-2026-0649 and RUSTSEC-2026-0650 fix)"
-          fi
           python3 scripts/supply-chain/lockfile_guard.py \
             --check cooldown --min-age-days 14 \
             --changed-only --base-ref "$BASE" --no-cache "${EXEMPT[@]}"
@@ -227,7 +220,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
-          toolchain: 1.100.1
+          toolchain: 1.91.0
       - name: Cache cargo-audit
         id: cache-cargo-audit
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

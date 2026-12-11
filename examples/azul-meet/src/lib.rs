@@ -7,34 +7,11 @@
 //! room key sealed in turn to each member, and every iroh ticket is signed by its member's device.
 //! The rules are `chatroom.rs` (pure), the primitives `crypto.rs`.
 //!
-//! The window is azul's app frame (`ui_frame.rs`, the one AzMail, AzCalendar and the other heavy
-//! apps share), the same on a desktop and a phone: the sidebar is the rooms (every room this device
-//! is in, `meet/rooms.json`, `roomlist.rs`, a chat room's or a meeting's row with its unread count)
-//! and under them the people of the open room or the call (`ui_sidebar.rs`, `nav.rs`); collapsed it
-//! is the 18 px rail with the rooms that need attention, the quick access of where the user is (New
-//! chat room and New meeting; Join call in a room; the camera and the microphone while waiting;
-//! Leave, Share, the camera and the microphone in a call) and the status slot (the link's
-//! strength, the battery). The tab strip is the title bar: File is the location (Rooms / the
-//! room's name, `...` for the settings, the direct call and the connection), Home, Call and View
-//! (`ui_ribbon.rs`); the body is the screen (`ui.rs`); the Preview is the open room itself - its
-//! status, link, Join call and Leave room, with the participants and the security behind (?) - and
-//! in a call its chat, people or statistics (`ui_preview.rs`); a phone's long press on a room and
-//! the location's `...` open action sheets (`ui_sheet.rs`); an incoming direct call is a dialog.
-//! The system's BACK reaches the app as Escape (`ui_frame::back_step`): the drawer folds, then a
-//! screen leads one step back; a call is left with Leave. `AZMEET_FORM=phone` asks for the phone's
-//! layout on a desktop, and the scenario ops (`e2e_ops.rs`: sample rooms, a demo call, tabs,
-//! panels, sheets) let one scenario file run on both.
-//!
-//! Links go out and come in through `share.rs`: a room's link button says "Copy link" on a desktop
-//! and "Share link" on a phone (the system's share sheet); the system opens `azlin://meet/<room>`
-//! links in the app (the manifest declares the scheme with the host `meet`, the open handler checks
-//! the host once more) and the room's view or its waiting room opens, but a call is never left for
-//! a link.
-//!
 //! The start screen: "New meeting" mints a room (its id and invite secret made here, registered
 //! with the server), "Schedule" one with a start and an end, "New chat room" one that is kept
 //! between calls; "Join with a link or a code" looks one up - a link joins, a code knocks and
-//! waits for a member to let this device in. A room opens in the room view, its
+//! waits for a member to let this device in. Under them "Your rooms": every room this device is
+//! in (`meet/rooms.json`, `roomlist.rs`) with its unread count; one opens in the room view, its
 //! chat, its members with their safety codes, and "Join call". A meeting opens in the waiting room
 //! first (`ui.rs`): the camera preview, the switches, the devices, the name, the meeting's code,
 //! link and times, who is in the call already, and "Start meeting" / "Join now" / "Ask to join".
@@ -203,58 +180,41 @@ pub(crate) const ABOUT: azul_appkit::AboutInfo = azul_appkit::AboutInfo {
 
 mod args;
 mod audio;
-mod audio_probe;
+mod chat;
+mod chatroom;
 mod chat_link;
+mod crypto;
 mod direct;
 mod direct_call;
 mod identity;
 mod ids;
 /// A room's invite key from the invite secret of its link (CRYPTO.md section 4); public, since
-/// AzCalendar's meeting links are made with it too (it includes the file: `azul-room-core`'s).
-pub use azul_room_core::invite;
-// The sealed rooms AzMeet shares with AzChat (`azul-room-core`): the device identity and the room
-// keys, the room state machine and the records the peers exchange, the message text limit and the
-// list of this device's rooms. The modules keep the names the rest of AzMeet reads them by.
-pub(crate) use azul_room_core::{chatroom, crypto, roomlist};
+/// AzCalendar's meeting links are made with it too (it includes the file).
+pub mod invite;
 mod keys;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 mod pace;
 mod peer_chat;
-mod nav;
-mod notes;
 mod rate;
+mod roomlist;
 mod rooms;
 mod routes;
-mod share;
 mod speaker;
 mod soundcheck;
 mod store;
 mod tiles;
 mod times;
-mod transcribe;
-mod transcript;
 mod ui;
-mod ui_frame;
-mod ui_location;
-mod ui_preview;
-mod ui_ribbon;
-mod ui_sheet;
-mod ui_sidebar;
-mod ui_transcribe;
 mod video_wire;
-mod write_notes;
 // The app by concern (each reads the crate root with `use super::*`).
 mod call_audio;
-mod call_proof;
 mod call_video;
 mod connection;
 mod controls;
-mod commands;
 mod data_tree;
 mod device_identity;
-mod e2e_ops;
 mod forwarding;
 mod room_view;
 mod service;
@@ -303,16 +263,13 @@ use azul_appkit::{
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
     ui as kit,
 };
-use identity::Describe;
 use rooms::{Dialed, PeerRecord, Relay, RoomKey};
 use video_wire::{Codec, Control, Message};
 use self::{call_audio::*, call_video::*, connection::*, controls::*, data_tree::*, device_identity::*, forwarding::*, room_view::*, service::*};
 
-/// The protocol name, the wire version of the sealed records (`chatroom::WIRE_VERSION_V2`): a peer of
-/// an older version cannot connect, and is not downgraded to. A peer of `azmeet/4` does not know the
-/// chat's history lists, and a peer of `azmeet/5` seals room keys to X25519 and signs with Ed25519
-/// only, where this version seals to suite 3 and signs with signature sets (CRYPTO.md section 12).
-const ALPN: &str = "azmeet/6";
+/// The protocol name, the chat's wire version (`chatroom::WIRE_VERSION`): peers of an older
+/// wire format cannot connect (a peer of `azmeet/4` does not know the chat's history lists).
+const ALPN: &str = "azmeet/5";
 const CAMERA_TRACK: u32 = 1;
 const SCREEN_TRACK: u32 = 2;
 /// The audio track: 20 ms Opus or PCM packets, three to a frame (`audio.rs`).
@@ -468,8 +425,6 @@ struct RoomSession {
     dialed: BTreeMap<String, Dialed>,
     polls: u32,
     announced_at: Option<u32>,
-    /// When this side entered the call (a meeting or a direct call): the zero of the call report's times.
-    entered_at: Option<std::time::Instant>,
     /// A request is in flight; `busy_polls` counts the polls it has been.
     busy: bool,
     busy_polls: u32,
@@ -482,7 +437,7 @@ struct RoomSession {
     /// focus.
     server_text: String,
     /// Under the field: whether the meeting server answers.
-    server_status: Text,
+    server_status: String,
     /// The meeting server answered its last check.
     server_ok: bool,
     /// The meeting server has not answered the check of its address yet (at the start, or
@@ -498,7 +453,7 @@ struct RoomSession {
     /// `relay_status` why what was typed is no relay address.
     relay_text: String,
     relay_custom: bool,
-    relay_status: Text,
+    relay_status: String,
     /// The meeting the waiting room shows (`Stage::Waiting`), entered with "Join now".
     waiting: Option<RoomInfo>,
     /// Who is in the waiting room's meeting already (its peers list, read every poll while
@@ -573,8 +528,8 @@ impl RoomSession {
                 _ => String::new(),
             },
             relay_custom: false,
-            relay_status: Text::default(),
-            server_status: Text::default(),
+            relay_status: String::new(),
+            server_status: String::new(),
             server_ok: false,
             server_pending: false,
             checks: 0,
@@ -592,7 +547,6 @@ impl RoomSession {
             dialed: BTreeMap::new(),
             polls: 0,
             announced_at: None,
-            entered_at: None,
             busy: false,
             busy_polls: 0,
             trouble: false,
@@ -616,7 +570,6 @@ impl RoomSession {
         self.dialed.clear();
         self.polls = 0;
         self.announced_at = None;
-        self.entered_at = Some(std::time::Instant::now());
         self.busy = false;
     }
 
@@ -634,7 +587,6 @@ impl RoomSession {
         self.dialed.clear();
         self.polls = 0;
         self.announced_at = None;
-        self.entered_at = Some(std::time::Instant::now());
     }
 
     fn leave(&mut self) {
@@ -726,7 +678,7 @@ impl RoomSession {
         let every = self.reannounce_polls.max(1);
         let due = self
             .announced_at
-            .is_none_or(|at| polls.wrapping_sub(at) >= every);
+            .map_or(true, |at| polls.wrapping_sub(at) >= every);
         self.busy = true;
         self.busy_polls = 0;
         match signer {
@@ -769,16 +721,7 @@ struct MeetState {
     pending: Vec<Pending>,
     link_status: String,
     /// One line under the header: what the meeting server said, what a room needs.
-    /// The line under the tabs: said in the language of the layout pass that shows it, so a language
-    /// changed while it stands (or set before the window had one) shows in its words.
-    notice: Text,
-    /// The state of the search and command bar (row 3 of the Home tab).
-    bar: azul_appkit::command_bar::BarState,
-    /// Commands the bar ran, waiting for the timer that runs them (`commands.rs`).
-    queued_commands: Vec<commands::Queued>,
-    /// The rooms the bar's last search found (their ids, in the order of the list) and the one shown, if any: Enter shows the next.
-    search_hits: Vec<String>,
-    search_shown: Option<usize>,
+    notice: String,
     /// When (`now_ms`) the statistics were gathered last.
     stats_at_ms: u64,
     /// The statistics text the overlay showed last: the window changes for the statistics only
@@ -804,8 +747,6 @@ struct MeetState {
     deafened: bool,
     /// The microphone is the test tone (`AZMEET_TEST_TONE=1`, and every headless run).
     tone_mic: bool,
-    /// What this side saw of the peers' media, for the call report a proof run asks for.
-    proof: call_proof::Proof,
     /// The tone while the microphone is on, and when it started.
     tone: Option<(audio::ToneSource, std::time::Instant)>,
     packetizer: audio::Packetizer,
@@ -882,9 +823,6 @@ struct MeetState {
     keyring: Option<KeyringStep>,
     /// The start's own steps (`--join`, `--autocreate`, `--open`) wait for the identity.
     autostart_due: bool,
-    /// A link the system asked this app to open (`share::on_open`) before the identity was loaded:
-    /// the start's steps open it first, once the identity is here.
-    asked_link: Option<String>,
     /// Every room this device is in, and the one being looked at, by room id (`chatroom.rs`):
     /// its members, keys and the chat, ciphertext on the meeting server.
     chats: BTreeMap<String, chatroom::ChatRoom>,
@@ -919,28 +857,9 @@ struct MeetState {
     panel: SidePanel,
     /// The chat field as typed.
     chat_draft: String,
-    // ---- the frame (azul's sidebar family) ----
-    /// Desktop or phone: `AZMEET_FORM`, else asked of the window.
-    form: azul::widgets::FormFactor,
-    /// The sidebar's state: the 18 px rail, the expanded sidebar (a phone's drawer), or the 16 px handle.
-    sidebar: azul::widgets::SidebarState,
-    /// The window's width at the last layout: what an event handler asks whether the window is a phone's.
-    window_width: f32,
-    /// The ribbon's tab: 0 File (the location), 1 Home, 2 Call, 3 View.
-    ribbon_tab: usize,
-    /// The Preview is shown (the View tab); its size as a drag left it (0: the widget's default).
-    show_preview: bool,
-    preview_size: f32,
-    /// The phone's action sheet that is open, and for what.
-    sheet: Option<ui::SheetView>,
-    /// The battery as the status slot shows it, and when (`now_ms`) it was asked last.
-    battery: Option<ui::BatteryView>,
-    battery_at_ms: u64,
     /// This participant's azul-appkit kit (`make_kit`): the settings page (open or not, its
     /// category) and `meet/settings.json` - the one copy of the settings, which the kit writes.
     kit: RefAny,
-    /// The On-device AI page's state (azul-appkit `ai_page`): shown in the settings, kept for the whole run.
-    ai: RefAny,
     /// AzMeet's settings changed in the kit since they were written last (`save_prefs`).
     prefs_unsaved: bool,
     /// The devices picked in the settings: an index into "System default" + the microphones /
@@ -975,13 +894,6 @@ struct MeetState {
     /// The seconds the recording button showed last: the window changes once a second while
     /// recording, not with every tick.
     sound_check_shown: u64,
-    /// The transcript of the call: who agreed, the stream that listens, the lines (`transcribe.rs`).
-    transcription: transcribe::Transcription,
-    /// The setting "Let others transcribe my voice", and what was answered in each room.
-    transcribe_me: bool,
-    transcribe_answers: transcribe::Answers,
-    /// The room view's "Write notes": how the last run went (`write_notes.rs`).
-    notes: write_notes::Notes,
 }
 
 /// What the keyring was asked (`identity.rs`).
@@ -1006,15 +918,7 @@ struct Unsaved {
 
 impl MeetState {
     fn new(name: &str, kit: RefAny) -> Self {
-        let ai = {
-            let mut handle = kit.clone();
-            let root = handle
-                .downcast_ref::<azul_appkit::ui::Kit>()
-                .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
-            azul_appkit::ai_page::AiPanel::create(&kit, root)
-        };
         MeetState {
-            ai,
             kit,
             prefs_unsaved: false,
             name: name.to_string(),
@@ -1023,11 +927,7 @@ impl MeetState {
             remotes: Vec::new(),
             pending: Vec::new(),
             link_status: String::from("binding"),
-            notice: Text::default(),
-            bar: azul_appkit::command_bar::BarState::default(),
-            queued_commands: Vec::new(),
-            search_hits: Vec::new(),
-            search_shown: None,
+            notice: String::new(),
             stats_at_ms: 0,
             stats_shown: Vec::new(),
             pace: pace::PumpPace::new(),
@@ -1044,7 +944,6 @@ impl MeetState {
             deafened: false,
             tone_mic: false,
             tone: None,
-            proof: call_proof::Proof::default(),
             packetizer: audio::Packetizer::new(),
             opus_out: None,
             opus_framer: audio::OpusFramer::new(),
@@ -1059,7 +958,10 @@ impl MeetState {
             playout: None,
             play_audio: true,
             clock: std::time::Instant::now(),
-            video: VideoSupport::not_probed(),
+            video: VideoSupport {
+                encoder: Err(String::from("not probed")),
+                decodes_h264: false,
+            },
             video_out: BTreeMap::new(),
             pattern_video: false,
             camera_denied: false,
@@ -1086,7 +988,6 @@ impl MeetState {
             identity_source: None,
             keyring: None,
             autostart_due: true,
-            asked_link: None,
             chats: BTreeMap::new(),
             index: roomlist::RoomIndex::default(),
             open_room: None,
@@ -1100,20 +1001,8 @@ impl MeetState {
             peer_chat: Vec::new(),
             room_copied: false,
             speaker: speaker::ActiveSpeaker::new(),
-            panel: SidePanel::Chat,
+            panel: SidePanel::People,
             chat_draft: String::new(),
-            form: ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
-            sidebar: ui_frame::initial_sidebar(
-                ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
-                ui_frame::touch_platform(),
-            ),
-            window_width: 0.0,
-            ribbon_tab: 0,
-            show_preview: true,
-            preview_size: 0.0,
-            sheet: None,
-            battery: None,
-            battery_at_ms: 0,
             mic_choice: 0,
             speaker_choice: 0,
             camera_choice: 0,
@@ -1129,10 +1018,6 @@ impl MeetState {
             sound_check: soundcheck::SoundCheck::new(),
             sound_check_ticking: false,
             sound_check_shown: 0,
-            transcription: transcribe::Transcription::new(),
-            transcribe_me: false,
-            transcribe_answers: transcribe::Answers::default(),
-            notes: write_notes::Notes::default(),
         }
     }
 }
@@ -1237,14 +1122,11 @@ fn device_name(devices: &[String], index: usize) -> Option<String> {
     index.checked_sub(1).and_then(|i| devices.get(i)).cloned()
 }
 
-extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
-    // The width the window is laid out in: what an event handler asks whether it is a phone's.
-    if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        s.window_width = info.get_window_width();
-    }
-    meet_layout(data, &info)
+    meet_layout(data)
 }
 
 /// The capture consumer cutting `track`'s frames at the `height` rendition (16:9).
@@ -1371,9 +1253,8 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
         speaking: false,
         code: my_code,
         verified: false,
-        presence: Some(nav::Presence::Here),
     }];
-    let person = |name: String, status: &str, presence: Option<nav::Presence>, r: Option<&Remote>, device: Option<&str>| {
+    let person = |name: String, status: &str, r: Option<&Remote>, device: Option<&str>| {
         let member = device.and_then(|d| chat.and_then(|c| c.member(d)));
         ui::PersonView {
             name,
@@ -1384,32 +1265,24 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
             speaking: r.is_some_and(|r| s.speaker.is_speaking(r.key, now)),
             code: member.map(|m| m.safety_code.clone()),
             verified: device.is_some_and(|d| s.index.is_verified(d)),
-            presence,
         }
     };
     if let Some(room) = &s.room {
         for p in &room.peers {
             let remote = s.remotes.iter().find(|r| r.node_id == p.node_id);
-            // a whole pie for who is connected, a half one for who is being dialled, none for who waits
-            let (key, presence) = if remote.is_some() {
-                ("azmeet-status-connected", Some(nav::Presence::Here))
+            let status = t(if remote.is_some() {
+                "azmeet-status-connected"
             } else if rooms::dials(&room.node_id, &p.node_id) {
-                ("azmeet-status-connecting", Some(nav::Presence::Connecting))
+                "azmeet-status-connecting"
             } else {
-                ("azmeet-status-waiting", None)
-            };
-            rows.push(person(p.name.clone(), &t(key), presence, remote, p.device.as_deref()));
+                "azmeet-status-waiting"
+            });
+            rows.push(person(p.name.clone(), &status, remote, p.device.as_deref()));
         }
         // Connected peers whose record expired from the server stay listed.
         for r in &s.remotes {
             if !room.peers.iter().any(|p| p.node_id == r.node_id) {
-                rows.push(person(
-                    short_id(&r.node_id).to_string(),
-                    &t("azmeet-status-connected"),
-                    Some(nav::Presence::Here),
-                    Some(r),
-                    None,
-                ));
+                rows.push(person(short_id(&r.node_id).to_string(), &t("azmeet-status-connected"), Some(r), None));
             }
         }
     }
@@ -1455,7 +1328,7 @@ fn stats_sections(s: &MeetState) -> Vec<ui::StatSection> {
     let mut video = vec![codec_status(s), s.link_status.clone()];
     video.extend(video_lines(s));
     let source = if s.tone_mic {
-        format!("{} Hz test tone", tone_hz())
+        format!("{TONE_HZ} Hz test tone")
     } else {
         String::from("microphone")
     };
@@ -1561,22 +1434,19 @@ fn room_row(s: &MeetState, entry: &roomlist::RoomEntry) -> ui::RoomRow {
     }
     ui::RoomRow {
         room: entry.room.clone(),
-        chat: kind == chatroom::RoomKind::Chat,
         title,
         detail,
         unread: chat.map_or(0, chatroom::ChatRoom::unread),
     }
 }
 
-/// A room's title: a meeting is its code alone ("4K7-29Q"), a chat room says so ("Chat room 4K7-29Q").
-/// The band's title has room for about 280 dp on a phone, and a meeting's icon says what it is.
-/// A meeting with no code yet says "Meeting".
+/// A room's title: "Chat room 4K7-29Q", "Meeting 4K7-29Q".
 fn room_title(kind: chatroom::RoomKind, code: &str) -> String {
-    match kind {
-        chatroom::RoomKind::Chat => t_args("azmeet-chat-room-code", &[("code", Arg::from(code))]),
-        chatroom::RoomKind::Meeting if code.is_empty() => t("azmeet-meeting"),
-        chatroom::RoomKind::Meeting => code.to_string(),
-    }
+    let key = match kind {
+        chatroom::RoomKind::Chat => "azmeet-chat-room-code",
+        chatroom::RoomKind::Meeting => "azmeet-meeting-code",
+    };
+    t_args(key, &[("code", Arg::from(code))])
 }
 
 /// The room view of the open room.
@@ -1616,7 +1486,6 @@ fn room_page(s: &MeetState) -> Option<ui::RoomPage> {
         unreadable: chat.unreadable(),
         before_join: chat.before_join(),
         key_line,
-        notes: write_notes::view(s, id),
     })
 }
 
@@ -1640,6 +1509,17 @@ fn chat_lines(s: &MeetState, chat: Option<&chatroom::ChatRoom>) -> Vec<ui::ChatL
 fn snapshot(s: &MeetState) -> ui::CallView {
     let now = now_ms(s);
     let arr = arrangement(s);
+    // The meeting's code: the room's once in it, the waiting room's before.
+    let code = s.room.as_ref().map(|room| match &room.waiting {
+        Some(found) if room.code.is_empty() => found.code.as_str(),
+        _ => room.code.as_str(),
+    });
+    let title = match code {
+        Some(code) if !code.is_empty() => {
+            t_args("azmeet-title-meeting", &[("code", Arg::from(code)), ("name", Arg::from(&s.name))])
+        }
+        _ => format!("AzMeet · {}", s.name),
+    };
     let camera_renditions = my_renditions(s, CAMERA_TRACK);
     let rooms: Vec<ui::RoomRow> = match &s.identity {
         Some(me) => s
@@ -1704,7 +1584,8 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         knocks,
         chat_note,
         screen: ui_screen(s),
-        notice: t_text(&s.notice),
+        title,
+        notice: s.notice.clone(),
         name: s.name.clone(),
         lobby,
         waiting,
@@ -1764,9 +1645,9 @@ fn snapshot(s: &MeetState) -> ui::CallView {
                 .filter(|worker| !worker.is_empty())
                 .unwrap_or_else(|| t("azmeet-server-none-set")),
             server_text: s.room.as_ref().map(|room| room.server_text.clone()).unwrap_or_default(),
-            server_status: s.room.as_ref().map(|room| t_text(&room.server_status)).unwrap_or_default(),
+            server_status: s.room.as_ref().map(|room| room.server_status.clone()).unwrap_or_default(),
             server_ok: s.room.as_ref().is_some_and(|room| room.server_ok),
-            server_unset: s.room.as_ref().is_none_or(|room| room.worker.is_empty()),
+            server_unset: s.room.as_ref().map_or(true, |room| room.worker.is_empty()),
             server_editable: s.room.as_ref().is_some_and(|room| room.stage == Stage::Start),
             relay_choice: s.room.as_ref().map_or(0, |room| {
                 if room.relay_custom {
@@ -1777,7 +1658,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             }),
             relay_off: s.room.as_ref().is_some_and(|room| room.relay == Relay::Off),
             relay_text: s.room.as_ref().map(|room| room.relay_text.clone()).unwrap_or_default(),
-            relay_status: s.room.as_ref().map(|room| t_text(&room.relay_status)).unwrap_or_default(),
+            relay_status: s.room.as_ref().map(|room| room.relay_status.clone()).unwrap_or_default(),
             relay_shown: s.room.as_ref().map_or_else(String::new, |room| relay_words(&room.relay)),
             name: s.name.clone(),
             codec: codec_status(s),
@@ -1791,86 +1672,10 @@ fn snapshot(s: &MeetState) -> ui::CallView {
                 },
             ),
             identity,
-            ai: s.ai.clone(),
-            transcribe_me: s.transcribe_me,
         },
         direct: direct_call::view(s),
         incoming: direct_call::incoming_view(s),
-        frame: ui::FrameView {
-            form: s.form,
-            sidebar: s.sidebar,
-            ribbon_tab: s.ribbon_tab,
-            show_preview: s.show_preview,
-            preview_size: s.preview_size,
-            sheet: s.sheet.clone(),
-            phone: ui_frame::phone_now(s.form, s.window_width),
-        },
-        selected_room: active_room_id(s),
-        room_title: current_room_title(s),
-        link_strength: link_strength_now(s),
-        battery: s.battery,
-        transcribe: transcribe::view(s),
     }
-}
-
-/// The title of the room the window is about: the open room's, the call's or the waiting room's (its
-/// kind and its code); `None` for a direct call and where no room is shown.
-fn current_room_title(s: &MeetState) -> Option<String> {
-    if let Some(chat) = s.open_room.as_ref().and_then(|id| s.chats.get(id)) {
-        return Some(room_title(chat.kind, &chat.code));
-    }
-    let room = s.room.as_ref()?;
-    match room.stage {
-        Stage::Waiting => room.waiting.as_ref().map(|found| room_title(found.kind, &found.code)),
-        Stage::InRoom | Stage::Ended => call_room_id(s)
-            .and_then(|id| s.chats.get(&id))
-            .map(|chat| room_title(chat.kind, &chat.code))
-            .or_else(|| (!room.code.is_empty()).then(|| room_title(chatroom::RoomKind::Meeting, &room.code))),
-        Stage::Start | Stage::Opening => None,
-    }
-}
-
-/// How strong the link is: in a call the mean of the connections to the others (direct or relayed,
-/// their round trips), else the meeting server's answer.
-fn link_strength_now(s: &MeetState) -> nav::Strength {
-    let paths: Vec<nav::PathSample> = s
-        .remotes
-        .iter()
-        .filter_map(|r| r.path.map(|(direct, rtt_ms)| nav::PathSample { direct, rtt_ms }))
-        .collect();
-    let server = match s.room.as_ref() {
-        Some(room) if room.worker.is_empty() => nav::ServerState::Unset,
-        Some(room) if room.server_ok => nav::ServerState::Answering,
-        Some(room) if room.server_pending => nav::ServerState::Asking,
-        Some(_) => nav::ServerState::Silent,
-        None => nav::ServerState::Unset,
-    };
-    nav::link_strength(&paths, server)
-}
-
-/// How often the battery is asked (ms): the engine reads the platform on its own thread, this only
-/// copies the cached reading.
-const BATTERY_EVERY_MS: u64 = 20_000;
-
-/// Asks the engine for the battery when it was not asked lately; true when what the window shows
-/// changed. A device without a battery (a desktop) shows none.
-fn refresh_battery(s: &mut MeetState) -> bool {
-    let now = now_ms(s);
-    if s.battery_at_ms != 0 && now.saturating_sub(s.battery_at_ms) < BATTERY_EVERY_MS {
-        return false;
-    }
-    s.battery_at_ms = now.max(1);
-    let state = azul::sensor::BatteryState::query();
-    let shown = (state.present && state.level_percent <= 100).then_some(ui::BatteryView {
-        percent: state.level_percent,
-        charging: state.charging,
-        low_power: state.low_power_mode,
-    });
-    if s.battery == shown {
-        return false;
-    }
-    s.battery = shown;
-    true
 }
 
 /// Whether the system refuses a device: asked and denied, or restricted by a policy (a parent, an
@@ -1916,7 +1721,7 @@ fn open_permission_settings(mut data: RefAny, mut info: CallbackInfo, capability
     let Some(mut s) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
-    s.notice = Text::key("azmeet-settings-unsupported");
+    s.notice = t("azmeet-settings-unsupported");
     Update::RefreshDom
 }
 
@@ -1928,6 +1733,7 @@ const ACTIONS: ui::Actions = ui::Actions {
     deafen: deafen_toggle,
     view: view_toggle,
     leave: on_leave,
+    panel: on_panel,
     settings: on_settings_open,
     copy_link: on_copy_link,
     drop_packet: on_drop_video_packet,
@@ -1963,8 +1769,10 @@ const ACTIONS: ui::Actions = ui::Actions {
     schedule: on_schedule,
     schedule_start: on_schedule_start,
     schedule_minutes: on_schedule_minutes,
+    open_room: on_open_room,
     room_back: on_room_back,
     room_leave: on_room_leave,
+    room_call: on_room_call,
     room_copy: on_room_copy,
     admit: on_admit,
     verify: on_verify,
@@ -1985,14 +1793,9 @@ const ACTIONS: ui::Actions = ui::Actions {
     direct_cancel: direct_call::on_cancel,
     direct_accept: direct_call::on_accept,
     direct_decline: direct_call::on_decline,
-    transcribe: transcribe::on_toggle,
-    transcribe_allow: transcribe::on_allow,
-    transcribe_decline: transcribe::on_decline,
-    transcribe_me: transcribe::on_setting,
-    write_notes: write_notes::on_write,
 };
 
-fn meet_layout(mut data: RefAny, info: &LayoutCallbackInfo) -> Dom {
+fn meet_layout(mut data: RefAny) -> Dom {
     let Some((view, kit_ref)) = data
         .downcast_ref::<MeetState>()
         .map(|s| (snapshot(&s), s.kit.clone()))
@@ -2011,7 +1814,7 @@ fn meet_layout(mut data: RefAny, info: &LayoutCallbackInfo) -> Dom {
     if first_layout {
         let _request = AudioDeviceList::enumerate(data.clone(), on_devices_enumerated);
     }
-    ui_frame::window(&view, &data, &kit_ref, &ACTIONS, info)
+    ui::meet_view(&view, &data, &kit_ref, &ACTIONS)
 }
 
 extern "C" fn meter_mounted(mut data: RefAny, info: CallbackInfo) -> Update {
@@ -2168,9 +1971,6 @@ fn replay_held(s: &mut MeetState, conn: u64, bytes: &[u8]) -> bool {
     if let Some(sync) = routes::decode_sync(bytes) {
         return apply_sync(s, conn, sync);
     }
-    if let Some(kind) = transcript::decode_consent(bytes) {
-        return transcribe::on_consent(s, sender, kind);
-    }
     match video_wire::decode_message(bytes) {
         Some(Message::Control(control)) => apply_video_control(s, conn, sender, None, control),
         Some(Message::Packet(..)) => false,
@@ -2200,13 +2000,8 @@ fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
     s.link_status = format!("connected to {}", short_id(&node_id));
     if !s.remotes.iter().any(|r| r.handle == handle) {
         s.remotes.push(Remote::new(handle, node_id));
-        if let Some(key) = s.remotes.last().map(|r| r.key) {
-            s.proof.connected(key);
-        }
     }
     send_state(s, &[handle]);
-    // Whether this person lets the peer transcribe their voice (a peer that hears nothing never does).
-    transcribe::send_consent(s, &[handle]);
     // What this side decodes and encodes; until the peer's answer arrives it gets JPEG.
     send_caps(s, &[handle]);
     // The new peer's tiles change what this side shows: everyone hears the new report.
@@ -2366,10 +2161,6 @@ extern "C" fn pump_link(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
                 }
             }
         }
-        // What the people agreed to be transcribed, the lines the stream gave, the file.
-        refresh |= transcribe::pump_all(&mut s, &mut info.callback_info);
-        // Notes are written after a call: one that was going on when this call began is stopped.
-        write_notes::stop_for_call(&mut s);
         // The chat that arrived, the people met: into the meeting's folder. A direct call taken
         // on the way is a recent call in the settings.
         flush_files(&mut s, &mut info.callback_info);
@@ -2860,16 +2651,12 @@ fn shared_endpoint(endpoint: azlin_config::Endpoint) -> Option<(&'static str, St
 fn meeting_server() -> (String, String) {
     let saved = store::Prefs::read(saved_settings()).server;
     let flag = launch_args().switch("AZMEET_WORKER");
-    // the production server is set at build time: empty in a build without one, which is this
-    // constant's value here and not the answer of every build
-    #[allow(clippy::const_is_empty)]
-    let none_built_in = PRODUCTION_WORKER.is_empty();
     let shared = shared_endpoint(azlin_config::Endpoint::Meet).filter(|_| {
         // A meeting server built in at build time outranks a profile's.
         !matches!(
             azlin_endpoints().get(azlin_config::Endpoint::Meet).source,
             azlin_config::Source::Profile(_) | azlin_config::Source::BuiltIn
-        ) || none_built_in
+        ) || PRODUCTION_WORKER.is_empty()
     });
     let (url, source) = rooms::server_choice(
         flag,
@@ -2916,7 +2703,7 @@ fn launch_look() -> (azul_appkit::Theme, azul_appkit::ModePref) {
 /// participant's state.
 fn apply_launch_args(s: &mut MeetState) {
     if launch_args().screen == args::Screen::Settings {
-        kit::open_settings(&s.kit, launch_args().kit.category.as_deref());
+        kit::open_settings(&s.kit, None);
     }
     let prefs = kit_prefs(&s.kit);
     s.quality = prefs.quality.min(QUALITY_CAPS.len() - 1);
@@ -2924,8 +2711,6 @@ fn apply_launch_args(s: &mut MeetState) {
     s.mirror = prefs.mirror;
     s.join_muted = prefs.join_muted;
     s.join_camera_off = prefs.join_camera_off;
-    s.transcribe_me = prefs.transcribe_me;
-    s.transcribe_answers = transcribe::Answers::from_saved(&prefs.transcribe_asked);
     s.mic_name = prefs.microphone;
     s.speaker_name = prefs.speaker;
     s.direct.recents = direct::recents_from_text(prefs.direct_calls.as_deref().unwrap_or_default());
@@ -2951,7 +2736,7 @@ pub fn start() {
         .kit
         .language
         .unwrap_or_else(|| saved_settings().language());
-    let _words = crate::l10n::speak(language);
+    crate::l10n::speak(language);
     let (worker, from) = meeting_server();
     start_rooms(worker, &from);
 }
@@ -2989,7 +2774,10 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
     room.server_status = if room.worker.is_empty() {
         no_server_notice()
     } else {
-        say("azmeet-asking-server-from", &[("server", Arg::from(room.worker.as_str())), ("from", Arg::from(from))])
+        t_args(
+            "azmeet-asking-server-from",
+            &[("server", Arg::from(room.worker.as_str())), ("from", Arg::from(from))],
+        )
     };
     room
 }
@@ -3031,9 +2819,7 @@ fn start_rooms(worker: String, from: &str) {
     // The rooms this device is in (their chats come back once its identity is loaded).
     me.index = files_root().map(store::load_index).unwrap_or_default();
     configure_audio(&mut me);
-    // The H.264 probe opens codecs: it runs from the window's create callback (`startup`), not here,
-    // where Android runs the library's constructor (no context yet, the linker's lock held).
-    configure_video(&mut me, &VideoSupport::not_probed());
+    configure_video(&mut me, &probe_video());
     configure_network(&mut me);
     apply_launch_args(&mut me);
     // No device opens here: the camera and the microphone open when the user turns one on or starts or
@@ -3043,24 +2829,19 @@ fn start_rooms(worker: String, from: &str) {
 
 /// The app with its one window.
 fn run(me: MeetState) {
-    let me_form = me.form;
     let (theme, mode) = launch_look();
     let mut config = AppConfig::create()
         .with_theme(AzString::from(theme.name()))
         .with_mode(mode_option(mode.index()));
-    let _words = crate::l10n::register(&mut config);
-    // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
+    crate::l10n::register(&mut config);
+    // The kit's icons: Haiku's under flora, Material under flat.
     kit::add_kit_icons(&mut config);
-    // The rooms and the call a phone cannot be started with (no meeting server in a scenario): the
-    // scenario files and the debug server load them through ops.
-    e2e_ops::register_ops(&mut config);
     let app = App::create(RefAny::new(me), config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.flags.decorations = WindowDecorations::NoTitle;
     window.create_callback = Some(Callback::create(startup)).into();
-    // azul-appkit's `--size WxH`, else 1100 x 720 (a phone's size for the phone's preset).
-    let default_size = if me_form == azul::widgets::FormFactor::Phone { ui_frame::PHONE_WINDOW } else { (1100.0, 720.0) };
-    let (width, height) = launch_args().kit.size.unwrap_or(default_size);
+    // azul-appkit's `--size WxH`, else 1100 x 720.
+    let (width, height) = launch_args().kit.size.unwrap_or((1100.0, 720.0));
     window.window_state.size.dimensions = LogicalSize::create(width, height);
     window.window_state.title = AzString::from("AzMeet");
     app.run(window);
@@ -3074,8 +2855,6 @@ fn azul_android_init() {
 
 #[cfg(test)]
 mod header_tests;
-#[cfg(test)]
-mod room_title_tests;
 #[cfg(test)]
 mod startup_tests;
 #[cfg(test)]
@@ -3094,9 +2873,8 @@ mod service_down_tests {
 
     #[test]
     fn without_a_meetings_service_a_new_meeting_opens_its_waiting_room_with_the_camera_on() {
-        let _words = crate::l10n::in_english();
         let mut s = lobby_without_a_service();
-        let _ = open_local_meeting(&mut s, Text::key("azmeet-preview-no-server"));
+        let _ = open_local_meeting(&mut s, t("azmeet-preview-no-server"));
         let room = s.room.as_ref().expect("a room");
         assert_eq!(room.stage, Stage::Waiting, "the waiting room opens");
         let view = snapshot(&s);
@@ -3116,7 +2894,6 @@ mod service_down_tests {
 
     #[test]
     fn the_start_screen_opens_no_device_until_the_user_turns_one_on() {
-        let _words = crate::l10n::in_english();
         let s = lobby_without_a_service();
         let view = snapshot(&s);
         assert!(matches!(view.screen, ui::UiScreen::Lobby), "the start screen");

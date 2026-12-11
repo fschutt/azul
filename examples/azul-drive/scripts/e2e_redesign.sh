@@ -19,7 +19,7 @@ bin=${1:-${AZDRIVE_BIN:-demo-out/apps/AzDrive-e2e-linux}}
 if [ $# -gt 0 ]; then
     files=$*
 else
-    files="redesign.json redesign_quick.json redesign_phone.json redesign_sizes.json redesign_phone_sizes.json redesign_diag.json redesign_diag_phone.json cmdbar.json cmdbar_phone.json cmdbar_text_size.json"
+    files="redesign.json redesign_quick.json redesign_phone.json redesign_sizes.json redesign_phone_sizes.json redesign_diag.json redesign_diag_phone.json"
 fi
 shots=${AZ_E2E_SHOT_DIR:-$PWD/demo-out/azdrive-shots}
 logs=${AZDRIVE_E2E_LOGS:-$PWD/demo-out/azdrive-e2e}
@@ -46,23 +46,6 @@ for file in $files; do
         *)
             # a text longer than the preview reads (64 KB): its banner says only the start is shown
             yes 'a line of a long text, longer than the preview reads' | head -c 300000 > "$dir/home/big.txt"
-            ;;
-    esac
-    case $stem in
-        columns*)
-            # files of other days, for the Date modified column's short dates: one of this year (15 January), two of the
-            # year before, one of today (the time alone); their names sort before the phone's file-NNN rows;
-            # touch -t reads YYYYMMDDhhmm
-            year=$(date +%Y)
-            last=$((year - 1))
-            printf 'a,b\n1,2\n' > "$dir/home/budget.csv"
-            printf 'rain all day\n' > "$dir/home/diary.txt"
-            printf '# Eggs\n' > "$dir/home/eggs.md"
-            printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' |
-                base64 -d > "$dir/home/cabin.png"
-            touch -t "${year}01150955" "$dir/home/budget.csv"
-            touch -t "${last}11301705" "$dir/home/diary.txt"
-            touch -t "${last}06031210" "$dir/home/cabin.png"
             ;;
     esac
     log=$logs/$stem.log

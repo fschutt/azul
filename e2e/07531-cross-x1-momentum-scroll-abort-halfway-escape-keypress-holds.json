@@ -2,7 +2,7 @@
   "_source_hash": "58af526cbe250aea",
   "_source": "[cross/X1] run a momentum scroll of the node's container and abort it halfway with an Escape keypress, then assert invariant X1 still holds: scroll_into_view and ScrollManager agree on which container scrolled and by how much",
   "name": "scroll_into_view_agrees_after_escape_aborted_momentum_x1_58af526c",
-  "description": "Run a momentum wheel scroll on a container, abort it halfway with Escape, scroll a target into view, and assert cross-invariant X1 (scroll_into_view and ScrollManager agree on the container and offset). [known failure, E97: a scroll_into_view after a momentum scroll that Escape aborted leaves the container at its momentum offset (scroll_y 120.3, the target is at y 458 to 488 and out of view)]",
+  "description": "Run a momentum wheel scroll on a container, abort it halfway with Escape, scroll a target into view, and assert cross-invariant X1 (scroll_into_view and ScrollManager agree on the container and offset).",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -122,6 +122,5 @@
       ],
       "min_checked": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

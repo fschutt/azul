@@ -128,13 +128,8 @@ class AuditJobTests(unittest.TestCase):
 
     def test_the_job_builds_the_e2e_variant_of_the_app_and_runs_the_audit_session_on_it(self):
         self.assertIn("mobile-e2e", self.TEXT)
-        self.assertIn('"${apps[*]} audit" audit', self.TEXT)
+        self.assertIn('"$app audit" audit', self.TEXT)
         self.assertIn("demo-out/qa-audit", self.TEXT)
-
-    def test_several_apps_share_one_emulator_boot_through_the_audit_apk_list(self):
-        self.assertIn('apps=("$@")', self.TEXT)
-        self.assertIn('--apps "${apps[*]}"', self.TEXT)
-        self.assertIn('AZ_QA_AUDIT_APKS="${others[*]:-}"', self.TEXT)
 
     def test_the_script_is_valid_shell(self):
         import subprocess
@@ -273,68 +268,6 @@ class E2eJobTests(unittest.TestCase):
     def test_the_script_is_valid_shell(self):
         import subprocess
         self.assertEqual(subprocess.run(["bash", "-n", str(HERE / "e2e_job.sh")]).returncode, 0)
-
-
-class DocAppsPhoneJobTests(unittest.TestCase):
-    TEXT = (HERE / "docapps_phone_job.sh").read_text(encoding="utf-8")
-
-    def test_the_script_is_valid_shell(self):
-        import subprocess
-        self.assertEqual(subprocess.run(["bash", "-n", str(HERE / "docapps_phone_job.sh")]).returncode, 0)
-
-    def test_the_audit_runs_the_three_apps_on_one_boot_and_the_e2e_runs_their_device_scenarios(self):
-        self.assertIn("audit_job.sh android AzWriter AzSheets AzShow", self.TEXT)
-        for pair in ("AzWriter writer", "AzSheets sheets", "AzShow show"):
-            self.assertIn(pair, self.TEXT)
-        self.assertIn("e2e_job.sh", self.TEXT)
-        self.assertIn("_device.json", self.TEXT)
-
-    def test_every_device_scenario_exists_and_runs_only_on_the_phone_platforms(self):
-        import json
-        root = HERE.parent.parent / "examples"
-        for stem in ("writer", "sheets", "show"):
-            path = root / f"azul-{stem}" / "e2e" / f"{stem}_device.json"
-            tests = json.loads(path.read_text(encoding="utf-8"))
-            self.assertGreaterEqual(len(tests), 1, path)
-            for test in tests:
-                self.assertEqual(test["only_on"], ["android", "ios"], test["name"])
-                ops = [step["op"] for step in test["steps"]]
-                self.assertNotIn("resize", ops, test["name"])
-                self.assertNotIn("set_display_preset", ops, test["name"])
-
-    def test_the_scenarios_measure_the_quadrant_of_the_band_and_not_the_one_row_of_the_old_one(self):
-        import json
-        root = HERE.parent.parent / "examples"
-        for stem, grid in (("writer", "#__azwriter_band_buttons"), ("sheets", "#__azsheets_formula-row_buttons"), ("show", "#__azshow_band_buttons")):
-            for name in (f"{stem}_device.json", f"{stem}_quadrant.json"):
-                path = root / f"azul-{stem}" / "e2e" / name
-                text = path.read_text(encoding="utf-8")
-                steps = [step for test in json.loads(text) for step in test["steps"]]
-                measured = {(step["selector"], step["property"], step["expected"]) for step in steps if step["op"] == "assert_layout"}
-                self.assertIn((grid, "width", 96.0), measured, path)
-                self.assertIn((grid, "height", 96.0), measured, path)
-                self.assertIn((f"{grid} > div:nth-child(4)", "x", 48.0), measured, path)
-                self.assertIn((f"{grid} > div:nth-child(4)", "y", 48.0), measured, path)
-                self.assertIn((f"{grid} > div:nth-child(1) > .__azul-native-button", "width", 40.0), measured, path)
-                # the numbers of the one-row band of 2026-12-07 (192 / 176 / 184 wide, 103 tall) are gone
-                for old in (192.0, 176.0, 184.0):
-                    self.assertNotIn((grid, "width", old), measured, path)
-            self.assertFalse((root / f"azul-{stem}" / "e2e" / f"{stem}_long_title.json").exists(), stem)
-
-    def test_the_diet_scenarios_count_the_rail_and_look_for_no_mark_on_a_saved_row(self):
-        import json
-        root = HERE.parent.parent / "examples"
-        # the buttons of the rail at 915 px: the Home band's quadrant is not offered again
-        for stem, quick in (("writer", 4), ("sheets", 5), ("show", 1)):
-            path = root / f"azul-{stem}" / "e2e" / f"{stem}_diet.json"
-            steps = [step for test in json.loads(path.read_text(encoding="utf-8")) for step in test["steps"]]
-            counted = [step["expected"] for step in steps if step["op"] == "assert_node_count" and step["selector"].endswith("-quick-button")]
-            self.assertEqual(counted[0], quick, path)
-            self.assertEqual(counted[-1], quick, "the same again after a shorter window")
-            self.assertIn({"op": "assert_not_exists", "selector": ".__azul-native-sidebar-collab"}, steps, path)
-            self.assertIn({"op": "assert_response", "not_contains": "\"name\":\"Styles\""}, steps, path)
-            device = json.loads((root / f"azul-{stem}" / "e2e" / f"{stem}_device.json").read_text(encoding="utf-8"))
-            self.assertIn(f"az{stem}_device_diet", [test["name"] for test in device])
 
 
 if __name__ == "__main__":

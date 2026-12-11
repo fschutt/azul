@@ -235,7 +235,7 @@ pub enum CssAngleValueParseError<'a> {
 
 impl_debug_as_display!(CssAngleValueParseError<'a>);
 impl_display! { CssAngleValueParseError<'a>, {
-    EmptyString => "Missing [rad / deg / turn / %] value",
+    EmptyString => format!("Missing [rad / deg / turn / %] value"),
     NoValueGiven(input, metric) => format!("Expected floating-point angle value, got: \"{}{}\"", input, metric),
     ValueParseErr(err, number_str) => format!("Could not parse \"{}\" as floating-point value: \"{}\"", number_str, err),
     InvalidAngle(s) => format!("Invalid angle value: \"{}\"", s),

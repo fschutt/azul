@@ -1,0 +1,64 @@
+{
+  "_source_hash": "5d9cf20a6a1c429f",
+  "_source": "[op/incremental] drive the simulate_webview_navigation debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
+  "name": "simulate_webview_navigation_damage_rects_webview_box_5d9cf20a",
+  "description": "Drive simulate_webview_navigation against a mounted DOM with a webview and assert any repaint it causes is a Rects patch, never a full-window repaint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"side\"></div>",
+        "  <webview id=\"wv\" src=\"https://example.com/a\"></webview>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#side { width: 80px; height: 300px; background: blue; }",
+        "#wv { width: 200px; height: 200px; background: gray; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "simulate_webview_navigation",
+      "url": "https://example.com/b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

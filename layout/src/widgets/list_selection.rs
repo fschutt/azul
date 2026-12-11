@@ -75,7 +75,7 @@ impl Order<'_> {
     }
 
     /// The key at `position`.
-    const fn key_at(self, position: u64) -> u64 {
+    fn key_at(self, position: u64) -> u64 {
         match self {
             Self::Positions(_) => position,
             Self::Keys(keys) => keys[position as usize],

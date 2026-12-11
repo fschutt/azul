@@ -987,7 +987,7 @@ mod tests {
 
     #[test]
     fn the_kit_explains_names_the_drive_and_holds_the_code_as_text_and_qr() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let kit = Kit::new(
             "Photos",
             &["d_7k2m", "d-7k2m"],
@@ -1021,7 +1021,7 @@ mod tests {
 
     #[test]
     fn the_kit_never_shows_the_drives_id_or_its_bucket() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         for name in ["d_7k2m", "Photos (d-7k2m)", "  d_7k2m  ", "D_7K2M"] {
             let kit = Kit::new(
                 name,
@@ -1095,7 +1095,7 @@ mod tests {
 
     #[test]
     fn the_kits_file_name_is_a_safe_name_of_the_drive() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let kit = Kit::new(
             "Photos/2026: ok?",
             &["d_1"],

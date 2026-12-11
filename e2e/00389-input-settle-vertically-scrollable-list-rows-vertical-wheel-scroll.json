@@ -1,0 +1,147 @@
+{
+  "_source_hash": "d244e6002b9a7729",
+  "_source": "[input/settle] mount a vertically scrollable list of 40 rows and deliver a vertical wheel scroll to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "wheel_scroll_settles_zero_damage_list_40_rows_d244e600",
+  "description": "Mount a vertically scrollable list of 40 rows, deliver a vertical wheel scroll, assert it first produces non-empty damage, returns to zero paint damage within 5 frames, and still reports zero damage 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"row\">Row 1</div>",
+        "<div class=\"row\">Row 2</div>",
+        "<div class=\"row\">Row 3</div>",
+        "<div class=\"row\">Row 4</div>",
+        "<div class=\"row\">Row 5</div>",
+        "<div class=\"row\">Row 6</div>",
+        "<div class=\"row\">Row 7</div>",
+        "<div class=\"row\">Row 8</div>",
+        "<div class=\"row\">Row 9</div>",
+        "<div class=\"row\">Row 10</div>",
+        "<div class=\"row\">Row 11</div>",
+        "<div class=\"row\">Row 12</div>",
+        "<div class=\"row\">Row 13</div>",
+        "<div class=\"row\">Row 14</div>",
+        "<div class=\"row\">Row 15</div>",
+        "<div class=\"row\">Row 16</div>",
+        "<div class=\"row\">Row 17</div>",
+        "<div class=\"row\">Row 18</div>",
+        "<div class=\"row\">Row 19</div>",
+        "<div class=\"row\">Row 20</div>",
+        "<div class=\"row\">Row 21</div>",
+        "<div class=\"row\">Row 22</div>",
+        "<div class=\"row\">Row 23</div>",
+        "<div class=\"row\">Row 24</div>",
+        "<div class=\"row\">Row 25</div>",
+        "<div class=\"row\">Row 26</div>",
+        "<div class=\"row\">Row 27</div>",
+        "<div class=\"row\">Row 28</div>",
+        "<div class=\"row\">Row 29</div>",
+        "<div class=\"row\">Row 30</div>",
+        "<div class=\"row\">Row 31</div>",
+        "<div class=\"row\">Row 32</div>",
+        "<div class=\"row\">Row 33</div>",
+        "<div class=\"row\">Row 34</div>",
+        "<div class=\"row\">Row 35</div>",
+        "<div class=\"row\">Row 36</div>",
+        "<div class=\"row\">Row 37</div>",
+        "<div class=\"row\">Row 38</div>",
+        "<div class=\"row\">Row 39</div>",
+        "<div class=\"row\">Row 40</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#list { width: 400px; height: 300px; overflow-y: auto; background: white; }",
+        ".row { height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: #dde; border-bottom: 1px solid #335; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "max_frames": 5
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

@@ -139,34 +139,3 @@ fn a_caret_in_bold_text_has_bold_as_its_pending_format() {
         "Ctrl+B inside bold text: the next text is NOT bold"
     );
 }
-
-/// A node that holds the text the caret is in names the caret as the editing host does: the span around the text, the text
-/// itself (what a click or a hit test names), the paragraph. Only the host and the block were taken, so the pending format
-/// of a caret was read as "no caret" - `None` - through the node the app held, and a toggle through it did not happen.
-#[test]
-fn a_node_that_holds_the_text_of_the_caret_reads_and_toggles_its_pending_format() {
-    // body(0) > host(1) > p(2) > ["foo"(3), span(4) > "bar"(5)], p(6) > "baz"(7)
-    let mut editor = Editor::new("<p>foo<span>b[]ar</span></p><p>baz</p>");
-    let (before_the_span, span, text, other_paragraph) = (dnid(3), dnid(4), dnid(5), dnid(6));
-    let holders = [dnid(HOST), dnid(P), span, text];
-
-    for named in holders {
-        assert_eq!(
-            editor.lw.typing_formats(named),
-            Some(TextFormatSet::default()),
-            "{named:?} holds the caret"
-        );
-    }
-    assert_eq!(editor.lw.typing_formats(before_the_span), None, "the text before the span");
-    assert_eq!(editor.lw.typing_formats(other_paragraph), None, "a paragraph the caret is not in");
-
-    assert!(editor.lw.toggle_text_format(span, TextFormat::Bold), "the span names the caret");
-    for named in holders {
-        assert_eq!(editor.lw.typing_formats(named), Some(bold()), "{named:?} after the toggle");
-    }
-    assert!(
-        !editor.lw.toggle_text_format(other_paragraph, TextFormat::Italic),
-        "a paragraph the caret is not in is no caret"
-    );
-    assert_eq!(editor.lw.typing_formats(text), Some(bold()), "and the format toggled before stays");
-}

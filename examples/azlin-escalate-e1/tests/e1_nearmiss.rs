@@ -98,7 +98,7 @@ near_misses! {
     near_miss_forged_signature => ForgedSignature,
     near_miss_corrupt_copy => CorruptCopy,
     near_miss_stamp_backwards => StampBackwards,
-    near_miss_epoch_not_the_chains => EpochNotTheChains,
+    near_miss_epoch_below_chain => EpochBelowChain,
     near_miss_wrong_account => WrongAccount,
     near_miss_unknown_wire_op => UnknownWireOp,
     near_miss_escrow_open_without_assertion => EscrowOpenWithoutAssertion,

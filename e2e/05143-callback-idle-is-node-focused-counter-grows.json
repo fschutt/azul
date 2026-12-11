@@ -277,16 +277,16 @@
       "node_id": "#a"
     },
     {
-      "op": "assert_response",
-      "path": "result",
-      "equals": true
-    },
-    {
       "op": "tick_ms",
       "ms": 16
     },
     {
       "op": "wait_frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
     },
     {
       "op": "assert_damage",

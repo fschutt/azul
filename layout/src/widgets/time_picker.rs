@@ -35,7 +35,7 @@ use azul_css::{
         CssPropertyWithConditions, CssPropertyWithConditionsVec, OptionCssPropertyWithConditionsVec,
     },
     props::{
-        basic::{color::ColorU, PixelValue, StyleFontSize},
+        basic::{color::ColorU, StyleFontSize},
         layout::{
             LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
             LayoutHeight, LayoutMarginLeft, LayoutPaddingBottom, LayoutPaddingLeft,
@@ -49,7 +49,7 @@ use azul_css::{
             StyleBorderBottomStyle, StyleBorderLeftColor, StyleBorderLeftStyle,
             StyleBorderRightColor, StyleBorderRightStyle, StyleBorderTopColor,
             StyleBorderTopLeftRadius, StyleBorderTopRightRadius, StyleBorderTopStyle, StyleCursor,
-            StyleLineHeight, StyleTextAlign, StyleTextColor, StyleUserSelect,
+            StyleTextAlign, StyleTextColor, StyleUserSelect,
         },
     },
     AzString, OptionString,
@@ -117,12 +117,8 @@ fn touch_column(own: &CssPropertyWithConditionsVec) -> CssPropertyWithConditions
     CssPropertyWithConditionsVec::from_vec(style)
 }
 
-/// The arrows are icons of the icon font, not characters: no face an app bundles draws a
-/// triangle, and a character no face draws makes the layout wait for the system fonts.
-const UP_ICON: &str = "arrow_drop_up";
-const DOWN_ICON: &str = "arrow_drop_down";
-/// The size of an arrow's glyph: the triangle of the icon is half of it wide.
-const ARROW_ICON_PX: isize = 22;
+const UP_ARROW: AzString = AzString::from_const_str("\u{25B2}"); // ▲
+const DOWN_ARROW: AzString = AzString::from_const_str("\u{25BC}"); // ▼
 const SEPARATOR_TEXT: AzString = AzString::from_const_str(":");
 
 /// Callback type invoked when the hour, minute, or AM/PM value changes.
@@ -392,7 +388,7 @@ pub(crate) static SPINNER_STYLE: &[CssPropertyWithConditions] = &[
 pub(crate) static ARROW_STYLE: &[CssPropertyWithConditions] = &[
     // An EXPLICIT hit box. Without it the arrow `<p>` is shrink-to-fit inside an
     // `align-items: center` column, so its target was the advance of the glyph
-    // itself (~11x17 px) — and it collapsed to ZERO WIDTH whenever the glyph
+    // itself (~11x17 px) — and it collapsed to ZERO WIDTH whenever U+25B2/25BC
     // failed to shape, which is a large part of why the widget felt dead.
     CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(40))),
     CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(16))),
@@ -806,20 +802,10 @@ fn build_spinner_skinned(
 ) -> Dom {
     use azul_core::dom::{EventFilter, FocusEventFilter, HoverEventFilter};
 
-    let arrow_cell = |icon: &'static str, name: String, cb: usize, refany: RefAny| -> Dom {
-        // The glyph is drawn `ARROW_ICON_PX` high inside the 16 px of the cell: the line of the
-        // cell is as high as the cell, so the triangle in the middle of the glyph is the
-        // middle of the cell.
-        let mut style = touch_cell(&skin.arrow).into_library_owned_vec();
-        style.push(CssPropertyWithConditions::simple(CssProperty::const_font_size(
-            StyleFontSize::const_px(ARROW_ICON_PX),
-        )));
-        style.push(CssPropertyWithConditions::simple(CssProperty::line_height(
-            StyleLineHeight::Length(PixelValue::px(16.0)),
-        )));
-        Dom::create_icon(AzString::from_const_str(icon))
+    let arrow_cell = |arrow: AzString, name: String, cb: usize, refany: RefAny| -> Dom {
+        crate::widgets::widget_p_with_text(arrow)
             .with_ids_and_classes(IdOrClassVec::from_const_slice(ARROW_CLASS))
-            .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
+            .with_css_props(touch_cell(&skin.arrow))
             .with_callbacks(
                 alloc::vec![CoreCallbackData {
                     event: EventFilter::Hover(HoverEventFilter::Click),
@@ -887,11 +873,11 @@ fn build_spinner_skinned(
         })
         .with_children(
             alloc::vec![
-                arrow_cell(UP_ICON, format!("Increase {unit}"), up_cb, state.clone()),
+                arrow_cell(UP_ARROW, format!("Increase {unit}"), up_cb, state.clone()),
                 crate::widgets::widget_p_with_text(value)
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(DISPLAY_CLASS))
                     .with_css_props(skin.display.clone()),
-                arrow_cell(DOWN_ICON, format!("Decrease {unit}"), down_cb, state),
+                arrow_cell(DOWN_ARROW, format!("Decrease {unit}"), down_cb, state),
             ]
             .into(),
         )
@@ -1304,9 +1290,8 @@ mod autotest_generated {
     const CLASS_SEPARATOR: &str = "__azul-native-time-picker-separator";
     const CLASS_AMPM: &str = "__azul-native-time-picker-ampm";
 
-    // What `NodeType::format` says of the icon nodes the arrows are.
-    const UP_GLYPH: &str = "icon(arrow_drop_up)";
-    const DOWN_GLYPH: &str = "icon(arrow_drop_down)";
+    const UP_GLYPH: &str = "\u{25B2}";
+    const DOWN_GLYPH: &str = "\u{25BC}";
 
     // ==================================================================
     // Harness
@@ -2667,8 +2652,8 @@ mod autotest_generated {
         assert_eq!(names(ARROW_CLASS), vec![CLASS_ARROW.to_string()]);
         assert_eq!(names(SEPARATOR_CLASS), vec![CLASS_SEPARATOR.to_string()]);
         assert_eq!(names(AMPM_CLASS), vec![CLASS_AMPM.to_string()]);
-        assert_eq!(format!("icon({UP_ICON})"), UP_GLYPH);
-        assert_eq!(format!("icon({DOWN_ICON})"), DOWN_GLYPH);
+        assert_eq!(UP_ARROW.as_str(), UP_GLYPH);
+        assert_eq!(DOWN_ARROW.as_str(), DOWN_GLYPH);
         assert_eq!(SEPARATOR_TEXT.as_str(), ":");
     }
 

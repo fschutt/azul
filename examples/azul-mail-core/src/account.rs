@@ -40,19 +40,6 @@
 //!
 //! Its secret is the drive token with the current S3 credentials (`azlin::AzlinSession`), in the
 //! keyring under [`azlin_keyring_key`].
-//!
-//! A POP3 account (`"kind": "pop3"`) and a JMAP account (`"kind": "jmap"`) are version 2 as well. They name
-//! their server `incoming` and keep their own settings under the kind's name:
-//!
-//! ```json
-//! { "format": "azmail.account", "version": 2, "kind": "pop3", "email": "ada@example.org",
-//!   "username": "ada@example.org", "incoming": { "host": "pop.example.org", "port": 995 },
-//!   "smtp": { "host": "smtp.example.org", "port": 465 }, "security": "tls", "auth": "password",
-//!   "pop3": { "delete_after_download": false } }
-//! ```
-//!
-//! A JMAP account's `incoming` is the host the session is found on (`/.well-known/jmap`), and its `jmap`
-//! settings may name the session URL; its `smtp` server may be empty, and the mail is sent by JMAP then.
 
 use std::path::{Path, PathBuf};
 
@@ -68,10 +55,6 @@ pub const VERSION: u64 = 2;
 pub const IMAP_VERSION: u64 = 1;
 /// The `kind` of an Azlin account's file (an IMAP account's file names none).
 pub const KIND_AZLIN: &str = "azlin";
-/// The `kind` of a POP3 account's file.
-pub const KIND_POP3: &str = "pop3";
-/// The `kind` of a JMAP account's file.
-pub const KIND_JMAP: &str = "jmap";
 /// The account file in an account's folder.
 pub const ACCOUNT_FILE: &str = "account.json";
 /// The folder in the user's data folder when `AZMAIL_DATA` is not set.
@@ -100,9 +83,6 @@ pub enum Security {
     /// No encryption at all. Only for a test server on this computer: see
     /// [`AccountForm::to_account`].
     Plain,
-    /// The connection starts in the clear and is encrypted by `STARTTLS` before anything is signed
-    /// in (RFC 8314: port 143). Without `STARTTLS` the sync does not connect.
-    StartTls,
 }
 
 /// What the secret is.
@@ -122,36 +102,6 @@ pub struct Server {
     pub port: u16,
 }
 
-/// What the incoming server speaks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Protocol {
-    /// IMAP (RFC 9051): folders and flags live on the server, and so does the mail.
-    #[default]
-    Imap,
-    /// POP3 (RFC 1939): the Inbox only; every other folder, the flags and the Sent copies are on this computer.
-    Pop3 {
-        /// Take the message off the server once it is stored here. Off: the mail stays on the server, and
-        /// the unique ids (`UIDL`) keep it from being downloaded twice.
-        delete_after_download: bool,
-    },
-    /// JMAP (RFC 8620 and 8621): mailboxes, keywords and delta sync over HTTPS.
-    Jmap {
-        /// The session resource; empty: `https://<incoming host>[:<port>]/.well-known/jmap`.
-        session_url: String,
-    },
-}
-
-impl Protocol {
-    /// The word of the account file and of the sentences (`imap`, `pop3`, `jmap`).
-    pub fn name(&self) -> &'static str {
-        match self {
-            Protocol::Imap => "imap",
-            Protocol::Pop3 { .. } => KIND_POP3,
-            Protocol::Jmap { .. } => KIND_JMAP,
-        }
-    }
-}
-
 /// One account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
@@ -163,14 +113,11 @@ pub struct Account {
     pub name: String,
     /// The IMAP login name; most providers want the address.
     pub username: String,
-    /// The incoming server, whatever it speaks ([`Account::protocol`]; the field keeps the name it had).
     pub imap: Server,
-    /// The outgoing server (SMTP submission); a JMAP account may leave it empty (host `""`).
+    /// For sending, later; kept so the account is complete.
     pub smtp: Server,
     pub security: Security,
     pub auth: AuthKind,
-    /// What the incoming server speaks.
-    pub protocol: Protocol,
     /// Where the mail is synced to; `None` is the account's own folder.
     pub folder: Option<PathBuf>,
     /// An Azlin account's drive (then `imap`, `username`, `security` and `auth` mean nothing);
@@ -197,15 +144,8 @@ pub struct Provider {
     pub domains: &'static [&'static str],
     pub imap: (&'static str, u16),
     pub smtp: (&'static str, u16),
-    /// The POP3 server with TLS, where the provider has one.
-    pub pop3: Option<(&'static str, u16)>,
-    /// The JMAP session resource, where the provider has one.
-    pub jmap_session: Option<&'static str>,
     /// What the setup form says about signing in.
     pub note: &'static str,
-    /// The provider's outgoing server files a copy of every mail it sends in the Sent folder
-    /// itself: AzMail files none (a second copy would be a duplicate).
-    pub saves_sent: bool,
 }
 
 /// The providers whose servers the setup form fills in from the address.
@@ -215,11 +155,8 @@ pub const PROVIDERS: &[Provider] = &[
         domains: &["gmail.com", "googlemail.com"],
         imap: ("imap.gmail.com", 993),
         smtp: ("smtp.gmail.com", 465),
-        pop3: Some(("pop.gmail.com", 995)),
-        jmap_session: None,
         note: "Gmail needs an app password, not your Google password: turn on 2-Step \
                Verification, then create one at myaccount.google.com/apppasswords.",
-        saves_sent: true,
     },
     Provider {
         name: "Outlook",
@@ -238,33 +175,24 @@ pub const PROVIDERS: &[Provider] = &[
         ],
         imap: ("outlook.office365.com", 993),
         smtp: ("smtp.office365.com", 587),
-        pop3: Some(("outlook.office365.com", 995)),
-        jmap_session: None,
         note: "Outlook.com and Microsoft 365 no longer accept passwords over IMAP for most \
                accounts: tick \"OAuth access token\" and paste an access token.",
-        saves_sent: true,
     },
     Provider {
         name: "iCloud",
         domains: &["icloud.com", "me.com", "mac.com"],
         imap: ("imap.mail.me.com", 993),
         smtp: ("smtp.mail.me.com", 587),
-        pop3: None,
-        jmap_session: None,
         note: "iCloud needs an app-specific password: create one at account.apple.com under \
                Sign-In and Security, App-Specific Passwords.",
-        saves_sent: false,
     },
     Provider {
         name: "Fastmail",
         domains: &["fastmail.com", "fastmail.fm"],
         imap: ("imap.fastmail.com", 993),
         smtp: ("smtp.fastmail.com", 465),
-        pop3: Some(("pop.fastmail.com", 995)),
-        jmap_session: Some("https://api.fastmail.com/jmap/session"),
         note: "Fastmail needs an app password: Settings, Privacy & Security, Manage app \
                passwords.",
-        saves_sent: false,
     },
 ];
 
@@ -274,16 +202,8 @@ pub const APP_PASSWORD_NOTE: &str =
 
 /// The IMAP port with TLS.
 pub const IMAPS_PORT: u16 = 993;
-/// The IMAP port that starts in the clear and is encrypted with `STARTTLS`.
-pub const IMAP_STARTTLS_PORT: u16 = 143;
 /// The SMTP submission port with TLS.
 pub const SMTPS_PORT: u16 = 465;
-/// The POP3 port with TLS.
-pub const POP3S_PORT: u16 = 995;
-/// The POP3 port that starts in the clear and is encrypted with `STLS`.
-pub const POP3_STARTTLS_PORT: u16 = 110;
-/// The HTTPS port a JMAP server is reached on.
-pub const JMAP_PORT: u16 = 443;
 
 /// A password or token. It is never written to a file or a log: there is no `Display`, `Debug`
 /// shows no character of it, and its bytes are overwritten when it is dropped.
@@ -338,14 +258,6 @@ pub fn provider_for(email: &str) -> Option<&'static Provider> {
         .find(|p| p.domains.contains(&domain.as_str()))
 }
 
-/// Whether the account's provider files a copy of a sent mail in the Sent folder by itself (Gmail,
-/// Outlook): AzMail then files none on the server. Every other server gets the copy from AzMail.
-pub fn saves_sent_copy(account: &Account) -> bool {
-    // A JMAP account that sends by JMAP has its copy filed by the server (the submission moves the email to Sent).
-    provider_for(&account.email).is_some_and(|provider| provider.saves_sent)
-        || (matches!(account.protocol, Protocol::Jmap { .. }) && account.smtp.host.trim().is_empty())
-}
-
 /// The IMAP and SMTP servers to prefill for an address: the provider's, else `imap.<domain>`
 /// on 993 and `smtp.<domain>` on 465; `None` while the address has no domain yet.
 pub fn guess_servers(email: &str) -> Option<(Server, Server)> {
@@ -361,49 +273,6 @@ pub fn guess_servers(email: &str) -> Option<(Server, Server)> {
         server(&format!("imap.{domain}"), IMAPS_PORT),
         server(&format!("smtp.{domain}"), SMTPS_PORT),
     ))
-}
-
-/// The incoming server to prefill for an address when the account speaks `incoming`: the provider's, else
-/// `imap.<domain>` on 993, `pop.<domain>` on 995, and for JMAP the domain itself on 443 (where
-/// `/.well-known/jmap` is looked for); `None` while the address has no domain yet.
-pub fn guess_incoming(email: &str, incoming: Incoming) -> Option<Server> {
-    let server = |host: &str, port: u16| Server {
-        host: host.to_string(),
-        port,
-    };
-    let provider = provider_for(email);
-    let domain = email_domain(email)?;
-    Some(match incoming {
-        Incoming::Imap => match provider {
-            Some(p) => server(p.imap.0, p.imap.1),
-            None => server(&format!("imap.{domain}"), IMAPS_PORT),
-        },
-        Incoming::Pop3 => match provider.and_then(|p| p.pop3) {
-            Some((host, port)) => server(host, port),
-            None => server(&format!("pop.{domain}"), POP3S_PORT),
-        },
-        Incoming::Jmap => match provider.and_then(|p| p.jmap_session).and_then(host_of_url) {
-            Some(host) => server(&host, JMAP_PORT),
-            None => server(&domain, JMAP_PORT),
-        },
-    })
-}
-
-/// The port of an `https://host:port/path` URL, when it names one.
-fn port_of_url(url: &str) -> Option<u16> {
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    host.rsplit_once(':')?.1.parse().ok()
-}
-
-/// The host of an `https://host[:port]/path` URL.
-fn host_of_url(url: &str) -> Option<String> {
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h);
-    (!host.is_empty()).then(|| host.to_string())
 }
 
 /// The account id for an address: the address in lower case, trimmed, where every character
@@ -560,20 +429,6 @@ impl std::fmt::Display for AccountError {
     }
 }
 
-/// A POP3 account's own settings in the file.
-#[derive(Serialize, Deserialize)]
-struct Pop3File {
-    #[serde(default)]
-    delete_after_download: bool,
-}
-
-/// A JMAP account's own settings in the file.
-#[derive(Serialize, Deserialize)]
-struct JmapFile {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    session_url: String,
-}
-
 /// The account file on disk. The IMAP fields are an IMAP account's only.
 #[derive(Serialize, Deserialize)]
 struct AccountFile {
@@ -588,16 +443,7 @@ struct AccountFile {
     username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     imap: Option<Server>,
-    /// A POP3 or JMAP account's server.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    incoming: Option<Server>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pop3: Option<Pop3File>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    jmap: Option<JmapFile>,
-    /// Missing in a JMAP account's file that sends by JMAP.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    smtp: Option<Server>,
+    smtp: Server,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     security: Option<Security>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -615,12 +461,8 @@ pub fn to_json(account: &Account) -> String {
         .folder
         .as_ref()
         .map(|f| f.to_string_lossy().into_owned());
-    // Only a JMAP account may have no outgoing server: its mail goes by JMAP then.
-    let sends_by_jmap =
-        matches!(account.protocol, Protocol::Jmap { .. }) && account.smtp.host.trim().is_empty();
-    let smtp = (!sends_by_jmap).then(|| account.smtp.clone());
-    let file = match (&account.azlin, &account.protocol) {
-        (None, Protocol::Imap) => AccountFile {
+    let file = match &account.azlin {
+        None => AccountFile {
             format: FORMAT.to_string(),
             version: IMAP_VERSION,
             kind: None,
@@ -628,43 +470,13 @@ pub fn to_json(account: &Account) -> String {
             name: account.name.trim().to_string(),
             username: Some(account.username.clone()),
             imap: Some(account.imap.clone()),
-            incoming: None,
-            pop3: None,
-            jmap: None,
-            smtp,
+            smtp: account.smtp.clone(),
             security: Some(account.security),
             auth: Some(account.auth),
             folder,
             azlin: None,
         },
-        (None, protocol) => AccountFile {
-            format: FORMAT.to_string(),
-            version: VERSION,
-            kind: Some(protocol.name().to_string()),
-            email: account.email.clone(),
-            name: account.name.trim().to_string(),
-            username: Some(account.username.clone()),
-            imap: None,
-            incoming: Some(account.imap.clone()),
-            pop3: match protocol {
-                Protocol::Pop3 { delete_after_download } => Some(Pop3File {
-                    delete_after_download: *delete_after_download,
-                }),
-                _ => None,
-            },
-            jmap: match protocol {
-                Protocol::Jmap { session_url } => Some(JmapFile {
-                    session_url: session_url.trim().to_string(),
-                }),
-                _ => None,
-            },
-            smtp,
-            security: Some(account.security),
-            auth: Some(account.auth),
-            folder,
-            azlin: None,
-        },
-        (Some(link), _) => AccountFile {
+        Some(link) => AccountFile {
             format: FORMAT.to_string(),
             version: VERSION,
             kind: Some(KIND_AZLIN.to_string()),
@@ -672,10 +484,7 @@ pub fn to_json(account: &Account) -> String {
             name: account.name.trim().to_string(),
             username: None,
             imap: None,
-            incoming: None,
-            pop3: None,
-            jmap: None,
-            smtp,
+            smtp: account.smtp.clone(),
             security: None,
             auth: None,
             folder,
@@ -711,11 +520,6 @@ pub fn from_json(text: &str) -> Result<Account, AccountError> {
         .filter(|f| !f.trim().is_empty())
         .map(PathBuf::from);
     let missing = |what: &str| AccountError::Malformed(format!("no {what}"));
-    // The outgoing server is the one thing a JMAP account can do without.
-    let no_smtp = || Server {
-        host: String::new(),
-        port: 0,
-    };
     match file.kind.as_deref().map(str::trim) {
         None | Some("imap") => Ok(Account {
             id,
@@ -725,41 +529,10 @@ pub fn from_json(text: &str) -> Result<Account, AccountError> {
             auth: file.auth.ok_or_else(|| missing("auth"))?,
             email: file.email,
             name: file.name.trim().to_string(),
-            smtp: file.smtp.ok_or_else(|| missing("SMTP server"))?,
+            smtp: file.smtp,
             folder,
             azlin: None,
-            protocol: Protocol::Imap,
         }),
-        Some(kind @ (KIND_POP3 | KIND_JMAP)) => {
-            let jmap = kind == KIND_JMAP;
-            let protocol = if jmap {
-                Protocol::Jmap {
-                    session_url: file.jmap.map(|j| j.session_url.trim().to_string()).unwrap_or_default(),
-                }
-            } else {
-                Protocol::Pop3 {
-                    delete_after_download: file.pop3.is_some_and(|p| p.delete_after_download),
-                }
-            };
-            let smtp = match file.smtp {
-                Some(smtp) => smtp,
-                None if jmap => no_smtp(),
-                None => return Err(missing("SMTP server")),
-            };
-            Ok(Account {
-                id,
-                username: file.username.ok_or_else(|| missing("username"))?,
-                imap: file.incoming.ok_or_else(|| missing("incoming server"))?,
-                security: file.security.ok_or_else(|| missing("security"))?,
-                auth: file.auth.ok_or_else(|| missing("auth"))?,
-                email: file.email,
-                name: file.name.trim().to_string(),
-                smtp,
-                folder,
-                azlin: None,
-                protocol,
-            })
-        }
         Some(KIND_AZLIN) => {
             let link = file
                 .azlin
@@ -776,13 +549,12 @@ pub fn from_json(text: &str) -> Result<Account, AccountError> {
                 auth: AuthKind::Password,
                 email: file.email,
                 name: file.name.trim().to_string(),
-                smtp: file.smtp.ok_or_else(|| missing("SMTP server"))?,
+                smtp: file.smtp,
                 folder,
                 azlin: Some(AzlinLink {
                     token_url: link.token_url.trim().to_string(),
                     drive_id: link.drive_id.trim().to_string(),
                 }),
-                protocol: Protocol::Imap,
             })
         }
         Some(other) => Err(AccountError::UnknownKind(other.to_string())),
@@ -824,15 +596,6 @@ pub fn load_all(root: &DriveFolder) -> (Vec<Account>, Vec<(PathBuf, String)>) {
     (accounts, skipped)
 }
 
-/// What the incoming server speaks, as the form has it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Incoming {
-    #[default]
-    Imap,
-    Pop3,
-    Jmap,
-}
-
 /// The setup form's fields as typed. The secret is not one of them: the form is printed in
 /// logs and tests, the secret never is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -851,13 +614,7 @@ pub struct AccountForm {
     pub plain: bool,
     /// "Sign in with an OAuth access token (XOAUTH2)".
     pub xoauth2: bool,
-    /// What the incoming server speaks (the fields `imap_host` and `imap_port` are its host and port).
-    pub incoming: Incoming,
-    /// POP3: "Delete the message from the server after it is downloaded".
-    pub pop3_delete: bool,
-    /// JMAP: the session URL when it is not `https://<host>/.well-known/jmap`; empty: that.
-    pub jmap_url: String,
-    /// The account kind: an Azlin drive (`true`) or a mail server.
+    /// The account kind: an Azlin drive (`true`) or an IMAP server.
     pub azlin: bool,
     /// An Azlin account's token server as typed; empty: [`AccountForm::token_default`].
     pub token_url: String,
@@ -866,9 +623,6 @@ pub struct AccountForm {
     pub token_default: String,
     /// An Azlin account's drive id.
     pub drive_id: String,
-    /// What discovery found for an address (`autoconfig`): the empty fields stand for these servers while
-    /// `email` is still that address. Not typed.
-    pub discovered: Option<(String, crate::autoconfig::Found)>,
 }
 
 impl Account {
@@ -906,24 +660,11 @@ pub struct FormDefaults {
     pub note: String,
 }
 
-impl Incoming {
-    /// The word of the sentences about the form.
-    pub fn name(self) -> &'static str {
-        match self {
-            Incoming::Imap => "IMAP",
-            Incoming::Pop3 => "POP3",
-            Incoming::Jmap => "JMAP",
-        }
-    }
-}
-
 /// Why the form cannot make an account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormError {
     BadEmail,
     NoImapHost,
-    /// No POP3 or JMAP server (the word says which).
-    NoIncomingHost(&'static str),
     BadPort {
         field: &'static str,
         value: String,
@@ -943,7 +684,6 @@ impl std::fmt::Display for FormError {
         match self {
             FormError::BadEmail => write!(f, "Enter your mail address (name@example.org)."),
             FormError::NoImapHost => write!(f, "Enter the IMAP server."),
-            FormError::NoIncomingHost(name) => write!(f, "Enter the {name} server."),
             FormError::BadPort { field, value } => {
                 write!(f, "The {field} port {value:?} is not a port (1 - 65535).")
             }
@@ -984,13 +724,6 @@ impl AccountForm {
                 ..AccountForm::default()
             };
         }
-        let (incoming, pop3_delete, jmap_url) = match &account.protocol {
-            Protocol::Imap => (Incoming::Imap, false, String::new()),
-            Protocol::Pop3 { delete_after_download } => {
-                (Incoming::Pop3, *delete_after_download, String::new())
-            }
-            Protocol::Jmap { session_url } => (Incoming::Jmap, false, session_url.clone()),
-        };
         AccountForm {
             email: account.email.clone(),
             name: account.name.clone(),
@@ -998,34 +731,16 @@ impl AccountForm {
             imap_host: account.imap.host.clone(),
             imap_port: account.imap.port.to_string(),
             smtp_host: account.smtp.host.clone(),
-            smtp_port: if account.smtp.host.is_empty() {
-                String::new()
-            } else {
-                account.smtp.port.to_string()
-            },
+            smtp_port: account.smtp.port.to_string(),
             folder,
             plain: account.security == Security::Plain,
             xoauth2: account.auth == AuthKind::Xoauth2,
-            incoming,
-            pop3_delete,
-            jmap_url,
             ..AccountForm::default()
         }
     }
 
     /// What the empty fields stand for, from the address.
     pub fn defaults(&self) -> FormDefaults {
-        // What discovery found, for the address it was found for.
-        if let Some((email, found)) = &self.discovered {
-            if email.trim().eq_ignore_ascii_case(self.email.trim()) {
-                if let Some(defaults) = self.defaults_from(found) {
-                    return defaults;
-                }
-            }
-        }
-        if self.incoming != Incoming::Imap {
-            return self.defaults_for_other_incoming();
-        }
         let Some((imap, smtp)) = guess_servers(&self.email) else {
             return FormDefaults {
                 imap_port: IMAPS_PORT.to_string(),
@@ -1042,68 +757,6 @@ impl AccountForm {
             note: provider_for(&self.email)
                 .map(|p| p.note.to_string())
                 .unwrap_or_default(),
-        }
-    }
-
-    /// The defaults for the protocol of the form from what discovery found; `None` when it found no server of that
-    /// protocol.
-    fn defaults_from(&self, found: &crate::autoconfig::Found) -> Option<FormDefaults> {
-        let address = self.email.trim().to_string();
-        let local = address.split('@').next().unwrap_or_default().to_string();
-        let (host, port) = match self.incoming {
-            Incoming::Imap => (found.imap.host.clone(), found.imap.port),
-            Incoming::Pop3 => {
-                let (server, _) = found.pop3.as_ref()?;
-                (server.host.clone(), server.port)
-            }
-            Incoming::Jmap => {
-                let session = found.jmap.as_ref()?;
-                if session.is_empty() {
-                    (email_domain(&address)?, JMAP_PORT)
-                } else {
-                    (host_of_url(session)?, port_of_url(session).unwrap_or(JMAP_PORT))
-                }
-            }
-        };
-        if host.is_empty() {
-            return None;
-        }
-        Some(FormDefaults {
-            username: match found.login {
-                crate::autoconfig::LoginName::Address => address,
-                crate::autoconfig::LoginName::LocalPart => local,
-            },
-            imap_host: host,
-            imap_port: port.to_string(),
-            smtp_host: found.smtp.host.clone(),
-            smtp_port: if found.smtp.host.is_empty() { String::new() } else { found.smtp.port.to_string() },
-            note: provider_for(&self.email).map(|p| p.note.to_string()).unwrap_or_default(),
-        })
-    }
-
-    /// The defaults of a POP3 or JMAP form: the provider's server, else the usual name of one on the address's
-    /// domain. The outgoing server is the IMAP defaults' (a JMAP account may leave it empty).
-    fn defaults_for_other_incoming(&self) -> FormDefaults {
-        let imap_form = AccountForm {
-            incoming: Incoming::Imap,
-            ..self.clone()
-        };
-        let sending = imap_form.defaults();
-        let default_port = match self.incoming {
-            Incoming::Pop3 => POP3S_PORT,
-            _ => JMAP_PORT,
-        };
-        let incoming = guess_incoming(&self.email, self.incoming).unwrap_or(Server {
-            host: String::new(),
-            port: default_port,
-        });
-        FormDefaults {
-            imap_host: incoming.host,
-            imap_port: incoming.port.to_string(),
-            // A JMAP account that names no outgoing server sends by JMAP.
-            smtp_host: if self.incoming == Incoming::Jmap { String::new() } else { sending.smtp_host },
-            smtp_port: if self.incoming == Incoming::Jmap { String::new() } else { sending.smtp_port },
-            ..sending
         }
     }
 
@@ -1163,67 +816,16 @@ impl AccountForm {
                     token_url,
                     drive_id: drive_id.to_string(),
                 }),
-                protocol: Protocol::Imap,
             });
         }
         let imap_host = pick(&self.imap_host, &defaults.imap_host);
         if imap_host.is_empty() {
-            return Err(match self.incoming {
-                Incoming::Imap => FormError::NoImapHost,
-                other => FormError::NoIncomingHost(other.name()),
-            });
+            return Err(FormError::NoImapHost);
         }
-        let imap_port = port(self.incoming.name(), &self.imap_port, &defaults.imap_port)?;
-        let smtp_host = pick(&self.smtp_host, &defaults.smtp_host);
-        // A JMAP account without an outgoing server sends by JMAP.
-        let smtp_port = if smtp_host.is_empty() && self.incoming == Incoming::Jmap {
-            0
-        } else {
-            port("SMTP", &self.smtp_port, &defaults.smtp_port)?
-        };
+        let imap_port = port("IMAP", &self.imap_port, &defaults.imap_port)?;
+        let smtp_port = port("SMTP", &self.smtp_port, &defaults.smtp_port)?;
         if self.plain && !is_loopback_host(&imap_host) {
             return Err(FormError::PlainNotLocal(imap_host));
-        }
-        if self.incoming != Incoming::Imap {
-            let protocol = match self.incoming {
-                Incoming::Pop3 => Protocol::Pop3 {
-                    delete_after_download: self.pop3_delete,
-                },
-                _ => Protocol::Jmap {
-                    session_url: self.jmap_url.trim().to_string(),
-                },
-            };
-            return Ok(Account {
-                id,
-                email: self.email.trim().to_string(),
-                name: self.name.trim().to_string(),
-                username: pick(&self.username, &defaults.username),
-                imap: Server {
-                    host: imap_host,
-                    port: imap_port,
-                },
-                smtp: Server {
-                    host: smtp_host,
-                    port: smtp_port,
-                },
-                security: if self.plain {
-                    Security::Plain
-                } else if self.incoming == Incoming::Pop3 && imap_port == POP3_STARTTLS_PORT {
-                    // Port 110 speaks STLS; TLS from the first byte is port 995's.
-                    Security::StartTls
-                } else {
-                    Security::Tls
-                },
-                // A JMAP server takes a bearer token (an OAuth access token or an API token) as it takes a password.
-                auth: if self.xoauth2 {
-                    AuthKind::Xoauth2
-                } else {
-                    AuthKind::Password
-                },
-                folder: (!folder.is_empty()).then(|| PathBuf::from(folder)),
-                azlin: None,
-                protocol,
-            });
         }
         Ok(Account {
             id,
@@ -1235,14 +837,11 @@ impl AccountForm {
                 port: imap_port,
             },
             smtp: Server {
-                host: smtp_host,
+                host: pick(&self.smtp_host, &defaults.smtp_host),
                 port: smtp_port,
             },
             security: if self.plain {
                 Security::Plain
-            } else if imap_port == IMAP_STARTTLS_PORT {
-                // Port 143 speaks STARTTLS; TLS from the first byte is port 993's.
-                Security::StartTls
             } else {
                 Security::Tls
             },
@@ -1253,7 +852,6 @@ impl AccountForm {
             },
             folder: (!folder.is_empty()).then(|| PathBuf::from(folder)),
             azlin: None,
-            protocol: Protocol::Imap,
         })
     }
 }
@@ -1283,7 +881,6 @@ mod tests {
             auth: AuthKind::Password,
             folder: None,
             azlin: None,
-            protocol: Protocol::Imap,
         }
     }
 
@@ -1310,133 +907,6 @@ mod tests {
         assert_eq!(secret.expose(), "hunter2-app-password");
         assert!(!secret.is_empty());
         assert!(Secret::new(String::new()).is_empty());
-    }
-
-    /// RED before: an account on port 143 got TLS from the first byte, which a server on that port
-    /// does not speak: it could never connect.
-    #[test]
-    fn port_143_starts_in_the_clear_and_is_encrypted_by_starttls() {
-        let form = |port: &str, plain: bool| AccountForm {
-            email: String::from("ada@example.org"),
-            imap_host: String::from("mail.example.org"),
-            imap_port: port.to_string(),
-            plain,
-            ..AccountForm::default()
-        };
-        assert_eq!(form("143", false).to_account().unwrap().security, Security::StartTls);
-        assert_eq!(form("993", false).to_account().unwrap().security, Security::Tls);
-        assert_eq!(form("1993", false).to_account().unwrap().security, Security::Tls);
-        let kept = form("143", false).to_account().unwrap();
-        assert_eq!(AccountForm::from_account(&kept).to_account(), Ok(kept.clone()));
-        let json = serde_json::to_string(&kept.security).unwrap();
-        assert_eq!(json, "\"starttls\"");
-    }
-
-    #[test]
-    fn gmail_and_outlook_file_their_own_sent_copy_and_the_others_get_ours() {
-        let account = |email: &str| Account {
-            email: email.to_string(),
-            ..account()
-        };
-        assert!(saves_sent_copy(&account("ada@gmail.com")));
-        assert!(saves_sent_copy(&account("ada@outlook.com")));
-        assert!(!saves_sent_copy(&account("ada@fastmail.com")));
-        assert!(!saves_sent_copy(&account("ada@icloud.com")));
-        assert!(!saves_sent_copy(&account("ada@example.org")));
-        // A JMAP account without an SMTP server: the server files the copy; with one, we do.
-        let jmap = |smtp: &str| Account {
-            protocol: Protocol::Jmap { session_url: String::new() },
-            smtp: Server { host: smtp.to_string(), port: if smtp.is_empty() { 0 } else { 587 } },
-            ..account("ada@example.org")
-        };
-        assert!(saves_sent_copy(&jmap("")));
-        assert!(!saves_sent_copy(&jmap("smtp.example.org")));
-    }
-
-    /// What discovery found stands for the empty fields, for the address it was found for only.
-    #[test]
-    fn discovered_servers_are_the_defaults_for_their_address() {
-        use crate::autoconfig::{Found, LoginName, Source};
-        let found = Found {
-            imap: Server { host: String::from("mail.example.org"), port: 143 },
-            imap_security: Security::StartTls,
-            smtp: Server { host: String::from("send.example.org"), port: 587 },
-            login: LoginName::LocalPart,
-            source: Source::Autoconfig,
-            pop3: Some((Server { host: String::from("pop.example.org"), port: 110 }, Security::StartTls)),
-            jmap: None,
-        };
-        let mut form = AccountForm {
-            email: String::from("ada@example.org"),
-            discovered: Some((String::from("ada@example.org"), found)),
-            ..AccountForm::default()
-        };
-        let defaults = form.defaults();
-        assert_eq!(
-            (defaults.imap_host.as_str(), defaults.imap_port.as_str(), defaults.smtp_host.as_str(), defaults.username.as_str()),
-            ("mail.example.org", "143", "send.example.org", "ada")
-        );
-        let account = form.to_account().unwrap();
-        assert_eq!((account.imap.port, account.security, account.username.as_str()), (143, Security::StartTls, "ada"));
-        // Another address: the guess again.
-        form.email = String::from("ben@example.net");
-        assert_eq!(form.defaults().imap_host, "imap.example.net");
-        // Typed fields win, as always.
-        form.email = String::from("ada@example.org");
-        form.imap_host = String::from("typed.example.org");
-        assert_eq!(form.to_account().unwrap().imap.host, "typed.example.org");
-    }
-
-    /// The same discovery fills the form of every protocol; one that the domain does not have falls back to the guess.
-    #[test]
-    fn discovery_fills_the_form_of_the_protocol_that_is_chosen() {
-        use crate::autoconfig::{Found, LoginName, Source};
-        let found = Found {
-            imap: Server { host: String::from("mail.example.org"), port: 993 },
-            imap_security: Security::Tls,
-            smtp: Server { host: String::from("send.example.org"), port: 587 },
-            login: LoginName::Address,
-            source: Source::Autoconfig,
-            pop3: Some((Server { host: String::from("pop.example.org"), port: 110 }, Security::StartTls)),
-            jmap: Some(String::from("https://jmap.example.net:8443/.well-known/jmap")),
-        };
-        let form = |incoming| AccountForm {
-            email: String::from("ada@example.org"),
-            incoming,
-            discovered: Some((String::from("ada@example.org"), found.clone())),
-            ..AccountForm::default()
-        };
-        let pop3 = form(Incoming::Pop3).to_account().unwrap();
-        assert_eq!((pop3.imap.host.as_str(), pop3.imap.port, pop3.security), ("pop.example.org", 110, Security::StartTls));
-        let jmap = form(Incoming::Jmap).to_account().unwrap();
-        assert_eq!((jmap.imap.host.as_str(), jmap.imap.port), ("jmap.example.net", 8443));
-        // A JMAP server that names no SMTP server is no reason for one: the account sends by JMAP.
-        let jmap_only = Found { smtp: Server { host: String::new(), port: 0 }, ..found.clone() };
-        let sends_by_jmap = AccountForm {
-            discovered: Some((String::from("ada@example.org"), jmap_only)),
-            ..form(Incoming::Jmap)
-        }
-        .to_account()
-        .unwrap();
-        assert!(sends_by_jmap.smtp.host.is_empty());
-        // The domain's own JMAP address: the domain itself.
-        let plain_jmap = Found { jmap: Some(String::new()), ..found.clone() };
-        let at_domain = AccountForm {
-            discovered: Some((String::from("ada@example.org"), plain_jmap)),
-            ..form(Incoming::Jmap)
-        }
-        .to_account()
-        .unwrap();
-        assert_eq!((at_domain.imap.host.as_str(), at_domain.imap.port), ("example.org", 443));
-        // No POP3 server found: the usual name.
-        let no_pop = Found { pop3: None, ..found.clone() };
-        let guessed = AccountForm {
-            discovered: Some((String::from("ada@example.org"), no_pop)),
-            ..form(Incoming::Pop3)
-        }
-        .to_account()
-        .unwrap();
-        assert_eq!(guessed.imap.host, "pop.example.org");
     }
 
     #[test]
@@ -1575,10 +1045,10 @@ mod tests {
         let imap: serde_json::Value = serde_json::from_str(&to_json(&account())).unwrap();
         assert_eq!(imap["version"], 1);
         assert!(imap.get("kind").is_none() && imap.get("azlin").is_none());
-        let unknown = text.replace("\"kind\": \"azlin\"", "\"kind\": \"carrier-pigeon\"");
+        let unknown = text.replace("\"kind\": \"azlin\"", "\"kind\": \"jmap\"");
         assert_eq!(
             from_json(&unknown),
-            Err(AccountError::UnknownKind(String::from("carrier-pigeon")))
+            Err(AccountError::UnknownKind(String::from("jmap")))
         );
         let no_drive = text.replace("\"drive_id\": \"d_42\"", "\"drive_id\": \"\"");
         assert!(matches!(
@@ -1959,146 +1429,5 @@ mod tests {
             ..good
         };
         assert_eq!(local.to_account().unwrap().security, Security::Plain);
-    }
-    // ---- POP3 and JMAP accounts ----
-
-    fn pop3_form() -> AccountForm {
-        AccountForm {
-            email: String::from(ADA),
-            incoming: Incoming::Pop3,
-            ..AccountForm::default()
-        }
-    }
-
-    /// The form of a POP3 account: the usual host name and port 995 stand for the empty fields, TLS from the
-    /// first byte there and STLS on port 110, and the server's mail is deleted only when asked.
-    #[test]
-    fn the_form_makes_a_pop3_account() {
-        let a = pop3_form().to_account().unwrap();
-        assert_eq!(a.protocol, Protocol::Pop3 { delete_after_download: false });
-        assert_eq!((a.imap.host.as_str(), a.imap.port), ("pop.example.org", 995));
-        assert_eq!(a.security, Security::Tls);
-        assert_eq!((a.smtp.host.as_str(), a.smtp.port), ("smtp.example.org", 465));
-        let starttls = AccountForm {
-            imap_port: String::from("110"),
-            pop3_delete: true,
-            ..pop3_form()
-        }
-        .to_account()
-        .unwrap();
-        assert_eq!(starttls.security, Security::StartTls);
-        assert_eq!(starttls.protocol, Protocol::Pop3 { delete_after_download: true });
-        // The provider's own server.
-        let gmail = AccountForm {
-            email: String::from("ada@gmail.com"),
-            ..pop3_form()
-        }
-        .to_account()
-        .unwrap();
-        assert_eq!((gmail.imap.host.as_str(), gmail.imap.port), ("pop.gmail.com", 995));
-        // A form for an existing account shows what it holds.
-        let back = AccountForm::from_account(&starttls);
-        assert_eq!(back.incoming, Incoming::Pop3);
-        assert!(back.pop3_delete);
-        assert_eq!(back.to_account(), Ok(starttls));
-    }
-
-    #[test]
-    fn the_error_for_a_missing_pop3_or_jmap_server_names_the_protocol() {
-        assert_eq!(FormError::NoIncomingHost("POP3").to_string(), "Enter the POP3 server.");
-        assert_eq!(FormError::NoIncomingHost("JMAP").to_string(), "Enter the JMAP server.");
-    }
-
-    #[test]
-    fn a_pop3_account_is_a_version_2_file_with_its_own_kind_and_settings() {
-        let a = AccountForm {
-            pop3_delete: true,
-            ..pop3_form()
-        }
-        .to_account()
-        .unwrap();
-        let text = to_json(&a);
-        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(json["version"], 2);
-        assert_eq!(json["kind"], "pop3");
-        assert_eq!(json["incoming"]["port"], 995);
-        assert_eq!(json["pop3"]["delete_after_download"], true);
-        assert!(json.get("imap").is_none() && json.get("jmap").is_none());
-        assert_eq!(from_json(&text), Ok(a));
-        // A file without its server is no account.
-        let no_server = text.replace("\"incoming\"", "\"elsewhere\"");
-        assert!(matches!(from_json(&no_server), Err(AccountError::Malformed(_))), "{no_server}");
-    }
-
-    /// JMAP: the domain itself on 443 is where `/.well-known/jmap` is looked for, and no outgoing server is
-    /// needed: the mail goes by JMAP.
-    #[test]
-    fn the_form_makes_a_jmap_account_that_needs_no_smtp_server() {
-        let form = AccountForm {
-            email: String::from(ADA),
-            incoming: Incoming::Jmap,
-            ..AccountForm::default()
-        };
-        let a = form.to_account().unwrap();
-        assert_eq!(a.protocol, Protocol::Jmap { session_url: String::new() });
-        assert_eq!((a.imap.host.as_str(), a.imap.port), ("example.org", 443));
-        assert_eq!(a.security, Security::Tls);
-        assert!(a.smtp.host.is_empty());
-        let text = to_json(&a);
-        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(json["kind"], "jmap");
-        assert!(json.get("smtp").is_none(), "no outgoing server is written: {text}");
-        assert_eq!(from_json(&text), Ok(a.clone()));
-        assert_eq!(AccountForm::from_account(&a).to_account(), Ok(a));
-        // With a session URL and an SMTP server of its own.
-        let own = AccountForm {
-            jmap_url: String::from(" https://jmap.example.org/session "),
-            smtp_host: String::from("smtp.example.org"),
-            smtp_port: String::from("587"),
-            xoauth2: true,
-            ..form.clone()
-        }
-        .to_account()
-        .unwrap();
-        assert_eq!(
-            own.protocol,
-            Protocol::Jmap { session_url: String::from("https://jmap.example.org/session") }
-        );
-        assert_eq!((own.smtp.host.as_str(), own.smtp.port), ("smtp.example.org", 587));
-        assert_eq!(own.auth, AuthKind::Xoauth2);
-        assert_eq!(from_json(&to_json(&own)), Ok(own));
-        // Fastmail's session is on its API host.
-        let fastmail = AccountForm {
-            email: String::from("ada@fastmail.com"),
-            ..form
-        }
-        .to_account()
-        .unwrap();
-        assert_eq!(fastmail.imap.host, "api.fastmail.com");
-    }
-
-    #[test]
-    fn a_jmap_server_over_plain_http_is_only_for_this_computer() {
-        let form = AccountForm {
-            email: String::from(ADA),
-            incoming: Incoming::Jmap,
-            plain: true,
-            ..AccountForm::default()
-        };
-        assert_eq!(form.to_account(), Err(FormError::PlainNotLocal(String::from("example.org"))));
-        let local = AccountForm {
-            imap_host: String::from("127.0.0.1"),
-            imap_port: String::from("8080"),
-            ..form
-        };
-        assert_eq!(local.to_account().unwrap().security, Security::Plain);
-    }
-
-    #[test]
-    fn the_host_of_a_session_url_is_its_authority_without_user_and_port() {
-        assert_eq!(host_of_url("https://api.fastmail.com/jmap/session").as_deref(), Some("api.fastmail.com"));
-        assert_eq!(host_of_url("https://u:p@mail.example.org:8443/x?y").as_deref(), Some("mail.example.org"));
-        assert_eq!(host_of_url("no scheme"), None);
-        assert_eq!(host_of_url("https:///path"), None);
     }
 }

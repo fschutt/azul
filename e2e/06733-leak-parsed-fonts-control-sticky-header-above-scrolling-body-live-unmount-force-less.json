@@ -1,0 +1,80 @@
+{
+  "_source_hash": "8b456f0647e51731",
+  "_source": "[leak/parsed_fonts-control] Mount a sticky header above a scrolling body, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of parsed font bytes in the FontManager is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "unmount_releases_parsed_fonts_sticky_header_scroll_body_8b456f06",
+  "description": "Mount a sticky header above a scrolling body, snapshot resource counters while live, unmount and run 3 GC frames, and assert parsed_fonts is strictly less than the live snapshot.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "<div id=\"header\">Sticky Header</div>",
+        "<div id=\"body\">",
+        "<p class=\"line\">Line one of the scrolling body</p>",
+        "<p class=\"line\">Line two of the scrolling body</p>",
+        "<p class=\"line\">Line three of the scrolling body</p>",
+        "<p class=\"line\">Line four of the scrolling body</p>",
+        "<p class=\"line\">Line five of the scrolling body</p>",
+        "<p class=\"line\">Line six of the scrolling body</p>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#header { position: sticky; top: 0px; height: 40px; background: navy; color: white; font-family: StickyHeaderFamily, \"Azul Mock Mono\"; font-size: 16px; }",
+        "#body { height: 240px; overflow: auto; background: #eeeeee; }",
+        ".line { height: 60px; margin: 0px; font-family: ScrollBodyFamily, \"Azul Mock Wide\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "set_app_state",
+      "state": {}
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "parsed_fonts": "lt"
+    }
+  ]
+}

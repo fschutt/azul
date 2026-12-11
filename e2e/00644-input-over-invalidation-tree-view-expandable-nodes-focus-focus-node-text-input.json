@@ -1,0 +1,118 @@
+{
+  "_source_hash": "65911e1829dda5b6",
+  "_source": "[input/over-invalidation] mount a tree view with expandable nodes and focus its contenteditable node with focus_node, then deliver a text_input of a single character to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "text_input_no_over_invalidation_tree_contenteditable_65911e18",
+  "description": "Mount a tree view with a contenteditable node, focus it and type one character that changes nothing rendered; assert no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes, then recolour the node as a positive control that must damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div class=\"tree\" id=\"tree\">",
+        "    <div class=\"item\" id=\"root-item\">",
+        "      <div class=\"twisty\" id=\"twisty-root\"></div>",
+        "      <div class=\"children\" id=\"root-children\">",
+        "        <div class=\"item\" id=\"child-a\">",
+        "          <div class=\"twisty\" id=\"twisty-a\"></div>",
+        "        </div>",
+        "        <div class=\"item\" id=\"child-b\">",
+        "          <div class=\"twisty\" id=\"twisty-b\"></div>",
+        "          <div id=\"editor\" contenteditable=\"true\"></div>",
+        "        </div>",
+        "      </div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tree { display: flex; flex-direction: column; width: 300px; padding: 10px; }",
+        "#root-children { display: flex; flex-direction: column; padding-left: 20px; }",
+        ".item { display: flex; flex-direction: column; }",
+        ".twisty { width: 12px; height: 12px; background: gray; margin: 4px; }",
+        "#editor { width: 120px; height: 24px; overflow: hidden; background: blue; color: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

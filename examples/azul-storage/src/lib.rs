@@ -21,11 +21,11 @@
 //!   every write, so the later S3 / database sync only diffs ([`manifest::diff`]).
 //! - [`S3Drive`]: an S3-compatible bucket (AWS S3, Cloudflare R2, MinIO), path-style or
 //!   virtual-host style, every request signed with AWS SigV4 ([`sigv4`]). It builds its requests
-//!   itself and sends them through a [`Transport`]; the apps use `AzulTransport` (azul-storage-azul),
+//!   itself and sends them through a [`Transport`]; the apps use `AzulTransport` (feature `azul`),
 //!   which goes through azul's `HttpRequestConfig`, the tests a fake.
 //! - [`saf::SafDrive`]: a folder the system granted to the app (Android's storage access framework, a folder an iOS app was
 //!   granted): a tree of documents with no path, walked by their listings. [`saf::DocumentTree`] is what it needs of the platform;
-//!   `AzulDocuments` (azul-storage-azul) is that over azul's `Documents`.
+//!   `AzulDocuments` (feature `azul`) is that over azul's `Documents`.
 //! - [`ScopedDrive`]: any drive seen through a grant (a key prefix, read-only or writable). This is
 //!   the seam for RBAC and the access links the database hands out.
 //! - `OpendalDrive` (feature `opendal`): a data source Apache OpenDAL reaches - WebDAV, FTP,
@@ -45,7 +45,7 @@
 //! drive's credentials, an Azlin drive's session, a data source's passwords and
 //! tokens) live in the OS keyring under [`config::keyring_key`]; [`keyring`] is
 //! the seam a worker thread reads and writes them through (azul's keyring in the
-//! apps, azul-storage-azul). The Add drive dialog's sources and their forms are
+//! apps, feature `azul`). The Add drive dialog's sources and their forms are
 //! [`catalog`]. Nothing here logs a secret or puts one in `Debug` output.
 
 pub mod base32;
@@ -118,8 +118,6 @@ pub mod transport;
 pub mod trust;
 /// The app's UI thread never waits for a network answer (debug builds assert it).
 pub mod ui_thread;
-/// The verbs of a drive (put, get, list, remove, head): the one library `azdrive` and the Sync SDK share.
-pub mod verbs;
 /// What std does not tell on Windows - a file's identity and change time, the free space and the file
 /// system of a disk, a rename written through -; its model is built and tested on every host.
 pub(crate) mod win;
@@ -133,8 +131,16 @@ pub mod xfer;
 pub mod http1;
 pub(crate) mod xml;
 
-// The azul adapters (`AzulTransport`, `AzulKeyring`, `IrohTransport`, `AzulDocuments`) are in the crate
-// azul-storage-azul: this crate links no libazul, so libazul can contain it.
+#[cfg(feature = "azul")]
+pub mod azul_keyring;
+#[cfg(feature = "azul")]
+pub mod azul_transport;
+/// S3 over iroh through azul's iroh endpoint.
+#[cfg(feature = "azul")]
+pub mod azul_iroh;
+/// A tree of documents the platform keeps ([`saf::DocumentTree`]) over azul's `Documents`.
+#[cfg(feature = "azul")]
+pub mod azul_documents;
 
 /// The one tokio runtime the async back-ends (OpenDAL, the database drivers) run on.
 #[cfg(any(feature = "opendal", feature = "sql"))]
@@ -597,9 +603,8 @@ pub enum DriveError {
     /// empty where the layer that saw it does not know which drive it is (the metadata repository
     /// below an index): the layer above names it.
     KeyRefused { drive: String, reason: String },
-    /// The service answered with an error. Boxed: a service's answer is much bigger than every
-    /// other variant, and every `Result<_, DriveError>` would carry its size (`clippy::result_large_err`).
-    Service(Box<ServiceError>),
+    /// The service answered with an error.
+    Service(ServiceError),
     /// The request did not get an answer (DNS, connection, TLS, timeout).
     Transport(String),
     /// A local file operation failed.
@@ -621,14 +626,6 @@ pub enum DriveError {
     /// upload was aborted and its state forgotten, a file copy removed its temporary file. Not
     /// a failure of the drive: it is never retried and never counted against the drive.
     Cancelled,
-}
-
-impl DriveError {
-    /// The service's answer as an error.
-    #[must_use]
-    pub fn service(error: ServiceError) -> DriveError {
-        DriveError::Service(Box::new(error))
-    }
 }
 
 impl fmt::Display for DriveError {

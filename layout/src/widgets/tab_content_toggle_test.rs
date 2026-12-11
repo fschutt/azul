@@ -51,16 +51,6 @@ fn window() -> LogicalSize {
     LogicalSize { width: 411.0, height: 914.0 }
 }
 
-/// The icon of the chevron `node`, in its box or bare.
-fn glyph_of(node: &Dom) -> &Dom {
-    let first = &node.children.as_ref()[0];
-    if matches!(first.root.get_node_type(), NodeType::Icon(_)) {
-        first
-    } else {
-        &first.children.as_ref()[0]
-    }
-}
-
 fn bar(style: TabStyle) -> TabHeader {
     TabHeader::create(labels(4)).with_style(style).with_theme(UiTheme::Flora).with_content_toggle(true)
 }
@@ -100,7 +90,7 @@ fn the_chevron_points_up_while_the_content_shows_and_down_while_it_is_folded() {
         (true, "expand_more", AccessibilityState::Collapsed, "azul-tabs-content-show"),
     ] {
         let node = chevron(hidden, 28.0);
-        let glyph = glyph_of(&node);
+        let glyph = &node.children.as_ref()[0];
         assert!(
             matches!(glyph.root.get_node_type(), NodeType::Icon(name) if name.as_str() == icon),
             "hidden={hidden}: the {icon} glyph"
@@ -118,36 +108,12 @@ fn the_chevron_points_up_while_the_content_shows_and_down_while_it_is_folded() {
 }
 
 #[test]
-fn a_phones_chevron_is_a_box_of_29_by_39_around_its_glyph_and_a_desktops_is_the_glyph() {
-    let desktop = chevron(false, 28.0);
-    assert!(matches!(desktop.children.as_ref()[0].root.get_node_type(), NodeType::Icon(_)), "a desktop: the glyph itself");
-    let phone = {
-        let _scope = WindowSizeScope::enter_for_window(window(), false, true);
-        chevron(false, 60.0)
-    };
-    let face = &phone.children.as_ref()[0];
-    assert!(!matches!(face.root.get_node_type(), NodeType::Icon(_)), "a phone: a box");
-    assert!(matches!(glyph_of(&phone).root.get_node_type(), NodeType::Icon(_)), "the glyph is in it");
-    let size = |prop: fn(&CssProperty) -> Option<f32>| {
-        face.root.style.iter_inline_properties().filter_map(|(p, _)| prop(p)).last()
-    };
-    let width = size(|p| match p {
-        CssProperty::Width(v) => match v.get_property() {
-            Some(azul_css::props::layout::LayoutWidth::Px(px)) => Some(px.number.get()),
-            _ => None,
-        },
-        _ => None,
-    });
-    assert_eq!(width, Some(super::PHONE_BOX.0), "the box is 29 wide");
-}
-
-#[test]
 fn the_chevron_of_the_build_is_drawn_as_the_windows_flag_says() {
     let hidden_icon = |hidden: bool| {
         let _scope = WindowSizeScope::enter_with(window(), hidden);
         let dom = bar(TabStyle::Pills).dom();
         let found = find_chevron(&dom)
-            .map(|c| matches!(glyph_of(c).root.get_node_type(), NodeType::Icon(n) if n.as_str() == "expand_more"))
+            .map(|c| matches!(c.children.as_ref()[0].root.get_node_type(), NodeType::Icon(n) if n.as_str() == "expand_more"))
             .expect("the chevron is in the bar");
         found
     };

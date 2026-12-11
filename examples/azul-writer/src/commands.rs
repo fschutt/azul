@@ -19,7 +19,7 @@ use azul_appkit::{docs, flow, ui as kit, FileJob};
 use crate::{
     app::{AppState, BackstagePage, Command, CommandRef, Export, Screen, ZOOM_MAX, ZOOM_MIN},
     model::{self, DocumentModel},
-    paginate, place, storage,
+    paginate, storage,
 };
 
 /// A button's click: the command it carries.
@@ -61,10 +61,9 @@ pub fn save(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tag: u64) 
     save_at(st, info, app, index, tag);
 }
 
-/// Saves open document `index` (the Markdown it is now) under its key. A document that is the first page of a file that is still
-/// opening is not saved: it is a part of the file (`crate::opening`).
-pub(crate) fn save_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize, tag: u64) {
-    let Some(doc) = st.open.get(index).filter(|d| !d.is_read_only()) else {
+/// Saves open document `index` (the Markdown it is now) under its key.
+fn save_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize, tag: u64) {
+    let Some(doc) = st.open.get(index) else {
         return;
     };
     let markdown = doc.markdown();
@@ -90,25 +89,6 @@ pub fn save_all(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tag: u
 /// edit (`lib.rs`: `on_lifecycle`).
 pub fn save_on_pause(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     save_all(st, info, app, storage::tag::SAVE);
-}
-
-/// Collaboration of open document `index` switched on or off (UI only: switching it on says the sync kit is not there yet).
-fn set_collab(st: &mut AppState, index: usize, on: bool) -> Update {
-    let Some(doc) = st.open.get_mut(index) else {
-        return Update::DoNothing;
-    };
-    doc.collab = on;
-    st.notice = if on { azul_appkit::l10n::t(docs::COLLAB_NOTE_KEY) } else { String::new() };
-    Update::RefreshDom
-}
-
-/// Collaboration of the shown document switched: on when it is off, off when it is on (the command `/collaboration`).
-fn toggle_collab(st: &mut AppState) -> Update {
-    let index = st.active;
-    match st.open.get(index) {
-        Some(doc) => set_collab(st, index, !doc.collab),
-        None => Update::DoNothing,
-    }
 }
 
 /// The shown document saved first when it has changes (switching documents
@@ -199,47 +179,26 @@ fn pdf_bytes(doc: &DocumentModel, info: &CallbackInfo) -> Option<Vec<u8>> {
 /// The import dialog's filter: Markdown and Word files.
 fn import_filter() -> OptionFileTypeList {
     OptionFileTypeList::Some(FileTypeList {
-        document_types: ["*.md", "*.docx", "*.docm", "*.dotx", "*.dotm", "*.doc", "*.dot", "*.odt", "*.ott"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
+        document_types: vec![AzString::from("*.md"), AzString::from("*.docx")].into(),
         document_descriptor: azul_appkit::l10n::label("azwriter-import-filter"),
     })
 }
 
-/// The extensions of the Word files the app opens: documents, macro-enabled files, templates, the old binary form, and OpenDocument text.
-const WORD_EXTENSIONS: [&str; 8] = ["docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott"];
-
-/// Whether `bytes` are an Office file and not text: a zip package, or a compound file (the old formats and files with a password).
-fn looks_like_office(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"PK") || bytes.starts_with(&azoffice::package::OLE_MAGIC)
-}
-
-/// Whether a file is a Word file: its name says so (by its extension), or its bytes are an Office file and not text.
-#[must_use]
-pub fn is_word(name: &str, bytes: &[u8]) -> bool {
-    let lower = name.to_ascii_lowercase();
-    WORD_EXTENSIONS.iter().any(|ext| lower.ends_with(&format!(".{ext}"))) || looks_like_office(bytes)
-}
-
-/// A Markdown or Word file's bytes as a document (a Word file by its name or by its bytes, else
-/// UTF-8 Markdown). It reads the Word file on the calling thread: the window opens a Word file with `crate::opening`, in two jobs.
-///
-/// # Errors
-/// The sentence the person reads (a Word file that is damaged, too big, protected, or no Word file).
-pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<crate::docx::Imported, String> {
-    if is_word(name, bytes) {
+/// A Markdown or Word file's bytes as a document (`.docx` by name, else
+/// UTF-8 Markdown).
+pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<azul::widgets::RichTextDoc, String> {
+    if name.to_ascii_lowercase().ends_with(".docx") {
         crate::docx::from_docx_bytes(bytes)
     } else {
-        Ok(crate::docx::Imported {
-            doc: azul::widgets::RichTextDoc::create_from_markdown(String::from_utf8_lossy(bytes).into_owned()),
-            pictures: Vec::new(),
-            original: None,
-            lost: None,
-        })
+        Ok(azul::widgets::RichTextDoc::create_from_markdown(
+            String::from_utf8_lossy(bytes).into_owned(),
+        ))
     }
 }
 
 /// What the read of a file to import answered (`name`: the file's name,
 /// Word by its `.docx`): the document, or the sentence the user reads.
-pub fn imported(name: &str, result: Result<Option<Vec<u8>>, String>) -> Result<crate::docx::Imported, String> {
+pub fn imported(name: &str, result: Result<Option<Vec<u8>>, String>) -> Result<azul::widgets::RichTextDoc, String> {
     match result {
         Ok(Some(bytes)) => {
             import_bytes(name, &bytes).map_err(|e| {
@@ -262,8 +221,7 @@ pub fn imported(name: &str, result: Result<Option<Vec<u8>>, String>) -> Result<c
 
 /// The read of a file to import answered (`crate::on_files_done`, tag
 /// `IMPORT`): the file becomes a new document of the data tree, saved at
-/// once (the shown one saved first when it has changes). A Word file opens in two jobs, its first page at once and the whole file
-/// behind it (`crate::opening`); a Markdown file is read here.
+/// once (the shown one saved first when it has changes).
 pub fn finish_import(
     st: &mut AppState,
     info: &mut CallbackInfo,
@@ -271,26 +229,12 @@ pub fn finish_import(
     name: &str,
     result: Result<Option<Vec<u8>>, String>,
 ) {
-    let result = match result {
-        Ok(Some(bytes)) if is_word(name, &bytes) => {
-            save_if_dirty(st, info, app);
-            crate::opening::begin(st, info, app, name, bytes);
-            return;
-        }
-        other => other,
-    };
     match imported(name, result) {
-        Ok(imported) => {
+        Ok(doc) => {
             save_if_dirty(st, info, app);
-            let mut model = DocumentModel::from_doc(model::new_document_id(), imported.doc, String::new());
-            model.docx_origin = imported.original.map(|bytes| model::DocxOrigin { bytes: std::sync::Arc::new(bytes), doc: model.doc().clone() });
-            if show_document(st, model) {
+            if show_document(st, DocumentModel::from_doc(model::new_document_id(), doc, String::new())) {
                 save(st, info, app, storage::tag::SAVE);
                 st.notice = azul_appkit::l10n::t_args("azwriter-imported", &[("name", azul_appkit::l10n::Arg::from(name))]);
-                // "Imported X." and, when the file has more than the editor keeps, what it is
-                if let Some(lost) = imported.lost {
-                    st.notice = format!("{} {lost}", st.notice);
-                }
                 println!("AZWRITER_IMPORTED {name}");
             }
         }
@@ -316,12 +260,6 @@ extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result:
     Update::RefreshDom
 }
 
-/// The name of the file at `path` without its folder, for a sentence the person reads: the whole path when it has no name (`/`, `..`).
-#[must_use]
-pub(crate) fn file_name_of(path: &std::path::Path) -> String {
-    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
-}
-
 /// The biggest file AzWriter reads to open it: a Word file is a zip, which unpacks to several times its size.
 pub const OPEN_CAP_BYTES: u64 = 32 << 20;
 
@@ -333,12 +271,11 @@ pub fn open_external(st: &mut AppState, info: &mut CallbackInfo, handle: &RefAny
         st.notice = sentence;
         return;
     }
-    // The notice names the file, not the folder it lies in: the name is what the person picked.
-    let shown = azul_appkit::l10n::Arg::from(file_name_of(path));
+    let shown = azul_appkit::l10n::Arg::from(path.display().to_string());
     st.notice = if kit::spawn_outside_read(info, path, handle.clone(), storage::tag::IMPORT, crate::on_files_done) {
-        azul_appkit::l10n::t_args("azwriter-importing", &[("name", shown)])
+        azul_appkit::l10n::t_args("azwriter-importing", &[("path", shown)])
     } else {
-        azul_appkit::l10n::t_args("azwriter-not-importable", &[("name", shown)])
+        azul_appkit::l10n::t_args("azwriter-not-importable", &[("path", shown)])
     };
 }
 
@@ -377,25 +314,15 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
     let Some(mut guard) = app.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    run_on(&mut guard, &handle, cmd, info)
-}
-
-/// [`run`] on the state itself, for a caller that holds it already (the command bar runs its commands this way). `handle` is the app's
-/// own reference.
-pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
-    // the first page of a file that is still opening is read-only (`crate::opening`)
-    if st.doc().is_some_and(DocumentModel::is_read_only) && crate::opening::needs_whole_document(&cmd) {
-        st.notice = azul_appkit::l10n::t("azwriter-read-only-opening");
-        return Update::RefreshDom;
-    }
+    let st = &mut *guard;
     match cmd {
-        Command::Rich(rich) => rich_commands(st, info, handle, vec![rich]),
+        Command::Rich(rich) => rich_commands(st, info, &handle, vec![rich]),
         Command::Quick(quick) => {
             let Some(doc) = st.doc() else {
                 return Update::DoNothing;
             };
             let commands = flow::quick_commands(quick, &doc.editor);
-            rich_commands(st, info, handle, commands)
+            rich_commands(st, info, &handle, commands)
         }
         Command::RibbonTab(index) => {
             st.ribbon_tab = index;
@@ -406,10 +333,10 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             st.screen = Screen::Backstage;
             st.backstage = page;
             if page == BackstagePage::Open {
-                list_documents(st, info, handle);
+                list_documents(st, info, &handle);
             }
             if page == BackstagePage::Close {
-                return close_document(st, info, handle);
+                return close_document(st, info, &handle);
             }
             Update::RefreshDom
         }
@@ -423,21 +350,31 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
                 st.screen = Screen::Editor;
                 return Update::RefreshDom;
             }
-            save_if_dirty(st, info, handle);
+            save_if_dirty(st, info, &handle);
             show_document(st, DocumentModel::untitled(model::new_document_id()));
             Update::RefreshDom
         }
-        Command::Switch(index) => switch_to(st, info, handle, index),
-        Command::Close(index) => close_at(st, info, handle, index),
-        Command::Collab(index, on) => set_collab(st, index, on),
-        Command::ToggleCollab => toggle_collab(st),
+        Command::Switch(index) => switch_to(st, info, &handle, index),
+        Command::Close(index) => close_at(st, info, &handle, index),
+        Command::Collab(index, on) => {
+            let Some(doc) = st.open.get_mut(index) else {
+                return Update::DoNothing;
+            };
+            doc.collab = on;
+            st.notice = if on {
+                azul_appkit::l10n::t(docs::COLLAB_NOTE_KEY)
+            } else {
+                String::new()
+            };
+            Update::RefreshDom
+        }
         Command::OpenDocument(index) => {
             let Some(id) = st.docs.get(index).map(|d| d.id.clone()) else {
                 return Update::DoNothing;
             };
             // open already: it takes the screen
             if let Some(at) = st.index_of(&id) {
-                return switch_to(st, info, handle, at);
+                return switch_to(st, info, &handle, at);
             }
             if !st.can_open_more() {
                 st.notice = azul_appkit::l10n::t_args(
@@ -446,8 +383,8 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
                 );
                 return Update::RefreshDom;
             }
-            save_if_dirty(st, info, handle);
-            spawn(st, info, handle, vec![storage::open_job(&id)], storage::tag::OPEN);
+            save_if_dirty(st, info, &handle);
+            spawn(st, info, &handle, vec![storage::open_job(&id)], storage::tag::OPEN);
             Update::RefreshDom
         }
         Command::Import => {
@@ -461,19 +398,17 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             Update::DoNothing
         }
         Command::Save => {
-            save(st, info, handle, storage::tag::SAVE);
+            save(st, info, &handle, storage::tag::SAVE);
             st.screen = Screen::Editor;
             Update::RefreshDom
         }
-        Command::ExportPdf => export(st, info, handle, Export::Pdf),
-        Command::ExportMarkdown => export(st, info, handle, Export::Markdown),
-        Command::ExportWord => export(st, info, handle, Export::Word),
-        Command::SaveCopyWord => crate::exporting::save_copy_word(st, info, handle),
+        Command::ExportPdf => export(st, info, &handle, true),
+        Command::ExportMarkdown => export(st, info, &handle, false),
         Command::ExportOf(index, kind) => {
-            if matches!(switch_to(st, info, handle, index), Update::DoNothing) {
+            if matches!(switch_to(st, info, &handle, index), Update::DoNothing) {
                 return Update::DoNothing;
             }
-            export(st, info, handle, kind)
+            export(st, info, &handle, kind == Export::Pdf)
         }
         Command::DeleteDocument => {
             if st.doc().is_none() {
@@ -484,7 +419,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             spawn(
                 st,
                 info,
-                handle,
+                &handle,
                 vec![storage::delete_job(&removed.id), storage::list_job()],
                 storage::tag::DELETE,
             );
@@ -492,7 +427,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             st.backstage = BackstagePage::Open;
             Update::RefreshDom
         }
-        Command::CloseDocument => close_document(st, info, handle),
+        Command::CloseDocument => close_document(st, info, &handle),
         Command::WordCount => {
             sync_doc(st, info);
             if let Some(doc) = st.doc() {
@@ -509,23 +444,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             Update::RefreshDom
         }
         Command::View(view) => {
-            // The other view is scrolled to the block that is at the top of the text now, so a switch keeps the place.
-            let top = if st.view == view {
-                None
-            } else {
-                st.doc().map(|doc| place::top_block(info, doc.doc().block_count()).unwrap_or(doc.editor.caret_block))
-            };
             st.view = view;
-            // The choice is kept per device, but only a window that holds a sheet makes one: on a phone the page layout cannot be
-            // shown, and a tap on it is no choice to remember.
-            let width = info.get_current_window_state().size.dimensions.width;
-            if crate::pages::holds_a_sheet(width, st.zoom_percent / 100.0) {
-                kit::set_value(&st.kit, info, crate::pages::VIEW_KEY, crate::pages::view_name(view));
-            }
-            if let Some(block) = top {
-                place::reveal_later(st, info, handle, block);
-            }
-            paginate::ensure_when_due(st, info, handle);
             Update::RefreshDom
         }
         Command::About => {
@@ -550,33 +469,28 @@ fn rich_commands(
     let Some(doc) = st.doc_mut() else {
         return Update::DoNothing;
     };
-    let changed = flow::run(&mut doc.editor, info, commands);
-    if changed {
+    if flow::run(&mut doc.editor, info, commands) {
         doc.touch();
-        st.quiet_ticks = 0;
     }
-    paginate::ensure_when_due(st, info, handle);
+    paginate::ensure(st, info, handle);
     Update::RefreshDom
 }
 
-/// Writes the shown document as PDF, Markdown or Word into the data
+/// Writes the shown document as PDF (`pdf`) or Markdown into the data
 /// tree's exports (`writer/exports/<title>.<ext>`), on a Thread.
-fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export) -> Update {
+fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, pdf: bool) -> Update {
     sync_doc(st, info);
     let Some(doc) = st.doc() else {
         return Update::DoNothing;
     };
-    let (key, bytes) = match kind {
-        Export::Pdf => {
-            let Some(bytes) = pdf_bytes(doc, info) else {
-                st.notice = azul_appkit::l10n::t("azwriter-pdf-failed");
-                return Update::RefreshDom;
-            };
-            (storage::export_key(&doc.title(), "pdf"), bytes)
-        }
-        Export::Markdown => (storage::export_key(&doc.title(), "md"), doc.markdown().into_bytes()),
-        // the Word file is written on a thread, as a job of the board (`crate::exporting`)
-        Export::Word => return crate::exporting::export_word(st, info, app),
+    let (key, bytes) = if pdf {
+        let Some(bytes) = pdf_bytes(doc, info) else {
+            st.notice = azul_appkit::l10n::t("azwriter-pdf-failed");
+            return Update::RefreshDom;
+        };
+        (storage::export_key(&doc.title(), "pdf"), bytes)
+    } else {
+        (storage::export_key(&doc.title(), "md"), doc.markdown().into_bytes())
     };
     spawn(st, info, app, vec![FileJob::Put { key, bytes }], storage::tag::EXPORT);
     Update::RefreshDom
@@ -588,13 +502,6 @@ fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export
 fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
     if index >= st.open.len() {
         return Update::DoNothing;
-    }
-    // the first page of a file that is still opening: closing it cancels the opening
-    if st.open[index].is_read_only() {
-        let id = st.open[index].id.clone();
-        if crate::opening::cancel_document(st, &id) {
-            return Update::RefreshDom;
-        }
     }
     if index == st.active {
         sync_doc(st, info);

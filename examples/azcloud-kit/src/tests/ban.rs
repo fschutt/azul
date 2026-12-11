@@ -108,7 +108,7 @@ fn a_ban_without_a_reason_still_says_one() {
 
 #[test]
 fn a_refused_write_of_a_banned_drive_is_read_only_in_english_and_german() {
-    let refused = DriveError::service(ServiceError {
+    let refused = DriveError::Service(ServiceError {
         status: 403,
         code: String::from("AccessDenied"),
         message: String::from("the node's sentence"),
@@ -173,7 +173,7 @@ fn every_app_words_a_ban_the_same_counting_its_hours_down_then_closed() {
 /// drive with and without its day, and the default reason as a word of its own.
 #[test]
 fn a_bans_words_are_phrases_of_the_kits_messages_in_english_and_german() {
-    use azul_appkit_config::phrase::Arg;
+    use azul_appkit::phrase::Arg;
     let until = parse_iso8601(UNTIL).unwrap();
     let ban = Ban {
         reason: String::from("spam distribution"),

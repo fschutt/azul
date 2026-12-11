@@ -16,14 +16,14 @@
 //! profile, the token server and the S3 endpoint are the build's constants - the live service -
 //! and the file, the environment and the switches are not asked about them: the next refresh sends
 //! the drive token wherever those say, and a same-user process can set all three (REVIEW K20, P7;
-//! [`azul_appkit_config::anchors`]). The same holds for the pinned iroh node (`AZLIN_IROH_NODE`,
+//! [`azul_appkit::anchors`]). The same holds for the pinned iroh node (`AZLIN_IROH_NODE`,
 //! `--iroh-node`, `AZLIN_IROH_ADDR`, `--iroh-addr`): a pin names the node every signed request is
 //! dialed to, so only a test build reads it (X-DELTA-AZDRIVE-KEYS-38). The transport and the
 //! folders stay settings.
 
 use std::path::{Path, PathBuf};
 
-use azul_appkit_config::azlin_config::{
+use azul_appkit::azlin_config::{
     config_path, resolve_endpoints, AzlinConfig, EffectiveEndpoints, Endpoint, EndpointFlags,
     Resolved, Source, CONFIG_DIR, CONFIG_VAR,
 };
@@ -136,7 +136,7 @@ pub struct Settings {
     pub azlin_home: PathSetting,
     /// The roots every TLS connection trusts, from the config's `trust` section (the
     /// public roots when it has none); the error when a root it names cannot be read.
-    pub trust: Result<azul_appkit_config::azlin_config::TrustPems, String>,
+    pub trust: Result<azul_appkit::azlin_config::TrustPems, String>,
 }
 
 fn check_transport(raw: &str) -> Result<String, String> {
@@ -213,7 +213,7 @@ impl Settings {
         load: &dyn Fn(&Path) -> (AzlinConfig, Option<String>),
     ) -> Settings {
         Settings::resolve_with(
-            azul_appkit_config::anchors::layers_honoured(),
+            azul_appkit::anchors::layers_honoured(),
             flags,
             env,
             os,
@@ -578,13 +578,13 @@ fn state_dir(flags: &Flags, env: &dyn Fn(&str) -> Option<String>, os: &OsDirs) -
 
 fn data_root(flags: &Flags, env: &dyn Fn(&str) -> Option<String>, os: &OsDirs) -> PathSetting {
     let flag = non_blank(flags.data_dir.as_ref());
-    let var = non_blank_var(env, azul_appkit_config::data::DATA_VAR);
+    let var = non_blank_var(env, azul_appkit::data::DATA_VAR);
     let path =
-        azul_appkit_config::data::data_root(flag.map(PathBuf::as_path), var.as_deref(), os.data.clone());
+        azul_appkit::data::data_root(flag.map(PathBuf::as_path), var.as_deref(), os.data.clone());
     let (source, note) = if flag.is_some() {
         (Source::Flag(DATA_FLAG), "")
     } else if var.is_some() {
-        (Source::Env(azul_appkit_config::data::DATA_VAR), "")
+        (Source::Env(azul_appkit::data::DATA_VAR), "")
     } else if os.data.is_some() {
         (Source::BuiltIn, "the OS data folder (every Azlin app's)")
     } else {

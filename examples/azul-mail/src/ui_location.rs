@@ -64,18 +64,6 @@ fn place(s: &MailApp) -> Place {
     )
 }
 
-/// The name of the shown mailbox, when the name above the list is something inside it.
-#[must_use]
-pub(crate) fn mailbox_name(s: &MailApp) -> Option<String> {
-    place(s).mailbox.map(|(_, name)| name)
-}
-
-/// The name of the folder (or the module) the window shows.
-#[must_use]
-pub(crate) fn folder_name(s: &MailApp) -> String {
-    place(s).name
-}
-
 /// The location block of the File tab.
 pub(crate) fn location(s: &MailApp, app: &RefAny) -> Dom {
     let place = place(s);

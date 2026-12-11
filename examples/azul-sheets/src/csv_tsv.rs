@@ -39,9 +39,8 @@ pub fn is_csv(path: &Path) -> bool {
 #[must_use]
 pub fn delimiter_of(text: &str) -> u8 {
     let first = text.lines().next().unwrap_or("");
-    b",;\t|"
-        .iter()
-        .copied()
+    [b',', b';', b'\t', b'|']
+        .into_iter()
         .max_by_key(|d| (first.bytes().filter(|b| b == d).count(), *d == b','))
         .unwrap_or(b',')
 }

@@ -28,24 +28,18 @@ use crate::ids::TokenHash;
 
 /// The longest sealed blob: a sealed box of a key or a small secret, a device name or a push token
 /// sealed to a key (planning/architecture.md section 5.3 `label_sealed`, `push_sealed`,
-/// `opaque_setup`). 64 KiB: an envelope of the root suite is 23,429 bytes longer than its data
-/// (`azul_crypto::seal::sealed_overhead_max`) and a wrap of it carries a signature set of the root
-/// suite (34,581 bytes, `azul_crypto::sig::sigset_len`). The old limit of 512 bytes could not hold
-/// the envelope of suite 3, which is 1,733 bytes longer than its data. A test ties the limit to
-/// the sizes of the suites, so a larger suite is a failing test and not a refused row.
+/// `opaque_setup`).
 pub const SEALED_BLOB_MAX: ByteCount = ByteCount::new(SEALED_BLOB_MAX_LEN as u64);
 
 /// [`SEALED_BLOB_MAX`] as a buffer length.
-const SEALED_BLOB_MAX_LEN: usize = 64 * 1024;
+const SEALED_BLOB_MAX_LEN: usize = 512;
 
 /// The longest signed structure kept verbatim: an entitlement or a certificate (planning/
-/// architecture.md section 5.11). 64 KiB: it may carry a signature set of the root suite (34,581
-/// bytes) and the key bundles of a suite 3 member (4,291 bytes) besides its own fields. The old
-/// limit of 8 KiB was below one root signature. A test ties the limit to the sizes of the suites.
+/// architecture.md section 5.11).
 pub const SIGNED_BYTES_MAX: ByteCount = ByteCount::new(SIGNED_BYTES_MAX_LEN as u64);
 
 /// [`SIGNED_BYTES_MAX`] as a buffer length.
-const SIGNED_BYTES_MAX_LEN: usize = 64 * 1024;
+const SIGNED_BYTES_MAX_LEN: usize = 8 * 1024;
 
 /// The longest [`SmallText`], in bytes.
 pub const SMALL_TEXT_MAX: ByteCount = ByteCount::new(SMALL_TEXT_MAX_LEN as u64);

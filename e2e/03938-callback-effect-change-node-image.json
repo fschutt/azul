@@ -1,0 +1,60 @@
+{
+  "_source_hash": "6ea61fcee5f400af",
+  "_source": "[callback/effect] call CallbackInfo::change_node_image from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "change_node_image_refreshes_frame_img_6ea61fce",
+  "description": "Call change_node_image (via set_node_image) on an img node and assert the resulting frame refreshes: damage is non-empty and the pixels differ.",
+  "pending": "no op calls CallbackInfo::change_node_image from a click callback; set_node_image is the closest op",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <img id=\"pic\" src=\"pic.png\" />",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#pic { width: 80px; height: 80px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_image",
+      "selector": "#pic",
+      "width": 40,
+      "height": 40,
+      "color": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

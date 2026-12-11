@@ -7,110 +7,30 @@ def _with(value, **fields):
     return value
 
 # CSS: .hero
+# dropped a value these bindings cannot build: the Python bindings cannot build a NormalizedLinearColorStopVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a StyleTransformVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a StyleFilterVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a StyleFilterVec of 2+ items (only create() / from_item())
 def style_hero():
     return [
-        CssPropertyWithConditions.simple(
-            CssProperty.background_content(
-                [
-                    StyleBackgroundContent.LinearGradient(
-                        _with(
-                            LinearGradient.default(),
-                            direction=Direction.Angle(_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(135.0))),
-                            extend_mode=ExtendMode.Clamp,
-                            stops=[
-                                _with(NormalizedLinearColorStop.default(), offset=_with(PercentageValue.default(), number=FloatValue.create(0.0)), color=ColorOrSystem.Color(_with(ColorU.default(), r=255, g=0, b=0, a=255)), offset_px=FloatValue.create(0.0)),
-                                _with(NormalizedLinearColorStop.default(), offset=_with(PercentageValue.default(), number=FloatValue.create(50.0)), color=ColorOrSystem.Color(_with(ColorU.default(), r=0, g=255, b=0, a=255)), offset_px=FloatValue.create(0.0)),
-                                _with(NormalizedLinearColorStop.default(), offset=_with(PercentageValue.default(), number=FloatValue.create(100.0)), color=ColorOrSystem.Color(_with(ColorU.default(), r=0, g=0, b=255, a=255)), offset_px=FloatValue.create(0.0)),
-                            ]
-                        )
-                    ),
-                ]
-            )
-        ),
         CssPropertyWithConditions.simple(CssProperty.background_color(StyleBackgroundContent.Color(_with(ColorU.default(), r=0, g=0, b=0, a=0)))),
         CssPropertyWithConditions.simple(CssProperty.box_shadow_left(_with(StyleBoxShadow.default(), offset_x=_with(PixelValueNoPercent.default(), inner=PixelValue.px(0.0)), offset_y=_with(PixelValueNoPercent.default(), inner=PixelValue.px(4.0)), blur_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(12.0)), spread_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(2.0)), clip_mode=BoxShadowClipMode.Outset, color=_with(ColorU.default(), r=0, g=0, b=0, a=77)))),
         CssPropertyWithConditions.simple(CssProperty.box_shadow_right(_with(StyleBoxShadow.default(), offset_x=_with(PixelValueNoPercent.default(), inner=PixelValue.px(0.0)), offset_y=_with(PixelValueNoPercent.default(), inner=PixelValue.px(4.0)), blur_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(12.0)), spread_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(2.0)), clip_mode=BoxShadowClipMode.Outset, color=_with(ColorU.default(), r=0, g=0, b=0, a=77)))),
         CssPropertyWithConditions.simple(CssProperty.box_shadow_top(_with(StyleBoxShadow.default(), offset_x=_with(PixelValueNoPercent.default(), inner=PixelValue.px(0.0)), offset_y=_with(PixelValueNoPercent.default(), inner=PixelValue.px(4.0)), blur_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(12.0)), spread_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(2.0)), clip_mode=BoxShadowClipMode.Outset, color=_with(ColorU.default(), r=0, g=0, b=0, a=77)))),
         CssPropertyWithConditions.simple(CssProperty.box_shadow_bottom(_with(StyleBoxShadow.default(), offset_x=_with(PixelValueNoPercent.default(), inner=PixelValue.px(0.0)), offset_y=_with(PixelValueNoPercent.default(), inner=PixelValue.px(4.0)), blur_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(12.0)), spread_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(2.0)), clip_mode=BoxShadowClipMode.Outset, color=_with(ColorU.default(), r=0, g=0, b=0, a=77)))),
-        CssPropertyWithConditions.simple(
-            CssProperty.transform(
-                [
-                    StyleTransform.Translate(_with(StyleTransformTranslate2D.default(), x=PixelValue.px(10.0), y=PixelValue.px(20.0))),
-                    StyleTransform.Rotate(_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(45.0))),
-                    StyleTransform.Scale(_with(StyleTransformScale2D.default(), x=FloatValue.create(1.5), y=FloatValue.create(1.5))),
-                    StyleTransform.Skew(_with(StyleTransformSkew2D.default(), x=_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(10.0)), y=_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(5.0)))),
-                ]
-            )
-        ),
-        CssPropertyWithConditions.simple(
-            CssProperty.Filter(
-                StyleFilterVecValue.Exact(
-                    [
-                        StyleFilter.Blur(_with(StyleBlur.default(), width=PixelValue.px(4.0), height=PixelValue.px(4.0))),
-                        StyleFilter.Grayscale(_with(PercentageValue.default(), number=FloatValue.create(50.0))),
-                        StyleFilter.DropShadow(_with(StyleBoxShadow.default(), offset_x=_with(PixelValueNoPercent.default(), inner=PixelValue.px(2.0)), offset_y=_with(PixelValueNoPercent.default(), inner=PixelValue.px(2.0)), blur_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(4.0)), spread_radius=_with(PixelValueNoPercent.default(), inner=PixelValue.px(0.0)), clip_mode=BoxShadowClipMode.Outset, color=_with(ColorU.default(), r=0, g=0, b=0, a=255))),
-                    ]
-                )
-            )
-        ),
-        CssPropertyWithConditions.simple(
-            CssProperty.BackdropFilter(
-                StyleFilterVecValue.Exact(
-                    [
-                        StyleFilter.Brightness(_with(PercentageValue.default(), number=FloatValue.create(120.0))),
-                        StyleFilter.Contrast(_with(PercentageValue.default(), number=FloatValue.create(80.0))),
-                    ]
-                )
-            )
-        ),
     ]
 
 # CSS: .halo
+# dropped a value these bindings cannot build: the Python bindings cannot build a NormalizedLinearColorStopVec of 2+ items (only create() / from_item())
 def style_halo():
     return [
-        CssPropertyWithConditions.simple(
-            CssProperty.background_content(
-                [
-                    StyleBackgroundContent.RadialGradient(
-                        _with(
-                            RadialGradient.default(),
-                            shape=Shape.Circle,
-                            size=RadialGradientSize.FarthestCorner,
-                            position=_with(StyleBackgroundPosition.default(), horizontal=BackgroundPositionHorizontal.Left(), vertical=BackgroundPositionVertical.Top()),
-                            extend_mode=ExtendMode.Clamp,
-                            stops=[
-                                _with(NormalizedLinearColorStop.default(), offset=_with(PercentageValue.default(), number=FloatValue.create(0.0)), color=ColorOrSystem.Color(_with(ColorU.default(), r=255, g=255, b=255, a=255)), offset_px=FloatValue.create(0.0)),
-                                _with(NormalizedLinearColorStop.default(), offset=_with(PercentageValue.default(), number=FloatValue.create(100.0)), color=ColorOrSystem.Color(_with(ColorU.default(), r=0, g=0, b=0, a=255)), offset_px=FloatValue.create(0.0)),
-                            ]
-                        )
-                    ),
-                ]
-            )
-        ),
         CssPropertyWithConditions.simple(CssProperty.background_color(StyleBackgroundContent.Color(_with(ColorU.default(), r=0, g=0, b=0, a=0)))),
     ]
 
 # CSS: .dial
+# dropped a value these bindings cannot build: the Python bindings cannot build a NormalizedRadialColorStopVec of 2+ items (only create() / from_item())
 def style_dial():
     return [
-        CssPropertyWithConditions.simple(
-            CssProperty.background_content(
-                [
-                    StyleBackgroundContent.ConicGradient(
-                        _with(
-                            ConicGradient.default(),
-                            extend_mode=ExtendMode.Clamp,
-                            center=_with(StyleBackgroundPosition.default(), horizontal=BackgroundPositionHorizontal.Left(), vertical=BackgroundPositionVertical.Top()),
-                            angle=_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(90.0)),
-                            stops=[
-                                _with(NormalizedRadialColorStop.default(), angle=_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(0.0)), color=ColorOrSystem.Color(_with(ColorU.default(), r=255, g=0, b=0, a=255))),
-                                _with(NormalizedRadialColorStop.default(), angle=_with(AngleValue.default(), metric=AngleMetric.Degree, number=FloatValue.create(360.0)), color=ColorOrSystem.Color(_with(ColorU.default(), r=0, g=0, b=255, a=255))),
-                            ]
-                        )
-                    ),
-                ]
-            )
-        ),
         CssPropertyWithConditions.simple(CssProperty.background_color(StyleBackgroundContent.Color(_with(ColorU.default(), r=0, g=0, b=0, a=0)))),
     ]
 
@@ -119,13 +39,13 @@ def style_dial():
 def style_photo():
     return [
         CssPropertyWithConditions.simple(CssProperty.background_color(StyleBackgroundContent.Color(_with(ColorU.default(), r=0, g=0, b=0, a=0)))),
-        CssPropertyWithConditions.simple(CssProperty.background_size([StyleBackgroundSize.Cover()])),
-        CssPropertyWithConditions.simple(CssProperty.background_position([_with(StyleBackgroundPosition.default(), horizontal=BackgroundPositionHorizontal.Center(), vertical=BackgroundPositionVertical.Center())])),
-        CssPropertyWithConditions.simple(CssProperty.background_repeat([StyleBackgroundRepeat.NoRepeat])),
+        CssPropertyWithConditions.simple(CssProperty.background_size(StyleBackgroundSizeVec.from_item(StyleBackgroundSize.Cover()))),
+        CssPropertyWithConditions.simple(CssProperty.background_position(StyleBackgroundPositionVec.from_item(_with(StyleBackgroundPosition.default(), horizontal=BackgroundPositionHorizontal.Center(), vertical=BackgroundPositionVertical.Center())))),
+        CssPropertyWithConditions.simple(CssProperty.background_repeat(StyleBackgroundRepeatVec.from_item(StyleBackgroundRepeat.NoRepeat))),
     ]
 
 # CSS: .caption
-# dropped a value these bindings cannot build: StyleFontFamily.System has a String payload, which the Python bindings do not expose
+# dropped a value these bindings cannot build: the Python bindings cannot build a StyleFontFamilyVec of 2+ items (only create() / from_item())
 def style_caption():
     return [
         CssPropertyWithConditions.simple(CssProperty.content(_with(Content.default(), inner="\"say \\\"hi\\\" \\\\ bye\""))),

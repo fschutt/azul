@@ -1,0 +1,167 @@
+{
+  "_source_hash": "e75abbb5970ecd93",
+  "_source": "[compose/3] in one timeline, resize the window, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_switch_resize_no_dead_manager_keys_tabbed_panel_e75abbb5",
+  "description": "Resize the window, switch a tab so the whole panel subtree is replaced, re-run the hover/click/focus/scroll interaction on the replacement subtree, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab_a\" class=\"tab\">A</div><div id=\"tab_b\" class=\"tab\">B</div></div>",
+        "<div id=\"panel\"><div id=\"panel_a\"><div id=\"btn_a\" class=\"btn\" tabindex=\"0\">Go A</div><div id=\"list_a\" class=\"list\"><div class=\"row\">a1</div><div class=\"row\">a2</div><div class=\"row\">a3</div><div class=\"row\">a4</div><div class=\"row\">a5</div><div class=\"row\">a6</div><div class=\"row\">a7</div><div class=\"row\">a8</div><div class=\"row\">a9</div><div class=\"row\">a10</div></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; font-family: \"Azul Mock Mono\"; }",
+        ".btn { width: 100px; height: 30px; background: green; font-family: \"Azul Mock Mono\"; }",
+        ".list { width: 200px; height: 100px; overflow: auto; background: lightblue; }",
+        ".row { height: 30px; flex-shrink: 0; background: orange; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn_a"
+    },
+    {
+      "op": "click",
+      "selector": "#btn_a"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#btn_a"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list_a",
+      "delta_x": 0,
+      "delta_y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list_a",
+      "y": 40
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "resize",
+      "width": 300,
+      "height": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 300
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\"><div id=\"tab_a\" class=\"tab\">A</div><div id=\"tab_b\" class=\"tab\">B</div></div>",
+        "<div id=\"panel\"><div id=\"panel_b\"><div id=\"btn_b\" class=\"btn\" tabindex=\"0\">Go B</div><div id=\"list_b\" class=\"list\"><div class=\"row\">b1</div><div class=\"row\">b2</div><div class=\"row\">b3</div><div class=\"row\">b4</div><div class=\"row\">b5</div><div class=\"row\">b6</div><div class=\"row\">b7</div><div class=\"row\">b8</div><div class=\"row\">b9</div><div class=\"row\">b10</div></div></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 300px; height: 240px; background: white; display: flex; flex-direction: column; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: lightgray; font-family: \"Azul Mock Mono\"; }",
+        ".btn { width: 100px; height: 30px; background: purple; font-family: \"Azul Mock Mono\"; }",
+        ".list { width: 200px; height: 100px; overflow: auto; background: lightyellow; }",
+        ".row { height: 30px; flex-shrink: 0; background: pink; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panel_b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#btn_b"
+    },
+    {
+      "op": "click",
+      "selector": "#btn_b"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#btn_b"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list_b",
+      "delta_x": 0,
+      "delta_y": 40
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list_b",
+      "y": 40
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

@@ -23,8 +23,11 @@ use azul::{
 };
 use azcloud_kit::azlin_contract::BucketOp;
 use azul_appkit::l10n::{label, t, Phrase, Text};
-use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, Drive, DriveError, LocalDrive, S3Drive};
-use azul_storage_azul::{azul_transport::AzulTransport};
+use azul_storage::{
+    azul_transport::AzulTransport,
+    config::{self, DriveEntry, DriveLocation, DrivesFile},
+    key, Drive, DriveError, LocalDrive, S3Drive,
+};
 
 use crate::{
     browse::{self, Column, Place},
@@ -205,11 +208,16 @@ pub(crate) enum Action {
     SearchContentsToo,
     /// "Clear the filters": the Refine back to any kind, date and size.
     ClearRefines,
-    /// The search box's text searched on every drive (`/search all`).
+    /// The search box's text searched on every drive (the palette's last row).
     SearchAllDrives(String),
     // Over the window
     /// Quick Look closes (a press on its scrim).
     CloseQuickLook,
+    /// The command palette closes (a press on its scrim).
+    ClosePalette,
+    /// A file the palette found: its folder opens with it selected (in Quick Look when
+    /// `quick_look`, the palette's Return; Cmd+Return only selects it).
+    RevealFile { place: Place, key: String },
 }
 
 /// A button's / menu item's click data.
@@ -796,8 +804,6 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::SearchFor(text) => {
             s.search = text;
             s.search_open = true;
-            // a recent or saved search opens the search view itself
-            s.search_popover = false;
             let query = s.search.clone();
             crate::ui_command_bar::show_search(info, s, &query);
             crate::start_find(info, app, s);
@@ -817,7 +823,33 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             run_action(info, app, s, Action::SearchFor(text));
         }
         Action::CloseQuickLook => crate::ui_overlays::close_quick_look(s),
+        Action::ClosePalette => crate::ui_overlays::close_palette(s),
+        Action::RevealFile { place, key } => reveal_file(info, app, s, place, key, false),
     }
+}
+
+/// A file found elsewhere (the palette): its folder opens, the file selected once it is listed,
+/// and with `quick_look` shown in Quick Look then.
+pub(crate) fn reveal_file(
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    s: &mut DriveState,
+    place: Place,
+    key: String,
+    quick_look: bool,
+) {
+    if place == s.place && s.entry(&key).is_some() {
+        s.selection.set(vec![key.clone()]);
+        s.print_selection();
+        crate::ui_view::reveal_item(info, s, &key);
+        if quick_look {
+            crate::ui_overlays::toggle_quick_look(info, app, s);
+        }
+        return;
+    }
+    go(info, app, s, place, true);
+    s.select_when_listed = Some(key);
+    s.quick_look_when_listed = quick_look;
 }
 
 /// The open search as Save search would keep it.
@@ -924,35 +956,6 @@ fn open_file_location(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState)
     s.select_when_listed = Some(item);
 }
 
-/// A result of the bar's popover was chosen (Enter, a tap): a folder opens, a file's folder opens with the file selected once it is
-/// listed. The search ends, as Explorer's does when a result's location opens.
-pub(crate) fn open_result(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, row: usize) {
-    let Some((key, is_folder)) = s
-        .find
-        .as_ref()
-        .and_then(|find| find.shown().get(row).map(|e| (e.key.clone(), e.is_folder)))
-    else {
-        return;
-    };
-    let Some((drive, item)) = result_place(s, &key) else {
-        return;
-    };
-    println!("AZDRIVE_SEARCH_RESULT_OPENED {item}");
-    if is_folder {
-        go(info, app, s, Place::folder(&drive, &item), true);
-    } else {
-        let folder = fileops::parent_of(&item);
-        go(info, app, s, Place::folder(&drive, &folder), true);
-        s.select_when_listed = Some(item);
-    }
-}
-
-/// The popover's last row, or Shift and Enter: the search view takes the leaf with all the results.
-pub(crate) fn show_all_results(s: &mut DriveState) {
-    println!("AZDRIVE_SEARCH_SHOW_ALL");
-    s.search_popover = false;
-}
-
 /// The search view closes: the search box empties, the search stops (its text joins the
 /// recent searches when it found something) and the folder's own rows show again.
 pub(crate) fn close_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
@@ -963,17 +966,18 @@ pub(crate) fn close_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
     if was_open || s.search_open || !s.search.is_empty() {
         println!("AZDRIVE_SEARCH_CLOSED");
         crate::ui_command_bar::clear_search(info, s);
+        // The line that held the search goes back to its status, whichever key or button closed it.
+        crate::ui_command_bar::fold_if_idle(&mut s.command_bar);
     }
     s.search.clear();
     s.search_open = false;
-    s.search_popover = false;
     s.refines = crate::find::Refines::default();
 }
 
 /// Escape in the search view: a search with text loses its text (the view stays on the recent
 /// and saved searches), an empty one closes.
 fn escape_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    if s.search.is_empty() || s.search_popover {
+    if s.search.is_empty() {
         close_search(info, app, s);
     } else {
         s.search.clear();
@@ -1345,7 +1349,8 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
                     || (s.search_open
                         && s.search.is_empty()
                         && !cleared_now
-                        && !s.editing_path)
+                        && !s.editing_path
+                        && s.palette.is_none())
             }
             _ => false,
         };
@@ -1379,7 +1384,7 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
         return Update::DoNothing;
     }
     // Quick Look takes Space and Escape (it closes) and the arrows (they step through the
-    // files, the preview following).
+    // files, the preview following); the palette has its own box's keys, Cmd+K closes it.
     if s.quick_look {
         match command {
             Command::QuickLook | Command::Escape => crate::ui_overlays::close_quick_look(s),
@@ -1391,6 +1396,14 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
         }
         info.prevent_default();
         return Update::RefreshDom;
+    }
+    if s.palette.is_some() {
+        if matches!(command, Command::Palette | Command::Escape) {
+            crate::ui_overlays::close_palette(s);
+            info.prevent_default();
+            return Update::RefreshDom;
+        }
+        return Update::DoNothing;
     }
     info.prevent_default();
     run_command(&mut info, &app, s, command);
@@ -1490,6 +1503,7 @@ pub(crate) fn run_command(
             }
         }
         Command::Refresh => refresh(info, app, s),
+        Command::Search => crate::ui_command_bar::start_search(info, app, s),
         Command::Escape => {
             s.type_ahead.clear();
             if s.tab_overview {
@@ -1549,6 +1563,7 @@ pub(crate) fn run_command(
         }
         Command::TabOverview => crate::ui_tabs::toggle_overview(s),
         Command::QuickLook => crate::ui_overlays::toggle_quick_look(info, app, s),
+        Command::Palette => crate::ui_overlays::toggle_palette(s),
     }
 }
 
@@ -3342,11 +3357,7 @@ pub(crate) fn request_view_work(info: &mut CallbackInfo, app: &RefAny, s: &mut D
             let shown = ui_view::shown_order(s);
             // A search's rows keep their own record of what was asked (a folder's row and a
             // result can share a key, each its own row).
-            let asked_for = s
-                .find
-                .as_ref()
-                .filter(|_| !s.search_popover)
-                .map_or(&s.stats_asked, |f| &f.stats_asked);
+            let asked_for = s.find.as_ref().map_or(&s.stats_asked, |f| &f.stats_asked);
             let stats =
                 listing::stats_wanted(&shown, range.clone(), asked_for, listing::STAT_MAX);
             let folders: Vec<String> = listing::in_view(&shown, range.clone())
@@ -3357,8 +3368,7 @@ pub(crate) fn request_view_work(info: &mut CallbackInfo, app: &RefAny, s: &mut D
             (stats, folders)
         };
         if !stat_keys.is_empty() {
-            let popover = s.search_popover;
-            match s.find.as_mut().filter(|_| !popover) {
+            match s.find.as_mut() {
                 Some(find) => find.stats_asked.extend(stat_keys.iter().cloned()),
                 None => s.stats_asked.extend(stat_keys.iter().cloned()),
             }
@@ -3593,12 +3603,11 @@ fn open_items(app: &RefAny) -> Vec<MenuItem> {
     ]
 }
 
-/// Sort by: Explorer's four columns (the Type column too while it is off) and the shown ones, then
-/// the direction.
+/// Sort by: the default columns and the shown ones, then the direction.
 fn sort_items(app: &RefAny, s: &DriveState) -> Vec<MenuItem> {
-    let mut items: Vec<MenuItem> = model::EXPLORER_COLUMNS
-        .iter()
-        .copied()
+    let mut items: Vec<MenuItem> = model::ColumnLayout::default()
+        .visible()
+        .into_iter()
         .chain(s.settings.columns.visible())
         .fold(Vec::<Column>::new(), |mut all, c| {
             if !all.contains(&c) {

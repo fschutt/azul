@@ -91,11 +91,6 @@
       "frame_each": true
     },
     {
-      "op": "inspect_delete_changeset",
-      "target": "#editor",
-      "forward": true
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "inspect_delete_changeset"

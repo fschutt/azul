@@ -28,11 +28,10 @@ begin
     .WithChild(RenderBadge(Tag));
 end;
 
+{ not expressible with the Pascal bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo }
 function RenderUi: TDom;
 begin
-  Result := TDom.Body
-    .WithChild(RenderCard('Hi', 'Beta'))
-    .WithChild(TButton.Create('OK').Dom);
+  Result := nil;
 end;
 
 end.

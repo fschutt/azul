@@ -64,7 +64,7 @@ use azul::{
 use azul_storage::LocalDrive;
 
 use crate::{
-    about::{about_rows_with_fonts, AboutInfo},
+    about::{about_rows, AboutInfo},
     args::{AppArgs, AppSpec, LanguagePref, ModePref, Theme},
     azlin_config::{self, AzlinConfig, ConfigState},
     data::{self, app_key},
@@ -75,7 +75,7 @@ use crate::{
     options::{categories, category_id, category_index, notice_after_save, Category, Snapshot},
     qr::QrCode,
     settings::{AppSettings, SETTINGS_FILE},
-    shortcuts::{display_keys_with, groups, spoken_keys_with, Shortcut, KIT_SHORTCUTS},
+    shortcuts::{display_keys_with, groups, Shortcut, KIT_SHORTCUTS},
     window_place::{self, Seen, WindowPlace},
 };
 
@@ -135,9 +135,6 @@ pub struct Kit {
     /// The app opens at its own size on its first start, not maximized ([`keep_default_size`]:
     /// a calculator, a clock, a wizard).
     pub keeps_default_size: bool,
-    /// The typefaces the app ships, each as (what, its license): the About's Fonts row
-    /// ([`add_font_credit`]); none, no row.
-    pub font_credits: Vec<(String, String)>,
     /// The size the main window opened at (a maximized one's restored size), from
     /// [`window_options`]: what the kept place falls back to while no normal size was seen.
     window_size: (f32, f32),
@@ -328,7 +325,6 @@ pub fn create_kit(
         config_path,
         updates: None,
         keeps_default_size: false,
-        font_credits: Vec::new(),
         window_size: (0.0, 0.0),
         trust,
     })
@@ -341,17 +337,6 @@ pub fn keep_default_size(kit_ref: &RefAny) {
     let mut kit = kit_ref.clone();
     if let Some(mut k) = kit.downcast_mut::<Kit>() {
         k.keeps_default_size = true;
-    };
-}
-
-/// Credits a typeface the app ships (`what`, its `license`): the About says it in a Fonts row,
-/// after the icons. An app that registers a face of its own (`AppConfig::add_font`) calls it for
-/// that face and for the faces it draws with, whose licenses ask for a credit. Call it after
-/// [`create_kit`].
-pub fn add_font_credit(kit_ref: &RefAny, what: &str, license: &str) {
-    let mut kit = kit_ref.clone();
-    if let Some(mut k) = kit.downcast_mut::<Kit>() {
-        k.font_credits.push((what.to_string(), license.to_string()));
     };
 }
 
@@ -395,7 +380,7 @@ pub fn app_config(kit: &RefAny) -> AppConfig {
         .with_trust_roots(trust_roots(trust));
     add_kit_icons(&mut config);
     // appkit's own words (the settings page); an app adds its own with `l10n::register`.
-    l10n::set_resources(&mut config, &[]);
+    l10n::register(&mut config, &[]);
     config
 }
 
@@ -433,38 +418,19 @@ pub fn trusted_roots_pem() -> Vec<String> {
     }
 }
 
-/// Adds the kit's icons to azul's Material ones. These are its own vector icons for names the
-/// Material font lacks ([`crate::icons::KIT_SVG_ICONS`], `function` for fx), drawn under every
-/// theme in the ink of their node. With the `haiku-icons` feature Haiku's icons
-/// (`azul_icons_haiku`) come before the Material ones while the app theme is flora. A theme
-/// switch in the settings page changes them at once. Under flat they are not used.
-/// [`app_config`] calls this. An app that builds its own `AppConfig` calls it too.
+/// The icons every Azlin app draws with besides azul's Material ones:
+/// Haiku's (`azul_icons_haiku`), the flora theme's - searched before the
+/// Material icons while the app theme is flora, a theme switch from the
+/// settings page included, and not at all under flat. [`app_config`] adds
+/// them; an app that builds its own `AppConfig` calls this on it.
 pub fn add_kit_icons(config: &mut AppConfig) {
-    use azul::{vec::U8VecRef, window::IconMeta};
-
-    for (name, svg) in crate::icons::KIT_SVG_ICONS {
-        let svg = svg.as_bytes();
-        if !config.icon_provider.register_svg_icon(
-            crate::icons::KIT_PACK,
-            *name,
-            U8VecRef::from(svg),
-            IconMeta::create_for_svg(U8VecRef::from(svg)),
-        ) {
-            eprintln!("[azul-appkit] the icon `{name}` did not register");
-        }
-    }
-    #[cfg(feature = "haiku-icons")]
     azul_icons_haiku::register(&mut config.icon_provider);
 }
 
-/// Takes Haiku's icons out of `config` again: for an app whose design draws azul's monochrome
-/// Material icons under flora too. Without the `haiku-icons` feature there is nothing to take
-/// out. The kit's own vector icons stay: no Material icon takes their place.
+/// Takes the kit's icons out of `config` again: for an app whose design draws azul's
+/// monochrome Material icons under flora too.
 pub fn remove_kit_icons(config: &mut AppConfig) {
-    #[cfg(feature = "haiku-icons")]
     config.icon_provider.unregister_pack(azul_icons_haiku::PACK);
-    #[cfg(not(feature = "haiku-icons"))]
-    let _ = config;
 }
 
 /// The main window: the app's title, `NoTitle` (the app draws the title row), a minimum size,
@@ -526,8 +492,7 @@ pub fn title_row(title: &str) -> Dom {
 /// window, and it names nothing. `None` on a phone, which has no window to move and no controls.
 #[must_use]
 pub fn drag_strip(info: &LayoutCallbackInfo) -> Option<Dom> {
-    // a window that is a phone's, real or simulated, has nothing to move and no controls (the engine draws none on a simulated one)
-    if cfg!(any(target_os = "android", target_os = "ios")) || (cfg!(target_os = "linux") && crate::shell::is_phone()) {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
         return None;
     }
     let height = title_insets(info).height;
@@ -567,19 +532,7 @@ pub struct TitleInsets {
 #[must_use]
 pub fn title_insets(info: &LayoutCallbackInfo) -> TitleInsets {
     info.depends_on_system_style(SystemStyleDependency::Metrics);
-    title_insets_on(title_insets_of(info.get_system_style_untracked()), crate::shell::is_phone())
-}
-
-/// `insets` as they are on a window of this form: on Linux the engine overlays its own window controls on a desktop's window and draws
-/// none on a phone's (real, or simulated by a display preset), so a phone's strip keeps no room for them at either side. macOS's
-/// traffic lights are the OS's and stay.
-#[must_use]
-pub fn title_insets_on(insets: TitleInsets, phone: bool) -> TitleInsets {
-    if phone && cfg!(target_os = "linux") {
-        TitleInsets { left: 0.0, right: 0.0, ..insets }
-    } else {
-        insets
-    }
+    title_insets_of(info.get_system_style_untracked())
 }
 
 /// The [`TitleInsets`] a system `style` gives: the sides as azul's tab strip in the title bar
@@ -1251,7 +1204,7 @@ use crate::pieces::{column, strs};
 
 /// A settings row and a line of secondary text: the look's ([`crate::look`]).
 pub use crate::look::{note, row};
-use crate::look::{row_with_label, section};
+use crate::look::section;
 
 fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {
     let mode_labels: Vec<&str> = ModePref::ALL.iter().map(|m| m.key()).collect();
@@ -1355,12 +1308,8 @@ fn shortcuts_sections(k: &Kit) -> Dom {
             let rows = items
                 .iter()
                 .map(|s| {
-                    let keys = shown_keys(s.keys, k.mac);
-                    // The keys are a row of words and icons: the Mac's symbols are icons of the
-                    // icon font (no face an app bundles draws them).
-                    row_with_label(
-                        Dom::create_key_hint(AzString::from(keys.as_str())),
-                        &keys,
+                    row(
+                        &shown_keys(s.keys, k.mac),
                         Dom::create_div()
                             .with_css("flex-grow: 1; min-width: 0px; font-size: 13px;")
                             .with_child(text(label(s.action))),
@@ -1381,7 +1330,7 @@ fn about_section(k: &Kit, kit_ref: &RefAny) -> Dom {
             .with_child(text(k.about.name)),
         note(&l10n::app_word(k.about.name, "about-summary", k.about.summary)),
     ];
-    for (label, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits) {
+    for (label, value) in about_rows(&k.about, &k.data_root) {
         children.push(row(
             &label,
             Dom::create_div()
@@ -1437,7 +1386,7 @@ fn about_modal(k: &Kit, kit_ref: &RefAny) -> Dom {
         .with_description(l10n::app_word(k.about.name, "about-summary", k.about.summary))
         .with_copyright(format!("{} - {}", k.about.name, k.about.license))
         .with_on_event(kit_ref.clone(), on_about_event);
-    for (name, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits) {
+    for (name, value) in about_rows(&k.about, &k.data_root) {
         dialog = dialog.with_credit(t_label(&name), value);
     }
     Modal::create(dialog.dom())
@@ -1740,31 +1689,19 @@ const SHORTCUTS_CATEGORY: &str = "Shortcuts";
 /// names in the window's language (`Ctrl` is `Strg` in German).
 #[must_use]
 pub fn shown_keys(keys: &str, mac: bool) -> String {
-    display_keys_with(keys, mac, &key_name)
-}
-
-/// The keys of a shortcut as words in the window's language (`Cmd+Shift+S`, `Strg+Umschalt+S`):
-/// for a sentence, a tooltip and the name a screen reader reads, where the Mac's symbols of
-/// [`shown_keys`] are no words (and no face an app bundles draws them).
-#[must_use]
-pub fn spoken_keys(keys: &str, mac: bool) -> String {
-    spoken_keys_with(keys, mac, &key_name)
-}
-
-/// The name of a key in the window's language (`Ctrl` is `Strg` in German); a part with no name
-/// is itself.
-fn key_name(part: &str) -> String {
-    let key = format!("kit-key-{}", part.to_ascii_lowercase());
-    if part.len() > 1 && l10n::is_key(&key) {
-        let shown = l10n::t(&key);
-        if shown == key {
-            part.to_string()
+    display_keys_with(keys, mac, &|part: &str| {
+        let key = format!("kit-key-{}", part.to_ascii_lowercase());
+        if part.len() > 1 && l10n::is_key(&key) {
+            let shown = l10n::t(&key);
+            if shown == key {
+                part.to_string()
+            } else {
+                shown
+            }
         } else {
-            shown
+            part.to_string()
         }
-    } else {
-        part.to_string()
-    }
+    })
 }
 
 extern "C" fn on_category(mut data: RefAny, _info: CallbackInfo) -> Update {
@@ -1816,7 +1753,7 @@ extern "C" fn on_page_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     let routed = {
         let mut kit = kit_ref.clone();
-        kit.downcast_ref::<Kit>().is_none_or(|k| k.keys_routed || !k.settings_open)
+        kit.downcast_ref::<Kit>().map_or(true, |k| k.keys_routed || !k.settings_open)
     };
     let escape_key = info
         .get_current_keyboard_state()

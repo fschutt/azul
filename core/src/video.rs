@@ -76,40 +76,6 @@ impl VideoConfig {
             ..Self::default()
         }
     }
-
-    /// A default config playing the video file at `path`.
-    #[must_use]
-    pub fn from_file(path: AzString) -> Self {
-        Self::new(VideoSource::File(path))
-    }
-
-    /// Whether the video starts playing as soon as its first frame is decoded.
-    #[must_use]
-    pub const fn with_autoplay(mut self, autoplay: bool) -> Self {
-        self.autoplay = autoplay;
-        self
-    }
-
-    /// Whether the video restarts when the stream ends.
-    #[must_use]
-    pub const fn with_looping(mut self, looping: bool) -> Self {
-        self.looping = looping;
-        self
-    }
-
-    /// Whether playback is held on the current frame.
-    #[must_use]
-    pub const fn with_paused(mut self, paused: bool) -> Self {
-        self.paused = paused;
-        self
-    }
-
-    /// The seek position in seconds.
-    #[must_use]
-    pub const fn with_timestamp(mut self, timestamp: f32) -> Self {
-        self.timestamp = timestamp;
-        self
-    }
 }
 
 /// Where a video's pipeline stands, as the widget's `on_status` hook reports

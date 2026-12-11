@@ -1010,12 +1010,10 @@ fn side_event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: 
             }
         }
         SidebarEventKind::QuickAction => crate::ui_quick::run(info, app, s, event.tag),
-        // The rows carry no pie or collaboration icon; a right click is answered apart. The
-        // quick tools stay in the rail, so no group of a tools zone folds.
+        // The rows carry no pie or collaboration icon; a right click is answered apart.
         SidebarEventKind::RowStatusClicked
         | SidebarEventKind::RowCollabToggled
-        | SidebarEventKind::RowMenuRequested
-        | SidebarEventKind::ToolGroupToggled => {}
+        | SidebarEventKind::RowMenuRequested => {}
     }
 }
 
@@ -1169,7 +1167,7 @@ mod tests {
 
     /// The rows' labels as the list shows them, in English.
     fn labels(rows: &[Row]) -> Vec<String> {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         rows.iter().map(|r| t_label(&r.label)).collect()
     }
 

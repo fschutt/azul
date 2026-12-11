@@ -7,9 +7,8 @@
 //! shortcuts, formats, the check boxes - and hands every new state to
 //! [`on_editor_change`]: the app keeps it (`AppState::editor`) and copies
 //! the document into the open note (autosave, search, the list's preview).
-//! The ribbon (`ui_ribbon.rs`) runs the editor's commands on that state
-//! ([`run`]) and the rail's quick access ([`run_quick`], azul-appkit's flow
-//! editor); Undo / Redo are the editor's ONE history.
+//! The formatting toolbar (`ui.rs`) runs the editor's commands on that
+//! state ([`run`]); Undo / Redo are the editor's ONE history.
 
 use azul::{
     callbacks::{
@@ -22,8 +21,6 @@ use azul::{
     vec::RichTextSpanVec,
     widgets::{RichTextCommand, RichTextDoc, RichTextEditor, RichTextEditorState, RichTextSpan},
 };
-
-use azul_appkit::flow;
 
 use crate::{ids, model::Note, AppState};
 
@@ -129,20 +126,7 @@ pub fn sync(s: &mut AppState, info: &mut CallbackInfo) -> bool {
     true
 }
 
-/// Runs a button of the flow editor's quick access (the rail) on the open
-/// page: what was typed and not reported yet is folded in first, the commands
-/// run, the focus goes back to the text. Returns whether the page changed.
-pub fn run_quick(s: &mut AppState, info: &mut CallbackInfo, quick: flow::Quick) -> bool {
-    let _ = sync(s, info);
-    let commands = flow::quick_commands(quick, &s.editor);
-    let changed = flow::run(&mut s.editor, info, commands);
-    if changed {
-        adopt_doc(s);
-    }
-    changed
-}
-
-/// Runs an editor command (the ribbon, a shortcut of the window) on the
+/// Runs an editor command (the toolbar, a shortcut of the window) on the
 /// open note.
 pub fn run(s: &mut AppState, info: &mut CallbackInfo, command: RichTextCommand) -> Update {
     let before = s.editor.revision;

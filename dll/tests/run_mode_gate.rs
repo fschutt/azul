@@ -357,60 +357,15 @@ fn features_asked(command: &str) -> Vec<String> {
     out
 }
 
-/// The profile a command asks for: `--profile x` or `--profile=x`.
-fn profile_asked(command: &str) -> Option<&str> {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    for (at, word) in words.iter().enumerate() {
-        if let Some(rest) = word.strip_prefix("--profile=") {
-            return Some(rest);
-        }
-        if *word == "--profile" {
-            return words.get(at + 1).copied();
-        }
-    }
-    None
-}
-
-/// The profiles whose output ships: `prod-release`, the `pyext` extension, and the
-/// rust9x release build. `pyext-e2e` is a test artifact and is not one of them.
-fn is_shipping_profile(command: &str) -> bool {
-    matches!(profile_asked(command), Some("prod-release" | "pyext"))
-        || command.contains("rust9x")
-}
-
-/// The features of the mobile libraries: the `MOBILE_FEATURES` of the workflow's `build_mobile` job.
-fn mobile_features() -> Vec<String> {
-    let workflow = repo_file(".github/workflows/rust.yml");
-    let line = workflow
-        .lines()
-        .find(|l| l.trim_start().starts_with("MOBILE_FEATURES:"))
-        .expect("the workflow names MOBILE_FEATURES");
-    line.split_once(':')
-        .expect("a key and a value")
-        .1
-        .trim()
-        .trim_matches('"')
-        .split(',')
-        .map(|f| f.trim().to_string())
-        .collect()
-}
-
 /// What is wrong with a shipping command of azul-dll: it must switch `dist` (or an extension that
-/// is built on it) on and no door. The mobile libraries are the one other kind: the lean set
-/// `--no-default-features --features "$MOBILE_FEATURES,..."`, which has no `dist` and must have no door.
+/// is built on it) on and no door.
 fn shipping_fault(command: &str, table: &BTreeMap<String, Vec<String>>) -> Option<String> {
-    let mut asked = features_asked(command);
-    let lean = command.contains("--no-default-features")
-        && asked.iter().any(|f| f == "$MOBILE_FEATURES");
-    if lean {
-        asked.retain(|f| f != "$MOBILE_FEATURES");
-        asked.extend(mobile_features());
-    }
+    let asked = features_asked(command);
     let mut on = BTreeSet::new();
     for feature in &asked {
         on.extend(closure(table, feature).0);
     }
-    if !lean && !on.contains("dist") {
+    if !on.contains("dist") {
         return Some(format!("builds without `dist`: {command}"));
     }
     DOORS
@@ -439,8 +394,8 @@ fn the_recipes_that_ship_libazul_build_dist_and_never_build_dll() {
     let mut seen = 0;
     for command in commands(&repo_file(".github/workflows/rust.yml")) {
         let shipping = command.contains("azul-dll")
-            && (command.contains("build") || command.contains(" rustc "))
-            && is_shipping_profile(&command);
+            && command.contains("build")
+            && (command.contains("prod-release") || command.contains("rust9x"));
         if !shipping
             || DEBUG_ARTIFACTS
                 .iter()
@@ -489,25 +444,7 @@ fn the_recipe_scanner_sees_build_dll_a_door_by_name_and_a_missing_dist() {
     ));
     assert!(!ok(
         r#"cargo build --profile prod-release -p azul-dll --features="build-dll""#
-    ));    // `cargo rustc` and `cross rustc` build the shipped libraries too, a crate type at a time.
-    assert!(ok(
-        r#"cargo rustc --profile prod-release -p azul-dll --features="dist" --lib --crate-type staticlib"#
     ));
-    assert!(!ok(
-        r#"cargo rustc --profile prod-release -p azul-dll --features="build-dll" --lib --crate-type staticlib"#
-    ));
-    // The mobile libraries: the lean set passes, the lean set with a door does not, and a build that
-    // names `$MOBILE_FEATURES` without `--no-default-features` carries the defaults and is not lean.
-    assert!(ok(
-        r#"cargo build --profile prod-release --target aarch64-apple-ios -p azul-dll --no-default-features --features "$MOBILE_FEATURES""#
-    ));
-    assert!(!ok(
-        r#"cargo build --profile prod-release --target aarch64-apple-ios -p azul-dll --no-default-features --features "$MOBILE_FEATURES,debug-server""#
-    ));
-    assert!(!ok(
-        r#"cargo build --profile prod-release --target aarch64-apple-ios -p azul-dll --features "$MOBILE_FEATURES""#
-    ));
-
     assert!(!ok(
         "cargo build --release -p azul-dll --features dist,debug-server"
     ));
@@ -523,27 +460,6 @@ fn the_recipe_scanner_sees_build_dll_a_door_by_name_and_a_missing_dist() {
         features_asked(r#"x --features "a,b" --features=c"#),
         vec!["a", "b", "c"]
     );
-}
-
-/// The shipping-profile scan reads the profile word, not a substring: the shipped
-/// `pyext` extension is a shipping recipe, the `pyext-e2e` test artifact is not.
-#[test]
-fn the_shipping_profile_is_the_profile_word_not_a_substring() {
-    assert!(is_shipping_profile(
-        r#"cargo build --profile pyext -p azul-dll --lib --features="python-extension" --target-dir target/pyext"#
-    ));
-    assert!(is_shipping_profile(
-        r#"cargo build --profile=prod-release -p azul-dll --features="dist""#
-    ));
-    assert!(!is_shipping_profile(
-        r#"cargo build --profile pyext-e2e -p azul-dll --lib --features python-extension,debug-server --target-dir target/pyext-e2e"#
-    ));
-    assert!(!is_shipping_profile(
-        r#"cargo build --release -p azul-dll --features build-dll,debug-server"#
-    ));
-    assert!(is_shipping_profile(
-        r#"cargo +rust9x build --release --target i686-rust9x-windows-msvc -p azul-dll"#
-    ));
 }
 
 // HTTP client is an explicit part of the gate, not a side effect of updater.

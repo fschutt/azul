@@ -26,32 +26,3 @@ fn the_default_name_is_still_there_without_one_from_the_app() {
     assert_eq!(info.role, AccessibilityRole::Text);
     assert_eq!(info.accessibility_name.as_ref().map(|name| name.as_str()), Some("Text"));
 }
-
-fn islands<'a>(dom: &'a Dom, out: &mut Vec<&'a Dom>) {
-    if dom.root.has_class(rich_html::ISLAND_CLASS) {
-        out.push(dom);
-    }
-    for child in dom.children.as_ref() {
-        islands(child, out);
-    }
-}
-
-#[test]
-fn a_check_box_is_a_check_button_that_says_whether_it_is_ticked() {
-    let check = |checked| RichBlockKind::Check(RichCheck { indent: 0, checked });
-    let doc = RichTextDoc::from_blocks(vec![
-        RichBlock::text(check(true), "Bread"),
-        RichBlock::text(check(false), "Milk"),
-    ]);
-    let pages = RichTextEditor::create(RichTextEditorState::create(doc)).page_doms(azul_css::corety::U32Vec::from_vec(vec![0]), 0, 1);
-    let mut boxes = Vec::new();
-    islands(&pages.as_slice()[0], &mut boxes);
-    assert_eq!(boxes.len(), 2, "one box per check item");
-    let states = |dom: &Dom| {
-        let info = dom.root.get_accessibility_info().expect("the box declares its accessibility info");
-        assert_eq!(info.role, AccessibilityRole::CheckButton, "a screen reader says check box, not an unknown kind of thing");
-        info.states.as_ref().to_vec()
-    };
-    assert_eq!(states(boxes[0]), vec![AccessibilityState::CheckedTrue]);
-    assert_eq!(states(boxes[1]), vec![AccessibilityState::CheckedFalse]);
-}

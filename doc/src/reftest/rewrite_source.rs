@@ -414,7 +414,7 @@ of a finding. List only what is worth a stronger reviewer's time. If there is
 nothing, the file holds the single line `- none`. Write no headings or summary
 into it.{context_hint}{crate_note}
 
-Newer std APIs for `idiom` (stable on the repository's Rust 1.100):
+Newer std APIs for `idiom` (stable on the repository's Rust 1.91):
 - `opt.map_or(false, f)` -> `is_some_and(f)`; `map_or(true, f)` -> `is_none_or(f)`;
   `matches!(r, Ok(x) if ..)` -> `r.is_ok_and(..)`.
 - `if c {{ Some(v) }} else {{ None }}` -> `c.then_some(v)`; a `match` that only

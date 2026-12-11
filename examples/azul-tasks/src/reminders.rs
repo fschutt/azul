@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn the_banner_names_the_tasks() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(banner_text(&["Pay rent"]), "Reminder: Pay rent");
         assert_eq!(banner_text(&["Pay rent", "Call Kai"]), "2 reminders: Pay rent, Call Kai");
         assert_eq!(

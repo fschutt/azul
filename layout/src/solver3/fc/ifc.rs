@@ -1076,7 +1076,8 @@ pub(super) fn layout_ifc<T: ParsedFontTrait>(
                             .styled_nodes
                             .as_container()
                             .get(dom_id)
-                            .map_or_default(|node| node.styled_node_state);
+                            .map(|node| node.styled_node_state)
+                            .unwrap_or_default();
                         crate::solver3::getters::rare_text_inputs_hash(
                             ctx.styled_dom,
                             dom_id,

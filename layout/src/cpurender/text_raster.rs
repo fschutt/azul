@@ -298,8 +298,7 @@ mod set {
                 request
             },
         };
-        // The request has no optical size, so there is none to quantize.
-        resolve_chain_on_miss(&key, fc, &crate::settings::TextSettings::default())
+        resolve_chain_on_miss(&key, fc)
     }
 
     /// The face `chain` draws `ch` in: the first of its faces that has it,
@@ -531,12 +530,12 @@ mod set {
                         });
                         continue;
                     }
-                    let (levels, visual) = bidi.visual_runs(info, range);
+                    let (levels, visual) = bidi.visual_runs(info, range.clone());
                     let mut runs = Vec::with_capacity(visual.len());
                     let mut width = 0.0_f32;
                     for run in visual {
                         let run_rtl = levels.get(run.start).is_some_and(Level::is_rtl);
-                        let glyphs = shape(parsed, &paragraph[run], run_rtl, shaping)?;
+                        let glyphs = shape(parsed, &paragraph[run.clone()], run_rtl, shaping)?;
                         width += advance(&glyphs);
                         runs.push(SetRun {
                             glyphs,
@@ -964,7 +963,7 @@ pub use set::{rasterize_text_at, with_system_fonts};
 #[must_use]
 pub fn unpremultiply_rgba(premultiplied: &[u8]) -> Vec<u8> {
     let mut out = premultiplied.to_vec();
-    for px in out.as_chunks_mut::<4>().0 {
+    for px in out.chunks_exact_mut(4) {
         let a = u32::from(px[3]);
         if a == 0 {
             px.copy_from_slice(&[0, 0, 0, 0]);

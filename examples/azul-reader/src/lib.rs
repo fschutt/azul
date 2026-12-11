@@ -66,6 +66,7 @@ use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec, LanguagePref},
     phone::phone_window,
+    l10n::begin_layout,
     share,
     shortcuts::Shortcut,
     ui as kit,
@@ -152,13 +153,13 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = l10n::register(&mut config);
+    l10n::register(&mut config);
     e2e_ops::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let (data_root, settings) = {
         let mut k = kit_ref.clone();
         let found = k.downcast_ref::<kit::Kit>().map(|k| {
@@ -188,6 +189,7 @@ pub fn start() {
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for every word this pass says.
+    begin_layout(&info);
     // Reading the mode and the theme makes a switch of either rebuild the window.
     let mode = info.get_mode();
     let theme = info.get_theme();

@@ -2,9 +2,8 @@
 //! azul-apps/planning/core/password-manager.md).
 //!
 //! The model is plain Rust, tested without a window:
-//! - the vault file is `azpasswordcore` (the crate `azul-password-core`, no libazul): ONE file that
-//!   holds ONE SQLite database, encrypted at rest; Argon2id and, per device, a key in the system
-//!   keychain each wrap the data key; [`crypto`] re-exports its keys;
+//! - [`crypto`]: the vault file - Argon2id derives the password key that seals a random vault
+//!   key, XChaCha20-Poly1305 seals the vault's JSON with it;
 //! - [`vault`]: the items (logins, cards, notes, identities, SSH keys), search, scopes, sections;
 //! - [`totp`]: one-time codes (RFC 4226 / 6238), otpauth URLs, base32;
 //! - [`import`]: CSV from browsers and password managers, Bitwarden JSON;
@@ -34,8 +33,6 @@ pub mod lock;
 pub mod sample;
 pub mod session;
 pub mod store;
-#[cfg(test)]
-mod store_tests;
 pub mod totp;
 pub mod ui;
 pub mod ui_item;
@@ -61,16 +58,15 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref).with_app_id("org.azul.AzPasswordManager");
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     // The device unlock is an action (the vault's key goes into the keyring or leaves it), not
     // a choice: Cancel on the settings page leaves its `device_unlock.<vault>` values alone.
     kit::keep_on_cancel(&kit_ref, &crate::app::device_unlock_key(""));
-    kit::keep_on_cancel(&kit_ref, &crate::app::device_slot_key(""));
     let (data_root, settings) = {
         let mut k = kit_ref.clone();
         let found = k.downcast_ref::<kit::Kit>().map(|k| {
@@ -111,7 +107,6 @@ pub fn start() {
         lock_pending: false,
         asking_close: false,
         keyring_waiting: None,
-        pending_device: None,
         biometric_for: None,
         timer_started: false,
         shown_tick: 0,

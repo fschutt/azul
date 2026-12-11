@@ -1,0 +1,137 @@
+{
+  "_source_hash": "7cde971dc5e79577",
+  "_source": "[resize/settle] window starts at 800x600 with a horizontally scrollable strip of 40 cells and is resized to 800x600 (resize to the exact same size), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_same_size_settles_scroll_strip_7cde971d",
+  "description": "Window starts at 800x600 with a horizontally scrollable strip of 40 cells and is resized to the exact same size; the resize costs at least one layout pass and one DOM regeneration, damage is zero within 6 frames and stays zero 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell\">1</div><div class=\"cell\">2</div><div class=\"cell\">3</div><div class=\"cell\">4</div><div class=\"cell\">5</div>",
+        "    <div class=\"cell\">6</div><div class=\"cell\">7</div><div class=\"cell\">8</div><div class=\"cell\">9</div><div class=\"cell\">10</div>",
+        "    <div class=\"cell\">11</div><div class=\"cell\">12</div><div class=\"cell\">13</div><div class=\"cell\">14</div><div class=\"cell\">15</div>",
+        "    <div class=\"cell\">16</div><div class=\"cell\">17</div><div class=\"cell\">18</div><div class=\"cell\">19</div><div class=\"cell\">20</div>",
+        "    <div class=\"cell\">21</div><div class=\"cell\">22</div><div class=\"cell\">23</div><div class=\"cell\">24</div><div class=\"cell\">25</div>",
+        "    <div class=\"cell\">26</div><div class=\"cell\">27</div><div class=\"cell\">28</div><div class=\"cell\">29</div><div class=\"cell\">30</div>",
+        "    <div class=\"cell\">31</div><div class=\"cell\">32</div><div class=\"cell\">33</div><div class=\"cell\">34</div><div class=\"cell\">35</div>",
+        "    <div class=\"cell\">36</div><div class=\"cell\">37</div><div class=\"cell\">38</div><div class=\"cell\">39</div><div class=\"cell\">40</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 800px; height: 600px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 800px; height: 100px; overflow-x: auto; overflow-y: hidden; background: #eeeeee; }",
+        ".cell { width: 80px; height: 80px; flex-shrink: 0; background: blue; margin: 4px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    }
+  ]
+}

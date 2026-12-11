@@ -305,7 +305,7 @@ pub fn pixels_differing(test: &str, reference: &str) -> u64 {
 pub fn count_colour(pixmap: &azul_layout::cpurender::AzulPixmap, rgb: (u8, u8, u8)) -> usize {
     pixmap
         .data()
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .filter(|p| {
             p[0].abs_diff(rgb.0) < 8 && p[1].abs_diff(rgb.1) < 8 && p[2].abs_diff(rgb.2) < 8
         })

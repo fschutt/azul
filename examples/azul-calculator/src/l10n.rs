@@ -24,10 +24,8 @@ pub(crate) fn sources() -> Vec<(String, String)> {
 }
 
 /// Gives the engine AzCalculator's resources (where the app config is built).
-/// The guard returned says the words of the start; `start()` holds it.
-#[must_use]
-pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
-    l10n::register(config, &RESOURCES)
+pub(crate) fn register(config: &mut AppConfig) {
+    l10n::register(config, &RESOURCES);
 }
 
 /// AzCalculator's word for a thing it names in English (a unit, a category of units): the
@@ -38,9 +36,9 @@ pub(crate) fn word(what: &str, name: &str) -> String {
     l10n::named(crate::ui::ABOUT.name, what, name)
 }
 
-/// The words of AzCalculator in English on this thread until the guard drops (a test of words the window says).
+/// The words of AzCalculator in English on this thread (a test of words the window says).
 #[cfg(test)]
-#[must_use]
-pub(crate) fn in_english() -> l10n::FluentWordsGuard {
-    l10n::keep(&sources())
+pub(crate) fn in_english() {
+    l10n::keep(&sources());
+    l10n::set_locale("en-US");
 }

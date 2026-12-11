@@ -4,7 +4,7 @@
 name = "azlin-links"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin links: the server side of links: options, bounds, resolving, counters and credentials"
@@ -13,5 +13,6 @@ publish = false
 [dependencies]
 azlin-seams = { path = "../azlin-seams" }
 azlin-policy = { path = "../azlin-policy" }
+blake3 = "1.8"
 subtle = "2"
 thiserror = "2"

@@ -845,7 +845,7 @@ fn pick_request(
             .map(|p| p.as_str().to_string()),
         filters: filter
             .as_option()
-            .map_or_default(|f| {
+            .map(|f| {
                 vec![(
                     f.document_descriptor.as_str().to_string(),
                     f.document_types
@@ -854,7 +854,8 @@ fn pick_request(
                         .map(|t| t.as_str().to_string())
                         .collect(),
                 )]
-            }),
+            })
+            .unwrap_or_default(),
     }
 }
 

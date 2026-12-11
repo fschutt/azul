@@ -1,0 +1,72 @@
+{
+  "_source_hash": "80ffc05cdccec40d",
+  "_source": "[op/bounded] drive the add_timer debug op against a mounted DOM, assert the op costs a bounded number of relayout iterations and never trips the MAX_EVENT_RECURSION_DEPTH cap",
+  "name": "add_timer_op_bounded_relayouts_text_label_80ffc05c",
+  "description": "Drive the add_timer debug op against a mounted DOM and assert it costs a bounded number of relayout iterations without tripping the event recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"label\">tick</div>"
+      ],
+      "css": [
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 200px; height: 30px; background: #cccccc; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "tick"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 1,
+      "interval_ms": 100,
+      "node_id": 3,
+      "text": "ticked"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "ticked"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 3
+    }
+  ]
+}

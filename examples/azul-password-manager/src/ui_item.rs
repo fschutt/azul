@@ -478,7 +478,7 @@ pub extern "C" fn on_edit(mut data: RefAny, mut info: CallbackInfo) -> Update {
         }
         if let Some(item) = session.selected_item() {
             let form = Form::edit(item);
-            session.reading = Reading::Edit(Box::new(form));
+            session.reading = Reading::Edit(form);
         }
     })
 }
@@ -905,7 +905,7 @@ fn with_form(
         if let Some(session) = s.session.as_mut() {
             let options = session.generator.clone();
             if let Reading::Edit(form) = &mut session.reading {
-                f(form.as_mut(), &options);
+                f(form, &options);
             }
         }
     })

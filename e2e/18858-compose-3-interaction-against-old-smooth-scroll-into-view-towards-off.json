@@ -1,0 +1,260 @@
+{
+  "_source_hash": "de7d8baaef38153b",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then start a smooth scroll_into_view towards an off-screen node, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_swap_rehover_smooth_scroll_patches_only_tabbed_panel_de7d8baa",
+  "description": "Hover an item, replace the tab's whole subtree, hover an item of the replacing subtree, then smooth scroll_into_view an off-screen node, asserting every repaint along the way is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab active\" id=\"tab-a\"></div>",
+        "  <div class=\"tab\" id=\"tab-b\"></div>",
+        "</div>",
+        "<div id=\"panel\">",
+        "  <div class=\"page\" id=\"page-a\">",
+        "    <div class=\"item\" id=\"a-item-1\"></div>",
+        "    <div class=\"item\" id=\"a-item-2\"></div>",
+        "    <div class=\"item\" id=\"a-item-3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 200px; height: 30px; }",
+        ".tab { width: 100px; height: 30px; background: gray; }",
+        ".tab.active { background: navy; }",
+        "#panel { width: 200px; height: 120px; overflow: auto; background: white; }",
+        ".page { width: 180px; }",
+        ".item { width: 180px; height: 60px; background: teal; flex-shrink: 0; }",
+        ".item:hover { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p1_before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#a-item-1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p1_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p2_before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab-a",
+      "classes": [
+        "tab"
+      ],
+      "id": "tab-a"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tab-b",
+      "classes": [
+        "tab",
+        "active"
+      ],
+      "id": "tab-b"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#page-a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "classes": [
+        "page"
+      ],
+      "id": "page-b"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#page-b",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "item-1"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#page-b",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "item-2"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#page-b",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "item-3"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#page-b",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "item-4"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#page-b",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "item-5"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#page-b",
+      "node_type": "div",
+      "classes": [
+        "item"
+      ],
+      "id": "item-6"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".item",
+      "expected": 6
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p2_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_move",
+      "x": 350,
+      "y": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p3_before"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#item-1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p3_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "p4_before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#item-6",
+      "block": "end",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100,
+      "repeat": 8,
+      "frame_each": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "p4_before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

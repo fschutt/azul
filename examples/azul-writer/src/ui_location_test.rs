@@ -1,4 +1,4 @@
-//! The blocks of the first tabs: the location of File, and the band of Home: the title and the search bar.
+//! The File tab's location: the document's title, "Documents" over it.
 
 use std::path::PathBuf;
 
@@ -35,16 +35,13 @@ fn the_location_is_the_title_of_the_shown_document() {
 }
 
 #[test]
-fn the_band_names_the_document_and_says_no_count_of_pages_and_words() {
-    let _words = crate::l10n::in_english();
+fn the_block_shows_the_title_big_and_documents_as_its_parent() {
+    crate::l10n::in_english();
     let mut st = state();
-    st.open.push(DocumentModel::from_markdown("a".to_string(), "# Quarterly report\n\nSome words here.\n"));
-    let dom = band(&RefAny::new(()), &st, true, 400.0);
+    st.open.push(DocumentModel::from_markdown("a".to_string(), "# Quarterly report\n"));
+    let dom = location(&RefAny::new(()), &st);
     let mut all = Vec::new();
     texts(&dom, &mut all);
-    assert!(all.iter().any(|t| t == "Quarterly report"), "the title, big: {all:?}");
-    assert!(
-        !all.iter().any(|t| t.contains("Page 1 of") || t.contains("words")),
-        "no line of pages and words over the title: {all:?}"
-    );
+    assert!(all.iter().any(|t| t == "Quarterly report"), "{all:?}");
+    assert!(all.iter().any(|t| t == "Documents"), "{all:?}");
 }

@@ -3315,7 +3315,7 @@ impl CpuHitTester {
             }
         }
         // Reverse paint order: the box painted last is on top.
-        hits.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        hits.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         hits
     }
 

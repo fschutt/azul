@@ -158,11 +158,6 @@ macro_rules! impl_vec {
                 matches!(self.destructor, $destructor_name::DefaultRust)
             }
 
-            #[inline]
-            const fn has_static_buffer(&self) -> bool {
-                matches!(self.destructor, $destructor_name::NoDestructor)
-            }
-
             /// Records that the buffer is now heap memory we own. Must be called after
             /// any allocation that replaces a borrowed (`NoDestructor`/`External`)
             /// buffer, or `clone_self`/`Drop` keep believing it is borrowed.
@@ -507,7 +502,7 @@ macro_rules! impl_vec_mut {
 
         impl AsMut<[$struct_type]> for $struct_name {
             fn as_mut(&mut self) -> &mut [$struct_type] {
-                unsafe { core::slice::from_raw_parts_mut(self.as_mut_ptr(), self.len) }
+                unsafe { core::slice::from_raw_parts_mut(self.ptr.cast_mut(), self.len) }
             }
         }
 
@@ -528,20 +523,7 @@ macro_rules! impl_vec_mut {
 
         impl $struct_name {
             #[inline]
-            fn make_mut_owned(&mut self) {
-                if self.has_static_buffer() {
-                    // A caller may already have checked spare capacity before taking the pointer.
-                    let mut owned = alloc::vec::Vec::with_capacity(self.cap);
-                    owned.extend_from_slice(self.as_slice());
-                    let flags = self.flags;
-                    *self = Self::from_vec(owned);
-                    self.flags = flags;
-                }
-            }
-
-            #[inline]
-            pub fn as_mut_ptr(&mut self) -> *mut $struct_type {
-                self.make_mut_owned();
+            pub const fn as_mut_ptr(&mut self) -> *mut $struct_type {
                 self.ptr.cast_mut()
             }
 
@@ -675,7 +657,7 @@ macro_rules! impl_vec_mut {
 
             #[inline]
             const fn alloc_guard(alloc_size: usize) -> Result<(), bool> {
-                if core::mem::size_of::<usize>() < 8 && alloc_size > isize::MAX as usize {
+                if core::mem::size_of::<usize>() < 8 && alloc_size > ::core::isize::MAX as usize {
                     Err(true)
                 } else {
                     Ok(())

@@ -156,7 +156,7 @@ fn c19_skeleton_declares_every_family_module() {
 }
 
 #[test]
-fn c19_the_fuzz_project_declares_a_target_for_every_target_file() {
+fn c19_the_fuzz_project_declares_the_seven_targets_of_the_family() {
     let manifest =
         fs::read_to_string(crate_root().join("fuzz/Cargo.toml")).expect("fuzz/Cargo.toml");
     let mut bins = Vec::new();
@@ -179,10 +179,7 @@ fn c19_the_fuzz_project_declares_a_target_for_every_target_file() {
     if let Some(done) = current.take() {
         bins.push(done);
     }
-    // The parsers of the family, in the manifest's order. A lane adds its `fuzz_targets/<name>.rs` and its `[[bin]]`
-    // entry together: cargo fuzz refuses the whole project when an entry names no file, and a file with no entry is
-    // a target CI never builds. The index_shard and prune_journal lanes have not landed, so both are absent.
-    let all = [
+    let want = [
         "chunk_open",
         "pack_header",
         "pack_trailer",
@@ -191,20 +188,8 @@ fn c19_the_fuzz_project_declares_a_target_for_every_target_file() {
         "index_shard",
         "prune_journal",
     ];
-    let targets = crate_root().join("fuzz/fuzz_targets");
-    for name in all {
-        assert_eq!(
-            bins.iter().any(|(n, _)| n.as_str() == name),
-            targets.join(format!("{name}.rs")).exists(),
-            "fuzz_targets/{name}.rs and its [[bin]] entry must come together"
-        );
-    }
-    let declared: Vec<&str> = bins.iter().map(|(n, _)| n.as_str()).collect();
-    let expected: Vec<&str> = all
-        .into_iter()
-        .filter(|name| targets.join(format!("{name}.rs")).exists())
-        .collect();
-    assert_eq!(declared, expected, "the declared targets keep the parser order");
+    let names: Vec<&str> = bins.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, want, "the seven pre-declared targets, in this order");
     for (name, path) in &bins {
         assert_eq!(path, &format!("fuzz_targets/{name}.rs"), "{name}");
     }

@@ -478,7 +478,9 @@ impl PendingCheckout {
     /// order asked again finds it ([`begin`]).
     #[must_use]
     pub fn posting(claim: &ClaimKey, tier: &str, token_url: &str, name: &str) -> PendingCheckout {
-        let id = format!("{POSTING_PREFIX}{}", crate::period::hex(&claim.name_digest()));
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(claim.public_base64().as_bytes());
+        let id = format!("{POSTING_PREFIX}{}", crate::period::hex(&digest[..8]));
         PendingCheckout::new(&id, claim, tier, token_url, name)
     }
 

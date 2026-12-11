@@ -2,7 +2,7 @@
   "_source_hash": "c70708d6432151ca",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "damage_buffer_matches_full_repaint_longpress_menu_wheel_momentum_c70708d6",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, wheel-scroll the container with momentum, let the scroll animation settle, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, wheel-scroll the container with momentum, let the scroll animation settle, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,

@@ -1,7 +1,7 @@
 //! Helpers the pack tests share: a seeded generator (SplitMix64, no `rand`), hex, the one-object-per-
 //! line vector files (written only under `UPDATE_VECTORS=1`, never when `CI` is set), the scale of the
 //! heavy tests, the entropy doubles, a way to make real chunk blobs, and the REFERENCES: an independent
-//! implementation of the AZP2 layout that calls only the roles of azul-crypto and hand-written CBOR
+//! implementation of the AZP2 layout that calls only `blake3`, `chacha20poly1305` and hand-written CBOR
 //! (not the crate's pack functions), so that the golden vectors and the builder are held to the plan's
 //! text and not to themselves, plus an incomplete-gamma routine for the chi-square tail of C12.
 //!
@@ -19,9 +19,8 @@ use azlin_content::{
     seal_chunk, ChunkId, CompressPolicy, KChunk, PackClass, PackLen, SealedChunk, StoredOnly,
 };
 use azlin_keys::{Entropy, EntropyError, Epoch, Secret, SeededEntropy, SpaceId};
-use azul_crypto::aead::{aead_seal_with_nonce, AeadAlg};
-use azul_crypto::hash::blake3_256;
-use azul_crypto::kdf::blake3_derive_key;
+use chacha20poly1305::aead::{AeadInPlace, KeyInit};
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 
 // ---------------------------------------------------------------------------------------------
 // Generators, hex, scale
@@ -388,34 +387,23 @@ pub fn ref_seal(p: &RefParams, chunk_count: u32, body: &[u8], plain: &[u8]) -> R
     header[16..20].copy_from_slice(&(body.len() as u32).to_le_bytes());
     header[20..24].copy_from_slice(&(p.pad_len as u32).to_le_bytes());
 
-    let padding_key = blake3_derive_key("azlin 2026-11 pack padding key v1", &p.k_seal);
+    let padding_key = blake3::derive_key("azlin 2026-11 pack padding key v1", &p.k_seal);
     let mut padding = vec![0u8; p.pad_len];
     if !padding.is_empty() {
-        // The keystream: the ciphertext of zero bytes, the tag after it dropped.
-        let sealed = aead_seal_with_nonce(
-            AeadAlg::XChaCha20Poly1305,
-            padding_key.as_slice(),
-            &p.nonce,
-            b"",
-            &padding,
-        )
-        .expect("pads");
-        padding.copy_from_slice(&sealed[..p.pad_len]);
+        XChaCha20Poly1305::new(Key::from_slice(&padding_key))
+            .encrypt_in_place_detached(XNonce::from_slice(&p.nonce), b"", &mut padding)
+            .expect("pads");
     }
 
-    let trailer_key = blake3_derive_key("azlin 2026-11 pack trailer key v1", &p.k_seal);
+    let trailer_key = blake3::derive_key("azlin 2026-11 pack trailer key v1", &p.k_seal);
     let aad = [b"AZP2".as_slice(), p.space.as_slice(), header.as_slice()].concat();
-    // `ciphertext || tag`, the order of a trailer after its nonce.
-    let sealed = aead_seal_with_nonce(
-        AeadAlg::XChaCha20Poly1305,
-        trailer_key.as_slice(),
-        &p.nonce,
-        &aad,
-        plain,
-    )
-    .expect("seals");
+    let mut ciphertext = plain.to_vec();
+    let tag = XChaCha20Poly1305::new(Key::from_slice(&trailer_key))
+        .encrypt_in_place_detached(XNonce::from_slice(&p.nonce), &aad, &mut ciphertext)
+        .expect("seals");
     let mut trailer = p.nonce.to_vec();
-    trailer.extend_from_slice(&sealed);
+    trailer.extend_from_slice(&ciphertext);
+    trailer.extend_from_slice(&tag);
 
     let mut bytes = header.to_vec();
     bytes.extend_from_slice(body);
@@ -434,7 +422,7 @@ pub fn ref_seal(p: &RefParams, chunk_count: u32, body: &[u8], plain: &[u8]) -> R
 /// The pack of `chunks`, as the plan and the brief say it is made.
 pub fn ref_pack(p: &RefParams, chunks: &[RefChunk]) -> RefPack {
     let body: Vec<u8> = chunks.iter().flat_map(|c| c.blob.iter().copied()).collect();
-    let plain = ref_plain(&ref_lines(chunks), &blake3_256(&body));
+    let plain = ref_plain(&ref_lines(chunks), blake3::hash(&body).as_bytes());
     ref_seal(p, chunks.len() as u32, &body, &plain)
 }
 

@@ -2140,13 +2140,6 @@ fn detect_language_linux(env: &PlatformEnv) -> AzString {
     AzString::from_const_str("en-US")
 }
 
-/// The user's language as the environment names it, before an app exists: what `AppConfig::create`
-/// puts in `system_style.language` (`App::create` discovers the whole style later, resolved
-/// against the app's languages, from the same variables).
-pub(crate) fn language_at_start(env: &PlatformEnv) -> azul_css::system::SystemLanguage {
-    azul_css::system::SystemLanguage::resolve(detect_language_linux(env).as_str(), &[])
-}
-
 // ── App-specific stylesheet loading ─────────────────────────────────────
 
 // ── Font parsing helper ─────────────────────────────────────────────────

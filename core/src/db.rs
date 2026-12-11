@@ -105,7 +105,11 @@ impl DbRows {
     #[must_use]
     pub fn num_rows(&self) -> usize {
         let cols = self.num_columns();
-        self.values.as_ref().len().checked_div(cols).unwrap_or(0)
+        if cols == 0 {
+            0
+        } else {
+            self.values.as_ref().len() / cols
+        }
     }
     /// The cell at `(row, col)`, or `None` if out of range.
     ///

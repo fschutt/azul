@@ -752,7 +752,7 @@ fn a_test_build_takes_the_entrys_server_else_the_runs_and_only_an_azlin_drive_ha
     };
     assert_eq!(azlin_target_choice(true, &local, Some(LIVE)), None);
     assert_eq!(azlin_target_choice(false, &local, Some(LIVE)), None);
-    let honoured = azul_appkit_config::anchors::layers_honoured();
+    let honoured = azul_appkit::anchors::layers_honoured();
     assert_eq!(
         azlin_target(&azlin_entry(HOSTILE), Some(LIVE)),
         azlin_target_choice(honoured, &azlin_entry(HOSTILE), Some(LIVE))

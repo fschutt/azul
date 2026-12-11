@@ -165,9 +165,6 @@ impl FontChainKey {
 pub(crate) fn resolve_chain_on_miss(
     key: &FontChainKey,
     fc_cache: &FcFontCache,
-    // What the pre-pass resolves under (`FontManager::settings`): on a screen the optical sizes of
-    // the variable faces are quantized, and a miss must draw what a hit would.
-    settings: &crate::settings::TextSettings,
 ) -> rust_fontconfig::FontFallbackChain {
     let mut trace = Vec::new();
     let (italic, oblique) = key.style_matches();
@@ -180,12 +177,7 @@ pub(crate) fn resolve_chain_on_miss(
         &mut trace,
     );
     // Same instance selection as the pre-pass, so a miss draws what a hit would.
-    crate::solver3::getters::select_variable_instances(
-        &mut chain,
-        &key.request,
-        fc_cache,
-        settings,
-    );
+    crate::solver3::getters::select_variable_instances(&mut chain, &key.request, fc_cache);
     chain
 }
 
@@ -195,7 +187,7 @@ pub(crate) fn resolve_chain_on_miss(
 /// anything, so asking a fallback font for them would pull in a face for
 /// nothing — and for the ZWJ inside an emoji family it would pull in the
 /// wrong one.
-pub(crate) const fn needs_own_glyph(ch: char) -> bool {
+pub(crate) fn needs_own_glyph(ch: char) -> bool {
     let cp = ch as u32;
     !(ch.is_whitespace()
         || ch.is_control()
@@ -289,6 +281,7 @@ pub fn missing_coverage_faces<T: ParsedFontTrait>(
     content: &[InlineContent],
     chain_for: &mut dyn FnMut(&FontChainKey) -> Option<rust_fontconfig::FontFallbackChain>,
     fc_cache: &FcFontCache,
+    registry: Option<&rust_fontconfig::registry::FcFontRegistry>,
     loaded: &LoadedFonts<T>,
     gate: Option<&dyn SystemFontsGate>,
 ) -> Vec<(FontChainKey, Vec<rust_fontconfig::FontMatch>)> {
@@ -347,6 +340,7 @@ pub fn missing_coverage_faces<T: ParsedFontTrait>(
             &chains[&key],
             uncovered,
             fc_cache,
+            registry,
             &glyph_check,
         );
         if !added.is_empty() {
@@ -361,9 +355,15 @@ pub fn missing_coverage_faces<T: ParsedFontTrait>(
 /// face is kept only if it covers a char no earlier face did, and a face the
 /// chain already holds is never returned twice.
 ///
-/// The lookup is the coverage-based resolver (`resolve_font_chain_with_scripts`) over the
-/// `FcFontCache`, with the scripts of the missing characters: it sees the faces the scan has parsed
-/// and the memory fonts (`register_named_font`).
+/// Two lookups, in order:
+///
+/// 1. the registry's cmap probe over the stack's OS expansion for the missing scripts
+///    (`request_fonts_fast` returns only faces that cover at least one of the requested chars — the
+///    same resolver the full layout uses; the script ranges are what make the expansion include
+///    "Noto Sans Arabic" and its kin, which the plain sans-serif list does not);
+/// 2. the coverage-based resolver (`resolve_font_chain_with_scripts`) over the `FcFontCache` for
+///    whatever is still uncovered — this is the lookup that sees memory fonts
+///    (`register_named_font`) and a registry-less cache.
 ///
 /// `glyph_check(id, ch)` reports the cmap truth for a LOADED face
 /// (`None` = not loaded, judge by the OS/2 ranges the match carries). Real
@@ -375,15 +375,15 @@ pub fn faces_covering(
     chain: &rust_fontconfig::FontFallbackChain,
     mut uncovered: BTreeSet<char>,
     fc_cache: &FcFontCache,
+    registry: Option<&rust_fontconfig::registry::FcFontRegistry>,
     glyph_check: &dyn Fn(FontId, char) -> Option<bool>,
 ) -> Vec<rust_fontconfig::FontMatch> {
     use rust_fontconfig::FontMatch;
 
     fn fm_covers(fm: &FontMatch, cp: u32) -> bool {
-        // A face's ranges are sorted and disjoint (the cache normalizes them, and so does the cmap read of a face in memory): a
-        // binary search, not a walk over the thousands of ranges of a face with a big cmap for each uncovered character and
-        // each face of the chain (the CJK faces of a machine with the Noto fonts have 10 000 to 20 000 of them).
-        rust_fontconfig::fallback::covers(&fm.unicode_ranges, cp)
+        fm.unicode_ranges
+            .iter()
+            .any(|r| cp >= r.start && cp <= r.end)
     }
 
     if uncovered.is_empty() {
@@ -414,22 +414,34 @@ pub fn faces_covering(
         added.push(fm.clone());
     };
 
+    if let Some(registry) = registry {
+        // The stack expanded for the MISSING scripts (the probe itself only
+        // expands for the default seven): the generic's families, the
+        // script candidates for `ranges` (fonts.conf aliases merged over the
+        // OS tables) and the config's last resort.
+        let stack = fc_cache
+            .fallback_config()
+            .candidate_families(&key.font_families, &ranges);
+        let probed = registry.request_fonts_fast(&[(stack, uncovered.clone())], weight, italic);
+        for fm in probed
+            .iter()
+            .flat_map(|c| c.css_fallbacks.iter())
+            .flat_map(|g| g.fonts.iter())
+        {
+            consider(fm, &mut uncovered);
+        }
+    }
+
     if !uncovered.is_empty() {
         let mut trace = Vec::new();
-        // The two parts of the lookup, apart in `AZ_PROFILE=cpu`: the resolver over the scripts of the missing characters
-        // and the walk over the faces it returns.
-        let resolved = {
-            let _span = crate::probe::Probe::span("font_chain_extend_lookup");
-            fc_cache.resolve_font_chain_with_scripts(
-                &key.font_families,
-                weight,
-                italic,
-                oblique,
-                Some(&ranges),
-                &mut trace,
-            )
-        };
-        let _span = crate::probe::Probe::span("font_chain_extend_consider");
+        let resolved = fc_cache.resolve_font_chain_with_scripts(
+            &key.font_families,
+            weight,
+            italic,
+            oblique,
+            Some(&ranges),
+            &mut trace,
+        );
         for fm in resolved.fonts() {
             consider(fm, &mut uncovered);
         }
@@ -481,7 +493,3 @@ pub fn append_coverage_faces(
             fonts: faces,
         });
 }
-
-#[cfg(test)]
-#[path = "font_chains_test.rs"]
-mod font_chains_test;

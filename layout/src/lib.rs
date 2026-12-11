@@ -58,9 +58,9 @@
 // crate it checks: `test-support` is azlin-keys' (a lane's crate), not a feature of this crate.
 #![allow(clippy::redundant_feature_names)]
 #![allow(
-    // `unknown_lints` lets the two lints below be listed even on an older toolchain, where they
-    // may not be known yet, without an "unknown lint" warning of their own. The pin is 1.100.1,
-    // which knows both.
+    // `unknown_lints` lets the two forward-compat lints below be listed even on
+    // the CI toolchain (1.90), where they may not be known yet, without emitting an
+    // "unknown lint" warning of their own. They still apply on newer rustc.
     unknown_lints,
     mismatched_lifetime_syntaxes,          // newer rustc; fires in macro-generated code
     function_casts_as_integer,             // newer rustc; widget callback pointer identity
@@ -438,10 +438,6 @@ pub mod http;
 /// again until its deadline.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http_retry;
-/// The TLS layer of the engine's HTTP agents: one client configuration per agent, and the memory of
-/// the key exchange group each host took.
-#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
-mod http_tls;
 /// Throwaway certificate authorities and a loopback TLS server, for tests only.
 #[cfg(all(
     any(test, feature = "tls-testing"),
@@ -659,9 +655,6 @@ pub mod thread;
 #[allow(clippy::non_canonical_partial_ord_impl)]
 pub mod timer;
 pub mod transient;
-/// The pictures of the surfaces of a window's transient windows, which a picture of the window paints over its
-/// own frame where a shell has no screen to capture them from (the headless backend).
-pub mod transient_surface;
 /// The reconcile pass of a window's transient windows: what is open, how big its content is, where
 /// it goes - for a desktop's OS windows and for a phone's overlays alike.
 #[cfg(feature = "text_layout")]
@@ -685,9 +678,6 @@ pub mod view_bar;
 /// release), one body for the shells and the e2e runner.
 #[cfg(feature = "text_layout")]
 pub mod input_capture;
-/// Text-selection press anchors and drag autoscroll, shared by shells and the E2E runner.
-#[cfg(feature = "text_layout")]
-pub mod drag_autoscroll;
 /// Where a floating surface (tooltip, menu, popover) opens against its anchor and screen.
 pub mod placement;
 /// Render an icon-registry entry to RGBA pixels, for the system tray.
@@ -858,19 +848,9 @@ mod virtual_view_pan_tests;
 #[cfg(test)]
 mod virtual_view_rerender_tests;
 
-// The content of a view is under the cap of the user's text size its host is under (and the items its
-// callback measures), as the host's own text is.
-#[cfg(test)]
-mod virtual_view_text_scale_tests;
-
 // A block of many out-of-flow children is looked at once per child (no k^2 scan for the first in-flow one).
 #[cfg(test)]
 mod in_flow_probe_tests;
-
-// A terminal view measures its cell only where the face is there: a measure of a face that is not
-// loaded yet (one pixel for the whole probe text) leaves the cell at its guess.
-#[cfg(test)]
-mod terminal_view_measure_tests;
 
 // The reference frames of a display list are found in one walk, kept with the list.
 #[cfg(test)]

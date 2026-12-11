@@ -1,5 +1,0 @@
-# candle picks its k-quant kernels at COMPILE time (cfg target_feature): without AVX2 and FMA an x86-64 build falls back to scalar
-# code, several times slower. x86-64-v3 is every x86 CPU since Haswell (2013) and Zen 1. The loader checks the CPU before it loads
-# this library (src/ffi.rs: `azl_cpu_ok`). An aarch64 build has NEON by default and needs no flag.
-[target.'cfg(target_arch = "x86_64")']
-rustflags = ["-C", "target-cpu=x86-64-v3"]

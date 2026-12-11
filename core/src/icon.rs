@@ -1088,7 +1088,8 @@ impl IconProviderHandle {
         self.inner
             .icons
             .get(pack_name)
-            .map_or_default(|pack| pack.keys().cloned().collect())
+            .map(|pack| pack.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Returns a debug description of the resolved entry for `icon_name`.
@@ -1336,7 +1337,8 @@ impl SharedIconProvider {
     pub fn has_icon(&self, icon_name: &str) -> bool {
         self.inner
             .lock()
-            .is_ok_and(|guard| guard.lookup_spec(icon_name).is_some())
+            .map(|guard| guard.lookup_spec(icon_name).is_some())
+            .unwrap_or(false)
     }
 }
 

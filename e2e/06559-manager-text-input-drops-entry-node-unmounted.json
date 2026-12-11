@@ -1,0 +1,100 @@
+{
+  "_source_hash": "063fdf7b0fdb1409",
+  "_source": "[manager/text_input] exercise the text_input manager by typing into a text input, then assert it drops its entry when the node is unmounted",
+  "name": "text_input_entry_dropped_on_unmount_contenteditable_063fdf7b",
+  "description": "Type into a focused contenteditable so the text_input manager holds an entry, then delete the node and assert the text_input manager drops its entry and stays consistent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" class=\"editor\" contenteditable=\"true\">hi</div>",
+        "  <div id=\"other\" class=\"other\">static</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".editor { width: 200px; height: 40px; background: #ddeeff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".other { width: 100px; height: 30px; background: #ffdddd; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "text_input",
+      "text": "abc"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_input"
+      ]
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "typed"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#editor"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#other"
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "typed",
+      "changed": [
+        "text_input",
+        "focus",
+        "text_edit"
+      ]
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_input"
+      ]
+    }
+  ]
+}

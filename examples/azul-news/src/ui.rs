@@ -741,12 +741,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != LanguagePref::System)
-        .map(|language| l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
+        l10n::set_locale(language.tag());
+    }
     if args.screen.as_deref() == Some("settings") {
         kit::open_settings(&kit_ref, None);
     }
@@ -1534,6 +1534,7 @@ fn settings_sections(s: &NewsApp, app: &RefAny) -> Vec<AppSection> {
 /// The window: the shell (or the settings page), the theme scope, the window keys.
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for every word this pass says.
+    l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let app = data.clone();
@@ -3214,7 +3215,7 @@ mod tests {
 
     #[test]
     fn ages_read_like_the_list_says_them() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let now = 1_790_856_000;
         assert_eq!(age(now - 10, now), "now");
         assert_eq!(age(now - 5 * 60, now), "5 min");
@@ -3231,7 +3232,7 @@ mod tests {
 
     #[test]
     fn the_activity_says_when_the_feeds_were_last_asked() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let now = 1_790_856_000;
         assert_eq!(updated_line(0, now), "Not refreshed yet");
         assert_eq!(updated_line(now - 5, now), "Updated just now");

@@ -73,9 +73,6 @@
       "frame_each": true
     },
     {
-      "op": "is_key_repeat"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": false

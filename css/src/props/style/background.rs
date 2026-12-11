@@ -2083,12 +2083,6 @@ pub mod parser {
         if input.trim().eq_ignore_ascii_case("none") {
             return Ok(StyleBackgroundContent::Color(ColorU::TRANSPARENT));
         }
-        // `currentcolor` is the token that the painter replaces by the text colour of the box.
-        if input.trim().eq_ignore_ascii_case("currentcolor") {
-            return Ok(StyleBackgroundContent::Color(
-                crate::props::basic::color::CURRENT_COLOR_TOKEN,
-            ));
-        }
         match parse_parentheses(
             input,
             &[
@@ -2432,7 +2426,7 @@ pub mod parser {
                 colour = layer_colour;
             }
             layers.push(image.unwrap_or(StyleBackgroundContent::Color(ColorU::TRANSPARENT)));
-            clips.push(boxes.map_or_default(|(_, clip)| clip));
+            clips.push(boxes.map(|(_, clip)| clip).unwrap_or_default());
             origins.push(
                 boxes.map_or_else(StyleBackgroundOrigin::default, |(origin, _)| origin.into()),
             );

@@ -22,7 +22,24 @@
         </div>
       </div>
       <div class="feature-code">
-$$EXAMPLE_CODE_COLUMN$$
+        <div class="tab-bar example-toolbar">
+          <div class="lang-grid">
+            $$LANGUAGE_TABS$$
+          </div>
+          <div class="install-controls">
+            <select class="install-select" onchange="selectInstallVariant(this.value)">
+              <!-- One option per documented route of the selected language; populated by JavaScript -->
+            </select>
+          </div>
+        </div>
+        <div class="code-panel">
+          <div class="install-commands" style="$$INSTALL_DISPLAY$$">
+            <!-- Populated by JavaScript -->
+          </div>
+          <div class="example-code" id="example-code-$$EXAMPLE_ID$$">
+            <pre>$$EXAMPLE_CODE$$</pre>
+          </div>
+        </div>
       </div>
     </div>
   </div>

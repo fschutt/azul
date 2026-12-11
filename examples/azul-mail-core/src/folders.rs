@@ -149,7 +149,7 @@ pub fn safe_segment(name: &str) -> String {
         .collect();
     let trimmed = replaced
         .trim()
-        .trim_end_matches(['.', ' ']);
+        .trim_end_matches(|c: char| c == '.' || c == ' ');
     let mut out = match trimmed.strip_prefix('.') {
         Some(rest) => format!("_{rest}"),
         None => trimmed.to_string(),
@@ -178,7 +178,7 @@ pub fn local_mailboxes(listed: &[ServerMailbox]) -> Vec<LocalMailbox> {
     };
     let mut boxes: Vec<&ServerMailbox> = listed
         .iter()
-        .filter(|m| !has(m, "\\Noselect") && !has(m, "\\NonExistent"))
+        .filter(|m| !has(*m, "\\Noselect") && !has(*m, "\\NonExistent"))
         .collect();
     boxes.sort_by(|a, b| a.name.cmp(&b.name));
     boxes.dedup_by(|a, b| a.name == b.name);

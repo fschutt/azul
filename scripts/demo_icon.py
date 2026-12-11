@@ -6,7 +6,7 @@
                                                  AppIcon83.5x83.5@2x.png (167)
 
 A rounded square in a colour taken from the app's name (so the apps of one phone differ) with the first letters of the name in
-white: "WI" for AzWidgets, "WO" for AzWorkspace, "RC" for AzReview Companion. The letters are
+white: "WI" for AzWidgets, "IM" for AzInstallManager (the first letters of its words), "RC" for AzReview Companion. The letters are
 a 5 by 7 dot font of this file (A to Z, 0 to 9): no font file, no image library, no art of anybody's, only the standard library
 (a PNG is a zlib stream and three checksums). The icons are meant to be replaced by an app's own; a manifest field for that
 belongs to the day an app has one.
@@ -79,7 +79,7 @@ GAP = 0.06     # of a dot, on every side: a hint of a grid at large sizes, nothi
 
 def letters(name):
     """The letters of the icon of `name`: after the family's "Az" the first two ("WI" for AzWidgets, "PD" for AzPdf), or the first
-    letters of its words when it has two ("PM" for AzPasswordManager, "RC" for AzReview Companion)."""
+    letters of its words when it has two ("IM" for AzInstallManager, "RC" for AzReview Companion)."""
     if name in LETTERS:
         return LETTERS[name]
     base = name[2:] if name.startswith("Az") and len(name) > 2 else name

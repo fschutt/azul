@@ -93,19 +93,3 @@ fn the_common_type_of_several_files_is_what_an_intent_of_them_needs() {
     // once it is the wildcard it stays one
     assert_eq!(common_type(&["image/png", "video/mp4", "image/png"]), "*/*");
 }
-
-#[test]
-fn the_office_files_the_apps_open_have_a_type_for_every_extension_they_declare() {
-    for (name, mime) in [
-        ("a.odt", "application/vnd.oasis.opendocument.text"),
-        ("a.ott", "application/vnd.oasis.opendocument.text-template"),
-        ("a.ods", "application/vnd.oasis.opendocument.spreadsheet"),
-        ("a.ots", "application/vnd.oasis.opendocument.spreadsheet-template"),
-        ("a.odp", "application/vnd.oasis.opendocument.presentation"),
-        ("a.otp", "application/vnd.oasis.opendocument.presentation-template"),
-        ("a.xlsb", "application/vnd.ms-excel.sheet.binary.macroEnabled.12"),
-    ] {
-        assert_eq!(for_file_name(name), mime, "{name}");
-        assert_eq!(for_extension(extension_for(mime).unwrap_or_default()), Some(mime), "{mime}");
-    }
-}

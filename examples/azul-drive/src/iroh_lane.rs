@@ -1,7 +1,7 @@
 //! AzDrive's iroh dialer: an Azlin drive's requests go over iroh to the nodes its last refresh
 //! named with an iroh id first (azcloud-kit's lane: every ready node at its iroh sockets, probed,
 //! a node that fails rests five minutes), through azul's iroh endpoint
-//! ([`azul_storage_azul::azul_iroh`]: S3 over iroh, no DNS); HTTPS with the failover's layers (the
+//! ([`azul_storage::azul_iroh`]: S3 over iroh, no DNS); HTTPS with the failover's layers (the
 //! block endpoint, the nodes, the failover URLs, the nodes' addresses) is the fallback. A plain
 //! S3-compatible bucket never comes here: it opens through azul-storage, HTTPS only.
 
@@ -24,7 +24,7 @@ pub(crate) fn dialer(env: &dyn Fn(&str) -> Option<String>) -> Option<Arc<dyn Iro
         return None;
     }
     let dial = |target: &IrohTarget, relay: Option<&str>| {
-        azul_storage_azul::azul_iroh::dial(&target.id, &target.addrs, relay)
+        azul_storage::azul_iroh::dial(&target.id, &target.addrs, relay)
     };
     Some(Arc::new(dial))
 }

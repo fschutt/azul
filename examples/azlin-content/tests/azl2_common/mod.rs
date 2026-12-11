@@ -15,8 +15,8 @@ use std::path::PathBuf;
 
 use azlin_content::{ChunkLen, Codec, CodecError, Compressed, Compressor, KChunk};
 use azlin_keys::{Secret, SpaceId};
-use azul_crypto::aead::{aead_seal_with_nonce, AeadAlg};
-use azul_crypto::kdf::{blake3_derive_key, blake3_keyed, Blake3Derive, Blake3Keyed};
+use chacha20poly1305::aead::{AeadInPlace, KeyInit};
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
 /// SplitMix64: the seeded generator of every test stream. A failing case prints its seed and
@@ -361,13 +361,13 @@ pub const MAX: usize = 4_194_304;
 pub const STRICT: u64 = 0xFFFF_FC00_0000_0000;
 pub const LOOSE: u64 = 0xFFFF_C000_0000_0000;
 
-/// A gear table recomputed with the key-derivation role of azul-crypto only: the `derive_key`-mode
-/// XOF of `context` over `material`, 2,048 bytes read as 256 little-endian `u64`.
+/// A gear table recomputed with blake3 calls only: the `derive_key`-mode XOF of `context` over
+/// `material`, 2,048 bytes read as 256 little-endian `u64`.
 pub fn reference_table(context: &str, material: &[u8]) -> [u64; 256] {
-    let mut hasher = Blake3Derive::new(context);
+    let mut hasher = blake3::Hasher::new_derive_key(context);
     hasher.update(material);
     let mut bytes = [0u8; 2048];
-    hasher.finish_into(&mut bytes);
+    hasher.finalize_xof().fill(&mut bytes);
     let mut table = [0u64; 256];
     for (i, entry) in table.iter_mut().enumerate() {
         let mut word = [0u8; 8];
@@ -422,7 +422,7 @@ pub fn reference_cuts(data: &[u8], gear: &[u64; 256]) -> Vec<usize> {
     ends
 }
 
-/// A chunk of the plan (5.7) recomputed with the key-derivation and AEAD roles of azul-crypto only.
+/// A chunk of the plan (5.7) recomputed with blake3 and chacha20poly1305 calls only.
 pub struct Sealed {
     pub full: [u8; 32],
     pub id: [u8; 16],
@@ -444,24 +444,27 @@ pub fn independent_seal(
     stored: &[u8],
     magic: &[u8],
 ) -> Sealed {
-    let full = blake3_keyed(k_chunk, identity_of);
-    let id_hash = blake3_derive_key("azlin chunk id v1", &full);
+    let full = *blake3::keyed_hash(k_chunk, identity_of).as_bytes();
+    let id_hash = blake3::derive_key("azlin chunk id v1", &full);
     let mut id = [0u8; 16];
     id.copy_from_slice(&id_hash[..16]);
-    let key = *blake3_derive_key("azlin chunk key v1", &full);
-    let mut hasher = Blake3Keyed::new(&key);
+    let key = blake3::derive_key("azlin chunk key v1", &full);
+    let mut hasher = blake3::Hasher::new_keyed(&key);
     hasher.update(&[codec]);
     hasher.update(stored);
-    let hash = hasher.finish();
+    let hash = hasher.finalize();
     let mut nonce = [0u8; 24];
-    nonce.copy_from_slice(&hash[..24]);
+    nonce.copy_from_slice(&hash.as_bytes()[..24]);
     let aad = [magic, &space[..], &id[..], &[codec][..]].concat();
-    // `ciphertext || tag`, the order of a blob.
-    let sealed = aead_seal_with_nonce(AeadAlg::XChaCha20Poly1305, &key, &nonce, &aad, stored)
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(&key));
+    let mut ciphertext = stored.to_vec();
+    let tag = cipher
+        .encrypt_in_place_detached(XNonce::from_slice(&nonce), &aad, &mut ciphertext)
         .expect("encrypts");
     let mut blob = vec![codec];
     blob.extend_from_slice(&nonce);
-    blob.extend_from_slice(&sealed);
+    blob.extend_from_slice(&ciphertext);
+    blob.extend_from_slice(&tag);
     Sealed {
         full,
         id,

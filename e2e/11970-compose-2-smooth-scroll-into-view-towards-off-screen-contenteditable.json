@@ -2,7 +2,7 @@
   "_source_hash": "d0a8437f52b7c609",
   "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "scroll_into_view_smooth_then_caret_blink_incremental_damage_d0a8437f",
-  "description": "Start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then focus a contenteditable node and blink the caret, and assert every repaint along the way is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -91,6 +91,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -11,25 +11,14 @@
 use core::fmt;
 
 use super::alg_table::Alg;
-#[cfg(any(test, feature = "test-support"))]
 use super::ctx::Ctx;
-#[cfg(any(test, feature = "test-support"))]
 use super::error::WrapError;
-#[cfg(any(test, feature = "test-support"))]
-use super::hybrid::wrap_hybrid;
-use super::hybrid::{public_key_of_seed, RecipientHybrid};
-#[cfg(any(test, feature = "test-support"))]
+use super::hybrid::{public_key_of_seed, wrap_hybrid, RecipientHybrid};
 use super::wire::Envelope;
-#[cfg(any(test, feature = "test-support"))]
-use super::x25519::wrap_x25519;
-use super::x25519::{public_of, RecipientX25519};
-#[cfg(any(test, feature = "test-support"))]
-use crate::ids::DeviceId;
-use crate::ids::KeyId;
-#[cfg(any(test, feature = "test-support"))]
+use super::x25519::{public_of, wrap_x25519, RecipientX25519};
+use crate::ids::{DeviceId, KeyId};
 use crate::seam::Entropy;
 use crate::secret::Secret;
-#[cfg(any(test, feature = "test-support"))]
 use crate::sign::SignKeypair;
 
 /// The public keys an envelope can be sealed to: an X25519 key, or an X25519 key with an
@@ -63,12 +52,12 @@ impl Recipient {
     }
 
     /// Wraps `plaintext` to this recipient with the algorithm it supports: `wrap_hybrid`
-    /// whenever the recipient has an ML-KEM key, `wrap_x25519` otherwise (P-6). Not built without
-    /// the feature `test-support`: nothing writes these envelopes any more.
+    /// whenever the recipient has an ML-KEM key, `wrap_x25519` otherwise (P-6). In a build
+    /// without the feature `pq` a hybrid recipient is `Unsupported`: there is no silent
+    /// downgrade to algorithm 1. A policy that requires post-quantum wraps is the caller's flag,
+    /// not the format's.
     ///
-    /// Caller: the retired writers of the key hierarchy, which make the input of the tests of the
-    /// readers.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Caller: S15c1 (the wraps of member, group and space keys), INT-S15-1.
     pub fn wrap(
         &self,
         ctx: &Ctx,
@@ -185,12 +174,6 @@ impl RecipientSecret {
     /// The ML-KEM seed, when the recipient has one (only the hybrid open reads it).
     #[cfg(feature = "pq")]
     pub(crate) fn pq_seed(&self) -> Option<&Secret<64>> {
-        self.pq_seed.as_ref()
-    }
-
-    /// The ML-KEM seed, whether or not this build can use it for the ML-KEM-768 of algorithm 2:
-    /// the strong lane derives its keys from it in every build.
-    pub(crate) fn pq_seed_bytes(&self) -> Option<&Secret<64>> {
         self.pq_seed.as_ref()
     }
 

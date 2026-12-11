@@ -1,5 +1,5 @@
 //! The phone's quick-action sheet for an open document (azul's `ActionSheet`): Show, switch
-//! collaboration on or off, the exports (PDF, Word, Markdown: written into the exports folder, then handed to
+//! collaboration on or off, the exports (PDF, Markdown: written into the exports folder, then handed to
 //! the person by `commands::share_out`), Close. It opens from a long press on a document's row of the sidebar
 //! and lies over the whole frame; a scrim tap or Escape closes it. A desktop has no sheet (it has
 //! the ribbon, the File pages and the keys).
@@ -22,7 +22,6 @@ const COLLAB: usize = 2;
 const CLOSE: usize = 3;
 const EXPORT_PDF: usize = 4;
 const EXPORT_MD: usize = 5;
-const EXPORT_DOCX: usize = 6;
 
 /// What a row of the sheet asks for document `index`, whose collaboration is `collab` now.
 #[must_use]
@@ -32,7 +31,6 @@ pub(crate) fn command_of(tag: usize, index: usize, collab: bool) -> Option<Comma
         COLLAB => Some(Command::Collab(index, !collab)),
         EXPORT_PDF => Some(Command::ExportOf(index, Export::Pdf)),
         EXPORT_MD => Some(Command::ExportOf(index, Export::Markdown)),
-        EXPORT_DOCX => Some(Command::ExportOf(index, Export::Word)),
         CLOSE => Some(Command::Close(index)),
         _ => None,
     }
@@ -61,7 +59,6 @@ pub(crate) fn sheet(st: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
         .with_item(ActionSheetItem::create(label("azwriter-sheet-show"), "description", SHOW))
         .with_item(ActionSheetItem::create(label(collab_key(doc.collab)), "group_add", COLLAB))
         .with_item(ActionSheetItem::create(label("azwriter-sheet-export-pdf"), "picture_as_pdf", EXPORT_PDF))
-        .with_item(ActionSheetItem::create(label("azwriter-sheet-export-word"), "description", EXPORT_DOCX))
         .with_item(ActionSheetItem::create(label("azwriter-sheet-export-md"), "article", EXPORT_MD))
         .with_item(ActionSheetItem::create(label("azwriter-sheet-close"), "close", CLOSE));
     Some(sheet.dom())

@@ -18,7 +18,6 @@ use azlin_chain::{
 };
 use azlin_seams::{hash32, ChainSeq, Hash32, RestoreEpoch, UnixTime};
 
-use crate::device::Device;
 use crate::machine::OpaqueEntry;
 use crate::sched::{Job, JobKind};
 use crate::step::AttackKind;
@@ -432,13 +431,6 @@ pub(crate) fn attack(w: &mut World, kind: AttackKind, dev: u8, chain: u8) -> boo
     let Some(chain_id) = w.chain_of(di, chain) else {
         return false;
     };
-    // The stale head is shown to a device that a peer is ahead of: the step names where to start
-    // looking, the world says which device that is.
-    let (di, chain_id) = if kind == AttackKind::StaleHeadToOne {
-        behind_a_peer(w, di).unwrap_or((di, chain_id))
-    } else {
-        (di, chain_id)
-    };
     if !w.devices.get(di).is_some_and(|d| d.up) {
         return false;
     }
@@ -467,53 +459,6 @@ pub(crate) fn attack(w: &mut World, kind: AttackKind, dev: u8, chain: u8) -> boo
         expectation: result.expectation,
     });
     true
-}
-
-/// Whether the peer pins a higher position of the chain than the device, in a restore epoch the
-/// device stands in or later. A head of an older epoch is not ahead: it belongs to a timeline the
-/// device has left.
-fn peer_is_ahead(dev: &Device, peer: &Device, chain: &azlin_chain::ChainId) -> bool {
-    let (Some(mine), Some(theirs)) = (dev.pin.head(chain), peer.pin.head(chain)) else {
-        return false;
-    };
-    let floor = dev.pin.restore_epoch();
-    let standing = dev
-        .pin
-        .signed_head(chain)
-        .map_or(floor, |signed| signed.epoch.max(floor));
-    theirs.seq > mine.seq
-        && peer
-            .pin
-            .signed_head(chain)
-            .is_some_and(|signed| signed.epoch >= standing)
-}
-
-/// The first device, from `first` on, that is up and pins a chain of its account lower than a
-/// peer of the account does, with the chain. The peer is up and not cut off from it.
-pub(crate) fn behind_a_peer(w: &World, first: usize) -> Option<(usize, azlin_chain::ChainId)> {
-    let count = w.devices.len();
-    for offset in 0..count {
-        let di = first.saturating_add(offset) % count;
-        let Some(dev) = w.devices.get(di).filter(|d| d.up) else {
-            continue;
-        };
-        for chain in w.account_chain_ids(dev.account) {
-            if dev.pin.head(&chain).is_none() {
-                continue;
-            }
-            let peer_ahead = w.devices.iter().any(|p| {
-                p.idx != di
-                    && p.up
-                    && p.account == dev.account
-                    && !w.net.is_cut(p.node, di + 1)
-                    && peer_is_ahead(dev, p, &chain)
-            });
-            if peer_ahead {
-                return Some((di, chain));
-            }
-        }
-    }
-    None
 }
 
 /// A held entry of this chain from the log of what the leader acknowledged, by position.
@@ -602,13 +547,13 @@ fn build_and_run(
             result(observed, changed)
         }
         AttackKind::StaleHeadToOne => {
-            let me = w.devices.get(di)?;
+            let mine = pin_head?.seq;
             let peer = w
                 .devices
                 .iter()
                 .filter(|p| p.idx != di && p.up && p.account == account)
                 .filter(|p| !w.net.is_cut(p.node, di + 1))
-                .filter(|p| peer_is_ahead(me, p, &chain))
+                .filter(|p| p.pin.head(&chain).is_some_and(|h| h.seq > mine))
                 .map(|p| p.node)
                 .next()?;
             let meets = w.delta.meets.len();

@@ -116,6 +116,7 @@ const NOT_WALKED: &[(&str, &str, &str)] = &[
     ),
     ("core/src/tray.rs", "TrayIconData", APP),
     ("core/src/task.rs", "ThreadSendMsg", IN_FLIGHT),
+    ("core/src/host_invoker.rs", "Invocation", IN_FLIGHT),
     ("core/src/refany.rs", "Repointing", "the walk's own record of what replaces what"),
     (
         "core/src/diff.rs",

@@ -112,10 +112,11 @@ impl core::hash::Hasher for SipHasher13 {
             rest = after;
         }
 
-        let (blocks, left) = rest.as_chunks::<8>();
-        for block in blocks {
+        let mut blocks = rest.chunks_exact(8);
+        for block in &mut blocks {
             self.compress(le_u64(block));
         }
+        let left = blocks.remainder();
         self.tail = le_u64(left);
         self.ntail = left.len();
     }

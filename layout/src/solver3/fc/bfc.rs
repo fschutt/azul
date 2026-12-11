@@ -767,7 +767,7 @@ fn bfc_place_children<T: ParsedFontTrait>(
             .fragmentainer
             .as_ref()
             .and_then(|fs| fs.resume)
-            .map_or_default(|tok| {
+            .map(|tok| {
                 tok.children
                     .iter()
                     .filter_map(|e| match e {
@@ -777,7 +777,8 @@ fn bfc_place_children<T: ParsedFontTrait>(
                         crate::solver3::break_token::ChildBreakEntry::BreakBefore { .. } => None,
                     })
                     .collect()
-            });
+            })
+            .unwrap_or_default();
     let mut fragment_resume_reached = fragment_resume_from.is_none();
     let mut fragment_placed_content = false;
     let mut fragment_token_out: Option<crate::solver3::break_token::BreakToken> = None;
@@ -2173,7 +2174,8 @@ fn bfc_place_children<T: ParsedFontTrait>(
                             .styled_nodes
                             .as_container()
                             .get(cb_dom_id)
-                            .map_or_default(|s| s.styled_node_state);
+                            .map(|s| s.styled_node_state)
+                            .unwrap_or_default();
                         matches!(
                             get_direction_property(ctx.styled_dom, cb_dom_id, &node_state),
                             MultiValue::Exact(StyleDirection::Rtl)

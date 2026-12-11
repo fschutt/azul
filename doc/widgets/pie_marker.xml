@@ -1,6 +1,0 @@
-<widget class="PieMarker">
-  <field name="fraction" value="0.9"/>
-  <field name="tone" value="Warning"/>
-  <field name="label" value="Drive 90 percent full"/>
-  <field name="size" value="24"/>
-</widget>

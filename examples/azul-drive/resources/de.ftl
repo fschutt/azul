@@ -1025,8 +1025,6 @@ azdrive-content-items = { $count ->
     }
 azdrive-content-size = Größe: { $size }
 azdrive-content-modified = Änderungsdatum: { $date }
-# The Date modified column of the list: a day of this year, its short date and its time (7. Dez. 09:55).
-azdrive-modified-day-time = { $date } { $time }
 azdrive-folder-unreadable = Dieser Ordner konnte nicht gelesen werden.
 azdrive-folder-unreadable-detail = Die Meldung oben sagt, warum; Aktualisieren (F5) versucht es erneut.
 azdrive-folder-empty = Dieser Ordner ist leer.
@@ -1297,7 +1295,6 @@ azdrive-devices-not-counted = Die anderen Geräte wurden nicht gezählt: { $why 
 
 azdrive-contacts-no-name = Person { $n } hat keinen Namen.
 azdrive-contacts-bad-key = Das ist kein Kontaktschlüssel für { $name }: Sein AzDrive zeigt einen, der mit azlin-contact: beginnt (Optionen > Laufwerke > Vertrauenswürdiger Kontakt von jemandem werden).
-azdrive-contacts-old-key = Dieser Kontaktschlüssel stammt aus einem älteren AzDrive und kann nicht mehr verwendet werden. Bitte { $name } darum, AzDrive zu aktualisieren und dir einen neuen Kontaktschlüssel zu schicken.
 azdrive-contacts-key-twice = { $name } hat den Kontaktschlüssel einer Person darüber.
 azdrive-contacts-two-shares = Zwei Anteile geben den Code zurück: Füge die Antworten von zwei Kontakten ein (oder tippe ihre gedruckten Anteile ab).
 azdrive-contacts-shares-no-code = Diese zwei Anteile geben keinen Code zurück: Einer ist vertippt oder gehört zu einem Code, der vor dem letzten erstellt wurde.
@@ -1352,7 +1349,6 @@ azdrive-contacts-rebuilt-title = Dein Wiederherstellungscode ist zurück
 azdrive-contacts-check-code-first = Dieser Computer kennt den Wiederherstellungsschlüssel des Laufwerks noch nicht: Prüfe den Code zuerst einmal (Optionen > Laufwerke > Testen).
 azdrive-contacts-no-share-held = Dieser Computer bewahrt für niemanden einen Anteil auf (nimm zuerst einen Anteil an).
 azdrive-contacts-not-a-request = Das ist keine Anfrage (azlin-recover:...).
-azdrive-contacts-old-request = Diese Anfrage stammt aus einem älteren AzDrive. Bitte die Person, die wiederherstellt, darum, AzDrive zu aktualisieren und dir eine neue Anfrage zu schicken.
 azdrive-contacts-not-a-share = Das ist kein versiegelter Anteil (azlin-share:...).
 azdrive-contacts-err-not-a-share = kein versiegelter Anteil
 azdrive-contacts-err-other-key = er ist mit einem Schlüssel versiegelt, den dieser Computer nicht hat
@@ -1833,15 +1829,6 @@ azdrive-tier-changed = „{ $drive }“ ist jetzt auf { $tier }{ $days ->
 azdrive-plan-cancel = Monatsplan kündigen
 azdrive-plan-cancelled = Der Monatsplan ist gekündigt: keine weiteren Zahlungen. Die bezahlten Monate bleiben.
 azdrive-plan-not-cancelled = Der Monatsplan wurde nicht gekündigt: { $why }
-azdrive-confirm-notice = Deine Bank möchte, dass du die Monatszahlung für „{ $drive }“ bestätigst. Bestätige sie, damit das Laufwerk bezahlt bleibt.
-azdrive-confirm-warning = Die Monatszahlung für „{ $drive }“ ist nicht bestätigt. Deine Bank möchte, dass du sie bestätigst. Das Laufwerk wird am { $readonly } schreibgeschützt. Am { $locked } wird es gesperrt.
-azdrive-confirm-alarm = „{ $drive }“ ist schreibgeschützt. Die Monatszahlung ist nicht bestätigt. Bestätige sie, um wieder zu schreiben. Am { $locked } wird das Laufwerk gesperrt.
-azdrive-confirm-locked = „{ $drive }“ ist gesperrt. Die Monatszahlung wurde nie bestätigt. Bestätige sie, um zu bezahlen. Dann kannst du das Laufwerk zurückholen.
-azdrive-confirm-payment = Zahlung bestätigen
-azdrive-confirm-opened = Die Seite deiner Bank ist im Browser geöffnet. Bestätige die Zahlung dort und komm dann zurück.
-azdrive-confirm-not-opened = Die Seite konnte nicht geöffnet werden. Versuche „Zahlung bestätigen“ noch einmal.
-azdrive-confirm-done = Die Zahlung für „{ $drive }“ ist bestätigt.
-azdrive-confirm-notify = „{ $drive }“: Deine Bank möchte, dass du die Monatszahlung bestätigst.
 azdrive-price-notice-new = Preishinweis von Azlin: ab { $at } kostet deine Stufe { $tier } bei der nächsten Verlängerung { $price }. Du kannst vorher zum jetzigen Preis verlängern oder sie beenden. { $note }
 azdrive-price-notice-ends = Preishinweis von Azlin: der Verkauf von { $tier } endet am { $at }. Wähle bei der nächsten Verlängerung eine andere Stufe. { $note }
 azdrive-tier-back = { $tier } ist wieder erhältlich.
@@ -2561,9 +2548,19 @@ azdrive-find-group-count = { $count ->
        *[other] { $count } Elemente
     }
 
-## Quick Look
+## Quick Look and the command palette (Cmd+K)
 
+azdrive-palette-placeholder = Zu einer Datei oder einem Ordner, oder einen Befehl ausführen…
+azdrive-palette-recent-searches = Letzte Suchen
+azdrive-palette-recent-places = Zuletzt besucht
+azdrive-palette-folders = Ordner
+azdrive-palette-files = Dateien
+azdrive-palette-commands = Befehle
+azdrive-palette-search = Suche
+azdrive-palette-search-all = Alle Laufwerke durchsuchen: „{ $text }“
+azdrive-palette-keys = ↑ ↓ wählen · ↩ öffnen · ⌘↩ im Ordner zeigen · esc schließen
 azdrive-shortcut-quick-look = Übersicht
+azdrive-shortcut-palette = Die Befehlspalette
 
 # Die Dateiauswahl anderer Apps (--pick)
 azdrive-why-picking = Nicht während der Auswahl einer Datei für eine andere App.
@@ -2650,16 +2647,12 @@ azdrive-git-back = Zurück
 azdrive-git-back-tip = Geht ohne Wechsel zurück zur Liste der Branches.
 
 ## Die Befehlszeile am Fuß eines Ordners
-azdrive-cli-info = Die Leiste am Fuß des Fensters durchsucht den offenen Ordner und alles darunter, während du tippst. Eine Zeile, die mit / beginnt, ist ein Befehl: Tippe /, um sie aufzulisten. /go <Pfad> geht zu einem Ort oder Ordner (Home/Documents, ~/Pictures, /usr/share, ..). /sh <Befehl> führt einen Befehl in deiner eigenen Shell aus, im gezeigten Ordner: deiner Login-Shell, mit deinen Rechten und deinen Einstellungen, nicht mehr. Die Befehle des Fensters (/options, /new window, /about, /add drive, /exit) und die Befehle für Objekte (/copy, /paste, /new folder) gibt es auch, und /help listet sie auf. Die Ausgabe erscheint über der Zeile, Strg+C hält einen Befehl an, und die Pfeiltasten holen frühere Zeilen zurück. Strg+F (Cmd+F auf dem Mac) setzt den Fokus in die Leiste. Programme, die den ganzen Bildschirm brauchen, etwa vim oder less, brauchen ein echtes Terminal: Öffne dafür eins mit Im Terminal öffnen.
-azdrive-bar-go = Zu einem Ort oder Ordner gehen
-azdrive-bar-sh = Einen Befehl in der Shell ausführen
-azdrive-bar-undo = Rückgängig
-azdrive-bar-exit = Das Fenster schließen
-azdrive-bar-search-all = Alle Laufwerke durchsuchen
-azdrive-bar-scope-folder = Diesen Ordner durchsuchen
-azdrive-bar-scope-drive = Dieses Laufwerk durchsuchen
-azdrive-bar-scope-all = Alle Laufwerke durchsuchen
-azdrive-bar-path-hint = Ein Pfad oder ein Programm braucht einen Befehl davor: /go <Pfad> geht zu einem Ordner, /sh <Befehl> führt einen Befehl in der Shell aus.
+azdrive-cli-field = Befehl
+azdrive-cli-folder-tip = Befehle laufen in { $folder }.
+azdrive-cli-info = Die Befehlszeile am Fuß des Fensters nimmt eine Suche, einen Pfad oder einen Befehl. Eine Zeile, die mit ? beginnt, durchsucht den Ordner und alles darunter, während du tippst; ein Pfad wie Home/Documents oder ~/Pictures geht dorthin; eine Zeile, die mit : beginnt, ist ein Befehl des Fensters (:options, :new window, :about, :sign in, :exit; Tab ergänzt den Namen); eine Zeile, die mit / beginnt, führt eine von AzDrives eigenen Aktionen aus (/help listet sie). Alles andere läuft, ein Befehl nach dem anderen, im gezeigten Ordner, in deiner eigenen Shell: deiner Login-Shell, mit deinen Rechten und deinen Einstellungen, nicht mehr. Die Ausgabe erscheint über der Zeile, Strg+C hält einen Befehl an, und die Pfeiltasten holen frühere Zeilen zurück. Programme, die den ganzen Bildschirm brauchen, etwa vim oder less, brauchen ein echtes Terminal: Öffne dafür eins mit Im Terminal öffnen.
+azdrive-cli-run = Ausführen
+azdrive-cli-run-tip = Führt den Befehl in { $folder } aus (Eingabetaste).
+azdrive-cli-why-empty = Tippe zuerst einen Befehl.
 azdrive-cli-stop = Anhalten
 azdrive-cli-stop-tip = Unterbricht den Befehl wie Strg+C. Ein zweiter Klick beendet ihn sofort.
 azdrive-cli-show-output = Ausgabe zeigen
@@ -2668,6 +2661,8 @@ azdrive-cli-output-tip = Zeigt die Ausgabe des letzten Befehls oder blendet sie 
 azdrive-cli-why-no-output = Es lief noch kein Befehl.
 azdrive-cli-open-terminal = Im Terminal öffnen
 azdrive-cli-open-terminal-tip = Öffnet das Terminal deines Systems in diesem Ordner, für Programme, die ein ganzes Terminal brauchen.
+azdrive-cli-fold = Einklappen
+azdrive-cli-fold-tip = Klappt die Befehlszeile zu einer schmalen Linie ein (Escape). Die letzte Ausgabe bleibt erhalten.
 azdrive-cli-dismiss = Schließen
 azdrive-cli-dismiss-tip = Schließt diese Meldung.
 azdrive-cli-output = Ausgabe des Befehls
@@ -2685,18 +2680,24 @@ azdrive-cli-why-no-folder = Öffne einen Ordner auf diesem Computer, um darin Be
 azdrive-cli-cd-no-home = Es gibt keinen Benutzerordner, zu dem gewechselt werden kann.
 azdrive-cli-cd-missing = Es gibt keinen Ordner { $folder }.
 azdrive-cli-cd-outside = { $folder } liegt in keinem Laufwerk dieses Computers, das AzDrive zeigt. Füge den Ordner als Laufwerk hinzu, um dorthin zu gehen.
+azdrive-cli-help-intro = Die Befehlszeile führt eine Zeile in deiner Shell aus, im gezeigten Ordner. Diese Aktionen beginnen mit einem /:
+azdrive-cli-action-help = Listet diese Aktionen.
 azdrive-cli-action-status = Zeigt den Branch und die nicht committeten Änderungen (git status, kurz).
 azdrive-cli-action-log = Zeigt die letzten 30 Commits als Graph.
 azdrive-cli-action-git = Führt git mit dem aus, was du dahinter tippst.
 azdrive-cli-action-switch = Öffnet den Schnellwechsler, gefiltert nach dem, was du tippst.
 azdrive-cli-action-clear = Leert die Ausgabe.
 azdrive-cli-action-terminal = Öffnet das Terminal deines Systems in diesem Ordner.
+azdrive-cli-action-unknown = Es gibt keine Aktion /{ $name }. Tippe /help, um sie zu listen.
 
 ## Der Rahmen: Seitenleiste, Ort, Vorschau, Befehlszeile (die Seitenleisten-Familie)
 azdrive-pie-sync-label = Abgleich
 azdrive-pie-space-label = Speicher
 azdrive-side-help = Hilfe
 azdrive-location-placeholder = Tippe einen Namen, um den Ordner einzugrenzen, oder einen Pfad, um dorthin zu gehen
+azdrive-bar-placeholder = ? sucht, ein Pfad geht dorthin, : ist ein Befehl ({ $keys })
+azdrive-bar-tip = Suche im Ordner mit ?, gehe zu einem Pfad, führe mit : einen Befehl des Fensters aus (:options, :new window, :about, :sign in, :exit), mit / eine Aktion oder irgendeinen Befehl im Ordner ({ $keys }).
+azdrive-cmd-unknown = Es gibt keinen Befehl :{ $name }. Die Befehle sind { $names }.
 azdrive-group-navigate = Navigieren
 azdrive-ribbon-back = Zurück
 azdrive-ribbon-forward = Vor

@@ -26,37 +26,42 @@ publish = false
 # The `Transport` seam, the S3 drive the credentials open, the drives-file entry and
 # the time and URL helpers (no new crates: azul-storage is the apps' storage layer).
 azul-storage = { path = "../azul-storage" }
-# The shared Azlin config's `endpoints` (profile, token server) - resolve_endpoints. The part of
-# azul-appkit without a window and without libazul: libazul contains this crate (the Sync SDK), so
-# a dependency on azul-appkit, which depends on libazul, would be a cycle.
-azul-appkit-config = { path = "../azul-appkit-config" }
+# The shared Azlin config's `endpoints` (profile, token server) - resolve_endpoints.
+azul-appkit = { path = "../azul-appkit" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # What the apps and the Azlin services say to each other: the client hello every request
 # carries, the error codes, the ids (no new crates: serde only).
 azlin-contract = { path = "../azlin-contract" }
-# Every primitive is a role of azul-crypto: the hashes of the sync and the period tokens, the claim
-# seal, the Ed25519 of the device and recovery keys. This crate names no primitive crate except the
-# RSA of the blind signatures (below).
-azul-crypto = { path = "../azul-crypto" }
+# The sync's content addresses: every blob is named by its BLAKE3 (no new crate: azul's tree has
+# 1.8.7 already).
+blake3 = "1.8"
 # The sync's name policy compares names in NFC, as macOS stores them decomposed and other systems
 # composed (no new crate: 0.1.25 is in Cargo.lock through url's idna).
 unicode-normalization = "0.1"
-# The claim of a paid drive (claim.rs): a suite 3 key from a 32-byte seed, kept as base64 in the
-# keyring. The token server seals the sign-up to its public half. The seal and the old reader are
-# roles of azul-crypto. AzMail base64 0.22.
+# The claim of a paid drive (claim.rs): the sign-up the token server seals to a checkout's X25519
+# key - X25519, HKDF-SHA256, ChaCha20-Poly1305 - opened with the key the app keeps, made from the
+# OS random source, kept as base64. No new crates: AzMeet's sealed room keys use the same
+# versions and features (Cargo.lock has them), AzMail base64 0.22.
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+hkdf = "0.12"
+sha2 = "0.10"
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 getrandom = "0.2"
 base64 = "0.22"
 zeroize = { version = "1.8", features = ["alloc"] }
-# A paid checkout's period tokens (period.rs): RFC 9474 blind RSA (SHA-384, PSS, randomized). The
-# protocol fixes RSA, and no post-quantum blind signature is standardised (CRYPTO-62). The issuer's
-# SPKI PEM key and the blinding arithmetic use AzMail's rsa 0.9 (+pem) and the num-bigint-dig it
-# is built on (Cargo.lock has both). The hashes go through azul-crypto.
+# A paid checkout's period tokens (period.rs): RFC 9474 blind RSA (SHA-384, PSS, randomized) -
+# the issuer's SPKI PEM key, the PSS check of a finished token, the blinding arithmetic. No new
+# crates: AzMail's rsa 0.9 (+pem) and the num-bigint-dig it is built on (Cargo.lock has both).
 rsa = { version = "0.9", features = ["pem"] }
 num-bigint-dig = { version = "0.8", default-features = false }
+# A drive's recovery key at the token server (recovery.rs): Ed25519 from the recovery code, what
+# signs a lockdown without a drive token. No new crate: AzMeet's and AzCalendar's version and
+# features (Cargo.lock has 2.2.0).
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
 
 # The sync's base database (feature `state-db`).
-turso = { package = "turso-azul", version = "0.7.4", default-features = false, optional = true }
+turso = { package = "turso-azul", version = "0.7.2", default-features = false, optional = true }
 # The drive folder of the sync chaos harness (sync/folder_remote.rs) keeps compressed files as
 # zlib, unpacked here to at most their declared size (pure Rust, already in Cargo.lock). On EVERY
 # target: folder_remote.rs is compiled everywhere, and a unix-only entry here left the kit
@@ -73,18 +78,13 @@ libc = "0.2"
 azul-storage = { path = "../azul-storage", features = ["testing"] }
 # The tests resolve the token server through the layers (file, environment, switches) with an
 # environment of their own; a shipped build takes the token server from its constants alone
-# (azul_appkit_config::anchors).
-azul-appkit-config = { path = "../azul-appkit-config", features = ["test-hooks"] }
+# (azul_appkit::anchors).
+azul-appkit = { path = "../azul-appkit", features = ["test-hooks"] }
 # The money gate (tests/money_gate): the source-gate kit that reads the shipped code of the tree.
 azul-srcgate = { path = "../azul-srcgate" }
 # The errors' Fluent resources parse (user_errors tests). No new crate: azul-layout's Fluent
 # parser, 0.12.0 in Cargo.lock.
 fluent-syntax = { version = "0.12", default-features = false }
-# Two oracles of the tests. The tests check what the roles of azul-crypto sign and hash against the
-# crates themselves: an Ed25519 verifier for the device and recovery keys, and the SHA-384 type of
-# the RSA PSS check of a period token. Shipped code names neither crate.
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
-sha2 = "0.10"
 
 [features]
 default = []
@@ -93,7 +93,7 @@ default = []
 # azcloud) turn it on by default - "we always encrypt and compress".
 encryption = ["azul-storage/encryption"]
 # The sync's base as a SQLite state database (sync/base.rs): a `.db` local index. turso, the
-# pure-Rust SQLite azul's `Db` and azul-storage's index cache run on (turso-azul 0.7.4, default
+# pure-Rust SQLite azul's `Db` and azul-storage's index cache run on (turso-azul 0.7.2, default
 # features off; in Cargo.lock already). Not for 32-bit Linux, like the dll's `db-sqlite`.
 state-db = ["dep:turso"]
 # For other crates' tests: a keyring whose locks are in a folder of the test's own
@@ -104,8 +104,8 @@ testing = []
 # keyring does not (azul-dll's `test-hooks`). The same holds for where a credential goes: the
 # token server, the S3 endpoint and a drive's token endpoint come from the build's constants, and
 # only with this feature from the shared config, the environment, the switches and `drives.json`
-# (azul-appkit-config's and azul-storage's `test-hooks`). The E2E builds turn all of them on.
-test-hooks = ["azul-appkit-config/test-hooks", "azul-storage/test-hooks"]
+# (azul-appkit's and azul-storage's `test-hooks`). The E2E builds turn all of them on.
+test-hooks = ["azul-appkit/test-hooks", "azul-storage/test-hooks"]
 
 [lib]
 name = "azcloud_kit"

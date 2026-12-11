@@ -1,0 +1,92 @@
+{
+  "_source_hash": "5a91ff53d6a5fb09",
+  "_source": "[manager/text_edit] exercise the text_edit manager by typing into a contenteditable node, then assert it drops its entry when the node is unmounted",
+  "name": "text_edit_entry_dropped_on_unmount_contenteditable_5a91ff53",
+  "description": "Type into a contenteditable node so the text_edit manager holds an entry, then delete the node and assert the manager drops its entry (all managers back to the pre-typing baseline).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" class=\"editor\" contenteditable=\"true\">ab</div>",
+        "  <div id=\"other\" class=\"other\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".editor { width: 200px; height: 40px; background: #dddddd; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".other { width: 100px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "base"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "text_input",
+      "text": "XY"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_edit"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#editor"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_edit",
+        "focus",
+        "selection"
+      ]
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "base",
+      "changed": []
+    }
+  ]
+}

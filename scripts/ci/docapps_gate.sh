@@ -5,9 +5,7 @@
 #   scripts/remote.sh run <ref> ubuntu-22.04 'DOCAPPS_ONLY=check,tests bash scripts/ci/docapps_gate.sh' --codegen \
 #       --artifacts $'docapps-out/**\napi.json'
 #
-# DOCAPPS_E2E_DIR names the folder of the scenario files in the app's example folder (default e2e; AzCode's audit is in e2e-audit).
-# DOCAPPS_APPS names the apps the gate steps use (default: AzWriter AzSheets AzShow; AzCode too); DOCAPPS_STEMS limits the scenario files the
-# pictures run (a shell pattern such as code_nav_*); DOCAPPS_ONLY names the steps (none named = all of them):
+# DOCAPPS_APPS names the apps the gate steps use (default: AzWriter AzSheets AzShow); DOCAPPS_ONLY names the steps (none named = all of them):
 #   appkit    azul-appkit's plain unit tests (no libazul, no codegen: docs, flow_rules, the localization check)
 #   check     the apps over the generated bindings: `cargo check --lib --tests` (a stub libazul: a check links nothing) and azul-appkit with
 #             its `azul` feature (docs_ui, flow)
@@ -91,10 +89,10 @@ clippy() {
   cargo clippy "${packages[@]}" --all-targets --no-deps -- -D warnings 2>&1 | tee apps-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   # azul-appkit as a whole is the lint sweep's after the app landings: the warnings that point into the modules the document apps
-  # added (docs, docs_ui, flow, flow_rules, job, job_ui and their tests) are ours and fail this step
+  # added (docs, docs_ui, flow, flow_rules and their tests) are ours and fail this step
   cargo clippy -p azul-appkit --features azul --all-targets --no-deps > appkit-clippy.txt 2>&1
   echo "=== clippy warnings of azul-appkit: $(grep -c '^warning' appkit-clippy.txt) in all"
-  if grep -B2 -A12 -E '^\s+--> examples/azul-appkit/src/(docs|docs_ui|flow|flow_rules|job|job_ui)(_test)?\.rs' appkit-clippy.txt; then
+  if grep -B2 -A12 -E '^\s+--> examples/azul-appkit/src/(docs|docs_ui|flow|flow_rules)(_test)?\.rs' appkit-clippy.txt; then
     echo "clippy: warnings in the document apps' modules of azul-appkit"
     code=1
   fi
@@ -126,7 +124,7 @@ lib() {
   cargo build -p azul-dll --features build-dll,test-hooks 2>&1 | tail -5
   local code="${PIPESTATUS[0]}"
   cp target/debug/libazul.so "$LINK/" || return 1
-  [ "$(nm -D "$LINK/libazul.so" | grep -c " T AzU8Vec_delete")" -gt 0 ] && echo CABI_OK
+  nm -D "$LINK/libazul.so" | grep -q " T AzU8Vec_delete" && echo CABI_OK
   return "$code"
 }
 run lib lib
@@ -155,11 +153,9 @@ shoot() {
   shift 5
   local bin="$PWD/docapps-bin/$bindir/$app" file stem data code status=0
   [ -x "$bin" ] || { echo "no binary for $app in $bindir"; return 1; }
-  for file in examples/"$folder"/"${DOCAPPS_E2E_DIR:-e2e}"/*.json; do
+  for file in examples/"$folder"/e2e/*.json; do
     [ -e "$file" ] || continue
     stem="$(basename "$file" .json)"
-    # DOCAPPS_STEMS: a shell pattern of the scenario files to run (code_nav_*), none named = all of them
-    case "$stem" in ${DOCAPPS_STEMS:-*}) ;; *) continue ;; esac
     case "$which" in
       first-look) case "$stem" in *_first_look) ;; *) continue ;; esac ;;
     esac
@@ -181,7 +177,6 @@ folder_of() {
     AzWriter) echo azul-writer ;;
     AzSheets) echo azul-sheets ;;
     AzShow) echo azul-show ;;
-    AzCode) echo azul-code ;;
   esac
 }
 

@@ -4,7 +4,7 @@
 name = "azlin-content"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index, dedup and client prune"
@@ -13,7 +13,8 @@ publish = false
 [dependencies]
 azlin-keys = { path = "../azlin-keys", default-features = false }
 azlin-cbor = { path = "../azlin-cbor" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+blake3 = "1.8"
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 zeroize = { version = "1.8", features = ["alloc"] }
 
 [dev-dependencies]

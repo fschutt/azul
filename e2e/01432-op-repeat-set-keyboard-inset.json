@@ -1,0 +1,95 @@
+{
+  "_source_hash": "eddb8312054dee50",
+  "_source": "[op/repeat] drive the set_keyboard_inset debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "set_keyboard_inset_repeat_settles_text_form_eddb8312",
+  "description": "Issue the set_keyboard_inset op 50 times in a row against a mounted DOM, then assert no counter grows without bound and the frame still settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"header\"></div>",
+        "  <div id=\"field\">Name</div>",
+        "  <div id=\"footer\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { width: 200px; height: 40px; background: blue; }",
+        "#field { width: 200px; height: 40px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#footer { width: 200px; height: 40px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_keyboard_inset",
+      "height": 0,
+      "repeat": 50,
+      "frame_each": true
+    },
+    {
+      "op": "set_keyboard_inset",
+      "height": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 50,
+      "max_dom_regens": 50,
+      "max_layout_passes": 50
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before",
+      "max_frames": 60
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "le",
+      "parsed_fonts": "le",
+      "font_chain_cache": "le",
+      "font_hash_to_families": "le",
+      "images": "le"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

@@ -17,7 +17,7 @@ fn folder(shown: usize) -> Facts {
 }
 
 fn said(f: &Facts) -> String {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     line_of(f)
 }
 

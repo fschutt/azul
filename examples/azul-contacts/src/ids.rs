@@ -3,8 +3,8 @@
 //! a widget's or another app's names, and no string literal repeated. A fixed name is a
 //! `const AzString` (`AzString::from_const_str` borrows the static bytes); a name made at run time
 //! (a form row's field, a letter's section, an import row) is the prefix, its stem and the index,
-//! made by the one function here that knows the stem. The scenario files (`e2e/*.json`) and
-//! `scripts/wp_b_audit.py` put the same prefix in front of the same stems.
+//! made by the one function here that knows the stem. `scripts/azcontacts_e2e.py` puts the same
+//! prefix in front of the same stems.
 
 use azul::str::String as AzString;
 
@@ -27,32 +27,33 @@ macro_rules! indexed {
 }
 
 names! {
-    // ---- the frame (azul's AppFrame and its parts) ----
-    FRAME = "frame";
-    RIBBON = "ribbon";
-    BAND = "band";
-    SIDEBAR = "sidebar";
-    PREVIEW = "preview";
+    // ---- the toolbar and the status bar ----
+    TOOLBAR_NEW = "toolbar-new";
+    TOOLBAR_IMPORT = "toolbar-import";
+    TOOLBAR_EXPORT = "toolbar-export";
+    TOOLBAR_DUPLICATES = "toolbar-duplicates";
+    TOOLBAR_SETTINGS = "toolbar-settings";
     CONTACTS_STATUS = "contacts-status";
-    // ---- the list ----
+    // ---- the navigation pane and the list ----
+    CONTACTS_NEW = "contacts-new";
     CONTACTS_SEARCH = "contacts-search";
     CONTACTS_SORT = "contacts-sort";
     CONTACTS_HEADING = "contacts-heading";
     CONTACTS_LIST = "contacts-list";
     /// The A-Z bar.
     CONTACTS_JUMP = "contacts-jump";
-    /// The line under the list that says how many contacts it leaves out.
-    CONTACTS_MORE = "contacts-more";
     /// The class of a contact's row.
     CONTACT_ROW_CLASS = "contact-row";
-    // ---- the contact card (the Preview's pane) ----
+    // ---- the contact card ----
     CONTACT_CARD = "contact-card";
     CARD_NAME = "card-name";
     CARD_FIELDS = "card-fields";
-    /// The pen at the end of the Preview's header.
     CARD_EDIT = "card-edit";
-    /// "Delete <name>?" at the top of the card, and its answers.
-    CARD_CONFIRM = "card-confirm";
+    CARD_FAVORITE = "card-favorite";
+    CARD_MAIL = "card-mail";
+    CARD_COPY = "card-copy";
+    CARD_EXPORT = "card-export";
+    CARD_DELETE = "card-delete";
     CARD_DELETE_CONFIRM = "card-delete-confirm";
     CARD_DELETE_CANCEL = "card-delete-cancel";
     // ---- the edit form ----
@@ -116,9 +117,6 @@ names! {
 }
 
 indexed! {
-    // ---- the card's rows (index = the phone / the address) ----
-    card_call = "card-call-";
-    card_mail = "card-mail-";
     // ---- the edit form's rows (index = the row) ----
     edit_phone_label = "edit-phone-label-";
     edit_phone = "edit-phone-";
@@ -150,12 +148,6 @@ fn letter_name(letter: char) -> String {
     }
 }
 
-/// The id of a contact's row in the list (`row-<uid>`): the keys scroll it into view.
-#[must_use]
-pub fn row(uid: &str) -> AzString {
-    AzString::from(format!("{PREFIX}row-{uid}"))
-}
-
 /// The list's section of a letter (`section-A`, `section-hash`): the A-Z bar scrolls to it.
 #[must_use]
 pub fn section(letter: char) -> AzString {
@@ -169,5 +161,22 @@ pub fn jump(letter: char) -> AzString {
 }
 
 #[cfg(test)]
-#[path = "ids_test.rs"]
-mod ids_test;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_name_carries_the_app_prefix() {
+        for name in [TOOLBAR_NEW, CONTACT_ROW_CLASS, CARD_NAME, EDIT_SAVE, IMPORT_RUN, SET_SORT] {
+            assert!(name.as_str().starts_with(PREFIX), "{}", name.as_str());
+        }
+        assert_eq!(edit_phone(2).as_str(), "__azcontacts_edit-phone-2");
+        assert_eq!(import_column(0).as_str(), "__azcontacts_import-column-0");
+    }
+
+    #[test]
+    fn the_section_ids_name_the_letters() {
+        assert_eq!(section('A').as_str(), "__azcontacts_section-A");
+        assert_eq!(section('#').as_str(), "__azcontacts_section-hash");
+        assert_eq!(jump('#').as_str(), "__azcontacts_jump-hash");
+    }
+}

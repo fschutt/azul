@@ -55,24 +55,6 @@ features = "dist"
 profile = "prod-release"
 targets = ["linux", "macos-arm64", "macos-intel", "windows"]
 
-[lib.desktop-debug]
-# AzBuilder's own static archive: the shipped desktop libazul plus the engine's debug server. SHIPPED, but private to ONE app: AzBuilder's
-# editor is the page that server serves, and it links this archive (`desktop_lib = "desktop-debug"`) into its executable, so the download is
-# one standalone file that opens its editor with no environment variable, no flag and no terminal. Nothing else links it: `demo_apps.py check`
-# refuses any other app that names a library with `debug-server` (DEBUG_SERVER_APPS), the shared `desktop` library and the DLL stay without
-# the server (dll/tests/run_mode_gate.rs), and the library carries no test hooks (scripts/check_no_test_hooks.py runs on it as on every shipped one).
-# The server answers only requests that carry the key of the run, on 127.0.0.1, on a port the system picks (examples/azul-builder/src/lib.rs).
-# COST (measured on Linux, 2026-12-07; the status table of a run measures it again, "What a library adds to the one without it"):
-# one more library build per desktop target, 4 builds of about 12 minutes, only when AzBuilder is part of the run.
-# The archive is 320 MB against 304 MB for the shared one. AzBuilder's executable is 52.7 MB stripped (21.7 MB gzip) against 43.9 MB
-# (18.9 MB gzip) linked with the shared library: the server and the debugger page add 8.8 MB. Strip takes 5 MB off the linked file
-# (57.9 MB); LTO in the app does not help, it does not link (the archive carries its own std and core: duplicate symbols).
-features = "dist,debug-server"
-profile = "prod-release"
-targets = ["linux", "macos-arm64", "macos-intel", "windows"]
-only_for = ["AzBuilder"]
-reason = "the engine's debug server inside AzBuilder alone, whose editor is the page it serves (the shared libazul and the DLL stay shut)"
-
 [lib.mobile]
 # The lean engine of a phone (the "mobile gate" of dll/Cargo.toml: no db-sqlite, no iroh) plus what the
 # mobile apps ask for: AzMaps the tile worker, AzWriter the PDF export. Android adds android-activity.
@@ -135,7 +117,6 @@ reason = "the engine's debug server for the E2E runs of the desktop apps (never 
 
 [[app]]
 package = "AzWidgets"
-status = "demo"
 dir = "examples/azul-widgets"
 description = "every built-in widget in one window"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -146,7 +127,6 @@ e2e = true   # also built against [lib.mobile-e2e] (phones) and [lib.desktop-e2e
 
 [[app]]
 package = "AzMaps"
-status = "demo"
 dir = "examples/azul-maps"
 description = "a maps app: search, places and routes on OpenStreetMap vector tiles; a panel on a desktop, a sheet on a phone"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -201,7 +181,6 @@ schemes = ["geo"]
 
 [[app]]
 package = "AzPaint"
-status = "demo"
 dir = "examples/azul-paint"
 description = "a small paint app - canvas drawing"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -212,7 +191,6 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzMeet"
-status = "demo"
 dir = "examples/azul-meet"
 description = "screenshare, video and audio capture and playback"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -239,46 +217,8 @@ NSLocalNetworkUsageDescription = "AzMeet findet die anderen Teilnehmer eines Mee
 NSCameraUsageDescription = "AzMeet shows your camera to the other people in the meeting."
 NSMicrophoneUsageDescription = "AzMeet sends your voice to the other people in the meeting."
 
-# What AzMeet opens: the links of a room (azlin://meet/<room>#<secret>) in a mail, a message or an invitation of AzCalendar. The scheme is
-# shared with the other Azlin apps (azlin://drive/...): `hosts` narrows Android's filter to the `meet` host, and on iOS (no host filter for a
-# custom scheme) the open handler (examples/azul-meet/src/share.rs `room_link_of`) leaves the other hosts alone. AzMeet opens no files: a
-# chat has no attachments yet, so there is no document type.
-[app.links]
-schemes = ["azlin"]
-hosts = ["meet"]
-
-[[app]]
-package = "AzChat"
-status = "demo"
-dir = "examples/azul-chat"
-description = "team chat: channels, direct messages and groups, end-to-end encrypted, peer to peer"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
-weight = 2
-# AzChat's rooms are AzMeet's (azul-room-core) and its peers connect over azul.iroh: the same library as AzMeet's.
-mobile_lib = "mobile-iroh"
-e2e = true   # the QA variants too: the scenario files and the audit pictures of the phone and the desktop layouts (artifacts, never shipped)
-e2e_lib = "mobile-e2e-iroh"
-needs = ["a meeting server (the `meet` worker) to introduce the devices of a conversation"]
-[app.android]
-# What iroh's local discovery needs beside the multicast permission the Android template declares for every app.
-permissions = ["android.permission.ACCESS_WIFI_STATE"]
-[app.ios]
-# build-ios.sh writes NSLocalNetworkUsageDescription and NSBonjourServices = [_irohv1._udp] from this text: without them iOS silently drops
-# the local-network traffic of the app and the messages go through the relay only.
-local_network = "AzChat finds the other devices of a conversation on your Wi-Fi to send messages to them directly."
-[app.ios.strings.de]
-NSLocalNetworkUsageDescription = "AzChat findet die anderen Geräte einer Unterhaltung in deinem WLAN, um Nachrichten direkt an sie zu senden."
-
-# What AzChat opens: the links of a conversation (azlin://chat/<room>#<secret>) in a mail, a message or an invitation. The scheme is shared
-# with the other Azlin apps (azlin://meet/..., azlin://drive/...): `hosts` narrows Android's filter to the `chat` host, and on iOS (no host
-# filter for a custom scheme) the open handler leaves the other hosts alone.
-[app.links]
-schemes = ["azlin"]
-hosts = ["chat"]
-
 [[app]]
 package = "AzWriter"
-status = "demo"
 dir = "examples/azul-writer"
 description = "a document editor - a full application"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -304,57 +244,13 @@ extensions = ["docx"]
 mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
 uti = "org.openxmlformats.wordprocessingml.document"
 
-[[app.documents]]
-name = "Word 97 document"
-role = "viewer"
-extensions = ["doc", "dot"]
-mime = ["application/msword"]
-uti = "com.microsoft.word.doc"
-
-[[app.documents]]
-name = "Word document with macros"
-role = "viewer"
-extensions = ["docm"]
-mime = ["application/vnd.ms-word.document.macroEnabled.12"]
-uti = "org.openxmlformats.wordprocessingml.document.macroenabled"
-
-[[app.documents]]
-name = "Word template"
-role = "viewer"
-extensions = ["dotx"]
-mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.template"]
-uti = "org.openxmlformats.wordprocessingml.template"
-
-[[app.documents]]
-name = "Word template with macros"
-role = "viewer"
-extensions = ["dotm"]
-mime = ["application/vnd.ms-word.template.macroEnabled.12"]
-uti = "org.openxmlformats.wordprocessingml.template.macroenabled"
-
-[[app.documents]]
-name = "OpenDocument text"
-role = "viewer"
-extensions = ["odt"]
-mime = ["application/vnd.oasis.opendocument.text"]
-uti = "org.oasis-open.opendocument.text"
-
-[[app.documents]]
-name = "OpenDocument text template"
-role = "viewer"
-extensions = ["ott"]
-mime = ["application/vnd.oasis.opendocument.text-template"]
-
 [[app]]
 package = "AzCompanion"
-status = "demo"
 dir = "examples/azul-companion"
 name = "AzReview Companion"
 description = "the phone remote control of AzReview: pan and zoom the review from your phone"
-# Desktop and phone, like every app that has both (the owner, 2026-12-08: "for consistency we should ship desktop + mobile always"). The
-# desktop build is the same phone-first app in a resizable window (no safe area, the iOS look of the chrome); the macOS simulator window
-# (companion_sim) stays a development tool, never a demo and never built here.
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+# Phones only: the macOS simulator window (companion_sim) is a development tool, not a demo.
+platforms = ["android", "ios"]
 weight = 1
 bundle_id = "com.azul.azreview_companion"
 mobile_lib = "mobile-iroh"
@@ -403,20 +299,19 @@ NSCameraUsageDescription = "AzReview Companion liest den Kopplungscode, den AzRe
 
 [[app]]
 package = "AzBuilder"
-status = "demo"
 dir = "examples/azul-builder"
 description = "the drag-and-drop GUI builder - opens its editor in your browser"
 # Desktop only: it drives its window from a browser tab on the same machine.
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
-# Its editor is the debug server's page, so it links the static archive WITH the server ([lib.desktop-debug]) and no other app does
-# (the owner, 2026-12-07: "only for AzBuilder"). One standalone executable per platform; it needs nothing from the user's environment.
-desktop_lib = "desktop-debug"
-needs = []
+# QUESTION FOR THE OWNER (ledger): AzBuilder sets AZ_DEBUG and talks to the debug server of its libazul, and the shipped
+# libazul (`dist`) has none (a door shut on purpose). Built against it, the demo opens its window and no editor in the
+# browser. A variant of the library with `debug-server` for this one app ([lib.desktop-debug], four more library builds
+# of ~25 minutes) would make it what the page says; until it is decided the page says what is missing.
+needs = ["a libazul with the debug server (AZ_DEBUG) for its browser editor: the shipped libazul has none, so the editor does not open"]
 
 [[app]]
 package = "AzReview"
-status = "demo"
 dir = "examples/azul-review"
 description = "ink-first code review for a pen tablet"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -424,7 +319,6 @@ weight = 2
 
 [[app]]
 package = "AzCalculator"
-status = "demo"
 dir = "examples/azul-calculator"
 description = "Standard, Scientific, Programmer, Date and Convert calculators"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -434,7 +328,6 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzCalendar"
-status = "demo"
 dir = "examples/azul-calendar"
 description = "a calendar with a week view and event files; it mints AzMeet links"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -442,19 +335,8 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
-# What AzCalendar opens: an iCalendar file (a calendar invitation in a mail, a download, "Open with"). A viewer: the file is read INTO the
-# calendars (examples/azul-calendar/src/share.rs `open_file`, capped at 8 MiB and 5000 events) and never written back to where it came from.
-# The type is one the system knows (public.calendar-event), so it declares nothing of its own.
-[[app.documents]]
-name = "iCalendar file"
-role = "viewer"
-extensions = ["ics", "ical"]
-mime = ["text/calendar"]
-uti = "public.calendar-event"
-
 [[app]]
 package = "AzClock"
-status = "demo"
 dir = "examples/azul-clock"
 description = "alarms, timers, a stopwatch and a world clock"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -464,7 +346,6 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzCode"
-status = "demo"
 dir = "examples/azul-code"
 description = "a code editor: file tree, tabs, syntax colours, find, git, run tasks, a terminal; on a phone too"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -474,28 +355,13 @@ e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e
 
 [[app]]
 package = "AzContacts"
-status = "demo"
 dir = "examples/azul-contacts"
 description = "an address book, one vCard file per contact"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
-mobile_lib = "mobile"
-e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e2e_build.sh, the phone libraries mobile-e2e): the audit pictures and the scenario files of the UI refactor (artifacts, never shipped)
-
-# What AzContacts opens (a viewer: a vCard opens as the import preview - the people in it are added only when Import is pressed, the file is never
-# written back): the system's "Open with" and "Share to" lists offer the app for vCards, and its open handler (`set_open_handler`,
-# examples/azul-contacts/src/ui.rs) opens the preview. A CSV is NOT declared: it is a generic type every spreadsheet shares, and claiming it would put
-# the address book into the list of every table the person opens; a CSV comes in through File's Import (the picker) and a drop on the desktop.
-[[app.documents]]
-name = "vCard contact file"
-role = "viewer"
-extensions = ["vcf", "vcard"]
-mime = ["text/vcard", "text/x-vcard"]
-uti = "public.vcard"
 
 [[app]]
 package = "AzDashboard"
-status = "demo"
 dir = "examples/azul-dashboard"
 description = "500,000 orders in a sortable, filterable table, with charts"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -503,51 +369,28 @@ weight = 1
 
 [[app]]
 package = "AzDrive"
-status = "demo"
 dir = "examples/azul-drive"
 description = "an Explorer-like file browser for local folders and S3 drives"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 3
-mobile_lib = "mobile"
-e2e = true   # the QA variant too (desktop-e2e: linux, macos-arm64): the scenarios of examples/azul-drive/e2e/redesign*.json run in it (examples/azul-drive/scripts/e2e_redesign.sh); the phone QA libraries too
+e2e = true   # the QA variant too (desktop-e2e: linux, macos-arm64): the scenarios of examples/azul-drive/e2e/redesign*.json run in it (examples/azul-drive/scripts/e2e_redesign.sh)
 
 [[app]]
 package = "AzERP"
-status = "demo"
 dir = "examples/azul-erp"
 description = "asset management: records, depreciation schedules and a maintenance log"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
-mobile_lib = "mobile"
-e2e = true   # the QA variant too (desktop and phones): the audit pictures and the scenario files of the UI refactor (an artifact, never shipped)
-
-# The one way records come into AzERP from outside is a CSV (the register's own export, a list from a spreadsheet or a mail): the system offers the app for
-# these files and its open handler (`set_open_handler`, examples/azul-erp/src/ui/share.rs) starts the import page with the preview. A viewer: the app
-# reads the file and never writes back into the origin.
-[[app.documents]]
-name = "CSV list"
-role = "viewer"
-extensions = ["csv"]
-mime = ["text/csv"]
-uti = "public.comma-separated-values-text"
 
 [[app]]
-package = "AzWorkspace"
-status = "demo"
-dir = "examples/azul-workspace"
-description = "sets up your own domain and mail server, and keeps the Azlin apps up to date"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+package = "AzInstallManager"
+dir = "examples/azul-installmgr"
+description = "the first-run wizard and update manager of the Azul apps"
+platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
-# The phones get the manager too (every app is built for the desktop and the phone). The lean phone library is enough: the app has no
-# database of its own and no iroh. The SSH client of the phones is the pure-Rust russh that azul-workspace-core brings (a phone has no `ssh`
-# program); it is a dependency of the app on every platform, not a feature of the build, so no build key of this list names it. The Android
-# entry is the constructor `azul_android_init` of src/lib.rs, an iPhone starts the binary.
-mobile_lib = "mobile"
-e2e = true   # the QA variant too: the scripted scenarios of examples/azul-workspace/e2e with their pictures (scripts/ci/azworkspace_pictures.sh), an artifact, never shipped; the phone QA libraries too
 
 [[app]]
 package = "AzMail"
-status = "demo"
 dir = "examples/azul-mail"
 description = "a mail client: IMAP sync to plain files, folders and messages"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -581,7 +424,6 @@ windows = "AzMail compiles azul-core (the mail connection policy type), whose C 
 
 [[app]]
 package = "AzMonitor"
-status = "demo"
 dir = "examples/azul-monitor"
 description = "processes in a table and CPU, memory, disk and network history"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -589,7 +431,6 @@ weight = 1
 
 [[app]]
 package = "AzMusic"
-status = "demo"
 dir = "examples/azul-music"
 description = "a music player: a library from a folder, album covers, gapless playback"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -597,7 +438,6 @@ weight = 2
 
 [[app]]
 package = "AzNews"
-status = "demo"
 dir = "examples/azul-news"
 description = "an RSS, Atom and JSON Feed reader with OPML import"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -605,34 +445,13 @@ weight = 2
 
 [[app]]
 package = "AzNotes"
-status = "demo"
 dir = "examples/azul-notes"
 description = "notes as Markdown files in notebooks, with tags and a rich-text editor"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
-mobile_lib = "mobile"
-e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e2e_build.sh, the phone libraries mobile-e2e): the audit pictures and the scenario files of the UI refactor (artifacts, never shipped)
-
-# What AzNotes opens (a viewer: a file or a shared text becomes a page of its own, a copy - the file it came from is never written back): the
-# system's "Open with" and "Share to" lists offer the app for these, and its open handler (`set_open_handler`, examples/azul-notes/src/jobs.rs)
-# makes pages of them. Plain text is declared because "share this text to my notes" is what a notes app is for.
-[[app.documents]]
-name = "Markdown document"
-role = "viewer"
-extensions = ["md", "markdown"]
-mime = ["text/markdown"]
-uti = "net.daringfireball.markdown"
-
-[[app.documents]]
-name = "Text document"
-role = "viewer"
-extensions = ["txt"]
-mime = ["text/plain"]
-uti = "public.plain-text"
 
 [[app]]
 package = "AzPasswordManager"
-status = "demo"
 dir = "examples/azul-password-manager"
 description = "a password manager: encrypted vault files, TOTP and a generator"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -640,7 +459,6 @@ weight = 3
 
 [[app]]
 package = "AzPdf"
-status = "demo"
 dir = "examples/azul-pdf"
 description = "a PDF viewer with thumbnails, an outline, zoom and search"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -648,7 +466,6 @@ weight = 1
 
 [[app]]
 package = "AzPhoto"
-status = "demo"
 dir = "examples/azul-photo"
 description = "a photo editor on a tiled raster core with layers and blend modes"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -656,7 +473,6 @@ weight = 2
 
 [[app]]
 package = "AzPlayer"
-status = "demo"
 dir = "examples/azul-player"
 description = "a media center: music, pictures and video with a resume point"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -664,7 +480,6 @@ weight = 2
 
 [[app]]
 package = "AzReader"
-status = "demo"
 dir = "examples/azul-reader"
 description = "an EPUB reader with a library, a table of contents and bookmarks"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -697,7 +512,6 @@ uti = "public.html"
 
 [[app]]
 package = "AzSetup"
-status = "demo"
 dir = "examples/azul-setup"
 description = "a fake installer: wizard pages, a settings dialog and the standard dialogs"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -705,7 +519,6 @@ weight = 1
 
 [[app]]
 package = "AzSheets"
-status = "demo"
 dir = "examples/azul-sheets"
 description = "a spreadsheet: open workbooks, a range and formula band and a dotted cell grid on the IronCalc engine"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -713,62 +526,14 @@ weight = 3
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the scenario files of examples/azul-sheets/e2e run in the host e2e (the desktop build) and on the phones
 
-# What AzSheets opens ("Open with", "Share to"): an Excel workbook. A viewer type: the app reads a COPY of the file and saves the workbook
-# into its own folder (sheets/<id>.xlsx). A file the system hands over is never written back, so the app does not claim to edit it; only a file the
-# person picks in the Open dialog of a desktop (or names on the command line) is also written back by Save.
+# What AzSheets opens ("Open with", "Share to"): an Excel workbook. A viewer type: the app reads a COPY of the file, saves the workbook
+# into its own folder (sheets/<id>.xlsx) and never writes back into the origin, so it does not claim to edit the file.
 [[app.documents]]
 name = "Excel workbook"
 role = "viewer"
 extensions = ["xlsx"]
 mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
 uti = "org.openxmlformats.spreadsheetml.sheet"
-
-[[app.documents]]
-name = "Excel 97 workbook"
-role = "viewer"
-extensions = ["xls", "xlt"]
-mime = ["application/vnd.ms-excel"]
-uti = "com.microsoft.excel.xls"
-
-[[app.documents]]
-name = "Excel workbook with macros"
-role = "viewer"
-extensions = ["xlsm"]
-mime = ["application/vnd.ms-excel.sheet.macroEnabled.12"]
-uti = "org.openxmlformats.spreadsheetml.sheet.macroenabled"
-
-[[app.documents]]
-name = "Excel template"
-role = "viewer"
-extensions = ["xltx"]
-mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.template"]
-uti = "org.openxmlformats.spreadsheetml.template"
-
-[[app.documents]]
-name = "Excel template with macros"
-role = "viewer"
-extensions = ["xltm"]
-mime = ["application/vnd.ms-excel.template.macroEnabled.12"]
-uti = "org.openxmlformats.spreadsheetml.template.macroenabled"
-
-[[app.documents]]
-name = "Excel binary workbook"
-role = "viewer"
-extensions = ["xlsb"]
-mime = ["application/vnd.ms-excel.sheet.binary.macroEnabled.12"]
-
-[[app.documents]]
-name = "OpenDocument spreadsheet"
-role = "viewer"
-extensions = ["ods"]
-mime = ["application/vnd.oasis.opendocument.spreadsheet"]
-uti = "org.oasis-open.opendocument.spreadsheet"
-
-[[app.documents]]
-name = "OpenDocument spreadsheet template"
-role = "viewer"
-extensions = ["ots"]
-mime = ["application/vnd.oasis.opendocument.spreadsheet-template"]
 
 # A CSV or TSV table opens as a new workbook (the app pastes it into an empty one); saving it makes it an .xlsx of the app's own folder.
 [[app.documents]]
@@ -780,7 +545,6 @@ uti = "public.comma-separated-values-text"
 
 [[app]]
 package = "AzShells"
-status = "demo"
 dir = "examples/azul-shells"
 description = "the eleven app shells with placeholder content, flat and flora, light and dark"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -788,7 +552,6 @@ weight = 1
 
 [[app]]
 package = "AzShow"
-status = "demo"
 dir = "examples/azul-show"
 description = "a presentation editor: open decks, thumbnails beside the slide, notes on demand, a presenter view"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -796,10 +559,10 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the scenario files of examples/azul-show/e2e run in the host e2e (the desktop build) and on the phones
 
-# What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside), and a PowerPoint file. A viewer
-# type: the app reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin; a deck leaves as a
-# `.show` copy or a `.pptx` (File > Export). The `.show` type is the app's own, so its identifier is declared to the system (conforming to
-# public.json: a deck is JSON). The MIME type is the one the engine's table gives a `.show` file (layout/src/mime.rs): that is the type another app's share
+# What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside). A viewer type: the app
+# reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin. The type is the app's own, so
+# its identifier is declared to the system (conforming to public.json: a deck is JSON). PowerPoint files are not read or written by the app, so they are
+# not declared. The MIME type is the one the engine's table gives a `.show` file (layout/src/mime.rs): that is the type another app's share
 # sheet puts on the file, and a receiver's filter that names another type is not offered the file (scripts/test_documents_manifest.py
 # checks every declaration against the table).
 [[app.documents]]
@@ -810,81 +573,15 @@ mime = ["application/vnd.azul.show"]
 uti = "com.azul.azshow.deck"
 uti_conforms_to = ["public.json"]
 
-[[app.documents]]
-name = "PowerPoint presentation"
-role = "viewer"
-extensions = ["pptx"]
-mime = ["application/vnd.openxmlformats-officedocument.presentationml.presentation"]
-uti = "org.openxmlformats.presentationml.presentation"
-
-[[app.documents]]
-name = "PowerPoint 97 presentation"
-role = "viewer"
-extensions = ["ppt", "pps", "pot"]
-mime = ["application/vnd.ms-powerpoint"]
-uti = "com.microsoft.powerpoint.ppt"
-
-[[app.documents]]
-name = "PowerPoint presentation with macros"
-role = "viewer"
-extensions = ["pptm"]
-mime = ["application/vnd.ms-powerpoint.presentation.macroEnabled.12"]
-uti = "org.openxmlformats.presentationml.presentation.macroenabled"
-
-[[app.documents]]
-name = "PowerPoint slide show"
-role = "viewer"
-extensions = ["ppsx"]
-mime = ["application/vnd.openxmlformats-officedocument.presentationml.slideshow"]
-uti = "org.openxmlformats.presentationml.slideshow"
-
-[[app.documents]]
-name = "PowerPoint slide show with macros"
-role = "viewer"
-extensions = ["ppsm"]
-mime = ["application/vnd.ms-powerpoint.slideshow.macroEnabled.12"]
-uti = "org.openxmlformats.presentationml.slideshow.macroenabled"
-
-[[app.documents]]
-name = "PowerPoint template"
-role = "viewer"
-extensions = ["potx"]
-mime = ["application/vnd.openxmlformats-officedocument.presentationml.template"]
-uti = "org.openxmlformats.presentationml.template"
-
-[[app.documents]]
-name = "PowerPoint template with macros"
-role = "viewer"
-extensions = ["potm"]
-mime = ["application/vnd.ms-powerpoint.template.macroEnabled.12"]
-uti = "org.openxmlformats.presentationml.template.macroenabled"
-
-[[app.documents]]
-name = "OpenDocument presentation"
-role = "viewer"
-extensions = ["odp"]
-mime = ["application/vnd.oasis.opendocument.presentation"]
-uti = "org.oasis-open.opendocument.presentation"
-
-[[app.documents]]
-name = "OpenDocument presentation template"
-role = "viewer"
-extensions = ["otp"]
-mime = ["application/vnd.oasis.opendocument.presentation-template"]
-
 [[app]]
 package = "AzTasks"
-status = "demo"
 dir = "examples/azul-tasks"
 description = "to-dos and reminders with smart lists and tags"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
-mobile_lib = "mobile"
-e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e2e_build.sh, the phone libraries mobile-e2e): the audit pictures and the scenario files of the UI refactor (artifacts, never shipped)
 
 [[app]]
 package = "AzTerm"
-status = "demo"
 dir = "examples/azul-term"
 description = "a terminal emulator with tabs of shells on a PTY"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -892,7 +589,6 @@ weight = 3
 
 [[app]]
 package = "AzVideoCut"
-status = "demo"
 dir = "examples/azul-videocut"
 description = "a video editor: media bin, monitors, a timeline and an MP4 export"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -900,7 +596,6 @@ weight = 2
 
 [[app]]
 package = "AzSelfTest"
-status = "demo"
 dir = "examples/azul-selftest"
 description = "every device capability, one probe each, on the phone"
 platforms = ["android", "ios"]

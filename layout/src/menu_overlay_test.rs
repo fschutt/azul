@@ -3,10 +3,10 @@
 
 use azul_core::{
     geom::{LogicalPosition, LogicalRect, LogicalSize},
-    menu::{Menu, MenuItem, MenuPopupPosition, StringMenuItem},
+    menu::{Menu, MenuItem, StringMenuItem},
 };
 
-use super::{resolve_open_menu_position, ExpandedSubmenus, MenuOverlays, MAX_OPEN_MENUS};
+use super::{ExpandedSubmenus, MenuOverlays, MAX_OPEN_MENUS};
 
 fn menu() -> Menu {
     Menu::create(vec![MenuItem::String(StringMenuItem::create("Copy".into()))].into())
@@ -104,91 +104,4 @@ fn a_submenu_unfolds_and_folds_by_its_path() {
     folds.toggle(&[2]);
     assert!(!folds.is_open(&[2]));
     assert!(folds.is_open(&[2, 0]), "folding one does not forget the other");
-}
-
-// Where a menu a callback opened appears when the callback named no position (`CallbackInfo::open_menu`,
-// `TimerCallbackInfo::open_menu`). Pure: the cursor and the anchor are handed in.
-
-fn cursor() -> Option<LogicalPosition> {
-    Some(LogicalPosition::new(300.0, 200.0))
-}
-
-/// Verifies `open_menu` without an explicit position opens at the cursor for cursor-relative strategies.
-#[test]
-fn a_menu_opened_without_a_position_opens_at_the_cursor() {
-    let pos =
-        resolve_open_menu_position(None, MenuPopupPosition::AutoCursor, cursor(), None);
-    assert_eq!((pos.x, pos.y), (300.0, 200.0));
-    // Every cursor-relative strategy starts from the pointer too; the
-    // backend decides the side.
-    for strategy in [
-        MenuPopupPosition::BottomLeftOfCursor,
-        MenuPopupPosition::BottomRightOfCursor,
-        MenuPopupPosition::TopLeftOfCursor,
-        MenuPopupPosition::TopRightOfCursor,
-    ] {
-        let pos = resolve_open_menu_position(None, strategy, cursor(), None);
-        assert_eq!((pos.x, pos.y), (300.0, 200.0), "{strategy:?}");
-    }
-}
-
-/// A position the callback named (`open_menu_at`, `open_menu_for_node`)
-/// is where the menu opens, whatever the menu's own strategy and
-/// wherever the pointer is.
-#[test]
-fn a_menu_opened_at_an_explicit_position_keeps_it() {
-    let named = Some(LogicalPosition::new(40.0, 60.0));
-    for strategy in [
-        MenuPopupPosition::AutoCursor,
-        MenuPopupPosition::AutoHitRect,
-        MenuPopupPosition::BottomOfHitRect,
-    ] {
-        let pos = resolve_open_menu_position(named, strategy, cursor(), None);
-        assert_eq!((pos.x, pos.y), (40.0, 60.0), "{strategy:?}");
-    }
-}
-
-/// A hit-rect strategy hangs the menu off the anchor's bottom-left
-/// corner, as `open_menu_for_node` does; without an anchor it falls back
-/// to the pointer rather than to the window's corner.
-#[test]
-fn a_hit_rect_menu_without_a_position_hangs_off_its_anchor_or_the_cursor() {
-    let anchor = Some(LogicalRect::new(
-        LogicalPosition::new(100.0, 50.0),
-        LogicalSize::new(120.0, 24.0),
-    ));
-    let pos =
-        resolve_open_menu_position(None, MenuPopupPosition::AutoHitRect, cursor(), anchor);
-    assert_eq!((pos.x, pos.y), (100.0, 74.0));
-    let pos =
-        resolve_open_menu_position(None, MenuPopupPosition::BottomOfHitRect, cursor(), None);
-    assert_eq!((pos.x, pos.y), (300.0, 200.0));
-}
-
-/// Verifies menu placement falls back to `(0, 0)` when neither cursor nor anchor is available.
-#[test]
-fn a_menu_with_nothing_to_open_at_opens_at_the_origin() {
-    let pos = resolve_open_menu_position(None, MenuPopupPosition::AutoCursor, None, None);
-    assert_eq!((pos.x, pos.y), (0.0, 0.0));
-}
-
-/// A menu a callback opened at a point, on no control, hangs from that point as a rect with no size.
-#[test]
-fn a_menu_opened_on_no_control_hangs_from_its_point() {
-    let mut lw = crate::window::LayoutWindow::new(rust_fontconfig::FcFontCache::default())
-        .expect("a layout window");
-    let at = LogicalPosition::new(30.0, 40.0);
-    assert!(lw.open_menu_at(&menu(), at, None, phone()));
-    let anchor = lw.menu_overlays.menus().first().map(|m| m.anchor);
-    assert_eq!(anchor, Some(LogicalRect::new(at, LogicalSize::zero())));
-}
-
-/// A menu opened for a control hangs from the control's rect, whatever point was resolved.
-#[test]
-fn a_menu_opened_for_a_control_hangs_from_its_rect() {
-    let mut lw = crate::window::LayoutWindow::new(rust_fontconfig::FcFontCache::default())
-        .expect("a layout window");
-    let control = rect(10.0, 20.0, 100.0, 30.0);
-    assert!(lw.open_menu_at(&menu(), LogicalPosition::new(10.0, 50.0), Some(control), phone()));
-    assert_eq!(lw.menu_overlays.menus().first().map(|m| m.anchor), Some(control));
 }

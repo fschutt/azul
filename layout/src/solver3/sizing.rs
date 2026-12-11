@@ -721,7 +721,8 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                 };
                 let bp = tree
                     .get(LayoutNodeId::new(node_index))
-                    .map_or_default(|n| n.box_props.unpack());
+                    .map(|n| n.box_props.unpack())
+                    .unwrap_or_default();
                 // Two exceptions (CSS 2.1 17.5.2.2 / CSS Tables 3 3.8): a
                 // TABLE CELL's width is read by its table's column algorithm
                 // (`table_width::specified_width`), which needs the content's
@@ -844,7 +845,8 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                     ) {
                         let bp = tree
                             .get(LayoutNodeId::new(node_index))
-                            .map_or_default(|n| n.box_props.unpack());
+                            .map(|n| n.box_props.unpack())
+                            .unwrap_or_default();
                         min_w = (min_w
                             - bp.border.left
                             - bp.border.right

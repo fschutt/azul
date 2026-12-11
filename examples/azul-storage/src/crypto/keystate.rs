@@ -1774,9 +1774,8 @@ pub fn forget(permit: &Permit, e: &Erase<'_>, entry: KeyEntry) -> Result<Done, D
 }
 
 /// The drive's index: sealed under keys derived from the drive key (the sealing key and the names
-/// key). The functions are `seal_with_nonce`, which `seal` of the drive key's `Sealer` calls, `open`
-/// and `name_hash`. A key change seals it anew first (`IndexProvider::rekey`); the file keys its
-/// entries hold are [`FILE_KEYS`].
+/// key: `seal`, `open` and `name_hash` of the drive key's `Sealer`). A key change seals it anew first
+/// (`IndexProvider::rekey`); the file keys its entries hold are [`FILE_KEYS`].
 pub const INDEX: Consumer = Consumer {
     name: "INDEX",
     entries: &[],
@@ -1786,7 +1785,7 @@ pub const INDEX: Consumer = Consumer {
          app's stores (azul-drive footprint::Places::of)",
     ),
     functions: &[
-        "examples/azul-storage/src/meta/seal.rs#seal_with_nonce",
+        "examples/azul-storage/src/meta/seal.rs#seal",
         "examples/azul-storage/src/meta/seal.rs#open",
         "examples/azul-storage/src/meta/seal.rs#name_hash",
     ],
@@ -1888,13 +1887,6 @@ pub const DROPS: Consumer = Consumer {
         "examples/azul-storage/src/crypto/drops.rs#replace_drop_key",
         "examples/azul-storage/src/crypto/drops.rs#enable_drop",
         "examples/azul-storage/src/crypto/drops.rs#disable_drop",
-        // The drive's own mail server's drop key (`_drop-hybrid.key`): sealed under a key derived from the
-        // drive key, made and removed by these, and changed with the drive key by `rotate` (a step of
-        // `drops::rotate_drop_key`).
-        "examples/azul-storage/src/crypto/hybrid_drop.rs#wrapping_key",
-        "examples/azul-storage/src/crypto/hybrid_drop.rs#enable",
-        "examples/azul-storage/src/crypto/hybrid_drop.rs#disable",
-        "examples/azul-storage/src/crypto/hybrid_drop.rs#rotate",
     ],
 };
 

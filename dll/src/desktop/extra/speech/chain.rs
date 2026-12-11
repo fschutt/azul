@@ -7,11 +7,8 @@
 
 use std::cell::Cell;
 
-use super::{
-    feed::FeedSet,
-    recognizer::{
-        Answer, Event, EventKind, Kind, Limits, Listen, Outcome, Readiness, Recognizer, SharedClock, StreamOptions,
-    },
+use super::recognizer::{
+    Answer, Event, EventKind, Kind, Limits, Listen, Outcome, Readiness, Recognizer, SharedClock, StreamOptions,
 };
 
 /// How many failures in a row make a recognizer refused for the session.
@@ -60,14 +57,6 @@ impl std::fmt::Debug for Chain {
         let links: Vec<(Kind, &Health)> = self.links.iter().map(|link| (link.recognizer.kind(), &link.health)).collect();
         f.debug_struct("Chain").field("links", &links).field("limits", &self.limits).finish_non_exhaustive()
     }
-}
-
-/// Where the sound of a stream comes from.
-enum Input<'a> {
-    /// The device's microphone.
-    Microphone,
-    /// Sound the app pushes.
-    Feeds(&'a FeedSet),
 }
 
 /// What one refused try left behind, for the message.
@@ -280,38 +269,6 @@ impl Chain {
         flowing: &dyn Fn(),
         emit: &dyn Fn(Event),
     ) -> Heard {
-        self.stream_through(&Input::Microphone, language, options, cancel, stop, flowing, emit)
-    }
-
-    /// Streams the sound of `feeds` (pushed by the app) through the first non-refused recognizer
-    /// that takes pushed sound; the others are passed over without being marked refused (they
-    /// listen to the microphone, which the next call may ask them to do). Every event carries the
-    /// label of the feed it came from.
-    ///
-    /// The rest is as in [`Self::stream_with`].
-    pub fn feed_with(
-        &mut self,
-        feeds: &FeedSet,
-        language: &str,
-        options: &StreamOptions,
-        cancel: &dyn Fn() -> bool,
-        stop: &dyn Fn() -> bool,
-        flowing: &dyn Fn(),
-        emit: &dyn Fn(Event),
-    ) -> Heard {
-        self.stream_through(&Input::Feeds(feeds), language, options, cancel, stop, flowing, emit)
-    }
-
-    fn stream_through(
-        &mut self,
-        input: &Input<'_>,
-        language: &str,
-        options: &StreamOptions,
-        cancel: &dyn Fn() -> bool,
-        stop: &dyn Fn() -> bool,
-        flowing: &dyn Fn(),
-        emit: &dyn Fn(Event),
-    ) -> Heard {
         let (language, language_note) = self.limits.cap_language(language);
         let (max_ms, time_note) = if options.max_ms == 0 {
             (self.limits.max_stream_ms, None)
@@ -331,7 +288,7 @@ impl Chain {
         let began = clock.now_ms();
         let at = || clock.now_ms().saturating_sub(began);
         let ready_sent = Cell::new(false);
-        let heard = self.stream_links(input, &language, options, max_ms, cancel, stop, &notes, &|kind, by, source, answer| {
+        let heard = self.stream_links(&language, options, max_ms, cancel, stop, &notes, &|kind, by, answer| {
             if kind == EventKind::Ready && ready_sent.replace(true) {
                 return;
             }
@@ -343,7 +300,6 @@ impl Chain {
                 at_ms: at(),
                 answer,
                 by,
-                source: source.to_string(),
             });
         });
         emit(Event {
@@ -351,21 +307,19 @@ impl Chain {
             at_ms: at(),
             answer: heard.answer.clone(),
             by: heard.by,
-            source: String::new(),
         });
         heard
     }
 
     fn stream_links(
         &mut self,
-        input: &Input<'_>,
         language: &str,
         options: &StreamOptions,
         max_ms: u32,
         cancel: &dyn Fn() -> bool,
         stop: &dyn Fn() -> bool,
         notes: &[String],
-        emit: &dyn Fn(EventKind, Option<Kind>, &str, Answer),
+        emit: &dyn Fn(EventKind, Option<Kind>, Answer),
     ) -> Heard {
         let mut trail: Vec<Refusal> = Vec::new();
         let mut partial: Option<Answer> = None;
@@ -381,41 +335,27 @@ impl Chain {
                 });
                 continue;
             }
-            if matches!(input, Input::Feeds(_)) && !link.recognizer.takes_feeds() {
-                // It listens to the microphone: not refused for the session, only not asked for sound
-                // that is pushed.
-                trail.push(Refusal {
-                    kind,
-                    outcome: Outcome::Unavailable,
-                    message: "it listens to the device's microphone and cannot take sound that is pushed to it".to_string(),
-                    fresh: false,
-                });
-                continue;
-            }
             let emitted = Cell::new(false);
             let sink = |event: EventKind, answer: Answer| {
                 emitted.set(true);
-                emit(event, Some(kind), "", answer);
-            };
-            let feed_sink = |event: EventKind, source: &str, answer: Answer| {
-                emitted.set(true);
-                emit(event, Some(kind), source, answer);
+                emit(event, Some(kind), answer);
             };
             let flow = || {
                 emitted.set(true);
-                emit(EventKind::Ready, Some(kind), "", Answer::none(Outcome::Heard, ""));
+                emit(EventKind::Ready, Some(kind), Answer::none(Outcome::Heard, ""));
             };
-            let call = Listen {
-                language,
-                timeout_ms: max_ms,
-                clock: &*clock,
-                cancel,
-                flowing: &flow,
-            };
-            let answer = match input {
-                Input::Microphone => link.recognizer.listen_stream(&call, options, stop, &sink),
-                Input::Feeds(feeds) => link.recognizer.listen_feeds(&call, feeds, options, stop, &feed_sink),
-            };
+            let answer = link.recognizer.listen_stream(
+                &Listen {
+                    language,
+                    timeout_ms: max_ms,
+                    clock: &*clock,
+                    cancel,
+                    flowing: &flow,
+                },
+                options,
+                stop,
+                &sink,
+            );
             match answer.outcome {
                 Outcome::Heard | Outcome::NothingHeard => {
                     link.failures = 0;

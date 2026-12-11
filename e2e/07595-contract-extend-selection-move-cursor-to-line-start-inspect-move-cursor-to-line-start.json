@@ -2,7 +2,7 @@
   "_source_hash": "59a00798bed791d2",
   "_source": "[contract/extend-selection] mount a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5\\u05dd\" (4 letters, 8 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 4}, wait_frame, call move_cursor_to_line_start {\"target\": \"#ed\", \"extend_selection\": true}, wait_frame, then assert get_node_selection_ranges on #ed returns exactly ONE range whose start (the anchor, ranges are not sorted) has offset 4 and whose end (the focus) is where inspect_move_cursor_to_line_start (called before the move) said the caret would go, node_has_selection is true unless the caret could not move, and get_selection_state agrees with both",
   "name": "extend_selection_to_line_start_rtl_contenteditable_59a00798",
-  "description": "In an RTL contenteditable holding a 4-letter Hebrew word, put the caret at byte 4, extend the selection to the line start, and check there is one range anchored at 4 whose focus is where inspect_move_cursor_to_line_start said, with node_has_selection and get_selection_state agreeing. [known failure, E113: in right-to-left text the arrow keys move in the logical direction and Home and End go to the visual edge; a browser moves by the visual direction for the arrows and by the paragraph direction for Home and End]",
+  "description": "In an RTL contenteditable holding a 4-letter Hebrew word, put the caret at byte 4, extend the selection to the line start, and check there is one range anchored at 4 whose focus is where inspect_move_cursor_to_line_start said, with node_has_selection and get_selection_state agreeing.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -89,6 +89,5 @@
       "op": "assert_response",
       "type": "selection_state"
     }
-  ],
-  "expect": "fail"
+  ]
 }

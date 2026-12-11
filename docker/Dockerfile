@@ -76,7 +76,7 @@ RUN cd /src/remill \
 # ---------------------------------------------------------------------
 FROM toolchain AS builder
 
-ARG RUST_TOOLCHAIN=1.100.1
+ARG RUST_TOOLCHAIN=1.91.0
 RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
         | sh -s -- -y --default-toolchain ${RUST_TOOLCHAIN}
 ENV PATH="/root/.cargo/bin:${PATH}"

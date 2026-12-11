@@ -1,4 +1,0 @@
-# Local state of `wrangler dev`, and the local secrets it reads. Neither belongs in the repository.
-.wrangler/
-.dev.vars
-node_modules/

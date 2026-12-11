@@ -50,7 +50,7 @@ fn render(chart: Chart) -> ComponentPreviewResult {
 /// How many opaque pixels are within `tol` of `c` in every channel.
 fn near(r: &ComponentPreviewResult, c: ColorU, tol: i32) -> usize {
     r.rgba
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .filter(|p| {
             p[3] > 200
                 && (i32::from(p[0]) - i32::from(c.r)).abs() <= tol

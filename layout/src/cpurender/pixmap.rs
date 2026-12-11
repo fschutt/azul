@@ -136,7 +136,7 @@ pub(crate) fn for_each_clipped_pixel(
         if n == 0 {
             continue;
         }
-        for (below, layer) in to[di..di + n * 4].as_chunks_mut::<4>().0.iter_mut().zip(from[si..si + n * 4].as_chunks::<4>().0.iter()) {
+        for (below, layer) in to[di..di + n * 4].chunks_exact_mut(4).zip(from[si..si + n * 4].chunks_exact(4)) {
             apply(below, [layer[0], layer[1], layer[2], layer[3]]);
         }
     }
@@ -464,7 +464,7 @@ pub fn blit_pixmap_projective_clipped(
     }
 
     // Inverse via the adjugate; a singular matrix has no area.
-    let [a, b, c, d, e, f, g, hh, i] = *h;
+    let (a, b, c, d, e, f, g, hh, i) = (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]);
     let det = a * (e * i - f * hh) - b * (d * i - f * g) + c * (d * hh - e * g);
     if !det.is_finite() || det.abs() < 1e-12 {
         return;
@@ -826,7 +826,7 @@ impl AzulPixmap {
 
     /// Fill the entire pixmap with a single color.
     pub fn fill(&mut self, r: u8, g: u8, b: u8, a: u8) {
-        for chunk in self.data.as_chunks_mut::<4>().0 {
+        for chunk in self.data.chunks_exact_mut(4) {
             chunk[0] = r;
             chunk[1] = g;
             chunk[2] = b;
@@ -853,7 +853,7 @@ impl AzulPixmap {
             let start = (row * pw + x0) as usize * 4;
             let end = (row * pw + x1) as usize * 4;
             if end <= self.data.len() {
-                for chunk in self.data[start..end].as_chunks_mut::<4>().0 {
+                for chunk in self.data[start..end].chunks_exact_mut(4) {
                     chunk[0] = r;
                     chunk[1] = g;
                     chunk[2] = b;
@@ -1022,7 +1022,7 @@ impl AzulPixmap {
             png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
             png::ColorType::Rgb => {
                 let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-                for chunk in buf[..info.buffer_size()].as_chunks::<3>().0 {
+                for chunk in buf[..info.buffer_size()].chunks_exact(3) {
                     rgba.push(chunk[0]);
                     rgba.push(chunk[1]);
                     rgba.push(chunk[2]);
@@ -1075,7 +1075,7 @@ fn resized_buffer(
             line[..from_old].copy_from_slice(&old[row * old_stride..row * old_stride + from_old]);
         }
         if fill != [0; 4] {
-            for px in line[from_old..].as_chunks_mut::<4>().0 {
+            for px in line[from_old..].chunks_exact_mut(4) {
                 px.copy_from_slice(&fill);
             }
         }
@@ -1154,8 +1154,8 @@ pub fn pixel_diff(reference: &AzulPixmap, test: &AzulPixmap, threshold: u8) -> P
 
     for (ref_chunk, test_chunk) in reference
         .data
-        .as_chunks::<4>().0.iter()
-        .zip(test.data.as_chunks::<4>().0.iter())
+        .chunks_exact(4)
+        .zip(test.data.chunks_exact(4))
     {
         let mut pixel_differs = false;
         for c in 0..4 {
@@ -1821,7 +1821,7 @@ pub fn blit_buffer_sub(
             continue;
         }
         let (from, to) = (&src[si..si + n * 4], &mut data[di..di + n * 4]);
-        for (d, q) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0.iter()) {
+        for (d, q) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
             let sa = u32::from(q[3]);
             if sa == 0 {
                 continue;
@@ -1937,7 +1937,7 @@ pub fn blit_tinted_coverage(
     color: azul_css::props::basic::ColorU,
 ) -> u64 {
     let (dw, dh) = (dst.width as i32, dst.height as i32);
-    let cov_h = (coverage.len() as u32).checked_div(cov_w).unwrap_or(0);
+    let cov_h = if cov_w == 0 { 0 } else { coverage.len() as u32 / cov_w };
     let x_end = sx.saturating_add(w).min(cov_w);
     let y_end = sy.saturating_add(h).min(cov_h);
     let landed =
@@ -1956,7 +1956,7 @@ pub fn blit_tinted_coverage(
             continue;
         }
         let from = &row[sx as usize + cols.0..sx as usize + cols.0 + n];
-        for (d, cov) in data[di..di + n * 4].as_chunks_mut::<4>().0.iter_mut().zip(from) {
+        for (d, cov) in data[di..di + n * 4].chunks_exact_mut(4).zip(from) {
             let source = sources[usize::from(*cov)];
             let sa = u32::from(source[3]);
             if sa == 0 {
@@ -2229,7 +2229,7 @@ mod autotest_generated {
     /// Number of pixels that are no longer opaque white.
     fn painted_count(p: &AzulPixmap) -> usize {
         p.data()
-            .as_chunks::<4>().0.iter()
+            .chunks_exact(4)
             .filter(|c| c[0] != 255 || c[1] != 255 || c[2] != 255 || c[3] != 255)
             .count()
     }
@@ -4607,7 +4607,7 @@ mod audit_a1_tests {
         (dx, dy): (i32, i32),
         color: [u8; 4],
     ) {
-        let cov_h = (coverage.len() as u32).checked_div(cov_w).unwrap_or(0);
+        let cov_h = if cov_w == 0 { 0 } else { coverage.len() as u32 / cov_w };
         let x_end = sx.saturating_add(w).min(cov_w);
         let y_end = sy.saturating_add(h).min(cov_h);
         let [cr, cg, cb, ca] = color.map(u32::from);
@@ -4755,7 +4755,7 @@ mod audit_a1_tests {
     #[test]
     fn a_layer_blit_over_what_lands_is_the_blit_over_every_pixel() {
         let mut layer = AzulPixmap::new(6, 5).expect("a layer");
-        for (i, px) in layer.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        for (i, px) in layer.data_mut().chunks_exact_mut(4).enumerate() {
             let a = [0_u8, 255, 90, 255, 1, 254, 200][i % 7];
             let premultiplied = |v: usize| (v % 256 * usize::from(a) / 255) as u8;
             px.copy_from_slice(&[premultiplied(i * 11), premultiplied(i * 23), premultiplied(i * 37), a]);
@@ -4808,7 +4808,7 @@ mod audit_a1_tests {
     fn a_resized_pixmap_keeps_what_overlaps_and_fills_the_rest() {
         let numbered = || {
             let mut pm = AzulPixmap::new(5, 4).expect("a pixmap");
-            for (i, px) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            for (i, px) in pm.data_mut().chunks_exact_mut(4).enumerate() {
                 px.copy_from_slice(&[i as u8, 100, 200, 255]);
             }
             pm

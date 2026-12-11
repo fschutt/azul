@@ -13,9 +13,7 @@
 //! shadow), the operators the desk tone, `=` the app's slate stone
 //! (`--fl-gem` cut from the slate ramp); the display a sunken field
 //! (`--fl-fld`, the well); digits and labels in EB Garamond, tabular and
-//! lining. The characters Garamond lacks (the radical sign, pi, the erase key)
-//! come from the app's own small face, [`crate::math_face`], named right after
-//! Garamond in every stack: no text of the app waits for the system's fonts.
+//! lining.
 //!
 //! The rules of `Dom::with_css` (see AzDrive's look): a `:hover { .. }` /
 //! `:active { .. }` block also styles every hovered element INSIDE the node,
@@ -78,7 +76,7 @@ pub const EXPR_LINE: &str = themed!(
      font-variant-numeric: tabular-nums lining-nums;",
     "color: #626A76;",
     "color: #9E9E9E;",
-    "color: #66645C; font-size: 16px; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #66645C; font-size: 16px; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #A8A8A8;",
 );
 
@@ -88,7 +86,7 @@ pub const RESULT_LINE: &str = themed!(
      font-variant-numeric: tabular-nums lining-nums;",
     "font-weight: 300;",
     "",
-    "font-weight: 500; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "font-weight: 500; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "",
 );
 
@@ -97,7 +95,7 @@ pub const NOTICE: &str = themed!(
     "text-align: right; font-size: 12px; padding-top: 2px; overflow: hidden;",
     "color: #9A5B00;",
     "color: #E8B860;",
-    "color: #6E6349; font-size: 14px; font-style: italic; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #6E6349; font-size: 14px; font-style: italic; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #C4B58E;",
 );
 
@@ -108,7 +106,7 @@ pub const MATH: &str = themed!(
      font-size: 26px;",
     "font-family: Cambria Math, Cambria, Times New Roman, serif;",
     "",
-    "font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "",
 );
 
@@ -152,7 +150,7 @@ pub const KEY_DIGIT: &str = themed!(
          color: #262521; font-size: 22px; font-weight: 500; \
          box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.7), \
          inset 0px -2px 3px rgba(48, 45, 38, 0.10), 0px 1px 2px rgba(48, 45, 38, 0.14); \
-         font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif; \
+         font-family: EB Garamond, Georgia, Times New Roman, serif; \
          :hover { background: #F8F7F2; border-color: #9C9890; } \
          :active { background: #E7E4DD; border-color: #9C9890; }",
     "background: linear-gradient(to bottom, #333333, #292929); border: 1px solid #4A4A4A; \
@@ -175,7 +173,7 @@ pub const KEY_OP: &str = themed!(
          color: #354551; font-size: 23px; \
          box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.6), \
          inset 0px -2px 3px rgba(48, 45, 38, 0.12), 0px 1px 2px rgba(48, 45, 38, 0.14); \
-         font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif; \
+         font-family: EB Garamond, Georgia, Times New Roman, serif; \
          :hover { background: #F1EFE9; border-color: #9C9890; } \
          :active { background: #DCD9D2; border-color: #9C9890; }",
     "background: linear-gradient(to bottom, #2B2B2B, #222222); border: 1px solid #4A4A4A; \
@@ -199,7 +197,7 @@ pub const KEY_FUNC: &str = themed!(
          color: #2E2C26; font-size: 17px; \
          box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.65), \
          inset 0px -2px 3px rgba(48, 45, 38, 0.10), 0px 1px 2px rgba(48, 45, 38, 0.12); \
-         font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif; \
+         font-family: EB Garamond, Georgia, Times New Roman, serif; \
          :hover { background: #F6F5F0; border-color: #9C9890; } \
          :active { background: #E2DFD8; border-color: #9C9890; }",
     "background: linear-gradient(to bottom, #2F2F2F, #272727); border: 1px solid #454545; \
@@ -222,7 +220,7 @@ pub const KEY_EQUALS: &str = themed!(
          #4A5C6B 48%, #354551 100%); border: 1px solid #354551; color: #F4F2EA; \
          font-size: 25px; box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.3), \
          inset 0px -2px 4px rgba(0, 0, 0, 0.3), 0px 1px 2px rgba(48, 45, 38, 0.14); \
-         font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif; \
+         font-family: EB Garamond, Georgia, Times New Roman, serif; \
          :hover { background: #55697A; border-color: #354551; } \
          :active { background: #3E4E5B; border-color: #2A3640; }",
     "border: 1px solid #22303A; box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.18), \
@@ -237,7 +235,7 @@ pub const KEY_MEM: &str = themed!(
     "color: #9DC0EC; :hover { background: #524526; border-color: #9E7E34; } \
      :active { background: #3A2F12; border-color: #B88C3A; }",
     "color: #6E6349; font-size: 13px; font-weight: 700; letter-spacing: 1px; \
-         font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif; \
+         font-family: EB Garamond, Georgia, Times New Roman, serif; \
          :hover { background: #F6F5F1; border-color: #D8D5CE; color: #4F4633; } \
          :active { background: #E7E4DD; }",
     "color: #C4B58E; :hover { background: #2E2E2E; border-color: #383838; color: #DED3B4; } \
@@ -286,7 +284,7 @@ pub const PANEL_TITLE: &str = themed!(
      text-transform: uppercase; letter-spacing: 0.5px;",
     "color: #626A76;",
     "color: #9E9E9E;",
-    "color: #66645C; font-size: 12px; letter-spacing: 1.5px; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #66645C; font-size: 12px; letter-spacing: 1.5px; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #A8A8A8;",
 );
 
@@ -297,7 +295,7 @@ pub const BASE_ROW: &str = themed!(
      font-variant-numeric: tabular-nums lining-nums; white-space: nowrap; overflow: hidden;",
     "color: #3A3F47; :hover { background: #EAF0F7; }",
     "color: #CFCFCF; :hover { background: #303030; }",
-    "color: #4E4C45; font-size: 15px; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif; \
+    "color: #4E4C45; font-size: 15px; font-family: EB Garamond, Georgia, Times New Roman, serif; \
      :hover { background: #F6F5F1; }",
     "color: #BCBCBC; :hover { background: #2B2B2B; }",
 );
@@ -361,7 +359,7 @@ pub const TAPE_EXPR: &str = themed!(
     "text-align: right; font-size: 12px; overflow-wrap: anywhere;",
     "color: #626A76;",
     "color: #9E9E9E;",
-    "color: #66645C; font-size: 14px; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #66645C; font-size: 14px; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #A8A8A8;",
 );
 
@@ -371,7 +369,7 @@ pub const TAPE_RESULT: &str = themed!(
      font-variant-numeric: tabular-nums lining-nums;",
     "color: #1E1E1E;",
     "color: #F2F2F2;",
-    "color: #262521; font-size: 21px; font-weight: 500; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #262521; font-size: 21px; font-weight: 500; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #E7E7E7;",
 );
 
@@ -380,7 +378,7 @@ pub const EMPTY_NOTE: &str = themed!(
     "padding: 12px; font-size: 13px;",
     "color: #858C97;",
     "color: #7D7D7D;",
-    "color: #827F76; font-size: 15px; font-style: italic; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #827F76; font-size: 15px; font-style: italic; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #8C8C8C;",
 );
 
@@ -430,7 +428,7 @@ pub const TICK: &str = themed!(
      font-variant-numeric: tabular-nums lining-nums;",
     "color: #626A76;",
     "color: #9E9E9E;",
-    "color: #66645C; font-size: 13px; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #66645C; font-size: 13px; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #A8A8A8;",
 );
 
@@ -449,7 +447,7 @@ pub const FUNCTION_NAME: &str = themed!(
     "font-size: 13px; margin-right: 6px; flex-shrink: 0; font-style: italic;",
     "color: #3A3F47;",
     "color: #CFCFCF;",
-    "color: #4E4C45; font-size: 16px; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #4E4C45; font-size: 16px; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #BCBCBC;",
 );
 
@@ -478,7 +476,7 @@ pub const SMALL_BUTTON: &str = themed!(
     "background: linear-gradient(to bottom, #FAF9F5, #ECEAE4); border: 1px solid #B4B1A9; \
      color: #262521; font-size: 12px; letter-spacing: 0.5px; \
      box-shadow: 0px 1px 1px rgba(48, 45, 38, 0.10); \
-     font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif; \
+     font-family: EB Garamond, Georgia, Times New Roman, serif; \
      :hover { background: #F8F7F2; border-color: #9C9890; } \
      :active { background: #E7E4DD; border-color: #9C9890; }",
     "background: linear-gradient(to bottom, #333333, #292929); border: 1px solid #4A4A4A; \
@@ -494,7 +492,7 @@ pub const VIEW_BADGE: &str = themed!(
     "color: #858C97;",
     "color: #7D7D7D;",
     "color: #827F76; font-size: 12px; letter-spacing: 1.5px; \
-     font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+     font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #8C8C8C;",
 );
 
@@ -503,7 +501,7 @@ pub const GRAPH_NOTE: &str = themed!(
     "font-size: 11px; padding: 6px 10px 8px 10px;",
     "color: #858C97;",
     "color: #7D7D7D;",
-    "color: #827F76; font-size: 13px; font-style: italic; font-family: EB Garamond, AzCalc Math, Georgia, Times New Roman, serif;",
+    "color: #827F76; font-size: 13px; font-style: italic; font-family: EB Garamond, Georgia, Times New Roman, serif;",
     "color: #8C8C8C;",
 );
 

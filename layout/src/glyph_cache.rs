@@ -194,7 +194,7 @@ pub struct GlyphCache {
     /// glyph's cells up there ([`Self::cached_cells`]) and builds into this cache only what
     /// the window's lacks; the window's cache takes those back when the bands are done
     /// ([`Self::absorb`]). `None` for every other cache.
-    window: Option<std::sync::Arc<Self>>,
+    window: Option<std::sync::Arc<GlyphCache>>,
     /// What the thread that paints with this cache keeps between its draws: what it counted,
     /// its pooled text rasteriser and tint table, the shadows and halos kept for the next
     /// frame. Owned here because this is the one mutable object that travels through every
@@ -1271,7 +1271,7 @@ pub fn build_path_from_contours(
             )
         };
         let mid =
-            |a: (f64, f64), b: (f64, f64)| -> (f64, f64) { (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1)) };
+            |a: (f64, f64), b: (f64, f64)| -> (f64, f64) { ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5) };
 
         // Determine origin and processing range (matching allsorts' calculate_origin)
         let (origin, start, until) = if flags[0] {
@@ -2385,7 +2385,7 @@ impl GlyphCache {
 
         // bg-filled tile, then the exact same sweep the slow path runs.
         let mut rgba = vec![0u8; (w * h * 4) as usize];
-        for px in rgba.as_chunks_mut::<4>().0 {
+        for px in rgba.chunks_exact_mut(4) {
             px[0] = bg.r;
             px[1] = bg.g;
             px[2] = bg.b;

@@ -2,7 +2,7 @@
   "_source_hash": "e44b132d97bdbb0c",
   "_source": "[css/layout] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its padding from 0px to 16px via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "padding_override_repaints_nested_scroll_containers_e44b132d",
-  "description": "Mount a scroll container of 40 rows nested in another scroll container of 40 rows, change the inner container's padding from 0px to 16px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and nothing stale is left on screen. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Mount a scroll container of 40 rows nested in another scroll container of 40 rows, change the inner container's padding from 0px to 16px via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and nothing stale is left on screen.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -148,6 +148,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

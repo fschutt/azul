@@ -1,5 +1,0 @@
-<widget class="Stepper" stage="480x0">
-  <field name="labels" value="Cart|Shipping|Payment|Review"/>
-  <field name="current_step" value="1"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

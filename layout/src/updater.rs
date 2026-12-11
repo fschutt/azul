@@ -154,7 +154,8 @@ impl InstallKind {
         // Writable check on the binary itself: metadata + a permissions
         // heuristic beats attempting an open-for-write on our own image.
         let writable = std::fs::metadata(exe)
-            .is_ok_and(|m| !m.permissions().readonly());
+            .map(|m| !m.permissions().readonly())
+            .unwrap_or(false);
         if writable {
             Self::UserWritable
         } else {
@@ -3207,7 +3208,7 @@ pub fn apply_update(artifact: &VerifiedArtifact, target: &Path) -> Result<(), St
 // A manager updating other programs
 // ---------------------------------------------------------------------------
 //
-// An install manager (AzWorkspace) checks, stages and installs programs
+// An install manager (AzInstallManager) checks, stages and installs programs
 // other than itself. Each program keeps its own state folder (high-water
 // mark, accepted key generation), while the rollout cohort belongs to the
 // machine: the manager draws it once and passes it into every check, so one

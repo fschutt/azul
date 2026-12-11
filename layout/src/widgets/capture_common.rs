@@ -19,7 +19,6 @@ use std::sync::{
 
 use azul_core::{
     callbacks::Update,
-    dom::Dom,
     geom::PhysicalSizeU32,
     gl::{
         gl::{RGBA, TEXTURE_2D, UNSIGNED_BYTE},
@@ -150,45 +149,6 @@ pub fn invoke_on_frame(
 #[must_use]
 pub fn next_capture_marker(kind: &str) -> AzString {
     format!("azul-{}-{}", kind, crate::uuid::Uuid::short().as_str()).into()
-}
-
-/// The style of a capture tile that has no frame yet: a dark ground, and a box for the glyph of
-/// the device (see [`idle_look`]).
-///
-/// The tile is a stacking context (`z-index: 0`) so the glyph box, which is a child with a negative
-/// `z-index`, paints over the ground and under the tile's own picture. The app's own style comes
-/// after this one and wins where they meet.
-const IDLE_TILE_CSS: &str = "position: relative; z-index: 0; background-color: #1a1b1e;";
-
-/// The box of the glyph: as large as the tile, the glyph in its middle.
-const IDLE_GLYPH_BOX_CSS: &str = "position: absolute; left: 0; top: 0; right: 0; bottom: 0; \
-    z-index: -1; display: flex; align-items: center; justify-content: center;";
-
-/// The glyph of the idle tile: a muted light grey on the dark ground, large enough to read on a
-/// 320 by 180 tile.
-const IDLE_GLYPH_CSS: &str = "font-size: 40px; color: #8d9099;";
-
-/// A capture tile with the idle look of its device: the `<img>` `tile` gets a dark ground and
-/// `glyph` (a name of the icon font, such as `videocam_off`) in its middle, so a tile that waits
-/// for its first frame is no empty rectangle.
-///
-/// The ground is the tile's own background and the glyph is a child under the tile's picture. The
-/// first frame is an image on the tile node, and it covers both: nothing has to take the glyph away.
-/// A tile whose app sets its own background keeps that one.
-#[must_use]
-pub(crate) fn idle_look(tile: Dom, glyph: &'static str) -> Dom {
-    let decorative = || azul_core::a11y::AccessibilityInfo {
-        role: azul_core::a11y::AccessibilityRole::Nothing,
-        ..Default::default()
-    };
-    let mark = Dom::create_icon(AzString::from_const_str(glyph))
-        .with_css(IDLE_GLYPH_CSS)
-        .with_accessibility_info(decorative());
-    let glyph_box = Dom::create_div()
-        .with_css(IDLE_GLYPH_BOX_CSS)
-        .with_accessibility_info(decorative())
-        .with_child(mark);
-    tile.with_css(IDLE_TILE_CSS).with_child(glyph_box)
 }
 
 /// Present `frame` for a video-ish widget.
@@ -2725,7 +2685,7 @@ mod autotest_generated {
         );
         assert_eq!(out.len(), 2 * 3 * 4);
         assert!(
-            out.as_chunks::<4>().0.iter().all(|px| *px == [0, 0, 0, 255]),
+            out.chunks_exact(4).all(|px| px == [0, 0, 0, 255]),
             "tick 0 is opaque black"
         );
         (vt.close)(h);
@@ -3006,12 +2966,12 @@ mod headless_device_tests {
         assert_eq!(samples[0], 0.0, "the tone starts at phase 0");
         assert!(samples.iter().all(|s| s.is_finite() && s.abs() <= 0.2));
         assert!(samples.iter().any(|s| s.abs() > 0.1), "a tone, not silence");
-        for pair in samples.as_chunks::<2>().0 {
+        for pair in samples.chunks_exact(2) {
             assert_eq!(pair[0], pair[1]);
         }
         // 440 Hz at 8 kHz: one period is ~18.2 frames, so 160 frames hold
         // 8.8 periods, i.e. about 17 sign changes.
-        let mono: Vec<f32> = samples.as_chunks::<2>().0.iter().map(|pair| pair[0]).collect();
+        let mono: Vec<f32> = samples.chunks_exact(2).map(|pair| pair[0]).collect();
         let crossings = mono
             .windows(2)
             .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))

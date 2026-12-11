@@ -41,41 +41,27 @@ use super::{
 };
 use crate::utils::analyze::analyze_type;
 
-mod native;
-use native::{is_native, mirror_path, native_kind, NativeKind};
-
-/// Whether the API class is one of the collections that cross as plain Python values (an Option, a
-/// Vec, a slice or a Result), which get no pyclass.
-pub(super) fn is_native_collection(type_name: &str, ir: &CodegenIR) -> bool {
-    is_native(type_name, ir)
-}
-
-/// Which directions a collection crosses in, `(out, in)`: handed to Python, and copied in from it.
-/// A slice never crosses as a value, so it answers `(false, false)`.
-pub(super) fn collection_crossing(type_name: &str, ir: &CodegenIR) -> (bool, bool) {
-    PythonGenerator.native_cross(type_name, ir, &PythonConfig::python_extension())
-}
-
-/// Whether a function's signature stays out of the Python binding because a collection in it cannot
-/// cross: its payload has no Python value, or cannot be copied in. `None` if the signature is fine.
-pub(super) fn collection_blocks_signature(func: &FunctionDef, ir: &CodegenIR) -> Option<&'static str> {
-    let generator = PythonGenerator;
-    let config = PythonConfig::python_extension();
-    // An optional borrowed slice has its own bridge (see `optional_slice`).
-    let blocks = |ty: &str| is_native(ty, ir) && optional_slice(ty, ir).is_none();
-    for arg in &func.args {
-        if blocks(&arg.type_name) && !generator.can_take(&arg.type_name, ir, &config) {
-            return Some("takes a collection whose payload Python cannot supply");
-        }
-    }
-    let ret = func.return_type.as_deref()?;
-    (blocks(ret) && !generator.can_give(ret, ir, &config))
-        .then_some("returns a collection whose payload Python cannot hold")
-}
-
 // ============================================================================
 // Constants
 // ============================================================================
+
+/// The Vec classes this emitter hands to Python as a BUILTIN instead of a
+/// pyclass: the C type itself carries the `FromPyObject`/`IntoPyObject` impls
+/// that `generate_pyo3_traits` writes out, so a Python `bytes` / `list[int]` /
+/// `list[str]` flows straight through the FFI struct and no `.inner` wrapper
+/// exists to route it through.
+///
+/// This is not a decision keyed on a name, it IS the index of the
+/// hand-written conversion block in `generate_pyo3_traits` -- the two must
+/// name the same classes or the binding stops compiling. Every OTHER Vec goes
+/// through the ordinary pyclass path, which is why the IR's
+/// `TypeCategory::Vec` cannot stand in for this list.
+const PY_BUILTIN_VEC_CLASSES: &[&str] = &[ // allow-api-name: the index of the conversion block
+    "U8Vec",
+    "StringVec",
+    "GLuintVec",
+    "GLintVec",
+];
 
 /// Classes with no Python shape at all: they are neither a builtin nor a
 /// pyclass, so a method that mentions one is not emitted.
@@ -91,24 +77,29 @@ const PY_UNMODELLED_CLASSES: &[&str] = &[ // allow-api-name: no IR flag for thes
     "StringMenuItem",
 ];
 
-/// Whether Python reaches this class through a builtin rather than a pyclass wrapper: the two
-/// fundamental types every binding maps natively (the IR classifies them, so no name appears here) and
-/// the collections, which cross as plain Python values (see `native.rs`).
+/// Whether Python reaches this class through a builtin rather than a pyclass
+/// wrapper: the two fundamental types every binding maps natively (the IR
+/// classifies them, so no name appears here) plus the hand-bridged vectors.
 ///
-/// A method taking or returning one of these is still emitted -- the value is converted in the body --
-/// which is why this is separate from [`PythonGenerator::type_is_excluded`].
+/// A method taking or returning one of these is still emitted -- the value is
+/// converted in the body -- which is why this is separate from
+/// [`PythonGenerator::type_is_excluded`].
 fn is_py_builtin_class(type_name: &str, ir: &CodegenIR) -> bool {
-    is_native(type_name, ir)
-        || matches!(
-            category_of(type_name, ir),
-            Some(TypeCategory::String) | Some(TypeCategory::RefAny)
-        )
+    if PY_BUILTIN_VEC_CLASSES.contains(&type_name) {
+        return true;
+    }
+    matches!(
+        category_of(type_name, ir),
+        Some(TypeCategory::String) | Some(TypeCategory::RefAny)
+    )
 }
 
-/// Whether this class gets no `#[pyclass]` wrapper: it is either reached through a Python builtin or
-/// has no Python shape at all.
-fn has_no_pyclass(type_name: &str, ir: &CodegenIR) -> bool {
-    is_py_builtin_class(type_name, ir) || PY_UNMODELLED_CLASSES.contains(&type_name)
+/// Whether this class gets no `#[pyclass]` wrapper: it is either reached
+/// through a Python builtin or has no Python shape at all.
+fn has_no_pyclass(type_name: &str, category: TypeCategory) -> bool {
+    matches!(category, TypeCategory::String | TypeCategory::RefAny)
+        || PY_BUILTIN_VEC_CLASSES.contains(&type_name)
+        || PY_UNMODELLED_CLASSES.contains(&type_name)
 }
 
 /// The IR's classification of a class, or `None` when the name is not one
@@ -463,34 +454,6 @@ impl PythonGenerator {
         // File header
         self.generate_header(&mut builder);
 
-        // This file is `include!`d into `mod python` (dll/src/lib.rs), and an
-        // include! cannot carry a file-level `#![allow(...)]`. Wrap the whole
-        // generated body in a module whose OUTER attribute carries the allow
-        // list, then re-export it at the include! site. The list is the same
-        // uniform-emitter allowance as RustGenerator's `__dll_api_inner`: these
-        // wrappers spell out every path and mirror shape, so the lints report
-        // the emitter's uniform choice, not an author error. Before this, one
-        // macOS build wrote 21,071 of them into a 19 MB log and buried every
-        // real warning.
-        builder.line("#[allow(");
-        builder.line("    unused_qualifications,");
-        builder.line("    elided_lifetimes_in_paths,");
-        builder.line("    missing_copy_implementations,");
-        builder.line("    missing_debug_implementations,");
-        builder.line("    unreachable_pub,");
-        builder.line("    trivial_casts,");
-        builder.line("    trivial_numeric_casts,");
-        builder.line("    non_upper_case_globals,");
-        builder.line("    variant_size_differences,");
-        builder.line("    let_underscore_drop,");
-        builder.line("    unused_braces,");
-        builder.line("    unsafe_op_in_unsafe_fn,");
-        builder.line(")]");
-        builder.line("pub mod __python_generated {");
-        // No indent: the generated file keeps its historical column-0 layout,
-        // which the doc tests and readers rely on. A module body does not need
-        // to be indented.
-
         // Generate inner DLL API module (C-API types for transmute)
         self.generate_inner_dll_module(&mut builder, ir, config)?;
 
@@ -509,9 +472,6 @@ impl PythonGenerator {
         // Python wrapper types
         self.generate_wrapper_types(&mut builder, ir, config)?;
 
-        // Option, Vec and Result cross as plain values: their conversions
-        self.generate_native_collections(&mut builder, ir, config);
-
         // Clone implementations
         self.generate_clone_impls(&mut builder, ir, config)?;
 
@@ -523,10 +483,6 @@ impl PythonGenerator {
 
         // Module registration
         self.generate_module_registration(&mut builder, ir, config)?;
-
-        builder.line("}");
-        builder.blank();
-        builder.line("pub use __python_generated::*;");
 
         Ok(builder.finish())
     }
@@ -707,21 +663,42 @@ impl PythonGenerator {
         builder.blank();
 
         builder.raw(
-            r#"/// The bytes as text, or the `UnicodeDecodeError` of bytes that are not UTF-8. A library string is
-/// never repaired on the way to Python: a replaced byte would hide a bug.
-fn az_utf8(bytes: &[u8]) -> PyResult<&str> {
-    core::str::from_utf8(bytes).map_err(|err| {
-        Python::attach(|py| match pyo3::exceptions::PyUnicodeDecodeError::new_utf8(py, bytes, err) {
-            Ok(decode_error) => PyErr::from_value(decode_error.into_any()),
-            Err(other) => other,
-        })
-    })
+            r#"fn az_string_to_py_string(input: AzString) -> String {
+    let bytes = unsafe {
+        core::slice::from_raw_parts(input.vec.ptr, input.vec.len)
+    };
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// A library string as a Python-side `String`, or the `UnicodeDecodeError` of its bytes.
-fn az_str(input: &azul_css::corety::AzString) -> PyResult<String> {
-    let bytes: &[u8] = input.vec.as_ref();
-    az_utf8(bytes).map(str::to_owned)
+fn az_vecu8_to_py_vecu8(input: AzU8Vec) -> Vec<u8> {
+    let slice = unsafe {
+        core::slice::from_raw_parts(input.ptr, input.len)
+    };
+    slice.to_vec()
+}
+
+fn az_stringvec_to_py_stringvec(input: AzStringVec) -> Vec<String> {
+    let slice = unsafe {
+        core::slice::from_raw_parts(input.ptr, input.len)
+    };
+    slice.iter().map(|s| {
+        let bytes = unsafe { core::slice::from_raw_parts(s.vec.ptr, s.vec.len) };
+        String::from_utf8_lossy(bytes).into_owned()
+    }).collect()
+}
+
+fn az_gluintvec_to_py_vecu32(input: AzGLuintVec) -> Vec<u32> {
+    let slice = unsafe {
+        core::slice::from_raw_parts(input.ptr, input.len)
+    };
+    slice.to_vec()
+}
+
+fn az_glintvec_to_py_veci32(input: AzGLintVec) -> Vec<i32> {
+    let slice = unsafe {
+        core::slice::from_raw_parts(input.ptr, input.len)
+    };
+    slice.to_vec()
 }
 
 // --- Nested field writes ---
@@ -757,7 +734,7 @@ fn __azul_write_back(obj: &Bound<'_, PyAny>) -> PyResult<()> {
     }
 
     fn generate_from_into_impls(&self, builder: &mut CodeBuilder) {
-        builder.line("// --- From implementation for the string type ---");
+        builder.line("// --- From/Into implementations for string/bytes types ---");
         builder.blank();
 
         builder.raw(
@@ -781,13 +758,41 @@ fn __azul_write_back(obj: &Bound<'_, PyAny>) -> PyResult<()> {
     }
 }
 
+impl From<AzString> for String {
+    fn from(s: AzString) -> String {
+        az_string_to_py_string(s)
+    }
+}
+
+impl From<AzU8Vec> for Vec<u8> {
+    fn from(input: AzU8Vec) -> Vec<u8> {
+        az_vecu8_to_py_vecu8(input)
+    }
+}
+
+impl From<Vec<u8>> for AzU8Vec {
+    fn from(input: Vec<u8>) -> AzU8Vec {
+        let ptr = input.as_ptr();
+        let len = input.len();
+        let cap = input.capacity();
+        core::mem::forget(input);
+        
+        AzU8Vec {
+            ptr,
+            len,
+            cap,
+            destructor: AzU8VecDestructor::DefaultRust,
+            flags: 0,
+        }
+    }
+}
+
 "#,
         );
     }
 
     fn generate_pyo3_traits(&self, builder: &mut CodeBuilder) {
-        builder.line("// --- PyO3 conversion traits of the string type ---");
-        builder.line("// The collections have theirs in the native collections section.");
+        builder.line("// --- PyO3 conversion traits (FromPyObject, IntoPyObject) ---");
         builder.blank();
 
         builder.raw(
@@ -803,12 +808,145 @@ fn __azul_write_back(obj: &Bound<'_, PyAny>) -> PyResult<()> {
 impl<'py> IntoPyObject<'py> for AzString {
     type Target = PyString;
     type Output = Bound<'py, PyString>;
+    type Error = std::convert::Infallible;
+    
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        let s: String = self.into();
+        Ok(PyString::new(py, &s))
+    }
+}
+
+impl FromPyObject<'_, '_> for AzU8Vec {
+    type Error = PyErr;
+    
+    fn extract(ob: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
+        let v: Vec<u8> = ob.extract()?;
+        Ok(v.into())
+    }
+}
+
+impl<'py> IntoPyObject<'py> for AzU8Vec {
+    type Target = PyBytes;
+    type Output = Bound<'py, PyBytes>;
+    type Error = std::convert::Infallible;
+    
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        let slice = unsafe { core::slice::from_raw_parts(self.ptr, self.len) };
+        Ok(PyBytes::new(py, slice))
+    }
+}
+
+impl FromPyObject<'_, '_> for AzStringVec {
+    type Error = PyErr;
+    
+    fn extract(ob: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
+        let v: Vec<String> = ob.extract()?;
+        let az_strings: Vec<AzString> = v.into_iter().map(|s| s.into()).collect();
+        Ok(AzStringVec::from_vec(az_strings))
+    }
+}
+
+impl<'py> IntoPyObject<'py> for AzStringVec {
+    type Target = PyList;
+    type Output = Bound<'py, PyList>;
     type Error = PyErr;
     
     fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        let library: &azul_css::corety::AzString = unsafe { core::mem::transmute(&self) };
-        let bytes: &[u8] = library.vec.as_ref();
-        Ok(PyString::new(py, az_utf8(bytes)?))
+        let strings: Vec<String> = self.into_rust_vec();
+        PyList::new(py, strings)
+    }
+}
+
+impl AzStringVec {
+    fn from_vec(v: Vec<AzString>) -> Self {
+        let ptr = v.as_ptr();
+        let len = v.len();
+        let cap = v.capacity();
+        core::mem::forget(v);
+        
+        AzStringVec {
+            ptr,
+            len,
+            cap,
+            destructor: AzStringVecDestructor::DefaultRust,
+            flags: 0,
+        }
+    }
+    
+    fn into_rust_vec(self) -> Vec<String> {
+        let slice = unsafe { core::slice::from_raw_parts(self.ptr, self.len) };
+        slice.iter().map(|s| {
+            let bytes = unsafe { core::slice::from_raw_parts(s.vec.ptr, s.vec.len) };
+            String::from_utf8_lossy(bytes).into_owned()
+        }).collect()
+    }
+}
+
+// The two GL vectors are `list[int]` on the Python side. Without these impls
+// the whole `gen_*` / `get_*_iv` family of the OpenGL surface had no shape to
+// return into and was dropped from the binding.
+//
+// Ownership: extracting ALLOCATES (the Rust buffer is handed over with the
+// DefaultRust destructor, so the library frees it), and returning COPIES into
+// the Python list and then drops `self`, whose `Drop` frees the C buffer. No
+// buffer is ever shared between the two runtimes.
+impl FromPyObject<'_, '_> for AzGLuintVec {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
+        let v: Vec<u32> = ob.extract()?;
+        let ptr = v.as_ptr();
+        let len = v.len();
+        let cap = v.capacity();
+        core::mem::forget(v);
+
+        Ok(AzGLuintVec {
+            ptr,
+            len,
+            cap,
+            destructor: AzGLuintVecDestructor::DefaultRust,
+            flags: 0,
+        })
+    }
+}
+
+impl<'py> IntoPyObject<'py> for AzGLuintVec {
+    type Target = PyList;
+    type Output = Bound<'py, PyList>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        PyList::new(py, az_gluintvec_to_py_vecu32(self))
+    }
+}
+
+impl FromPyObject<'_, '_> for AzGLintVec {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
+        let v: Vec<i32> = ob.extract()?;
+        let ptr = v.as_ptr();
+        let len = v.len();
+        let cap = v.capacity();
+        core::mem::forget(v);
+
+        Ok(AzGLintVec {
+            ptr,
+            len,
+            cap,
+            destructor: AzGLintVecDestructor::DefaultRust,
+            flags: 0,
+        })
+    }
+}
+
+impl<'py> IntoPyObject<'py> for AzGLintVec {
+    type Target = PyList;
+    type Output = Bound<'py, PyList>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        PyList::new(py, az_glintvec_to_py_veci32(self))
     }
 }
 
@@ -945,65 +1083,6 @@ fn create_py_refany_with_json(wrapper: PyDataWrapper) -> azul_core::refany::RefA
     azul_core::refany::RefAny::new(wrapper)
 }
 
-/// The application's own object as Python sees it: the Python object the application handed in, or a
-/// value the runtime made (a file dialog's answer), which Python can only pass back to a `downcast`.
-/// It is the payload of an `OptionRefAny`, so a `Dom` can carry a dataset and a callback can read one.
-pub enum PyAppData {
-    Python(Py<PyAny>),
-    Runtime(azul_core::refany::RefAny),
-}
-
-impl From<AzRefAny> for PyAppData {
-    fn from(mirror: AzRefAny) -> Self {
-        // SAFETY: the C-ABI RefAny and the library RefAny have the same layout.
-        let mut refany: azul_core::refany::RefAny = unsafe { core::mem::transmute(mirror) };
-        let own = Python::attach(|py| {
-            refany
-                .downcast_ref::<PyDataWrapper>()
-                .and_then(|w| w._py_data.as_ref().map(|o| o.clone_ref(py)))
-        });
-        match own {
-            Some(object) => PyAppData::Python(object),
-            None => PyAppData::Runtime(refany),
-        }
-    }
-}
-
-impl From<PyAppData> for AzRefAny {
-    fn from(data: PyAppData) -> AzRefAny {
-        let refany = match data {
-            PyAppData::Python(object) => create_py_refany_with_json(PyDataWrapper { _py_data: Some(object) }),
-            PyAppData::Runtime(refany) => refany,
-        };
-        // SAFETY: the C-ABI RefAny and the library RefAny have the same layout.
-        unsafe { core::mem::transmute(refany) }
-    }
-}
-
-impl<'py> IntoPyObject<'py> for PyAppData {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        match self {
-            PyAppData::Python(object) => Ok(object.into_bound(py)),
-            PyAppData::Runtime(refany) => Ok(Py::new(py, PyOpaqueRefAny { refany })?.into_bound(py).into_any()),
-        }
-    }
-}
-
-impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
-    type Error = PyErr;
-
-    fn extract(ob: Borrowed<'a, 'py, PyAny>) -> Result<Self, Self::Error> {
-        match ob.extract::<pyo3::PyRef<'_, PyOpaqueRefAny>>() {
-            Ok(opaque) => Ok(PyAppData::Runtime(opaque.refany.clone())),
-            Err(_) => Ok(PyAppData::Python(ob.to_owned().unbind())),
-        }
-    }
-}
-
 "#,
         );
     }
@@ -1027,7 +1106,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         // other kind.
         for callback in super::managed_host_invoker::host_invoker_kinds(ir) {
             if trampoline_bridges(callback, ir) {
-                self.generate_callback_trampoline(builder, callback, ir, prefix, config);
+                self.generate_callback_trampoline(builder, callback, ir, prefix);
             }
         }
 
@@ -1040,7 +1119,6 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         callback: &CallbackTypedefDef,
         ir: &CodegenIR,
         prefix: &str,
-        config: &PythonConfig,
     ) {
         let wrapper = super::managed_host_invoker::wrapper_name(callback);
         let trampoline_name = format!("invoke_py_{}", to_snake_case(wrapper));
@@ -1307,28 +1385,12 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             } else if is_primitive_type(&arg.type_name) {
                 builder.line(&format!("let {} = {};", py_name, arg_name));
             } else if is_string_class(&arg.type_name, ir) {
-                // A string that is not UTF-8 is reported and the kind's default is used.
                 builder.line(&format!(
-                    "let {py}: String = match {{ let s: azul_css::corety::AzString = unsafe {{ \
-                     mem::transmute({arg}) }}; az_str(&s) }} {{ Ok(text) => text, Err(e) => {{ \
-                     e.print(py); return default; }} }};",
-                    py = py_name,
-                    arg = arg_name
+                    "let {}: String = {{ let s: azul_css::corety::AzString = unsafe {{ \
+                     mem::transmute({}) }}; s.as_str().to_string() }};",
+                    py_name, arg_name
                 ));
-            } else if native_kind(&arg.type_name, ir).is_some() {
-                // An Option, a Vec or a Result: `None` or the value, a list, or a raised error.
-                if !self.can_give(&arg.type_name, ir, config) {
-                    continue;
-                }
-                builder.line(&format!(
-                    "let {py}: Py<PyAny> = match unsafe {{ mem::transmute::<_, {ffi}>({arg}) }}\
-                     .into_pyobject(py) {{ Ok(o) => o.into_any().unbind(), Err(e) => {{ \
-                     e.print(py); return default; }} }};",
-                    py = py_name,
-                    arg = arg_name,
-                    ffi = mirror_path(&arg.type_name, prefix)
-                ));
-            } else if self.is_python_compatible_type(&arg.type_name, ir, config)
+            } else if self.is_python_compatible_type(&arg.type_name, ir)
                 && !is_direct_ffi_type(&arg.type_name, ir)
             {
                 builder.line(&format!(
@@ -1378,8 +1440,6 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             builder.line("        default");
             builder.line("    }");
             builder.line("}");
-        } else if native_kind(return_type, ir).is_some() {
-            self.generate_native_trampoline_return(builder, callback, return_type, ir, prefix, config);
         } else {
             builder.line(&format!(
                 "match result.extract::<{}{}>(py) {{",
@@ -1465,7 +1525,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         let prefix = &config.base.type_prefix;
 
         for struct_def in &ir.structs {
-            if !self.should_include_struct(struct_def, ir, config) {
+            if !self.should_include_struct(struct_def, config) {
                 continue;
             }
             self.generate_struct_wrapper(builder, struct_def, prefix, ir);
@@ -1481,7 +1541,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         builder.blank();
 
         for enum_def in &ir.enums {
-            if !self.should_include_enum(enum_def, ir, config) {
+            if !self.should_include_enum(enum_def, config) {
                 continue;
             }
             self.generate_enum_wrapper(builder, enum_def, prefix, ir);
@@ -1501,13 +1561,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         // concrete instantiation and needs no generic machinery of its own.
         let aliases = alias_classes(ir);
         for struct_def in &aliases.structs {
-            if !self.should_include_struct(struct_def, ir, config) {
+            if !self.should_include_struct(struct_def, config) {
                 continue;
             }
             self.generate_struct_wrapper(builder, struct_def, prefix, ir);
         }
         for enum_def in &aliases.enums {
-            if !self.should_include_enum(enum_def, ir, config) {
+            if !self.should_include_enum(enum_def, config) {
                 continue;
             }
             self.generate_enum_wrapper(builder, enum_def, prefix, ir);
@@ -1661,7 +1721,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         let prefix = &config.base.type_prefix;
 
         for struct_def in &ir.structs {
-            if !self.should_include_struct(struct_def, ir, config) {
+            if !self.should_include_struct(struct_def, config) {
                 continue;
             }
             // Skip structs that can't be cloned (contain callbacks or other non-Clone types)
@@ -1678,7 +1738,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         }
 
         for enum_def in &ir.enums {
-            if !self.should_include_enum(enum_def, ir, config) {
+            if !self.should_include_enum(enum_def, config) {
                 continue;
             }
             // Skip enums that can't be cloned
@@ -1702,13 +1762,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         for def in aliases
             .structs
             .iter()
-            .filter(|s| self.should_include_struct(s, ir, config) && self.struct_supports_clone(s))
+            .filter(|s| self.should_include_struct(s, config) && self.struct_supports_clone(s))
             .map(|s| &s.name)
             .chain(
                 aliases
                     .enums
                     .iter()
-                    .filter(|e| self.should_include_enum(e, ir, config) && self.enum_supports_clone(e))
+                    .filter(|e| self.should_include_enum(e, config) && self.enum_supports_clone(e))
                     .map(|e| &e.name),
             )
         {
@@ -1742,7 +1802,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         let prefix = &config.base.type_prefix;
 
         for struct_def in &ir.structs {
-            if !self.should_include_struct(struct_def, ir, config) {
+            if !self.should_include_struct(struct_def, config) {
                 continue;
             }
             let name = format!("{}{}", prefix, struct_def.name);
@@ -1755,7 +1815,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         }
 
         for enum_def in &ir.enums {
-            if !self.should_include_enum(enum_def, ir, config) {
+            if !self.should_include_enum(enum_def, config) {
                 continue;
             }
             let name = format!("{}{}", prefix, enum_def.name);
@@ -1779,13 +1839,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         for (class, is_debug) in aliases
             .structs
             .iter()
-            .filter(|s| self.should_include_struct(s, ir, config))
+            .filter(|s| self.should_include_struct(s, config))
             .map(|s| (&s.name, s.traits.is_debug))
             .chain(
                 aliases
                     .enums
                     .iter()
-                    .filter(|e| self.should_include_enum(e, ir, config))
+                    .filter(|e| self.should_include_enum(e, config))
                     .map(|e| (&e.name, e.traits.is_debug)),
             )
         {
@@ -1823,14 +1883,14 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         let prefix = &config.base.type_prefix;
 
         for struct_def in &ir.structs {
-            if !self.should_include_struct(struct_def, ir, config) {
+            if !self.should_include_struct(struct_def, config) {
                 continue;
             }
             self.generate_struct_pymethods(builder, struct_def, ir, prefix, config);
         }
 
         for enum_def in &ir.enums {
-            if !self.should_include_enum(enum_def, ir, config) {
+            if !self.should_include_enum(enum_def, config) {
                 continue;
             }
             self.generate_enum_pymethods(builder, enum_def, ir, prefix, config);
@@ -1841,13 +1901,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         // variant tests, the derive dunders, `clone` and `createDefault`.
         let aliases = alias_classes(ir);
         for struct_def in &aliases.structs {
-            if !self.should_include_struct(struct_def, ir, config) {
+            if !self.should_include_struct(struct_def, config) {
                 continue;
             }
             self.generate_struct_pymethods(builder, struct_def, ir, prefix, config);
         }
         for enum_def in &aliases.enums {
-            if !self.should_include_enum(enum_def, ir, config) {
+            if !self.should_include_enum(enum_def, config) {
                 continue;
             }
             self.generate_enum_pymethods(builder, enum_def, ir, prefix, config);
@@ -2126,12 +2186,11 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                 ));
                 builder.blank();
             } else if is_string_class(t, ir) {
-                // Reading checks the bytes: a string that is not UTF-8 raises.
                 builder.line(&format!("#[getter({})]", n));
                 builder.line(&format!(
-                    "fn __get_{n}(&self) -> PyResult<String> {{ az_str(unsafe {{ \
-                     mem::transmute(&self.inner.{n}) }}) }}",
-                    n = n
+                    "fn __get_{}(&self) -> String {{ let s: &azul_css::corety::AzString = \
+                     unsafe {{ mem::transmute(&self.inner.{}) }}; s.as_str().to_string() }}",
+                    n, n
                 ));
                 builder.blank();
                 builder.line(&format!("#[setter({})]", n));
@@ -2143,38 +2202,47 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                     n, n
                 ));
                 builder.blank();
-            } else if let Some(kind) = native_kind(t, ir) {
-                // An Option, a Vec or a Result field reads as `None` or the
-                // value, a list, or a raised error, and is written the same
-                // way. The getter returns a COPY: changing the list does not
-                // change this object, so the caller assigns it back. A slice
-                // never is a field: it would point into someone else's memory.
-                if kind == NativeKind::Slice {
-                    continue;
-                }
-                let ffi = mirror_path(t, prefix);
-                if is_clone(t) && self.can_give(t, ir, config) {
-                    builder.line(&format!("#[getter({})]", n));
-                    builder.line(&format!(
-                        "fn __get_{n}(&self) -> {ffi} {{ self.inner.{n}.clone() }}",
-                        n = n,
-                        ffi = ffi
-                    ));
-                    builder.blank();
-                }
-                if self.can_take(t, ir, config) {
-                    builder.line(&format!("#[setter({})]", n));
-                    builder.line(&format!(
-                        "fn __set_{n}(slf: &Bound<'_, Self>, value: {ffi}) -> PyResult<()> {{ \
-                         slf.try_borrow_mut()?.inner.{n} = value; \
-                         __azul_write_back(slf.as_any()) }}",
-                        n = n,
-                        ffi = ffi
-                    ));
-                    builder.blank();
-                }
-            } else if self.is_python_compatible_type(t, ir, config)
-                && !is_direct_ffi_type(t, ir)
+            } else if let Some(opt) = is_clone(t)
+                .then(|| self.py_option(t, ir, prefix, config))
+                .flatten()
+            {
+                // An Option field reads and writes as `None` or the value.
+                builder.line(&format!("#[getter({})]", n));
+                builder.line("#[allow(unused_unsafe)]");
+                builder.line(&format!(
+                    "fn __get_{n}(&self) -> {ty} {{ unsafe {{ {conv} }} }}",
+                    n = n,
+                    ty = opt.py_type(),
+                    conv = opt.from_ffi(&format!("self.inner.{}.clone()", n))
+                ));
+                builder.blank();
+                builder.line(&format!("#[setter({})]", n));
+                builder.line("#[allow(unused_unsafe)]");
+                builder.line(&format!(
+                    "fn __set_{n}(slf: &Bound<'_, Self>, value: {ty}) -> PyResult<()> {{ \
+                     let __v = unsafe {{ {conv} }}; slf.try_borrow_mut()?.inner.{n} = __v; \
+                     __azul_write_back(slf.as_any()) }}",
+                    n = n,
+                    ty = opt.py_type(),
+                    conv = opt.into_ffi("value")
+                ));
+                builder.blank();
+            } else if self.is_python_compatible_type(t, ir)
+                && (!is_direct_ffi_type(t, ir)
+                    // A Vec-typed FIELD is not a Vec ARGUMENT. The direct-FFI
+                    // exclusion exists because a Vec crosses a CALL as a Python
+                    // list; as a field it is an attribute, and the wrapper class
+                    // for it already exists. Excluding it here silently dropped
+                    // the accessor for every Vec field in the API
+                    // (`ComponentLibrary.components`, `Dom.children`, ...) -
+                    // the field was simply unreachable from Python. Strings keep
+                    // the exclusion: they are handled by the branch above.
+                    || (category_of(t, ir) == Some(TypeCategory::Vec)
+                        // ... but only a Vec that HAS a wrapper. A Vec Python
+                        // reaches through a builtin (`bytes`, `list`) is the
+                        // raw C struct with no `inner`, so a wrapper accessor
+                        // would not compile.
+                        && !has_no_pyclass(t, TypeCategory::Vec)))
                 && is_clone(t)
             {
                 // The getter hands out a deep copy (`clone`), LINKED to this
@@ -2235,7 +2303,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
 
         let mut taken: BTreeSet<String> = BTreeSet::new();
         for func in class_functions {
-            if self.function_has_unsupported_args(func, ir, config) {
+            if self.function_has_unsupported_args(func, ir) {
                 continue;
             }
             if self.function_refs_excluded_type(func, ir, config) {
@@ -2307,32 +2375,16 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                         continue;
                     }
                     let Some((ty, _)) = types.first() else { continue };
-                    if is_string_class(ty, ir) {
-                        // Reading checks the bytes: a string that is not UTF-8 raises.
-                        taken.insert(as_name.clone());
-                        builder.line(&format!("fn {}(&self) -> PyResult<Option<String>> {{", as_name));
-                        builder.line("    match &self.inner {");
-                        builder.line(&format!(
-                            "        {}::{}(v) => az_str(unsafe {{ mem::transmute(v) }}).map(Some),",
-                            c_api_type, variant.name
-                        ));
-                        builder.line("        #[allow(unreachable_patterns)]");
-                        builder.line("        _ => Ok(None),");
-                        builder.line("    }");
-                        builder.line("}");
-                        builder.blank();
-                        continue;
-                    }
                     let (ret, conv) = if is_primitive_type(ty) {
                         (ty.clone(), "*v".to_string())
-                    } else if native_kind(ty, ir).is_some() {
-                        // An Option, a Vec or a Result payload: a copy of the C-ABI value,
-                        // which pyo3 converts to `None` or the value, a list, or a raise.
-                        if !is_clone(ty) || !self.can_give(ty, ir, config) {
-                            continue;
-                        }
-                        (mirror_path(ty, prefix), "v.clone()".to_string())
-                    } else if self.is_python_compatible_type(ty, ir, config)
+                    } else if is_string_class(ty, ir) {
+                        (
+                            // allow-api-name: the Rust type written into the signature
+                            "String".to_string(),
+                            "{ let s: &azul_css::corety::AzString = unsafe { mem::transmute(v) }; s.as_str().to_string() }"
+                                .to_string(),
+                        )
+                    } else if self.is_python_compatible_type(ty, ir)
                         && !self.type_is_excluded(ty, ir, config)
                         && !is_direct_ffi_type(ty, ir)
                         && !is_callback_wrapper_type(ty, ir)
@@ -2396,16 +2448,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                 }
                 EnumVariantKind::Tuple(types) => {
                     if let Some((ty, _ref_kind)) = types.first() {
-                        if !self.is_python_compatible_type(ty, ir, config) {
+                        if !self.is_python_compatible_type(ty, ir) {
                             continue;
                         }
-                        // An Option, a Vec or a Result payload comes in as a plain
-                        // value, when what it holds can be copied in.
-                        let native = native_kind(ty, ir).is_some();
-                        if native && !self.can_take(ty, ir, config) {
-                            continue;
-                        }
-                        if !native && self.type_is_excluded(ty, ir, config) {
+                        if self.type_is_excluded(ty, ir, config) {
                             continue;
                         }
                         let py_type = self.rust_type_to_python(ty, prefix, ir);
@@ -2422,12 +2468,6 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                                 "    unsafe {{ Self {{ inner: \
                                  {}::{}(core::mem::transmute(azul_css::corety::AzString::from(v))) \
                                  }} }}",
-                                c_api_type, variant.name
-                            ));
-                        } else if native {
-                            // The payload is the C-ABI value itself: no `.inner`.
-                            builder.line(&format!(
-                                "    Self {{ inner: {}::{}(v) }}",
                                 c_api_type, variant.name
                             ));
                         } else if is_callback_wrapper_type(ty, ir) {
@@ -2473,7 +2513,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                     | FunctionKind::MethodMut
             )
         }) {
-            if self.function_has_unsupported_args(func, ir, config)
+            if self.function_has_unsupported_args(func, ir)
                 || self.function_refs_excluded_type(func, ir, config)
             {
                 continue;
@@ -2586,11 +2626,21 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             .filter(|a| a.name != self_arg_name)
             .collect();
 
-        // An Option, a Vec or a Result crosses as a plain value: its C type
-        // carries the pyo3 conversions (see `native.rs`), so the signature
-        // names that type. A slice is the exception, because the callee only
-        // borrows it: an argument arrives as a `Lent` sequence and a return
-        // value is copied into a `Vec` before its owner goes away.
+        // An Option parameter takes Python's `None` or the value, an Option
+        // return gives one, and a Result return gives its `Ok` or raises.
+        // The Option and Result classes' own methods keep the mirror, so
+        // `OptionString.None()` still builds one.
+        let native_option = |t: &str| {
+            (t != func.class_name)
+                .then(|| self.py_option(t, ir, prefix, config))
+                .flatten()
+        };
+        let native_result = |t: &str| {
+            (t != func.class_name)
+                .then(|| self.py_result(t, ir, prefix, config))
+                .flatten()
+        };
+
         let args_str: String = args
             .iter()
             .map(|a| {
@@ -2609,8 +2659,11 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                     format!("Option<Vec<{}>>", opt.slice.py_element(prefix))
                 } else if pointer_borrow(func, a) == Some(PointerBorrow::Mutable) {
                     format!("PyRefMut<'_, {}{}>", prefix, a.type_name)
-                } else if native_kind(&a.type_name, ir) == Some(NativeKind::Slice) {
-                    self.lent_type(&a.type_name, ir, prefix, config)
+                } else if let Some(opt) = (pointer_borrow(func, a).is_none() && a.callback_info.is_none())
+                    .then(|| native_option(&a.type_name))
+                    .flatten()
+                {
+                    opt.py_type()
                 } else {
                     self.rust_type_to_python(&a.type_name, prefix, ir)
                 };
@@ -2622,15 +2675,18 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         // An optional borrowed slice comes back as the bytes themselves (pyo3
         // maps `Vec<u8>` to `bytes`, any other element to a list), copied out
         // of the borrow before it dies.
+        let ret_option = func.return_type.as_deref().and_then(|t| {
+            optional_slice(t, ir).is_none().then(|| native_option(t)).flatten()
+        });
+        let ret_result = func.return_type.as_deref().and_then(|t| native_result(t));
         let return_type = match func.return_type.as_ref() {
             Some(t) => match optional_slice(t, ir) {
                 Some(opt) => format!("Option<Vec<{}>>", opt.slice.py_element(prefix)),
-                None if native_kind(t, ir) == Some(NativeKind::Slice) => {
-                    format!("Vec<{}>", self.slice_item_type(t, ir, prefix, config))
-                }
-                // A string is checked on its way out, so reading it can fail.
-                None if is_string_class(t, ir) => "PyResult<String>".to_string(),
-                None => self.rust_type_to_python(t, prefix, ir),
+                None => match (&ret_option, &ret_result) {
+                    (Some(o), _) => o.py_type(),
+                    (None, Some(r)) => r.py_type(),
+                    (None, None) => self.rust_type_to_python(t, prefix, ir),
+                },
             },
             None => "()".to_string(),
         };
@@ -2681,10 +2737,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         } else {
             "&self"
         };
-        // A method that can raise is already a `PyResult`; the write-back adds
-        // its own error to that one.
-        let returns_pyresult = return_type.starts_with("PyResult<");
-        let sig_return_type = if writes_back && !returns_pyresult {
+        // A raising method is already a `PyResult`; the write-back adds its
+        // own error to that one.
+        let sig_return_type = if writes_back && ret_result.is_none() {
             format!("PyResult<{}>", return_type)
         } else {
             return_type.clone()
@@ -3176,21 +3231,17 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                 continue;
             }
 
-            // A slice of a vec: lent to the callee for the length of this call.
-            // The sequence Python passed is bound to a local, so the buffer
-            // outlives the call and dies with it. The callee gets a `{ptr, len}`
-            // view and keeps nothing.
-            if native_kind(&arg.type_name, ir) == Some(NativeKind::Slice) {
+            // An Option taken as `None` or the value: build the mirror.
+            if let Some(opt) = native_option(&arg.type_name) {
                 let external = self
                     .find_external_path(&arg.type_name, ir)
                     .unwrap_or_else(|| format!("crate::{}", arg.type_name));
-                builder.line(&format!("let __lent_{n} = {n};", n = arg.name));
                 builder.line(&format!(
-                    "let {n}: {ext} = core::mem::transmute({ffi} {{ ptr: \
-                     __lent_{n}.0.as_ptr().cast(), len: __lent_{n}.0.len() }});",
+                    "let {n}: {ext} = core::mem::transmute::<{ffi}, {ext}>({conv});",
                     n = arg.name,
                     ext = external,
-                    ffi = mirror_path(&arg.type_name, prefix),
+                    ffi = opt.ffi,
+                    conv = opt.into_ffi(&arg.name)
                 ));
                 continue;
             }
@@ -3236,11 +3287,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                     arg.name, arg_external, arg.name
                 ));
             } else if is_direct_ffi_type(&arg.type_name, ir) {
-                // Direct FFI types (an Option, a Vec, a Result) - no .inner
-                // wrapper. The argument is the C-ABI value itself, extracted
-                // by its own FromPyObject, so it moves into the call.
+                // Direct FFI types (StringVec, U8Vec, etc.) - no .inner wrapper
+                // These are type-aliased directly to the C-API types
                 builder.line(&format!(
-                    "let {}: {} = core::mem::transmute({});",
+                    "let {}: {} = core::mem::transmute({}.clone());",
                     arg.name, arg_external, arg.name
                 ));
             } else {
@@ -3333,8 +3383,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                     builder.line(&transformed_body);
                 }
             } else if is_string_class(ret_type, ir) {
-                // String return type: external methods return AzString, convert to Rust String.
-                // `az_str` checks the bytes: invalid UTF-8 raises UnicodeDecodeError.
+                // String return type: external methods return AzString, convert to Rust String
+                // Use into_library_owned_string() to convert AzString to String
                 if has_statements {
                     builder.line(&format!(
                         "let __result: azul_css::corety::AzString = {{ {} }};",
@@ -3346,12 +3396,14 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                         transformed_body
                     ));
                 }
-                builder.line("az_str(&__result)");
-            } else if native_kind(ret_type, ir) == Some(NativeKind::Slice) {
-                // A slice points into memory its owner holds, and the owner
-                // may be a local of this method. Copy the items out HERE,
-                // while the borrow is alive: what leaves this block is a list
-                // that owns itself.
+                builder.line("__result.into_library_owned_string()");
+            } else if let Some(conv) = ret_option
+                .as_ref()
+                .map(|o| (&o.ffi, o.from_ffi("__result")))
+                .or_else(|| ret_result.as_ref().map(|r| (&r.ffi, r.from_ffi("__result"))))
+            {
+                // An Option or a Result: the mirror taken apart into Python's
+                // own `None` / value, or a raised error.
                 let ret_external = self
                     .find_external_path(ret_type, ir)
                     .unwrap_or_else(|| format!("crate::{}", ret_type));
@@ -3368,12 +3420,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                 }
                 builder.line(&format!(
                     "let __result: {} = core::mem::transmute(__result);",
-                    mirror_path(ret_type, prefix)
+                    conv.0
                 ));
-                builder.line(&format!(
-                    "crate::python_native::copy_slice::<_, {}>(__result.ptr, __result.len)",
-                    self.slice_item_type(ret_type, ir, prefix, config)
-                ));
+                builder.line(&conv.1);
             } else if is_py_builtin_class(ret_type, ir) {
                 // A builtin-bridged class has no `.inner` wrapper to fill: the
                 // C type carries the IntoPyObject impl, so the result only has
@@ -3435,7 +3484,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             builder.line("let __py = __slf.py();");
             builder.line("let __obj: Py<Self> = __slf.into();");
             builder.line("__azul_write_back(__obj.bind(__py).as_any())?;");
-            if returns_pyresult {
+            if ret_result.is_some() {
                 builder.line("__ret");
             } else {
                 builder.line("Ok(__ret)");
@@ -3464,14 +3513,14 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         builder.indent();
 
         for struct_def in &ir.structs {
-            if !self.should_include_struct(struct_def, ir, config) {
+            if !self.should_include_struct(struct_def, config) {
                 continue;
             }
             builder.line(&format!("m.add_class::<{}{}>()?;", prefix, struct_def.name));
         }
 
         for enum_def in &ir.enums {
-            if !self.should_include_enum(enum_def, ir, config) {
+            if !self.should_include_enum(enum_def, config) {
                 continue;
             }
             builder.line(&format!("m.add_class::<{}{}>()?;", prefix, enum_def.name));
@@ -3485,30 +3534,18 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         for class in aliases
             .structs
             .iter()
-            .filter(|s| self.should_include_struct(s, ir, config))
+            .filter(|s| self.should_include_struct(s, config))
             .map(|s| &s.name)
             .chain(
                 aliases
                     .enums
                     .iter()
-                    .filter(|e| self.should_include_enum(e, ir, config))
+                    .filter(|e| self.should_include_enum(e, config))
                     .map(|e| &e.name),
             )
         {
             builder.line(&format!("m.add_class::<{}{}>()?;", prefix, class));
         }
-
-        // The exception classes of the results that can fail. They live in the
-        // module: `azul.AzulError` and one subclass per error type.
-        builder.line("crate::python_native::register_exceptions(py, m, &[");
-        for (name, doc) in self.exception_classes(ir, config) {
-            builder.line(&format!(
-                "    (\"{}\", \"{}\"),",
-                name,
-                doc.replace('\\', "\\\\").replace('"', "\\\"")
-            ));
-        }
-        builder.line("])?;");
 
         builder.line("Ok(())");
         builder.dedent();
@@ -3532,17 +3569,18 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
 
     /// Check if a struct should be included in Python bindings
     /// Uses TypeCategory from the IR for classification
-    fn should_include_struct(&self, struct_def: &StructDef, ir: &CodegenIR, config: &PythonConfig) -> bool {
+    fn should_include_struct(&self, struct_def: &StructDef, config: &PythonConfig) -> bool {
         // Use TypeCategory for primary classification
         if struct_def.category.skip_in_python() {
             return false;
         }
 
-        // A class Python reaches through a builtin (`str`, a `list`, `None`
-        // or the value) gets no wrapper struct: the PyO3 conversions sit on
-        // the C type itself. That is the String, the application's own
-        // object and every Vec, slice, Option and Result (see `native.rs`).
-        if has_no_pyclass(&struct_def.name, ir) {
+        // A class Python reaches through a builtin (`str`, `bytes`, `list`)
+        // gets no wrapper struct: the PyO3 conversions sit on the C type
+        // itself. Note this is NOT the IR's `Vec` category -- every Vec is
+        // `TypeCategory::Vec` and all but the hand-bridged few do get a
+        // pyclass -- but `String` and `RefAny` ARE recognised by category.
+        if has_no_pyclass(&struct_def.name, struct_def.category) {
             return false;
         }
 
@@ -3556,15 +3594,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
 
     /// Check if an enum should be included in Python bindings
     /// Uses TypeCategory from the IR for classification
-    fn should_include_enum(&self, enum_def: &EnumDef, ir: &CodegenIR, config: &PythonConfig) -> bool {
+    fn should_include_enum(&self, enum_def: &EnumDef, config: &PythonConfig) -> bool {
         // Use TypeCategory for primary classification
         if enum_def.category.skip_in_python() {
-            return false;
-        }
-
-        // An Option or a Result is `None` or the value, or a raised
-        // exception: no wrapper class (see `native.rs`).
-        if has_no_pyclass(&enum_def.name, ir) {
             return false;
         }
 
@@ -3936,12 +3968,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         true
     }
 
-    fn function_has_unsupported_args(
-        &self,
-        func: &FunctionDef,
-        ir: &CodegenIR,
-        config: &PythonConfig,
-    ) -> bool {
+    fn function_has_unsupported_args(&self, func: &FunctionDef, ir: &CodegenIR) -> bool {
         // NOTE: a `&mut self` method used to be dropped whenever its class was
         // `unsendable`, which took out 247 methods -- every widget setter, on
         // classes that are unsendable only because they hold a callback. The
@@ -3969,7 +3996,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             // `PyRefMut` guard, so the write lands where the caller can see
             // it. Both need the pointee to be a class Python holds.
             if let Some(borrow) = pointer_borrow(func, arg) {
-                if !self.is_python_compatible_type(&arg.type_name, ir, config) {
+                if !self.is_python_compatible_type(&arg.type_name, ir) {
                     return true;
                 }
                 // The shared form copies the value to lend it; the mutable
@@ -4012,20 +4039,11 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
                 let element_ok = match slice.kind {
                     SliceElement::Primitive | SliceElement::BorrowedStr => true,
                     SliceElement::Class => {
-                        self.is_python_compatible_type(&slice.element, ir, config)
+                        self.is_python_compatible_type(&slice.element, ir)
                             && class_is_clone(&slice.element, ir)
                     }
                 };
                 if slice.is_mutable || !element_ok {
-                    return true;
-                }
-                continue;
-            }
-            // An Option, a Vec, a slice or a Result crosses as a plain value: it
-            // is supported when the value can be copied in from Python. A
-            // slice is lent to the callee for the call (see `native.rs`).
-            if native_kind(&arg.type_name, ir).is_some() {
-                if !self.can_take(&arg.type_name, ir, config) {
                     return true;
                 }
                 continue;
@@ -4040,7 +4058,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             }
 
             // Skip type aliases to generic types
-            if !self.is_python_compatible_type(&arg.type_name, ir, config) {
+            if !self.is_python_compatible_type(&arg.type_name, ir) {
                 return true;
             }
 
@@ -4067,18 +4085,12 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             if ret.contains("VecRef") || ret == "Refstr" {
                 return true;
             }
-            // An Option, a Vec, a slice or a Result is handed to Python as a
-            // plain value: supported when everything it holds can be. A slice
-            // is copied out before its owner goes away.
-            if native_kind(ret, ir).is_some() {
-                return !self.can_give(ret, ir, config);
-            }
             // Skip generic instantiations in return types
             if ret.contains('<') && ret.contains('>') {
                 return true;
             }
             // Skip incompatible return types
-            if !self.is_python_compatible_type(ret, ir, config) {
+            if !self.is_python_compatible_type(ret, ir) {
                 return true;
             }
         }
@@ -4094,20 +4106,20 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
     /// impls the pymethod signature needs.
     fn type_is_excluded(&self, type_name: &str, ir: &CodegenIR, config: &PythonConfig) -> bool {
         if let Some(struct_def) = ir.find_struct(type_name) {
-            return !self.should_include_struct(struct_def, ir, config);
+            return !self.should_include_struct(struct_def, config);
         }
         if let Some(enum_def) = ir.find_enum(type_name) {
-            return !self.should_include_enum(enum_def, ir, config);
+            return !self.should_include_enum(enum_def, config);
         }
         // A monomorphized alias is a class too, and it answers the same way:
         // whichever synthesized def carries it decides (see `alias_classes`).
         if is_alias_class(type_name, ir) {
             let aliases = alias_classes(ir);
             if let Some(s) = aliases.structs.iter().find(|s| s.name == type_name) {
-                return !self.should_include_struct(s, ir, config);
+                return !self.should_include_struct(s, config);
             }
             if let Some(e) = aliases.enums.iter().find(|e| e.name == type_name) {
-                return !self.should_include_enum(e, ir, config);
+                return !self.should_include_enum(e, config);
             }
         }
         false
@@ -4192,9 +4204,65 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         false
     }
 
+    /// How a payload crosses into Python, or `None` when it has no Python
+    /// value of its own (a handle, a callback, a bytes-like vector), in which
+    /// case its Option or Result keeps the mirror class.
+    fn py_payload(&self, ty: &str, ir: &CodegenIR, prefix: &str, config: &PythonConfig) -> Option<PyPayload> {
+        if ty.contains('*') || ty.contains('[') || ty == "c_void" || ty == "()" {
+            return None;
+        }
+        if is_primitive_type(ty) {
+            return Some(PyPayload::Prim(ty.to_string()));
+        }
+        if is_string_class(ty, ir) {
+            return Some(PyPayload::Str);
+        }
+        let class = self.is_python_compatible_type(ty, ir)
+            && !self.type_is_excluded(ty, ir, config)
+            && !is_direct_ffi_type(ty, ir)
+            && !is_callback_wrapper_type(ty, ir)
+            && !is_refany(ty, ir)
+            && class_is_clone(ty, ir);
+        class.then(|| PyPayload::Class(format!("{}{}", prefix, ty)))
+    }
+
+    /// The Option mirror `type_name` as Python's own `None` or value.
+    fn py_option(&self, type_name: &str, ir: &CodegenIR, prefix: &str, config: &PythonConfig) -> Option<PyOption> {
+        let payload = ir.option_payload(type_name)?;
+        let e = ir.find_enum(type_name)?;
+        let shaped = e.variants.len() == 2
+            && e.variants.iter().any(|v| v.name == "None" && matches!(v.kind, EnumVariantKind::Unit))
+            && e.variants.iter().any(|v| {
+                v.name == "Some"
+                    && matches!(&v.kind, EnumVariantKind::Tuple(f)
+                        if f.len() == 1 && f[0].1 == crate::codegen::v2::ir::FieldRefKind::Owned)
+            });
+        if !shaped {
+            return None;
+        }
+        Some(PyOption {
+            ffi: format!("__dll_api_inner::dll::{}{}", prefix, type_name),
+            payload: self.py_payload(payload, ir, prefix, config)?,
+        })
+    }
+
+    /// The Result mirror `type_name` as its `Ok` value or a raised error.
+    fn py_result(&self, type_name: &str, ir: &CodegenIR, prefix: &str, config: &PythonConfig) -> Option<PyResultConv> {
+        let (ok, err) = ir.result_payloads(type_name)?;
+        let ok = match ok {
+            Some(t) => Some(self.py_payload(t, ir, prefix, config)?),
+            None => None,
+        };
+        Some(PyResultConv {
+            ffi: format!("__dll_api_inner::dll::{}{}", prefix, type_name),
+            ok,
+            err_is_unit: err.is_none(),
+        })
+    }
+
     /// Check if a type is compatible with Python bindings
     /// Uses structural analysis rather than hardcoded lists
-    fn is_python_compatible_type(&self, type_name: &str, ir: &CodegenIR, config: &PythonConfig) -> bool {
+    fn is_python_compatible_type(&self, type_name: &str, ir: &CodegenIR) -> bool {
         if is_primitive_type(type_name) {
             return true;
         }
@@ -4240,25 +4308,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             return false;
         }
 
-        // An Option, a Vec, a slice or a Result is representable when what it
-        // holds is, in one direction at least (see `native.rs`): `None` or
-        // the value, a list, or a raised exception.
-        if let Some(kind) = native_kind(type_name, ir) {
-            return match kind {
-                NativeKind::Slice => {
-                    self.can_lend(type_name, ir, config) || self.can_copy_out(type_name, ir, config)
-                }
-                _ => {
-                    let (give, take) = self.native_cross(type_name, ir, config);
-                    give || take
-                }
-            };
-        }
-
-        // A class Python reaches through a builtin IS representable: `str`
-        // flows through the C type's own FromPyObject/IntoPyObject impls, and
-        // the body converts. (`RefAny` took the early return above: it is a
-        // Python object, not a value.)
+        // A class Python reaches through a builtin IS representable: `bytes`,
+        // `list[str]` and `list[int]` flow through the C type's own
+        // FromPyObject/IntoPyObject impls, and the body converts. (`RefAny`
+        // took the early return above: it is a Python object, not a value.)
         if is_py_builtin_class(type_name, ir) {
             return true;
         }
@@ -4548,11 +4601,15 @@ fn get_callback_wrapper_info<'a>(
 }
 
 /// Whether a value of this class is handed to the C layer AS ITSELF rather
-/// than through a `.inner` field: the string, and every Option, Vec, slice and
-/// Result, which carry their own pyo3 conversions on the C-ABI type. The
-/// wrapper for any other class is `repr(transparent)` over its `.inner`.
+/// than through a `.inner` field: the two categories the IR gives the
+/// `ptr`/`len`/`cap`/`destructor` layout and the string layout. The wrapper
+/// for such a class is `repr(transparent)` when it exists at all, so a
+/// transmute of the whole value is the conversion.
 fn is_direct_ffi_type(type_name: &str, ir: &CodegenIR) -> bool {
-    is_native(type_name, ir) || category_of(type_name, ir) == Some(TypeCategory::String)
+    matches!(
+        category_of(type_name, ir),
+        Some(TypeCategory::Vec) | Some(TypeCategory::String)
+    )
 }
 
 /// The element of a borrowed STRING slice.
@@ -4749,6 +4806,123 @@ fn optional_slice(type_name: &str, ir: &CodegenIR) -> Option<OptionalSlice> {
         some_variant,
         none_variant: empty?,
     })
+}
+
+/// How the payload of an Option, or the `Ok` of a Result, crosses into
+/// Python: a primitive as itself, the API's string as a `str`, a class as its
+/// own (cloned) pyclass.
+enum PyPayload {
+    Prim(String),
+    Str,
+    /// The pyclass name, prefix included (`AzFilePath`).
+    Class(String),
+}
+
+impl PyPayload {
+    /// The Rust type pyo3 converts to and from the Python value.
+    fn py_type(&self) -> String {
+        match self {
+            PyPayload::Prim(t) | PyPayload::Class(t) => t.clone(),
+            // allow-api-name: the Rust type written into the signature
+            PyPayload::Str => "String".to_string(),
+        }
+    }
+
+    /// The Python-side value for an owned mirror payload `v`.
+    fn from_ffi(&self, v: &str) -> String {
+        match self {
+            PyPayload::Prim(_) => v.to_string(),
+            PyPayload::Str => format!(
+                "{{ let __s: azul_css::corety::AzString = core::mem::transmute({}); \
+                 __s.into_library_owned_string() }}",
+                v
+            ),
+            PyPayload::Class(c) => format!("{} {{ inner: {} }}", c, v),
+        }
+    }
+
+    /// The mirror payload for a Python-side value `v`.
+    fn to_ffi(&self, v: &str) -> String {
+        match self {
+            PyPayload::Prim(_) => v.to_string(),
+            PyPayload::Str => format!(
+                "core::mem::transmute(azul_css::corety::AzString::from({}))",
+                v
+            ),
+            PyPayload::Class(_) => format!("{}.inner", v),
+        }
+    }
+}
+
+/// An Option mirror that crosses as Python's own `None` or the value.
+struct PyOption {
+    /// The mirror's path (`__dll_api_inner::dll::AzOptionString`).
+    ffi: String,
+    payload: PyPayload,
+}
+
+impl PyOption {
+    fn py_type(&self) -> String {
+        format!("Option<{}>", self.payload.py_type())
+    }
+
+    /// The mirror for a Rust `Option` of the Python-side value.
+    fn into_ffi(&self, expr: &str) -> String {
+        format!(
+            "match {e} {{ None => {f}::None, Some(__v) => {f}::Some({p}) }}",
+            e = expr,
+            f = self.ffi,
+            p = self.payload.to_ffi("__v")
+        )
+    }
+
+    /// The Rust `Option` of the Python-side value for an owned mirror.
+    fn from_ffi(&self, expr: &str) -> String {
+        format!(
+            "match {e} {{ {f}::Some(__v) => Some({p}), #[allow(unreachable_patterns)] _ => None }}",
+            e = expr,
+            f = self.ffi,
+            p = self.payload.from_ffi("__v")
+        )
+    }
+}
+
+/// A Result mirror that crosses as its `Ok` value; an `Err` is raised as a
+/// `ValueError` carrying the error's text, which a callback's caller logs.
+struct PyResultConv {
+    ffi: String,
+    /// `None` for a unit `Ok`.
+    ok: Option<PyPayload>,
+    err_is_unit: bool,
+}
+
+impl PyResultConv {
+    fn py_type(&self) -> String {
+        match &self.ok {
+            Some(p) => format!("PyResult<{}>", p.py_type()),
+            None => "PyResult<()>".to_string(),
+        }
+    }
+
+    fn from_ffi(&self, expr: &str) -> String {
+        let ok = match &self.ok {
+            Some(p) => format!("{}::Ok(__v) => Ok({})", self.ffi, p.from_ffi("__v")),
+            None => format!("{}::Ok => Ok(())", self.ffi),
+        };
+        let err = if self.err_is_unit {
+            format!(
+                "{}::Err => Err(pyo3::exceptions::PyValueError::new_err(\"{}\"))",
+                self.ffi,
+                self.ffi.rsplit("::").next().unwrap_or_default()
+            )
+        } else {
+            format!(
+                "{}::Err(__e) => Err(pyo3::exceptions::PyValueError::new_err(format!(\"{{:?}}\", __e)))",
+                self.ffi
+            )
+        };
+        format!("match {} {{ {}, {} }}", expr, ok, err)
+    }
 }
 
 fn to_snake_case(s: &str) -> String {

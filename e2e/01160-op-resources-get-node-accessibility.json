@@ -1,0 +1,111 @@
+{
+  "_source_hash": "e235b7be110af163",
+  "_source": "[op/resources] drive the get_node_accessibility debug op against a mounted DOM, assert every resource counter returns to its pre-op baseline after 3 GC frames",
+  "name": "get_node_accessibility_resources_return_to_baseline_text_nodes_e235b7be",
+  "description": "Mount a DOM with text in a mock font, call get_node_accessibility on nodes, wait 3 GC frames and assert every real resource counter returns to the pre-op baseline.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"label\" class=\"t\">Hello</p>",
+        "<button id=\"btn\" class=\"t\">Press</button>",
+        "<div id=\"swatch\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".t { font-family: MyFakeFamilyA, \"Azul Mock Mono\"; font-size: 14px; }",
+        "#swatch { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "get_node_accessibility",
+      "selector": "#label"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "get_node_accessibility",
+      "selector": "#btn"
+    },
+    {
+      "op": "assert_response",
+      "contains": "Press"
+    },
+    {
+      "op": "get_node_accessibility",
+      "text": "Hello"
+    },
+    {
+      "op": "assert_response",
+      "contains": "Hello"
+    },
+    {
+      "op": "get_node_accessibility",
+      "selector": "#swatch"
+    },
+    {
+      "op": "get_accessibility_tree"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "fonts": "eq",
+      "font_hash_map": "eq",
+      "images": "eq",
+      "image_key_map": "eq",
+      "parsed_fonts": "eq",
+      "font_hash_to_families": "eq",
+      "font_chain_cache": "eq"
+    }
+  ]
+}

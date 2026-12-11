@@ -700,7 +700,7 @@ mod tests {
 
     #[test]
     fn distances_are_great_circles_and_read_short() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let berlin = (52.52, 13.405);
         let munich = (48.1351, 11.582);
         let km = distance_km(berlin, munich);
@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn a_route_is_first_estimated_from_the_crow_flies_distance_at_the_modes_speed() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let vienna = (48.2082, 16.3738);
         let munich = (48.1372, 11.5756);
         let crow = distance_km(vienna, munich);
@@ -840,7 +840,6 @@ mod tests {
 
     #[test]
     fn the_pins_survive_the_trip_through_the_pins_file() {
-        let _words = crate::l10n::in_english();
         let pins = vec![(37.7749, -122.4194), (-33.8688, 151.2093)];
         let text = pins_to_json(&pins);
         assert_eq!(pins_from_json(&text).expect("read back"), pins);

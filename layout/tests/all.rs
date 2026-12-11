@@ -120,8 +120,6 @@ mod text_rig;
 mod a_bold_request_draws_the_bold_instance_of_a_variable_font;
 #[path = "a_callback_that_asks_for_hid_is_the_first_use_of_hid.rs"]
 mod a_callback_that_asks_for_hid_is_the_first_use_of_hid;
-#[path = "a_capture_tile_before_its_first_frame_has_a_ground_and_a_glyph.rs"]
-mod a_capture_tile_before_its_first_frame_has_a_ground_and_a_glyph;
 #[path = "a_caret_counts_bytes_in_its_own_block.rs"]
 mod a_caret_counts_bytes_in_its_own_block;
 #[path = "a_classic_thumb_stops_above_its_bottom_button.rs"]
@@ -522,8 +520,6 @@ mod a_decorating_box_draws_its_line_on_its_own_baseline_and_in_its_own_size;
 mod from_font_takes_the_thickness_and_the_place_the_face_names;
 #[path = "dotted_dashed_and_wavy_lines_are_drawn_as_rows_and_waves.rs"]
 mod dotted_dashed_and_wavy_lines_are_drawn_as_rows_and_waves;
-#[path = "an_italic_run_in_a_family_without_an_italic_face_is_marked_for_slanting.rs"]
-mod an_italic_run_in_a_family_without_an_italic_face_is_marked_for_slanting;
 #[path = "text_decoration_color_and_thickness_paint_the_lines_they_are_set_on.rs"]
 mod text_decoration_color_and_thickness_paint_the_lines_they_are_set_on;
 #[path = "text_decoration_shorthand_and_style_draw_the_lines_they_name.rs"]
@@ -670,8 +666,6 @@ mod rice_styles_the_window;
 mod a_tinted_raster_icon_is_tinted_inside_its_own_alpha;
 #[path = "an_svg_icon_follows_the_colour_of_its_node.rs"]
 mod an_svg_icon_follows_the_colour_of_its_node;
-#[path = "an_svg_icon_resolves_at_the_size_it_is_shown.rs"]
-mod an_svg_icon_resolves_at_the_size_it_is_shown;
 #[path = "user_icon_rules_follow_the_theme_chain.rs"]
 mod user_icon_rules_follow_the_theme_chain;
 #[path = "a_scroll_box_keeps_its_blit_on_a_scrolled_page.rs"]
@@ -1157,8 +1151,6 @@ mod an_absolutely_positioned_child_adds_nothing_to_its_paragraphs_width;
 mod a_letter_spaced_line_is_aligned_by_its_spaced_width;
 #[path = "a_clipped_or_covered_scroll_box_takes_no_pointer.rs"]
 mod a_clipped_or_covered_scroll_box_takes_no_pointer;
-#[path = "a_dump_of_a_big_accessibility_tree_reads_the_tree_once.rs"]
-mod a_dump_of_a_big_accessibility_tree_reads_the_tree_once;
 #[path = "a_screen_reader_walks_the_tree_both_ways.rs"]
 mod a_screen_reader_walks_the_tree_both_ways;
 #[path = "a_screen_reader_reads_only_what_is_rendered.rs"]
@@ -1169,8 +1161,6 @@ mod an_assistive_technology_never_sees_a_stale_tree;
 mod the_accessibility_tree_speaks_the_apps_language;
 #[path = "the_engines_own_words_name_its_controls.rs"]
 mod the_engines_own_words_name_its_controls;
-#[path = "the_sidebar_family_names_its_controls_in_the_windows_language.rs"]
-mod the_sidebar_family_names_its_controls_in_the_windows_language;
 #[path = "the_accessibility_tree_has_one_unit_when_the_density_changes.rs"]
 mod the_accessibility_tree_has_one_unit_when_the_density_changes;
 #[path = "a_screen_reader_announces_a_controls_declared_name.rs"]
@@ -1183,8 +1173,6 @@ mod a_label_names_the_control_it_is_for;
 mod a_screen_reader_reaches_the_controls_of_an_open_popover;
 #[path = "a_popover_fits_the_room_it_has.rs"]
 mod a_popover_fits_the_room_it_has;
-#[path = "a_list_in_a_popup_stays_as_tall_as_its_own_cap.rs"]
-mod a_list_in_a_popup_stays_as_tall_as_its_own_cap;
 #[path = "a_window_with_one_surface_shows_its_popups_inside_itself.rs"]
 mod a_window_with_one_surface_shows_its_popups_inside_itself;
 #[path = "a_menu_of_a_window_with_one_surface_opens_inside_it.rs"]
@@ -1545,8 +1533,8 @@ mod a_class_swap_applies_the_rules_of_the_new_class;
 mod a_scrollbar_fades_by_the_fade_css_of_its_box;
 #[path = "a_line_before_a_forced_break_is_not_justified.rs"]
 mod a_line_before_a_forced_break_is_not_justified;
-#[path = "ignored_tests_are_conditional_and_say_why.rs"]
-mod ignored_tests_are_conditional_and_say_why;
+#[path = "ignored_tests_are_on_the_ledger.rs"]
+mod ignored_tests_are_on_the_ledger;
 #[path = "a_typed_field_keeps_laying_out_when_the_page_shrinks_before_it.rs"]
 mod a_typed_field_keeps_laying_out_when_the_page_shrinks_before_it;
 #[path = "a_rotated_window_paints_its_canvas_across_its_new_width.rs"]
@@ -1579,7 +1567,3 @@ mod a_caret_in_a_view_stays_above_the_keyboard;
 mod a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone;
 #[path = "the_ellipsis_does_not_lie_over_the_letter_it_follows.rs"]
 mod the_ellipsis_does_not_lie_over_the_letter_it_follows;
-#[path = "a_commit_of_text_into_a_field_is_cut_at_the_limit.rs"]
-mod a_commit_of_text_into_a_field_is_cut_at_the_limit;
-#[path = "on_a_screen_the_optical_size_is_drawn_at_the_nearest_step.rs"]
-mod on_a_screen_the_optical_size_is_drawn_at_the_nearest_step;

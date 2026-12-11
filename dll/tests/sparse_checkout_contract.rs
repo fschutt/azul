@@ -6,11 +6,30 @@
 
 const WORKFLOW: &str = include_str!("../../.github/workflows/rust.yml");
 
-/// The text of the `deploy_pages` job, up to the next job. Other jobs (release_gate) have a sparse checkout of their own.
-fn deploy_pages_region() -> &'static str {
+/// The `sparse-checkout:` block belonging to deploy_pages' checkout step.
+fn sparse_paths() -> Vec<String> {
+    let at = WORKFLOW
+        .find("sparse-checkout: |")
+        .expect("deploy_pages must declare a sparse-checkout block");
+    let rest = &WORKFLOW[at..];
+    let end = rest
+        .find("sparse-checkout-cone-mode:")
+        .expect("the block must be terminated by the cone-mode key");
+    rest[..end]
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Extracts `scripts/<name>` targets invoked by `python3`/`bash`/`sh`/`./` within `deploy_pages`.
+fn scripts_invoked_after_deploy_pages() -> Vec<String> {
     let start = WORKFLOW
         .find("\n  deploy_pages:")
         .expect("deploy_pages job must exist");
+    // Restrict scan to `deploy_pages` so scripts used only by later full-checkout jobs are excluded.
     let body = &WORKFLOW[start + 1..];
     let end = body
         .match_indices("\n  ")
@@ -27,32 +46,7 @@ fn deploy_pages_region() -> &'static str {
         .map(|(i, _)| i)
         .next()
         .unwrap_or(body.len());
-    &body[..end]
-}
-
-/// The `sparse-checkout:` block belonging to deploy_pages' checkout step.
-fn sparse_paths() -> Vec<String> {
-    let region = deploy_pages_region();
-    let at = region
-        .find("sparse-checkout: |")
-        .expect("deploy_pages must declare a sparse-checkout block");
-    let rest = &region[at..];
-    let end = rest
-        .find("sparse-checkout-cone-mode:")
-        .expect("the block must be terminated by the cone-mode key");
-    rest[..end]
-        .lines()
-        .skip(1)
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Extracts `scripts/<name>` targets invoked by `python3`/`bash`/`sh`/`./` within `deploy_pages`.
-fn scripts_invoked_after_deploy_pages() -> Vec<String> {
-    // Restrict scan to `deploy_pages` so scripts used only by later full-checkout jobs are excluded.
-    let region = deploy_pages_region();
+    let region = &body[..end];
     let mut out = Vec::new();
     for line in region.lines() {
         let t = line.trim();

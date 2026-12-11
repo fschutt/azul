@@ -15,7 +15,7 @@ use azul_css::env::EnvSource;
 ///
 /// `Default` is the behaviour of an empty environment: no trace, hinting by the platform default
 /// (off on macOS, where CoreText never runs TrueType instructions; on elsewhere), light hinting
-/// and sub-pixel glyph placement on, and the exact optical size of a variable face.
+/// and sub-pixel glyph placement on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct TextSettings {
@@ -23,6 +23,8 @@ pub struct TextSettings {
     pub trace_paginate: bool,
     /// Trace the font resolution and the text flow to stderr (`TEXTDBG`).
     pub trace_text: bool,
+    /// Trace the fast font-chain resolver to stderr (`AZ_FAST_RESOLVE_DEBUG`).
+    pub trace_font_resolve: bool,
     /// Trace the garbage collection of fonts to stderr (`AZ_FONT_GC_TRACE`).
     pub trace_font_gc: bool,
     /// Trace the font-fallback segmentation of shaped text to stderr
@@ -41,20 +43,7 @@ pub struct TextSettings {
     /// Place each glyph origin at a sub-pixel horizontal position instead of a whole pixel
     /// (`AZ_TEXT_SUBPIXEL`: `0` or `false` snaps). On by default.
     pub subpixel: bool,
-    /// Draw a variable face with an `opsz` axis at the nearest of a few optical sizes
-    /// ([`crate::text3::cache::OPTICAL_SIZE_STEPS`]) instead of at the used font size in whole CSS
-    /// px (`AZ_OPTICAL_SIZE_STEPS`: `0` or `false` off, anything else on). A SCREEN switch: every
-    /// optical size is another static instance of the face (about 12 ms of CPU for the system font
-    /// of macOS and iOS), and a window that sets text from 17 px to 28 px would make one per
-    /// size. Off by default, so that a library user and the PDF writer keep the exact size
-    /// (`font-optical-sizing: auto` of CSS Fonts 4); the dll turns it on for its windows
-    /// ([`Self::for_screen`]). An explicit `"opsz"` of `font-variation-settings` is never moved.
-    pub quantize_optical_size: bool,
 }
-
-/// `AZ_OPTICAL_SIZE_STEPS`: `0` or `false` draws the variable faces of a window at the exact
-/// optical size, anything else at the nearest step ([`TextSettings::quantize_optical_size`]).
-pub const OPTICAL_SIZE_STEPS_VAR: &str = "AZ_OPTICAL_SIZE_STEPS";
 
 /// Whether the TrueType hinting bytecode runs when nothing says: CoreText never executes
 /// TrueType instructions (no macOS browser hints text), and running the untuned programs of the
@@ -73,13 +62,13 @@ impl Default for TextSettings {
         Self {
             trace_paginate: false,
             trace_text: false,
+            trace_font_resolve: false,
             trace_font_gc: false,
             trace_font_fallback: false,
             skip_restamp: false,
             hinting: PLATFORM_HINTING,
             hint_light: true,
             subpixel: true,
-            quantize_optical_size: false,
         }
     }
 }
@@ -92,6 +81,7 @@ impl TextSettings {
         Self {
             trace_paginate: env.is_set("AZ_PAGINATE_TRACE"),
             trace_text: env.is_set("TEXTDBG"),
+            trace_font_resolve: env.is_set("AZ_FAST_RESOLVE_DEBUG"),
             trace_font_gc: env.is_set("AZ_FONT_GC_TRACE"),
             trace_font_fallback: env.is_set("AZ_FONT_FALLBACK_DEBUG"),
             skip_restamp: env.is_set("AZ_T2_SKIP_RESTAMP"),
@@ -100,23 +90,6 @@ impl TextSettings {
                 .map_or(PLATFORM_HINTING, |v| on_unless_off(&v)),
             hint_light: env.var("AZ_HINT_LIGHT").is_none_or(|v| on_unless_off(&v)),
             subpixel: env.var("AZ_TEXT_SUBPIXEL").is_none_or(|v| on_unless_off(&v)),
-            quantize_optical_size: env
-                .var(OPTICAL_SIZE_STEPS_VAR)
-                .is_some_and(|v| on_unless_off(&v)),
-        }
-    }
-
-    /// These settings for the windows of an app: the optical sizes of a variable face are
-    /// quantized ([`Self::quantize_optical_size`]) unless `env` says `AZ_OPTICAL_SIZE_STEPS=0`.
-    /// [`Self::from_lookup`] leaves the switch off when the variable is not set, for the library
-    /// user and the PDF writer; a window is a screen.
-    #[must_use]
-    pub fn for_screen(self, env: &dyn EnvSource) -> Self {
-        Self {
-            quantize_optical_size: env
-                .var(OPTICAL_SIZE_STEPS_VAR)
-                .is_none_or(|v| on_unless_off(&v)),
-            ..self
         }
     }
 }

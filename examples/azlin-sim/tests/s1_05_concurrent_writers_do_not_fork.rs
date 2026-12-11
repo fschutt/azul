@@ -9,7 +9,7 @@ use azlin_sim::draw::below;
 use azlin_sim::{Config, Profile, Scenario, Scheme, Stage, Steps, Verdict};
 
 fn writers(seed: u64) -> (Config, Vec<azlin_sim::Step>) {
-    let mut rng = Rng::new(0x5105 + seed);
+    let mut rng = Rng::new(0x5_1_05 + seed);
     let members = 2 + below(&mut rng, 2) as u8;
     let devices = 1 + below(&mut rng, 2) as u8;
     let config = Config::standard(seed, Stage::S1)

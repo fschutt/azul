@@ -164,7 +164,6 @@ fn every_blend_mode_has_a_name_that_maps_back() {
 
 #[test]
 fn a_new_layer_lands_above_the_active_one_and_becomes_active() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(64, 64);
     let background = e.active_layer().expect("the background is active");
     e.apply(Op::NewLayer { name: "Sky".into() }).unwrap();
@@ -176,7 +175,6 @@ fn a_new_layer_lands_above_the_active_one_and_becomes_active() {
 
 #[test]
 fn the_composite_shows_a_layer_at_its_opacity() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(64, 64);
     e.apply(Op::NewLayer { name: "Blue".into() }).unwrap();
     let blue = e.active_layer().unwrap();
@@ -193,7 +191,6 @@ fn the_composite_shows_a_layer_at_its_opacity() {
 
 #[test]
 fn a_layer_in_multiply_mode_darkens_the_layers_below() {
-    let _words = crate::l10n::in_english();
     let mut e = TileEngine::new(Document::with_background(32, 32, [128, 128, 128, 255]));
     e.apply(Op::NewLayer { name: "Red".into() }).unwrap();
     let red = e.active_layer().unwrap();
@@ -205,7 +202,6 @@ fn a_layer_in_multiply_mode_darkens_the_layers_below() {
 
 #[test]
 fn painting_a_small_dab_composites_only_the_tiles_it_touched() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(1024, 1024); // 4 x 4 tiles
     let first = e.take_dirty().expect("a new document is dirty everywhere");
     assert_eq!(first, IRect::new(0, 0, 1024, 1024));
@@ -222,7 +218,6 @@ fn painting_a_small_dab_composites_only_the_tiles_it_touched() {
 
 #[test]
 fn a_group_composites_its_children_and_then_applies_its_own_opacity() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(16, 16);
     e.apply(Op::NewLayer { name: "Red".into() }).unwrap();
     e.apply(Op::FillSelection(RED)).unwrap();
@@ -241,7 +236,6 @@ fn a_group_composites_its_children_and_then_applies_its_own_opacity() {
 
 #[test]
 fn reordering_puts_a_layer_above_another() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(8, 8);
     e.apply(Op::NewLayer { name: "A".into() }).unwrap();
     let a = e.active_layer().unwrap();
@@ -258,7 +252,6 @@ fn reordering_puts_a_layer_above_another() {
 
 #[test]
 fn duplicate_copies_and_merge_down_flattens_two_layers_into_one() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(8, 8);
     e.apply(Op::NewLayer { name: "Half blue".into() }).unwrap();
     let top = e.active_layer().unwrap();
@@ -279,7 +272,6 @@ fn duplicate_copies_and_merge_down_flattens_two_layers_into_one() {
 
 #[test]
 fn a_locked_layer_refuses_paint() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(16, 16);
     let bg = e.active_layer().unwrap();
     e.apply(Op::SetLocked(bg, true)).unwrap();
@@ -328,7 +320,6 @@ fn the_adjustments_map_colours_as_documented() {
 
 #[test]
 fn an_adjustment_layer_changes_the_composite_but_not_the_pixels_below() {
-    let _words = crate::l10n::in_english();
     let mut e = TileEngine::new(Document::with_background(16, 16, [51, 102, 153, 255]));
     let bg = e.active_layer().unwrap();
     e.apply(Op::NewAdjustment(Adjustment::Invert)).unwrap();
@@ -419,7 +410,6 @@ fn the_magic_wand_selects_similar_connected_pixels_within_its_tolerance() {
 
 #[test]
 fn a_selection_confines_fills_and_paint() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(32, 32);
     let bg = e.active_layer().unwrap();
     e.apply(Op::Select(Shape::Rect(IRect::new(0, 0, 16, 32)), SelectMode::Replace)).unwrap();
@@ -440,7 +430,6 @@ fn a_selection_confines_fills_and_paint() {
 
 #[test]
 fn the_bucket_fills_the_connected_region_under_the_click() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(20, 20);
     let bg = e.active_layer().unwrap();
     e.apply(Op::DrawShape { shape: Shape::Rect(IRect::new(0, 9, 20, 2)), color: BLUE }).unwrap();
@@ -455,7 +444,6 @@ fn the_bucket_fills_the_connected_region_under_the_click() {
 
 #[test]
 fn a_hard_dab_paints_its_disc_and_nothing_else() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(64, 64);
     let bg = e.active_layer().unwrap();
     e.begin_stroke(brush(RED, 10.0), pt(20.0, 20.0)).unwrap();
@@ -468,7 +456,6 @@ fn a_hard_dab_paints_its_disc_and_nothing_else() {
 
 #[test]
 fn a_stroke_never_builds_up_past_its_opacity() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(64, 64);
     e.apply(Op::NewLayer { name: "Glaze".into() }).unwrap();
     let glaze = e.active_layer().unwrap();
@@ -489,7 +476,6 @@ fn a_stroke_never_builds_up_past_its_opacity() {
 
 #[test]
 fn a_low_flow_builds_up_within_one_stroke() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(64, 64);
     e.apply(Op::NewLayer { name: "Airbrush".into() }).unwrap();
     let id = e.active_layer().unwrap();
@@ -514,7 +500,6 @@ fn a_low_flow_builds_up_within_one_stroke() {
 
 #[test]
 fn the_eraser_takes_alpha_away() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(32, 32);
     let bg = e.active_layer().unwrap();
     let mut eraser = brush(RED, 10.0);
@@ -530,7 +515,6 @@ fn the_eraser_takes_alpha_away() {
 
 #[test]
 fn pen_pressure_scales_the_dab_when_asked_to() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(64, 64);
     let bg = e.active_layer().unwrap();
     let mut settings = brush(RED, 20.0);
@@ -548,7 +532,6 @@ fn pen_pressure_scales_the_dab_when_asked_to() {
 
 #[test]
 fn the_pencil_paints_hard_pixels_without_anti_aliasing() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(32, 32);
     let bg = e.active_layer().unwrap();
     let mut pencil = brush(BLUE, 5.0);
@@ -567,7 +550,6 @@ fn the_pencil_paints_hard_pixels_without_anti_aliasing() {
 
 #[test]
 fn the_clone_stamp_copies_from_its_source_offset() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(64, 32);
     let bg = e.active_layer().unwrap();
     e.apply(Op::DrawShape { shape: Shape::Rect(IRect::new(0, 0, 16, 32)), color: GREEN }).unwrap();
@@ -621,7 +603,6 @@ fn sharpening_raises_the_contrast_across_an_edge() {
 
 #[test]
 fn a_filter_runs_only_inside_the_selection() {
-    let _words = crate::l10n::in_english();
     let mut e = TileEngine::new(Document::from_rgba(40, 10, {
         let mut rgba = solid(40, 10, [0, 0, 0, 255]);
         for y in 0..10 {
@@ -693,7 +674,6 @@ fn an_affine_rotation_turns_points_about_the_origin() {
 
 #[test]
 fn moving_a_layer_shifts_its_pixels() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(16, 16);
     e.apply(Op::NewLayer { name: "Dot".into() }).unwrap();
     let dot = e.active_layer().unwrap();
@@ -705,7 +685,6 @@ fn moving_a_layer_shifts_its_pixels() {
 
 #[test]
 fn cropping_keeps_the_rect_and_shrinks_the_document() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(100, 80);
     let bg = e.active_layer().unwrap();
     e.apply(Op::DrawShape { shape: Shape::Rect(IRect::new(30, 20, 1, 1)), color: RED }).unwrap();
@@ -718,7 +697,6 @@ fn cropping_keeps_the_rect_and_shrinks_the_document() {
 
 #[test]
 fn turning_the_canvas_swaps_its_sides() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(100, 40);
     e.apply(Op::RotateCanvas90 { clockwise: true }).unwrap();
     assert_eq!(e.size(), (40, 100));
@@ -730,7 +708,6 @@ fn turning_the_canvas_swaps_its_sides() {
 
 #[test]
 fn a_gradient_runs_from_the_start_colour_to_the_end_colour() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(101, 4);
     let bg = e.active_layer().unwrap();
     e.apply(Op::Gradient { from: (0.5, 0.0), to: (100.5, 0.0), start: [0, 0, 0, 255], end: WHITE }).unwrap();
@@ -743,7 +720,6 @@ fn a_gradient_runs_from_the_start_colour_to_the_end_colour() {
 
 #[test]
 fn undo_restores_the_pixels_and_redo_brings_the_stroke_back() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(64, 64);
     let bg = e.active_layer().unwrap();
     e.begin_stroke(brush(RED, 10.0), pt(32.0, 32.0)).unwrap();
@@ -764,7 +740,7 @@ fn undo_restores_the_pixels_and_redo_brings_the_stroke_back() {
 
 #[test]
 fn a_new_edit_after_an_undo_drops_the_redo_branch() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut e = white_engine(16, 16);
     e.apply(Op::NewLayer { name: "One".into() }).unwrap();
     e.apply(Op::NewLayer { name: "Two".into() }).unwrap();
@@ -779,7 +755,6 @@ fn a_new_edit_after_an_undo_drops_the_redo_branch() {
 
 #[test]
 fn jumping_in_the_history_shows_that_state() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(16, 16);
     e.apply(Op::NewLayer { name: "One".into() }).unwrap();
     e.apply(Op::NewLayer { name: "Two".into() }).unwrap();
@@ -791,7 +766,7 @@ fn jumping_in_the_history_shows_that_state() {
 
 #[test]
 fn dragging_a_slider_makes_one_history_step_not_one_per_value() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut e = white_engine(16, 16);
     let bg = e.active_layer().unwrap();
     for i in 1..=10 {
@@ -805,7 +780,6 @@ fn dragging_a_slider_makes_one_history_step_not_one_per_value() {
 
 #[test]
 fn history_states_share_every_tile_an_edit_did_not_touch() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(1024, 512); // 4 x 2 tiles
     let bg = e.active_layer().unwrap();
     let before = match &layer::find(&e.document().layers, bg).unwrap().content {
@@ -825,7 +799,6 @@ fn history_states_share_every_tile_an_edit_did_not_touch() {
 
 #[test]
 fn flattening_gives_the_composite_as_rgba() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(4, 4);
     e.apply(Op::NewLayer { name: "Red".into() }).unwrap();
     e.apply(Op::FillSelection(RED)).unwrap();
@@ -836,7 +809,6 @@ fn flattening_gives_the_composite_as_rgba() {
 
 #[test]
 fn a_raster_layer_can_be_added_from_pixels_at_a_position() {
-    let _words = crate::l10n::in_english();
     let mut e = white_engine(20, 20);
     e.apply(Op::AddRasterLayer {
         name: "Pasted".into(),

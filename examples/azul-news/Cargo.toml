@@ -25,8 +25,7 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 # The one HTTP seam (Transport / HttpCall / HttpReply; AzulTransport sends through azul's
 # HttpRequestConfig from an azul Thread) and the ids that name feed folders.
-azul-storage = { path = "../azul-storage" }
-azul-storage-azul = { path = "../azul-storage-azul" }
+azul-storage = { path = "../azul-storage", features = ["azul"] }
 # The shared PIM logic: the list's date groups, search with diacritics folded.
 azul-pim = { path = "../azul-pim" }
 # The same features azul-layout, AzMail and AzTasks build chrono with (dates, the local day).
@@ -34,7 +33,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The feeds' XML (RSS, Atom, OPML), read leniently - a bare `&`, a mismatched end tag or a
-# truncated feed keeps what was read. Already in Cargo.lock (ooxml-common, plist, opendal).
+# truncated feed keeps what was read. Already in Cargo.lock (docx-parser, ooxml-common, plist).
 quick-xml = { version = "0.41", default-features = false }
 # A feed in ISO-8859-1 / Windows-1252 / Shift_JIS. Already in Cargo.lock (mail-parser, lopdf).
 encoding_rs = "0.8"

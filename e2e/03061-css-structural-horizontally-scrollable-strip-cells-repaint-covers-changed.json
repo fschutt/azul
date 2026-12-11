@@ -1,0 +1,115 @@
+{
+  "_source_hash": "11490d5f2a798e83",
+  "_source": "[css/structural] mount a horizontally scrollable strip of 40 cells and change its display from block to none via set_node_css_override, assert the repaint covers every changed pixel, is declared structural if it goes Full, and the window settles afterwards",
+  "name": "display_none_repaint_covers_scroll_strip_11490d5f",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its display from block to none via set_node_css_override, assert the repaint covers every changed pixel (a Full repaint is acceptable as structural), and the window settles afterwards.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"strip\">",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "    <div class=\"cell c0\"></div><div class=\"cell c1\"></div><div class=\"cell c2\"></div><div class=\"cell c3\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: block; width: 400px; height: 80px; overflow-x: scroll; overflow-y: hidden; background: yellow; white-space: nowrap; }",
+        "#strip { display: flex; flex-direction: row; }",
+        "#strip { display: block; }",
+        ".cell { display: inline-block; width: 50px; height: 60px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: blue; }",
+        ".c2 { background: green; }",
+        ".c3 { background: purple; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

@@ -39,16 +39,16 @@
       "op": "list_windows"
     },
     {
-      "op": "assert_response",
-      "path": "windows",
-      "type": "array"
-    },
-    {
       "op": "tick_ms",
       "ms": 16
     },
     {
       "op": "wait_frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "windows",
+      "type": "array"
     },
     {
       "op": "assert_idle_stable",

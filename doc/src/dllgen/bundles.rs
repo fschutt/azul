@@ -236,9 +236,7 @@ fn rust_crate_build_rs() -> String {
 // the in-repo azul-dll crate search the same places in the same order:
 //   1. AZ_LINK_PATH: a library FILE is linked as-is (a .a / .lib statically,
 //      a shared library dynamically), directories are searched
-//   2. this crate's directory, then its parent (the project that unpacked it),
-//      then the directory above the `target` directory of the build (the
-//      project that depends on a crate from the registry)
+//   2. this crate's directory, then its parent (the project that unpacked it)
 //   3. the system library directories (brew / apt / dnf installs)
 // Release file names (libazul.x86_64.dylib, libazul.macos.a, ...) are
 // recognised. A static archive found in a directory is linked only when no
@@ -258,18 +256,6 @@ fn main() {{
     let mut local = vec![crate_dir.clone()];
     if let Some(parent) = crate_dir.parent() {{
         local.push(parent.to_path_buf());
-    }}
-    // From the registry the crate sits in ~/.cargo/registry, far from the project that
-    // depends on it. That project is the directory above the `target` directory the
-    // build writes to: `curl -O .../libazul.so` there, then `cargo run`, is the
-    // documented route.
-    if let Ok(out_dir) = env::var("OUT_DIR") {{
-        let target_dir = Path::new(&out_dir)
-            .ancestors()
-            .find(|p| p.file_name().is_some_and(|n| n == "target"));
-        if let Some(project) = target_dir.and_then(Path::parent) {{
-            local.push(project.to_path_buf());
-        }}
     }}
     configure_dynamic_linking(&target, &crate_dir, &local);
 }}
@@ -357,9 +343,8 @@ cargo add azul --path ./azul-rust-{version}
 ```
 
 `build.rs` looks for the library in, in order: `AZ_LINK_PATH` (comma-separated
-directories or library files), this crate's directory, its parent, your
-project (the directory above the `target` directory of the build), then the
-system library directories. The release's file names
+directories or library files), this crate's directory, its parent (your
+project), then the system library directories. The release's file names
 (`libazul.x86_64.dylib`, `libazul.macos.a`, ...) are recognised. Point
 `AZ_LINK_PATH` at a `.a` / `.lib` file to link statically; a static archive
 found in a directory is used only when no shared library exists anywhere.
@@ -713,17 +698,6 @@ mod tests {
             "fn configure_dynamic_linking(target: &str, base_dir: &Path, local_dirs: &[PathBuf])"
         ));
         assert!(b.contains("fn emit_static_system_deps"));
-    }
-
-    /// A crate from the registry builds in `~/.cargo/registry`. The libazul the
-    /// guide tells the reader to download into the project is found because the
-    /// build script also searches the directory above `target`.
-    #[test]
-    fn the_crate_build_script_searches_the_project_above_the_target_directory() {
-        let b = rust_crate_build_rs();
-        assert!(b.contains("env::var(\"OUT_DIR\")"));
-        assert!(b.contains("n == \"target\""));
-        assert!(b.contains("local.push(project.to_path_buf());"));
     }
 
     /// Every ustar entry name in a `.tar.gz` written by [`TarGz`].

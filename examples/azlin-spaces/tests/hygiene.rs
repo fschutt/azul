@@ -94,7 +94,7 @@ fn crate_hygiene() {
         "azlin-chain",
         "azlin-policy",
         "azlin-keys",
-        "azul-crypto",
+        "blake3",
         "subtle",
         "thiserror",
     ]
@@ -137,7 +137,7 @@ fn crate_hygiene() {
     );
     assert_eq!(
         section_value(&manifest, "[package]", "rust-version").as_deref(),
-        Some("\"1.100\"")
+        Some("\"1.91\"")
     );
     assert_eq!(
         section_value(&manifest, "[package]", "publish").as_deref(),
@@ -903,6 +903,8 @@ fn every_named_check_of_the_brief_is_a_test() {
         "commitment_names_key_id_signer_seq_and_kind",
         "unreadable_chain_is_err_not_none",
         "is_authorized_signer_at_a_chain_position",
+        // 12 golden
+        "space_chain_entries_match_azlin_contract_fixture",
     ];
     let tests = test_sources();
     for name in named {

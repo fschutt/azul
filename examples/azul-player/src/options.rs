@@ -810,7 +810,7 @@ mod tests {
 
     #[test]
     fn the_options_read_their_values_and_keep_the_defaults_for_the_rest() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let o = Options::read(&values(&[
             (SHOW_CLOCK, "false"),
             (SLIDE_SECONDS, "10"),
@@ -838,7 +838,7 @@ mod tests {
 
     #[test]
     fn the_folders_round_trip_through_the_settings_file() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut f = Folders::default();
         assert!(f.add(Shelf::Pictures, PathBuf::from("/p")));
         assert!(f.add(Shelf::Pictures, PathBuf::from("/q/Trip")));
@@ -855,7 +855,7 @@ mod tests {
 
     #[test]
     fn every_page_has_rows_to_land_on_and_its_buttons() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let facts = Facts::default();
         let mut folders = Folders::default();
         folders.music.push(PathBuf::from("/m"));
@@ -887,7 +887,7 @@ mod tests {
 
     #[test]
     fn the_keys_walk_the_rows_then_the_buttons_and_never_round() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         // Three rows, save and cancel.
         assert_eq!(step_page(0, 3, 2, Step::Up), 0);
         assert_eq!(step_page(0, 3, 2, Step::Down), 1);

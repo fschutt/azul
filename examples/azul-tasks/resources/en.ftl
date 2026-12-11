@@ -42,21 +42,23 @@ aztasks-cmd-theme-flora = Flora theme
 aztasks-cmd-mode-light = Light mode
 aztasks-cmd-mode-dark = Dark mode
 aztasks-cmd-mode-system = Mode of the system
+aztasks-cmd-palette = Command palette
 aztasks-category-task = Task
 aztasks-category-go = Go
 aztasks-category-app = App
 aztasks-category-view = View
 aztasks-move-to = Move to...
 aztasks-move-selected-to = Move the selected tasks to
-aztasks-tab-home = Home
+aztasks-tab-home = HOME
 aztasks-group-new = New
 aztasks-group-manage = Manage
 aztasks-group-arrange = Arrange
-aztasks-tab-view = View
+aztasks-group-move = Move
+aztasks-tab-view = VIEW
 aztasks-group-sort-by = Sort by
 aztasks-group-show = Show
 aztasks-group-appearance = Appearance
-aztasks-tab-file = File
+aztasks-tab-file = FILE
 aztasks-status-due-today = { $count } due today
 aztasks-status-overdue = { $count } overdue
 aztasks-status-not-saved = { $count } not saved - retry
@@ -67,6 +69,7 @@ aztasks-status-open = { $count } open
 aztasks-todo-new-today = New task for today
 aztasks-todo-new-for = New task for { $day }
 aztasks-todo-no-reminders = No reminders on this day.
+aztasks-palette-placeholder = Type a command
 aztasks-confirm-delete-list = Delete the list "{ $name }" and its { $count ->
     [one] 1 task
    *[other] { $count } tasks
@@ -131,7 +134,7 @@ aztasks-keys-drag-what = Put it before another (onto another list's task: move i
 aztasks-keys-enter = Enter (quick add)
 aztasks-keys-enter-what = Add the typed task; a click on a chip keeps its words
 aztasks-keys-esc = Esc
-aztasks-keys-esc-what = Close the backstage; clear the quick-add line
+aztasks-keys-esc-what = Close the palette or the backstage; clear the quick-add line
 aztasks-keys-lists = Cmd+7 .. Cmd+9
 aztasks-keys-lists-what = Your first three lists
 aztasks-keys-note = Cmd is the Command key on macOS and Ctrl elsewhere. Single keys work while no text field has the focus.
@@ -163,7 +166,13 @@ aztasks-imported-some = { $count ->
     [one] Imported 1 to-do
    *[other] Imported { $count } to-dos
  } from { $file }; { $missed } not read: { $first }
+aztasks-import-unreadable = Could not read { $file }: { $why }
+aztasks-all-tasks = All tasks
+aztasks-on-this-computer = On this computer
+aztasks-no-tags = No tags yet
+aztasks-all-tags = All tags
 aztasks-search = Search tasks
+aztasks-my-tasks = My Tasks
 aztasks-my-lists = My Lists
 aztasks-tags = Tags
 aztasks-lists = Lists
@@ -179,22 +188,6 @@ aztasks-board-of = { $list } board
 aztasks-board-empty-to-do = Nothing to do here.
 aztasks-board-empty-doing = Drag a card here when you start it.
 aztasks-board-empty-done = Drag a card here when it is done.
-aztasks-board-empty-doing-phone = Nothing started. Press and hold a task, then choose Start.
-aztasks-board-empty-done-phone = Nothing completed yet.
-aztasks-board-columns = Board columns
-aztasks-month-day-count = { $day }, { $count ->
-    [one] 1 task
-   *[other] { $count } tasks
- }
-aztasks-count-tasks = { $count ->
-    [one] 1 task
-   *[other] { $count } tasks
- }
-aztasks-month-day-none = { $day }, no tasks
-aztasks-month-nothing-planned = Nothing planned for this day.
-aztasks-month-day-list = Tasks of the day
-aztasks-cmd-start = Start
-aztasks-back-to-todo = Back to To do
 aztasks-completed-on = Completed { $day }
 aztasks-import-no-list = There is no list to import the to-dos into: make a list first.
 aztasks-deleted-one = Deleted "{ $title }".
@@ -251,14 +244,18 @@ aztasks-due-time = Due time
 aztasks-repeat = Repeat
 aztasks-custom-repeat = Custom repeat
 aztasks-reminder-date = Reminder date
+aztasks-notes-2 = NOTES
 aztasks-set-due-date-reminder = Set a due date for this reminder
 aztasks-files = FILES
 aztasks-drop-files-window = or drop files on the window
 aztasks-no-task-selected = No task selected
+aztasks-select-task-see-steps = Select a task to see its steps, dates, repeat, reminder, tags, notes and files.
+aztasks-count-completed = { $count } completed
+aztasks-tagged-tasks = Tagged tasks
 aztasks-search-title = Search: { $query }
+aztasks-search-what = Title, notes, tags and steps
 aztasks-quick-add-to = Add to { $list }: "Pay rent tomorrow 9am #home !high"
 aztasks-quick-add = Add a task: "Pay rent tomorrow 9am #home !high"
-aztasks-quick-add-to-phone = Add to { $list }
 aztasks-empty-today = Nothing due today
 aztasks-empty-today-what = Enjoy the day, or add a task above.
 aztasks-empty-upcoming = Nothing in the next 7 days
@@ -284,7 +281,7 @@ aztasks-attachments = { $count ->
     [one] 1 attachment
    *[other] { $count } attachments
  }
-aztasks-color = Color
+aztasks-colour = Colour
 aztasks-name = Name
 aztasks-default = Default
 aztasks-selected = { $count ->
@@ -314,56 +311,3 @@ aztasks-created-on = Created { $when }
 aztasks-attach-bad-name = "{ $name }" cannot be a file name in the data folder.
 aztasks-attach-dialog = Attach a file
 aztasks-attach-select-first = Select a task to attach the dropped files to.
-
-## The window on the widget family: the frame, the Preview's details, the sheets and the ribbon
-
-aztasks-smart-lists = Smart lists
-aztasks-help = Help
-aztasks-status-save = Save state
-aztasks-back = Back
-aztasks-close = Close
-aztasks-file-sheet = File
-aztasks-retry = Retry
-aztasks-preview-title = Task
-aztasks-cmd-preview = Preview
-aztasks-cmd-repeat = Repeat: { $rule }
-aztasks-due-today = Due today
-aztasks-due-tomorrow = Due tomorrow
-aztasks-detail-schedule = Schedule
-aztasks-detail-steps = Steps
-aztasks-detail-notes = Notes
-aztasks-detail-organize = Properties
-aztasks-detail-files = Files
-aztasks-select-task-see-details = Select a task to see it here. Its schedule, steps, notes, properties and files are behind the buttons at the top.
-aztasks-group-due = Due
-aztasks-group-repeat = Repeat
-aztasks-group-share = Share
-aztasks-group-layout = Layout
-aztasks-select-first = Select a task first
-aztasks-choose-list-first = Choose a list first
-aztasks-choose-completed-first = Choose Completed to clear its old tasks
-aztasks-layout-board-needs-list = The board shows one list: choose a list first
-aztasks-layout-month-needs-scheduled = The month shows the scheduled tasks: choose Scheduled first
-aztasks-import-tasks = Import from iCalendar...
-aztasks-export-tasks = Export as iCalendar
-aztasks-nothing-to-export = There are no tasks to export
-aztasks-more-tasks = { $count ->
-    [one] 1 more task is not shown. Narrow the list down with a search.
-   *[other] { $count } more tasks are not shown. Narrow the list down with a search.
- }
-aztasks-file-pages = Pages
-aztasks-share-failed = Sharing failed: { $why }
-aztasks-bar-repeat = Repeat
-aztasks-bar-show = Show a list
-aztasks-bar-layout = Layout
-aztasks-bar-sort = Sort the tasks
-aztasks-bar-theme = Theme
-aztasks-bar-mode = Mode
-aztasks-bar-repeat-word = Say never, daily, weekdays, weekly, monthly or yearly.
-aztasks-bar-show-word = Say today, upcoming, scheduled, flagged, all or completed.
-aztasks-bar-layout-word = The layout is list, board or month.
-aztasks-bar-sort-word = Sort by manual, due, priority, title or created.
-aztasks-bar-theme-word = The theme is flat or flora.
-aztasks-bar-mode-word = The mode is light, dark or system.
-aztasks-bar-unknown = This command does nothing.
-aztasks-bar-needs-task = Select a task first.

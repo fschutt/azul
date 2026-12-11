@@ -39,7 +39,6 @@ fn the_window_keys_are_vscodes() {
 
 #[test]
 fn a_picked_folders_trailing_slash_is_left_out() {
-    let _words = crate::l10n::in_english();
     let root = folder_root(Path::new("/home/me/project/"));
     assert_eq!(root.drive_root, PathBuf::from("/home/me/project"));
     assert_eq!(root.name, "project");

@@ -1659,7 +1659,7 @@ impl_debug_as_display!(StyleLineClampParseError<'a>);
 #[cfg(feature = "parser")]
 impl_display! { StyleLineClampParseError<'a>, {
     InvalidValue(e) => format!("Invalid line-clamp value: {}", e),
-    ZeroValue => "line-clamp cannot be zero",
+    ZeroValue => format!("line-clamp cannot be zero"),
 }}
 /// Owned parse error returned when parsing a CSS `style line clamp` value fails.
 #[allow(variant_size_differences)]
@@ -1709,7 +1709,7 @@ impl From<StyleLineClampParseError<'_>> for StyleLineClampParseErrorOwned {
 #[cfg(feature = "parser")]
 impl_display! { StyleLineClampParseErrorOwned, {
     InvalidValue(e) => format!("Invalid line-clamp value: {}", e),
-    ZeroValue => "line-clamp cannot be zero",
+    ZeroValue => format!("line-clamp cannot be zero"),
 }}
 
 #[cfg(feature = "parser")]

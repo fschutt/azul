@@ -4,7 +4,7 @@ set -u
 ROOT=/Users/fschutt/Development/azul
 T=$ROOT/scripts/waves/tools
 W=${AZ_WORK:-$HOME/Development/azul-work}; mkdir -p $W/logs
-P=~/.rustup/toolchains/1.100.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/llvm-profdata
+P=~/.rustup/toolchains/1.91.0-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/llvm-profdata
 J=${AZ_JOBS:-4}
 cd $ROOT
 rm -rf target/pgo/raw; mkdir -p target/pgo/raw

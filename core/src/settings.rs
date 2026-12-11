@@ -162,7 +162,7 @@ impl ProfileSettings {
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         let raw = env.var("AZ_PROFILE");
-        let flags = raw.as_deref().map_or_default(ProfileFlags::parse);
+        let flags = raw.as_deref().map(ProfileFlags::parse).unwrap_or_default();
         let out_path = env.var("AZ_PROFILE_OUT");
         let mut warnings = Vec::new();
         // Warn on unrecognized tokens so typos like `AZ_PROFILE=phases` are not silently ignored.

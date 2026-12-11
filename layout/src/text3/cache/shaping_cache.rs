@@ -554,7 +554,11 @@ impl TextCacheMemoryReport {
     /// engines. `None` when nothing is cached.
     #[must_use]
     pub const fn bytes_per_cluster(&self) -> Option<usize> {
-        self.total_bytes().checked_div(self.cluster_count)
+        if self.cluster_count == 0 {
+            None
+        } else {
+            Some(self.total_bytes() / self.cluster_count)
+        }
     }
 }
 
@@ -1672,7 +1676,7 @@ mod audit_a8_tests {
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
         let mut chains = HashMap::new();
         chains.insert(key.clone(), chain.clone());
         let mut resolved = crate::solver3::getters::ResolvedFontChains::default();
@@ -1744,7 +1748,7 @@ mod audit_a8_tests {
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
         let mut chains = HashMap::new();
         chains.insert(key.clone(), chain.clone());
         let mut resolved = crate::solver3::getters::ResolvedFontChains::default();

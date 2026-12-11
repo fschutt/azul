@@ -1,0 +1,115 @@
+{
+  "_source_hash": "fb70bc606e18470e",
+  "_source": "[manager/scroll_state] exercise the scroll_state manager by scrolling a container, then assert it does not latch a permanently-dirty flag",
+  "name": "scroll_container_settles_no_latched_flags_overflow_list_fb70bc60",
+  "description": "Scroll a container with the scroll_state manager, let it settle, then assert no manager latches a permanently-dirty flag.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\">Row 1</div>",
+        "    <div class=\"row\">Row 2</div>",
+        "    <div class=\"row\">Row 3</div>",
+        "    <div class=\"row\">Row 4</div>",
+        "    <div class=\"row\">Row 5</div>",
+        "    <div class=\"row\">Row 6</div>",
+        "    <div class=\"row\">Row 7</div>",
+        "    <div class=\"row\">Row 8</div>",
+        "    <div class=\"row\">Row 9</div>",
+        "    <div class=\"row\">Row 10</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 150px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 40px; background: #3366cc; margin-bottom: 4px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list",
+      "delta_x": 0,
+      "delta_y": 80
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 80
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "scrolled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_state_machines_idle",
+      "damage": true
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "scrolled"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "scroll"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

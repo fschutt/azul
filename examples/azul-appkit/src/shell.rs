@@ -17,16 +17,14 @@
 //! - [`is_phone`] is the engine's one rule for the phone layout, [`initial_sidebar`] where a window starts (a phone with the drawer shut, a
 //!   desktop with the sidebar open), [`follow_form_factor`] puts it back there when the window crosses between the two.
 //! - [`for_the_phone`] makes the window draw under the system bars (the tab strip takes the status bar's place); [`status_band`] is that band
-//!   now, [`pads`] how far the frame keeps clear of the cutout, the gesture bar and the keyboard on such a window. A desktop window that
-//!   sits on a simulated phone does the same once it has hidden the status bar: [`put_on_phone`] switches it at run time,
-//!   [`window_draws_under_the_bars`] is what the layout asks.
+//!   now, [`pads`] how far the frame keeps clear of the cutout, the gesture bar and the keyboard on such a window.
 //! - [`Shell`] is the layout of one frame: the sidebar, the [`Strip`] the ribbon is laid out in and the width left for the document; its
 //!   [`Shell::frame`] puts the pieces the app built (ribbon, document, status bar, the phone's sheet) into the family's `AppFrame`.
 //!   [`dress_ribbon`] gives the app's `Ribbon` the options every document app sets.
 //! - [`clear_of_bars`] keeps a page that is no frame (the settings, the backstage) clear of the bars.
 
 use azul::{
-    callbacks::{CallbackInfo, LayoutCallbackInfo},
+    callbacks::LayoutCallbackInfo,
     css::{LogicalPosition, LogicalSize},
     dom::Dom,
     str::String as AzString,
@@ -35,7 +33,7 @@ use azul::{
         AppFrame, FormFactor, Preview, Ribbon, RibbonButtonFace, Sidebar, SidebarState, StatusBarBand,
         TabLabels, TabsInTitlebar,
     },
-    window::{DisplayFeatures, DisplayPreset, SystemBarMode, WindowCreateOptions, WindowFlags},
+    window::{SystemBarMode, WindowCreateOptions},
 };
 
 use crate::{frame, insets::Insets, ui};
@@ -79,70 +77,18 @@ pub const fn draws_under_the_bars() -> bool {
     cfg!(any(target_os = "android", target_os = "ios"))
 }
 
-/// Whether the window being laid out draws under the system bars NOW. A phone's build always does ([`draws_under_the_bars`]). A window on
-/// a host that sits on a simulated phone (`WindowFlags::display_preset`) does once it has hidden the status bar ([`for_the_phone`],
-/// [`put_on_phone`]): the engine's simulation reports that bar as not on screen then, as a phone's shell does. Any other window leaves the
-/// bars to the engine, and the app must not keep clear of them as well.
-#[must_use]
-pub fn window_draws_under_the_bars(info: &LayoutCallbackInfo) -> bool {
-    draws_under(draws_under_the_bars(), &info.get_display_features())
-}
-
-/// [`window_draws_under_the_bars`] for a build (`phone_build`: it runs on a phone) and the display features a window reports.
-#[must_use]
-pub fn draws_under(phone_build: bool, features: &DisplayFeatures) -> bool {
-    phone_build || features.bars.status.into_option().is_some_and(|bar| !bar.visible)
-}
-
-/// The flags of a window that draws under the system bars and into the cutout area, and hides the status bar (`on`), or of one that leaves
-/// the bars to the engine again.
-pub fn phone_flags(flags: &mut WindowFlags, on: bool) {
-    flags.extend_into_safe_area = on;
-    flags.system_bars.status = if on { SystemBarMode::HiddenTransient } else { SystemBarMode::Visible };
-    flags.system_bars.draw_into_cutout = on;
-}
-
 /// The window of a phone draws under the system bars and into the cutout area, and hides the status bar (a swipe from the top edge shows
 /// it for a moment): the tab strip takes the place of the clock and the battery icons, a document app needs neither while a person works.
-/// Everything below the strip keeps clear of the insets itself ([`Shell`]). A window that starts on a simulated phone
-/// (`WindowFlags::display_preset`) is a phone's too. Any other window is returned as it is.
+/// Everything below the strip keeps clear of the insets itself ([`Shell`]). Any other window is returned as it is.
 #[must_use]
 pub fn for_the_phone(mut window: WindowCreateOptions) -> WindowCreateOptions {
-    if draws_under_the_bars() || window.window_state.flags.display_preset != DisplayPreset::Off {
-        phone_flags(&mut window.window_state.flags, true);
+    if draws_under_the_bars() {
+        let flags = &mut window.window_state.flags;
+        flags.extend_into_safe_area = true;
+        flags.system_bars.status = SystemBarMode::HiddenTransient;
+        flags.system_bars.draw_into_cutout = true;
     }
     window
-}
-
-/// Puts the running window on `preset`'s phone, or takes it off with `DisplayPreset::Off`: the insets, the cutouts and the bars come from
-/// the preset, the status bar is hidden and the window draws under it, so the tab strip stands in its band (what [`for_the_phone`] does
-/// at the start). The layout is built again for it: [`window_draws_under_the_bars`] then answers for the new window. On a phone the real
-/// bars stay as they are, the preset is the only thing taken off.
-pub fn put_on_phone(info: &mut CallbackInfo, preset: DisplayPreset) {
-    let mut window = info.get_current_window_state();
-    window.flags.display_preset = preset;
-    let on = draws_under_the_bars() || preset != DisplayPreset::Off;
-    phone_flags(&mut window.flags, on);
-    info.modify_window_state(window);
-}
-
-/// A WRITING app's window that starts as a phone's (`phone`: the form asked for it, or a touch platform; `form::starts_as_phone`) starts with
-/// the ribbon's band folded away, so that the page has the whole window and the tab pills stay on the strip: the band is a quarter of a
-/// phone's height (150 dp of 640) and a person who writes needs it only for a moment. The chevron at the left of the strip unfolds it;
-/// the choice is the window's (`WindowFlags::tab_content_hidden`), so once a person unfolds or folds it, that holds for the session. Any
-/// other window, and any app that keeps its band open as its wireframe shows (a list app), is returned as it is.
-#[must_use]
-pub fn start_folded(mut window: WindowCreateOptions, phone: bool) -> WindowCreateOptions {
-    if folds_at_start(phone) {
-        window.window_state.flags.tab_content_hidden = true;
-    }
-    window
-}
-
-/// Whether a writing app's band starts folded: on a phone's window, never on a desktop's.
-#[must_use]
-pub const fn folds_at_start(phone: bool) -> bool {
-    phone
 }
 
 /// The status bar's band of the window now (its height and the lanes beside the camera), for a strip that takes the band's place - or
@@ -150,10 +96,10 @@ pub const fn folds_at_start(phone: bool) -> bool {
 /// must not have a strip drawn over the clock. `None` on a desktop too (a window made narrow): the strip is an ordinary row at its top.
 #[must_use]
 pub fn status_band(info: &LayoutCallbackInfo) -> Option<StatusBarBand> {
-    let features = info.get_display_features();
-    if !draws_under(draws_under_the_bars(), &features) {
+    if !draws_under_the_bars() {
         return None;
     }
+    let features = info.get_display_features();
     if features.bars.status.into_option().is_some_and(|bar| bar.visible) {
         return None;
     }
@@ -218,7 +164,7 @@ fn padded(frame: Dom, (left, right, bottom): (f32, f32, f32)) -> Dom {
 /// insets on all four sides, and risen by the keyboard. A window the engine insets itself gets the content as it is.
 #[must_use]
 pub fn clear_of_bars(content: Dom, info: &LayoutCallbackInfo) -> Dom {
-    if !window_draws_under_the_bars(info) {
+    if !draws_under_the_bars() {
         return content;
     }
     let insets = Insets::of(info);
@@ -292,7 +238,7 @@ impl Shell {
     pub fn new(info: &LayoutCallbackInfo, sidebar: Sidebar, phone: bool) -> Self {
         let width = info.get_window_width();
         let title = ui::title_insets(info);
-        let pad = pads(&Insets::of(info), window_draws_under_the_bars(info));
+        let pad = pads(&Insets::of(info), draws_under_the_bars());
         let band = status_band(info).map(|band| band_in_box(band, pad.0, pad.1));
         let main_width = (width - pad.0 - pad.1 - sidebar.column().in_frame(width)).max(1.0);
         let strip = Strip {

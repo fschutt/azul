@@ -10,7 +10,6 @@ use std::{
     sync::Arc,
 };
 
-use azul_crypto::hash::blake3_256;
 use azul_storage::{
     crypto::{DriveKey, ObjectId},
     encrypted::{EncryptedDrive, MemoryIndex},
@@ -99,10 +98,10 @@ fn file(i: usize) -> (String, Vec<u8>) {
     let size = 100 + (i * 7_919) % 12_000;
     if i % 3 == 0 {
         let mut bytes = Vec::with_capacity(size + 32);
-        let mut block = blake3_256(&(i as u64).to_le_bytes());
+        let mut block = *blake3::hash(&(i as u64).to_le_bytes()).as_bytes();
         while bytes.len() < size {
             bytes.extend_from_slice(&block);
-            block = blake3_256(&block);
+            block = *blake3::hash(&block).as_bytes();
         }
         bytes.truncate(size);
         (format!("photos/{:02}/{i:05}.jpg", i % 37), bytes)

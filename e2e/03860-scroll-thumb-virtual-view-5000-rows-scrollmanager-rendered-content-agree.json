@@ -2,7 +2,7 @@
   "_source_hash": "a51037a0ef704b9a",
   "_source": "[scroll/thumb] perform a scrollbar-thumb drag on a virtual-view list of 5000 rows, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "scrollbar_thumb_drag_offset_matches_content_virtual_view_5000_a51037a0",
-  "description": "Drag the scrollbar thumb of a 5000-row virtual-view list and assert the scroll manager state and the rendered content agree, with no stale row left at the old offset. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Drag the scrollbar thumb of a 5000-row virtual-view list and assert the scroll manager state and the rendered content agree, with no stale row left at the old offset.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -133,6 +133,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }

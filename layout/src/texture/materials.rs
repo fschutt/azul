@@ -473,7 +473,7 @@ impl ColourlessTile {
                 macro_period: 0.0,
             };
         };
-        let grey: Vec<f32> = bytes.as_ref().as_chunks::<4>().0.iter().map(|p| f32::from(p[0])).collect();
+        let grey: Vec<f32> = bytes.as_ref().chunks_exact(4).map(|p| f32::from(p[0])).collect();
         let lo = grey.iter().copied().fold(f32::MAX, f32::min);
         let hi = grey.iter().copied().fold(f32::MIN, f32::max);
         Self {
@@ -743,7 +743,7 @@ impl MaterialParams {
             ..Self::of(material)
         };
         let number = |name: &str| get(name).as_deref().and_then(parse_length);
-        let numbers = |name: &str| get(name).map_or_default(|v| parse_numbers(&v));
+        let numbers = |name: &str| get(name).map(|v| parse_numbers(&v)).unwrap_or_default();
         if let Some(c) = get("azul-material-tint").and_then(|v| parse_colour(&v)) {
             p.tint = srgb8_to_linear(c);
         }
@@ -1087,7 +1087,7 @@ pub fn sheen_sprite(
     let light_color = [light.color.r, light.color.g, light.color.b]
         .map(|v| srgb_to_linear(f32::from(v) / 255.0) * light.intensity.max(0.0));
     // The lobe's roughness: the middle of the range the surface spreads over.
-    let rough = f32::midpoint(params.roughness[0], params.roughness[1]);
+    let rough = 0.5 * (params.roughness[0] + params.roughness[1]);
     let a = (rough * rough).max(0.002);
     let am = (a * surface::mix(1.8, 1.1, metal)).max(0.02);
     let base = params

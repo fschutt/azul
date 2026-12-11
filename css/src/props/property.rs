@@ -4269,18 +4269,6 @@ impl CssParsingErrorOwned {
     }
 }
 
-/// Whether `key` is the colour of one side of a border (`border-top-color` and its three siblings).
-#[cfg(feature = "parser")]
-const fn is_border_side_color(key: CssPropertyType) -> bool {
-    matches!(
-        key,
-        CssPropertyType::BorderTopColor
-            | CssPropertyType::BorderRightColor
-            | CssPropertyType::BorderBottomColor
-            | CssPropertyType::BorderLeftColor
-    )
-}
-
 /// Returns whether bare `auto` belongs to `key`'s grammar as [`CssProperty::auto`].
 ///
 /// Excludes properties whose typed parser handles `auto` directly (and properties without `auto`
@@ -4443,13 +4431,6 @@ pub fn parse_css_property(
         "auto" if !has_typed_auto && grammar_accepts_bare_auto(key) => CssProperty::auto(key),
         "none" if !has_typed_none => CssProperty::none(key),
         "initial" => CssProperty::initial(key),
-        // The initial value of a border colour IS `currentcolor`: the side is drawn in the text colour
-        // as it is when painted. The typed colour has no value for it.
-        keyword
-            if keyword.eq_ignore_ascii_case("currentcolor") && is_border_side_color(key) =>
-        {
-            CssProperty::initial(key)
-        }
         "inherit" => CssProperty::inherit(key),
         // The other CSS-wide keywords every property takes; the cascade resolves them.
         "unset" => css_property_from_type!(key, Unset),
@@ -5271,15 +5252,11 @@ pub fn parse_combined_css_property(
         }
     };
 
-    // `overflow: auto` (`LayoutOverflow::Auto`), `text-decoration: auto` (auto thickness) and
-    // `flex: auto` (`1 1 auto`) are typed values handled by their property parsers rather than
-    // the CSS-wide `auto` keyword.
-    let has_typed_auto = matches!(key, Overflow | TextDecoration | Flex);
+    // `overflow: auto` (`LayoutOverflow::Auto`) and `text-decoration: auto` (auto thickness) are
+    // typed values handled by their property parsers rather than the CSS-wide `auto` keyword.
+    let has_typed_auto = matches!(key, Overflow | TextDecoration);
     // `list-style: none` and `border*: none` are typed `none` values (`border: none` resets
-    // style to `none` with initial width and color per CSS Backgrounds 3 rather than unsetting),
-    // and `flex: none` is the typed value `0 0 auto` (CSS Flexbox 1, 7.1.1); the generic arm
-    // would give its three longhands `none`, which resolves to their initial values `0 1 auto`
-    // (an item that still shrinks).
+    // style to `none` with initial width and color per CSS Backgrounds 3 rather than unsetting).
     let has_typed_none = matches!(
         key,
         ListStyle
@@ -5292,7 +5269,6 @@ pub fn parse_combined_css_property(
             | FontVariant
             | FontSynthesis
             | TextDecoration
-            | Flex
     );
 
     match value {
@@ -5610,24 +5586,21 @@ pub fn parse_combined_css_property(
         }
         BorderColor => {
             let colors = parse_style_border_color(value)?;
-            // A side that is `currentcolor` is reset to the initial value of the property: no colour of
-            // its own, so it is drawn in the text colour as it is when painted.
             Ok(vec![
-                CssProperty::BorderTopColor(colors.top.map_or(CssPropertyValue::Initial, |inner| {
-                    StyleBorderTopColor { inner }.into()
-                })),
-                CssProperty::BorderRightColor(colors.right.map_or(
-                    CssPropertyValue::Initial,
-                    |inner| StyleBorderRightColor { inner }.into(),
-                )),
-                CssProperty::BorderBottomColor(colors.bottom.map_or(
-                    CssPropertyValue::Initial,
-                    |inner| StyleBorderBottomColor { inner }.into(),
-                )),
-                CssProperty::BorderLeftColor(colors.left.map_or(
-                    CssPropertyValue::Initial,
-                    |inner| StyleBorderLeftColor { inner }.into(),
-                )),
+                CssProperty::BorderTopColor(StyleBorderTopColor { inner: colors.top }.into()),
+                CssProperty::BorderRightColor(
+                    StyleBorderRightColor {
+                        inner: colors.right,
+                    }
+                    .into(),
+                ),
+                CssProperty::BorderBottomColor(
+                    StyleBorderBottomColor {
+                        inner: colors.bottom,
+                    }
+                    .into(),
+                ),
+                CssProperty::BorderLeftColor(StyleBorderLeftColor { inner: colors.left }.into()),
             ])
         }
         BorderStyle => {
@@ -5685,13 +5658,9 @@ pub fn parse_combined_css_property(
         BackgroundColor => {
             // Separate property so later `background-image` declarations keep this color; `system:`
             // keywords remain unresolved references until getter resolution against the active theme.
-            // `currentcolor` is the token that the painter replaces by the text colour of the box.
-            let layer = if value.trim().eq_ignore_ascii_case("currentcolor") {
-                StyleBackgroundContent::Color(crate::props::basic::color::CURRENT_COLOR_TOKEN)
-            } else {
-                background_color_layer(parse_color_or_system(value)?)
-            };
-            Ok(vec![CssProperty::BackgroundColor(CssPropertyValue::Exact(layer))])
+            Ok(vec![CssProperty::BackgroundColor(CssPropertyValue::Exact(
+                background_color_layer(parse_color_or_system(value)?),
+            ))])
         }
         BackgroundImage => {
             // One image per layer, as `background-clip` and the other
@@ -5745,24 +5714,6 @@ pub fn parse_combined_css_property(
                     CssProperty::FlexShrink(
                         LayoutFlexShrink {
                             inner: crate::props::basic::length::FloatValue::const_new(0),
-                        }
-                        .into(),
-                    ),
-                    CssProperty::FlexBasis(LayoutFlexBasis::Auto.into()),
-                ]);
-            }
-            if parts.len() == 1 && parts[0] == "auto" {
-                // CSS spec: flex: auto => grow: 1, shrink: 1, basis: auto
-                return Ok(vec![
-                    CssProperty::FlexGrow(
-                        LayoutFlexGrow {
-                            inner: crate::props::basic::length::FloatValue::const_new(1),
-                        }
-                        .into(),
-                    ),
-                    CssProperty::FlexShrink(
-                        LayoutFlexShrink {
-                            inner: crate::props::basic::length::FloatValue::const_new(1),
                         }
                         .into(),
                     ),

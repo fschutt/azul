@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use azul::{
     css::WindowBackgroundMaterial,
-    dom::{AccessibilityInfo, AccessibilityRole, DomNodeId, NodeHierarchyItemId, NodeId, VirtualKeyCode},
+    dom::{DomNodeId, NodeHierarchyItemId, NodeId, VirtualKeyCode},
     misc::{TransientAnchor, TransientDismiss},
     prelude::*,
     time::SystemTimeDiff,
@@ -33,9 +33,9 @@ use crate::{
     editor_ui,
     event::{self, Event, Meeting},
     ids,
-    root_dom, settings, ui_frame, views, views_ui, week, CalState, EventRef, CLIPPED_LINE,
-    CLIPPED_TITLE, DAY_PAINT, DRAFT_PAINT, DRAFT_TITLE, ERROR, LINE, NOW_LINE, POPOVER, SECONDARY,
-    SELECTED_RING, TODAY_PAINT, UNTITLED,
+    root_dom, settings, views, views_ui, week, CalState, EventRef, CLIPPED_LINE, CLIPPED_TITLE,
+    DAY_PAINT, DRAFT_PAINT, DRAFT_TITLE, ERROR, LINE, NOW_LINE, POPOVER, SECONDARY, SELECTED_RING,
+    TODAY_PAINT, UNTITLED,
 };
 
 /// Width of the hour labels left of the days.
@@ -96,7 +96,7 @@ pub(crate) fn days(s: &CalState) -> Vec<NaiveDate> {
 }
 
 /// The timed events of the shown calendars on `day`, in the order `views::occurrences` gives.
-fn timed_on(s: &CalState, day: NaiveDate) -> Vec<&Event> {
+fn timed_on<'a>(s: &'a CalState, day: NaiveDate) -> Vec<&'a Event> {
     s.occurrences(day, day)
         .into_iter()
         .map(|o| &s.events[o.index])
@@ -136,7 +136,7 @@ pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
         .with_child(
             Dom::create_div()
                 .with_css(format!(
-                    "{gutter} padding: 2px 6px 2px 0px; font-size: 0.6875rem; {SECONDARY} \
+                    "{gutter} padding: 2px 6px 2px 0px; font-size: 11px; {SECONDARY} \
                      text-align: right; box-sizing: border-box;"
                 ))
                 .with_child(Dom::create_span_with_text(label("azcalendar-all-day"))),
@@ -146,7 +146,7 @@ pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
         hours.add_child(
             Dom::create_div()
                 .with_css(format!(
-                    "height: {hour:.3}px; padding-right: 6px; font-size: 0.6875rem; {SECONDARY} \
+                    "height: {hour:.3}px; padding-right: 6px; font-size: 11px; {SECONDARY} \
                      text-align: right; box-sizing: border-box;"
                 ))
                 .with_child(Dom::create_span_with_text(week::hour_label(h))),
@@ -154,7 +154,6 @@ pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
     }
     let mut grid = Dom::create_div()
         .with_id(ids::WEEK_GRID)
-        .with_accessibility_info(AccessibilityInfo::named(label("azcalendar-week-grid"), AccessibilityRole::Grouping))
         .with_css(format!(
             "display: flex; flex-direction: row; flex-shrink: 0; height: {:.3}px;",
             week::day_height(hour)
@@ -268,13 +267,6 @@ fn day_column(s: &CalState, index: usize, date: NaiveDate, now: Option<u32>, app
     });
     let mut column = Dom::create_div()
         .with_id(ids::day_column(index))
-        .with_accessibility_info(AccessibilityInfo::named(
-            t_args(
-                "azcalendar-day-column",
-                &[("day", Arg::from(crate::day_text(azul_appkit::l10n::DateStyle::DayLong, date)))],
-            ),
-            AccessibilityRole::Grouping,
-        ))
         .with_css(format!(
             "position: relative; flex-grow: 1; flex-basis: 0px; min-width: 0; height: \
              {:.3}px; border-left: 1px solid {LINE}; {paint}",
@@ -331,7 +323,7 @@ fn event_block(s: &CalState, e: &Event, date: NaiveDate, p: &week::Placement, ap
         .with_css(format!(
             "position: absolute; top: {top:.3}px; left: {left:.3}%; width: {width:.3}%; \
              height: {height:.3}px; box-sizing: border-box; display: flex; flex-direction: \
-             column; padding: 3px 6px; {} border-radius: 4px; font-size: 0.75rem; overflow: \
+             column; padding: 3px 6px; {} border-radius: 4px; font-size: 12px; overflow: \
              hidden; {}",
             s.colour_of(e).event_css(),
             if selected { SELECTED_RING } else { "" }
@@ -387,7 +379,7 @@ fn event_block(s: &CalState, e: &Event, date: NaiveDate, p: &week::Placement, ap
         if m.pending {
             dom.add_child(
                 Dom::create_span_with_text(label("azcalendar-meet-link-waits")).with_css(format!(
-                    "{CLIPPED_LINE} font-size: 0.6875rem; font-style: italic;"
+                    "{CLIPPED_LINE} font-size: 11px; font-style: italic;"
                 )),
             );
         } else if let Some(button) = join {
@@ -451,7 +443,7 @@ fn draft_block(s: &CalState, draft: DraftShown, app: &RefAny) -> Dom {
         .with_css(format!(
             "position: absolute; top: {top:.3}px; left: 0px; width: 100%; height: \
              {height:.3}px; box-sizing: border-box; display: flex; flex-direction: column; \
-             padding: 3px 6px; {DRAFT_PAINT} border-radius: 4px; font-size: 0.75rem;"
+             padding: 3px 6px; {DRAFT_PAINT} border-radius: 4px; font-size: 12px;"
         ))
         .with_child(
             // The text is clipped in a box of its own: the popover is the draft's child too.
@@ -514,7 +506,7 @@ fn popover_panel(d: &Draft, app: &RefAny) -> Dom {
         .with_child(
             Dom::create_span_with_text(week::draft_label(d.date, d.start, d.end))
                 .with_id(ids::DRAFT_WHEN)
-                .with_css("font-size: 0.8125rem; color: system:secondary-text; margin-top: 10px;"),
+                .with_css("font-size: 13px; color: system:secondary-text; margin-top: 10px;"),
         )
         .with_child(meet_toggle(d, app));
     if !d.error.is_empty() {
@@ -572,7 +564,7 @@ fn meet_toggle(d: &Draft, app: &RefAny) -> Dom {
     if d.add_meet {
         part.add_child(
             Dom::create_span_with_text(label(WILL_MINT))
-                .with_css("font-size: 0.75rem; color: system:secondary-text; margin-top: 4px;"),
+                .with_css("font-size: 12px; color: system:secondary-text; margin-top: 4px;"),
         );
     }
     part
@@ -819,12 +811,9 @@ extern "C" fn on_day_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
         to_y: at.y,
         dragging: false,
     });
-    // The drag goes on when the pointer leaves the column (or the window). A finger does not drag: it scrolls the
-    // grid, and a captured pointer would hear the lift of that pan and make an event of it.
-    if ui_frame::drag_makes_events(ui_frame::touch_platform()) {
-        let column = info.get_hit_node();
-        info.capture_pointer(column);
-    }
+    // The drag goes on when the pointer leaves the column (or the window).
+    let column = info.get_hit_node();
+    info.capture_pointer(column);
     Update::DoNothing
 }
 
@@ -841,9 +830,6 @@ extern "C" fn on_day_drag(mut data: RefAny, info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    if !ui_frame::drag_makes_events(ui_frame::touch_platform()) {
-        return Update::DoNothing;
-    }
     let hour_px = s.hour_px;
     let Some(press) = s.press.as_mut().filter(|p| p.day == day) else {
         return Update::DoNothing;
@@ -901,7 +887,7 @@ extern "C" fn on_day_release(mut data: RefAny, info: CallbackInfo) -> Update {
         error: String::new(),
     });
     s.selected = None;
-    s.notice = azul_appkit::l10n::Text::default();
+    s.notice.clear();
     Update::RefreshDom
 }
 
@@ -917,7 +903,7 @@ extern "C" fn on_popover_dismissed(mut data: RefAny, _info: CallbackInfo) -> Upd
     let Some(mut s) = app.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
-    if s.draft.as_ref().is_none_or(|d| d.serial != serial) {
+    if !s.draft.as_ref().is_some_and(|d| d.serial == serial) {
         return Update::DoNothing;
     }
     s.draft = None;
@@ -1070,11 +1056,11 @@ fn save_draft(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
     match s.store_event(event) {
         Ok(_) => {
             s.notice = match &meeting {
-                Some(m) => crate::l10n::say(
+                Some(m) => t_args(
                     "azcalendar-saved-with-link",
                     &[("title", Arg::from(&title)), ("link", Arg::from(&m.link))],
                 ),
-                None => crate::l10n::say("azcalendar-saved-event", &[("title", Arg::from(&title))]),
+                None => t_args("azcalendar-saved-event", &[("title", Arg::from(&title))]),
             };
             s.draft = None;
             reveal(s, info, date, start);

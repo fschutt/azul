@@ -75,20 +75,16 @@
       "frame_each": true
     },
     {
-      "op": "can_redo",
-      "node_id": "#editor"
-    },
-    {
-      "op": "assert_response",
-      "path": "result",
-      "equals": false
-    },
-    {
       "op": "tick_ms",
       "ms": 16
     },
     {
       "op": "wait_frame"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": false
     },
     {
       "op": "assert_damage",

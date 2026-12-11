@@ -16,10 +16,9 @@ function M.render_card(title, tag)
         :with_child(M.render_badge(tag))
 end
 
+-- not expressible with the Lua bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo
 function M.render_ui()
-    return azul.Dom.create_body()
-        :with_child(M.render_card("Hi", "Beta"))
-        :with_child(azul.Button.create("OK"):dom())
+    return nil
 end
 
 return M

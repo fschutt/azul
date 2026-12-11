@@ -17,7 +17,7 @@ fn has_id(dom: &Dom, id: &str) -> bool {
 }
 
 fn state() -> AppState {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut st = AppState::new(Args::default(), PathBuf::from("data"));
     st.open.push(OpenDeck::new(Deck::new("a", "Alpha", Theme::office(), SlideSize::Wide), HashMap::new(), true));
     st
@@ -25,14 +25,12 @@ fn state() -> AppState {
 
 #[test]
 fn the_pane_is_closed_by_default_so_the_frame_gets_none_and_the_slide_has_all_the_room() {
-    let _words = crate::l10n::in_english();
     let st = state();
     assert!(pane(&RefAny::new(()), &st).is_none());
 }
 
 #[test]
 fn asked_for_the_pane_comes_with_the_notes_of_the_shown_slide() {
-    let _words = crate::l10n::in_english();
     let mut st = state();
     st.notes_open = true;
     st.open[0].editor.set_notes("Say hello");
@@ -46,7 +44,6 @@ fn asked_for_the_pane_comes_with_the_notes_of_the_shown_slide() {
 
 #[test]
 fn the_close_button_stands_at_the_end_of_the_header_with_the_id_scripts_find_it_by() {
-    let _words = crate::l10n::in_english();
     let mut st = state();
     st.notes_open = true;
     let preview = pane(&RefAny::new(()), &st).expect("the pane");
@@ -56,7 +53,6 @@ fn the_close_button_stands_at_the_end_of_the_header_with_the_id_scripts_find_it_
 
 #[test]
 fn the_pane_keeps_the_size_the_person_dragged_it_to_and_docks_by_the_form_of_the_window() {
-    let _words = crate::l10n::in_english();
     let mut st = state();
     st.notes_open = true;
     st.notes_size = 410.0;
@@ -67,7 +63,6 @@ fn the_pane_keeps_the_size_the_person_dragged_it_to_and_docks_by_the_form_of_the
 
 #[test]
 fn on_the_notes_page_the_notes_toggle_opens_no_pane() {
-    let _words = crate::l10n::in_english();
     let mut st = state();
     st.notes_open = true;
     st.view = View::NotesPage;
@@ -76,7 +71,6 @@ fn on_the_notes_page_the_notes_toggle_opens_no_pane() {
 
 #[test]
 fn a_find_opens_the_pane_without_the_notes() {
-    let _words = crate::l10n::in_english();
     let mut st = state();
     st.find = Some(crate::find::FindState::default());
     let preview = pane(&RefAny::new(()), &st).expect("the pane");
@@ -86,7 +80,6 @@ fn a_find_opens_the_pane_without_the_notes() {
 
 #[test]
 fn both_in_one_pane_the_find_over_the_notes() {
-    let _words = crate::l10n::in_english();
     let mut st = state();
     st.notes_open = true;
     st.find = Some(crate::find::FindState::default());
@@ -97,7 +90,7 @@ fn both_in_one_pane_the_find_over_the_notes() {
 
 #[test]
 fn with_no_deck_there_is_no_pane() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut st = AppState::new(Args::default(), PathBuf::from("data"));
     st.notes_open = true;
     assert!(pane(&RefAny::new(()), &st).is_none());

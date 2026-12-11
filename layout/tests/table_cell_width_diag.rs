@@ -184,12 +184,12 @@ fn diag_dump_3cell_layout_tree() {
     // Count how many layout tree nodes have 0 content width
     let tree = lw.layout_cache.tree.as_ref().unwrap();
     let mut zero_width_cells = Vec::new();
-    for (i, node) in tree.nodes.iter().enumerate() {
+    for i in 0..tree.nodes.len() {
         if matches!(
-            node.formatting_context,
+            tree.nodes[i].formatting_context,
             FormattingContext::TableCell
         ) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(0.0);
+            let w = tree.nodes[i].used_size.map(|s| s.width).unwrap_or(0.0);
             if w < 5.0 {
                 zero_width_cells.push((i, w));
             }
@@ -286,31 +286,31 @@ fn diag_compare_2cell_vs_3cell() {
     let tree3 = lw3.layout_cache.tree.as_ref().unwrap();
 
     eprintln!("\n--- Cell width comparison ---");
-    for (i, node) in tree2.nodes.iter().enumerate() {
+    for i in 0..tree2.nodes.len() {
         if matches!(
-            node.formatting_context,
+            tree2.nodes[i].formatting_context,
             FormattingContext::TableCell
         ) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+            let w = tree2.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!(
                 "  2-cell layout[{}]: w={:.1} (dom={:?})",
                 i,
                 w,
-                node.dom_node_id.map(|n| n.index())
+                tree2.nodes[i].dom_node_id.map(|n| n.index())
             );
         }
     }
-    for (i, node) in tree3.nodes.iter().enumerate() {
+    for i in 0..tree3.nodes.len() {
         if matches!(
-            node.formatting_context,
+            tree3.nodes[i].formatting_context,
             FormattingContext::TableCell
         ) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+            let w = tree3.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!(
                 "  3-cell layout[{}]: w={:.1} (dom={:?})",
                 i,
                 w,
-                node.dom_node_id.map(|n| n.index())
+                tree3.nodes[i].dom_node_id.map(|n| n.index())
             );
         }
     }
@@ -359,12 +359,12 @@ fn diag_3cell_all_nested_inline() {
     let tree = lw.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- Cell widths (all nested inline) ---");
     let mut cell_widths = Vec::new();
-    for (i, node) in tree.nodes.iter().enumerate() {
+    for i in 0..tree.nodes.len() {
         if matches!(
-            node.formatting_context,
+            tree.nodes[i].formatting_context,
             FormattingContext::TableCell
         ) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+            let w = tree.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             cell_widths.push((i, w));
             eprintln!("  cell layout[{i}]: w={w:.1}");
         }
@@ -420,17 +420,17 @@ fn diag_cell_order_matters() {
     let lw_a = layout_dom(dom_a, "", 800.0, 600.0);
     let tree_a = lw_a.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- Order A: [direct, nested, nested] ---");
-    for (i, node) in tree_a.nodes.iter().enumerate() {
+    for i in 0..tree_a.nodes.len() {
         if matches!(
-            node.formatting_context,
+            tree_a.nodes[i].formatting_context,
             FormattingContext::TableCell
         ) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+            let w = tree_a.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!(
                 "  cell layout[{}]: w={:.1} (dom={:?})",
                 i,
                 w,
-                node.dom_node_id.map(|n| n.index())
+                tree_a.nodes[i].dom_node_id.map(|n| n.index())
             );
         }
     }
@@ -462,17 +462,17 @@ fn diag_cell_order_matters() {
     let lw_b = layout_dom(dom_b, "", 800.0, 600.0);
     let tree_b = lw_b.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- Order B: [nested, nested, direct] ---");
-    for (i, node) in tree_b.nodes.iter().enumerate() {
+    for i in 0..tree_b.nodes.len() {
         if matches!(
-            node.formatting_context,
+            tree_b.nodes[i].formatting_context,
             FormattingContext::TableCell
         ) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+            let w = tree_b.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!(
                 "  cell layout[{}]: w={:.1} (dom={:?})",
                 i,
                 w,
-                node.dom_node_id.map(|n| n.index())
+                tree_b.nodes[i].dom_node_id.map(|n| n.index())
             );
         }
     }
@@ -504,17 +504,17 @@ fn diag_cell_order_matters() {
     let lw_c = layout_dom(dom_c, "", 800.0, 600.0);
     let tree_c = lw_c.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- Order C: [nested, direct, nested] (original bug) ---");
-    for (i, node) in tree_c.nodes.iter().enumerate() {
+    for i in 0..tree_c.nodes.len() {
         if matches!(
-            node.formatting_context,
+            tree_c.nodes[i].formatting_context,
             FormattingContext::TableCell
         ) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+            let w = tree_c.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!(
                 "  cell layout[{}]: w={:.1} (dom={:?})",
                 i,
                 w,
-                node.dom_node_id.map(|n| n.index())
+                tree_c.nodes[i].dom_node_id.map(|n| n.index())
             );
         }
     }
@@ -714,17 +714,17 @@ fn diag_longer_text_nested_inline() {
     let tree = lw.layout_cache.tree.as_ref().unwrap();
 
     eprintln!("--- Cell widths with long nested text ---");
-    for (i, node) in tree.nodes.iter().enumerate() {
+    for i in 0..tree.nodes.len() {
         if matches!(
-            node.formatting_context,
+            tree.nodes[i].formatting_context,
             FormattingContext::TableCell
         ) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+            let w = tree.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!(
                 "  cell layout[{}]: w={:.1} (dom={:?})",
                 i,
                 w,
-                node.dom_node_id.map(|n| n.index())
+                tree.nodes[i].dom_node_id.map(|n| n.index())
             );
         }
     }
@@ -756,9 +756,9 @@ fn diag_nesting_depth_isolation() {
     let lw1 = layout_dom(dom_d1, "", 800.0, 600.0);
     let t1 = lw1.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- Depth 1: <td>text</td> ---");
-    for (i, node) in t1.nodes.iter().enumerate() {
-        if matches!(node.formatting_context, FormattingContext::TableCell) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+    for i in 0..t1.nodes.len() {
+        if matches!(t1.nodes[i].formatting_context, FormattingContext::TableCell) {
+            let w = t1.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!("  cell[{i}]: w={w:.1}");
         }
     }
@@ -785,9 +785,9 @@ fn diag_nesting_depth_isolation() {
     let lw2 = layout_dom(dom_d2, "", 800.0, 600.0);
     let t2 = lw2.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- Depth 2: <td><a>text</a></td> ---");
-    for (i, node) in t2.nodes.iter().enumerate() {
-        if matches!(node.formatting_context, FormattingContext::TableCell) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+    for i in 0..t2.nodes.len() {
+        if matches!(t2.nodes[i].formatting_context, FormattingContext::TableCell) {
+            let w = t2.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!("  cell[{i}]: w={w:.1}");
         }
     }
@@ -820,9 +820,9 @@ fn diag_nesting_depth_isolation() {
     let lw3 = layout_dom(dom_d3, "", 800.0, 600.0);
     let t3 = lw3.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- Depth 3: <td><span><a>text</a></span></td> ---");
-    for (i, node) in t3.nodes.iter().enumerate() {
-        if matches!(node.formatting_context, FormattingContext::TableCell) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+    for i in 0..t3.nodes.len() {
+        if matches!(t3.nodes[i].formatting_context, FormattingContext::TableCell) {
+            let w = t3.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!("  cell[{i}]: w={w:.1}");
         }
     }
@@ -856,9 +856,9 @@ fn diag_nesting_depth_isolation() {
     let lw4 = layout_dom(dom_d4, "", 800.0, 600.0);
     let t4 = lw4.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- Depth 4: <td><div><span><a>text</a></span></div></td> ---");
-    for (i, node) in t4.nodes.iter().enumerate() {
-        if matches!(node.formatting_context, FormattingContext::TableCell) {
-            let w = node.used_size.map(|s| s.width).unwrap_or(-1.0);
+    for i in 0..t4.nodes.len() {
+        if matches!(t4.nodes[i].formatting_context, FormattingContext::TableCell) {
+            let w = t4.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0);
             eprintln!("  cell[{i}]: w={w:.1}");
         }
     }
@@ -883,12 +883,12 @@ fn diag_cell_count_matters() {
     let lw1 = layout_dom(dom1, "", 800.0, 600.0);
     let t1 = lw1.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- 1 cell ---");
-    for (i, node) in t1.nodes.iter().enumerate() {
-        if matches!(node.formatting_context, FormattingContext::TableCell) {
+    for i in 0..t1.nodes.len() {
+        if matches!(t1.nodes[i].formatting_context, FormattingContext::TableCell) {
             eprintln!(
                 "  cell[{}]: w={:.1}",
                 i,
-                node.used_size.map(|s| s.width).unwrap_or(-1.0)
+                t1.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0)
             );
         }
     }
@@ -914,12 +914,12 @@ fn diag_cell_count_matters() {
     let lw2 = layout_dom(dom2, "", 800.0, 600.0);
     let t2 = lw2.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- 2 cells ---");
-    for (i, node) in t2.nodes.iter().enumerate() {
-        if matches!(node.formatting_context, FormattingContext::TableCell) {
+    for i in 0..t2.nodes.len() {
+        if matches!(t2.nodes[i].formatting_context, FormattingContext::TableCell) {
             eprintln!(
                 "  cell[{}]: w={:.1}",
                 i,
-                node.used_size.map(|s| s.width).unwrap_or(-1.0)
+                t2.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0)
             );
         }
     }
@@ -952,12 +952,12 @@ fn diag_cell_count_matters() {
     let lw3 = layout_dom(dom3, "", 800.0, 600.0);
     let t3 = lw3.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- 3 cells ---");
-    for (i, node) in t3.nodes.iter().enumerate() {
-        if matches!(node.formatting_context, FormattingContext::TableCell) {
+    for i in 0..t3.nodes.len() {
+        if matches!(t3.nodes[i].formatting_context, FormattingContext::TableCell) {
             eprintln!(
                 "  cell[{}]: w={:.1}",
                 i,
-                node.used_size.map(|s| s.width).unwrap_or(-1.0)
+                t3.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0)
             );
         }
     }
@@ -997,12 +997,12 @@ fn diag_cell_count_matters() {
     let lw4 = layout_dom(dom4, "", 800.0, 600.0);
     let t4 = lw4.layout_cache.tree.as_ref().unwrap();
     eprintln!("--- 4 cells ---");
-    for (i, node) in t4.nodes.iter().enumerate() {
-        if matches!(node.formatting_context, FormattingContext::TableCell) {
+    for i in 0..t4.nodes.len() {
+        if matches!(t4.nodes[i].formatting_context, FormattingContext::TableCell) {
             eprintln!(
                 "  cell[{}]: w={:.1}",
                 i,
-                node.used_size.map(|s| s.width).unwrap_or(-1.0)
+                t4.nodes[i].used_size.map(|s| s.width).unwrap_or(-1.0)
             );
         }
     }

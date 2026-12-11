@@ -4,7 +4,7 @@
 
 use std::{borrow::Cow, cmp::Ordering, path::Path};
 
-use azul_appkit::l10n::{date_text, t, t_args, Arg, DateStyle};
+use azul_appkit::l10n::{t, t_args, Arg};
 
 use azul_storage::{
     config::{DriveAuth, DriveEntry, DriveLocation},
@@ -373,56 +373,6 @@ where
         .unwrap_or_default()
 }
 
-/// The Date modified column's text, short, in `zone`: the time alone for a day that is today
-/// (`09:55`), the day and the short month with the time for another day of this year (`7 Dec 09:55`,
-/// in German `7. Dez. 09:55`), the day, the short month and the year for a day of another year
-/// (`30 Nov 2025`). `now` is the time of the drawing, in seconds since 1970. The month's name and
-/// the order of the parts are the window's language's ([`azul_appkit::l10n::date_text`], the
-/// `azdrive-modified-day-time` message); empty when the time is unknown. The full stamp
-/// ([`format_modified`]) stays in the cell's tooltip and in Properties, the sort is on the real time.
-#[must_use]
-pub fn short_modified<Tz: chrono::TimeZone>(unix: Option<u64>, now: i64, zone: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    use chrono::Datelike;
-
-    let Some(then) = unix
-        .and_then(|secs| i64::try_from(secs).ok())
-        .and_then(|secs| zone.timestamp_opt(secs, 0).single())
-    else {
-        return String::new();
-    };
-    let today = zone.timestamp_opt(now, 0).single();
-    let time = then.format("%H:%M").to_string();
-    if today
-        .as_ref()
-        .is_some_and(|today| today.date_naive() == then.date_naive())
-    {
-        return time;
-    }
-    let day = |style| {
-        date_text(
-            style,
-            then.year(),
-            then.month(),
-            then.day(),
-            then.weekday().num_days_from_monday(),
-        )
-    };
-    // No clock for "now" is no year to compare: the day is shown as one of this year.
-    if today.is_some_and(|today| today.year() != then.year()) {
-        return day(DateStyle::DayShortMonthYear);
-    }
-    t_args(
-        "azdrive-modified-day-time",
-        &[
-            ("date", Arg::from(day(DateStyle::DayShortMonth))),
-            ("time", Arg::from(time)),
-        ],
-    )
-}
-
 /// A drive's own metadata (`Drive::metadata`: `Location`, `Created`, `Read-only`, an S3
 /// object's headers) as the rows the details pane and Properties show: a name in `shown` (the
 /// rows they wrote themselves) is left out, a `Created` time - seconds since 1970 - is written
@@ -787,10 +737,6 @@ impl DriveForm {
 }
 
 #[cfg(test)]
-#[path = "browse_dates_test.rs"]
-mod browse_dates_test;
-
-#[cfg(test)]
 mod tests {
     use azul_storage::ObjectInfo;
     use chrono::{FixedOffset, Utc};
@@ -1008,7 +954,6 @@ mod tests {
 
     #[test]
     fn sizes_read_like_a_file_manager() {
-        let _words = crate::l10n::in_english();
         assert_eq!(format_size(None), "");
         assert_eq!(format_size(Some(0)), "0 B");
         assert_eq!(format_size(Some(999)), "999 B");
@@ -1094,7 +1039,7 @@ mod tests {
 
     #[test]
     fn the_path_text_names_the_place_and_a_typed_path_finds_it_again() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let drives = vec![
             ("home".to_string(), "Home".to_string()),
             ("s3-1".to_string(), "S3 Drive".to_string()),
@@ -1122,7 +1067,7 @@ mod tests {
 
     #[test]
     fn a_folders_trail_starts_at_its_drive_and_this_pc_is_a_trail_of_its_own() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(
             crumbs_of(&Place::ThisPc, ""),
             vec![("This PC".to_string(), Place::ThisPc)]
@@ -1235,7 +1180,7 @@ mod tests {
 
     #[test]
     fn quick_access_is_a_place_of_its_own_in_the_trail_and_the_typed_path() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let drives = vec![("home".to_string(), "Home".to_string())];
         assert_eq!(path_text(&Place::QuickAccess, None), "Quick access");
         assert_eq!(parse_path("quick access", &drives), Some(Place::QuickAccess));
@@ -1254,7 +1199,7 @@ mod tests {
         assert_eq!(kind_of("main.rs", false), "RS File");
         assert_eq!(kind_of("README", false), "File");
         assert_eq!(kind_of(".bashrc", false), "File", "a leading dot is not an extension");
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(file("a.png", 1, 0).kind(), "PNG image");
         assert_eq!(file("main.rs", 1, 0).kind(), "RS File");
         assert_eq!(folder("inbox").kind(), "File folder");
@@ -1262,8 +1207,8 @@ mod tests {
 
     #[test]
     fn a_typed_path_names_this_pc_in_english_or_in_the_windows_language() {
-        let _words = azul_appkit::l10n::keep(&crate::l10n::sources());
-        let _language = azul_appkit::l10n::set_locale("de-DE");
+        azul_appkit::l10n::keep(&crate::l10n::sources());
+        azul_appkit::l10n::set_locale("de-DE");
         let drives = vec![("home".to_string(), "Home".to_string())];
         assert_eq!(path_text(&Place::ThisPc, None), "Dieser PC");
         assert_eq!(parse_path("Dieser PC", &drives), Some(Place::ThisPc));
@@ -1275,7 +1220,7 @@ mod tests {
         assert_eq!(parse_path("Schnellzugriff", &drives), Some(Place::QuickAccess));
         assert_eq!(file("notes.txt", 1, 0).kind(), "Textdokument");
         assert_eq!(file("main.rs", 1, 0).kind(), "RS-Datei");
-        let _language = azul_appkit::l10n::set_locale("en-US");
+        azul_appkit::l10n::set_locale("en-US");
     }
 
     #[test]

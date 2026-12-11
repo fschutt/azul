@@ -7,7 +7,7 @@ azshow-empty-detail = Start one from a theme, or open the sample deck.
 azshow-new-presentation = New Presentation
 azshow-presentation = Presentation
 azshow-presenter-title = Presenter View - AzShow
-azshow-saved = Saved
+azshow-saved = Saved { $path }
 azshow-not-saved = Not saved: { $why }
 azshow-not-exported = Not exported: { $why }
 azshow-opened = Opened
@@ -28,7 +28,7 @@ azshow-shortcut-undo = Undo / redo
 azshow-shortcut-clipboard = Copy / cut / paste the selection
 azshow-shortcut-select-all = Select every object on the slide
 azshow-shortcut-group = Group / ungroup
-azshow-shortcut-find = Search bar
+azshow-shortcut-find = Find and replace
 azshow-shortcut-font = Bold / italic / underline
 azshow-shortcut-nudge = Nudge the selection (Mod: finely)
 azshow-shortcut-next-object = The next / previous object
@@ -236,7 +236,6 @@ azshow-monitors = Monitors
 azshow-move-earlier = Move Earlier
 azshow-move-later = Move Later
 azshow-new-slide = New Slide
-azshow-new-slide-full = The deck has the most slides it can hold.
 azshow-no-fill = No Fill
 azshow-no-outline = No Outline
 azshow-options = Options
@@ -294,11 +293,6 @@ azshow-slides-more = { $count ->
     [one] { $count } more slide
    *[other] { $count } more slides
  }
-azshow-slides-loading = { $count ->
-    [one] Loading { $count } more slide...
-   *[other] Loading { $count } more slides...
- }
-azshow-read-only-opening = Read only until the whole file is open.
 azshow-status-slides-label = Slides
 azshow-status-slides-detail = { $count ->
     [one] The deck has { $count } slide.
@@ -309,11 +303,6 @@ azshow-sheet-show = Show
 azshow-sheet-collab-on = Switch collaboration on
 azshow-sheet-collab-off = Switch collaboration off
 azshow-sheet-export-pdf = Export as PDF
-azshow-sheet-export-pptx = Export as PowerPoint
-azshow-export-pptx-about = Make a PowerPoint file in show/exports/, or choose where it goes. The shapes, their text and places, the notes and the pictures go along; animations and a master do not.
-azshow-export-pptx = Export as PowerPoint
-azshow-save-copy-pptx = Save a PowerPoint file...
-azshow-pptx-failed = The PowerPoint file could not be made: { $why }
 azshow-sheet-export-deck = Save a copy as .show
 azshow-sheet-close = Close
 azshow-pane-notes = Notes
@@ -339,18 +328,13 @@ azshow-title-cut = The title was cut to { $count } characters.
 azshow-title-blank = A title cannot be empty: the deck keeps its title.
 azshow-too-many-slides = A deck holds at most { $count } slides.
 azshow-open-file = Open a file...
-azshow-importing = Opening { $name }...
+azshow-importing = Opening { $path }...
 azshow-imported = Opened { $name }
 azshow-imported-missing = { $count ->
     [one] Opened { $name }: { $count } picture is missing from the file and shows as a placeholder.
    *[other] Opened { $name }: { $count } pictures are missing from the file and show as placeholders.
  }
 azshow-import-failed = Could not open the file: { $why }
-azshow-slides-cut = The file has more slides than fits: the first { $max } were opened and { $count } were left out.
-azshow-show-files = AzShow, PowerPoint and OpenDocument presentations
+azshow-show-files = AzShow presentations
 azshow-export-deck-about = Save a copy of the deck as a .show file in show/exports/: a file another AzShow opens, with its pictures.
 azshow-save-copy = Save a Copy as .show
-azshow-where = Slide { $n } of { $count }
-azshow-search-name = Search the slides
-azshow-deck-title = Presentation title
-azshow-pptx-rewritten = The PowerPoint file is written again from the deck. What this app does not show (masters, animations, charts) is not in the new file.

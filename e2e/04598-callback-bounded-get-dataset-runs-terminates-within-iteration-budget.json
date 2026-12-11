@@ -37,16 +37,16 @@
       "node_id": "#a"
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "get_dataset"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_dataset"
     },
     {
       "op": "assert_work_bounded",

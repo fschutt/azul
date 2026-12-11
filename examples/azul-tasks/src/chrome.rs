@@ -1,37 +1,40 @@
-//! What the window can be told to do, and the parts of the window that are no widget of the frame:
-//! the command table with its runner, the To-Do bar and the confirmation bar.
+//! The window's chrome around the three panes: the title row, the ribbon (HOME, VIEW and
+//! FILE), the status bar with the save state, the To-Do bar, the command palette and the
+//! confirmation bar; the FILE pages are in `backstage.rs`.
 //!
-//! The ribbon, the sidebar's quick access, File's `...` (the menu and the phone's sheet), the task's
-//! sheet, the bar, the keyboard and the shortcuts page are views of ONE table of commands
-//! ([`Command`]), run by [`run`]. The ribbon is `ui_ribbon.rs`, the footer `ui_status.rs`.
-
-use std::path::PathBuf;
+//! The ribbon, the palette, the keyboard and the shortcuts page are views of ONE table of
+//! commands ([`Command`]), run by [`run`].
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, ToDoBarOnEventCallbackType},
+    callbacks::{
+        ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, RibbonOnTabClickCallbackType,
+        ShellCommandPaletteOnQueryCallbackType, ShellCommandPaletteOnRunCallbackType,
+        ToDoBarOnEventCallbackType,
+    },
     css::DarkLightMode,
-    dialog::{FileDialog, FileOpenResult},
     dom::{DomNodeId, FocusTarget},
-    option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
+    option::OptionDarkLightMode,
     prelude::*,
+    shells::{ShellCommandPalette, ShellPaletteCommand},
     str::String as AzString,
     vec::StringVec,
-    widgets::{AlertKind, ButtonType, DropDown, InfoBar, SidebarState, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask},
+    widgets::{
+        AlertKind, ButtonType, DropDown, InfoBar, Ribbon, RibbonAppButton, RibbonGroup,
+        RibbonItem, RibbonTab, StatusBar, StatusBarSegment,
+        StatusBarSync, StatusBarSyncKind, Titlebar, ToDoBar, ToDoBarEvent, ToDoBarEventKind,
+        ToDoTask,
+    },
 };
-use azul_appkit::{
-    form::after_choice,
-    l10n::{label, t, t_args, Arg},
-    ribbon::RibbonCommand,
-};
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
+use azul_appkit::args::Theme;
+use azul_appkit::l10n::{label, t, t_args, Arg};
+use azul_appkit::ribbon::{self as ribbon_kit, column, RibbonCommand};
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
 
 use crate::{
-    ids, jobs,
+    ids,
     model::{self, SortMode},
-    nav::Layout,
-    reminders, schedule, share,
+    reminders,
     state::{self, Confirm, Page, Tasks},
-    store,
     views::{self, Smart, View},
 };
 
@@ -42,190 +45,123 @@ use crate::{
 pub enum Command {
     NewTask,
     NewList,
-    ListSettings,
     Complete,
-    /// Start the selected tasks (To do -> Doing), or put them back to To do.
-    Start,
     Flag,
     Delete,
     MoveUp,
     MoveDown,
-    DueToday,
-    DueTomorrow,
-    /// Preset `n` of [`schedule::REPEATS`] on the selected tasks ("Never" takes the repeat away).
-    Repeat(usize),
-    ClearCompleted,
     Show(Smart),
     Search,
-    Layout(Layout),
-    Sort(SortMode),
-    ToggleCompleted,
-    TogglePreview,
-    ToggleTodoBar,
-    ToggleNavigation,
-    Import,
-    Export,
     Settings,
     Shortcuts,
     About,
-    Close,
+    ToggleTodoBar,
+    ToggleNavigation,
+    ToggleCompleted,
+    Sort(SortMode),
     ThemeFlat,
     ThemeFlora,
     ModeLight,
     ModeDark,
     ModeSystem,
+    Palette,
 }
 
-/// The command table, in its order (the shortcuts page lists the ones that have keys).
-pub static COMMANDS: [Command; 48] = [
-    Command::NewTask,
-    Command::NewList,
-    Command::ListSettings,
-    Command::Complete,
-    Command::Start,
-    Command::Flag,
-    Command::Delete,
-    Command::MoveUp,
-    Command::MoveDown,
-    Command::DueToday,
-    Command::DueTomorrow,
-    Command::Repeat(0),
-    Command::Repeat(1),
-    Command::Repeat(2),
-    Command::Repeat(3),
-    Command::Repeat(5),
-    Command::Repeat(6),
-    Command::ClearCompleted,
-    Command::Show(Smart::Today),
-    Command::Show(Smart::Upcoming),
-    Command::Show(Smart::Scheduled),
-    Command::Show(Smart::Flagged),
-    Command::Show(Smart::All),
-    Command::Show(Smart::Completed),
-    Command::Search,
-    Command::Layout(Layout::List),
-    Command::Layout(Layout::Board),
-    Command::Layout(Layout::Month),
-    Command::Sort(SortMode::Manual),
-    Command::Sort(SortMode::Due),
-    Command::Sort(SortMode::Priority),
-    Command::Sort(SortMode::Title),
-    Command::Sort(SortMode::Created),
-    Command::ToggleCompleted,
-    Command::TogglePreview,
-    Command::ToggleTodoBar,
-    Command::ToggleNavigation,
-    Command::Import,
-    Command::Export,
-    Command::Settings,
-    Command::Shortcuts,
-    Command::About,
-    Command::Close,
-    Command::ThemeFlat,
-    Command::ThemeFlora,
-    Command::ModeLight,
-    Command::ModeDark,
-    Command::ModeSystem,
-];
-
 impl Command {
-    /// The command's name in the window's language (the bar, the ribbon, the shortcuts).
+    /// The palette's table, in its order.
+    pub const ALL: [Command; 30] = [
+        Command::NewTask,
+        Command::NewList,
+        Command::Complete,
+        Command::Flag,
+        Command::Delete,
+        Command::MoveUp,
+        Command::MoveDown,
+        Command::Show(Smart::Today),
+        Command::Show(Smart::Upcoming),
+        Command::Show(Smart::Scheduled),
+        Command::Show(Smart::Flagged),
+        Command::Show(Smart::All),
+        Command::Show(Smart::Completed),
+        Command::Search,
+        Command::Settings,
+        Command::Shortcuts,
+        Command::About,
+        Command::ToggleTodoBar,
+        Command::ToggleNavigation,
+        Command::ToggleCompleted,
+        Command::Sort(SortMode::Manual),
+        Command::Sort(SortMode::Due),
+        Command::Sort(SortMode::Priority),
+        Command::Sort(SortMode::Title),
+        Command::Sort(SortMode::Created),
+        Command::ThemeFlat,
+        Command::ThemeFlora,
+        Command::ModeLight,
+        Command::ModeDark,
+        Command::ModeSystem,
+    ];
+
+    /// The command's name in the window's language (the palette, the ribbon, the shortcuts).
     #[must_use]
     pub fn label(self) -> String {
         let key = match self {
             Command::NewTask => "aztasks-cmd-new-task",
             Command::NewList => "aztasks-cmd-new-list",
-            Command::ListSettings => "aztasks-list-settings",
             Command::Complete => "aztasks-cmd-complete",
-            Command::Start => "aztasks-cmd-start",
             Command::Flag => "aztasks-cmd-flag",
             Command::Delete => "aztasks-cmd-delete",
             Command::MoveUp => "aztasks-cmd-move-up",
             Command::MoveDown => "aztasks-cmd-move-down",
-            Command::DueToday => "aztasks-due-today",
-            Command::DueTomorrow => "aztasks-due-tomorrow",
-            Command::Repeat(n) => {
-                return t_args(
-                    "aztasks-cmd-repeat",
-                    &[("rule", Arg::from(t(schedule::REPEATS[n.min(schedule::REPEATS.len() - 1)])))],
-                )
-            }
-            Command::ClearCompleted => "aztasks-clear-older-than-30",
             Command::Show(s) => {
                 return t_args("aztasks-cmd-show", &[("view", Arg::from(s.label()))])
             }
             Command::Search => "aztasks-cmd-search",
-            Command::Layout(Layout::List) => "aztasks-layout-list",
-            Command::Layout(Layout::Board) => "aztasks-layout-board",
-            Command::Layout(Layout::Month) => "aztasks-layout-month",
+            Command::Settings => "aztasks-cmd-settings",
+            Command::Shortcuts => "aztasks-cmd-shortcuts",
+            Command::About => "aztasks-cmd-about",
+            Command::ToggleTodoBar => "aztasks-cmd-todo-bar",
+            Command::ToggleNavigation => "aztasks-cmd-navigation",
+            Command::ToggleCompleted => "aztasks-cmd-completed",
             Command::Sort(SortMode::Manual) => "aztasks-cmd-sort-manual",
             Command::Sort(SortMode::Due) => "aztasks-cmd-sort-due",
             Command::Sort(SortMode::Priority) => "aztasks-cmd-sort-priority",
             Command::Sort(SortMode::Title) => "aztasks-cmd-sort-title",
             Command::Sort(SortMode::Created) => "aztasks-cmd-sort-created",
-            Command::ToggleCompleted => "aztasks-cmd-completed",
-            Command::TogglePreview => "aztasks-cmd-preview",
-            Command::ToggleTodoBar => "aztasks-cmd-todo-bar",
-            Command::ToggleNavigation => "aztasks-cmd-navigation",
-            Command::Import => "aztasks-import-tasks",
-            Command::Export => "aztasks-export-tasks",
-            Command::Settings => "aztasks-cmd-settings",
-            Command::Shortcuts => "aztasks-cmd-shortcuts",
-            Command::About => "aztasks-cmd-about",
-            Command::Close => "aztasks-close",
             Command::ThemeFlat => "aztasks-cmd-theme-flat",
             Command::ThemeFlora => "aztasks-cmd-theme-flora",
             Command::ModeLight => "aztasks-cmd-mode-light",
             Command::ModeDark => "aztasks-cmd-mode-dark",
             Command::ModeSystem => "aztasks-cmd-mode-system",
+            Command::Palette => "aztasks-cmd-palette",
         };
         t(key)
     }
 
-    /// A Material icon's name. A phone's ribbon shows the icon alone, so the icons of buttons that
-    /// stand together differ.
     #[must_use]
     pub fn icon(self) -> &'static str {
         match self {
             Command::NewTask => "add_task",
             Command::NewList => "playlist_add",
-            Command::ListSettings => "tune",
             Command::Complete => "task_alt",
-            Command::Start => "play_arrow",
             Command::Flag => "flag",
             Command::Delete => "delete",
             Command::MoveUp => "arrow_upward",
             Command::MoveDown => "arrow_downward",
-            Command::DueToday => "today",
-            Command::DueTomorrow => "event",
-            Command::Repeat(0) => "block",
-            Command::Repeat(1) => "today",
-            Command::Repeat(2) => "work",
-            Command::Repeat(3) => "view_week",
-            Command::Repeat(5) => "date_range",
-            Command::Repeat(6) => "autorenew",
-            Command::Repeat(_) => "repeat",
-            Command::ClearCompleted => "delete_sweep",
             Command::Show(s) => s.icon(),
             Command::Search => "search",
-            Command::Layout(Layout::List) => "view_list",
-            Command::Layout(Layout::Board) => "view_column",
-            Command::Layout(Layout::Month) => "event_note",
-            Command::Sort(_) => "sort",
-            Command::ToggleCompleted => "checklist",
-            Command::TogglePreview => "vertical_split",
-            Command::ToggleTodoBar => "view_sidebar",
-            Command::ToggleNavigation => "menu_open",
-            Command::Import => "file_upload",
-            Command::Export => "file_download",
             Command::Settings => "settings",
             Command::Shortcuts => "keyboard",
             Command::About => "info",
-            Command::Close => "close",
+            Command::ToggleTodoBar => "view_sidebar",
+            Command::ToggleNavigation => "menu_open",
+            Command::ToggleCompleted => "checklist",
+            Command::Sort(_) => "sort",
             Command::ThemeFlat | Command::ThemeFlora => "palette",
             Command::ModeLight => "light_mode",
             Command::ModeDark => "dark_mode",
             Command::ModeSystem => "contrast",
+            Command::Palette => "terminal",
         }
     }
 
@@ -247,11 +183,12 @@ impl Command {
             Command::Show(Smart::Completed) => "Mod+6",
             Command::Search => "Mod+F",
             Command::Settings => "Mod+,",
+            Command::Palette => "Mod+K",
             _ => "",
         }
     }
 
-    /// The keys as the shortcuts page shows them: the Mac's symbols, elsewhere
+    /// The keys as the palette and the shortcuts page show them: the Mac's symbols, elsewhere
     /// the key names in the window's language.
     #[must_use]
     pub fn shown_shortcut(self, mac: bool) -> String {
@@ -263,30 +200,21 @@ impl Command {
             .join(" / ")
     }
 
-    /// The command's group on the shortcuts page, in the window's language.
+    /// The command's group in the palette and on the shortcuts page, in the window's language.
     #[must_use]
     pub fn category(self) -> String {
         t(match self {
             Command::NewTask
             | Command::NewList
-            | Command::ListSettings
             | Command::Complete
-            | Command::Start
             | Command::Flag
             | Command::Delete
             | Command::MoveUp
-            | Command::MoveDown
-            | Command::DueToday
-            | Command::DueTomorrow
-            | Command::Repeat(_)
-            | Command::ClearCompleted => "aztasks-category-task",
+            | Command::MoveDown => "aztasks-category-task",
             Command::Show(_) | Command::Search => "aztasks-category-go",
-            Command::Import
-            | Command::Export
-            | Command::Settings
-            | Command::Shortcuts
-            | Command::About
-            | Command::Close => "aztasks-category-app",
+            Command::Settings | Command::Shortcuts | Command::About | Command::Palette => {
+                "aztasks-category-app"
+            }
             _ => "aztasks-category-view",
         })
     }
@@ -299,108 +227,14 @@ pub fn focus_id(info: &mut CallbackInfo, id: AzString) {
     info.set_focus(FocusTarget::Id(DomNodeId { dom, node }));
 }
 
-/// Sets the layout of the shown view: a list's board, Scheduled's month, or the plain list.
-fn set_layout(s: &mut Tasks, layout: Layout) {
-    s.scroll.reset();
-    match layout {
-        Layout::List => match s.view {
-            View::List(_) => s.board = false,
-            View::Smart(Smart::Scheduled) => s.planned_month = false,
-            _ => {}
-        },
-        Layout::Board => {
-            if matches!(s.view, View::List(_)) {
-                s.board = true;
-            }
-        }
-        Layout::Month => {
-            if matches!(s.view, View::Smart(Smart::Scheduled)) {
-                s.planned_month = true;
-            }
-        }
-    }
-    let name = match layout {
-        Layout::List => "list",
-        Layout::Board => "board",
-        Layout::Month => "month",
-    };
-    println!("AZTASKS_LAYOUT {} {name}", s.view.name());
-}
-
-/// Makes the selected tasks due on `day`; they remind again.
-fn set_due(s: &mut Tasks, day: NaiveDate) {
-    for i in s.selected() {
-        let t = &mut s.tasks[i];
-        t.due = Some(day);
-        t.reminded = None;
-        state::reanchor(t);
-        s.save_task(i);
-    }
-}
-
-/// The export of the shown list: the file is written into AzTasks' folder of the data tree and the
-/// notice says where it is; where the platform has a share sheet the file goes to it once it landed
-/// (`jobs.rs`, `share::share_out`).
-pub fn export_list(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks) {
-    let (key, count) = s.export_tasks(state::now(), &state::local_to_utc);
-    let path = s.root.join(&key);
-    println!("AZTASKS_EXPORTED {count} {key}");
-    s.io_message = t_args(
-        "aztasks-exported",
-        &[("count", Arg::from(count)), ("path", Arg::from(azul_appkit::arrive::file_label(&path)))],
-    );
-    // the undo of a delete is gone with its line: the deleted tasks' files go too
-    if let Some(undo) = s.undo.take() {
-        jobs::delete_files(info, app, s, undo.prefixes);
-    }
-    s.notice = s.io_message.clone();
-    if share::can_share(info) {
-        s.pending_share = Some(key);
-    }
-}
-
-/// Asks for the iCalendar file to import (the system's file dialog); the answer reads it.
-fn import_pick(app: &RefAny) {
-    let _request = FileDialog::open_file(
-        label("aztasks-import-dialog"),
-        OptionString::None,
-        OptionFileTypeList::None,
-        app.clone(),
-        on_import_file_picked,
-    );
-}
-
-/// The file the import dialog picked is read on a job thread (`jobs::Job::ReadImport`); a cancelled
-/// dialog does nothing.
-extern "C" fn on_import_file_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(path) = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|picked| picked.path.into_option())
-    else {
-        return Update::DoNothing; // cancelled
-    };
-    let path = PathBuf::from(path.as_string().as_str());
-    crate::with_tasks(&mut data, &mut info, |info, app, s| {
-        s.import_path = path.display().to_string();
-        s.import_arrived = true;
-        s.io_message = t_args("aztasks-import-reading", &[("path", Arg::from(azul_appkit::arrive::file_label(&path)))]);
-        s.notice = s.io_message.clone();
-        jobs::spawn(info, app, s, jobs::Job::ReadImport(path));
-    })
-}
-
 /// Runs `command` (inside `crate::with_tasks`).
-#[allow(clippy::too_many_lines)] // one match: a command, its effect
 pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Command) {
-    s.sheet = None;
+    s.palette = None;
     let now = state::now();
-    let phone = s.phone;
     match command {
         Command::NewTask => {
             s.page = None;
             s.editing_list = None;
-            // the list is what a phone shows now: the drawer gives way to it
-            s.sidebar = after_choice(s.sidebar, phone);
             focus_id(info, ids::QUICK_ADD);
         }
         Command::NewList => {
@@ -412,22 +246,8 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             s.drafts.list = id;
             s.drafts.list_name = name;
             s.drafts.list_group.clear();
-            s.sidebar = after_choice(s.sidebar, phone);
-        }
-        Command::ListSettings => {
-            if let View::List(id) = s.view.clone() {
-                s.commit_drafts();
-                s.selection.clear();
-                s.editing_list = Some(id.clone());
-                if let Some(i) = s.list_index(&id) {
-                    s.drafts.list = id;
-                    s.drafts.list_name = s.lists[i].name.clone();
-                    s.drafts.list_group = s.lists[i].group.clone();
-                }
-            }
         }
         Command::Complete => s.toggle_selected(now),
-        Command::Start => s.toggle_started_selected(now),
         Command::Flag => {
             let picked = s.selected();
             let flag = !picked.iter().all(|&i| s.tasks[i].flagged);
@@ -439,56 +259,20 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
         Command::Delete => {
             let ids = s.selected_ids();
             let gone = s.delete_tasks(&ids);
-            jobs::delete_files(info, app, s, gone);
+            crate::jobs::delete_files(info, app, s, gone);
         }
         Command::MoveUp => s.step_order(true),
         Command::MoveDown => s.step_order(false),
-        Command::DueToday => set_due(s, now.date()),
-        Command::DueTomorrow => set_due(s, now.date() + Duration::days(1)),
-        Command::Repeat(n) => {
-            s.drafts.custom_repeat = false;
-            for i in s.selected() {
-                schedule::apply_repeat_preset(&mut s.tasks[i], n, now.date());
-                s.tasks[i].reminded = None;
-                s.save_task(i);
-            }
-        }
-        Command::ClearCompleted => s.confirm = Some(Confirm::ClearCompleted),
-        Command::Show(smart) => {
-            s.show(View::Smart(smart));
-            s.sidebar = after_choice(s.sidebar, phone);
-        }
-        // the bar is the search: it takes the keyboard (it is the third row of the Home band)
+        Command::Show(smart) => s.show(View::Smart(smart)),
         Command::Search => {
-            let _ = azul_appkit::command_bar::focus_bar(s, info, app);
+            s.page = None;
+            focus_id(info, ids::SEARCH);
         }
-        Command::Layout(layout) => set_layout(s, layout),
-        Command::Import => import_pick(app),
-        Command::Export => export_list(info, app, s),
         Command::Settings => s.page = Some(Page::Settings),
         Command::Shortcuts => s.page = Some(Page::Shortcuts),
         Command::About => s.page = Some(Page::About),
-        Command::Close => {
-            s.commit_drafts();
-            let failures = s.queue.failures().len();
-            match s.close_hold.request(!s.queue.is_idle(), failures) {
-                store::MainClose::Close => info.close_window(),
-                // the last write's answer closes the window (`jobs.rs`)
-                store::MainClose::Wait => jobs::pump(info, app, s),
-                store::MainClose::Tell => {
-                    s.files.last_error = t_args("aztasks-changes-not-written", &[("count", Arg::from(failures))]);
-                }
-            }
-        }
-        Command::TogglePreview => s.show_preview = !s.show_preview,
         Command::ToggleTodoBar => s.show_todo_bar = !s.show_todo_bar,
-        Command::ToggleNavigation => {
-            s.sidebar = if s.sidebar == SidebarState::Expanded {
-                SidebarState::Rail
-            } else {
-                SidebarState::Expanded
-            };
-        }
+        Command::ToggleNavigation => s.nav_collapsed = !s.nav_collapsed,
         Command::ToggleCompleted => {
             s.settings.show_completed = !s.settings.show_completed;
             s.save_settings();
@@ -502,17 +286,17 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
         Command::ModeLight => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light)),
         Command::ModeDark => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark)),
         Command::ModeSystem => info.set_mode(OptionDarkLightMode::None),
+        Command::Palette => s.palette = Some(String::new()),
     }
 }
 
-/// What a ribbon button or a menu row carries.
+/// What a ribbon button or a palette row carries.
 struct CommandRef {
     app: RefAny,
     command: Command,
 }
 
-/// A ribbon button, a menu row or a sheet row of a command was activated.
-pub(crate) extern "C" fn on_command(mut data: RefAny, mut info: CallbackInfo) -> Update {
+extern "C" fn on_command(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, command)) = data
         .downcast_ref::<CommandRef>()
         .map(|r| (r.app.clone(), r.command))
@@ -522,7 +306,15 @@ pub(crate) extern "C" fn on_command(mut data: RefAny, mut info: CallbackInfo) ->
     crate::with_tasks(&mut app, &mut info, |info, app, s| run(info, app, s, command))
 }
 
-/// Every ribbon button runs a [`Command`] through `on_command` (azul-appkit's ribbon builder).
+// ==== Title row and ribbon ====
+
+/// The window's title row (the window is `NoTitle`; azul draws the controls).
+pub fn title_row() -> Dom {
+    Titlebar::create("AzTasks").without_border_bottom().dom()
+}
+
+/// Every ribbon button runs a [`Command`] through `on_command` (azul-appkit's ribbon
+/// builder).
 impl RibbonCommand for Command {
     fn click_data(self, app: &RefAny) -> RefAny {
         RefAny::new(CommandRef {
@@ -536,37 +328,185 @@ impl RibbonCommand for Command {
     }
 }
 
-/// The ribbon's "Move to..." drop-down: the selected tasks go to the list chosen.
-pub(crate) extern "C" fn on_ribbon_move(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+fn large(app: &RefAny, command: Command) -> RibbonItem {
+    ribbon_kit::large(app, command.icon(), &command.label(), command)
+}
+
+fn small(app: &RefAny, command: Command, toggled: bool) -> RibbonItem {
+    ribbon_kit::toggle(app, command.icon(), &command.label(), command, toggled)
+}
+
+/// A short label for a toggled small button.
+fn labelled(app: &RefAny, command: Command, text: &str, toggled: bool) -> RibbonItem {
+    ribbon_kit::toggle(app, command.icon(), text, command, toggled)
+}
+
+/// HOME (new, manage, arrange, move) and VIEW (sort, show, appearance); FILE opens the
+/// backstage.
+pub fn ribbon(s: &Tasks, app: &RefAny, theme: &str, dark: bool) -> Dom {
+    let order = views::lists_in_nav_order(&s.lists);
+    let mut names = vec![label("aztasks-move-to")];
+    names.extend(
+        order
+            .iter()
+            .map(|&i| AzString::from(s.lists[i].name.as_str())),
+    );
+    let move_to = DropDown::create(StringVec::from(names))
+        .with_selected(0)
+        .with_accessibility_name(label("aztasks-move-selected-to"))
+        .with_on_choice_change(
+            app.clone(),
+            on_ribbon_move as DropDownOnChoiceChangeCallbackType,
+        );
+    let home = RibbonTab::create(label("aztasks-tab-home"))
+        .with_group(
+            RibbonGroup::create(label("aztasks-group-new"))
+                .with_item(large(app, Command::NewTask))
+                .with_item(column(vec![small(app, Command::NewList, false)])),
+        )
+        .with_group(
+            RibbonGroup::create(label("aztasks-group-manage"))
+                .with_item(large(app, Command::Complete))
+                .with_item(column(vec![
+                    small(app, Command::Flag, false),
+                    small(app, Command::Delete, false),
+                ])),
+        )
+        .with_group(
+            RibbonGroup::create(label("aztasks-group-arrange")).with_item(column(vec![
+                small(app, Command::MoveUp, false),
+                small(app, Command::MoveDown, false),
+            ])),
+        )
+        .with_group(
+            RibbonGroup::create(label("aztasks-group-move")).with_item(RibbonItem::Drop(move_to)),
+        );
+    let sort = s.settings.sort;
+    let flora = Theme::parse(theme).is_some_and(Theme::is_flora);
+    let sorted =
+        |mode: SortMode| labelled(app, Command::Sort(mode), mode.message_id(), sort == mode);
+    let view = RibbonTab::create(label("aztasks-tab-view"))
+        .with_group(
+            RibbonGroup::create(label("aztasks-group-sort-by"))
+                .with_item(column(vec![
+                    sorted(SortMode::Manual),
+                    sorted(SortMode::Due),
+                    sorted(SortMode::Priority),
+                ]))
+                .with_item(column(vec![
+                    sorted(SortMode::Title),
+                    sorted(SortMode::Created),
+                ])),
+        )
+        .with_group(
+            RibbonGroup::create(label("aztasks-group-show")).with_item(column(vec![
+                small(app, Command::ToggleCompleted, s.settings.show_completed),
+                small(app, Command::ToggleTodoBar, s.show_todo_bar),
+                small(app, Command::ToggleNavigation, !s.nav_collapsed),
+            ])),
+        )
+        .with_group(
+            RibbonGroup::create(label("aztasks-group-appearance"))
+                .with_item(column(vec![
+                    // Flora or a spin of it ("flora:green") checks Flora.
+                    labelled(app, Command::ThemeFlat, "kit-theme-flat", !flora),
+                    labelled(app, Command::ThemeFlora, "kit-theme-flora", flora),
+                ]))
+                .with_item(column(vec![
+                    labelled(app, Command::ModeLight, "kit-mode-light", !dark),
+                    labelled(app, Command::ModeDark, "kit-mode-dark", dark),
+                    labelled(app, Command::ModeSystem, "kit-mode-system", false),
+                ])),
+        );
+    let mut ribbon = Ribbon::create(vec![home, view])
+        .with_active_tab(s.ribbon_tab)
+        .with_app_button(
+            RibbonAppButton::create(label("aztasks-tab-file")).with_on_click(
+                RefAny::new(CommandRef {
+                    app: app.clone(),
+                    command: Command::Settings,
+                }),
+                on_command as ButtonOnClickCallbackType,
+            ),
+        );
+    ribbon.set_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType);
+    ribbon.dom_desktop()
+}
+
+extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
+    let Some(mut s) = data.downcast_mut::<Tasks>() else {
+        return Update::DoNothing;
+    };
+    s.ribbon_tab = index;
+    Update::RefreshDom
+}
+
+extern "C" fn on_ribbon_move(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     crate::with_tasks(&mut data, &mut info, |info, app, s| {
-        if let Some(place) = index.checked_sub(1) {
-            move_selected(info, app, s, place);
-        }
+        let order = views::lists_in_nav_order(&s.lists);
+        let Some(&li) = index.checked_sub(1).and_then(|n| order.get(n)) else {
+            return;
+        };
+        let list = s.lists[li].id.clone();
+        let ids = s.selected_ids();
+        let moves = s.move_tasks(&ids, &list);
+        crate::jobs::move_files(info, app, s, moves);
     })
 }
 
-/// The selected tasks go to the list at `place` of the lists in the sidebar's order (a place no list has moves nothing).
-pub(crate) fn move_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, place: usize) {
-    let order = views::lists_in_nav_order(&s.lists);
-    let Some(&li) = order.get(place) else {
-        return;
+// ==== Status bar ====
+
+/// "5 due today · 1 overdue", the open count, and the save state as the sync indicator
+/// (a click on a failure retries).
+pub fn status_bar(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
+    let (due_today, overdue) = views::summary(&s.tasks, now);
+    let mut first = t_args(
+        "aztasks-status-due-today",
+        &[("count", Arg::from(due_today))],
+    );
+    if overdue > 0 {
+        first.push_str(" \u{b7} ");
+        first.push_str(&t_args(
+            "aztasks-status-overdue",
+            &[("count", Arg::from(overdue))],
+        ));
+    }
+    let open = views::smart_count(Smart::All, &s.tasks, now.date());
+    let failures = s.queue.failures();
+    let waiting = s.queue.pending() + s.queue.in_flight();
+    let sync = if !failures.is_empty() {
+        StatusBarSync::create(
+            t_args(
+                "aztasks-status-not-saved",
+                &[("count", Arg::from(failures.len()))],
+            ),
+            StatusBarSyncKind::Error,
+        )
+        .with_on_click(app.clone(), on_retry as ButtonOnClickCallbackType)
+    } else if waiting > 0 || s.files.running > 0 {
+        StatusBarSync::create(
+            t_args(
+                "aztasks-status-saving",
+                &[("count", Arg::from(waiting.max(1)))],
+            ),
+            StatusBarSyncKind::Syncing,
+        )
+    } else if !s.loaded {
+        StatusBarSync::create(label("aztasks-status-reading"), StatusBarSyncKind::Syncing)
+    } else {
+        StatusBarSync::create(label("aztasks-status-saved"), StatusBarSyncKind::Connected)
     };
-    let list = s.lists[li].id.clone();
-    let ids = s.selected_ids();
-    let moves = s.move_tasks(&ids, &list);
-    jobs::move_files(info, app, s, moves);
+    StatusBar::create(vec![
+        StatusBarSegment::create(first).with_icon("today"),
+        StatusBarSegment::create(t_args("aztasks-status-open", &[("count", Arg::from(open))])),
+        StatusBarSegment::create(s.root.display().to_string()).with_icon("folder"),
+    ])
+    .with_sync(sync)
+    .dom()
 }
 
-/// The "Move to..." drop-down: its first entry is the heading, then the lists in the sidebar's order.
-#[must_use]
-pub fn move_to_dropdown(s: &Tasks, app: &RefAny) -> DropDown {
-    let order = views::lists_in_nav_order(&s.lists);
-    let mut names = vec![label("aztasks-move-to")];
-    names.extend(order.iter().map(|&i| AzString::from(s.lists[i].name.as_str())));
-    DropDown::create(StringVec::from(names))
-        .with_selected(0)
-        .with_accessibility_name(label("aztasks-move-selected-to"))
-        .with_on_choice_change(app.clone(), on_ribbon_move as DropDownOnChoiceChangeCallbackType)
+extern "C" fn on_retry(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    crate::with_tasks(&mut data, &mut info, |_info, _app, s| s.queue.retry())
 }
 
 // ==== To-Do bar ====
@@ -689,6 +629,48 @@ extern "C" fn on_todo(mut data: RefAny, mut info: CallbackInfo, event: ToDoBarEv
     })
 }
 
+// ==== Command palette ====
+
+/// The palette over the window (closed: an empty node).
+pub fn palette(s: &Tasks, app: &RefAny) -> Dom {
+    let mut p = ShellCommandPalette::create()
+        .with_placeholder(label("aztasks-palette-placeholder"))
+        .with_query(s.palette.clone().unwrap_or_default())
+        .with_open(s.palette.is_some())
+        .with_on_query(app.clone(), on_palette_query as ShellCommandPaletteOnQueryCallbackType)
+        .with_on_run(app.clone(), on_palette_run as ShellCommandPaletteOnRunCallbackType)
+        .with_on_close(app.clone(), on_palette_close as ButtonOnClickCallbackType);
+    for command in Command::ALL {
+        p = p.with_command(
+            ShellPaletteCommand::create(command.label())
+                .with_icon(command.icon())
+                .with_shortcut(command.shown_shortcut(cfg!(target_os = "macos")))
+                .with_category(command.category()),
+        );
+    }
+    p.dom()
+}
+
+extern "C" fn on_palette_query(mut data: RefAny, _info: CallbackInfo, query: AzString) -> Update {
+    let Some(mut s) = data.downcast_mut::<Tasks>() else {
+        return Update::DoNothing;
+    };
+    s.palette = Some(query.as_str().to_string());
+    Update::RefreshDom
+}
+
+extern "C" fn on_palette_run(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+    let Some(command) = Command::ALL.get(index).copied() else {
+        return Update::DoNothing;
+    };
+    println!("AZTASKS_RUN {}", command.label());
+    crate::with_tasks(&mut data, &mut info, |info, app, s| run(info, app, s, command))
+}
+
+extern "C" fn on_palette_close(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    crate::with_tasks(&mut data, &mut info, |_info, _app, s| s.palette = None)
+}
+
 // ==== Confirmation ====
 
 /// The question a destructive command asks, as a bar over the task list.
@@ -705,7 +687,7 @@ pub fn confirm_bar(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Dom> {
             )
         }
         Confirm::ClearCompleted => {
-            let cutoff = now - Duration::days(30);
+            let cutoff = now - chrono::Duration::days(30);
             let n = s.tasks.iter().filter(|t| t.completed.is_some_and(|c| c < cutoff)).count();
             t_args(
                 "aztasks-confirm-clear-completed",
@@ -716,13 +698,13 @@ pub fn confirm_bar(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Dom> {
     Some(
         Dom::create_div()
             .with_id(ids::CONFIRM)
-            .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 16px 0px 16px;")
+            .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 6px 16px 0px 16px;")
             .with_child(
                 InfoBar::create(question)
                     .with_kind(AlertKind::Warning)
                     .with_icon("warning")
                     .dom()
-                    .with_css("flex-grow: 1; min-width: 0px; max-width: 100%;"),
+                    .with_css("flex-grow: 1;"),
             )
             .with_child(
                 Button::with_type(label("aztasks-cmd-delete"), ButtonType::Danger)
@@ -749,7 +731,7 @@ extern "C" fn on_confirm_yes(mut data: RefAny, mut info: CallbackInfo) -> Update
             Some(Confirm::ClearCompleted) => s.clear_completed(state::now()),
             None => Vec::new(),
         };
-        jobs::delete_files(info, app, s, gone);
+        crate::jobs::delete_files(info, app, s, gone);
     })
 }
 
@@ -758,5 +740,20 @@ extern "C" fn on_confirm_no(mut data: RefAny, mut info: CallbackInfo) -> Update 
 }
 
 #[cfg(test)]
-#[path = "chrome_test.rs"]
-mod chrome_test;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_table_names_every_command_once() {
+        crate::l10n::in_english();
+        let labels: Vec<String> = Command::ALL.iter().map(|c| c.label()).collect();
+        let mut unique = labels.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), labels.len());
+        assert_eq!(Command::Show(Smart::Upcoming).shown_shortcut(false), "Ctrl+2");
+        assert_eq!(Command::Show(Smart::Upcoming).shown_shortcut(true), "\u{2318}2");
+        assert_eq!(Command::NewTask.shown_shortcut(true), "N / \u{2318}N");
+        assert_eq!(Command::NewTask.category(), "Task");
+    }
+}

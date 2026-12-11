@@ -18,8 +18,8 @@ use crate::codegen::{
     ir::{lower_first, snake_to_lower_camel, EnumShape, Expr, Ident, Item, Module, Prim},
     lang::{
         dom::{
-            chained_infix, is_dom_item, one_line, optional_or_unit_limitation, registration_note,
-            unused_params, wrapper_struct_limitation, WrapperDom, WrapperDomSyntax,
+            chained_infix, is_dom_item, one_line, registration_note, unused_params, WrapperDom,
+            WrapperDomSyntax,
         },
         escape_quoted, item_comments, item_doc, simple_snake, unicode_braced, variant_ctor_method,
         ConcatPart, ExprSyntax, MethodLayout,
@@ -291,40 +291,8 @@ impl WrapperDomSyntax for OCamlDom {
         Doc::text(ml_str(s))
     }
 
-    /// `Button.create_raw label`: the class module's `create` is a smart constructor that
-    /// already returns the `dom`, so a builder chain starts at `create_raw`.
     fn factory(&self, class: &str, method: &str, args: Vec<Doc>, _broken: bool) -> Doc {
-        let method = if method == "create" { "create_raw" } else { method };
         ml_apply(format!("{class}.{}", ml_ident(method.to_string())), args)
-    }
-
-    /// A constructor of the class's variant type (`ButtonType.Primary`), or an `option`.
-    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, _broken: bool) -> Doc {
-        match (shape, variant) {
-            (EnumShape::CLike, _) => Doc::text(format!("{ty}.{variant}")),
-            (_, "Some") => {
-                let mut parts = vec![Doc::text("Some ")];
-                parts.extend(args.into_iter().map(ml_arg));
-                Doc::cat(parts)
-            }
-            _ => Doc::text("None"),
-        }
-    }
-
-    /// `StringVec.of_list ["a"; "b"]`, the constructor every Vec module has.
-    fn list(&self, ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
-        if items.is_empty() {
-            // a `Cat`, so that an argument position puts it in parentheses
-            return Doc::cat(vec![Doc::text(format!("{ty}.create ()"))]);
-        }
-        Doc::cat(vec![
-            Doc::text(format!("{ty}.of_list ")),
-            Doc::list("[", items.into_iter().map(ml_arg).collect(), "; ", "]", false, broken, false),
-        ])
-    }
-
-    fn limitation(&self, e: &Expr) -> Option<String> {
-        optional_or_unit_limitation(e).or_else(|| wrapper_struct_limitation(e))
     }
 
     /// Passes the receiver as the first argument, so pipelines flip

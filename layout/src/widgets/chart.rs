@@ -56,30 +56,6 @@
 //! reads the point it shows. `with_show_table(true)` adds the data as a
 //! table under the chart.
 //!
-//! TIME AXIS: `with_x_time(true)` reads the x values as seconds since 1970 in
-//! the time zone the app wants shown. The widget knows no time zone: the app
-//! adds its own offset. The ticks land on round times (minutes, hours, days,
-//! months, years; [`nice_time_ticks`]), at most one label per
-//! [`MIN_X_TICK_PX`]. The labels are numbers, the same in every language:
-//! `14:30` for a span of two days or less, `12-09` for days, `2026-12` for a
-//! span over a year. The tooltip writes the whole time, `2026-12-09 14:32`.
-//!
-//! GUIDES: a series made with [`ChartSeries::guide`] is a threshold. Its first
-//! point's y is the value. It is drawn as a dashed line across the whole plot
-//! with its name above the right end, and it takes part in the fit of the y
-//! axis. The legend, the tooltip, the nearest-point search and the keys skip
-//! it; the text summary lists it.
-//!
-//! LEGEND TOGGLE: a series with `hidden` set is not drawn and not hit, and it
-//! does not count for the fit of the y axis. Its colour slot stays its index
-//! among all the series, so hiding one never recolours the others. It stays in
-//! the legend, dimmed and struck through. With `on_legend` set, a legend entry
-//! is a button: a click, Enter or Space reports the series' index through the
-//! hook, and the app flips `hidden` and rebuilds.
-//!
-//! UNIT: `with_y_unit(" %")` is written after every y tick label, after the
-//! value in the tooltip, and after the values of the text summary and the table.
-//!
 //! Key types: [`Chart`], [`ChartKind`], [`ChartSeries`], [`ChartPoint`],
 //! [`ChartSelection`].
 
@@ -90,8 +66,8 @@ use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole},
     callbacks::{CoreCallback, CoreCallbackData, Update},
     dom::{
-        AttributeNameValue, AttributeType, Dom, DomNodeId, EventFilter, HoverEventFilter,
-        SvgNodeData, TabIndex,
+        Dom, DomNodeId, EventFilter, HoverEventFilter, SvgNodeData,
+        TabIndex,
     },
     events::FocusEventFilter,
     refany::{OptionRefAny, RefAny},
@@ -155,10 +131,6 @@ pub const LEGEND_LABEL_CLASS: &str = "__azul-native-chart-legend-label";
 pub const SWATCH_CLASS: &str = "__azul-native-chart-swatch";
 /// The data table under the chart (`with_show_table`).
 pub const TABLE_CLASS: &str = "__azul-native-chart-table";
-/// A guide line across the plot ([`ChartSeries::guide`]).
-pub const GUIDE_CLASS: &str = "__azul-native-chart-guide";
-/// A guide line's name, over the right end of the line.
-pub const GUIDE_LABEL_CLASS: &str = "__azul-native-chart-guide-label";
 
 // ---- metrics (px) ----
 
@@ -172,10 +144,6 @@ pub const TITLE_HEIGHT: f32 = 28.0;
 pub const LEGEND_HEIGHT: f32 = 28.0;
 /// The column of y tick labels left of the plot.
 pub const Y_GUTTER: f32 = 52.0;
-/// The air between the y tick labels and the plot.
-pub const Y_LABEL_GAP_PX: f32 = 8.0;
-/// The air between a guide line's name and the plot's right edge.
-pub const GUIDE_LABEL_PAD_PX: f32 = 4.0;
 /// The row of x tick labels under the plot.
 pub const X_GUTTER: f32 = 22.0;
 /// The line an axis title takes.
@@ -198,16 +166,6 @@ pub const SURFACE_GAP_PX: f32 = 2.0;
 pub const BAR_RADIUS_PX: f32 = 4.0;
 /// A line's stroke.
 pub const LINE_WIDTH_PX: f32 = 2.0;
-/// A guide line's stroke.
-pub const GUIDE_WIDTH_PX: f32 = 1.5;
-/// A guide line's dashes: the length of a dash.
-pub const GUIDE_DASH_PX: f32 = 6.0;
-/// A guide line's dashes: the gap between two dashes.
-pub const GUIDE_GAP_PX: f32 = 4.0;
-/// The opacity, in percent, of a hidden series' legend entry.
-pub const HIDDEN_LEGEND_OPACITY: isize = 45;
-/// The width one character of a tick label takes, for the room a unit needs.
-pub const TICK_CHAR_PX: f32 = 6.5;
 /// A scatter dot's radius (an 8 px dot), and the radius of a dense one.
 pub const DOT_RADIUS_PX: f32 = 4.0;
 /// See [`DOT_RADIUS_PX`].
@@ -385,13 +343,6 @@ pub struct ChartSeries {
     pub name: AzString,
     /// The series' colour, or `None` for its slot in the palette.
     pub color: OptionChartColor,
-    /// A guide line: a threshold drawn across the plot at the y of the
-    /// series' first point. It is not data: the legend, the tooltip and the
-    /// keys skip it. A pie draws none.
-    pub guide: bool,
-    /// Not drawn, not hit and not counted for the y fit. The series keeps
-    /// its colour slot and its legend entry (dimmed). A pie ignores it.
-    pub hidden: bool,
 }
 
 impl ChartSeries {
@@ -411,30 +362,7 @@ impl ChartSeries {
             points,
             name,
             color: OptionChartColor::None,
-            guide: false,
-            hidden: false,
         }
-    }
-
-    /// A guide line named `name` at the value `y`: a dashed threshold across
-    /// the whole plot.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - Identifier or symbolic name string (for example `"main"`).
-    /// * `y` - Y value as `f64` (for example `24.0`).
-    ///
-    /// # Returns
-    ///
-    /// A new `ChartSeries` instance initialized via `guide` (for example `ChartSeries::guide(...)`).
-    #[must_use]
-    pub fn guide(name: AzString, y: f64) -> Self {
-        let mut series = Self::create(
-            name,
-            ChartPointVec::from_vec(alloc::vec![ChartPoint::create(0.0, y)]),
-        );
-        series.guide = true;
-        series
     }
 
     /// The series `name` with one value per category: point `i` is
@@ -469,36 +397,6 @@ impl ChartSeries {
     pub const fn with_color(mut self, color: ChartColor) -> Self {
         self.set_color(color);
         self
-    }
-
-    /// The series is a guide line at the y of its first point, or data.
-    pub const fn set_guide(&mut self, guide: bool) {
-        self.guide = guide;
-    }
-
-    /// Builder method for `set_guide`.
-    #[must_use]
-    pub const fn with_guide(mut self, guide: bool) -> Self {
-        self.set_guide(guide);
-        self
-    }
-
-    /// The series is hidden (not drawn, still in the legend) or shown.
-    pub const fn set_hidden(&mut self, hidden: bool) {
-        self.hidden = hidden;
-    }
-
-    /// Builder method for `set_hidden`.
-    #[must_use]
-    pub const fn with_hidden(mut self, hidden: bool) -> Self {
-        self.set_hidden(hidden);
-        self
-    }
-
-    /// Whether the chart draws the series' points: not a guide, not hidden.
-    #[must_use]
-    pub(crate) const fn is_drawn_data(&self) -> bool {
-        !self.guide && !self.hidden
     }
 }
 
@@ -639,24 +537,13 @@ pub struct Chart {
     /// The accent the selection ring and the focus ring wear, or `None` for
     /// the theme's (`with_shell_accent`: the app's accent family).
     pub accent: OptionChartColor,
-    /// The legend under the plot (shown for two or more series, for a pie's
-    /// slices, and for one series that has a legend hook or is hidden).
+    /// The legend under the plot (shown for two or more series, and for a
+    /// pie's slices).
     pub show_legend: bool,
     /// Gridlines at the y ticks.
     pub show_grid: bool,
     /// The data as a table under the chart.
     pub show_table: bool,
-    /// The x values are seconds since 1970 in the time zone the app wants
-    /// shown, and the x axis is a time axis. Only a line, area or scatter
-    /// chart without categories has one.
-    pub x_time: bool,
-    /// Written after every y tick label, after the value in the tooltip and
-    /// after the values of the summary and the table (" %", " MB"); empty for
-    /// none.
-    pub y_unit: AzString,
-    /// What a click (or Enter / Space) on a legend entry reports: the
-    /// series' index. With it, the legend entries are buttons.
-    pub on_legend: OptionChartOnSelect,
 }
 
 impl Chart {
@@ -692,9 +579,6 @@ impl Chart {
             show_legend: true,
             show_grid: true,
             show_table: false,
-            x_time: false,
-            y_unit: AzString::from_const_str(""),
-            on_legend: OptionChartOnSelect::None,
         }
     }
 
@@ -880,66 +764,6 @@ impl Chart {
         callback: C,
     ) -> Self {
         self.set_on_select(data, callback);
-        self
-    }
-
-    /// The x axis is a time axis: the x values are seconds since 1970 in the
-    /// time zone the app wants shown.
-    pub const fn set_x_time(&mut self, x_time: bool) {
-        self.x_time = x_time;
-    }
-
-    /// Builder method for `set_x_time`.
-    #[must_use]
-    pub const fn with_x_time(mut self, x_time: bool) -> Self {
-        self.set_x_time(x_time);
-        self
-    }
-
-    /// The unit written after every y tick label, the tooltip's value and
-    /// the values of the summary and the table (" %", " MB").
-    pub fn set_y_unit(&mut self, y_unit: AzString) {
-        self.y_unit = y_unit;
-    }
-
-    /// Builder method for `set_y_unit`.
-    #[must_use]
-    pub fn with_y_unit(mut self, y_unit: AzString) -> Self {
-        self.set_y_unit(y_unit);
-        self
-    }
-
-    /// What a click (or Enter / Space) on a legend entry reports.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
-    /// * `callback` - Callback of type `ChartOnSelectCallback` invoked by `Chart::set_on_legend` (`ChartOnSelectCallback` callback wrapper).
-    pub fn set_on_legend<C: Into<ChartOnSelectCallback>>(&mut self, data: RefAny, callback: C) {
-        self.on_legend = Some(ChartOnSelect {
-            refany: data,
-            callback: callback.into(),
-        })
-        .into();
-    }
-
-    /// Builder method for `set_on_legend`.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
-    /// * `callback` - Callback of type `ChartOnSelectCallback` invoked by `Chart::with_on_legend` (`ChartOnSelectCallback` callback wrapper).
-    ///
-    /// # Returns
-    ///
-    /// Updated `Chart` with `on legend` configured, allowing chained builder calls.
-    #[must_use]
-    pub fn with_on_legend<C: Into<ChartOnSelectCallback>>(
-        mut self,
-        data: RefAny,
-        callback: C,
-    ) -> Self {
-        self.set_on_legend(data, callback);
         self
     }
 
@@ -1413,260 +1237,6 @@ pub(crate) fn format_value(v: f64) -> String {
     group_thousands(trimmed)
 }
 
-/// [`format_value`] with the chart's y unit after it. A value that is not a
-/// number has no unit.
-pub(crate) fn format_with_unit(v: f64, unit: &str) -> String {
-    let text = format_value(v);
-    if v.is_finite() {
-        format!("{text}{unit}")
-    } else {
-        text
-    }
-}
-
-// ---- the time axis (pure, unit-tested in chart_time_test.rs) ----
-
-/// The most seconds the time axis reads from a value: about three million
-/// years either side of 1970. A value past it is held at the limit, so the
-/// calendar arithmetic cannot overflow.
-const TIME_LIMIT_SECS: f64 = 1e14;
-/// Seconds in a day.
-const DAY_SECS: i64 = 86_400;
-/// The shortest a year is, in seconds.
-const YEAR_SECS: f64 = 365.0 * 86_400.0;
-/// The shortest a month is, in seconds.
-const MONTH_SECS: f64 = 28.0 * 86_400.0;
-/// A time axis never has more ticks than this, whatever the width.
-const MAX_TIME_TICKS: usize = 1000;
-
-/// The year, the month (1 to 12) and the day of the month (1 to 31) of the
-/// day `days` after 1970-01-01, in the proleptic Gregorian calendar.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(month <= 2), month, day)
-}
-
-/// The number of days from 1970-01-01 to the given day: the inverse of
-/// [`civil_from_days`].
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// The first second of month number `index` (counted from year 0 as
-/// `12 * year + month - 1`).
-fn month_start_secs(index: i64) -> i64 {
-    days_from_civil(index.div_euclid(12), index.rem_euclid(12) + 1, 1) * DAY_SECS
-}
-
-/// How a moment on the time axis is written. Numbers only: no month or day
-/// names, no time zone, the same in every language.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TimeFormat {
-    /// `14:30`.
-    Clock,
-    /// `14:30:05`, for ticks less than a minute apart.
-    ClockSeconds,
-    /// `12-09`: the month and the day.
-    MonthDay,
-    /// `2026-12`: the year and the month.
-    YearMonth,
-    /// `2026-12-09 14:32`: the tooltip's.
-    Full,
-}
-
-/// `secs` (seconds since 1970 in the time zone the app wants shown) written
-/// as `format` says; a value that is not a number is written "-".
-#[must_use]
-pub(crate) fn format_time(secs: f64, format: TimeFormat) -> String {
-    if !secs.is_finite() {
-        return String::from("-");
-    }
-    let whole = secs.clamp(-TIME_LIMIT_SECS, TIME_LIMIT_SECS).floor() as i64;
-    let (year, month, day) = civil_from_days(whole.div_euclid(DAY_SECS));
-    let rest = whole.rem_euclid(DAY_SECS);
-    let (hour, minute, second) = (rest / 3600, rest % 3600 / 60, rest % 60);
-    match format {
-        TimeFormat::Clock => format!("{hour:02}:{minute:02}"),
-        TimeFormat::ClockSeconds => format!("{hour:02}:{minute:02}:{second:02}"),
-        TimeFormat::MonthDay => format!("{month:02}-{day:02}"),
-        TimeFormat::YearMonth => format!("{year:04}-{month:02}"),
-        TimeFormat::Full => format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}"),
-    }
-}
-
-/// The distance between two ticks of the time axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TimeStep {
-    /// This many seconds, counted from midnight (a day or less: the ticks
-    /// are multiples of it since 1970).
-    Seconds(i64),
-    /// Seven days, from a Monday.
-    Week,
-    /// This many months, counted from January: month starts. Twelve times
-    /// `n` is every `n`-th year.
-    Months(i64),
-}
-
-impl TimeStep {
-    /// The least time, in seconds, between two ticks of this step.
-    fn shortest_secs(self) -> f64 {
-        match self {
-            Self::Seconds(s) => s as f64,
-            Self::Week => 7.0 * DAY_SECS as f64,
-            Self::Months(n) if n % 12 == 0 => (n / 12) as f64 * YEAR_SECS,
-            Self::Months(n) => n as f64 * MONTH_SECS,
-        }
-    }
-}
-
-/// The steps a time axis chooses from, shortest first: 1, 5, 15, 30
-/// seconds; 1, 5, 15, 30 minutes; 1, 3, 6, 12 hours; 1, 2 days; a week; 1,
-/// 3, 6 months. Longer steps are years ([`nice_time_ticks`]).
-static TIME_STEPS: [TimeStep; 18] = [
-    TimeStep::Seconds(1),
-    TimeStep::Seconds(5),
-    TimeStep::Seconds(15),
-    TimeStep::Seconds(30),
-    TimeStep::Seconds(60),
-    TimeStep::Seconds(300),
-    TimeStep::Seconds(900),
-    TimeStep::Seconds(1800),
-    TimeStep::Seconds(3600),
-    TimeStep::Seconds(3 * 3600),
-    TimeStep::Seconds(6 * 3600),
-    TimeStep::Seconds(12 * 3600),
-    TimeStep::Seconds(DAY_SECS),
-    TimeStep::Seconds(2 * DAY_SECS),
-    TimeStep::Week,
-    TimeStep::Months(1),
-    TimeStep::Months(3),
-    TimeStep::Months(6),
-];
-
-/// The ticks of a time axis: their times, the step between them and the
-/// format their labels are written in.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TimeTicks {
-    /// The ticks, in seconds since 1970, in order, all inside the range.
-    pub values: Vec<f64>,
-    /// The step between two ticks.
-    pub step: TimeStep,
-    /// The format of every label.
-    pub format: TimeFormat,
-}
-
-/// Ticks on round times over `[lo, hi]` (seconds since 1970): at most
-/// `max_ticks` of them, so that two are never closer than the plot's width
-/// over `max_ticks`. The step comes from [`TIME_STEPS`], then years (1, 2, 5,
-/// 10 ... of them). A span over two days has day steps at least, a span over
-/// a year has month steps at least, so no two labels read the same. The ends
-/// may come in either order; a value that is not a number reads as 0; an
-/// empty range has one tick, at its value.
-#[must_use]
-pub(crate) fn nice_time_ticks(lo: f64, hi: f64, max_ticks: usize) -> TimeTicks {
-    let clean = |v: f64| {
-        if v.is_finite() {
-            v.clamp(-TIME_LIMIT_SECS, TIME_LIMIT_SECS)
-        } else {
-            0.0
-        }
-    };
-    let (mut lo, mut hi) = (clean(lo), clean(hi));
-    if lo > hi {
-        core::mem::swap(&mut lo, &mut hi);
-    }
-    let span = hi - lo;
-    if span <= 0.0 {
-        return TimeTicks {
-            values: alloc::vec![lo],
-            step: TimeStep::Seconds(60),
-            format: TimeFormat::Clock,
-        };
-    }
-    let max_ticks = max_ticks.clamp(1, MAX_TIME_TICKS);
-    let least_day = if span > YEAR_SECS {
-        MONTH_SECS
-    } else if span > 2.0 * DAY_SECS as f64 {
-        DAY_SECS as f64
-    } else {
-        0.0
-    };
-    let wanted = (span / max_ticks as f64).max(least_day);
-    let step = TIME_STEPS
-        .iter()
-        .copied()
-        .find(|s| s.shortest_secs() >= wanted)
-        .unwrap_or_else(|| {
-            let years = nice_step((wanted / YEAR_SECS).max(1.0));
-            TimeStep::Months(12 * years as i64)
-        });
-    let format = if span > YEAR_SECS {
-        TimeFormat::YearMonth
-    } else if span > 2.0 * DAY_SECS as f64 || step.shortest_secs() >= DAY_SECS as f64 {
-        TimeFormat::MonthDay
-    } else if matches!(step, TimeStep::Seconds(s) if s < 60) {
-        TimeFormat::ClockSeconds
-    } else {
-        TimeFormat::Clock
-    };
-    TimeTicks {
-        values: time_tick_values(lo, hi, step),
-        step,
-        format,
-    }
-}
-
-/// The times from `lo` to `hi` that `step` lands on.
-fn time_tick_values(lo: f64, hi: f64, step: TimeStep) -> Vec<f64> {
-    let mut values = Vec::new();
-    match step {
-        TimeStep::Seconds(s) => {
-            let mut t = (lo / s as f64).ceil() as i64 * s;
-            while t as f64 <= hi && values.len() < MAX_TIME_TICKS {
-                values.push(t as f64);
-                t += s;
-            }
-        }
-        TimeStep::Week => {
-            let first_day = (lo / DAY_SECS as f64).ceil() as i64;
-            // The 1st of January 1970 was a Thursday: three days from Monday.
-            let to_monday = (7 - (first_day + 3).rem_euclid(7)) % 7;
-            let mut day = first_day + to_monday;
-            while (day * DAY_SECS) as f64 <= hi && values.len() < MAX_TIME_TICKS {
-                values.push((day * DAY_SECS) as f64);
-                day += 7;
-            }
-        }
-        TimeStep::Months(n) => {
-            let n = n.max(1);
-            let (year, month, _) = civil_from_days((lo / DAY_SECS as f64).floor() as i64);
-            let mut index = year * 12 + month - 1;
-            if (month_start_secs(index) as f64) < lo {
-                index += 1;
-            }
-            index += (n - index.rem_euclid(n)) % n;
-            while (month_start_secs(index) as f64) <= hi && values.len() < MAX_TIME_TICKS {
-                values.push(month_start_secs(index) as f64);
-                index += n;
-            }
-        }
-    }
-    values
-}
-
 #[cfg(test)]
 mod math_tests {
     use super::*;
@@ -2034,12 +1604,10 @@ fn band_count(chart: &Chart) -> usize {
         return named;
     }
     if chart.kind.has_bars() || chart.kind.is_round() {
-        // A hidden series still counts: hiding one never moves the others.
         return chart
             .series
             .as_slice()
             .iter()
-            .filter(|s| !s.guide)
             .map(|s| s.points.len())
             .max()
             .unwrap_or(0);
@@ -2047,36 +1615,14 @@ fn band_count(chart: &Chart) -> usize {
     0
 }
 
-/// The value a guide series marks: its first point's y, if that is a
-/// number. `None` for a series that is not a guide.
-#[must_use]
-pub(crate) fn guide_value(series: &ChartSeries) -> Option<f64> {
-    if !series.guide {
-        return None;
-    }
-    series
-        .points
-        .as_slice()
-        .first()
-        .map(|p| p.y)
-        .filter(|y| y.is_finite())
-}
-
 /// The finite y extent of the data as `chart.kind` draws it: a stacked
-/// chart's stacks, every other chart's values, and the values of the guide
-/// lines. A hidden series is left out.
+/// chart's stacks, every other chart's values.
 fn y_extent(chart: &Chart, bands: usize) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for g in chart.series.as_slice().iter().filter(|s| !s.hidden) {
-        if let Some(y) = guide_value(g) {
-            lo = lo.min(y);
-            hi = hi.max(y);
-        }
-    }
     if chart.kind == ChartKind::StackedBar {
         let mut pos = alloc::vec![0.0f64; bands];
         let mut neg = alloc::vec![0.0f64; bands];
-        for s in chart.series.as_slice().iter().filter(|s| s.is_drawn_data()) {
+        for s in chart.series.as_slice() {
             for p in s.points.as_slice() {
                 let Some(cat) = category_of(p.x, bands) else {
                     continue;
@@ -2096,7 +1642,7 @@ fn y_extent(chart: &Chart, bands: usize) -> Option<(f64, f64)> {
             hi = hi.max(pos[c]);
         }
     } else {
-        for s in chart.series.as_slice().iter().filter(|s| s.is_drawn_data()) {
+        for s in chart.series.as_slice() {
             for p in s.points.as_slice() {
                 if p.y.is_finite() {
                     lo = lo.min(p.y);
@@ -2108,11 +1654,10 @@ fn y_extent(chart: &Chart, bands: usize) -> Option<(f64, f64)> {
     (lo <= hi).then_some((lo, hi))
 }
 
-/// The finite x extent of the data. A guide line has no x, and a hidden
-/// series still counts: hiding one never moves the others.
+/// The finite x extent of the data.
 fn x_extent(chart: &Chart) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for s in chart.series.as_slice().iter().filter(|s| !s.guide) {
+    for s in chart.series.as_slice() {
         for p in s.points.as_slice() {
             if p.x.is_finite() {
                 lo = lo.min(p.x);
@@ -2139,11 +1684,8 @@ pub(crate) struct ChartGeometry {
     pub(crate) frame_height: f32,
     /// The y axis' ticks (none for a pie).
     pub(crate) y_ticks: Option<NiceTicks>,
-    /// The x axis' ticks on a number axis (none on a category axis, none on
-    /// a time axis).
+    /// The x axis' ticks on a number axis (none on a category axis).
     pub(crate) x_ticks: Option<NiceTicks>,
-    /// The x axis' ticks on a time axis (`Chart::x_time`), else none.
-    pub(crate) time_ticks: Option<TimeTicks>,
     /// The title row is shown.
     pub(crate) title: bool,
     /// The legend row is shown.
@@ -2156,7 +1698,8 @@ pub(crate) fn chart_geometry(chart: &Chart) -> ChartGeometry {
     let width = finite_size(chart.width, DEFAULT_WIDTH);
     let height = finite_size(chart.height, DEFAULT_HEIGHT);
     let title = !chart.title.as_str().is_empty();
-    let legend = chart.show_legend && legend_shown(chart);
+    let count = chart.series.len();
+    let legend = chart.show_legend && (count >= 2 || (chart.kind.is_round() && count >= 1));
     let title_h = if title { TITLE_HEIGHT } else { 0.0 };
     let legend_h = if legend { LEGEND_HEIGHT } else { 0.0 };
     let frame_height = (height - title_h - legend_h).max(MIN_PLOT_PX * 2.0);
@@ -2180,7 +1723,6 @@ pub(crate) fn chart_geometry(chart: &Chart) -> ChartGeometry {
             frame_height,
             y_ticks: None,
             x_ticks: None,
-            time_ticks: None,
             title,
             legend,
         };
@@ -2196,7 +1738,9 @@ pub(crate) fn chart_geometry(chart: &Chart) -> ChartGeometry {
     } else {
         AXIS_TITLE_HEIGHT
     };
+    let plot_left = Y_GUTTER;
     let plot_top = PLOT_PAD_TOP + y_title_h;
+    let plot_w = (width - plot_left - PLOT_PAD_RIGHT).max(MIN_PLOT_PX);
     let plot_h = (frame_height - plot_top - X_GUTTER - x_title_h).max(MIN_PLOT_PX);
 
     let (mut lo, mut hi) = y_extent(chart, bands).unwrap_or((0.0, 1.0));
@@ -2211,10 +1755,7 @@ pub(crate) fn chart_geometry(chart: &Chart) -> ChartGeometry {
         hi = v;
     }
     let y_ticks = nice_ticks(lo, hi, ((plot_h / MIN_Y_TICK_PX).floor() as usize).max(2));
-    let plot_left = y_gutter(chart, &y_ticks, width);
-    let plot_w = (width - plot_left - PLOT_PAD_RIGHT).max(MIN_PLOT_PX);
 
-    let mut time_ticks = None;
     let (x_min, x_max, x_ticks) = if bands > 0 {
         (-0.5, bands as f64 - 0.5, None)
     } else {
@@ -2224,14 +1765,8 @@ pub(crate) fn chart_geometry(chart: &Chart) -> ChartGeometry {
         } else {
             (lo - 0.5, hi + 0.5)
         };
-        if chart.x_time {
-            let most = (plot_w / MIN_X_TICK_PX).floor() as usize;
-            time_ticks = Some(nice_time_ticks(lo, hi, most));
-            (lo, hi, None)
-        } else {
-            let target = ((plot_w / MIN_X_TICK_PX).floor() as usize).max(2);
-            (lo, hi, Some(nice_ticks(lo, hi, target)))
-        }
+        let target = ((plot_w / MIN_X_TICK_PX).floor() as usize).max(2);
+        (lo, hi, Some(nice_ticks(lo, hi, target)))
     };
 
     ChartGeometry {
@@ -2250,44 +1785,9 @@ pub(crate) fn chart_geometry(chart: &Chart) -> ChartGeometry {
         frame_height,
         y_ticks: Some(y_ticks),
         x_ticks,
-        time_ticks,
         title,
         legend,
     }
-}
-
-/// Whether the legend row is wanted for `chart` (when `show_legend` is on):
-/// two or more series, a pie's slices, or even a single series when the app
-/// can toggle it (`on_legend`) or has hidden it. A guide line is no entry.
-fn legend_shown(chart: &Chart) -> bool {
-    let series = chart.series.as_slice();
-    let listed = series.iter().filter(|s| !s.guide).count();
-    if chart.kind.is_round() {
-        return !series.is_empty();
-    }
-    listed >= 2
-        || (listed >= 1
-            && (chart.on_legend.is_some() || series.iter().any(|s| s.hidden && !s.guide)))
-}
-
-/// The width of the column of y tick labels left of the plot. It is
-/// [`Y_GUTTER`], unless the app wrote a unit after the labels
-/// (`Chart::y_unit`) and the widest of them would not fit: then it grows,
-/// to at most two fifths of the chart.
-fn y_gutter(chart: &Chart, ticks: &NiceTicks, width: f32) -> f32 {
-    if chart.y_unit.as_str().is_empty() {
-        return Y_GUTTER;
-    }
-    let format = TickFormat::of(ticks);
-    let unit = chart.y_unit.as_str().chars().count();
-    let widest = ticks
-        .values()
-        .iter()
-        .map(|v| format.format(*v).chars().count() + unit)
-        .max()
-        .unwrap_or(0);
-    let wanted = widest as f32 * TICK_CHAR_PX + Y_LABEL_GAP_PX;
-    Y_GUTTER.max(wanted.min(width * 0.4))
 }
 
 /// A point of the plot's user space.
@@ -2380,22 +1880,6 @@ pub(crate) fn dots_shape(
     shape_of(rings)
 }
 
-/// A guide line: one open ring across the whole plot, `width` px wide, at
-/// `y` px from the top. [`dashed`] makes it a row of dashes.
-#[must_use]
-pub(crate) fn guide_shape(y: f32, width: f32) -> SvgMultiPolygon {
-    shape_of(alloc::vec![ring(&[pt(0.0, y), pt(width, y)], false)])
-}
-
-/// `node` with the dash pattern of a guide line: the `stroke-dasharray` its
-/// stroke reads ([`GUIDE_DASH_PX`] long dashes, [`GUIDE_GAP_PX`] apart).
-fn dashed(node: Dom) -> Dom {
-    node.with_attribute(AttributeType::Custom(AttributeNameValue {
-        attr_name: AzString::from_const_str("stroke-dasharray"),
-        value: AzString::from(format!("{GUIDE_DASH_PX} {GUIDE_GAP_PX}")),
-    }))
-}
-
 /// Which end of a bar is its data end, drawn rounded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BarEnd {
@@ -2437,8 +1921,7 @@ impl BarRect {
 /// The bars of a bar chart, per series: grouped side by side in each
 /// category (at most [`MAX_BAR_PX`] thick, [`SURFACE_GAP_PX`] apart), or
 /// stacked (positive values up, negative down, a gap between segments).
-/// The data end is rounded; a bar always grows from the zero line. A guide
-/// line and a hidden series have no bars, and take no room in a group.
+/// The data end is rounded; a bar always grows from the zero line.
 #[must_use]
 pub(crate) fn bar_rects(
     kind: ChartKind,
@@ -2460,7 +1943,7 @@ pub(crate) fn bar_rects(
         let mut last_pos: Vec<Option<(usize, usize)>> = alloc::vec![None; bands];
         let mut last_neg: Vec<Option<(usize, usize)>> = alloc::vec![None; bands];
         let mut segments: Vec<(usize, usize, usize, bool)> = Vec::new();
-        for (s, ser) in series.iter().enumerate().filter(|(_, s)| s.is_drawn_data()) {
+        for (s, ser) in series.iter().enumerate() {
             for (i, p) in ser.points.as_slice().iter().enumerate() {
                 let Some(cat) = category_of(p.x, bands) else {
                     continue;
@@ -2520,20 +2003,14 @@ pub(crate) fn bar_rects(
         return out;
     }
 
-    let n = series.iter().filter(|s| s.is_drawn_data()).count().max(1) as f32;
+    let n = series.len().max(1) as f32;
     // min/max, not clamp: a NaN band still gets a MAX_BAR_PX bar.
     #[allow(clippy::manual_clamp)]
     let bar_w = ((band * 0.8 - (n - 1.0) * SURFACE_GAP_PX) / n)
         .min(MAX_BAR_PX)
         .max(1.0);
     let group_w = n * bar_w + (n - 1.0) * SURFACE_GAP_PX;
-    // The place of a series in its group: the bars before it that are drawn.
-    for (place, (s, ser)) in series
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.is_drawn_data())
-        .enumerate()
-    {
+    for (s, ser) in series.iter().enumerate() {
         for (i, p) in ser.points.as_slice().iter().enumerate() {
             let Some(cat) = category_of(p.x, bands) else {
                 continue;
@@ -2541,9 +2018,8 @@ pub(crate) fn bar_rects(
             if !p.y.is_finite() {
                 continue;
             }
-            let x0 = cat as f32 * band
-                + (band - group_w) / 2.0
-                + place as f32 * (bar_w + SURFACE_GAP_PX);
+            let x0 =
+                cat as f32 * band + (band - group_w) / 2.0 + s as f32 * (bar_w + SURFACE_GAP_PX);
             let end = frame.px_y(p.y);
             let (top, bottom, rounded) = if p.y >= 0.0 {
                 (end.min(base), base, BarEnd::Top)
@@ -2844,46 +2320,6 @@ fn stroke_of(color: ChartColor, width: isize) -> Vec<CssPropertyWithConditions> 
     v
 }
 
-/// [`stroke_of`] for a width that is not a whole number of px (a guide line:
-/// 1.5 px).
-fn stroke_px_of(color: ChartColor, width: f32) -> Vec<CssPropertyWithConditions> {
-    use azul_css::props::{
-        property::CssPropertyType,
-        style::{
-            LayoutBorderBottomWidth, LayoutBorderLeftWidth, LayoutBorderRightWidth,
-            LayoutBorderTopWidth,
-        },
-    };
-
-    use crate::widgets::themes::decl;
-    let w = azul_css::props::basic::PixelValue::px(width);
-    let mut v: Vec<CssPropertyWithConditions> = stroke_of(color, 1)
-        .into_iter()
-        .filter(|p| {
-            !matches!(
-                p.property.get_type(),
-                CssPropertyType::BorderTopWidth
-                    | CssPropertyType::BorderRightWidth
-                    | CssPropertyType::BorderBottomWidth
-                    | CssPropertyType::BorderLeftWidth
-            )
-        })
-        .collect();
-    v.push(decl::simple(CssProperty::const_border_top_width(
-        LayoutBorderTopWidth { inner: w },
-    )));
-    v.push(decl::simple(CssProperty::const_border_right_width(
-        LayoutBorderRightWidth { inner: w },
-    )));
-    v.push(decl::simple(CssProperty::const_border_bottom_width(
-        LayoutBorderBottomWidth { inner: w },
-    )));
-    v.push(decl::simple(CssProperty::const_border_left_width(
-        LayoutBorderLeftWidth { inner: w },
-    )));
-    v
-}
-
 // ==== the text summary and the table view ====
 
 impl Chart {
@@ -2924,7 +2360,7 @@ fn y_stats(points: &[ChartPoint]) -> Option<(f64, f64, f64, usize, f64)> {
 fn pie_values(chart: &Chart) -> Vec<f64> {
     let bands = band_count(chart);
     let mut values = alloc::vec![f64::NAN; bands];
-    if let Some(s) = chart.series.as_slice().iter().find(|s| !s.guide) {
+    if let Some(s) = chart.series.as_slice().first() {
         for p in s.points.as_slice() {
             if let Some(c) = category_of(p.x, bands) {
                 values[c] = p.y;
@@ -2943,7 +2379,6 @@ fn summary_text(chart: &Chart) -> String {
         out.push_str(": ");
     }
     let series = chart.series.as_slice();
-    let unit = chart.y_unit.as_str();
     if chart.kind.is_round() {
         let values = pie_values(chart);
         let slices = pie_slices(&values);
@@ -2960,17 +2395,12 @@ fn summary_text(chart: &Chart) -> String {
             } else {
                 0.0
             };
-            let _ = write!(
-                out,
-                ". {name}: {} ({share:.0}%)",
-                format_with_unit(s.value, unit)
-            );
+            let _ = write!(out, ". {name}: {} ({share:.0}%)", format_value(s.value));
         }
         out.push('.');
         return out;
     }
-    let data: Vec<&ChartSeries> = series.iter().filter(|s| !s.guide).collect();
-    let _ = write!(out, "{} of {} series", chart.kind.noun(), data.len());
+    let _ = write!(out, "{} of {} series", chart.kind.noun(), series.len());
     let bands = band_count(chart);
     if bands > 0 {
         let _ = write!(
@@ -2980,52 +2410,29 @@ fn summary_text(chart: &Chart) -> String {
             category_name(categories, bands - 1)
         );
     } else if let Some((lo, hi)) = x_extent(chart) {
-        let (lo, hi) = if chart.x_time {
-            (
-                format_time(lo, TimeFormat::Full),
-                format_time(hi, TimeFormat::Full),
-            )
-        } else {
-            (format_value(lo), format_value(hi))
-        };
-        let _ = write!(out, ", x from {lo} to {hi}");
+        let _ = write!(out, ", x from {} to {}", format_value(lo), format_value(hi));
     }
-    for s in data.iter().take(PALETTE_LEN) {
+    for s in series.iter().take(PALETTE_LEN) {
         let points = s.points.as_slice();
-        let _ = write!(out, ". {}", s.name.as_str());
-        if s.hidden {
-            out.push_str(" (hidden)");
-        }
-        out.push_str(": ");
+        let _ = write!(out, ". {}: ", s.name.as_str());
         match y_stats(points) {
             Some((lo, hi, _, n, last)) => {
                 let _ = write!(
                     out,
                     "{} points, lowest {}, highest {}",
                     format_value(n as f64),
-                    format_with_unit(lo, unit),
-                    format_with_unit(hi, unit)
+                    format_value(lo),
+                    format_value(hi)
                 );
                 if matches!(chart.kind, ChartKind::Line | ChartKind::Area) {
-                    let _ = write!(out, ", last {}", format_with_unit(last, unit));
+                    let _ = write!(out, ", last {}", format_value(last));
                 }
             }
             None => out.push_str("no values"),
         }
     }
-    if data.len() > PALETTE_LEN {
-        let _ = write!(out, ". And {} more series", data.len() - PALETTE_LEN);
-    }
-    for g in series.iter().filter(|s| s.guide) {
-        let _ = write!(
-            out,
-            ". guide {} at {}",
-            g.name.as_str(),
-            guide_value(g).map_or_else(|| String::from("-"), |y| format_with_unit(y, unit))
-        );
-        if g.hidden {
-            out.push_str(", hidden");
-        }
+    if series.len() > PALETTE_LEN {
+        let _ = write!(out, ". And {} more series", series.len() - PALETTE_LEN);
     }
     out.push('.');
     out
@@ -3038,14 +2445,7 @@ fn summary_text(chart: &Chart) -> String {
 #[must_use]
 pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
     let categories = chart.categories.as_slice();
-    let unit = chart.y_unit.as_str();
-    // The table is what the picture shows: no guide lines, no hidden series.
-    let series: Vec<&ChartSeries> = chart
-        .series
-        .as_slice()
-        .iter()
-        .filter(|s| s.is_drawn_data())
-        .collect();
+    let series = chart.series.as_slice();
     if chart.kind.is_round() {
         let values = pie_values(chart);
         let total: f64 = values.iter().filter(|v| v.is_finite() && **v > 0.0).sum();
@@ -3059,16 +2459,13 @@ pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
                 } else {
                     String::from("-")
                 };
-                alloc::vec![category_name(categories, c), format_with_unit(*v, unit), share]
+                alloc::vec![category_name(categories, c), format_value(*v), share]
             })
             .collect();
         let head = alloc::vec![
             String::from("Category"),
-            chart
-                .series
-                .as_slice()
-                .iter()
-                .find(|s| !s.guide)
+            series
+                .first()
                 .map_or_else(|| String::from("Value"), |s| String::from(s.name.as_str())),
             String::from("Share"),
         ];
@@ -3084,7 +2481,7 @@ pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
             for p in ser.points.as_slice() {
                 if let Some(c) = category_of(p.x, bands) {
                     if let Some(row) = grid.get_mut(c) {
-                        row[s] = format_with_unit(p.y, unit);
+                        row[s] = format_value(p.y);
                     }
                 }
             }
@@ -3114,10 +2511,10 @@ pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
                     Some((lo, hi, sum, n, last)) => alloc::vec![
                         name,
                         format_value(n as f64),
-                        format_with_unit(lo, unit),
-                        format_with_unit(hi, unit),
-                        format_with_unit(sum / n as f64, unit),
-                        format_with_unit(last, unit),
+                        format_value(lo),
+                        format_value(hi),
+                        format_value(sum / n as f64),
+                        format_value(last),
                     ],
                     None => alloc::vec![
                         name,
@@ -3142,12 +2539,8 @@ pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
             s.points.as_slice().iter().map(move |p| {
                 alloc::vec![
                     String::from(s.name.as_str()),
-                    if chart.x_time {
-                        format_time(p.x, TimeFormat::Full)
-                    } else {
-                        format_value(p.x)
-                    },
-                    format_with_unit(p.y, unit)
+                    format_value(p.x),
+                    format_value(p.y)
                 ]
             })
         })
@@ -3314,27 +2707,19 @@ fn build(mut chart: Chart) -> Dom {
         let series = chart.series.as_slice();
         match chart.kind {
             ChartKind::Line | ChartKind::Area => {
-                // A guide line or a hidden series is not decimated, not drawn.
-                // The colour slot of a series stays its index among ALL series.
                 let kept: Vec<Vec<usize>> = series
                     .iter()
-                    .map(|s| {
-                        if s.is_drawn_data() {
-                            decimate_line(s.points.as_slice(), &frame)
-                        } else {
-                            Vec::new()
-                        }
-                    })
+                    .map(|s| decimate_line(s.points.as_slice(), &frame))
                     .collect();
                 if chart.kind == ChartKind::Area {
-                    for (k, s) in series.iter().enumerate().filter(|(_, s)| s.is_drawn_data()) {
+                    for (k, s) in series.iter().enumerate() {
                         let shape = area_shape(s.points.as_slice(), &kept[k], &frame, base_y);
                         let style =
                             look.on_base(&over_plot(), |sk| wash_of(series_color(s, k, sk)));
                         plot.push(shape_node(shape, style));
                     }
                 }
-                for (k, s) in series.iter().enumerate().filter(|(_, s)| s.is_drawn_data()) {
+                for (k, s) in series.iter().enumerate() {
                     let shape = line_shape(s.points.as_slice(), &kept[k], &frame);
                     let style = look.on_base(&over_plot(), |sk| {
                         stroke_of(series_color(s, k, sk), LINE_WIDTH_PX as isize)
@@ -3344,18 +2729,14 @@ fn build(mut chart: Chart) -> Dom {
                 markers = series.len();
             }
             ChartKind::Scatter => {
-                let total: usize = series
-                    .iter()
-                    .filter(|s| s.is_drawn_data())
-                    .map(|s| s.points.len())
-                    .sum();
+                let total: usize = series.iter().map(|s| s.points.len()).sum();
                 let dense = total > DENSE_DOTS;
                 let (radius, cell) = if dense {
                     (DENSE_DOT_RADIUS_PX, DENSE_DOT_RADIUS_PX * 1.5)
                 } else {
                     (DOT_RADIUS_PX + 1.0, 1.0)
                 };
-                for (k, s) in series.iter().enumerate().filter(|(_, s)| s.is_drawn_data()) {
+                for (k, s) in series.iter().enumerate() {
                     let kept = thin_scatter(s.points.as_slice(), &frame, cell);
                     let shape = dots_shape(s.points.as_slice(), &kept, &frame, radius);
                     let style = look.on_base(&over_plot(), |sk| {
@@ -3371,7 +2752,7 @@ fn build(mut chart: Chart) -> Dom {
             }
             ChartKind::Bar | ChartKind::StackedBar => {
                 bars = bar_rects(chart.kind, series, &frame);
-                for (k, s) in series.iter().enumerate().filter(|(_, s)| s.is_drawn_data()) {
+                for (k, s) in series.iter().enumerate() {
                     let style = look.on_base(&over_plot(), |sk| fill_of(series_color(s, k, sk)));
                     plot.push(shape_node(bars_shape(&bars[k]), style));
                 }
@@ -3426,36 +2807,6 @@ fn build(mut chart: Chart) -> Dom {
             )
         };
     if !round {
-        // The guide lines go over the series and the baseline, under the
-        // overlay: a dashed stroke across the whole plot, its name above
-        // the right end in the caption ink (text never wears a series colour).
-        for (k, s) in chart.series.as_slice().iter().enumerate() {
-            let Some(value) = guide_value(s).filter(|_| !s.hidden) else {
-                continue;
-            };
-            let y = frame.px_y(value);
-            if !(0.0..=frame.height).contains(&y) {
-                continue;
-            }
-            let style = look.on_base(&over_plot(), |sk| {
-                stroke_px_of(series_color(s, k, sk), GUIDE_WIDTH_PX)
-            });
-            plot.push(dashed(
-                part_div(GUIDE_CLASS, style)
-                    .with_svg_data(SvgNodeData::Path(guide_shape(y, frame.width))),
-            ));
-            if !s.name.as_str().is_empty() {
-                let top = if y >= LABEL_HEIGHT {
-                    y - LABEL_HEIGHT
-                } else {
-                    y + 2.0
-                };
-                let mut base = placed(0.0, top, frame.width - GUIDE_LABEL_PAD_PX, LABEL_HEIGHT);
-                base.push(text_align(StyleTextAlign::Right));
-                base.push(decl::nowrap());
-                plot.push(label(s.name.as_str(), GUIDE_LABEL_CLASS, base, &caption_skin));
-            }
-        }
         if !chart.y_title.as_str().is_empty() {
             let mut base = placed(8.0, 0.0, g.plot_left + frame.width - 8.0, AXIS_TITLE_HEIGHT);
             base.push(decl::nowrap());
@@ -3470,16 +2821,10 @@ fn build(mut chart: Chart) -> Dom {
             let fmt = TickFormat::of(&t);
             for v in t.values() {
                 let y = g.plot_top + frame.px_y(v);
-                let mut base = placed(
-                    0.0,
-                    y - LABEL_HEIGHT / 2.0,
-                    g.plot_left - Y_LABEL_GAP_PX,
-                    LABEL_HEIGHT,
-                );
+                let mut base = placed(0.0, y - LABEL_HEIGHT / 2.0, Y_GUTTER - 8.0, LABEL_HEIGHT);
                 base.push(text_align(StyleTextAlign::Right));
                 base.push(decl::nowrap());
-                let text = format!("{}{}", fmt.format(v), chart.y_unit.as_str());
-                frame_kids.push(label(&text, TICK_CLASS, base, &tick_skin));
+                frame_kids.push(label(&fmt.format(v), TICK_CLASS, base, &tick_skin));
             }
         }
     }
@@ -3499,19 +2844,6 @@ fn build(mut chart: Chart) -> Dom {
                 base.push(decl::nowrap());
                 x_labels.push(label(
                     &category_name(&categories, c),
-                    TICK_CLASS,
-                    base,
-                    &tick_skin,
-                ));
-            }
-        } else if let Some(t) = &g.time_ticks {
-            for v in &t.values {
-                let x = g.plot_left + frame.px_x(*v);
-                let mut base = placed(x - MIN_X_TICK_PX / 2.0, x_top, MIN_X_TICK_PX, LABEL_HEIGHT);
-                base.push(text_align(StyleTextAlign::Center));
-                base.push(decl::nowrap());
-                x_labels.push(label(
-                    &format_time(*v, t.format),
                     TICK_CLASS,
                     base,
                     &tick_skin,
@@ -3593,8 +2925,6 @@ fn build(mut chart: Chart) -> Dom {
         markers,
         on_select: chart.on_select.clone(),
         hovered: None,
-        x_time: chart.x_time,
-        y_unit: chart.y_unit.clone(),
     };
 
     if let Some(sel) = chart.selected.into_option() {
@@ -3614,10 +2944,11 @@ fn build(mut chart: Chart) -> Dom {
         CROSSHAIR_CLASS,
         look.on_base(&crosshair, |s| fill_of(s.crosshair)),
     ));
-    for (k, s) in state.series.iter().enumerate().take(state.markers) {
+    for k in 0..state.markers {
         let mut base = placed(0.0, 0.0, MARKER_PX, MARKER_PX);
         base.extend(decl::radius((MARKER_PX / 2.0) as isize + RING_WIDTH));
         base.push(hidden());
+        let s = &state.series[k];
         let style = look.on_base(&base, |sk| {
             let mut v = fill_of(series_color(s, k, sk));
             v.extend(stroke_of(sk.surface, RING_WIDTH));
@@ -3751,19 +3082,8 @@ fn build(mut chart: Chart) -> Dom {
         .with_children(kids.into())
 }
 
-/// What one legend entry knows: the series it toggles and the app's hook.
-#[derive(Debug)]
-pub(crate) struct LegendState {
-    /// The series' index in `Chart::series`.
-    pub(crate) series: usize,
-    /// The app's hook (`Chart::on_legend`).
-    pub(crate) on_legend: OptionChartOnSelect,
-}
-
 /// The legend: a swatch and a name per series - or, for a pie, per slice -
-/// in a wrapping row under the plot, its left edge on the plot's. A guide
-/// line has no entry. A hidden series' entry is dimmed and struck through.
-/// With `on_legend` set an entry is a button.
+/// in a wrapping row under the plot, its left edge on the plot's.
 fn legend_dom(
     chart: &Chart,
     look: &ChartLook,
@@ -3774,7 +3094,6 @@ fn legend_dom(
     use azul_css::props::{
         layout::{LayoutAlignItems, LayoutColumnGap, LayoutFlexDirection, LayoutFlexWrap},
         property::LayoutColumnGapValue,
-        style::{StyleCursor, StyleTextDecoration},
     };
 
     use crate::widgets::themes::decl;
@@ -3799,67 +3118,13 @@ fn legend_dom(
     let mut swatch_base = alloc::vec![decl::px_width(sw), decl::px_height(sh), decl::no_shrink()];
     swatch_base.extend(decl::radius(if line_like { 1 } else { 2 }));
     let caption = look.part(|s| s.caption.clone());
-    let toggle = !chart.kind.is_round() && chart.on_legend.is_some();
-    // `series` is the series' index and whether it is hidden, for a series'
-    // entry; a pie's slices have none.
-    let item = |name: String,
-                swatch: CssPropertyWithConditionsVec,
-                series: Option<(usize, bool)>| {
-        let hidden = series.is_some_and(|(_, h)| h);
-        let button = series.filter(|_| toggle);
-        let mut base = row(6);
-        if hidden {
-            base.push(decl::simple(CssProperty::const_opacity(
-                StyleOpacity::const_new(HIDDEN_LEGEND_OPACITY),
-            )));
-        }
-        let style = if button.is_some() {
-            base.push(decl::simple(CssProperty::const_cursor(StyleCursor::Pointer)));
-            base.extend(decl::padding(2, 4, 2, 4));
-            base.extend(decl::radius(4));
-            look.on_base(&base, |s| {
-                let a = look.accent_of(s);
-                decl::focus_halo(a.light, a.dark).to_vec()
-            })
-        } else {
-            CssPropertyWithConditionsVec::from_vec(base)
-        };
-        let label_style = if hidden {
-            let strike = [decl::simple(CssProperty::text_decoration(
-                StyleTextDecoration::LineThrough,
-            ))];
-            look.on_base(&strike, |s| s.caption.clone())
-        } else {
-            caption.clone()
-        };
-        let mut node = part_div(LEGEND_ITEM_CLASS, style)
-            .with_child(part_div(SWATCH_CLASS, swatch))
-            .with_child(text_p(&name, LEGEND_LABEL_CLASS, label_style));
-        if let Some((index, hidden)) = button {
-            let state = RefAny::new(LegendState {
-                series: index,
-                on_legend: chart.on_legend.clone(),
-            });
-            let state_word = if hidden { "hidden" } else { "shown" };
-            node = node
-                .with_tab_index(TabIndex::Auto)
-                .with_accessibility_info(AccessibilityInfo::named(
-                    format!("{name}, {state_word}"),
-                    AccessibilityRole::PushButton,
-                ))
-                .with_callbacks(
-                    alloc::vec![CoreCallbackData {
-                        event: EventFilter::Hover(HoverEventFilter::Click),
-                        callback: CoreCallback {
-                            cb: on_chart_legend_click as usize,
-                            ctx: OptionRefAny::None,
-                        },
-                        refany: state,
-                    }]
-                    .into(),
-                );
-        }
-        node
+    let item = |name: String, swatch: CssPropertyWithConditionsVec| {
+        part_div(
+            LEGEND_ITEM_CLASS,
+            CssPropertyWithConditionsVec::from_vec(row(6)),
+        )
+        .with_child(part_div(SWATCH_CLASS, swatch))
+        .with_child(text_p(&name, LEGEND_LABEL_CLASS, caption.clone()))
     };
     let mut items: Vec<Dom> = Vec::new();
     if chart.kind.is_round() {
@@ -3872,21 +3137,13 @@ fn legend_dom(
             items.push(item(
                 name,
                 look.on_base(&swatch_base, |s| fill_of(s.palette[k % PALETTE_LEN])),
-                None,
             ));
         }
     } else {
-        for (k, s) in chart
-            .series
-            .as_slice()
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.guide)
-        {
+        for (k, s) in chart.series.as_slice().iter().enumerate() {
             items.push(item(
                 String::from(s.name.as_str()),
                 look.on_base(&swatch_base, |sk| fill_of(series_color(s, k, sk))),
-                Some((k, s.hidden)),
             ));
         }
     }
@@ -3976,10 +3233,6 @@ pub(crate) struct ChartState {
     pub(crate) on_select: OptionChartOnSelect,
     /// The point shown: `(series, index)` - for a pie `(0, category)`.
     pub(crate) hovered: Option<(usize, usize)>,
-    /// The x axis is a time axis: the tooltip writes the whole time.
-    pub(crate) x_time: bool,
-    /// Written after the value in the tooltip.
-    pub(crate) y_unit: AzString,
 }
 
 /// The point of `points` nearest to `(x, y)` px in `frame`, and how far.
@@ -4009,9 +3262,6 @@ impl ChartState {
                 let target = self.frame.x_at(x);
                 let mut best: Option<(f32, usize, usize)> = None;
                 for (s, ser) in self.series.iter().enumerate() {
-                    if !ser.is_drawn_data() {
-                        continue;
-                    }
                     let pts = ser.points.as_slice();
                     let found = if self.sorted.get(s).copied().unwrap_or(false) {
                         nearest_by_x(pts, target)
@@ -4036,9 +3286,6 @@ impl ChartState {
             ChartKind::Scatter => {
                 let mut best: Option<(f32, usize, usize)> = None;
                 for (s, ser) in self.series.iter().enumerate() {
-                    if !ser.is_drawn_data() {
-                        continue;
-                    }
                     if let Some((i, dist)) =
                         nearest_in_px(ser.points.as_slice(), &self.frame, x, y)
                     {
@@ -4121,11 +3368,7 @@ impl ChartState {
                 Some((f32::midpoint(r.x0, r.x1), if negative { r.bottom } else { r.top }))
             }
             _ => {
-                let ser = self.series.get(series)?;
-                if !ser.is_drawn_data() {
-                    return None;
-                }
-                let p = ser.points.as_slice().get(index)?;
+                let p = self.series.get(series)?.points.as_slice().get(index)?;
                 if !(p.x.is_finite() && p.y.is_finite()) {
                     return None;
                 }
@@ -4153,10 +3396,7 @@ impl ChartState {
             } else {
                 0.0
             };
-            return format!(
-                "{name}: {} ({share:.0}%)",
-                format_with_unit(sl.value, self.y_unit.as_str())
-            );
+            return format!("{name}: {} ({share:.0}%)", format_value(sl.value));
         }
         let Some(s) = self.series.get(series) else {
             return String::new();
@@ -4167,16 +3407,10 @@ impl ChartState {
         let at = if self.frame.bands > 0 {
             category_of(p.x, self.frame.bands)
                 .map_or_else(|| format_value(p.x), |c| category_name(&self.categories, c))
-        } else if self.x_time {
-            format_time(p.x, TimeFormat::Full)
         } else {
             format_value(p.x)
         };
-        format!(
-            "{}, {at}: {}",
-            s.name.as_str(),
-            format_with_unit(p.y, self.y_unit.as_str())
-        )
+        format!("{}, {at}: {}", s.name.as_str(), format_value(p.y))
     }
 
     /// What `on_select` reports for a point.
@@ -4193,13 +3427,6 @@ impl ChartState {
         }
         let p = self.series.get(series)?.points.as_slice().get(index)?;
         Some(ChartSelection::create(series, index, p.x, p.y))
-    }
-
-    /// Whether the keys may land on series `series`: a guide line and a
-    /// hidden series are skipped. A pie's one "series" is always open to
-    /// them.
-    fn steppable(&self, series: usize) -> bool {
-        self.kind.is_round() || self.series.get(series).is_some_and(ChartSeries::is_drawn_data)
     }
 
     /// How many points series `series` offers the keys (a pie: its slices).
@@ -4227,10 +3454,10 @@ impl ChartState {
         if key == K::Escape {
             return self.hovered.map(|_| None);
         }
-        // The first series the keys may land on: none if all are guides or
-        // hidden.
-        let first = (0..count).find(|&t| self.steppable(t))?;
-        let (s, i) = self.hovered.unwrap_or((first, 0));
+        if count == 0 {
+            return None;
+        }
+        let (s, i) = self.hovered.unwrap_or((0, 0));
         let fresh = self.hovered.is_none();
         let next = match key {
             K::Left | K::Right => {
@@ -4251,11 +3478,11 @@ impl ChartState {
             K::End => (s, self.len_of(s).saturating_sub(1)),
             K::Up | K::Down => {
                 let t = if fresh {
-                    first
+                    0
                 } else if key == K::Down {
-                    (s + 1..count).find(|&t| self.steppable(t)).unwrap_or(s)
+                    (s + 1).min(count - 1)
                 } else {
-                    (0..s).rev().find(|&t| self.steppable(t)).unwrap_or(s)
+                    s.saturating_sub(1)
                 };
                 let len = self.len_of(t);
                 if len == 0 {
@@ -4455,25 +3682,6 @@ pub(crate) extern "C" fn on_chart_click(mut data: RefAny, info: CallbackInfo) ->
             return Update::DoNothing;
         };
         (st.on_select.clone(), selection)
-    };
-    match hook.into_option() {
-        Some(ChartOnSelect { refany, callback }) => callback.invoke(refany, info, selection),
-        None => Update::DoNothing,
-    }
-}
-
-/// A legend entry was activated - a click, Enter / Space, an assistive
-/// technology's default action: report the series' index to the app's
-/// `on_legend`. The app flips `hidden` and rebuilds.
-pub(crate) extern "C" fn on_chart_legend_click(mut data: RefAny, info: CallbackInfo) -> Update {
-    let (hook, selection) = {
-        let Some(st) = data.downcast_ref::<LegendState>() else {
-            return Update::DoNothing;
-        };
-        (
-            st.on_legend.clone(),
-            ChartSelection::create(st.series, 0, 0.0, 0.0),
-        )
     };
     match hook.into_option() {
         Some(ChartOnSelect { refany, callback }) => callback.invoke(refany, info, selection),
@@ -5337,8 +4545,6 @@ mod pointer_tests {
                 markers: st.markers,
                 on_select: OptionChartOnSelect::None,
                 hovered: None,
-                x_time: st.x_time,
-                y_unit: st.y_unit.clone(),
             };
             let mut press = |k: VirtualKeyCode| {
                 let next = probe.step(k);
@@ -5385,19 +4591,3 @@ mod pointer_tests {
         assert!(top > 5.0, "below a point near the top");
     }
 }
-
-#[cfg(test)]
-#[path = "chart_support_test.rs"]
-mod chart_support_test;
-#[cfg(test)]
-#[path = "chart_time_test.rs"]
-mod chart_time_test;
-#[cfg(test)]
-#[path = "chart_guide_test.rs"]
-mod chart_guide_test;
-#[cfg(test)]
-#[path = "chart_legend_test.rs"]
-mod chart_legend_test;
-#[cfg(test)]
-#[path = "chart_unit_test.rs"]
-mod chart_unit_test;

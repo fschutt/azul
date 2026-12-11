@@ -42,8 +42,6 @@ mod l10n_tests;
 pub mod limits;
 pub mod model;
 pub mod nav;
-pub mod office;
-pub mod opening;
 pub mod pane;
 pub mod quick;
 pub mod render;
@@ -51,12 +49,10 @@ mod ribbon;
 mod show;
 pub mod storage;
 pub mod text;
-mod text_edit;
 pub mod themes;
 mod ui_frame;
 mod ui_location;
 mod ui_notes;
-mod ui_search;
 mod ui_sheet;
 mod ui_sidebar;
 pub mod views;
@@ -154,6 +150,7 @@ fn editor_window(app: &RefAny, st: &AppState, info: &LayoutCallbackInfo, phone: 
 
 /// The main window's layout.
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     // Reading the mode and the theme makes a switch of either rebuild the window.
     let _mode = info.get_mode();
@@ -163,10 +160,12 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let phone = azul_appkit::shell::is_phone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.phone = phone;
-        // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two.
-        // The thumbnails stand beside the slide on a desktop and under it on a phone.
+        // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two;
+        // the thumbnails stand beside the slide on a desktop and a phone shows the slide alone.
         let st = &mut *st;
-        azul_appkit::shell::follow_form_factor(&mut st.form_seen, &mut st.sidebar, phone);
+        if azul_appkit::shell::follow_form_factor(&mut st.form_seen, &mut st.sidebar, phone) {
+            st.thumbs = !phone;
+        }
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
@@ -189,13 +188,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_asking(st.asking_close)
         .with_on_event(app.clone(), on_close_guard as CloseGuardOnEventCallbackType)
         .dom();
-    let mut root = Dom::create_div()
+    let root = Dom::create_div()
         .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(guarded);
-    // A protected file asks for its password in a dialog over the window (`opening::ask_for_password`).
-    if let Some(ask) = &st.password_ask {
-        root.add_child(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
-    }
     // The scope as the window's body: no UA margin, the full window height.
     Dom::create_body()
         .with_css("display: flex; flex-direction: column; margin: 0px; padding: 0px; height: 100%;")
@@ -247,7 +242,8 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
 }
 
 /// The presenter window's layout.
-pub extern "C" fn presenter_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+pub extern "C" fn presenter_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
@@ -434,7 +430,7 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                 d.save_failed = false;
                 d.written = true;
             }
-            st.message = t("azshow-saved");
+            st.message = t_args("azshow-saved", &[("path", Arg::from(format!("show/{id}/deck.json")))]);
             println!("AZSHOW_SAVED {id}");
             // "Save" in the close question: the window goes once the last write is answered.
             commands::finish_close(st, &mut info, &handle);
@@ -498,29 +494,6 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             }
         }
         Outcome::Imported(Err(e)) => st.message = t_args("azshow-import-failed", &[("why", Arg::from(e))]),
-        Outcome::ImportedOffice(Ok(import)) => {
-            let (deck, media) = import.loaded;
-            let id = deck.id.clone();
-            let name = deck.title.clone();
-            if commands::open_deck(st, *deck, decode_pictures(media), true) {
-                st.message = t_args("azshow-imported", &[("name", Arg::from(name))]);
-                // "Imported X." and what the file has that the deck does not keep, and the slides over the limit
-                if let Some(lost) = azul_appkit::office::lost(&import.lost) {
-                    st.message = format!("{} {lost}", st.message);
-                }
-                if import.slides_cut > 0 {
-                    let cut = t_args("azshow-slides-cut", &[("count", Arg::from(import.slides_cut)), ("max", Arg::from(limits::MAX_SLIDES))]);
-                    st.message = format!("{} {cut}", st.message);
-                }
-                if let Some(note) = azul_appkit::office::origin_note(import.origin) {
-                    st.message = format!("{} {note}", st.message);
-                }
-                println!("AZSHOW_IMPORTED {id}");
-            }
-        }
-        Outcome::ImportedOffice(Err(text)) => {
-            st.message = t_args("azshow-import-failed", &[("why", Arg::from(azul_appkit::l10n::t_text(&text)))]);
-        }
     }
     Update::RefreshDom
 }
@@ -566,6 +539,7 @@ fn editor_shortcut(
         K::X if primary && slide_keys => Command::Cut,
         K::V if primary && slide_keys => Command::Paste,
         K::A if primary && slide_keys => Command::SelectAll,
+        K::F if primary => Command::Find(false),
         K::H if primary => Command::Find(true),
         K::B if primary => Command::Bold,
         K::I if primary => Command::Italic,
@@ -689,8 +663,6 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     }
     // What the system hands to the app (a `.show` file shared to it, "Open with"): the files open like a file the person picked.
     info.set_open_handler(handle.clone(), on_open);
-    // What the app said stays for the time its length asks, then the timer takes it away.
-    azul_appkit::notice::watch::<AppState>(&handle, &mut info);
     // The app's life: a deck with changes is written when the app leaves the foreground.
     info.set_lifecycle_handler(handle, on_lifecycle);
     println!("AZSHOW_READY");
@@ -741,13 +713,6 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-/// The deck a start with nothing to open makes: one title slide in the default theme, titled
-/// "Presentation" in the language of the thread (`start` runs before a window exists).
-fn blank_deck(st: &AppState) -> model::Deck {
-    let theme = themes::theme(st.new_theme, st.new_variant, st.new_fonts);
-    model::Deck::new(&commands::new_deck_id(), &t("azshow-presentation"), theme, st.new_size)
-}
-
 /// Starts AzShow on azul-appkit: the kit reads the settings file (the app
 /// theme and the mode the user picked last time), the data root and the
 /// switches; the window is the kit's (`NoTitle`, `--size`, a minimum).
@@ -758,12 +723,12 @@ pub fn start(args: Args) {
     // The words first: from here on everything is said in the language chosen (Settings,
     // `--language`; the system's otherwise) - a blank deck's title too.
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let root = kit_data_root(&kit_ref);
     let mut st = AppState::new(args.clone(), root.clone());
     st.kit = Some(kit_ref.clone());
@@ -776,13 +741,14 @@ pub fn start(args: Args) {
         crate::app::PresenterMonitor::parse(value.as_deref())
     };
     if args.sample() {
-        let deck = model::showcase_deck(&commands::new_deck_id());
+        let deck = model::sample_deck(&commands::new_deck_id(), themes::theme(1, 0, 0));
         commands::open_deck(&mut st, deck, HashMap::new(), false);
     } else if args.starts_with_a_blank_deck() {
         // Nothing to open: a blank presentation, as File > New > Create makes it (one title
         // slide, the default theme), so there is always a deck to type into. It is written when
         // it is saved, not before - an untouched start leaves nothing in the data folder.
-        let deck = blank_deck(&st);
+        let theme = themes::theme(st.new_theme, st.new_variant, st.new_fonts);
+        let deck = model::Deck::new(&commands::new_deck_id(), &t("azshow-presentation"), theme, st.new_size);
         commands::open_deck(&mut st, deck, HashMap::new(), false);
     }
     match args.screen {

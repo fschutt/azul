@@ -1,0 +1,64 @@
+{
+  "_source_hash": "7689cf33c19387c0",
+  "_source": "[callback/bounded] call CallbackInfo::add_timer from a callback and assert the event costs a bounded number of relayout iterations, DOM regenerations, and never trips the recursion depth cap",
+  "name": "add_timer_bounded_relayouts_text_node_7689cf33",
+  "description": "Call add_timer (register a repeating timer that rewrites a text node), let it fire, and assert the event costs a bounded number of relayout iterations and DOM regenerations and never trips the recursion depth cap.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"label\">tick</div>"
+      ],
+      "css": [
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; width: 120px; height: 30px; background: lightblue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 7,
+      "interval_ms": 100,
+      "node_id": 3,
+      "text": "ticked"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 150
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "ticked"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 2,
+      "max_dom_regens": 1
+    }
+  ]
+}

@@ -47,7 +47,8 @@ pub(crate) fn scrollbar_reservation<T: ParsedFontTrait>(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map_or_default(|s| s.styled_node_state);
+        .map(|s| s.styled_node_state)
+        .unwrap_or_default();
     match get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state).unwrap_or_default() {
         LayoutOverflow::Scroll => get_layout_scrollbar_width_px(ctx, dom_id, &styled_node_state),
         LayoutOverflow::Auto => {

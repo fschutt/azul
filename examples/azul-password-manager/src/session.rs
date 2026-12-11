@@ -6,18 +6,17 @@
 use azul_appkit::l10n::{t, t_args, Arg, Phrase, Text};
 
 use crate::audit;
-use azpasswordcore::file::FileState;
-
+use crate::crypto::{Envelope, SecretKey};
 use crate::generator::Options;
 use crate::import::Imported;
 use crate::totp::Totp;
 use crate::vault::{view, Item, Kind, Scope, Vault};
 
-/// The opened vault: its file's key in the data tree, what this device knows of the file (its
-/// header, the data key, the fingerprint of the file it last read or wrote), the content.
+/// The opened vault: its file, the file's header and sealed key, the vault key, the content.
 pub struct OpenVault {
     pub key: String,
-    pub file: FileState,
+    pub envelope: Envelope,
+    pub vault_key: SecretKey,
     pub vault: Vault,
 }
 
@@ -159,7 +158,7 @@ pub enum Reading {
     /// The selected item.
     #[default]
     Item,
-    Edit(Box<Form>),
+    Edit(Form),
     Generator,
     Import(ImportView),
     Audit(audit::Filter),
@@ -190,9 +189,6 @@ pub struct Session {
     pub generated: String,
     /// The vault changed since the last save started.
     pub dirty: bool,
-    /// The ids of the items the save on the way sent: what a merge result is held against to tell
-    /// an item deleted meanwhile from one the other device added.
-    pub sent: Vec<String>,
 }
 
 impl Session {
@@ -210,7 +206,6 @@ impl Session {
             generator: Options::default(),
             generated: String::new(),
             dirty: false,
-            sent: Vec::new(),
         };
         session.keep_selection_in_view();
         session
@@ -348,32 +343,6 @@ impl Session {
     }
 }
 
-/// The window's vault after a save that merged a file changed on disk: `merged` is what the save
-/// wrote, `local` is the window's vault now (edited while the save ran), `sent` the ids the save
-/// sent. An item of `sent` that `local` no longer has was deleted meanwhile and stays deleted; an
-/// item `merged` has that `sent` did not hold came from the other device and is kept; for an item
-/// both have, the newer edit wins.
-#[must_use]
-pub fn merge_after_save(local: Vault, sent: &[String], merged: Vault, now: u64) -> Vault {
-    let deleted = sent
-        .iter()
-        .filter(|id| local.get(id).is_none())
-        .map(|id| (id.clone(), now))
-        .collect();
-    let (data, _) = azpasswordcore::merge::merge(
-        azpasswordcore::db::VaultData {
-            vault: local,
-            deleted,
-            ..azpasswordcore::db::VaultData::default()
-        },
-        azpasswordcore::db::VaultData {
-            vault: merged,
-            ..azpasswordcore::db::VaultData::default()
-        },
-    );
-    data.vault
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,21 +365,12 @@ mod tests {
         let b = Item::new(Kind::Note, "Alpha note", 1);
         vault.items = vec![a, b];
         let kdf = KdfParams::with_cost(64, 1, 1).expect("salt");
-        let (_, file) = azpasswordcore::file::create(
-            azpasswordcore::file::CreateSpec {
-                id: &vault.id,
-                name: &vault.name,
-                password: "pw",
-                kdf,
-                now: NOW,
-            },
-            &vault,
-            &azpasswordcore::container::Limits::standard(),
-        )
-        .expect("a vault file");
+        let (envelope, vault_key) =
+            Envelope::create(&vault.id, &vault.name, "pw", kdf, &vault.to_json()).expect("sealed");
         Session::new(OpenVault {
-            key: "keys/vaults/x.azvault".into(),
-            file,
+            key: "keys/vaults/x.azkv".into(),
+            envelope,
+            vault_key,
             vault,
         })
     }
@@ -447,7 +407,7 @@ mod tests {
         assert!(!form.changed());
         form.draft.password = "new-password".to_string();
         assert!(form.changed());
-        s.reading = Reading::Edit(Box::new(form));
+        s.reading = Reading::Edit(form);
         assert_eq!(s.save_form(NOW), Ok(id.clone()));
         let item = s.open.vault.get(&id).expect("kept");
         assert_eq!(item.password, "new-password");
@@ -488,7 +448,7 @@ mod tests {
 
     #[test]
     fn copying_gives_the_secret_with_a_label_and_the_current_code() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut s = session();
         let id = s.open.vault.items[0].id.clone();
         s.select(Some(id));
@@ -531,28 +491,6 @@ mod tests {
             s.selected_item().map(|i| i.title.as_str()),
             Some("Alpha note")
         );
-    }
-
-    #[test]
-    fn an_item_deleted_while_a_save_ran_stays_deleted_after_its_merge() {
-        let s = session();
-        let sent: Vec<String> = s.open.vault.items.iter().map(|i| i.id.clone()).collect();
-        // The save wrote both items and found a third one on disk.
-        let mut merged = s.open.vault.clone();
-        let from_other_device = Item::new(Kind::Login, "From the other device", NOW - 10);
-        merged.items.push(from_other_device.clone());
-        // Meanwhile the user deleted the first item and added a new one.
-        let mut local = s.open.vault.clone();
-        let deleted_id = local.items[0].id.clone();
-        local.items.remove(0);
-        let added = Item::new(Kind::Note, "Added meanwhile", NOW + 5);
-        local.items.push(added.clone());
-
-        let kept = merge_after_save(local, &sent, merged, NOW + 10);
-        assert!(kept.get(&deleted_id).is_none(), "the deletion holds");
-        assert!(kept.get(&from_other_device.id).is_some(), "the other device's item comes in");
-        assert!(kept.get(&added.id).is_some(), "the edit made meanwhile is kept");
-        assert_eq!(kept.items.len(), 3);
     }
 
     #[test]

@@ -1,0 +1,86 @@
+{
+  "_source_hash": "bf4ded1ce081b5e6",
+  "_source": "[input/bounded] mount a sticky header above a scrolling body and deliver a vertical wheel scroll to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "wheel_scroll_work_exact_sticky_header_bf4ded1c",
+  "description": "Mount a sticky header above a scrolling body, deliver one vertical wheel scroll, and assert exactly one event pass, zero DOM regenerations, at least one layout pass, and that the recursion depth cap is never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div id=\"tall\">",
+        "      <div class=\"row\" id=\"r1\"></div>",
+        "      <div class=\"row\" id=\"r2\"></div>",
+        "      <div class=\"row\" id=\"r3\"></div>",
+        "      <div class=\"row\" id=\"r4\"></div>",
+        "      <div class=\"row\" id=\"r5\"></div>",
+        "      <div class=\"row\" id=\"r6\"></div>",
+        "      <div class=\"row\" id=\"r7\"></div>",
+        "      <div class=\"row\" id=\"r8\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; height: 40px; background: navy; font-family: \"Azul Mock Mono\"; color: white; }",
+        "#body { width: 400px; height: 260px; overflow: auto; background: #eeeeee; }",
+        "#tall { width: 380px; }",
+        ".row { width: 380px; height: 120px; background: green; margin-bottom: 4px; }"
+      ],
+      "collapse_whitespace": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 200,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#body",
+      "y": 120
+    }
+  ]
+}

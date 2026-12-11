@@ -1,7 +1,7 @@
 [package]
 readme = "../README.md"
 name = "azul-css"
-version = "0.0.22"
+version = "0.0.21"
 # Lean published package: ship src only, not the test/bench/example/fuzz harnesses.
 exclude = ["tests", "benches", "examples", "fuzz", "tools"]
 authors = ["Felix Schütt <felix.schuett@maps4print.com>"]
@@ -75,8 +75,3 @@ name = "codegen_structure"
 path = "tests/codegen_structure.rs"
 required-features = ["codegen", "parser"]
 
-# A vec of numbers in the C and C++ printers (`float`, not `Azf32`).
-[[test]]
-name = "a_vec_of_numbers_is_typed_with_the_c_numbers"
-path = "tests/a_vec_of_numbers_is_typed_with_the_c_numbers.rs"
-required-features = ["codegen"]

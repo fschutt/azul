@@ -179,63 +179,6 @@ fn a_tab_with_a_location_shows_it_in_the_band_instead_of_groups() {
     assert!(groups.iter().all(|k| !has_class(k, RIBBON_LOCATION_CLASS)));
 }
 
-/// A tab of `groups` groups of three large buttons, led by a block that declares `width` px (`None`: no width).
-fn led(width: Option<f32>, groups: usize, style: TabStyle) -> Ribbon {
-    let mut lead = Dom::create_div()
-        .with_ids_and_classes(azul_core::dom::IdOrClassVec::from_vec(vec![Class(s("test-lead"))]));
-    if let Some(width) = width {
-        lead = lead.with_css(&format!("width: {width}px;"));
-    }
-    let mut tab = RibbonTab::new(s("Home")).with_location(lead);
-    for i in 0..groups {
-        tab.add_group(group(&format!("Group {i}"), 3));
-    }
-    Ribbon::new(RibbonTabVec::from_vec(vec![tab])).with_tab_style(style).with_theme(UiTheme::Flat)
-}
-
-#[test]
-fn a_location_leads_the_groups_of_its_tab() {
-    let dom = led(Some(300.0), 2, TabStyle::Pills).dom_desktop();
-    let kids = child_with(&dom, CONTENT).children.as_ref();
-    assert!(has_class(&kids[0], RIBBON_LOCATION_CLASS), "the lead comes first");
-    assert!(has_class(&kids[0].children.as_ref()[0], "test-lead"), "the app's block inside");
-    assert_eq!(declared_width_px(&kids[0]), Some(300.0), "as wide as the block declares");
-    assert_eq!(kids.iter().filter(|k| has_class(k, GROUP)).count(), 2, "the groups follow it");
-    assert!(kids[1..].iter().all(|k| !has_class(k, RIBBON_LOCATION_CLASS)));
-}
-
-#[test]
-fn the_declared_width_is_the_last_unconditional_one_of_the_root() {
-    let node = Dom::create_div().with_css("width: 100px; width: 250px; :hover { width: 500px; }");
-    assert_eq!(declared_width_px(&node), Some(250.0));
-    assert_eq!(declared_width_px(&Dom::create_div().with_css("width: 50%;")), None, "only px count");
-    assert_eq!(declared_width_px(&Dom::create_div()), None);
-}
-
-#[test]
-fn a_lead_that_declares_no_width_is_360_px_wide() {
-    let dom = led(None, 1, TabStyle::Pills).dom_desktop();
-    let kids = child_with(&dom, CONTENT).children.as_ref();
-    assert_eq!(declared_width_px(&kids[0]), Some(360.0));
-}
-
-#[test]
-fn a_lead_takes_room_from_the_groups_of_a_desktop() {
-    let groups_beside = |lead: f32| {
-        let dom = led(Some(lead), 2, TabStyle::Pills).with_available_width(600.0).dom_desktop();
-        child_with(&dom, CONTENT).children.as_ref()[1..].to_vec()
-    };
-    assert_ne!(groups_beside(400.0), groups_beside(10.0), "beside a wide lead the groups give way");
-}
-
-#[test]
-fn a_phone_scrolls_a_lead_and_its_groups_where_they_are_wider_than_the_room() {
-    let wide = led(Some(400.0), 2, TabStyle::TouchPills).with_available_width(500.0).dom_desktop();
-    assert_eq!(fades_of(child_with(&wide, CONTENT)), 2, "the lead and the groups together are wider than 500 px");
-    let room = led(Some(100.0), 1, TabStyle::TouchPills).with_available_width(2000.0).dom_desktop();
-    assert_eq!(fades_of(child_with(&room, CONTENT)), 0, "and none where they fit");
-}
-
 #[test]
 fn a_tab_asks_for_no_location_and_no_icon_until_told() {
     let tab = RibbonTab::new(s("Home"));
@@ -487,42 +430,6 @@ fn the_ribbons_icon_pills_stand_lane_by_lane_and_nothing_scrolls() {
     assert_eq!(heard, 0);
 }
 
-/// The left padding the node declares last, in px.
-fn lead_of(bar: &Dom) -> Option<f32> {
-    declared(bar).iter().rev().find_map(|p| match p {
-        CssProperty::PaddingLeft(v) => v.get_property().map(|pad| pad.inner.number.get()),
-        _ => None,
-    })
-}
-
-/// The pills of a phone that stand in lanes start where the lanes put the first of them, whether the ribbon is the window's
-/// title bar or not. A touch row has no controls' room to clear: the title bar took the lead away and the pills lay from the edge,
-/// the first under the chevron and the second lane's under the camera (AzNotes on the Pixel 8, 2026-12-05).
-#[test]
-fn a_touch_row_in_the_title_bar_starts_where_its_lanes_put_the_first_pill() {
-    let first = crate::widgets::tabs::resolve_icon_pills(
-        TabLabels::Icons,
-        &["File", "Home", "Share", "View"],
-        &["folder", "home", "share", "view_sidebar"],
-        Some(&pixel_8_band()),
-        0.0,
-    )
-    .and_then(|pills| pills.positions)
-    .map(|positions| positions[0])
-    .expect("the pills stand lane by lane on a Pixel 8");
-    assert!(first > 12.0, "the first pill stands inside the lane, not at its edge: {first}");
-    let plain = iconic(TabLabels::Icons).with_active_tab(1).dom_desktop();
-    assert_eq!(lead_of(tab_bar_of(&plain)), Some(first));
-    // Whatever room the window's controls ask, a touch row's lead is its lane's.
-    for (left, right) in [(0.0, 0.0), (78.0, 0.0), (0.0, 100.0)] {
-        let titled = iconic(TabLabels::Icons)
-            .with_active_tab(1)
-            .with_tabs_in_titlebar(crate::widgets::titlebar::TabsInTitlebar::create(0.0, left, right))
-            .dom_desktop();
-        assert_eq!(lead_of(tab_bar_of(&titled)), Some(first), "controls' room {left} / {right}");
-    }
-}
-
 #[test]
 fn a_ribbon_tab_without_an_icon_keeps_the_strip_on_text() {
     let mut ribbon = iconic(TabLabels::Auto);
@@ -624,44 +531,5 @@ fn the_desktop_chromes_tab_bar_stays_shown_while_a_tab_is_under_the_pointer() {
                 "{style:?}, {name}: the tab bar is shown on a phone's viewport: {shown:?}"
             );
         }
-    }
-}
-
-#[test]
-fn a_location_that_is_taller_than_the_band_scrolls_down_inside_it_without_a_scrollbar() {
-    let alone = Ribbon::new(RibbonTabVec::from_vec(vec![RibbonTab::new(s("Home")).with_location(Dom::create_div())]))
-        .with_tab_style(TabStyle::TouchPills)
-        .with_theme(UiTheme::Flat);
-    for dom in [alone.dom_desktop(), led(Some(300.0), 1, TabStyle::TouchPills).dom_desktop()] {
-        let band = child_with(&dom, CONTENT);
-        let host = child_with(band, RIBBON_LOCATION_CLASS);
-        // `Dom::with_css` puts its rules in the scoped sheets of the node, not in its own style
-        let mut declared = declared(host);
-        for sheet in host.css.as_ref() {
-            let rules = crate::widgets::themes::theme_blocks::checks::live_style(sheet);
-            declared.extend(rules.into_iter().filter(|(_, when)| when.as_ref().is_empty()).map(|(property, _)| property));
-        }
-        let last = |want: &dyn Fn(&CssProperty) -> bool| declared.iter().rev().find(|p| want(p)).cloned();
-        assert!(
-            matches!(
-                last(&|p| matches!(p, CssProperty::OverflowY(_))),
-                Some(CssProperty::OverflowY(v)) if v.get_property() == Some(&LayoutOverflow::Auto)
-            ),
-            "overflow-y"
-        );
-        assert!(
-            matches!(
-                last(&|p| matches!(p, CssProperty::OverflowX(_))),
-                Some(CssProperty::OverflowX(v)) if v.get_property() == Some(&LayoutOverflow::Hidden)
-            ),
-            "overflow-x"
-        );
-        assert!(
-            matches!(
-                last(&|p| matches!(p, CssProperty::ScrollbarWidth(_))),
-                Some(CssProperty::ScrollbarWidth(v)) if v.get_property() == Some(&LayoutScrollbarWidth::None)
-            ),
-            "no scrollbar"
-        );
     }
 }

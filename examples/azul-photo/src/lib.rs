@@ -327,7 +327,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                 return canvas::push_effects(a, &mut info, e);
             }
             Ok((w, h, rgba)) => {
-                let doc = photo_document(w, h, rgba);
+                let doc = Document::from_rgba(w, h, rgba, &t("azphoto-background"));
                 a.open_document(doc, &name, &new_uuid(), &t("azphoto-history-open"));
             }
             Err(e) => a.status(e),
@@ -387,28 +387,10 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
 fn open_now(path: &Path) -> Result<(String, Document), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (w, h, rgba) = codec::decode(&bytes)?;
-    Ok((name_of(path), photo_document(w, h, rgba)))
-}
-
-/// The name of the document an image file opens as: the file's, "Untitled" for a path with no
-/// file name. Said in the language of the thread: `start` runs before a window exists.
-fn name_of(path: &Path) -> String {
-    path.file_stem()
-        .map_or_else(|| t("azphoto-untitled"), |s| s.to_string_lossy().into_owned())
-}
-
-/// A photo as a document: one layer of its pixels, named in the language of the thread.
-fn photo_document(w: u32, h: u32, rgba: Vec<u8>) -> Document {
-    Document::from_rgba(w, h, rgba, &t("azphoto-background"))
-}
-
-/// The document a start with nothing to open has: a white image named "Untitled" in the
-/// language of the thread (`start` runs before a window exists).
-fn untitled_document() -> (String, Document) {
-    (
-        t("azphoto-untitled"),
-        Document::with_background(1920, 1080, [255, 255, 255, 255]),
-    )
+    let name = path
+        .file_stem()
+        .map_or_else(|| t("azphoto-untitled"), |s| s.to_string_lossy().into_owned());
+    Ok((name, Document::from_rgba(w, h, rgba, &t("azphoto-background"))))
 }
 
 /// The window is up: the `--shot` timer, then the saved documents for the
@@ -455,12 +437,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise) - a new image's names too.
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
+    crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let data_root = {
         let mut k = kit_ref.clone();
         let root = k.downcast_ref::<kit::Kit>().map(|k| k.data_root.clone());
@@ -492,7 +474,12 @@ pub fn start() {
         None
     };
     let has_doc = opened.is_some();
-    let (name, doc) = opened.unwrap_or_else(untitled_document);
+    let (name, doc) = opened.unwrap_or_else(|| {
+        (
+            t("azphoto-untitled"),
+            Document::with_background(1920, 1080, [255, 255, 255, 255]),
+        )
+    });
     let mut s = PhotoState::new(doc, &name, &new_uuid());
     s.status = status;
     let screen = first_screen(args.screen, has_doc);

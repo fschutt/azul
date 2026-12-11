@@ -1,0 +1,111 @@
+{
+  "_source_hash": "9e0cb4285aa0c587",
+  "_source": "[css/layout] mount a horizontally scrollable strip of 40 cells and change its flex-direction from row to column via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
+  "name": "flex_direction_row_to_column_repaints_sound_scroll_strip_9e0cb428",
+  "description": "Mount a horizontally scrollable strip of 40 cells, change its flex-direction from row to column via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel, and no stale region is left.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "<div class=\"cell c0\"></div>",
+        "<div class=\"cell c1\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 100px; overflow-x: auto; overflow-y: hidden; background: #dddddd; }",
+        ".cell { width: 50px; height: 40px; flex-shrink: 0; }",
+        ".c0 { background: red; }",
+        ".c1 { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 40
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "flex-direction",
+      "value": "column"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "pixel_identity": true
+    }
+  ]
+}

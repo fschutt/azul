@@ -2,7 +2,7 @@
   "_source_hash": "92f37bdd66d73201",
   "_source": "[input/damage] mount a virtual-view list with 5000 virtual rows and deliver a diagonal wheel scroll to it, assert the repaint is SOUND and TIGHT against the snapshot taken before the event: every pixel that changed lies inside the reported damage rects, the damage-driven buffer matches the full-repaint oracle, and the repaint is a bounded patch rather than a whole-window redraw",
   "name": "wheel_diagonal_damage_sound_tight_virtual_view_list_92f37bdd",
-  "description": "Mount a virtual-view list with 5000 virtual rows, deliver a diagonal wheel scroll, and assert the repaint is sound and tight against the snapshot taken before the event: changed pixels lie inside the damage, the damage-driven buffer matches a full repaint, and the repaint is a bounded patch. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Mount a virtual-view list with 5000 virtual rows, deliver a diagonal wheel scroll, and assert the repaint is sound and tight against the snapshot taken before the event: changed pixels lie inside the damage, the damage-driven buffer matches a full repaint, and the repaint is a bounded patch.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -126,6 +126,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

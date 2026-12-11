@@ -5,7 +5,6 @@
 
 const KEYRING_APPLE_RS: &str = include_str!("apple.rs");
 const BIOMETRIC_APPLE_RS: &str = include_str!("../biometric/apple.rs");
-const KEYRING_MOD_RS: &str = include_str!("mod.rs");
 
 /// The body of the first fn declared by `decl`, from its opening brace to the matching closing one.
 fn body<'a>(source: &'a str, decl: &str) -> &'a str {
@@ -91,10 +90,10 @@ fn only_unlock_may_show_the_user_check_sheet() {
     let read = body(&code, "fn read_unprotected(");
     at(read, ".skip_authenticated_items(true)", "read_unprotected");
     not_at(read, "LAContext", "read_unprotected");
-    // The ops of `handle` run in the turn their caller holds: only the Unlock arm may show a sheet.
+    // The ops of `handle`: only the Unlock arm leaves the quiet switch off.
     let handle = body(&code, "pub(super) fn handle(");
-    at(handle, "KeyringRequest::Get { key } => get(", "handle");
-    at(handle, "KeyringRequest::Unlock { key, prompt } => unlock(", "handle");
+    at(handle, "KeyringRequest::Get { key } => in_turn(quiet, || get(", "handle");
+    at(handle, "KeyringRequest::Unlock { key, prompt } => in_turn(false, || unlock(", "handle");
     // A protected item answers `WouldPrompt` before any read when the interaction is not the user's.
     let unlock = body(&code, "fn unlock(");
     in_order(unlock, "interaction.user_check()", "LAContext::new()", "unlock");
@@ -179,17 +178,4 @@ fn the_biometric_sheet_is_built_the_way_the_model_says() {
     let unlock = body(&keyring, "fn unlock(");
     at(unlock, "prompt_reason_or_default(", "unlock");
     at(unlock, "setLocalizedCancelTitle", "unlock");
-}
-
-/// The turn at the keychain is a std mutex: it is not re-entrant. `answer_with` takes it once (`platform_turn`) and `handle` runs inside it. A
-/// second lock in `handle` made every keychain op of a macOS or iOS app wait for itself for ever: AzMeet's device key never loaded on the
-/// iOS Simulator.
-#[test]
-fn the_turn_at_the_keychain_is_taken_once_by_the_caller() {
-    let code = code_of(KEYRING_APPLE_RS);
-    assert_eq!(code.matches("in_turn(").count(), 0, "nothing in apple.rs takes the turn: its caller does");
-    not_at(body(&code, "pub(super) fn handle("), "TURN", "handle");
-    let module = code_of(KEYRING_MOD_RS);
-    at(body(&module, "fn platform_turn<T>(interaction: Interaction, op: impl FnOnce() -> T) -> T {"), "apple::in_turn(", "platform_turn");
-    assert_eq!(module.matches("apple::in_turn(").count(), 1, "one call site takes the turn");
 }

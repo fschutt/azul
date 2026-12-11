@@ -105,9 +105,9 @@ pub use head::{
 };
 pub use history::{HistoryPage, Pruned, HISTORY_PAGE_BYTES, HISTORY_PAGE_MAX};
 pub use log::{
-    record_preimage, sig_max, AppendLog, AppendRefusal, Appended, LogId, LogResumeRefusal,
-    LoggedRecord, ReadPage, Record, Seq, LOG_RECORD_V1, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_MAX,
-    RECORD_OVERHEAD,
+    record_preimage, AppendLog, AppendRefusal, Appended, LogId, LogResumeRefusal, LoggedRecord,
+    ReadPage, Record, Seq, LOG_RECORD_V1, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_MAX,
+    RECORD_OVERHEAD, SIG_MAX,
 };
 pub use lost_reply::{resolve_lost_cas, LostCas};
 pub use quota::{AccountLogQuota, CompactNotice, LOG_CAP};

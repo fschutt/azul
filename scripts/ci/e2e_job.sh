@@ -10,8 +10,6 @@ set -uxo pipefail
 # every scenario file after the first gets a FRESH process of the app (AZ_QA_FRESH_APP=0 turns it off): files that share one page see what the file before left behind
 export AZ_QA_FRESH_APP="${AZ_QA_FRESH_APP:-1}"
 platform="${1:?android or ios}"; app="${2:?an app name of the manifest, e.g. AzWidgets}"; files="${3:?the scenario file(s), space separated}"
-# the QA library the app links: `mobile-e2e`, or its iroh twin `mobile-e2e-iroh` for an app whose manifest entry says `e2e_lib = "mobile-e2e-iroh"` (AzMeet, AzCompanion)
-lib="${AZ_E2E_LIB:-mobile-e2e}"
 mkdir -p demo-out/libs demo-out/apps demo-out/results
 python3 scripts/demo_apps.py plan --e2e | tee demo-out/plan.txt
 case "$platform" in
@@ -29,10 +27,10 @@ case "$platform" in
     export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
     export JAVA_HOME="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}"
     rustup target add "$target"
-    features="$(python3 scripts/demo_apps.py features "$col" "$lib")"
-    echo "FEATURES $lib: $features"
-    bash scripts/demo_lib.sh android "$target" "$features" "demo-out/libs/demolib-$col-$lib" || { echo "LIB $lib FAILED"; exit 3; }
-    python3 scripts/demo_build.py android --target "$target" --apps "$app" --libs demo-out/libs --out demo-out/apps --results demo-out/results --variant "$lib" || echo "demo_build.py returned non-zero"
+    features="$(python3 scripts/demo_apps.py features "$col" mobile-e2e)"
+    echo "FEATURES mobile-e2e: $features"
+    bash scripts/demo_lib.sh android "$target" "$features" "demo-out/libs/demolib-$col-mobile-e2e" || { echo "LIB mobile-e2e FAILED"; exit 3; }
+    python3 scripts/demo_build.py android --target "$target" --apps "$app" --libs demo-out/libs --out demo-out/apps --results demo-out/results --variant mobile-e2e || echo "demo_build.py returned non-zero"
     ls -la demo-out/apps
     apk="$(ls demo-out/apps/$app-e2e-$col.apk 2>/dev/null | head -n 1)"
     [ -n "$apk" ] || { echo "no e2e APK of $app"; exit 3; }
@@ -40,10 +38,10 @@ case "$platform" in
   ios)
     target=aarch64-apple-ios-sim
     rustup target add "$target"
-    features="$(python3 scripts/ci/plan_lib_features.py demo-out/plan.txt libs_ios "$lib" ios-sim)" || exit 3
-    echo "FEATURES $lib: $features"
-    bash scripts/demo_lib.sh ios "$target" "$features" "demo-out/libs/demolib-ios-sim-$lib" || { echo "LIB $lib FAILED"; exit 3; }
-    python3 scripts/demo_build.py ios --target "$target" --apps "$app" --libs demo-out/libs --out demo-out/apps --results demo-out/results --variant "$lib" || echo "demo_build.py returned non-zero"
+    features="$(python3 scripts/ci/plan_lib_features.py demo-out/plan.txt libs_ios mobile-e2e ios-sim)" || exit 3
+    echo "FEATURES mobile-e2e: $features"
+    bash scripts/demo_lib.sh ios "$target" "$features" "demo-out/libs/demolib-ios-sim-mobile-e2e" || { echo "LIB mobile-e2e FAILED"; exit 3; }
+    python3 scripts/demo_build.py ios --target "$target" --apps "$app" --libs demo-out/libs --out demo-out/apps --results demo-out/results --variant mobile-e2e || echo "demo_build.py returned non-zero"
     ls -la demo-out/apps
     zip="$(ls demo-out/apps/$app-e2e-ios-sim*.zip 2>/dev/null | head -n 1)"
     [ -n "$zip" ] || { echo "no e2e Simulator app of $app"; exit 3; }

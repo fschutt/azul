@@ -159,19 +159,10 @@ pub enum OpName {
     Entitlement,
     /// `app:<name>/...`.
     App,
-    /// `group_kind`: sets the kind of a group. It sits next to `group_create`, which has no kind.
-    GroupKind,
-    /// `group_rename`: the new sealed name of a group.
-    GroupRename,
-    /// `group_state`: archives or restores a group, and sets the end day of a project.
-    GroupState,
-    /// `group_role`: the role of a member in a group and the day the membership ends. It sits next to
-    /// `group_member`, which adds and removes with the plain role.
-    GroupRole,
 }
 
 impl OpName {
-    /// The 20 ops of the table v0, in the order of the table.
+    /// Every op, in the order of the table.
     pub const ALL: [OpName; 20] = [
         OpName::Genesis,
         OpName::DeviceAdd,
@@ -193,15 +184,6 @@ impl OpName {
         OpName::Delegate,
         OpName::Entitlement,
         OpName::App,
-    ];
-
-    /// The four group ops that sit next to the table v0 (they change no old op): in the order of the
-    /// plan's list of the group ops.
-    pub const GROUPS_NEXT_TO_V0: [OpName; 4] = [
-        OpName::GroupKind,
-        OpName::GroupRename,
-        OpName::GroupState,
-        OpName::GroupRole,
     ];
 
     /// The word of the op on the wire (`app` for every app op).
@@ -227,15 +209,10 @@ impl OpName {
             OpName::Delegate => "delegate",
             OpName::Entitlement => "entitlement",
             OpName::App => "app",
-            OpName::GroupKind => "group_kind",
-            OpName::GroupRename => "group_rename",
-            OpName::GroupState => "group_state",
-            OpName::GroupRole => "group_role",
         }
     }
 
-    /// The op of a wire word: one of the 19 fixed words of the table v0 or the 4 words of the group ops
-    /// that sit next to it, exactly, or `app:<name>/<anything>` with a
+    /// The op of a wire word: one of the 19 fixed words exactly, or `app:<name>/<anything>` with a
     /// valid app name (which is `OpName::App`). Any other text is `UnknownOp`: there is no default op.
     ///
     /// Implements planning/architecture.md section 5.9 ("unknown wire op -> `Refusal::UnknownOp`").
@@ -255,7 +232,6 @@ impl OpName {
         }
         OpName::ALL
             .iter()
-            .chain(OpName::GROUPS_NEXT_TO_V0.iter())
             .copied()
             .find(|op| *op != OpName::App && op.as_str() == text)
             .ok_or(UnknownOp)
@@ -265,105 +241,6 @@ impl OpName {
 impl fmt::Display for OpName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-/// What a group is for (planning/architecture.md section 5.3 `reg_group.kind`). A group that no
-/// `group_kind` entry has named is a department: the v0 groups are departments, and the v0 rules hold
-/// for them.
-///
-/// Implements planning/architecture.md section 5.3 (`reg_group`) and section 5.9 (`group_kind`).
-///
-/// Caller: `Op::GroupKind`, `Groups::kind_of`, `admit.rs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GroupKind {
-    /// A working group: in a department or a team, or on the top level.
-    Team,
-    /// A department: on the top level or in a department.
-    Department,
-    /// A project: holds no group, may take guests, may end.
-    Project,
-    /// Every active member who is not a guest. One for an account, on the top level, with no group in
-    /// it.
-    Everyone,
-}
-
-impl GroupKind {
-    /// The word of the kind.
-    pub const fn word(self) -> &'static str {
-        match self {
-            GroupKind::Team => "team",
-            GroupKind::Department => "department",
-            GroupKind::Project => "project",
-            GroupKind::Everyone => "everyone",
-        }
-    }
-
-    /// Whether a group of this kind may sit directly in a group of kind `parent`. A project and the
-    /// everyone group hold no group, and nothing makes a group of kind everyone a child.
-    pub const fn fits_in(self, parent: GroupKind) -> bool {
-        match (parent, self) {
-            (GroupKind::Everyone | GroupKind::Project, _) | (_, GroupKind::Everyone) => false,
-            (GroupKind::Department, _) => true,
-            (GroupKind::Team, GroupKind::Department) => false,
-            (GroupKind::Team, _) => true,
-        }
-    }
-}
-
-/// Whether a group takes new members (planning/architecture.md section 5.3 `reg_group.state`).
-///
-/// Implements planning/architecture.md section 5.3 (`reg_group`) and section 5.9 (`group_state`).
-///
-/// Caller: `Op::GroupState`, `Groups::state_of`, `admit.rs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GroupState {
-    /// Takes members.
-    Active,
-    /// Takes no new member, keeps its keys, can be restored.
-    Archived,
-}
-
-impl GroupState {
-    /// The word of the state.
-    pub const fn word(self) -> &'static str {
-        match self {
-            GroupState::Active => "active",
-            GroupState::Archived => "archived",
-        }
-    }
-}
-
-/// The role of a member in one group (planning/architecture.md section 5.3
-/// `reg_group_member.role`). It is not the account role. The order is the order of power.
-///
-/// Implements planning/architecture.md section 5.3 (`reg_group_member`) and section 5.9
-/// (`group_role`).
-///
-/// Caller: `Op::GroupRole`, `Groups::role_in`, `admit.rs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GroupRole {
-    /// Is in the group.
-    Member,
-    /// Also adds and removes people and makes groups inside.
-    Admin,
-    /// Also names admins and owners, archives and deletes.
-    Owner,
-}
-
-impl GroupRole {
-    /// The word of the role.
-    pub const fn word(self) -> &'static str {
-        match self {
-            GroupRole::Member => "member",
-            GroupRole::Admin => "admin",
-            GroupRole::Owner => "owner",
-        }
-    }
-
-    /// Whether the role acts on the group and every group below it.
-    pub const fn administers(self) -> bool {
-        !matches!(self, GroupRole::Member)
     }
 }
 
@@ -633,41 +510,6 @@ pub enum Op {
         /// The app's own bytes.
         body: Vec<u8>,
     },
-    /// `group_kind`: team, department, project or everyone. A group that has no such entry is a
-    /// department.
-    GroupKind {
-        /// The group.
-        group: GroupId,
-        /// The kind.
-        kind: GroupKind,
-    },
-    /// `group_rename`: the new name is the entry's `sealed` field.
-    GroupRename {
-        /// The group.
-        group: GroupId,
-    },
-    /// `group_state`: archives or restores a group. `ends` is the last day of a project: the leader's
-    /// stamp from which the project is over; `None` for no end.
-    GroupState {
-        /// The group.
-        group: GroupId,
-        /// The new state.
-        state: GroupState,
-        /// The end of a project; only for a group of kind project.
-        ends: Option<Stamp>,
-    },
-    /// `group_role`: the role of a member of the group, and the stamp from which the membership is over
-    /// (`None`: no end).
-    GroupRole {
-        /// The group.
-        group: GroupId,
-        /// The member, who is a direct member of the group.
-        member: MemberId,
-        /// The role in this group.
-        role: GroupRole,
-        /// The end of the membership.
-        ends: Option<Stamp>,
-    },
 }
 
 impl Op {
@@ -698,10 +540,6 @@ impl Op {
             Op::Delegate { .. } => OpName::Delegate,
             Op::Entitlement { .. } => OpName::Entitlement,
             Op::App { .. } => OpName::App,
-            Op::GroupKind { .. } => OpName::GroupKind,
-            Op::GroupRename { .. } => OpName::GroupRename,
-            Op::GroupState { .. } => OpName::GroupState,
-            Op::GroupRole { .. } => OpName::GroupRole,
         }
     }
 }

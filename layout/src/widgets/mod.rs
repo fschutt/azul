@@ -509,11 +509,6 @@ pub mod wizard_layout;
 /// wizard pages, the path input, the shortcut recorder, the settings rows,
 /// the standard dialogs); see `dialog_kit.rs`.
 pub mod dialog_kit;
-/// The keys of a shortcut hint drawn as icons of the icon font; see `key_hint.rs`.
-pub mod key_hint;
-#[cfg(test)]
-#[path = "key_hint_test.rs"]
-mod key_hint_test;
 /// Path input widget.
 ///
 /// A path field with a "Browse..." button that opens the folder (or file)
@@ -713,11 +708,6 @@ pub mod code_view;
 pub(crate) fn all_widget_doms_for_lint() -> Vec<(&'static str, azul_core::dom::Dom)> {
     label_convention::every_widget_dom()
 }
-
-/// The text the widgets write is drawn by the faces azul bundles (no wait for the scan of the machine's fonts): see the file.
-#[cfg(test)]
-#[path = "bundled_glyphs_test.rs"]
-mod bundled_glyphs_test;
 
 /// Reading a rendered node's inline style apart from the theme's contribution.
 ///
@@ -2108,13 +2098,6 @@ mod label_convention {
             "money_input (empty, en)",
             super::money_input::fixtures::empty_dollars().dom(),
         ));
-        // The key hint: the words of a shortcut hint as paragraphs and one icon for each key
-        // symbol (control, command, an arrow), and a hint with no key symbol (one paragraph).
-        all.push((
-            "key_hint",
-            super::key_hint::key_hint_dom("\u{2303}T new tab \u{b7} \u{2318}W close \u{2191}\u{2193}"),
-        ));
-        all.push(("key_hint (words only)", super::key_hint::key_hint_dom("Ctrl+T new tab")));
         // The gauge: a CPU dial at 73% (the warning band), and as a bar.
         all.push(("gauge", super::gauge::fixtures::sample().dom()));
         all.push(("gauge (linear)", super::gauge::fixtures::linear().dom()));
@@ -3227,10 +3210,6 @@ pub(crate) mod theme_contrast {
         // The toolbar: application chrome (its labels on the bar's strip).
         "toolbar",
         "toolbar (overflow)",
-        // The key hint: the words and key icons of a shortcut, in the ink of the row it sits in
-        // (a menu entry, a tooltip, the toolbar).
-        "key_hint",
-        "key_hint (words only)",
         // The icon grid: a file manager's / photo library's surface.
         "icon_grid",
         // The terminal view: a developer window's surface (its rows are

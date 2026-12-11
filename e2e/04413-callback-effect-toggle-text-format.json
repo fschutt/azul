@@ -1,0 +1,74 @@
+{
+  "_source_hash": "fb4bc30ba297fb10",
+  "_source": "[callback/effect] call CallbackInfo::toggle_text_format from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "toggle_text_format_refreshes_frame_contenteditable_fb4bc30b",
+  "description": "Call CallbackInfo::toggle_text_format (underline) on a selected range in a contenteditable after a click, and assert the next frame has damage and different pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">Hello formatted world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 60px; font-family: \"Azul Mock Mono\"; font-size: 20px; color: black; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "select_all_text",
+      "target": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "toggle_text_format",
+      "host": "#editor",
+      "format": "underline"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

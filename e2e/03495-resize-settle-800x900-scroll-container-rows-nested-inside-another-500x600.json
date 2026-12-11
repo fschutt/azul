@@ -1,0 +1,121 @@
+{
+  "_source_hash": "9c9bc633c72c1886",
+  "_source": "[resize/settle] window starts at 800x900 with a scroll container of 40 rows nested inside another scroll container of 40 rows and is resized to 500x600 (shrink both axes), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_shrink_settles_nested_scroll_containers_9c9bc633",
+  "description": "Window starts at 800x900 with a 40-row scroll container nested in another 40-row scroll container, is resized to 500x600; the resize costs at least one layout pass and one DOM regeneration, the window is at zero damage within 6 frames, stays at zero damage 3 frames later, and never trips the invalidation depth cap.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 900,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div class=\"orow\" id=\"o0\">Outer 0</div>",
+        "  <div class=\"orow\" id=\"o1\">Outer 1</div>",
+        "  <div class=\"orow\" id=\"o2\">Outer 2</div>",
+        "  <div class=\"orow\" id=\"o3\">Outer 3</div>",
+        "  <div class=\"orow\" id=\"o4\">Outer 4</div>",
+        "  <div class=\"orow\" id=\"o5\">Outer 5</div>",
+        "  <div class=\"orow\" id=\"o6\">Outer 6</div>",
+        "  <div class=\"orow\" id=\"o7\">Outer 7</div>",
+        "  <div class=\"orow\" id=\"o8\">Outer 8</div>",
+        "  <div class=\"orow\" id=\"o9\">Outer 9</div>",
+        "  <div id=\"inner\">",
+        "    <div class=\"irow\">Inner 0</div>",
+        "    <div class=\"irow\">Inner 1</div>",
+        "    <div class=\"irow\">Inner 2</div>",
+        "    <div class=\"irow\">Inner 3</div>",
+        "    <div class=\"irow\">Inner 4</div>",
+        "    <div class=\"irow\">Inner 5</div>",
+        "    <div class=\"irow\">Inner 6</div>",
+        "    <div class=\"irow\">Inner 7</div>",
+        "    <div class=\"irow\">Inner 8</div>",
+        "    <div class=\"irow\">Inner 9</div>",
+        "    <div class=\"irow\">Inner 10</div>",
+        "    <div class=\"irow\">Inner 11</div>",
+        "    <div class=\"irow\">Inner 12</div>",
+        "    <div class=\"irow\">Inner 13</div>",
+        "    <div class=\"irow\">Inner 14</div>",
+        "    <div class=\"irow\">Inner 15</div>",
+        "    <div class=\"irow\">Inner 16</div>",
+        "    <div class=\"irow\">Inner 17</div>",
+        "    <div class=\"irow\">Inner 18</div>",
+        "    <div class=\"irow\">Inner 19</div>",
+        "    <div class=\"irow\">Inner 20</div>",
+        "    <div class=\"irow\">Inner 21</div>",
+        "    <div class=\"irow\">Inner 22</div>",
+        "    <div class=\"irow\">Inner 23</div>",
+        "    <div class=\"irow\">Inner 24</div>",
+        "    <div class=\"irow\">Inner 25</div>",
+        "    <div class=\"irow\">Inner 26</div>",
+        "    <div class=\"irow\">Inner 27</div>",
+        "    <div class=\"irow\">Inner 28</div>",
+        "    <div class=\"irow\">Inner 29</div>",
+        "    <div class=\"irow\">Inner 30</div>",
+        "    <div class=\"irow\">Inner 31</div>",
+        "    <div class=\"irow\">Inner 32</div>",
+        "    <div class=\"irow\">Inner 33</div>",
+        "    <div class=\"irow\">Inner 34</div>",
+        "    <div class=\"irow\">Inner 35</div>",
+        "    <div class=\"irow\">Inner 36</div>",
+        "    <div class=\"irow\">Inner 37</div>",
+        "    <div class=\"irow\">Inner 38</div>",
+        "    <div class=\"irow\">Inner 39</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#outer { width: 100%; height: 100%; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#inner { width: 400px; height: 300px; overflow: auto; background: #dde; }",
+        ".orow { height: 24px; background: #eee; }",
+        ".irow { height: 24px; background: #cde; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 0
+    }
+  ]
+}

@@ -1,0 +1,218 @@
+{
+  "_source_hash": "67ec675c7c4f5b30",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then start a smooth scroll_into_view towards an off-screen node, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_no_dead_node_keys_tab_switch_smooth_scroll_into_view_67ec675c",
+  "description": "Switch a tab so a whole subtree is replaced, re-run the interaction (focus, hover, scroll, click) against the replacement subtree, then start a smooth scroll_into_view toward an off-screen node, and assert manager invariants (no key points at a dead node) at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab_a\">A</div><div class=\"tab\" id=\"tab_b\">B</div></div>",
+        "  <div id=\"panel_a\">",
+        "    <div id=\"field_a\" contenteditable=\"true\" tabindex=\"0\">alpha</div>",
+        "    <div id=\"list_a\">",
+        "      <div class=\"item\" id=\"item_a_0\">a0</div>",
+        "      <div class=\"item\" id=\"item_a_1\">a1</div>",
+        "      <div class=\"item\" id=\"item_a_2\">a2</div>",
+        "      <div class=\"item\" id=\"item_a_3\">a3</div>",
+        "      <div class=\"item\" id=\"item_a_4\">a4</div>",
+        "      <div class=\"item\" id=\"item_a_5\">a5</div>",
+        "      <div class=\"item\" id=\"item_a_6\">a6</div>",
+        "      <div class=\"item\" id=\"item_a_7\">a7</div>",
+        "      <div class=\"item\" id=\"item_a_8\">a8</div>",
+        "      <div class=\"item\" id=\"item_a_9\">a9</div>",
+        "      <div class=\"item\" id=\"item_a_10\">a10</div>",
+        "      <div class=\"item\" id=\"item_a_11\">a11</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        ".tab { width: 60px; height: 30px; background: silver; }",
+        "#field_a { width: 300px; height: 30px; background: yellow; }",
+        "#list_a { width: 300px; height: 150px; overflow: auto; background: lightblue; }",
+        ".item { width: 280px; height: 40px; background: green; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field_a"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#list_a"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list_a",
+      "delta_x": 0,
+      "delta_y": 80
+    },
+    {
+      "op": "click",
+      "selector": "#item_a_2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab_a\">A</div><div class=\"tab\" id=\"tab_b\">B</div></div>",
+        "  <div id=\"panel_b\">",
+        "    <div id=\"field_b\" contenteditable=\"true\" tabindex=\"0\">beta</div>",
+        "    <div id=\"list_b\">",
+        "      <div class=\"item\" id=\"item_b_0\">b0</div>",
+        "      <div class=\"item\" id=\"item_b_1\">b1</div>",
+        "      <div class=\"item\" id=\"item_b_2\">b2</div>",
+        "      <div class=\"item\" id=\"item_b_3\">b3</div>",
+        "      <div class=\"item\" id=\"item_b_4\">b4</div>",
+        "      <div class=\"item\" id=\"item_b_5\">b5</div>",
+        "      <div class=\"item\" id=\"item_b_6\">b6</div>",
+        "      <div class=\"item\" id=\"item_b_7\">b7</div>",
+        "      <div class=\"item\" id=\"item_b_8\">b8</div>",
+        "      <div class=\"item\" id=\"item_b_9\">b9</div>",
+        "      <div class=\"item\" id=\"item_b_10\">b10</div>",
+        "      <div class=\"item\" id=\"item_b_11\">b11</div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        ".tab { width: 60px; height: 30px; background: silver; }",
+        "#field_b { width: 300px; height: 30px; background: orange; }",
+        "#list_b { width: 300px; height: 150px; overflow: auto; background: pink; }",
+        ".item { width: 280px; height: 40px; background: purple; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#list_a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#list_b"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field_b"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#list_b"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#list_b",
+      "delta_x": 0,
+      "delta_y": 40
+    },
+    {
+      "op": "click",
+      "selector": "#item_b_1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list_b",
+      "y": 40
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#item_b_11",
+      "block": "end",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list_b",
+      "y": 330,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "cross": [
+        "X1",
+        "X2",
+        "X3",
+        "X5",
+        "X6",
+        "X9",
+        "X10"
+      ]
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

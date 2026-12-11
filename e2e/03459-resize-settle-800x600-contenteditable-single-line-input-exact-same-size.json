@@ -1,0 +1,83 @@
+{
+  "_source_hash": "1fed602b9ce8faaf",
+  "_source": "[resize/settle] window starts at 800x600 with a contenteditable single-line input and is resized to 800x600 (resize to the exact same size), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_same_size_settles_contenteditable_input_1fed602b",
+  "description": "Window starts at 800x600 with a contenteditable single-line input and is resized to the exact same 800x600; the resize costs at least one layout pass and one DOM regeneration, the window is back to zero paint damage within 6 frames, still reports zero damage 3 frames later, and never trips the event recursion depth cap.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"input\" contenteditable=\"true\">hello</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 800px; height: 600px; background: white; }",
+        "#input { width: 300px; height: 24px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before",
+      "max_frames": 6
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "allow_depth_cap": false
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "_source_hash": "987e9069c4adf5bd",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "scroll_into_view_then_wheel_reaches_fixpoint_overflow_list_987e9069",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then wheel-scroll the container so momentum keeps it moving, and assert scroll_started then scroll_animating were entered in order and everything settled.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<div class=\"item\" id=\"i0\">0</div>",
+        "<div class=\"item\" id=\"i1\">1</div>",
+        "<div class=\"item\" id=\"i2\">2</div>",
+        "<div class=\"item\" id=\"i3\">3</div>",
+        "<div class=\"item\" id=\"i4\">4</div>",
+        "<div class=\"item\" id=\"i5\">5</div>",
+        "<div class=\"item\" id=\"i6\">6</div>",
+        "<div class=\"item\" id=\"i7\">7</div>",
+        "<div class=\"item\" id=\"i8\">8</div>",
+        "<div class=\"item\" id=\"i9\">9</div>",
+        "<div class=\"item\" id=\"i10\">10</div>",
+        "<div class=\"item\" id=\"i11\">11</div>",
+        "<div class=\"item\" id=\"i12\">12</div>",
+        "<div class=\"item\" id=\"i13\">13</div>",
+        "<div class=\"item\" id=\"i14\">14</div>",
+        "<div class=\"item\" id=\"i15\">15</div>",
+        "<div class=\"item\" id=\"i16\">16</div>",
+        "<div class=\"item\" id=\"i17\">17</div>",
+        "<div class=\"item\" id=\"target\">target</div>",
+        "<div class=\"item\" id=\"i19\">19</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        ".item { width: 280px; height: 50px; background: lightblue; border-bottom: 1px solid black; flex-shrink: 0; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ]
+}

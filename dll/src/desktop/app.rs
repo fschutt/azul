@@ -4,7 +4,7 @@
 //! the top-level application state, font discovery, and the transition into
 //! the platform event loop (`shell2::run`).
 
-use alloc::sync::{Arc, Weak};
+use alloc::sync::Arc;
 
 use azul_core::{refany::RefAny, resources::AppConfig, window::MonitorVec};
 use azul_layout::window_state::{WindowCreateOptions, WindowCreateOptionsVec};
@@ -71,13 +71,10 @@ fn persist_font_cache(
     key: &crate::desktop::font_cache_guard::Key,
     loaded_faces: Option<usize>,
 ) -> (crate::desktop::font_cache_guard::Persisted, usize) {
-    // The ids first, then the path of each: `list` clones the pattern of every face, the ranges of its coverage too (1943 faces
-    // with the Noto fonts: 35 ms of a core at every start, while the first layout runs), for a path each.
-    let mut ids = Vec::new();
-    registry.cache.for_each_pattern(|_, id| ids.push(*id));
-    let disk_paths: Vec<String> = ids
-        .iter()
-        .filter_map(|id| registry.get_disk_font_path(id).map(|font| font.path))
+    let disk_paths: Vec<String> = registry
+        .list()
+        .into_iter()
+        .filter_map(|(_, id)| registry.get_disk_font_path(&id).map(|font| font.path))
         .collect();
     let faces = disk_paths.len();
     let persisted = crate::desktop::font_cache_guard::persist(
@@ -98,7 +95,7 @@ fn persist_font_cache(
 /// matching `loaded_faces`.
 #[cfg(all(not(miri), not(feature = "web")))]
 fn spawn_font_cache_persist(
-    registry: Weak<FcFontRegistry>,
+    registry: Arc<FcFontRegistry>,
     startup: Arc<StartupTimeline>,
     manifest: std::path::PathBuf,
     key: crate::desktop::font_cache_guard::Key,
@@ -113,42 +110,29 @@ fn spawn_font_cache_persist(
             // 5s and prints a warning on timeout, and we neither want the
             // warning nor a 5s ceiling on a cold machine.
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
-            loop {
-                // A `Weak` handle: an `App` that is dropped before the scan
-                // finishes must release its registry and this thread with it.
-                // A strong handle kept the registry (and this thread's path and
-                // key) alive for up to a minute after the App was gone, which
-                // the conformance leak check counted as 48 bytes per App.
-                let Some(registry) = registry.upgrade() else {
-                    return;
-                };
-                if registry.is_build_complete() {
-                    let started = std::time::Instant::now();
-                    let (persisted, faces) =
-                        persist_font_cache(&registry, &manifest, &key, loaded_faces);
-                    startup.mark_with("fonts:cache_written", || {
-                        format!("{persisted:?}, {faces} disk faces, {:.1} ms", started.elapsed().as_secs_f64() * 1000.0)
-                    });
-                    debug_server::log(
-                        debug_server::LogLevel::Info,
-                        debug_server::LogCategory::Resources,
-                        match persisted {
-                            crate::desktop::font_cache_guard::Persisted::Written => "Persisted font metadata to disk cache",
-                            crate::desktop::font_cache_guard::Persisted::Failed => {
-                                "Failed to persist font metadata to disk cache"
-                            }
-                            _ => "Font cache left as it was",
-                        },
-                        None,
-                    );
-                    return;
-                }
-                drop(registry);
+            while !registry.is_build_complete() {
                 if std::time::Instant::now() >= deadline {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            let started = std::time::Instant::now();
+            let (persisted, faces) = persist_font_cache(&registry, &manifest, &key, loaded_faces);
+            startup.mark_with("fonts:cache_written", || {
+                format!("{persisted:?}, {faces} disk faces, {:.1} ms", started.elapsed().as_secs_f64() * 1000.0)
+            });
+            debug_server::log(
+                debug_server::LogLevel::Info,
+                debug_server::LogCategory::Resources,
+                match persisted {
+                    crate::desktop::font_cache_guard::Persisted::Written => "Persisted font metadata to disk cache",
+                    crate::desktop::font_cache_guard::Persisted::Failed => {
+                        "Failed to persist font metadata to disk cache"
+                    }
+                    _ => "Font cache left as it was",
+                },
+                None,
+            );
         });
 
     // A machine that cannot spawn one more thread is not a reason to fail
@@ -180,7 +164,7 @@ fn font_cache_path_override() -> Option<std::path::PathBuf> {
 /// `AZ_STARTUP=1`: polls every 1 ms (up to 60 s) to record `font_dirs_scanned` and `font_scan_complete` on the startup timeline.
 #[cfg(all(not(miri), not(feature = "web")))]
 fn spawn_font_scan_watch(
-    registry: Weak<FcFontRegistry>,
+    registry: Arc<FcFontRegistry>,
     startup: Arc<StartupTimeline>,
     cache_loaded: bool,
 ) {
@@ -195,9 +179,6 @@ fn spawn_font_scan_watch(
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             let mut scan_marked = false;
             loop {
-                let Some(registry) = registry.upgrade() else {
-                    return;
-                };
                 if !scan_marked && registry.is_scan_complete() {
                     scan_marked = true;
                     startup.mark_once("font_dirs_scanned");
@@ -211,7 +192,6 @@ fn spawn_font_scan_watch(
                     });
                     return;
                 }
-                drop(registry);
                 if std::time::Instant::now() >= deadline {
                     return;
                 }
@@ -333,9 +313,7 @@ impl App {
 
         // Read process environment once and propagate via AppShared; lower crates do not read env vars.
         let env = crate::env::ProcessEnv::new();
-        // The windows of this app are screens: they draw a variable face at the steps of its optical
-        // sizes, not at every size (`AZ_OPTICAL_SIZE_STEPS=0` turns that off).
-        let settings = AppSettings::from_lookup(&env).for_screens(&env);
+        let settings = AppSettings::from_lookup(&env);
         // Per-App startup timeline (disabled unless AZ_STARTUP is enabled); starts from env read timing.
         let startup = Arc::new(
             StartupTimeline::for_process(settings.shell.startup_timeline, began, entered_wall)
@@ -367,11 +345,8 @@ impl App {
         settings.layout.e2e.install();
         settings.layout.services.install();
         // `AZ_DEBUG=<port>` names the port of the debug server where the app's own config names
-        // none or asks for any free one (`RemoteControlConfig::debug_port` of 0): a developer's override.
-        if matches!(
-            app_config.remote_control.debug_port,
-            azul_css::OptionU16::None | azul_css::OptionU16::Some(0)
-        ) {
+        // none (`RemoteControlConfig::debug_port`).
+        if app_config.remote_control.debug_port.is_none() {
             if let Some(port) = settings.layout.e2e.debug_port {
                 app_config.remote_control.debug_port = azul_css::OptionU16::Some(port);
             }
@@ -467,16 +442,11 @@ impl App {
         // Register embedded Material Icons if the feature is enabled. The
         // font bytes are embedded in the dll (downstream of codegen), not
         // in azul-layout, so we pass them in.
-        // The marks split the step: `app_create:icon_font_decompressed` (the brotli of 156 KB to a TTF of 357 KB),
-        // then the parse of the font and the registration of its 2234 icons (`icons_font_parse` and `icons_register` in
-        // `AZ_PROFILE=cpu`), `app_create:icons_registered` after them.
         if let Some(font_bytes) = crate::desktop::material_icons::get_material_icons_font_bytes() {
-            startup.mark("app_create:icon_font_decompressed");
             azul_layout::icon::register_embedded_material_icons(
                 &mut app_config.icon_provider,
                 font_bytes,
             );
-            startup.mark("app_create:icons_registered");
         }
 
         // Best-effort load of user icon remap rules (`~/.azul/icons/remap.json`) unless AZ_RICING=off.
@@ -756,12 +726,6 @@ impl App {
         self.ptr.undo_manager.services().clipboard.install(Some(
             crate::desktop::shell2::common::clipboard::read_clipboard_for_callbacks,
         ));
-        // How much text that read (and a paste) takes of the clipboard: `AZ_MAX_CLIPBOARD_TEXT`, 16 MiB by default.
-        self.ptr
-            .undo_manager
-            .services()
-            .clipboard
-            .set_max_text(settings.shell.max_clipboard_text);
         startup.mark("app_run:services_ready");
 
         // Use shell2 for the actual run loop
@@ -910,11 +874,7 @@ impl AppInternal {
             // azul writes the manifest and its key file together (the persist thread below); the registry's own
             // write at the end of every scan, a hit's included, would leave a manifest the key file does not describe.
             registry.set_persist_on_complete(false);
-            // TODO(rust-fontconfig#35 and the scan pull requests of 2026-12-02): do NOT limit the builders to one thread on a phone: a
-            // cold scan with one builder takes 2.5 times as long as with three (Linux 1.1 s against 0.43 s, 1943 faces) and uses the
-            // same processor time, the builders mostly wait for the disk. Run them at a lower priority instead
-            // (`registry.set_builder_low_priority(true)`, the scheduler then gives the processor to the first frame first); see the
-            // ledger E73b of the engine for the measurements. Not called before the release that has it.
+            // TODO(rust-fontconfig#35): limit builder threads to 1 on Android/iOS to avoid starving first-frame layout.
             let cache_key = crate::desktop::font_cache_guard::Key::current(
                 rust_fontconfig::disk_cache::FontManifest::CURRENT_VERSION,
                 registry.scan_dirs(),
@@ -957,12 +917,12 @@ impl AppInternal {
             // Spawn Scout + Builder threads (returns immediately)
             registry.spawn_scout_and_builders();
             startup.mark("fonts:scan_threads_spawned");
-            spawn_font_scan_watch(Arc::downgrade(&registry), Arc::clone(&startup), had_cache.is_some());
+            spawn_font_scan_watch(Arc::clone(&registry), Arc::clone(&startup), had_cache.is_some());
 
             // Persist the completed scan (~190 ms cold on macOS) for fast next-launch loading; unchanged hits skip writing.
             if let Some(path) = manifest_path {
                 spawn_font_cache_persist(
-                    Arc::downgrade(&registry),
+                    Arc::clone(&registry),
                     Arc::clone(&startup),
                     path,
                     cache_key,
@@ -1086,64 +1046,6 @@ pub(crate) fn discover_system_style(
     env: &crate::desktop::platform_settings::PlatformEnv,
 ) -> azul_css::system::SystemStyle {
     discover_system_style_timed(known_languages, env, &StartupTimeline::disabled())
-}
-
-/// The language the platform reports now, before an app exists, with no known languages to
-/// resolve it against: what `AppConfig::create` puts in `system_style.language`, so the words an
-/// app says in `start()` (the title of a blank document) are in the language of the system.
-/// `App::create` discovers the whole style later, from the same source, and replaces it.
-///
-/// Android has no window or activity to ask here: its Java shell puts the phone's first language in
-/// the environment before the library loads (`AZ_SYSTEM_LANGUAGE`). iOS reads
-/// `NSLocale.preferredLanguages`, which needs no window. `None` where the platform tells nothing
-/// (a Java-less Android app, a phone that lists no language): the first window tells it then.
-pub(crate) fn system_language_at_start(
-    env: &dyn azul_css::env::EnvSource,
-) -> Option<azul_css::system::SystemLanguage> {
-    #[cfg(miri)]
-    {
-        let _ = env;
-        None
-    }
-    #[cfg(all(not(miri), target_os = "macos"))]
-    {
-        let _ = env;
-        crate::desktop::shell2::macos::system_style::probe_language(&[])
-    }
-    #[cfg(all(not(miri), target_os = "windows"))]
-    {
-        let _ = env;
-        crate::desktop::shell2::windows::system_style::reported_language(&[])
-    }
-    #[cfg(all(not(miri), target_os = "linux"))]
-    {
-        Some(crate::desktop::shell2::linux::system_style::language_at_start(
-            &crate::desktop::platform_settings::PlatformEnv::from_lookup(env),
-        ))
-    }
-    #[cfg(all(not(miri), target_os = "android"))]
-    {
-        crate::env::language_from_shell(env)
-    }
-    #[cfg(all(not(miri), target_os = "ios"))]
-    {
-        let _ = env;
-        crate::desktop::shell2::ios::locale::language_at_start()
-    }
-    #[cfg(all(
-        not(miri),
-        not(any(
-            target_os = "macos",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android",
-            target_os = "ios"
-        ))
-    ))]
-    {
-        let _ = env;
-        None
-    }
 }
 
 /// [`discover_system_style`] for the discovery of the app's start, which marks its steps on the

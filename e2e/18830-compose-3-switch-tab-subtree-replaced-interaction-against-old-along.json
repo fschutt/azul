@@ -1,0 +1,269 @@
+{
+  "_source_hash": "f5fff4f720875a94",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, then drag the scrollbar thumb, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_incremental_repaint_tab_switch_scrollbar_drag_f5fff4f7",
+  "description": "Scroll a pane, replace the whole tab subtree with a new scroller, repeat the wheel scroll on the replacement, then drag its scrollbar thumb, asserting each repaint is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\"><div class=\"tab\" id=\"tab-a\"></div><div class=\"tab\" id=\"tab-b\"></div></div>",
+        "  <div id=\"host\">",
+        "    <div class=\"pane\" id=\"paneA\"><div class=\"tall\" id=\"tallA\"></div></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; width: 400px; height: 40px; background: gray; }",
+        ".tab { width: 60px; height: 40px; background: navy; }",
+        "#host { width: 400px; height: 150px; }",
+        ".pane { width: 200px; height: 150px; overflow: auto; background: white; }",
+        ".tall { width: 180px; height: 600px; background: linear-gradient(red, blue); flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#paneA"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#paneA",
+      "y": 120
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s1",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#paneA"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#host",
+      "node_type": "div",
+      "classes": [
+        "pane"
+      ],
+      "id": "paneB"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#paneB",
+      "node_type": "div",
+      "classes": [
+        "tall"
+      ],
+      "id": "tallB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#paneA"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#paneB"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s2",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s3"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#paneB",
+      "y": 120
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s3",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s4"
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 60
+    },
+    {
+      "op": "mouse_down",
+      "x": 194,
+      "y": 60,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 194,
+      "y": 140
+    },
+    {
+      "op": "mouse_up",
+      "x": 194,
+      "y": 140,
+      "button": "left"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "s4",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

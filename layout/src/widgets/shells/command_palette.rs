@@ -78,13 +78,6 @@ pub const ROW_LABEL_CLASS: &str = "__azul-native-command-palette-row-label";
 pub const ROW_SHORTCUT_CLASS: &str = "__azul-native-command-palette-row-shortcut";
 /// The "no matching commands" line.
 pub const EMPTY_CLASS: &str = "__azul-native-command-palette-empty";
-/// The line under a list that holds more matches than it shows.
-pub const MORE_CLASS: &str = "__azul-native-command-palette-more";
-
-/// The most rows the list builds. The rows of a list are laid out on every rebuild (every key typed in the field): the
-/// outline of a big source file has thousands, and half a second a key is too long. The rest is reached by typing: the
-/// query narrows the list, and a line under it says how many matches it does not show.
-pub const MAX_ROWS: usize = 100;
 
 /// Callback invoked when a command is run: its index in the table.
 ///
@@ -674,14 +667,10 @@ fn row(
             .with_css_props(part(GROW_LABEL_BASE, &look.palette_row_label)),
     ];
     if !command.shortcut.as_str().is_empty() {
-        // The keys of the shortcut: a key symbol that has an icon is an icon (a text that holds
-        // one makes the layout wait for the system's fonts).
         children.push(
-            crate::widgets::key_hint::node(
-                command.shortcut.as_str(),
-                part(LABEL_BASE, &look.palette_row_shortcut),
-            )
-            .with_class(AzString::from_const_str(ROW_SHORTCUT_CLASS)),
+            text(command.shortcut.clone())
+                .with_class(AzString::from_const_str(ROW_SHORTCUT_CLASS))
+                .with_css_props(part(LABEL_BASE, &look.palette_row_shortcut)),
         );
     }
     let row_ref = RefAny::new(RowRef {
@@ -724,9 +713,7 @@ pub(crate) fn build(palette: ShellCommandPalette, look: &ShellLook) -> Dom {
     if !palette.is_open {
         return Dom::create_div().with_class(AzString::from_const_str(CLOSED_CLASS));
     }
-    let mut matching = palette.matching();
-    let hidden = matching.len().saturating_sub(MAX_ROWS);
-    matching.truncate(MAX_ROWS);
+    let matching = palette.matching();
     let ShellCommandPalette {
         commands,
         query,
@@ -769,14 +756,6 @@ pub(crate) fn build(palette: ShellCommandPalette, look: &ShellLook) -> Dom {
             row(&commands[*command_index], *command_index, row_index, &shared, look)
         })
         .collect();
-    let mut rows = rows;
-    if hidden > 0 {
-        rows.push(
-            text(AzString::from(alloc::format!("{hidden} more matches: type to narrow the list")))
-                .with_class(AzString::from_const_str(MORE_CLASS))
-                .with_css_props(part(LABEL_BASE, &look.palette_empty)),
-        );
-    }
     let list = if rows.is_empty() {
         Dom::create_div()
             .with_class(AzString::from_const_str(LIST_CLASS))
@@ -912,38 +891,6 @@ mod command_palette_tests {
     }
 
     #[test]
-    fn a_list_builds_at_most_max_rows_and_says_how_many_matches_it_leaves_out() {
-        let many: Vec<ShellPaletteCommand> =
-            (0..MAX_ROWS + 37).map(|i| ShellPaletteCommand::create(AzString::from(alloc::format!("Item {i}")))).collect();
-        let dom = ShellCommandPalette::create()
-            .with_commands(ShellPaletteCommandVec::from_vec(many.clone()))
-            .with_open(true)
-            .with_theme(UiTheme::Flat)
-            .dom();
-        assert_eq!(tc::find_all(&dom, ROW_CLASS).len(), MAX_ROWS, "no more rows than the cap");
-        let more = tc::find(&dom, MORE_CLASS).expect("the line about the rest");
-        assert!(matches!(
-            more.children.as_ref()[0].root.get_node_type(),
-            NodeType::Text(s) if s.as_ref().as_str() == "37 more matches: type to narrow the list"
-        ));
-        // A query that leaves few matches shows all of them and no line.
-        let narrow = ShellCommandPalette::create()
-            .with_commands(ShellPaletteCommandVec::from_vec(many))
-            .with_query(AzString::from("item 12"))
-            .with_open(true)
-            .with_theme(UiTheme::Flat)
-            .dom();
-        assert!(tc::find_all(&narrow, ROW_CLASS).len() < MAX_ROWS);
-        assert!(tc::find(&narrow, MORE_CLASS).is_none());
-        // Exactly the cap: all shown, no line.
-        let exact: Vec<ShellPaletteCommand> =
-            (0..MAX_ROWS).map(|i| ShellPaletteCommand::create(AzString::from(alloc::format!("Item {i}")))).collect();
-        let dom = ShellCommandPalette::create().with_commands(ShellPaletteCommandVec::from_vec(exact)).with_open(true).with_theme(UiTheme::Flat).dom();
-        assert_eq!(tc::find_all(&dom, ROW_CLASS).len(), MAX_ROWS);
-        assert!(tc::find(&dom, MORE_CLASS).is_none());
-    }
-
-    #[test]
     fn a_row_shows_its_icon_label_and_shortcut_and_only_the_first_is_a_tab_stop() {
         let dom = command_palette().with_theme(UiTheme::Flat).dom();
         let rows = tc::find_all(&dom, ROW_CLASS);
@@ -953,45 +900,6 @@ mod command_palette_tests {
         assert_eq!(rows[0].root.get_tab_index(), Some(TabIndex::Auto));
         assert_eq!(rows[1].root.get_tab_index(), Some(TabIndex::NoKeyboardFocus));
         assert_eq!(rows[2].root.get_tab_index(), Some(TabIndex::NoKeyboardFocus));
-    }
-
-    #[test]
-    fn the_command_key_of_a_shortcut_is_an_icon_and_the_other_shortcuts_stay_the_one_text() {
-        // U+2318 is in no face an app bundles: a text that holds it made the layout wait for the
-        // listing of the system's fonts. The key is the icon of the icon font.
-        let dom = command_palette()
-            .with_command(
-                ShellPaletteCommand::create(AzString::from("Open")).with_shortcut(AzString::from("\u{2318}K")),
-            )
-            .with_theme(UiTheme::Flat)
-            .dom();
-        let rows = tc::find_all(&dom, ROW_CLASS);
-        let shortcuts: Vec<&Dom> = rows
-            .iter()
-            .filter_map(|row| tc::find(row, ROW_SHORTCUT_CLASS))
-            .collect();
-        assert_eq!(shortcuts.len(), 2, "the fixture's Ctrl+N and the new one");
-        let plain = shortcuts[0];
-        assert!(matches!(plain.root.get_node_type(), NodeType::P), "{:?}", plain.root.get_node_type());
-        assert!(matches!(
-            plain.children.as_ref()[0].root.get_node_type(),
-            NodeType::Text(s) if s.as_ref().as_str() == "Ctrl+N"
-        ));
-        let keyed = shortcuts[1];
-        let kinds: Vec<String> = keyed
-            .children
-            .as_ref()
-            .iter()
-            .map(|c| match c.root.get_node_type() {
-                NodeType::Icon(name) => alloc::format!("icon({})", name.as_str()),
-                NodeType::P => match c.children.as_ref()[0].root.get_node_type() {
-                    NodeType::Text(t) => alloc::format!("p({})", t.as_ref().as_str()),
-                    other => alloc::format!("p({other:?})"),
-                },
-                other => alloc::format!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(kinds, ["icon(keyboard_command_key)", "p(K)"]);
     }
 
     type Log = Arc<Mutex<Vec<String>>>;

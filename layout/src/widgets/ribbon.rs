@@ -2661,11 +2661,9 @@ pub struct RibbonTab {
     /// - Defaults to `None`, preserving the shared tab strip styling.
     /// - `Some` appends properties so per-tab tints, badges, or borders override both inactive and active states without dropping shared strip styles.
     pub style: OptionCssPropertyWithConditionsVec,
-    /// Optional DOM rendered in the content band (`with_location`).
+    /// Optional replacement DOM rendered in the content band instead of `groups` (`with_location`).
     ///
-    /// A tab with no groups shows it instead of them and keeps the same band height as command tabs, so switching tabs does not
-    /// shift content below. A tab with groups shows it first, as a lead at the left of the groups. The lead is as wide as the
-    /// `width: Npx` its root declares, else 360 px. The groups are scaled in the room it leaves. Defaults to `None` (renders `groups`).
+    /// Keeps the same band height as command tabs so switching tabs does not shift content below; defaults to `None` (renders `groups`).
     pub location: OptionDom,
     /// Icon name passed to `Dom::create_icon` for icon-mode phone tab pills (`Ribbon::with_labels`); empty keeps text labels.
     pub icon: AzString,
@@ -2999,8 +2997,8 @@ impl RibbonTab {
         }
     }
 
-    /// Makes `location` the content of this tab's band: alone it takes the place of the groups, with groups it leads them (see
-    /// [`Self::location`]). The band is as tall as every tab's.
+    /// Makes `location` the content of this tab's band, in place of groups (see
+    /// [`Self::location`]); the band is as tall as every tab's.
     pub fn set_location(&mut self, location: Dom) {
         self.location = OptionDom::Some(location);
     }
@@ -3897,8 +3895,6 @@ impl Ribbon {
         if matches!(mode, RibbonChromeMode::Mobile) {
             return (vec![GroupScale::FULL; groups.len()], false);
         }
-        // The lead of a tab with groups takes its room first.
-        let lead = if groups.is_empty() { 0.0 } else { tab.location.as_ref().map_or(0.0, lead_px) };
         let available = self.available_width;
         let too_wide = |total: f32| {
             if available > 0.0 {
@@ -3913,14 +3909,14 @@ impl Ribbon {
         if touch {
             // Never scaled: the groups as the app built them, and the band scrolls where they are
             // wider than the room.
-            let total: f32 = lead + groups.iter().map(|group| group_px(group, GroupScale::FULL)).sum::<f32>();
+            let total: f32 = groups.iter().map(|group| group_px(group, GroupScale::FULL)).sum();
             return (vec![GroupScale::FULL; groups.len()], !groups.is_empty() && too_wide(total));
         }
         // The last step asked about is the chosen one (the first that fits) or - where none does -
         // the narrowest: the band overflows exactly when it did not fit. No width is asked twice.
         let mut fitted = true;
         let scales = chosen_scales(groups, |total| {
-            fitted = !too_wide(lead + total);
+            fitted = !too_wide(total);
             fitted
         });
         (scales, !groups.is_empty() && !fitted)
@@ -3948,15 +3944,13 @@ impl Ribbon {
         // other one is the one band of every tab (`TAB_BAND_PX`).
         let own_band = self.style.content_style.is_some();
         // The window's one chevron, if this ribbon asks for it and no strip built before it has it.
-        // A phone's row of icon squares is taller than a row of text pills.
-        let base_row = crate::widgets::tabs::touch_row(touch && !matches!(mode, RibbonChromeMode::Mobile) && self.icon_pills_wanted());
         let chevron = if self.content_toggle {
             let row = if touch {
                 // less the line at the leather's foot
                 self.status_bar
                     .as_ref()
                     .filter(|band| band.is_in_band())
-                    .map_or(base_row, |band| band.height.max(base_row))
+                    .map_or(crate::widgets::tab_strip::TOUCH_ROW, |band| band.height.max(crate::widgets::tab_strip::TOUCH_ROW))
                     - 2.0
             } else if pills {
                 #[allow(clippy::cast_precision_loss)] // a few px
@@ -3992,7 +3986,7 @@ impl Ribbon {
                 .and_then(|p| p.positions.as_ref())
                 .and_then(|positions| positions.first().copied())
                 .unwrap_or(strip.lead + chevron_px);
-            self.style = touch_row_style(self.style, theme, lead, strip.trail, base_row);
+            self.style = touch_row_style(self.style, theme, lead, strip.trail);
         } else if pills {
             // The tab row of the theme's buttons, on one leather surface
             // with the content; a part the caller set stays the caller's.
@@ -4030,9 +4024,11 @@ impl Ribbon {
         self.build_chrome(mode, theme, &curves, scales, view, pills, touch, overflows && !own_band, icon_pills, chevron)
     }
 
-    /// The names and the icons of the pills of this ribbon's tab row: the application button (if
-    /// there is one) and the tabs.
-    fn pill_names_and_icons(&self) -> (Vec<&str>, Vec<&str>) {
+    /// The pills of this ribbon's tab row as icons: the application button (if there is one) and
+    /// the tabs, each by its icon, where [`Self::labels`] asks for it (see
+    /// [`crate::widgets::tabs::resolve_icon_pills`]); `None`: text.
+    fn icon_pills(&self, reserved_left: f32) -> Option<crate::widgets::tabs::IconPills> {
+        let band = self.status_bar.as_ref().filter(|band| band.is_in_band());
         let mut names: Vec<&str> = Vec::with_capacity(self.tabs.len() + 1);
         let mut icons: Vec<&str> = Vec::with_capacity(self.tabs.len() + 1);
         if let Some(button) = self.app_button.as_ref() {
@@ -4043,22 +4039,6 @@ impl Ribbon {
             names.push(tab.label.as_str());
             icons.push(tab.icon.as_str());
         }
-        (names, icons)
-    }
-
-    /// Whether [`Self::labels`] makes the pills of the tab row icons (see
-    /// [`crate::widgets::tabs::icon_pills_wanted`]).
-    fn icon_pills_wanted(&self) -> bool {
-        let (names, icons) = self.pill_names_and_icons();
-        crate::widgets::tabs::icon_pills_wanted(self.labels, &names, &icons)
-    }
-
-    /// The pills of this ribbon's tab row as icons: the application button (if there is one) and
-    /// the tabs, each by its icon, where [`Self::labels`] asks for it (see
-    /// [`crate::widgets::tabs::resolve_icon_pills`]); `None`: text.
-    fn icon_pills(&self, reserved_left: f32) -> Option<crate::widgets::tabs::IconPills> {
-        let band = self.status_bar.as_ref().filter(|band| band.is_in_band());
-        let (names, icons) = self.pill_names_and_icons();
         crate::widgets::tabs::resolve_icon_pills(self.labels, &names, &icons, band, reserved_left)
     }
 
@@ -4143,11 +4123,7 @@ impl Ribbon {
         // The row of buttons is the title bar itself: no grab strip above it
         // (the window controls are centred in the same 28px row), and the
         // controls' room is its whole lead.
-        // A touch row has no controls' room. It stands where its lanes put it: the lead is the
-        // lane's start, the chevron's room and the centring of the pills (`touch_row_style`),
-        // and the title bar adds nothing to it.
         let tabs_in_titlebar = match tabs_in_titlebar.into_option() {
-            Some(_) if pills && touch => OptionTabsInTitlebar::Some(TabsInTitlebar::create(0.0, 0.0, 0.0)),
             Some(chrome) if pills => OptionTabsInTitlebar::Some(TabsInTitlebar { top: 0.0, ..chrome }),
             other => other.into(),
         };
@@ -4168,13 +4144,14 @@ impl Ribbon {
         let group_labels: Vec<AzString> = tabs
             .as_slice()
             .get(active_tab)
-            .map_or_default(|t| {
+            .map(|t| {
                 t.groups
                     .as_slice()
                     .iter()
                     .map(|g| g.label.clone())
                     .collect()
-            });
+            })
+            .unwrap_or_default();
 
         let mut bar_children: Vec<Dom> = Vec::with_capacity(tabs.len() + 3);
         // The window's one chevron stands first in a row of the layout; in the status bar's band the
@@ -4262,7 +4239,7 @@ impl Ribbon {
                 d.add_child(match icon_pills.as_ref() {
                     Some(pills) => crate::widgets::tabs::icon_hit_extender(
                         pills.side,
-                        crate::widgets::tabs::touch_row(true),
+                        crate::widgets::tab_strip::TOUCH_ROW,
                     ),
                     None => crate::widgets::tabs::hit_extender(),
                 });
@@ -4374,7 +4351,7 @@ impl Ribbon {
                 d.add_child(match icon_pills.as_ref() {
                     Some(pills) => crate::widgets::tabs::icon_hit_extender(
                         pills.side,
-                        crate::widgets::tabs::touch_row(true),
+                        crate::widgets::tab_strip::TOUCH_ROW,
                     ),
                     None => crate::widgets::tabs::hit_extender(),
                 });
@@ -4514,7 +4491,7 @@ impl Ribbon {
         // tabs clear of the window controls and moves the window. A row of
         // buttons takes the controls' room as its whole lead.
         let tab_bar_style = match tabs_in_titlebar.into_option() {
-            Some(chrome) if pills && !touch => {
+            Some(chrome) if pills => {
                 let mut v = style.resolved_tab_bar_style().into_library_owned_vec();
                 v.push(Cond::simple(P::const_padding_left(LayoutPaddingLeft::const_px(0))));
                 chrome.strip_style(&CssPropertyWithConditionsVec::from_vec(v))
@@ -4547,26 +4524,22 @@ impl Ribbon {
         let mut has_location = false;
         let mut group_doms: Vec<Dom> =
             match tabs.into_library_owned_vec().into_iter().nth(active_tab) {
-                Some(active) => {
-                    let location = active.location.into_option();
-                    let groups = active.groups.into_library_owned_vec();
-                    match location {
-                        // A location alone fills the band.
-                        Some(location) if groups.is_empty() => {
-                            has_location = true;
-                            vec![location_host(location)]
-                        }
-                        // A location with groups leads them.
-                        lead => lead
-                            .map(lead_host)
-                            .into_iter()
-                            .chain(groups.into_iter().enumerate().map(|(i, g)| {
-                                let scale = scales.get(i).copied().unwrap_or(GroupScale::FULL);
-                                group_dom(g, &style, behavior, theme, scale)
-                            }))
-                            .collect(),
+                Some(active) => match active.location.into_option() {
+                    Some(location) => {
+                        has_location = true;
+                        vec![location_host(location)]
                     }
-                }
+                    None => active
+                        .groups
+                        .into_library_owned_vec()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, g)| {
+                            let scale = scales.get(i).copied().unwrap_or(GroupScale::FULL);
+                            group_dom(g, &style, behavior, theme, scale)
+                        })
+                        .collect(),
+                },
                 None => Vec::new(),
             };
 
@@ -5039,59 +5012,14 @@ fn one_band(mut style: Vec<Cond>, grows: bool) -> Vec<Cond> {
     style
 }
 
-/// The block that holds a tab's location in the band, as wide as the band and as tall. A location that is taller than the band (the
-/// text size of the system is large, or the phone's controls are) scrolls down inside it, with no scrollbar: what does not fit is
-/// reached, not cut off.
+/// The block that holds a tab's location in the band, as wide as the band and as tall.
 fn location_host(location: Dom) -> Dom {
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_LOCATION))
         .with_css(
             "display: flex; flex-direction: column; box-sizing: border-box; width: 100%; \
-             height: 100%; flex-shrink: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none;",
+             height: 100%; flex-shrink: 0; overflow: hidden;",
         )
-        .with_child(location)
-}
-
-/// The room the lead of a tab with groups gets when its root declares no width, in px.
-const LEAD_DEFAULT_PX: f32 = 360.0;
-
-/// The width in px the root of `dom` declares (`width: 380px`, outside every `@media`), if it declares one. The last declaration wins. Both
-/// kinds of inline style count: the scoped one of `Dom::with_css` and the node's own of `Dom::with_css_props`.
-fn declared_width_px(dom: &Dom) -> Option<f32> {
-    use azul_css::css::{CssDeclaration, CssPathSelector};
-    let scoped = dom
-        .css
-        .as_ref()
-        .iter()
-        .flat_map(|css| css.rules.as_ref().iter())
-        // a nested rule (`:hover`, a child) is no declaration of the root itself
-        .filter(|rule| matches!(rule.path.selectors.as_ref(), [] | [CssPathSelector::Global]));
-    let own = dom.root.style.rules.as_ref().iter();
-    let rules: Vec<_> = scoped.chain(own).filter(|rule| rule.conditions.as_ref().is_empty()).collect();
-    rules.iter().rev().find_map(|rule| {
-        rule.declarations.as_ref().iter().rev().find_map(|declaration| match declaration {
-            CssDeclaration::Static(P::Width(css::CssPropertyValue::Exact(LayoutWidth::Px(px)))) => {
-                px.to_pixels_absolute().into_option()
-            }
-            _ => None,
-        })
-    })
-}
-
-/// The width of the lead of a tab with groups across, in px.
-fn lead_px(location: &Dom) -> f32 {
-    declared_width_px(location).unwrap_or(LEAD_DEFAULT_PX)
-}
-
-/// The block that leads the groups of a tab in the band: as wide as the lead declares, as tall as the band.
-fn lead_host(location: Dom) -> Dom {
-    let width = lead_px(&location);
-    Dom::create_div()
-        .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_LOCATION))
-        .with_css(&format!(
-            "display: flex; flex-direction: column; box-sizing: border-box; width: {width}px; height: 100%; \
-             flex-shrink: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none;"
-        ))
         .with_child(location)
 }
 
@@ -5254,11 +5182,11 @@ fn pill_row_style(mut s: RibbonStyle, theme: UiTheme) -> RibbonStyle {
     s
 }
 
-/// `s` with its tab row made of `theme`'s touch pills (`TabStyle::TouchPills`): a row `row_px` tall
-/// (48 px of 32 px text pills, 62 px of icon squares) of pills 8 px apart, `lead` before the first and `trail` after the last, that does not
+/// `s` with its tab row made of `theme`'s touch pills (`TabStyle::TouchPills`): a 48 px row of
+/// 32 px pills 8 px apart, `lead` before the first and `trail` after the last, that does not
 /// shrink and scrolls (the caller adds the overflow); the parts the caller left `None`. No leather:
 /// a strip in the status bar's band is covered by the window's own background.
-fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32, row_px: f32) -> RibbonStyle {
+fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32) -> RibbonStyle {
     use crate::widgets::{
         button::ButtonType,
         tabs::{touch_pill, TOUCH_GAP},
@@ -5266,7 +5194,7 @@ fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32, ro
     let some = |v: Vec<Cond>| OptionCssPropertyWithConditionsVec::Some(CssPropertyWithConditionsVec::from_vec(v));
     if s.tab_bar_style.is_none() {
         #[allow(clippy::cast_possible_truncation)] // a few px
-        let row = row_px as isize;
+        let row = crate::widgets::tab_strip::TOUCH_ROW as isize;
         let mut v = vec![
             cond_border_box(),
             Cond::simple(P::const_display(LayoutDisplay::Flex)),

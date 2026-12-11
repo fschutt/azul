@@ -29,13 +29,12 @@ fn has_id(dom: &Dom, id: &str) -> bool {
 }
 
 fn empty(root: &str) -> AppState {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     AppState::create(PathBuf::from(root), Vec::new(), RefAny::new(0u8), PathBuf::new())
 }
 
 #[test]
 fn with_no_folder_the_empty_page_says_to_choose_one_and_has_the_button() {
-    let _words = crate::l10n::in_english();
     let page = sheet(&empty(""), &RefAny::new(0u8));
     let said = texts(&page).join(" ");
     assert!(said.contains("Choose a folder"), "{said}");
@@ -45,7 +44,6 @@ fn with_no_folder_the_empty_page_says_to_choose_one_and_has_the_button() {
 
 #[test]
 fn a_folder_without_reviewable_files_is_named_in_the_empty_page() {
-    let _words = crate::l10n::in_english();
     let page = sheet(&empty("/work/empty"), &RefAny::new(0u8));
     let said = texts(&page).join(" ");
     assert!(said.contains("No reviewable files under /work/empty"), "{said}");
@@ -55,7 +53,7 @@ fn a_folder_without_reviewable_files_is_named_in_the_empty_page() {
 // ---- the title row: the way to a folder, and which folder it is ----
 
 fn reviewing(root: &str) -> AppState {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let file = crate::code::SourceFile {
         path: PathBuf::from(root).join("src/lib.rs"),
         display: "src/lib.rs".to_string(),
@@ -67,7 +65,6 @@ fn reviewing(root: &str) -> AppState {
 
 #[test]
 fn the_title_row_has_a_button_that_says_open_folder() {
-    let _words = crate::l10n::in_english();
     let row = top_bar(&reviewing("/work/proj"), &RefAny::new(0u8), 0.0);
     assert!(has_id(&row, "__azreview_open-folder-bar"), "the button is in the bar the pen and the pages are in");
     assert!(
@@ -79,7 +76,6 @@ fn the_title_row_has_a_button_that_says_open_folder() {
 
 #[test]
 fn the_title_row_names_the_folder_and_the_file_under_review() {
-    let _words = crate::l10n::in_english();
     let row = top_bar(&reviewing("/work/proj"), &RefAny::new(0u8), 0.0);
     assert!(has_id(&row, "__azreview_folder-chip"));
     let said = texts(&row);
@@ -89,7 +85,6 @@ fn the_title_row_names_the_folder_and_the_file_under_review() {
 
 #[test]
 fn with_no_folder_the_title_row_names_none_but_still_offers_to_open_one() {
-    let _words = crate::l10n::in_english();
     let row = top_bar(&empty(""), &RefAny::new(0u8), 0.0);
     assert!(!has_id(&row, "__azreview_folder-chip"));
     assert!(has_id(&row, "__azreview_open-folder-bar"));
@@ -97,7 +92,7 @@ fn with_no_folder_the_title_row_names_none_but_still_offers_to_open_one() {
 
 #[test]
 fn the_top_bar_always_has_the_key_that_starts_a_review_session_and_none_that_stops_before_it() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     for s in [reviewing("/work/proj"), empty("")] {
         let row = top_bar(&s, &RefAny::new(0u8), 0.0);
         assert!(has_id(&row, "__azreview_review-state"), "the key is in the bar the pens are in");
@@ -122,7 +117,7 @@ fn a_folder_is_named_by_its_own_name_and_its_tooltip_is_the_whole_path() {
 
 #[test]
 fn the_session_menu_opens_a_folder_with_the_primary_modifier_and_o() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let menu = menu_bar(&RefAny::new(0u8));
     let item = find_item(menu.items.as_ref(), "Open folder...").expect("Session > Open folder...");
     let OptionVirtualKeyCodeCombo::Some(combo) = &item.accelerator else {
@@ -151,7 +146,6 @@ fn find_item<'a>(items: &'a [MenuItem], label: &str) -> Option<&'a StringMenuIte
 
 #[test]
 fn the_empty_page_explains_what_the_app_does_and_has_a_large_open_folder_button() {
-    let _words = crate::l10n::in_english();
     let page = sheet(&empty(""), &RefAny::new(0u8));
     let said = texts(&page);
     assert!(said.iter().any(|t| t.contains("pages")), "a word about what AzReview shows: {said:?}");
@@ -172,7 +166,6 @@ fn pen_keys(dom: &Dom) -> Vec<&Dom> {
 
 #[test]
 fn the_top_bar_has_one_key_per_pen_and_no_button_for_the_marker_or_the_comments() {
-    let _words = crate::l10n::in_english();
     let row = top_bar(&reviewing("/work/proj"), &RefAny::new(0u8), 0.0);
     assert_eq!(pen_keys(&row).len(), crate::pens::PENS.len(), "a key for each pen");
     let said = texts(&row);
@@ -182,7 +175,6 @@ fn the_top_bar_has_one_key_per_pen_and_no_button_for_the_marker_or_the_comments(
 
 #[test]
 fn a_pen_key_takes_the_pen_on_a_click_and_the_next_nib_on_a_double_click() {
-    let _words = crate::l10n::in_english();
     let row = top_bar(&reviewing("/work/proj"), &RefAny::new(0u8), 0.0);
     for key in pen_keys(&row) {
         let handlers: Vec<(EventFilter, usize)> =
@@ -203,7 +195,6 @@ fn a_pen_key_takes_the_pen_on_a_click_and_the_next_nib_on_a_double_click() {
 
 #[test]
 fn only_the_pen_in_hand_shows_its_nib_and_every_key_is_named_with_its_meaning_and_nib() {
-    let _words = crate::l10n::in_english();
     let mut s = reviewing("/work/proj");
     s.pens.double_click(2);
     let row = top_bar(&s, &RefAny::new(0u8), 0.0);
@@ -302,7 +293,6 @@ fn chip_keys(dom: &Dom) -> Vec<&Dom> {
 
 #[test]
 fn with_no_conversation_the_bar_says_no_agent_is_working() {
-    let _words = crate::l10n::in_english();
     let s = with_chips(1, 0);
     let bar = bottom_bar(&s, &RefAny::new(0u8));
     assert!(texts(&bar).iter().any(|t| t.contains("No agents are working")), "{:?}", texts(&bar));
@@ -311,7 +301,6 @@ fn with_no_conversation_the_bar_says_no_agent_is_working() {
 
 #[test]
 fn the_bar_has_a_chip_per_conversation_of_the_open_file_each_named_by_its_words_and_its_state() {
-    let _words = crate::l10n::in_english();
     let s = with_chips(1, 12);
     let bar = bottom_bar(&s, &RefAny::new(0u8));
     let keys = chip_keys(&bar);
@@ -324,7 +313,6 @@ fn the_bar_has_a_chip_per_conversation_of_the_open_file_each_named_by_its_words_
 
 #[test]
 fn a_file_is_marked_in_the_tree_by_the_state_of_its_conversations() {
-    let _words = crate::l10n::in_english();
     let row_of = |s: &AppState| {
         let row = s.rows.iter().find(|r| r.name == "lib.rs").expect("the file's row").clone();
         tree_row(s, &RefAny::new(0u8), &row)
@@ -379,7 +367,6 @@ fn the_window_being_asked_to_close_ends_the_review_session_and_does_not_hold_the
 
 #[test]
 fn the_edge_of_a_panel_is_named_for_the_screen_reader() {
-    let _words = crate::l10n::in_english();
     // Its role is a grip (azul's lint refuses a named node of an unknown role: the e2e reads its output).
     let s = reviewing("/work/proj");
     let view = main_view(&s, &RefAny::new(0u8), 1280.0);
@@ -394,7 +381,7 @@ fn the_edge_of_a_panel_is_named_for_the_screen_reader() {
 
 #[test]
 fn the_right_panel_holds_the_whiteboard_of_the_workspace() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let content = right_panel_content(&reviewing("/work/proj"), &RefAny::new(0u8));
     let texts = texts(&content);
     // the board's header names the board that is open, and an empty board says what it is for
@@ -404,7 +391,6 @@ fn the_right_panel_holds_the_whiteboard_of_the_workspace() {
 
 #[test]
 fn the_presenter_and_the_picture_in_picture_have_their_slots_and_nothing_is_in_them_yet() {
-    let _words = crate::l10n::in_english();
     let s = reviewing("/work/proj");
     assert!(presenter_slot(&s, &RefAny::new(0u8)).is_none(), "the presenter is not mounted");
     assert!(overlay_slot(&s, &RefAny::new(0u8)).is_none(), "no picture in picture");
@@ -412,7 +398,6 @@ fn the_presenter_and_the_picture_in_picture_have_their_slots_and_nothing_is_in_t
 
 #[test]
 fn the_settings_page_has_the_dictation_section_and_room_for_the_others() {
-    let _words = crate::l10n::in_english();
     let s = reviewing("/work/proj");
     let sections = settings_sections(&s, &RefAny::new(0u8));
     assert_eq!(sections.len(), 3, "the dictation's, the whiteboard's and the phone companion's; the agents', recorder's and speech panels come after them");
@@ -437,7 +422,6 @@ fn a_line_is_shown_as_far_as_the_page_reaches_and_no_further() {
 
 #[test]
 fn the_strip_of_page_numbers_of_a_file_of_thousands_of_pages_is_a_couple_of_dozen_keys() {
-    let _words = crate::l10n::in_english();
     let mut s = reviewing("/work/proj");
     s.open = Some(crate::code::SourceFile::big(
         PathBuf::from("big.rs"),
@@ -456,7 +440,7 @@ fn the_strip_of_page_numbers_of_a_file_of_thousands_of_pages_is_a_couple_of_doze
 // ---- how much is reviewed ----
 
 fn progressing() -> (AppState, crate::lib_test::Scratch) {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let a: String = (0..100).map(|i| format!("fn a{i}() {{}}\n")).collect();
     let folder = crate::lib_test::scratch_folder("ui-progress", &[("a.rs", a.as_str()), ("src/b.rs", "fn b() {}\n")]);
     (AppState::on_disk(folder.to_path_buf(), RefAny::new(0u8), PathBuf::new()), folder)
@@ -473,7 +457,6 @@ fn numbers_are_grouped_by_thousands() {
 
 #[test]
 fn the_foot_of_the_tree_says_how_much_of_the_workspace_is_reviewed_and_that_some_files_are_not_counted_yet() {
-    let _words = crate::l10n::in_english();
     let (mut s, _dir) = progressing();
     for _ in 0..4 {
         s.watch_pages(0.0, 1_200.0, 400);
@@ -489,7 +472,6 @@ fn the_foot_of_the_tree_says_how_much_of_the_workspace_is_reviewed_and_that_some
 
 #[test]
 fn a_folder_row_says_the_part_of_its_lines_that_is_reviewed_and_a_file_row_says_nothing_of_the_kind() {
-    let _words = crate::l10n::in_english();
     let (mut s, _dir) = progressing();
     let src = s.tree.find("src").expect("src");
     assert_eq!(folder_trail(&s, src), None, "its files are not counted: no lines to take a part of");

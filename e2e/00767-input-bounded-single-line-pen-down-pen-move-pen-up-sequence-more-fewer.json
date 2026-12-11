@@ -1,0 +1,63 @@
+{
+  "_source_hash": "6d437eb9fd00bb00",
+  "_source": "[input/bounded] mount a contenteditable single-line input and deliver a pen_down / pen_move / pen_up sequence to it, assert the work is EXACTLY what the event requires — exactly one event-processing pass, no more and no FEWER, so an engine that dropped the input fails too — with zero DOM regenerations, at least one layout pass, and MAX_EVENT_RECURSION_DEPTH never tripped",
+  "name": "pen_sequence_work_bounded_contenteditable_input_6d437eb9",
+  "description": "Mount a contenteditable single-line input and deliver pen_down / pen_move / pen_up to it; the work must be exactly one event pass, zero DOM regenerations, at least one layout pass, and the depth cap never tripped.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"input\" contenteditable=\"true\">hello pen</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#input { width: 400px; height: 40px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; white-space: nowrap; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "pen_down",
+      "x": 20,
+      "y": 20,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 60,
+      "y": 20,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_up",
+      "x": 60,
+      "y": 20
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_relayouts": 1,
+      "exact_dom_regens": 0,
+      "min_layout_passes": 1
+    }
+  ]
+}

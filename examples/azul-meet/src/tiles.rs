@@ -100,9 +100,8 @@ pub fn tile_need(visible: bool, laid_out: Option<f32>, box_height: f32, scale: f
         return 0.0;
     }
     let height = laid_out.unwrap_or(box_height);
-    // a NaN height is no stream either
-    let wanted = height * scale.max(1.0);
-    if wanted.is_nan() || wanted < MIN_TILE_PX {
+    // `!(>=)` also turns a NaN height into no stream.
+    if !(height * scale.max(1.0) >= MIN_TILE_PX) {
         return 0.0;
     }
     height

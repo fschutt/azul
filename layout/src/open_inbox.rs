@@ -45,7 +45,7 @@ impl Default for OpenLimits {
 }
 
 /// How long a request's folder is kept when nothing in it was touched.
-pub const KEEP_FOR: Duration = Duration::from_hours(720);
+pub const KEEP_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The folders of all requests of an app.
 #[derive(Debug, Clone, PartialEq, Eq)]

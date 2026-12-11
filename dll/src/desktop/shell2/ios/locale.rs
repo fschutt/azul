@@ -37,14 +37,9 @@ fn preferred_languages() -> Vec<String> {
 
 /// Returns the first preferred device language matching `known`, or `None` if none match.
 pub(super) fn language_of_phone(known: &[SystemLanguage]) -> Option<SystemLanguage> {
-    crate::env::first_language(&preferred_languages(), known)
-}
-
-/// The phone's first language before any window, scene or app delegate exists: what `AppConfig::create` puts in the style, so the words
-/// an app says in `start()` (the title of its first document) are in it. `NSLocale.preferredLanguages` needs none of them. The array is
-/// autoreleased and `start()` runs before UIKit has opened a pool, so one is opened here.
-pub(crate) fn language_at_start() -> Option<SystemLanguage> {
-    objc::rc::autoreleasepool(|| language_of_phone(&[]))
+    preferred_languages()
+        .iter()
+        .find_map(|tag| SystemLanguage::from_platform_tag(tag, known))
 }
 
 /// Returns the language the phone reports now, resolved against the app's known languages (their right-to-left-ness),

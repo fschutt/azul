@@ -1,10 +1,9 @@
 //! The window's sidebar (azul's `Sidebar`), the one AzShow shares with the other document apps:
-//! the OPEN DECKS (the tabs: a row is marked only when there is news, the sync pie of an unsaved deck and the people glyph of a
-//! shared one; a "New or open" row after them) and the SLIDES of the shown deck. Collapsed it is the 18 px rail: the
-//! open decks' icons at the top, the quick access (the next theme colour: what the Home band's
-//! quadrant of a new slide, the next layout, the show and undo has not) at the bottom, then the
-//! status slot (the shown deck's save, its slide count) and the toggle. A phone's rail holds as many
-//! quick buttons as its window's height leaves room for (`azul_appkit::rail_budget`).
+//! the OPEN DECKS (the tabs: each row with its sync pie and its collaboration icon, a "New or
+//! open" row after them) and the SLIDES of the shown deck. Collapsed it is the 18 px rail: the
+//! open decks' icons at the top, the quick access (a new slide, the next layout, the next theme
+//! colour, the show, undo LAST, nearest to the thumb) at the bottom, then the status slot (the
+//! shown deck's save, its slide count) and the toggle.
 //!
 //! What the rows are and how their tags are told apart is `nav.rs` and azul-appkit's `docs`; the
 //! quick access is `quick.rs`; this file turns it into widgets and runs what the sidebar
@@ -25,14 +24,14 @@ use azul_appkit::{
 };
 
 use crate::{
-    app::{AppState, BackstagePage, Command},
+    app::{AppState, BackstagePage, Command, NEW_SLIDE_LAYOUT},
     commands,
     editor::Editor,
-    ids, nav,
+    ids, limits, nav,
     quick::{Quick, SHOW_QUICK},
 };
 
-/// The icon of an open deck's row: with `azul-appkit/haiku-icons`, flora draws a picture frame for it.
+/// The icon of an open deck's row: azul's Haiku pack draws a picture frame for it under flora.
 const DECK_ICON: &str = "slideshow";
 
 /// The sidebar of the window, as the app's state asks for it (what the widgets need to know of the
@@ -48,7 +47,7 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
         .with_dom_id(ids::SIDEBAR)
         .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
     if let Some(ed) = st.editor() {
-        sidebar = sidebar.with_section(slides_section(ed, still_loading(st, ed)));
+        sidebar = sidebar.with_section(slides_section(ed));
         for status in statuses(st, ed) {
             sidebar = sidebar.with_status(status);
         }
@@ -59,15 +58,20 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
 /// The sidebar of the window now, with the window's width and the room of its controls.
 #[must_use]
 pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> Sidebar {
-    let sidebar = azul_appkit::rail_budget::fit(build(st, app), 0, st.phone, "AzShow", &st.rail_note, info);
-    azul_appkit::frame::sidebar_in_window(sidebar, info)
+    azul_appkit::frame::sidebar_in_window(build(st, app), info)
 }
 
-/// The state of a quick button: a plain button, disabled with no deck open.
+/// The state of a quick button: a plain button that waits for what it needs (a deck to add a slide
+/// to, an edit to undo), disabled with no deck open.
 #[must_use]
 pub(crate) fn quick_state(quick: Quick, st: &AppState) -> SidebarQuickState {
+    let Some(ed) = st.editor() else {
+        return SidebarQuickState::Disabled;
+    };
     let ready = match quick {
-        Quick::ThemeColour => st.editor().is_some(),
+        Quick::NewSlide => limits::can_add_slides(ed.deck.slides.len(), 1),
+        Quick::Undo => ed.can_undo(),
+        Quick::Layout | Quick::ThemeColour | Quick::Play => true,
     };
     if ready {
         SidebarQuickState::Plain
@@ -105,19 +109,17 @@ fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
 #[must_use]
 pub(crate) fn quick_command(quick: Quick) -> Command {
     match quick {
+        Quick::NewSlide => Command::NewSlide(NEW_SLIDE_LAYOUT),
+        Quick::Layout => Command::NextLayout,
         Quick::ThemeColour => Command::NextTheme,
+        Quick::Play => Command::StartShow { from_current: false },
+        Quick::Undo => Command::Undo,
     }
 }
 
-/// How many slides of the file the shown deck is made from the first slides of are still loading (`crate::opening`); 0 for any other deck.
-fn still_loading(st: &AppState, ed: &Editor) -> usize {
-    let opening = st.deck().and_then(|d| d.opening).and_then(|id| st.opening.iter().find(|o| o.id == id));
-    opening.map_or(0, |o| crate::opening::loading_more(o.total, ed.deck.slides.len()))
-}
-
 /// The SLIDES section: "1 Title", "2 Agenda" ..., the shown slide selected; at most
-/// [`nav::MAX_SLIDE_ROWS`] of them, and a row that says how many the list leaves out, and a row that says how many are still loading.
-fn slides_section(ed: &Editor, loading: usize) -> SidebarSection {
+/// [`nav::MAX_SLIDE_ROWS`] of them, and a row that says how many the list leaves out.
+fn slides_section(ed: &Editor) -> SidebarSection {
     let (shown, hidden) = nav::rows_for(ed.deck.slides.len());
     let untitled = t("azshow-slide-untitled");
     let mut rows: Vec<SidebarRow> = ed
@@ -146,10 +148,6 @@ fn slides_section(ed: &Editor, loading: usize) -> SidebarSection {
     if hidden > 0 {
         // the cap left some out: say how many (a row nobody can choose)
         rows.push(SidebarRow::create(t_args("azshow-slides-more", &[("count", Arg::from(hidden))])));
-    }
-    if loading > 0 {
-        // the first slides of a file that is still opening: the rest are on their way (a row nobody can choose)
-        rows.push(SidebarRow::create(t_args("azshow-slides-loading", &[("count", Arg::from(loading))])));
     }
     SidebarSection::create(label("azshow-slides")).with_rows(rows)
 }

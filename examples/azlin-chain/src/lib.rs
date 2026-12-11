@@ -34,9 +34,8 @@
 //! the device accepted, and a head or an entry below the floor is refused and alarmed
 //! ([`HeadRefusal::BelowRestoreEpoch`], [`ChainRefusal::BelowRestoreEpoch`]): the replay of the lost
 //! timeline is no way back. A record that arrives late is not applied to a chain whose pinned
-//! signed head is of the record's restore epoch or a later one. S5's signed-head format and the
-//! wording of 2.17, 5.13 and E4 follow this decision (drift row X-DELTA-W1S17A-3, OPEN as the
-//! owner's fold-in item).
+//! signed head was signed after the record. S5's signed-head format and the wording of 2.17, 5.13 and
+//! E4 follow this decision (drift row X-DELTA-W1S17A-3, OPEN as the owner's fold-in item).
 //!
 //! Mutation guards (`azlin_seams::mutant!`, the feature `azlin-seams/mutants`) sit at each of these
 //! decisions; the mutant hold of this crate turns each one off and watches a test fail.

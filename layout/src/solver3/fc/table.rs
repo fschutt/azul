@@ -928,7 +928,8 @@ pub fn layout_table_fc<T: ParsedFontTrait>(
         sized?;
         let caption_margin = tree
             .get(LayoutNodeId::new(caption_idx))
-            .map_or_default(|n| n.box_props.unpack().margin);
+            .map(|n| n.box_props.unpack().margin)
+            .unwrap_or_default();
         let caption_box_height = tree
             .get(LayoutNodeId::new(caption_idx))
             .and_then(|n| n.used_size)

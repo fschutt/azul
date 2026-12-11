@@ -1,0 +1,86 @@
+{
+  "_source_hash": "973712fc4d158c16",
+  "_source": "[op/managers] drive the focus_node debug op against a mounted DOM, assert no manager key points at a node that does not exist afterwards",
+  "name": "focus_node_manager_invariants_no_dangling_nodes_973712fc",
+  "description": "Drive the focus_node debug op against a mounted DOM, then assert no manager key points at a node that does not exist.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"field\" id=\"a\" tabindex=\"0\">A</div>",
+        "  <div class=\"field\" id=\"b\" tabindex=\"0\">B</div>",
+        "  <div class=\"field\" id=\"c\" tabindex=\"0\">C</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; width: 400px; height: 300px; background: white; }",
+        ".field { width: 200px; height: 40px; background: lightblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_focus_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "object"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#c"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [
+        "focus"
+      ]
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

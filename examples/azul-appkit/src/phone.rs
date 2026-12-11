@@ -34,22 +34,6 @@ pub fn phone_window(info: &LayoutCallbackInfo) -> bool {
     narrow || short
 }
 
-/// How many times a phone is larger than the wireframe's drawing of it (252 px wide; a Pixel 8 is 412 pt): the factor the widgets of the
-/// sidebar family multiply the drawing's sizes by on a phone (`PHONE_SCALE` of azul's `sidebar_layout`). An app that sizes text or glyphs of
-/// its own in the wireframe's proportion asks [`phone_px`].
-pub const PHONE_SCALE: f32 = 412.0 / 252.0;
-
-/// `px` of the wireframe's drawing as it is on this form: the same on a desktop, [`PHONE_SCALE`] times larger on a phone, to a whole px
-/// (a 12 px list text of the drawing is 20 pt on a phone). The touch floor of 44 pt for what is tapped is not this: keep it as a minimum.
-#[must_use]
-pub fn phone_px(px: f32, phone: bool) -> f32 {
-    if phone {
-        (px * PHONE_SCALE).round()
-    } else {
-        px
-    }
-}
-
 #[cfg(test)]
 #[path = "phone_test.rs"]
 mod phone_test;

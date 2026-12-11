@@ -15,8 +15,7 @@
 //! `slot_rcpt` is what the `rcpt` field of an algorithm 3 or 4 envelope holds: those wraps have no
 //! recipient key, so the field names the slot the wrap fills (DRIFT X-DELTA-W1S15D-9).
 
-use azul_crypto::kdf::{blake3_derive_key, Blake3Derive};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::error::RecoveryError;
 use crate::envelope::error::open_error_of;
@@ -82,18 +81,21 @@ pub(crate) fn slot_rcpt(alg: Alg, ctx: &Ctx, extra: &[u8]) -> KeyId {
     material.extend_from_slice(text);
     material.push(0);
     material.extend_from_slice(extra);
-    KeyId::from_bytes(*blake3_derive_key(SLOT_ID_CONTEXT, &material))
+    KeyId::from_bytes(blake3::derive_key(SLOT_ID_CONTEXT, &material))
 }
 
-/// BLAKE3 `derive_key` under `context` over the concatenation of `parts` (the KDF role of
-/// azul-crypto): the hasher (it has seen secret material) and the hash are wiped when they drop,
-/// and the key lives on only in the `Secret` returned.
+/// BLAKE3 `derive_key` under `context` over the concatenation of `parts`: the hasher (it has seen
+/// secret material) and the hash are wiped, and the key lives on only in the `Secret` returned.
 pub(crate) fn kdf(context: &str, parts: &[&[u8]]) -> Secret<32> {
-    let mut hasher = Blake3Derive::new(context);
+    let mut hasher = blake3::Hasher::new_derive_key(context);
     for part in parts {
         hasher.update(part);
     }
-    Secret::from_bytes(*hasher.finish())
+    let mut hash = hasher.finalize();
+    let key = Secret::from_bytes(*hash.as_bytes());
+    hasher.zeroize();
+    hash.zeroize();
+    key
 }
 
 /// An envelope that breaks the field rules of its algorithm: only a hand-built one has this.

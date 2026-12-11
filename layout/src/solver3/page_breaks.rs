@@ -486,12 +486,13 @@ fn compute_page_breaks_impl(
     let reserved_tables: Vec<(f32, f32, f32)> = if policy.repeat_table_headers {
         input
             .table_headers
-            .map_or_default(|t| {
+            .map(|t| {
                 t.tables
                     .iter()
                     .map(|info| (info.table_start_y, info.table_end_y, info.thead_height))
                     .collect()
             })
+            .unwrap_or_default()
     } else {
         Vec::new()
     };

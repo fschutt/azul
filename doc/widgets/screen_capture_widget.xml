@@ -1,9 +1,0 @@
-<widget class="ScreenCaptureWidget" stage="480x270">
-  <field name="config">
-    <widgets:screen-capture-config fps="30" show_cursor="true" include_own_windows="false"/>
-  </field>
-  <field name="consumer">
-    <widgets:frame-consumer id="1" width="320" height="180"/>
-  </field>
-  <field name="excluded_app" value="com.example.Mail"/>
-</widget>

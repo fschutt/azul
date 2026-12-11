@@ -1,0 +1,145 @@
+{
+  "_source_hash": "5b43f2bfc3ce0b93",
+  "_source": "[compose/2] in one timeline, scroll a virtual-view list past its over-scan window, then press and drag to start a text selection, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_scroll_then_drag_select_fixpoint_virtual_view_list_5b43f2bf",
+  "description": "Scroll a virtual-view list past its over-scan window, then press and drag to start a text selection, and assert the stages scroll_started, drag_active and selection_grew are entered in that order and everything settles to a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div class=\"list\"></div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        ".list { width: 300px; height: 200px; overflow: auto; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": ".list",
+          "rows": 5000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n} selectable text</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": ".list",
+      "delta_x": 0,
+      "delta_y": 2000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": ".list",
+      "y": 2000,
+      "tolerance": 2
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 12
+    },
+    {
+      "op": "mouse_down",
+      "x": 10,
+      "y": 12,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 30
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 60
+    },
+    {
+      "op": "mouse_move",
+      "x": 200,
+      "y": 100
+    },
+    {
+      "op": "mouse_up",
+      "x": 200,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "drag_active",
+        "selection_grew"
+      ]
+    }
+  ]
+}

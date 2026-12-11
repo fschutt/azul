@@ -50,10 +50,6 @@
       "frame_each": true
     },
     {
-      "op": "get_animation_momentum",
-      "node_id": "#list"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": null

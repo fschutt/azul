@@ -7,7 +7,7 @@
 name = "azlin-cbor"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats"

@@ -1,0 +1,85 @@
+{
+  "_source_hash": "ee51aa4a635bbff4",
+  "_source": "[loop/bounded] trigger a click that responds by mutating the DOM from a timer that fires every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "timer_dom_mutation_reaches_fixpoint_click_label_ee51aa4a",
+  "description": "Click, start a timer that rewrites a text node every frame, and assert the engine reaches a fixpoint: relayouts stay under the cap, the depth cap is never hit, and the window drops to no damage instead of redrawing forever.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"label\">x</div>",
+        "  <div id=\"btn\">go</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; }",
+        "#label { width: 120px; height: 30px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#btn { width: 80px; height: 30px; background: green; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "click",
+      "selector": "#btn"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 1,
+      "interval_ms": 16,
+      "node_id": 4,
+      "text": "tick"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16,
+      "repeat": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "tick"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 20,
+      "step_ms": 16
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

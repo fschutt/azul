@@ -62,7 +62,7 @@ pub struct Overdue {
 /// Whether the asset is on the books on `day` (acquired and not disposed of).
 #[must_use]
 pub fn on_books(asset: &Asset, day: NaiveDate) -> bool {
-    asset.acquired <= day && asset.disposed.is_none_or(|d| day < d)
+    asset.acquired <= day && asset.disposed.map_or(true, |d| day < d)
 }
 
 /// The register on `day`.

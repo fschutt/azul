@@ -23,7 +23,7 @@ fn red_pixels(markup: &str, size: f32) -> usize {
     // The pixels are premultiplied: a row the line half covers is
     // (128, 0, 0, 128), red at half coverage.
     r.rgba
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .filter(|p| {
             p[3] > 100 && u32::from(p[0]) * 255 > 150 * u32::from(p[3]) && p[1] < 100 && p[2] < 100
         })

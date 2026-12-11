@@ -48,7 +48,7 @@ use alloc::{
 };
 
 use azul_core::{
-    a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec},
+    a11y::{AccessibilityInfo, AccessibilityRole},
     callbacks::{FocusTarget, Update},
     dom::{AttributeType, Dom, DomId, DomNodeId, EventFilter, HoverEventFilter},
     events::{FocusEventFilter, TextFormat},
@@ -910,7 +910,8 @@ impl RichTextEditor {
         let host = host_dom(&self, data.as_ref(), None);
         let toolbar = if chrome.toolbar {
             data.as_ref()
-                .map_or_default(|data| toolbar_buttons(&self, data))
+                .map(|data| toolbar_buttons(&self, data))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -1436,19 +1437,7 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
                         "system:accent"
                     }
                 ))
-                // The box takes a click, so it is a check button that says
-                // whether it is ticked. A name without a role reads as an
-                // unknown kind of thing.
-                .with_accessibility_info(AccessibilityInfo {
-                    accessibility_name: Some(AzString::from(name)).into(),
-                    role: AccessibilityRole::CheckButton,
-                    states: AccessibilityStateVec::from_const_slice(if check.checked {
-                        &[AccessibilityState::CheckedTrue]
-                    } else {
-                        &[AccessibilityState::CheckedFalse]
-                    }),
-                    ..AccessibilityInfo::default()
-                })
+                .with_accessibility_name(name)
                 .with_child(Dom::create_icon(icon).with_css("font-size: 20px;"));
             if continued {
                 // The tail of an item the page before holds: its box is there.
@@ -1553,7 +1542,7 @@ fn table_dom(table: &RichTable, quote_left: f32) -> Dom {
             };
             let mut cell_node = cell_node.with_css(&format!(
                 "border: 1px solid system:separator; padding: 4px 8px; white-space: pre-wrap; \
-                 min-width: 40px;{} @media (max-width: 600px) {{ padding: 4px 4px; }}",
+                 min-width: 40px;{}",
                 if header { " font-weight: bold;" } else { "" }
             ));
             if !cell.as_str().is_empty() {
@@ -1577,7 +1566,8 @@ fn toolbar_buttons(editor: &RichTextEditor, data: &RefAny) -> Vec<Dom> {
     let kind = state
         .doc
         .block(state.caret_block)
-        .map_or_default(|b| b.kind.clone());
+        .map(|b| b.kind.clone())
+        .unwrap_or_default();
     let quoted = state
         .doc
         .block(state.caret_block)
@@ -1779,7 +1769,8 @@ impl RichTextEditorState {
     pub fn current_kind(&self) -> RichBlockKind {
         self.doc
             .block(self.caret_block)
-            .map_or_default(|b| b.kind.clone())
+            .map(|b| b.kind.clone())
+            .unwrap_or_default()
     }
 
     /// Whether the caret's block is of `kind`'s family (a toolbar's or a
@@ -3112,7 +3103,8 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 .state
                 .doc
                 .block(block)
-                .map_or_default(RichBlock::flat);
+                .map(RichBlock::flat)
+                .unwrap_or_default();
             let Some((new_text, caret)) = delete_char_at(&text, byte, forward) else {
                 return Update::DoNothing;
             };
@@ -3142,7 +3134,8 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
                     .state
                     .doc
                     .block(block)
-                    .map_or_default(RichBlock::flat);
+                    .map(RichBlock::flat)
+                    .unwrap_or_default();
                 if byte >= text.len() && text.ends_with('\n') {
                     let trimmed = text.trim_end_matches('\n').to_string();
                     let before = editor.state.doc.clone();

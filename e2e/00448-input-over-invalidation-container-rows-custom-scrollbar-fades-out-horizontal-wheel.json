@@ -1,0 +1,138 @@
+{
+  "_source_hash": "3999bd70c7b47345",
+  "_source": "[input/over-invalidation] mount a container of 40 rows with a custom scrollbar that fades out and deliver a horizontal wheel scroll to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "horizontal_wheel_no_invalidation_fading_scrollbar_40_rows_3999bd70",
+  "description": "Mount a 40-row container with a fading custom scrollbar, deliver a horizontal wheel to it and assert no damage, identical pixels and no layout; then recolour its background as a positive control that does produce damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"box\">",
+        "<div class=\"row a\" id=\"r0\"></div>",
+        "<div class=\"row b\" id=\"r1\"></div>",
+        "<div class=\"row a\" id=\"r2\"></div>",
+        "<div class=\"row b\" id=\"r3\"></div>",
+        "<div class=\"row a\" id=\"r4\"></div>",
+        "<div class=\"row b\" id=\"r5\"></div>",
+        "<div class=\"row a\" id=\"r6\"></div>",
+        "<div class=\"row b\" id=\"r7\"></div>",
+        "<div class=\"row a\" id=\"r8\"></div>",
+        "<div class=\"row b\" id=\"r9\"></div>",
+        "<div class=\"row a\" id=\"r10\"></div>",
+        "<div class=\"row b\" id=\"r11\"></div>",
+        "<div class=\"row a\" id=\"r12\"></div>",
+        "<div class=\"row b\" id=\"r13\"></div>",
+        "<div class=\"row a\" id=\"r14\"></div>",
+        "<div class=\"row b\" id=\"r15\"></div>",
+        "<div class=\"row a\" id=\"r16\"></div>",
+        "<div class=\"row b\" id=\"r17\"></div>",
+        "<div class=\"row a\" id=\"r18\"></div>",
+        "<div class=\"row b\" id=\"r19\"></div>",
+        "<div class=\"row a\" id=\"r20\"></div>",
+        "<div class=\"row b\" id=\"r21\"></div>",
+        "<div class=\"row a\" id=\"r22\"></div>",
+        "<div class=\"row b\" id=\"r23\"></div>",
+        "<div class=\"row a\" id=\"r24\"></div>",
+        "<div class=\"row b\" id=\"r25\"></div>",
+        "<div class=\"row a\" id=\"r26\"></div>",
+        "<div class=\"row b\" id=\"r27\"></div>",
+        "<div class=\"row a\" id=\"r28\"></div>",
+        "<div class=\"row b\" id=\"r29\"></div>",
+        "<div class=\"row a\" id=\"r30\"></div>",
+        "<div class=\"row b\" id=\"r31\"></div>",
+        "<div class=\"row a\" id=\"r32\"></div>",
+        "<div class=\"row b\" id=\"r33\"></div>",
+        "<div class=\"row a\" id=\"r34\"></div>",
+        "<div class=\"row b\" id=\"r35\"></div>",
+        "<div class=\"row a\" id=\"r36\"></div>",
+        "<div class=\"row b\" id=\"r37\"></div>",
+        "<div class=\"row a\" id=\"r38\"></div>",
+        "<div class=\"row b\" id=\"r39\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#box { width: 200px; height: 150px; overflow-y: auto; overflow-x: hidden; background: blue; -azul-scrollbar-fade-delay: 500ms; -azul-scrollbar-fade-duration: 200ms; }",
+        ".row { width: 150px; height: 30px; flex-shrink: 0; }",
+        ".a { background: gray; }",
+        ".b { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": -120,
+      "delta_y": 0
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#box",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

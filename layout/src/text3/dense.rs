@@ -907,7 +907,7 @@ impl DenseText {
             }
             pos += 1;
         }
-        self.visual_last_cluster_cursor().unwrap_or(cursor)
+        self.last_cluster_cursor().unwrap_or(cursor)
     }
 
     /// (d6d) Point -> cursor hit test by the SAME rule as the sparse
@@ -1094,11 +1094,11 @@ impl DenseText {
                         .any(|ci| self.clusters[ci as usize].start_byte == id.start_byte_in_run)
             })
         };
-        let Some(target) = UnifiedLayout::grapheme_caret_step(&stops, &cursor, &is_cluster, false)
+        let Some(offset) = UnifiedLayout::grapheme_caret_offset_in(&stops, &cursor, &is_cluster)
         else {
             return cursor;
         };
-        UnifiedLayout::cursor_from_grapheme_offset(&stops, target)
+        UnifiedLayout::cursor_from_grapheme_offset(&stops, offset.saturating_sub(1))
     }
 
     /// (d6c) One caret stop right — see [`Self::move_cursor_left`].
@@ -1119,63 +1119,26 @@ impl DenseText {
                         .any(|ci| self.clusters[ci as usize].start_byte == id.start_byte_in_run)
             })
         };
-        let Some(target) = UnifiedLayout::grapheme_caret_step(&stops, &cursor, &is_cluster, true)
+        let Some(offset) = UnifiedLayout::grapheme_caret_offset_in(&stops, &cursor, &is_cluster)
         else {
             return cursor;
         };
-        UnifiedLayout::cursor_from_grapheme_offset(&stops, target)
+        UnifiedLayout::cursor_from_grapheme_offset(&stops, (offset + 1).min(stops.len()))
     }
 
-    /// (d6f) Leading cursor on the FIRST cluster of the text in the order it is read - the sparse
-    /// `get_first_cluster_cursor` twin: the cluster with the lowest `(source_run, start_byte)`. The clusters stand
-    /// in visual order, which runs the other way in right-to-left text.
+    /// (d6f) Leading cursor on the FIRST cluster — sparse
+    /// `get_first_cluster_cursor` twin.
     #[must_use]
     pub fn first_cluster_cursor(&self) -> Option<azul_core::selection::TextCursor> {
-        self.cluster_cursor_in_reading_order(false)
+        self.cursor_at_index(0, azul_core::selection::CursorAffinity::Leading)
     }
 
-    /// (d4) The trailing cursor on the LAST cluster of the text in the order it is read - the dense twin of the
-    /// sparse `get_last_cluster_cursor` (`UnifiedLayout::end_cursor`): the cluster with the highest
-    /// `(source_run, start_byte)`. `None` when the layout has no clusters.
+    /// (d4) The trailing cursor on the LAST cluster — the dense twin of
+    /// the sparse `items.iter().rev().find_map(Cluster)` scans (which
+    /// skip trailing non-clusters, exactly as taking the last dense
+    /// cluster does). `None` when the layout has no clusters.
     #[must_use]
     pub fn last_cluster_cursor(&self) -> Option<azul_core::selection::TextCursor> {
-        self.cluster_cursor_in_reading_order(true)
-    }
-
-    /// The edge cluster of the text by `(source_run, start_byte)`: the last with `last` (trailing edge), else the
-    /// first (leading edge).
-    fn cluster_cursor_in_reading_order(
-        &self,
-        last: bool,
-    ) -> Option<azul_core::selection::TextCursor> {
-        use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
-        let mut edge: Option<(u32, u32)> = None;
-        for run in &self.runs {
-            for ci in run.clusters.start..run.clusters.end {
-                let key = (run.source_run, self.clusters.get(ci as usize)?.start_byte);
-                edge = Some(match edge {
-                    Some(held) if (last && held >= key) || (!last && held <= key) => held,
-                    _ => key,
-                });
-            }
-        }
-        let (source_run, start_byte_in_run) = edge?;
-        Some(TextCursor {
-            cluster_id: GraphemeClusterId {
-                source_run,
-                start_byte_in_run,
-            },
-            affinity: if last {
-                CursorAffinity::Trailing
-            } else {
-                CursorAffinity::Leading
-            },
-        })
-    }
-
-    /// The trailing cursor on the last cluster in VISUAL order: where a walk over the clusters towards their end
-    /// stops (`move_cursor_to_next_word`, as the sparse walk over the items does).
-    fn visual_last_cluster_cursor(&self) -> Option<azul_core::selection::TextCursor> {
         let last_ci = u32::try_from(self.clusters.len()).ok()?.checked_sub(1)?;
         let c = self.clusters.last()?;
         let run = self
@@ -1351,7 +1314,6 @@ pub fn get_glyph_runs_simple_dense(dense: &DenseText) -> Vec<SimpleGlyphRun> {
                 && r.border == style.border
                 && r.font_size_px == style.font_size_px
                 && r.asks_for_bold == style.asks_for_synthetic_bold()
-                && r.asks_for_italic == style.asks_for_synthetic_italic()
                 && r.text_decoration == style.text_decoration
                 && r.source_node_id == source_node_id
         });
@@ -1369,7 +1331,6 @@ pub fn get_glyph_runs_simple_dense(dense: &DenseText) -> Vec<SimpleGlyphRun> {
                 font_hash: run.font_hash,
                 font_size_px: style.font_size_px,
                 asks_for_bold: style.asks_for_synthetic_bold(),
-                asks_for_italic: style.asks_for_synthetic_italic(),
                 text_decoration: style.text_decoration.clone(),
                 is_ime_preview: false,
                 source_node_id,
@@ -1526,10 +1487,6 @@ pub fn get_glyph_runs_pdf_dense<T: ParsedFontTrait>(
         // Bold asked of a face with no bold cut is drawn thickened.
         let synthetic_bold =
             crate::text3::cache::needs_synthetic_bold(style.asks_for_synthetic_bold(), font.weight_class());
-        let synthetic_italic = crate::text3::cache::needs_synthetic_italic(
-            style.asks_for_synthetic_italic(),
-            font.has_italic_design(),
-        );
         // The reference predicate, evaluated per CLUSTER (all compared
         // fields are uniform within a cluster in dense scope).
         let merges = current_run.as_ref().is_some_and(|r| {
@@ -1538,7 +1495,6 @@ pub fn get_glyph_runs_pdf_dense<T: ParsedFontTrait>(
                 && r.background_color == style.background_color
                 && r.font_size_px == style.font_size_px
                 && r.synthetic_bold == synthetic_bold
-                && r.synthetic_italic == synthetic_italic
                 && r.text_decoration == style.text_decoration
                 && r.line_index == line_index
                 && r.direction == run.direction
@@ -1556,7 +1512,6 @@ pub fn get_glyph_runs_pdf_dense<T: ParsedFontTrait>(
                 font_hash: run.font_hash,
                 font_size_px: style.font_size_px,
                 synthetic_bold,
-                synthetic_italic,
                 text_decoration: style.text_decoration.clone(),
                 line_index,
                 direction: run.direction,

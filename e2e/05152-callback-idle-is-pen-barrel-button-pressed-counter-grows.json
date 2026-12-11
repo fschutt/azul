@@ -46,9 +46,6 @@
       "frame_each": true
     },
     {
-      "op": "is_pen_barrel_button_pressed"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": false

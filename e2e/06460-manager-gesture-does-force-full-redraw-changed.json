@@ -1,0 +1,74 @@
+{
+  "_source_hash": "2504bdf367ac062e",
+  "_source": "[manager/gesture] exercise the gesture manager by starting a drag with mouse_down + mouse_move, then assert it does not force a full redraw when only it changed",
+  "name": "gesture_drag_no_full_redraw_static_box_2504bdf3",
+  "description": "Start a drag with mouse_down + mouse_move on a static box and assert the gesture manager's change does not force a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 150px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 50
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 50,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 110,
+      "y": 90
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "drag_active"
+      ],
+      "fixpoint": false
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "before",
+      "forbid_full": true
+    }
+  ]
+}

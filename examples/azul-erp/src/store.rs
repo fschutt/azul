@@ -260,30 +260,6 @@ impl Book {
             .find(|a| a.number.trim().eq_ignore_ascii_case(number))
     }
 
-    /// The key of every record file (what a reset deletes).
-    #[must_use]
-    pub fn keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = Vec::new();
-        keys.extend(self.assets.iter().map(key));
-        keys.extend(self.categories.iter().map(key));
-        keys.extend(self.locations.iter().map(key));
-        keys.extend(self.maintenance.iter().map(key));
-        keys.extend(self.checkouts.iter().map(key));
-        keys
-    }
-
-    /// How many records of kind `kind` there are.
-    #[must_use]
-    pub fn count(&self, kind: Kind) -> usize {
-        match kind {
-            Kind::Asset => self.assets.len(),
-            Kind::Category => self.categories.len(),
-            Kind::Location => self.locations.len(),
-            Kind::Maintenance => self.maintenance.len(),
-            Kind::Checkout => self.checkouts.len(),
-        }
-    }
-
     /// The asset's maintenance log, the newest entry first.
     #[must_use]
     pub fn maintenance_of(&self, asset: &str) -> Vec<&MaintenanceEntry> {

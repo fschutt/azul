@@ -86,22 +86,7 @@ pub(crate) fn chart_dom(kind: ChartKind, data: &chart_data::ChartData, width: f3
     chart.dom()
 }
 
-/// The size of the preview in the pane. A desktop uses the default width of the pane.
-/// A phone uses the width of the window beside the rail, less the padding, at the proportions of a wide chart.
-fn preview_size(s: &AppState) -> (f32, f32) {
-    if s.phone {
-        let width = (s.window.0 - 2.0 * PANE_PADDING).clamp(240.0, 520.0);
-        (width, (width * 0.6).round())
-    } else {
-        (PREVIEW_WIDTH, PREVIEW_HEIGHT)
-    }
-}
-
-/// The room the pane keeps around its content, in pixels.
-const PANE_PADDING: f32 = 8.0;
-
-/// The pane's content: the range, the type, the preview (or what it lacks), the Insert button and why it is disabled.
-/// On a phone the preview stands first. The pane is a short sheet, and the chart is what it was opened for.
+/// The pane's content: the range, the type, the preview (or what is missing for one), the Insert button and why it is disabled.
 #[must_use]
 pub(crate) fn content(s: &AppState, app: &RefAny) -> Dom {
     let area = s.current_area();
@@ -109,44 +94,29 @@ pub(crate) fn content(s: &AppState, app: &RefAny) -> Dom {
     let line = |text: String| Dom::create_p_with_text(AzString::from(text)).with_css("font-size: 0.8rem; margin: 2px 0px;");
     let mut pane = Dom::create_div()
         .with_id(ids::SIDE_PANEL)
-        .with_css(format!(
-            "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: {PANE_PADDING}px; overflow-y: auto;"
-        ));
-    let range = line(t_args("azsheets-chart-range", &[("range", Arg::from(range_text(area)))]));
-    let options = |pane: &mut Dom| {
-        pane.add_child(line(t("azsheets-chart-type")));
-        pane.add_child(
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: 8px; overflow-y: auto;")
+        .with_child(line(t_args("azsheets-chart-range", &[("range", Arg::from(range_text(area)))])))
+        .with_child(line(t("azsheets-chart-type")))
+        .with_child(
             DropDown::create(strs(KINDS.iter().map(|(_, key)| *key)))
                 .with_selected(s.chart.kind.min(KINDS.len() - 1))
                 .with_accessibility_name(label("azsheets-chart-type"))
                 .with_on_choice_change(app.clone(), on_kind as DropDownOnChoiceChangeCallbackType)
                 .dom(),
         );
-    };
-    let (width, height) = preview_size(s);
-    let preview = |pane: &mut Dom| {
-        if data.series.is_empty() {
-            pane.add_child(line(t("azsheets-chart-nothing")));
-        } else {
-            pane.add_child(chart_dom(s.chart.chart_kind(), &data, width, height));
-            if data.cut_rows > 0 || data.cut_columns > 0 {
-                pane.add_child(line(t_args(
-                    "azsheets-chart-cut",
-                    &[
-                        ("rows", Arg::from(chart_data::MAX_CATEGORIES)),
-                        ("columns", Arg::from(chart_data::MAX_SERIES)),
-                    ],
-                )));
-            }
-        }
-    };
-    pane.add_child(range);
-    if s.phone {
-        preview(&mut pane);
-        options(&mut pane);
+    if data.series.is_empty() {
+        pane.add_child(line(t("azsheets-chart-nothing")));
     } else {
-        options(&mut pane);
-        preview(&mut pane);
+        pane.add_child(chart_dom(s.chart.chart_kind(), &data, PREVIEW_WIDTH, PREVIEW_HEIGHT));
+        if data.cut_rows > 0 || data.cut_columns > 0 {
+            pane.add_child(line(t_args(
+                "azsheets-chart-cut",
+                &[
+                    ("rows", Arg::from(chart_data::MAX_CATEGORIES)),
+                    ("columns", Arg::from(chart_data::MAX_SERIES)),
+                ],
+            )));
+        }
     }
     // the engine has no charts: the Insert button stands where the insert goes and says why it does nothing; what the pane can
     // give the person is the chart itself, as a PDF page

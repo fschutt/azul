@@ -14,8 +14,6 @@ use azlin_seams::{
     signing_input, Ed25519Verifier, FakeScheme, KeyId, Secret, SigAlg, SignKeypair,
     SignatureVerifier, VerifyError, VerifyKey,
 };
-use azul_crypto::compat::{ed25519_public_check, Ed25519Public};
-use azul_crypto::registry::SUITE_STRONG_1024;
 
 mod common;
 use common::{from_hex, from_hex_array, to_hex};
@@ -230,7 +228,7 @@ fn ed25519_verifier_rejects_malleable_s_wrong_key_msg_and_truncated_sig() {
             bytes[0] = y;
             bytes
         })
-        .find(|bytes| ed25519_public_check(bytes) == Ed25519Public::NotAPoint)
+        .find(|bytes| ed25519_dalek::VerifyingKey::from_bytes(bytes).is_err())
         .expect("some small y is no point of the curve");
     assert_eq!(
         verifier.verify(SigAlg::Ed25519, &no_point, &preimage, &signature),
@@ -480,11 +478,7 @@ fn unsupported_alg_is_an_error_not_a_pass() {
 
     let real = Ed25519Verifier;
     let fake = FakeScheme;
-    for alg in [
-        SigAlg::MlDsa65,
-        SigAlg::EcdsaP256,
-        SigAlg::Set(SUITE_STRONG_1024),
-    ] {
+    for alg in [SigAlg::MlDsa65, SigAlg::EcdsaP256] {
         assert_eq!(
             real.verify(alg, &public, &preimage, &real_sig),
             Err(VerifyError::Unsupported(alg)),

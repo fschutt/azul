@@ -45,7 +45,6 @@ mod packing;
 /// What this computer paid for: the booked sale kept before the checkout leaves the list.
 mod paid;
 mod pending;
-mod plan_action;
 mod period;
 /// The receipt of a paid checkout: awaited on the list past its grant, until an answer names it.
 mod receipt_wait;
@@ -91,8 +90,6 @@ mod sync_merge;
 mod sync_named;
 /// The look a pass takes at its planned deletes right before the commit, and the saves that hold one.
 mod sync_relook;
-/// The verbs of the cloud client: a pass, an estimate that changes nothing, the status, the errors.
-mod ops;
 mod sync_ondemand;
 /// The per-file problem list: codes, what stays listed, escaped names.
 mod sync_problems;

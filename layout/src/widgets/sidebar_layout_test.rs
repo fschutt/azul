@@ -51,33 +51,19 @@ fn the_default_state_is_the_rail() {
 // ---- the left column ----
 
 #[test]
-fn the_rail_is_18_wide_on_a_desktop_and_29_on_a_phone() {
-    assert!(near(column_width(SidebarState::Rail, FormFactor::Desktop, 0.0, 0.0).px, 18.0));
-    assert!(near(column_width(SidebarState::Rail, FormFactor::Phone, 0.0, 0.0).px, 29.0));
-    assert!(near(RAIL_WIDTH, 18.0) && near(RAIL_WIDTH_PHONE, 29.0));
-    assert!(near(rail_width(false), 18.0) && near(rail_width(true), 29.0));
-}
-
-#[test]
-fn a_phone_s_rail_has_the_proportions_of_the_wireframe_not_its_pixels() {
-    // the wireframe draws a phone 252 px wide with an 18 px rail, 12 px glyphs and 11 px pies; a phone is 412 pt wide
-    const DRAWING: f32 = 252.0;
-    const PHONE: f32 = 412.0;
-    let share = |px: f32, whole: f32| px / whole;
-    assert!(near(PHONE_SCALE, PHONE / DRAWING));
-    assert!((share(RAIL_WIDTH_PHONE, PHONE) - share(18.0, DRAWING)).abs() < 0.003, "the rail");
-    assert!((share(RAIL_ICON_PX_PHONE, PHONE) - share(12.0, DRAWING)).abs() < 0.005, "the glyphs");
-    assert!((share(RAIL_STATUS_PX_PHONE, PHONE) - share(11.0, DRAWING)).abs() < 0.003, "the pies");
-    assert!(near(rail_icon_px(true), RAIL_ICON_PX_PHONE) && near(rail_icon_px(false), RAIL_ICON_PX));
-    assert!(near(rail_status_px(true), RAIL_STATUS_PX_PHONE) && near(rail_status_px(false), RAIL_STATUS_PX));
+fn the_rail_is_18_wide_on_a_desktop_and_on_a_phone() {
+    for form in [FormFactor::Desktop, FormFactor::Phone] {
+        assert!(near(column_width(SidebarState::Rail, form, 0.0, 0.0).px, 18.0), "{form:?}");
+    }
+    assert!(near(RAIL_WIDTH, 18.0));
 }
 
 #[test]
 fn the_window_controls_overhang_the_rail_they_do_not_widen_it() {
-    // the macOS traffic lights are 78 px of room: the rail keeps its width and the tab row clears the rest
-    for (form, width) in [(FormFactor::Desktop, 18.0), (FormFactor::Phone, 29.0)] {
+    // the macOS traffic lights are 78 px of room: the rail stays 18 and the tab row clears the rest
+    for form in [FormFactor::Desktop, FormFactor::Phone] {
         for lights in [78.0, f32::NAN, -30.0, 0.0] {
-            assert!(near(column_width(SidebarState::Rail, form, 0.0, lights).px, width), "{form:?} {lights}");
+            assert!(near(column_width(SidebarState::Rail, form, 0.0, lights).px, 18.0), "{form:?} {lights}");
         }
     }
     assert!(near(header_left_pad(78.0, RAIL_WIDTH), 60.0));
@@ -93,17 +79,13 @@ fn a_drag_inward_of_24_px_that_is_mostly_horizontal_opens_the_drawer() {
     assert!(!swipe_opens(f32::NAN, 0.0) && !swipe_opens(40.0, f32::INFINITY));
 }
 
-// what is drawn is 18 px with 13 px icons on a desktop and 29 pt with 20 pt icons on a phone; what is hit reaches 18 px
-// further inward, and a drag inward of 24 px opens the drawer: checked when this compiles
+// what is drawn is 18 px with 13 px icons; what is hit reaches 18 px further inward, and a drag
+// inward of 24 px opens the drawer: checked when this compiles
 const _: () = assert!(RAIL_ICON_PX >= 12.0 && RAIL_ICON_PX <= 14.0);
-const _: () = assert!(RAIL_ICON_PX_PHONE >= 18.0 && RAIL_ICON_PX_PHONE <= 22.0);
 const _: () = assert!(RAIL_SLOP >= 16.0 && RAIL_SLOP <= 20.0);
-const _: () = assert!(RAIL_ICON_PX < RAIL_WIDTH && RAIL_ICON_PX_PHONE < RAIL_WIDTH_PHONE);
-// the slot of a finger is 48 wide: the drawn rail and its slop reach it
-const _: () = assert!(RAIL_WIDTH_PHONE + RAIL_SLOP >= 44.0);
+const _: () = assert!(RAIL_ICON_PX < RAIL_WIDTH);
 const _: () = assert!(EDGE_SWIPE_PX > 8.0 && EDGE_SWIPE_PX < 64.0);
-const _: () = assert!(RAIL_BUTTON_PHONE >= 40.0, "a finger needs 40 pt along the rail");
-const _: () = assert!(ROW_HEIGHT_PHONE >= 44.0, "a row of the drawer is a finger's 44 pt");
+const _: () = assert!(RAIL_BUTTON_PHONE >= 44.0, "a finger needs 44 px along the rail");
 
 #[test]
 fn the_handle_is_16_wide_in_both() {
@@ -241,10 +223,10 @@ fn the_bottom_pane_stays_between_the_collapsed_bar_and_85_percent_of_its_contain
 #[test]
 fn the_bottom_pane_has_four_detents_collapsed_peek_half_full() {
     let d = pane_detents(800.0);
-    assert!(near(d[0], 48.0) && near(d[1], 212.0) && near(d[2], 400.0) && near(d[3], 680.0), "{d:?}");
+    assert!(near(d[0], 30.0) && near(d[1], 130.0) && near(d[2], 400.0) && near(d[3], 680.0), "{d:?}");
     // a container that is not known: the two that need it are no numbers
     let u = pane_detents(f32::NAN);
-    assert!(near(u[0], 48.0) && near(u[1], 212.0) && u[2].is_nan() && u[3].is_nan(), "{u:?}");
+    assert!(near(u[0], 30.0) && near(u[1], 130.0) && u[2].is_nan() && u[3].is_nan(), "{u:?}");
     assert!(near(pane_half(800.0).unwrap_or(0.0), 400.0));
     assert!(pane_half(f32::NAN).is_none());
     // a default pane is the peek
@@ -253,14 +235,14 @@ fn the_bottom_pane_has_four_detents_collapsed_peek_half_full() {
 
 #[test]
 fn a_pane_released_near_a_detent_settles_on_it_and_one_between_stays() {
-    // within 28 of the collapsed bar (48)
-    assert!(near(settle_pane_height(60.0, 800.0), PANE_COLLAPSED));
-    assert!(near(settle_pane_height(76.0, 800.0), PANE_COLLAPSED));
-    assert!(near(settle_pane_height(77.0, 800.0), 77.0));
-    // the peek (212)
-    assert!(near(settle_pane_height(190.0, 800.0), PANE_PEEK));
-    assert!(near(settle_pane_height(240.0, 800.0), PANE_PEEK));
-    assert!(near(settle_pane_height(242.0, 800.0), 242.0));
+    // within 28 of the collapsed bar (30)
+    assert!(near(settle_pane_height(40.0, 800.0), PANE_COLLAPSED));
+    assert!(near(settle_pane_height(58.0, 800.0), PANE_COLLAPSED));
+    assert!(near(settle_pane_height(59.0, 800.0), 59.0));
+    // the peek (130)
+    assert!(near(settle_pane_height(110.0, 800.0), PANE_PEEK));
+    assert!(near(settle_pane_height(158.0, 800.0), PANE_PEEK));
+    assert!(near(settle_pane_height(160.0, 800.0), 160.0));
     // the half (400) and the full height (680)
     assert!(near(settle_pane_height(380.0, 800.0), 400.0));
     assert!(near(settle_pane_height(660.0, 800.0), 680.0));
@@ -273,7 +255,7 @@ fn a_pane_released_near_a_detent_settles_on_it_and_one_between_stays() {
     assert!(near(settle_pane_height(0.0, 800.0), PANE_HEIGHT_DEFAULT));
     assert!(near(settle_pane_height(-4.0, 800.0), PANE_COLLAPSED));
     // a container that is not known: only the bar and the peek attract
-    assert!(near(settle_pane_height(200.0, f32::NAN), PANE_PEEK));
+    assert!(near(settle_pane_height(120.0, f32::NAN), PANE_PEEK));
     assert!(near(settle_pane_height(300.0, f32::NAN), 300.0));
 }
 

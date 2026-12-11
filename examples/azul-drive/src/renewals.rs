@@ -7,17 +7,8 @@
 //! drive (the durable medium, PRICES.md section 6), a closed tier someone asked about is said
 //! when it is sold again. A monthly plan has its cancel button (section 312k BGB).
 //!
-//! A monthly plan's renewal may need the payer: the bank wants it confirmed (3-D Secure). The
-//! token server tells the app that holds the plan's issue key ([`azcloud_kit::TokenServer::plan_action`]).
-//! The bar then says so in plain words with the unpaid clock (read-only 14 days after the period
-//! ends, locked on day 104) and its button opens the provider's own page. The app asks at each
-//! look and when the window gets the focus again; no e-mail is involved. The page link is a secret
-//! of the payer: never printed, never shown.
-//!
 //! On stdout: `AZDRIVE_RENEW_REMINDER <drive> <kind> <days>`, `AZDRIVE_TIER_CHANGED <drive>
-//! <tier>`, `AZDRIVE_PRICE_NOTICE <drive> <key>`, `AZDRIVE_TIER_BACK <tier>`,
-//! `AZDRIVE_PAYMENT_CONFIRM_WAITING <drive>`, `AZDRIVE_PAYMENT_CONFIRM_OPENED <drive>`,
-//! `AZDRIVE_PAYMENT_CONFIRMED <drive>`.
+//! <tier>`, `AZDRIVE_PRICE_NOTICE <drive> <key>`, `AZDRIVE_TIER_BACK <tier>`.
 
 use std::{
     collections::HashMap,
@@ -25,10 +16,7 @@ use std::{
 };
 
 use azcloud_kit::{
-    azlin_contract::{
-        banner, standing, ActionAnswer, Cents, DeadlineKind, ScheduledChange, Standing, TierId,
-        Urgency,
-    },
+    azlin_contract::{Cents, DeadlineKind, ScheduledChange, TierId},
     Reminder, Tiers,
 };
 use azul::{callbacks::ButtonOnClickCallbackType, prelude::*, str::String as AzString};
@@ -123,14 +111,6 @@ pub(crate) struct RenewalSeen {
     pub change: Option<ChangeSeen>,
     /// A running monthly plan's checkout: its cancel button.
     pub plan: Option<String>,
-    /// What the token server last said of the plan's open action (the bank wants a renewal
-    /// confirmed). `None`: not asked yet, or no answer. The page link in it is the payer's secret:
-    /// it is shown to the payer and never printed.
-    pub action: Option<ActionAnswer>,
-    /// The drive's paid period ends then (seconds since 1970): where the unpaid clock starts.
-    pub period_until: Option<u64>,
-    /// When the plan's action was asked (seconds since 1970): the pace of the asking.
-    pub asked_at: Option<u64>,
     /// The tier and the signed ladder version of the drive's price lock.
     pub lock: Option<(String, Option<u64>)>,
     /// What this computer paid for that lock, when it paid for it (the paid list).
@@ -486,274 +466,6 @@ impl Waitlist {
     }
 }
 
-// ==== A renewal the bank wants confirmed ====
-
-/// How often the plan's action is asked again on resume while it waits for the payer: the payer
-/// comes back from the bank's page and the banner should go at once.
-pub(crate) const ASK_WAITING_SECS: u64 = 30;
-/// How often it is asked on resume when nothing waits: the daily look asks it too.
-pub(crate) const ASK_IDLE_SECS: u64 = 600;
-/// The most plans asked on one resume: a window has a handful of drives.
-pub(crate) const MAX_ASKS_AT_ONCE: usize = 16;
-
-/// Whether the plan seen in `seen` is asked now (`now`, seconds since 1970): it has a plan, and
-/// its last ask is older than the pace.
-#[must_use]
-pub(crate) fn ask_due(seen: &RenewalSeen, now: u64) -> bool {
-    if seen.plan.is_none() {
-        return false;
-    }
-    let every = if seen.action.as_ref().is_some_and(ActionAnswer::needs_payer) {
-        ASK_WAITING_SECS
-    } else {
-        ASK_IDLE_SECS
-    };
-    // an ask stamped in the future (the clock was set back) is asked again, not waited for
-    seen.asked_at.is_none_or(|at| at > now || at.saturating_add(every) <= now)
-}
-
-/// A look that got no answer about the plan says nothing: the answer the window had stays, for the
-/// same plan. A banner that flickers off when the network is gone would send the payer away.
-#[must_use]
-pub(crate) fn keep_known_action(old: Option<&RenewalSeen>, mut new: RenewalSeen) -> RenewalSeen {
-    if new.action.is_none() && new.plan.is_some() {
-        if let Some(old) = old.filter(|old| old.plan == new.plan) {
-            new.action = old.action.clone();
-        }
-    }
-    new
-}
-
-/// What a new answer about a plan's action changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActionMove {
-    /// Nothing the payer needs to hear.
-    Same,
-    /// The bank now wants a renewal confirmed.
-    Asked,
-    /// What waited is paid: nothing waits any more.
-    Confirmed,
-}
-
-/// How the answer `after` differs from the one before it, for what is said once. A plan that
-/// ended is not a confirmation.
-#[must_use]
-pub(crate) fn action_move(before: Option<&ActionAnswer>, after: Option<&ActionAnswer>) -> ActionMove {
-    let was = before.is_some_and(ActionAnswer::needs_payer);
-    match after {
-        Some(answer) if answer.needs_payer() && !was => ActionMove::Asked,
-        Some(ActionAnswer::Nothing) if was => ActionMove::Confirmed,
-        _ => ActionMove::Same,
-    }
-}
-
-/// The banner's words for a plan that waits for its payer: the bank wants the month confirmed,
-/// and how far the unpaid clock is (the contract's: read-only 14 days after the period ends,
-/// locked on day 104). A confirmation made at any time pays the month.
-#[must_use]
-pub(crate) fn confirm_phrase(drive: &str, period_until: Option<u64>, now: u64) -> Phrase {
-    let until = period_until.and_then(|at| i64::try_from(at).ok());
-    let at = i64::try_from(now).unwrap_or(i64::MAX);
-    let day = |secs: i64| day_of(u64::try_from(secs).unwrap_or(0));
-    let phrase = |key: &str| Phrase::new(key).arg("drive", drive);
-    let shown = banner(until, at);
-    match (shown.urgency, until.map(|u| standing(u, at))) {
-        (Urgency::Warning, Some(Standing::Writable { read_only_at, locked_at })) => {
-            phrase("azdrive-confirm-warning")
-                .arg("readonly", day(read_only_at))
-                .arg("locked", day(locked_at))
-        }
-        (Urgency::Alarm, Some(Standing::ReadOnly { locked_at })) => {
-            phrase("azdrive-confirm-alarm").arg("locked", day(locked_at))
-        }
-        (Urgency::Locked, _) => phrase("azdrive-confirm-locked"),
-        _ => phrase("azdrive-confirm-notice"),
-    }
-}
-
-/// The longest address of the provider's page the app hands to the system's opener.
-const MAX_PAGE_URL: usize = 2048;
-/// The hosts on this computer whose `http` pages are opened too. They are the local test stack's.
-static LOCAL_PAGE_HOSTS: [&str; 3] = ["http://127.0.0.1", "http://localhost", "http://[::1]"];
-
-/// Whether `url` may go to the system's opener. It must be an `https` address, or an `http` page
-/// on this computer for the local test stack. It must have no space or control character. It must
-/// not be longer than [`MAX_PAGE_URL`]. The token server checks the same. The app does not trust
-/// that: the opener would start whatever it is given.
-#[must_use]
-pub(crate) fn page_is_openable(url: &str) -> bool {
-    let local = LOCAL_PAGE_HOSTS
-        .iter()
-        .any(|host| url.strip_prefix(host).is_some_and(|rest| rest.starts_with([':', '/'])));
-    (url.starts_with("https://") || local)
-        && url.len() <= MAX_PAGE_URL
-        && url.bytes().all(|b| b.is_ascii_graphic())
-}
-
-/// The page the payer's button opens. It is the provider's own, from the plan's waiting answer.
-/// Nothing when nothing waits, and nothing when the address is not one to open.
-#[must_use]
-pub(crate) fn page_to_open(seen: Option<&RenewalSeen>) -> Option<&str> {
-    match seen?.action.as_ref()? {
-        ActionAnswer::NeedsConfirmation { url, .. } => {
-            Some(url.expose()).filter(|page| page_is_openable(page))
-        }
-        _ => None,
-    }
-}
-
-/// What the window says of a changed answer, once: a notification when the bank first asks, a
-/// toast when the payment is confirmed. Stdout: `AZDRIVE_PAYMENT_CONFIRM_WAITING <drive>`,
-/// `AZDRIVE_PAYMENT_CONFIRMED <drive>`; never the page link.
-fn said_action(
-    info: &mut CallbackInfo,
-    s: &mut DriveState,
-    drive_id: &str,
-    before: Option<&ActionAnswer>,
-    after: Option<&ActionAnswer>,
-) -> ActionMove {
-    let moved = action_move(before, after);
-    let name = s.drive_name(&crate::browse::Place::folder(drive_id, ""));
-    match (moved, after) {
-        (ActionMove::Asked, Some(ActionAnswer::NeedsConfirmation { since, .. })) => {
-            println!("AZDRIVE_PAYMENT_CONFIRM_WAITING {drive_id}");
-            let said = Phrase::new("azdrive-confirm-notify").arg("drive", name.as_str());
-            let body = azul_appkit::l10n::translate_text(info, &said.into());
-            info.post_notification(
-                azul::notification::Notification::create(
-                    format!("azdrive-confirm-{drive_id}-{}", since.as_str()),
-                    "AzDrive",
-                )
-                .with_body(body),
-            );
-        }
-        (ActionMove::Confirmed, _) => {
-            println!("AZDRIVE_PAYMENT_CONFIRMED {drive_id}");
-            s.success(Phrase::new("azdrive-confirm-done").arg("drive", name.as_str()));
-        }
-        _ => {}
-    }
-    moved
-}
-
-/// The token server's address of the Azlin drive `drive_id`.
-fn token_url_of(s: &DriveState, drive_id: &str) -> Option<String> {
-    let fallback = s.token.url.clone();
-    s.slots
-        .iter()
-        .filter_map(|slot| crate::periods::azlin_drive(&slot.entry, fallback.as_deref()))
-        .find(|(id, _)| id == drive_id)
-        .map(|(_, token_url)| token_url)
-}
-
-/// Asks every plan that is due (see [`ask_due`]): on resume, when the window gets the focus
-/// again. The answers come as [`crate::jobs::Outcome::PlanAction`].
-pub(crate) fn ask_plans(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, now: u64) {
-    let due: Vec<(String, String)> = s
-        .renewals
-        .iter()
-        .filter(|(_, seen)| ask_due(seen, now))
-        .filter_map(|(drive_id, seen)| Some((drive_id.clone(), seen.plan.clone()?)))
-        .take(MAX_ASKS_AT_ONCE)
-        .collect();
-    for (drive_id, checkout_id) in due {
-        let Some(token_url) = token_url_of(s, &drive_id) else {
-            continue;
-        };
-        // marked at once: no second ask goes out while this one is on its way
-        if let Some(seen) = s.renewals.get_mut(&drive_id) {
-            seen.asked_at = Some(now);
-        }
-        let azlin = crate::periods::azlin_drives(s).get(&drive_id).cloned();
-        let job = Job::PlanAction {
-            token_url,
-            store: s.period_tokens.clone(),
-            azlin,
-            drive_id,
-            checkout_id,
-        };
-        spawn(info, app, s, job);
-    }
-}
-
-/// The window got the focus again: the payer may be back from the bank's page.
-pub(crate) extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let app = data.clone();
-    let Some(mut s) = data.downcast_mut::<DriveState>() else {
-        return Update::DoNothing;
-    };
-    ask_plans(&mut info, &app, &mut s, crate::actions::now_secs());
-    Update::DoNothing
-}
-
-/// The plan's action answered for `drive_id`. An answer that is none changes nothing the payer
-/// hears; a confirmed payment is looked at again at once (its month, its period).
-pub(crate) fn plan_action_seen(
-    info: &mut CallbackInfo,
-    app: &RefAny,
-    s: &mut DriveState,
-    drive_id: &str,
-    result: Result<ActionAnswer, String>,
-) {
-    let answer = match result {
-        Ok(answer) => answer,
-        Err(why) => {
-            eprintln!("[azdrive] the plan of {drive_id} was not asked: {why}");
-            return;
-        }
-    };
-    let before = s.renewals.get(drive_id).and_then(|seen| seen.action.clone());
-    let seen = s.renewals.entry(drive_id.to_string()).or_default();
-    seen.action = Some(answer.clone());
-    seen.asked_at = Some(crate::actions::now_secs());
-    if said_action(info, s, drive_id, before.as_ref(), Some(&answer)) == ActionMove::Confirmed {
-        crate::periods::start_redemptions(info, app, s, Some(drive_id));
-    }
-}
-
-/// What the Confirm button carries.
-struct ConfirmRef {
-    app: RefAny,
-    drive_id: String,
-}
-
-extern "C" fn on_confirm_payment(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some((mut app, drive_id)) = data
-        .downcast_ref::<ConfirmRef>()
-        .map(|r| (r.app.clone(), r.drive_id.clone()))
-    else {
-        return Update::DoNothing;
-    };
-    let Some(mut s) = app.downcast_mut::<DriveState>() else {
-        return Update::DoNothing;
-    };
-    confirm_payment(&mut s, &drive_id);
-    Update::RefreshDom
-}
-
-/// Opens the provider's page for the plan of `drive_id`. The link is the payer's secret: it goes
-/// to the system's opener and nowhere else, and the words here never carry it.
-fn confirm_payment(s: &mut DriveState, drive_id: &str) {
-    let Some(page) = page_to_open(s.renewals.get(drive_id)).map(str::to_string) else {
-        return;
-    };
-    match azul_appkit::files::open_external(&page) {
-        Ok(()) => {
-            println!("AZDRIVE_PAYMENT_CONFIRM_OPENED {drive_id}");
-            // the next resume asks at once: the payer is probably back from the page
-            if let Some(seen) = s.renewals.get_mut(drive_id) {
-                seen.asked_at = None;
-            }
-            s.info(Phrase::new("azdrive-confirm-opened"));
-        }
-        Err(_) => {
-            // the opener's sentence names the link: not shown, not printed
-            eprintln!("[azdrive] the bank's page of {drive_id} could not be opened");
-            s.error(Phrase::new("azdrive-confirm-not-opened"));
-        }
-    }
-}
-
 // ==== The window ====
 
 /// The bar over the drive in view while a reminder or a change of tier is due for it: what
@@ -763,12 +475,10 @@ pub(crate) fn renewal_bar(s: &DriveState, app: &RefAny) -> Option<Dom> {
     let drive_id = s.current_drive_id()?;
     let seen = s.renewals.get(&drive_id)?;
     let name = s.drive_name(&crate::browse::Place::folder(&drive_id, ""));
-    let waiting = seen.action.as_ref().is_some_and(ActionAnswer::needs_payer);
-    let phrase = match (waiting, &seen.change, &seen.reminder) {
-        (true, _, _) => confirm_phrase(&name, seen.period_until, crate::actions::now_secs()),
-        (false, Some(change), _) => change_text(&name, change),
-        (false, None, Some(reminder)) => reminder_text(&name, reminder),
-        (false, None, None) => return None,
+    let phrase = match (&seen.change, &seen.reminder) {
+        (Some(change), _) => change_text(&name, change),
+        (None, Some(reminder)) => reminder_text(&name, reminder),
+        (None, None) => return None,
     };
     let text = azul_appkit::l10n::t_phrase(&phrase);
     let mut bar = Dom::create_div()
@@ -795,23 +505,7 @@ pub(crate) fn renewal_bar(s: &DriveState, app: &RefAny) -> Option<Dom> {
             .dom()
             .with_id(id)
     };
-    if waiting {
-        // a second checkout now would pay the month twice: the bank's page is the way
-        bar.add_child(
-            Button::create(label("azdrive-confirm-payment"))
-                .with_on_click(
-                    RefAny::new(ConfirmRef {
-                        app: app.clone(),
-                        drive_id: drive_id.clone(),
-                    }),
-                    on_confirm_payment as ButtonOnClickCallbackType,
-                )
-                .dom()
-                .with_id(ids::RENEWAL_CONFIRM_PAYMENT),
-        );
-    } else {
-        bar.add_child(button("azdrive-renew", ids::RENEWAL_RENEW, false));
-    }
+    bar.add_child(button("azdrive-renew", ids::RENEWAL_RENEW, false));
     if seen.plan.is_some() {
         bar.add_child(button("azdrive-plan-cancel", ids::RENEWAL_CANCEL_PLAN, true));
     }
@@ -867,7 +561,13 @@ fn cancel_plan(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_
     let Some(checkout_id) = s.renewals.get(drive_id).and_then(|r| r.plan.clone()) else {
         return;
     };
-    let Some(token_url) = token_url_of(s, drive_id) else {
+    let fallback = s.token.url.clone();
+    let Some((_, token_url)) = s
+        .slots
+        .iter()
+        .filter_map(|slot| crate::periods::azlin_drive(&slot.entry, fallback.as_deref()))
+        .find(|(id, _)| id == drive_id)
+    else {
         return;
     };
     let azlin = crate::periods::azlin_drives(s).get(drive_id).cloned();
@@ -929,10 +629,6 @@ pub(crate) fn renewals_seen(
             _ => Vec::new(),
         };
         save_notices(info, app, s, &drive_id, notices);
-        // a look that got no answer about the plan keeps what the window knew
-        let before = s.renewals.get(&drive_id).and_then(|old| old.action.clone());
-        let renewal = keep_known_action(s.renewals.get(&drive_id), renewal);
-        said_action(info, s, &drive_id, before.as_ref(), renewal.action.as_ref());
         s.renewals.insert(drive_id, renewal);
     }
 }

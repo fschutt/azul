@@ -1,0 +1,141 @@
+{
+  "_source_hash": "369a3086caa084ba",
+  "_source": "[input/settle] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and deliver a diagonal wheel scroll to it, assert the event FIRST produces a non-empty damage set — so an engine that dropped the input cannot pass — and that the window is back to zero paint damage within 5 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later",
+  "name": "wheel_diagonal_settles_contenteditable_textarea_369a3086",
+  "description": "Mount a contenteditable multi-line textarea with 40 lines (twice its height), deliver a diagonal wheel scroll, assert it first produces damage, settles to zero paint damage within 5 frames, and stays at zero damage 3 frames later.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"ta\" contenteditable=\"true\">",
+        "    <div>Line 01 text</div><div>Line 02 text</div><div>Line 03 text</div><div>Line 04 text</div><div>Line 05 text</div>",
+        "    <div>Line 06 text</div><div>Line 07 text</div><div>Line 08 text</div><div>Line 09 text</div><div>Line 10 text</div>",
+        "    <div>Line 11 text</div><div>Line 12 text</div><div>Line 13 text</div><div>Line 14 text</div><div>Line 15 text</div>",
+        "    <div>Line 16 text</div><div>Line 17 text</div><div>Line 18 text</div><div>Line 19 text</div><div>Line 20 text</div>",
+        "    <div>Line 21 text</div><div>Line 22 text</div><div>Line 23 text</div><div>Line 24 text</div><div>Line 25 text</div>",
+        "    <div>Line 26 text</div><div>Line 27 text</div><div>Line 28 text</div><div>Line 29 text</div><div>Line 30 text</div>",
+        "    <div>Line 31 text</div><div>Line 32 text</div><div>Line 33 text</div><div>Line 34 text</div><div>Line 35 text</div>",
+        "    <div>Line 36 text</div><div>Line 37 text</div><div>Line 38 text</div><div>Line 39 text</div><div>Line 40 text</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#ta { width: 300px; height: 100px; overflow: auto; background: #ddeeff; font-family: \"Azul Mock Mono\"; font-size: 16px; line-height: 20px; white-space: pre; }",
+        "#ta div { height: 20px; width: 600px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 50,
+      "delta_x": -60,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 5
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

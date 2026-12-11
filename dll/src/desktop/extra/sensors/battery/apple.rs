@@ -4,8 +4,7 @@
 //!   and `thermalState`), safe from the monitor thread.
 //! - macOS battery: read via IOKit power sources (`power::platform::internal_battery`).
 //! - iOS battery: `UIDevice` battery monitoring dispatched asynchronously to the main queue
-//!   (`dispatch_async_f`); the first call enables monitoring so initial level may be unknown. A
-//!   query that runs on the main thread takes its first reading there itself ([`read_on_main_thread`]).
+//!   (`dispatch_async_f`); the first call enables monitoring so initial level may be unknown.
 
 use objc2::runtime::AnyObject;
 
@@ -130,23 +129,5 @@ fn ios_reading() -> BatteryState {
         level_percent,
         low_power_mode,
         thermal,
-    }
-}
-
-/// iOS: the first query of the process, when it runs on the main thread, takes the reading itself.
-///
-/// UIKit's battery belongs to the main queue, and the monitor hands its reading to that queue. A
-/// query on the main thread would wait for a block that cannot run until the query returns.
-/// `have_reading`: the monitor's reading is there already.
-#[cfg(target_os = "ios")]
-pub(super) fn read_on_main_thread(have_reading: bool) {
-    extern "C" {
-        /// 1 on the process's main thread, 0 on any other.
-        fn pthread_main_np() -> std::ffi::c_int;
-    }
-
-    // SAFETY: a libc getter without arguments.
-    if !have_reading && unsafe { pthread_main_np() } == 1 {
-        seen(ios_reading());
     }
 }

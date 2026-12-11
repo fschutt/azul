@@ -124,6 +124,46 @@ fn a_child_of_an_image_is_painted_once_at_its_margin_offset() {
     );
 }
 
+#[test]
+#[ignore = "diagnostic dump, run with --ignored when investigating"]
+fn dbg_image_child_tree() {
+    let dom = Dom::create_body().with_child(
+        Dom::create_image(sizeless_image()).with_child(
+            Dom::create_div()
+                .with_ids_and_classes(
+                    vec![azul_core::dom::IdOrClass::Class("marked".into())].into(),
+                )
+                .with_child(Dom::create_p_with_text("label")),
+        ),
+    );
+    let lw = layout_dom(
+        dom,
+        "body { margin: 0; padding: 0; }
+         img { width: 400px; height: 300px; }
+         .marked { width: 100px; height: 20px; margin-top: 50px; margin-left: 50px;
+                   background: #ff0000; }",
+        800.0,
+        600.0,
+    );
+    for result in lw.layout_results.values() {
+        let tree = &result.layout_tree;
+        for (i, n) in tree.nodes.iter().enumerate() {
+            println!(
+                "[{i}] dom={:?} parent={:?} children={:?} fc={:?} size={:?} rel={:?} abs={:?}",
+                n.dom_node_id.map(|d| d.index()),
+                n.parent,
+                tree.children(i).to_vec(),
+                n.formatting_context,
+                n.used_size.map(|s| (s.width, s.height)),
+                tree.warm(azul_layout::solver3::LayoutNodeId::new(i))
+                    .and_then(|w| w.relative_position)
+                    .map(|p| (p.x, p.y)),
+                result.calculated_positions.get(i).map(|p| (p.x, p.y)),
+            );
+        }
+    }
+}
+
 /// The frontpage `opengl` example's exact shape: a real `Button` composited
 /// over a callback image inside a flex column. Its box was painted TWICE —
 /// once at the image's content origin and once at the margin-correct spot,

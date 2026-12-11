@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_weekday_alarm_skips_the_weekend() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         // Made on Friday 2 October 2026, after its time: next is Monday.
         let alarm =
             Alarm::new("a", 7, 15, day(2026, 10, 2)).repeating("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR");
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn a_repeating_alarm_does_not_ring_on_a_first_day_its_repeat_does_not_name() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         // Mon / Wed / Fri, made on Tuesday 6 October 2026 at 02:00 CEST.
         let alarm = Alarm::new("a", 6, 30, day(2026, 10, 6)).repeating("FREQ=WEEKLY;BYDAY=MO,WE,FR");
         assert_eq!(
@@ -524,7 +524,7 @@ mod tests {
 
     #[test]
     fn a_one_time_alarm_arms_for_the_next_time_its_time_comes_and_then_switches_off() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut alarm = Alarm::new("a", 6, 30, day(2026, 1, 1));
         alarm.arm(utc(2026, 10, 3, 8, 0), &Berlin); // 10:00 CEST: today's 06:30 is gone
         assert_eq!(alarm.first, day(2026, 10, 4));
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn a_due_occurrence_rings_once_and_a_long_missed_one_not_at_all() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut alarm = Alarm::new("a", 7, 0, day(2026, 10, 1)).repeating("FREQ=DAILY");
         assert_eq!(alarm.due(utc(2026, 10, 3, 4, 59), &Berlin), None, "not yet");
         let ring = alarm.due(utc(2026, 10, 3, 5, 0), &Berlin).expect("07:00 CEST");
@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn the_repeat_reads_as_days_or_as_the_rule_says() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let a = |rrule: &str| Alarm::new("a", 7, 0, day(2026, 10, 5)).repeating(rrule).repeat_label();
         assert_eq!(a("FREQ=WEEKLY;BYDAY=SA,SU"), "Weekends");
         assert_eq!(a("FREQ=WEEKLY;BYDAY=TU,TH"), "Tue Thu");

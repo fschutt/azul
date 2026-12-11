@@ -16,8 +16,7 @@
 //! | [`enums`] | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch` (from azlin-seams), `EntitlementState`, `RefusalWord` |
 //! | [`anchors`] | `KeyWindow`, `AnchorSet`: the keys a verifier trusts, replicated state |
 //! | [`sign`] | `signing_input` (azlin-keys' rule, re-exported), `PublicKey32`, `Signature64`, the three proof domains |
-//! | [`strong`] | `StrongColumns`: the `kem_pub` and `sig_pub` columns of suite 3, sized by the suite |
-//! | [`proof`] | `Challenge`, `KeyProof`, `StrongKeyProof`, `ProofPurpose`, `proof_message`, `verify_key_proof`, `verify_strong_key_proof`: "device key or token" |
+//! | [`proof`] | `Challenge`, `KeyProof`, `ProofPurpose`, `proof_message`, `verify_key_proof`: "device key or token" |
 //! | [`error`] | the typed refusals |
 //!
 //! One vocabulary (COMMON-W1R R3): the ids of accounts, members, devices, spaces and user groups
@@ -48,7 +47,6 @@ pub mod error;
 pub mod ids;
 pub mod proof;
 pub mod sign;
-pub mod strong;
 pub mod time;
 
 pub use anchors::{AnchorSet, KeyWindow, ANCHOR_WINDOWS_MAX};
@@ -65,9 +63,7 @@ pub use ids::{
     MemberId, MetaGroupEpoch, MetaGroupId, SpaceId, TokenHash, UserGroupId, VoterId,
 };
 pub use proof::{
-    proof_message, sign_key_proof, sign_strong_key_proof, verify_key_proof,
-    verify_strong_key_proof, Challenge, KeyProof, ProofPurpose, StrongKeyProof,
+    proof_message, sign_key_proof, verify_key_proof, Challenge, KeyProof, ProofPurpose,
 };
 pub use sign::{signing_input, Domain, PublicKey32, Signature64};
-pub use strong::{strong_columns_len, strong_columns_len_max, StrongColumns};
 pub use time::{DayStart, LeaderClock, LeaderTime};

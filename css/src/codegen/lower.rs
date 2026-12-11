@@ -93,7 +93,8 @@ impl Lower for AzString {
 pub fn fixed_point_text(number: isize) -> String {
     let ok = |t: &str| {
         t.parse::<f32>()
-            .is_ok_and(|v| FloatValue::new(v).number == number)
+            .map(|v| FloatValue::new(v).number == number)
+            .unwrap_or(false)
     };
     for decimals in 0..=3 {
         let t = fixed_decimal(number, decimals);

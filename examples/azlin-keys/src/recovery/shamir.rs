@@ -23,7 +23,6 @@ use zeroize::Zeroizing;
 
 use super::code::{check_value_of, CHECK_LEN, CODE_LEN};
 use super::error::RecoveryError;
-#[cfg(any(test, feature = "test-support"))]
 use crate::envelope::Params;
 use crate::seam::Entropy;
 use crate::secret::Secret;
@@ -81,9 +80,7 @@ impl Share {
         }
     }
 
-    /// The envelope `params` of this share (algorithm 5: `{x, k, n, split_id}`). Only the retired
-    /// writer of a sealed share needs it.
-    #[cfg(any(test, feature = "test-support"))]
+    /// The envelope `params` of this share (algorithm 5: `{x, k, n, split_id}`).
     pub(crate) fn params(&self) -> Params {
         Params::Shamir {
             x: self.x,

@@ -873,7 +873,7 @@ impl Duration {
     pub fn max() -> Self {
         #[cfg(feature = "std")]
         {
-            Self::System(StdDuration::new(u64::MAX, NANOS_PER_SEC - 1).into())
+            Self::System(StdDuration::new(core::u64::MAX, NANOS_PER_SEC - 1).into())
         }
         #[cfg(not(feature = "std"))]
         {

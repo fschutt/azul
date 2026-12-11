@@ -1,0 +1,114 @@
+{
+  "_source_hash": "dc5f2d47e804694e",
+  "_source": "[leak/hover_histories-control] snapshot the resource counters on an empty window, then sweep the pointer across a tab strip with three switchable panels and, WITHOUT unmounting it, assert the count of hover hit-test histories is STRICTLY GREATER than that snapshot — the positive control for the whole hover_histories family: if this counter never moves, every \"returned to baseline\" assertion is 0 == 0 and holds on an engine that has been deleted",
+  "name": "hover_histories_grow_tab_strip_sweep_dc5f2d47",
+  "description": "Snapshot resource counters on an empty window, sweep the pointer across a three-panel tab strip without unmounting, and expect the hover hit-test history count to be strictly greater than the snapshot (positive control for the hover_histories family).",
+  "pending": "no op can read the hover_histories counter: assert_resource_counts has no hover_histories field, so the strict-greater-than check against the snapshot cannot be expressed. This is the closest honest test: it checks that the hover manager holds state after the sweep.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<body></body>"
+      ],
+      "css": [
+        "body { background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "empty_baseline"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"strip\">",
+        "  <div class=\"tab\" id=\"tab1\">One</div>",
+        "  <div class=\"tab\" id=\"tab2\">Two</div>",
+        "  <div class=\"tab\" id=\"tab3\">Three</div>",
+        "</div>",
+        "<div id=\"panels\">",
+        "  <div class=\"panel\" id=\"p1\"></div>",
+        "  <div class=\"panel\" id=\"p2\"></div>",
+        "  <div class=\"panel\" id=\"p3\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; }",
+        "#strip { display: flex; flex-direction: row; width: 400px; height: 40px; }",
+        ".tab { width: 100px; height: 40px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".tab:hover { background: orange; }",
+        "#panels { width: 400px; height: 100px; }",
+        ".panel { width: 100px; height: 100px; background: lightblue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab3"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab2"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tab1"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#strip"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "hover"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

@@ -12,6 +12,7 @@ format_code_in_doc_comments = true
 format_macro_bodies = true
 format_macro_matchers = true
 format_strings = true
+merge_imports = true
 group_imports = "StdExternalCrate"
 normalize_doc_attributes = true
 wrap_comments = true

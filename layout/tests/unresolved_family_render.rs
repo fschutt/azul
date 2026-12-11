@@ -27,7 +27,7 @@ fn css(decls: &str) -> azul_css::css::Css {
 
 fn dark_pixels(pm: &AzulPixmap) -> usize {
     pm.data()
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .filter(|p| p[0] < 128 && p[1] < 128 && p[2] < 128)
         .count()
 }

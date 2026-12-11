@@ -153,7 +153,7 @@ impl NameIndex for FlakyIndex {
     fn apply(&self, changes: Vec<IndexChange>) -> Result<crate::meta::Released, DriveError> {
         if self
             .failing
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
         {
             return Err(DriveError::Transport(String::from(

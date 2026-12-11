@@ -278,24 +278,16 @@ impl AppState {
         }
     }
 
-    /// The open book's chapter laid out for the settings, the type size and the page size NOW: the live page is made of this and of nothing older. A
-    /// chapter laid out for another size has other line breaks and other page ends; under the new type or the new window its page ends cut through
-    /// the lines (the iOS run at the system text size 2.0 showed page 1 cut mid-line, and no running head or folio, until the pagination caught up).
-    /// `None` while the pages are being laid out again.
-    #[must_use]
-    pub fn fresh_chapter(&self) -> Option<&ChapterReady> {
-        let open = self.open.as_ref()?;
-        self.chapter
-            .as_ref()
-            .filter(|c| is_fresh(&c.book_id, &c.layout_key, &open.info.id, &self.layout_key()))
-    }
-
     /// What the pictures of the pages are drawn for ([`crate::pagecache::PageCache::key`]): the
     /// book, the chapter and the layout on screen, the DPI and the paper. `None` without a
     /// chapter of the open book laid out for the current settings and page size.
     #[must_use]
     pub fn pictures_key(&self) -> Option<String> {
-        let chapter = self.fresh_chapter()?;
+        let open = self.open.as_ref()?;
+        let chapter = self
+            .chapter
+            .as_ref()
+            .filter(|c| c.book_id == open.info.id && c.layout_key == self.layout_key())?;
         let colors = self.settings.paper.colors(self.dark, self.flora);
         Some(format!(
             "{}/{}/{}/{}/{}/{}",
@@ -316,12 +308,6 @@ impl AppState {
             _ => "AzReader".to_string(),
         }
     }
-}
-
-/// Whether a chapter of book `book` laid out for `layout_key` is the one to show for the open book `open` at the layout the app has now (`current_key`).
-#[must_use]
-pub fn is_fresh(book: &str, layout_key: &str, open: &str, current_key: &str) -> bool {
-    book == open && layout_key == current_key
 }
 
 /// What a button, a key or a pane asks of the app.
@@ -388,7 +374,3 @@ pub fn command(app: &RefAny, cmd: Command) -> RefAny {
         cmd,
     })
 }
-
-#[cfg(test)]
-#[path = "app_test.rs"]
-mod app_test;

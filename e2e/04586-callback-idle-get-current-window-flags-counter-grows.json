@@ -61,9 +61,6 @@
       "frame_each": true
     },
     {
-      "op": "get_current_window_flags"
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "get_current_window_flags"

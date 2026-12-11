@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Azlin OS - a cohesive desktop where every app shares one fast rendering engine. Built on the Azlin UI Toolkit. Coming soon.">
+    <title>Azlin OS - coming soon</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico">
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('flora-theme');
+          if (t === 'light' || t === 'dark') {
+            document.documentElement.setAttribute('data-theme', t);
+          }
+        } catch (e) { /* private mode: fall back to the system preference */ }
+      })();
+    </script>
+    <link rel="stylesheet" href="/flora.css">
+</head>
+<body>
+    <a href="#main-content" class="skip-to-content">Skip to main content</a>
+    <!-- NAV -->
+
+    <main id="main-content" role="main">
+    <section class="hero" aria-labelledby="hero-heading">
+        <div class="container">
+            <div class="hero-content">
+                <span class="hero-badge">Coming soon</span>
+                <h1 id="hero-heading" tabindex="0">Azlin OS</h1>
+                <p class="hero-subtitle" tabindex="0">Azlin OS is an operating system running on any OS kernel out there. It ships with the graphical applications from Azlin Workspace and can migrate your data from your proprietary applications (e.g. Apple Notes, Contacts, etc.) to its open-source equivalent (Azlin Notes, etc.) before replacing your kernel. It builds on a novel system design based on the kubernetes API with a scheduler based on WASM containers</p>
+                <div class="cta-buttons">
+                </div>
+            </div>
+        </div>
+    </section>
+    </main>
+
+    <!-- FOOTER -->
+    <script>document.querySelectorAll('.mobile-menu a, .nav-links a').forEach(function(a){a.addEventListener('click',function(){document.body.classList.remove('nav-open');});});</script>
+</body>
+</html>

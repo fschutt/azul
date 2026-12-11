@@ -47,9 +47,6 @@
       "frame_each": true
     },
     {
-      "op": "is_pen_in_contact"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": false

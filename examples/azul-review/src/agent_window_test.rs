@@ -122,7 +122,7 @@ fn a_failure_lands_with_its_words_and_can_be_asked_again() {
 
 #[test]
 fn what_an_answer_is_comes_from_its_reply_or_from_the_words_of_its_failure() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let ok = Ok(response(Reply { answer: "Fine.".to_string(), ..Reply::default() }));
     assert_eq!(outcome_of(&ok), Outcome::Reply(Reply { answer: "Fine.".to_string(), ..Reply::default() }));
     let failed = Err(AgentError::NotInstalled { program: "claude".to_string(), searched: vec!["/usr/bin".to_string()] });
@@ -134,7 +134,7 @@ fn what_an_answer_is_comes_from_its_reply_or_from_the_words_of_its_failure() {
 
 #[test]
 fn an_answer_that_is_no_review_is_a_failure_and_not_a_silence() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let export = Response {
         body: Body::Export(crate::agent_export::CutList { title: String::new(), segments: Vec::new(), chapters: Vec::new() }),
         usage: Usage::default(),
@@ -223,7 +223,7 @@ fn an_answer_for_a_file_that_is_not_open_waits_for_it_with_its_colour_and_whoeve
 
 #[test]
 fn a_worker_that_never_reported_is_a_failure_in_words_and_is_told() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let recorder = Arc::new(Recorder::default());
     let mut h = hub_with(&recorder);
     let answered = h.answered(Some("a.rs"), &flight("a.rs", 2), Outcome::Failed(t("azreview-agent-no-answer")));

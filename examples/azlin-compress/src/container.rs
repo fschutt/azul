@@ -32,7 +32,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azul_crypto::hash::{blake3_256, Blake3Hasher};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -119,12 +118,12 @@ fn write_frame(out: &mut impl Write, segment: &Segment, raw: &[u8]) -> Result<u6
     Ok((FRAME_LEN + data.len()) as u64)
 }
 
-fn trailer(transformed_len: u64, original_len: u64, hash: &[u8; 32]) -> [u8; 1 + TRAILER_LEN] {
+fn trailer(transformed_len: u64, original_len: u64, hash: &blake3::Hash) -> [u8; 1 + TRAILER_LEN] {
     let mut out = [0u8; 1 + TRAILER_LEN];
     out[0] = END;
     out[1..9].copy_from_slice(&transformed_len.to_le_bytes());
     out[9..17].copy_from_slice(&original_len.to_le_bytes());
-    out[17..49].copy_from_slice(hash);
+    out[17..49].copy_from_slice(hash.as_bytes());
     out
 }
 
@@ -159,7 +158,7 @@ pub fn encode(input: &[u8], options: &Options) -> Result<Encoded, Error> {
     out.extend_from_slice(&trailer(
         stream.len() as u64,
         input.len() as u64,
-        &blake3_256(input),
+        &blake3::hash(input),
     ));
     let report = Report {
         kind,
@@ -189,7 +188,7 @@ pub struct StreamEncoder<W: Write> {
     kind: Kind,
     /// The segment being filled (wiped).
     pending: Zeroizing<Vec<u8>>,
-    hasher: Blake3Hasher,
+    hasher: blake3::Hasher,
     original_len: u64,
     /// The container's bytes written so far.
     written: u64,
@@ -212,7 +211,7 @@ impl<W: Write> StreamEncoder<W> {
             encoder: None,
             kind: Kind::Binary,
             pending: Zeroizing::new(Vec::with_capacity(options.segment_size as usize)),
-            hasher: Blake3Hasher::new(),
+            hasher: blake3::Hasher::new(),
             original_len: 0,
             written: HEADER_LEN as u64,
             started: Instant::now(),
@@ -244,7 +243,7 @@ impl<W: Write> StreamEncoder<W> {
             return Err(Error::Io(String::from("the encoder failed before")));
         }
         self.seal_pending()?;
-        let end = trailer(self.original_len, self.original_len, &self.hasher.snapshot());
+        let end = trailer(self.original_len, self.original_len, &self.hasher.finalize());
         self.sink.write_all(&end)?;
         self.sink.flush()?;
         self.written += end.len() as u64;
@@ -433,7 +432,7 @@ impl<R: Read> Read for SegmentReader<'_, R> {
 /// A writer that hashes and counts what passes through and refuses more than `max` bytes.
 struct HashingWriter<W: Write> {
     inner: W,
-    hasher: Blake3Hasher,
+    hasher: blake3::Hasher,
     written: u64,
     max: u64,
 }
@@ -472,7 +471,7 @@ pub fn decode_to<R: Read, W: Write>(mut reader: R, writer: W, options: &Options)
     };
     let mut out = HashingWriter {
         inner: writer,
-        hasher: Blake3Hasher::new(),
+        hasher: blake3::Hasher::new(),
         written: 0,
         max: limits.max_decoded_len,
     };
@@ -499,7 +498,7 @@ pub fn decode_to<R: Read, W: Write>(mut reader: R, writer: W, options: &Options)
     if trailer.original_len != written || written != out.written {
         return Err(damaged("the file has another length than the container says"));
     }
-    if out.hasher.snapshot() != trailer.blake3 {
+    if out.hasher.finalize().as_bytes() != &trailer.blake3 {
         return Err(damaged("the file's BLAKE3 does not match"));
     }
     if reader.read(&mut probe)? != 0 {

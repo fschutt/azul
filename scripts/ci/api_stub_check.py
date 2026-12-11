@@ -948,7 +948,6 @@ def main(argv=None, runner=None):
     chk.add_argument('--no-clippy', action='append', default=[], metavar='PACKAGE', help='check this package but do not lint it (a crate whose lints are another work\'s, e.g. a kit with lints of its own); may be repeated')
     chk.add_argument('--in-place', action='store_true', help='allow changing this checkout (dll/Cargo.toml, dll/src/lib.rs, Cargo.lock) outside CI')
     chk.add_argument('--dry-run', action='store_true', help='print the plan and write nothing')
-    chk.add_argument('--then', default='', metavar='COMMAND', help='after the stub is swapped in, run this shell command instead of the checks (a test run against the stub: its exit code is the answer)')
     ap.add_argument('--root', default=str(ROOT))
     args = ap.parse_args(argv)
     root = Path(args.root).resolve()
@@ -973,9 +972,6 @@ def main(argv=None, runner=None):
     text, stats, manifest, scanned = stub_for(root, names, extra_rs)
     print('stub: %(classes)d classes (%(full)d full), %(lines)d lines, from %(n)d crates that use azul' % dict(stats, n=len(scanned)), flush=True)
     swap_in_stub(root, text, manifest)
-    if args.then:
-        print('=== STUB then: %s ===' % args.then, flush=True)
-        return subprocess.call(['bash', '-c', args.then], cwd=str(root))
     results = run_all(plan, root, runner)
     print(summary(results))
     return 0 if all(code == 0 for _, code, _ in results) else 1

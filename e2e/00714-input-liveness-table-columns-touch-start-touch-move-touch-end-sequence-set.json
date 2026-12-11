@@ -1,0 +1,94 @@
+{
+  "_source_hash": "65180497167c63ac",
+  "_source": "[input/liveness] mount a table with 20 rows and 5 columns and deliver a touch_start / touch_move / touch_end sequence to it, assert the damage set is non-empty, the pixels actually changed, and the repaint is a rects patch that does not cover the whole window",
+  "name": "touch_sequence_repaints_rects_patch_table_20x5_65180497",
+  "description": "Mount a 20-row, 5-column table, deliver touch_start / touch_move / touch_end to it, and assert the damage is non-empty, the pixels changed, and the repaint is a rects patch that does not cover the whole window.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"grid\">",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "<tr class=\"r\"><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td><td>&#160;</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#grid { border-spacing: 0; border-collapse: collapse; }",
+        "td { width: 50px; height: 12px; padding: 0; background: #dde; }",
+        "td:hover, td:active { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 125,
+      "y": 66
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 127,
+      "y": 67
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

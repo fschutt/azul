@@ -1,0 +1,142 @@
+{
+  "_source_hash": "1e39b817ab3af2a9",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then drag the scrollbar thumb, then hover a sibling node while the drag is live, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_no_dead_node_keys_longpress_menu_thumb_drag_hover_1e39b817",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, drag the scrollbar thumb, hover a sibling while the drag is live, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"item\" id=\"a\">Item A</div>",
+        "    <div class=\"item\" id=\"b\">Item B</div>",
+        "    <div class=\"item\" id=\"c\">Item C</div>",
+        "    <div class=\"item\" id=\"d\">Item D</div>",
+        "    <div class=\"item\" id=\"e\">Item E</div>",
+        "    <div class=\"item\" id=\"f\">Item F</div>",
+        "    <div class=\"item\" id=\"g\">Item G</div>",
+        "    <div class=\"item\" id=\"h\">Item H</div>",
+        "    <div class=\"item\" id=\"i\">Item I</div>",
+        "    <div class=\"item\" id=\"j\">Item J</div>",
+        "  </div>",
+        "  <div id=\"side\">Sibling</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#scroller { width: 200px; height: 150px; flex-shrink: 0; overflow-y: scroll; background: #dddddd; }",
+        ".item { width: 180px; height: 40px; flex-shrink: 0; background: #88aaff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#side { width: 100px; height: 100px; flex-shrink: 0; background: #ffaa88; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "long_press",
+      "x": 50,
+      "y": 20,
+      "duration_ms": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste",
+        "Delete"
+      ],
+      "node_id": "#a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 10
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#side"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 250,
+      "y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

@@ -43,16 +43,16 @@
       "op": "get_dom_ids"
     },
     {
-      "op": "assert_response",
-      "path": "result",
-      "type": "array"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "array"
     },
     {
       "op": "assert_damage",

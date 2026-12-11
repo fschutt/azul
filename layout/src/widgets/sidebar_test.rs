@@ -516,11 +516,11 @@ fn the_handle_column_is_16_px() {
 // ---- form factor, window controls, surface ----
 
 #[test]
-fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_29_the_desktops_18() {
+fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_18_like_the_desktops() {
     let drawer = mail().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).column();
     assert!((drawer.percent - 76.0).abs() < 0.001 && (drawer.max_px - 360.0).abs() < 0.001);
     let rail = mail().with_form(FormFactor::Phone).with_state(SidebarState::Rail).column();
-    assert!((rail.px - 29.0).abs() < 0.001);
+    assert!((rail.px - 18.0).abs() < 0.001);
     let desktop = mail().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).column();
     assert!((desktop.px - 18.0).abs() < 0.001);
     let dom = mail().with_form(FormFactor::Phone).dom();
@@ -532,14 +532,13 @@ fn a_phone_row_is_a_finger_tall_and_a_desktop_row_is_not() {
     let phone = Ctx {
         edge: Edge::Left,
         state: SidebarState::Expanded,
-        phone: true,
         touch: true,
         look: SidebarSurface::Theme.look(),
         on_event: OptionSidebarOnEvent::None,
         stop: 0,
     };
-    assert!((phone.row_h() - 44.0).abs() < 0.001 && (phone.slot_h() - 40.0).abs() < 0.001);
-    let desktop = Ctx { phone: false, touch: false, ..phone };
+    assert!((phone.row_h() - 48.0).abs() < 0.001 && (phone.slot_h() - 48.0).abs() < 0.001);
+    let desktop = Ctx { touch: false, ..phone };
     assert!((desktop.row_h() - 28.0).abs() < 0.001 && (desktop.slot_h() - 30.0).abs() < 0.001);
 }
 
@@ -660,8 +659,8 @@ fn the_collaboration_icon_asks_for_the_other_state() {
 fn the_collaboration_icon_says_what_it_is_for_a_screen_reader() {
     let dom = documents().with_state(SidebarState::Expanded).dom();
     let icons = all(&dom, SIDEBAR_COLLAB_CLASS);
-    assert_eq!(name_of(icons[0]), "azul-sidebar-collaboration-off");
-    assert_eq!(name_of(icons[1]), "azul-sidebar-collaboration-on");
+    assert_eq!(name_of(icons[0]), "Activate collaboration");
+    assert_eq!(name_of(icons[1]), "Collaboration is on, turn it off");
     let states = |d: &Dom| d.root.get_accessibility_info().expect("a11y").states.as_ref().to_vec();
     assert!(states(icons[0]).contains(&AccessibilityState::CheckedFalse));
     assert!(states(icons[1]).contains(&AccessibilityState::CheckedTrue));
@@ -846,17 +845,6 @@ fn root_overflow_x(dom: &Dom) -> Option<LayoutOverflow> {
         .last()
 }
 
-fn root_overflow_y(dom: &Dom) -> Option<LayoutOverflow> {
-    dom.root
-        .style
-        .iter_inline_properties()
-        .filter_map(|(p, _)| match p {
-            CssProperty::OverflowY(v) => v.get_property().copied(),
-            _ => None,
-        })
-        .last()
-}
-
 fn writer() -> Sidebar {
     mail()
         .with_quick_action(SidebarQuickAction::create(AzString::from("Font colour"), AzString::from("format_color_text")).with_tag(1).with_swatch(ColorU::new_rgb(200, 30, 30)))
@@ -875,20 +863,6 @@ fn writer() -> Sidebar {
                 .with_tag(4)
                 .with_state(SidebarQuickState::Disabled),
         )
-}
-
-/// [`writer`] with every tool in the rail and in the tools zone.
-fn writer_zone() -> Sidebar {
-    let mut sidebar = writer();
-    let tools: Vec<SidebarQuickAction> = sidebar
-        .quick_access
-        .clone()
-        .into_library_owned_vec()
-        .into_iter()
-        .map(|t| t.with_place(SidebarToolPlace::Both))
-        .collect();
-    sidebar.set_quick_access(SidebarQuickActionVec::from_vec(tools));
-    sidebar
 }
 
 #[test]
@@ -915,51 +889,6 @@ fn every_button_of_the_rail_has_a_slop_that_reaches_inward() {
     assert_eq!(buttons.len(), 4);
     assert!(first(buttons[0], SIDEBAR_SLOP_CLASS).is_some());
     assert!(first(buttons[3], SIDEBAR_SLOP_CLASS).is_none(), "the disabled one");
-}
-
-/// The declared `font-size` of a node in px, the last one declared.
-fn font_px(dom: &Dom) -> Option<f32> {
-    dom.root
-        .style
-        .iter_inline_properties()
-        .filter_map(|(p, _)| match p {
-            CssProperty::FontSize(v) => v.get_property().map(|size| size.inner.number.get()),
-            _ => None,
-        })
-        .last()
-}
-
-/// The declared `width` of a node in px, the last one declared.
-fn width_px(dom: &Dom) -> Option<f32> {
-    root_width(dom).and_then(|(metric, px)| (metric == SizeMetric::Px).then_some(px))
-}
-
-#[test]
-fn a_phones_rail_is_29_wide_with_20_pt_glyphs_and_keeps_its_48_pt_slots() {
-    let dom = writer().with_form(FormFactor::Phone).with_state(SidebarState::Rail).dom();
-    assert!((width_px(&dom).expect("the rail's width") - 29.0).abs() < 0.001);
-    for class in [SIDEBAR_LIST_CLASS, SIDEBAR_QUICK_CLASS, SIDEBAR_FOOT_CLASS] {
-        let group = first(&dom, class).expect("a group");
-        assert!((width_px(group).expect("a width") - (29.0 + 18.0)).abs() < 0.001, "{class}: the rail and its slop");
-    }
-    for class in [SIDEBAR_BUTTON_CLASS, SIDEBAR_QUICK_BUTTON_CLASS] {
-        for button in all(&dom, class) {
-            assert!((width_px(button).expect("a face") - 27.0).abs() < 0.001, "{class}: the column less 2");
-            let glyph = button.children.as_ref().first().expect("the glyph");
-            assert!((font_px(glyph).expect("a glyph size") - 20.0).abs() < 0.001, "{class}: 20 pt glyphs");
-        }
-    }
-}
-
-#[test]
-fn a_desktops_rail_keeps_its_18_px_and_13_px_glyphs() {
-    let dom = writer().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).dom();
-    assert!((width_px(&dom).expect("the rail's width") - 18.0).abs() < 0.001);
-    for button in all(&dom, SIDEBAR_QUICK_BUTTON_CLASS) {
-        assert!((width_px(button).expect("a face") - 16.0).abs() < 0.001);
-        let glyph = button.children.as_ref().first().expect("the glyph");
-        assert!((font_px(glyph).expect("a glyph size") - 13.0).abs() < 0.001);
-    }
 }
 
 #[test]
@@ -1026,235 +955,10 @@ fn a_rail_without_quick_access_has_no_quick_group_and_no_extra_hairline() {
 }
 
 #[test]
-fn an_expanded_sidebar_leaves_out_the_tools_that_are_for_the_rail_only() {
+fn an_expanded_sidebar_does_not_show_the_quick_access_buttons() {
     let dom = writer().with_state(SidebarState::Expanded).dom();
-    assert!(first(&dom, SIDEBAR_TOOLS_CLASS).is_none(), "the default place is the rail");
-    assert!(all(&dom, SIDEBAR_TOOL_BUTTON_CLASS).is_empty());
-    assert_eq!(all(&dom, SIDEBAR_RULE_CLASS).len(), 1, "the one over the foot");
-}
-
-#[test]
-fn an_expanded_sidebar_shows_the_tools_as_a_grid_under_the_list_and_not_as_the_rails_group() {
-    let dom = writer_zone().with_state(SidebarState::Expanded).dom();
-    assert!(all(&dom, SIDEBAR_QUICK_BUTTON_CLASS).is_empty(), "the rail's buttons are the rail's");
+    assert!(all(&dom, SIDEBAR_QUICK_BUTTON_CLASS).is_empty());
     assert!(first(&dom, SIDEBAR_QUICK_CLASS).is_none());
-    let names: Vec<String> = all(&dom, SIDEBAR_TOOL_BUTTON_CLASS).into_iter().map(name_of).collect();
-    assert_eq!(names, vec!["Font colour", "Bold", "Italic", "Undo"], "the app's order");
-    // the zone stands between the list and the foot
-    let order: Vec<&str> = dom
-        .children
-        .as_ref()
-        .iter()
-        .filter_map(|k| {
-            if has_class(k, SIDEBAR_LIST_CLASS) {
-                Some("list")
-            } else if has_class(k, SIDEBAR_TOOLS_CLASS) {
-                Some("tools")
-            } else if has_class(k, SIDEBAR_FOOT_CLASS) {
-                Some("foot")
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(order, vec!["list", "tools", "foot"]);
-}
-
-#[test]
-fn a_sidebar_without_tools_has_no_zone_and_no_extra_hairline() {
-    let dom = mail().with_state(SidebarState::Expanded).dom();
-    assert!(first(&dom, SIDEBAR_TOOLS_CLASS).is_none());
-    assert_eq!(all(&dom, SIDEBAR_RULE_CLASS).len(), 1, "the one over the foot");
-    let rail = writer().with_state(SidebarState::Rail).dom();
-    assert!(first(&rail, SIDEBAR_TOOLS_CLASS).is_none(), "the rail has no zone");
-}
-
-#[test]
-fn a_tool_button_is_28_px_with_a_pointer_and_44_pt_under_a_finger() {
-    let desktop = writer_zone().with_form(FormFactor::Desktop).with_state(SidebarState::Expanded).dom();
-    let phone = writer_zone().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).dom();
-    for (dom, side, glyph) in [(&desktop, 28.0, 16.0), (&phone, 44.0, 24.0)] {
-        for button in all(dom, SIDEBAR_TOOL_BUTTON_CLASS) {
-            assert!((width_px(button).expect("a width") - side).abs() < 0.001);
-            let icon = &button.children.as_ref()[0];
-            assert!((font_px(icon).expect("a glyph size") - glyph).abs() < 0.001);
-        }
-    }
-}
-
-#[test]
-fn tools_of_one_group_stand_together_under_the_groups_title() {
-    let tool = |name: &str, group: &str| {
-        SidebarQuickAction::create(AzString::from(name), AzString::from("star"))
-            .with_group(AzString::from(group))
-            .with_place(SidebarToolPlace::Zone)
-    };
-    let dom = mail()
-        .with_quick_action(tool("Bold", "Character"))
-        .with_quick_action(tool("Italic", "Character"))
-        .with_quick_action(tool("Left", "Paragraph"))
-        .with_quick_action(tool("Undo", ""))
-        .with_state(SidebarState::Expanded)
-        .dom();
-    let zone = first(&dom, SIDEBAR_TOOLS_CLASS).expect("the zone");
-    let titles: Vec<String> = all(zone, SIDEBAR_TOOLS_TITLE_CLASS).into_iter().map(|t| text_of(t).trim().to_string()).collect();
-    assert_eq!(titles, vec!["Character", "Paragraph"], "a group without a name has no title");
-    // a title and a row of buttons for each of the two named groups, a row for the last
-    assert_eq!(zone.children.as_ref().len(), 5);
-    let rows: Vec<usize> = zone
-        .children
-        .as_ref()
-        .iter()
-        .filter(|c| !has_class(c, SIDEBAR_TOOLS_TITLE_CLASS))
-        .map(|c| c.children.as_ref().len())
-        .collect();
-    assert_eq!(rows, vec![2, 1, 1]);
-}
-
-/// Three groups: "Character" (two tools), "Paragraph" (three) and an untitled one (one).
-fn grouped() -> Sidebar {
-    let tool = |name: &str, tag: usize, group: &str| {
-        SidebarQuickAction::create(AzString::from(name), AzString::from("star"))
-            .with_tag(tag)
-            .with_group(AzString::from(group))
-            .with_place(SidebarToolPlace::Zone)
-    };
-    mail()
-        .with_quick_action(tool("Bold", 10, "Character"))
-        .with_quick_action(tool("Italic", 11, "Character"))
-        .with_quick_action(tool("Left", 20, "Paragraph"))
-        .with_quick_action(tool("Centre", 21, "Paragraph"))
-        .with_quick_action(tool("Right", 22, "Paragraph"))
-        .with_quick_action(tool("Undo", 30, ""))
-}
-
-fn tool_names(dom: &Dom) -> Vec<String> {
-    all(dom, SIDEBAR_TOOL_BUTTON_CLASS).into_iter().map(name_of).collect()
-}
-
-#[test]
-fn every_group_of_tools_starts_open() {
-    let dom = grouped().with_state(SidebarState::Expanded).dom();
-    assert_eq!(tool_names(&dom), vec!["Bold", "Italic", "Left", "Centre", "Right", "Undo"]);
-    let titles = all(&dom, SIDEBAR_TOOLS_TITLE_CLASS);
-    for title in titles {
-        let states = title.root.get_accessibility_info().expect("a11y").states.as_ref().to_vec();
-        assert_eq!(states, vec![AccessibilityState::Expanded], "{}", name_of(title));
-    }
-}
-
-#[test]
-fn a_folded_group_keeps_its_title_and_loses_its_tools() {
-    // bit 1 is the second group: Paragraph
-    let dom = grouped().with_closed_groups(0b10).with_state(SidebarState::Expanded).dom();
-    assert_eq!(tool_names(&dom), vec!["Bold", "Italic", "Undo"]);
-    let titles = all(&dom, SIDEBAR_TOOLS_TITLE_CLASS);
-    assert_eq!(titles.len(), 2, "both titles stay");
-    let states = |d: &Dom| d.root.get_accessibility_info().expect("a11y").states.as_ref().to_vec();
-    assert_eq!(states(titles[0]), vec![AccessibilityState::Expanded]);
-    assert_eq!(states(titles[1]), vec![AccessibilityState::Collapsed]);
-    assert_eq!(name_of(titles[1]), "Paragraph");
-}
-
-#[test]
-fn a_group_without_a_title_never_folds() {
-    // bit 2 is the untitled group
-    let dom = grouped().with_closed_groups(0b100).with_state(SidebarState::Expanded).dom();
-    assert!(tool_names(&dom).contains(&"Undo".to_string()));
-}
-
-#[test]
-fn the_title_of_a_group_reports_the_groups_place_its_first_tag_and_the_state_asked_for() {
-    let open = grouped().with_state(SidebarState::Expanded).dom();
-    let titles = all(&open, SIDEBAR_TOOLS_TITLE_CLASS);
-    let first = click_event(titles[0]).expect("a title reports");
-    assert_eq!((first.kind, first.index, first.tag, first.expand), (SidebarEventKind::ToolGroupToggled, 0, 10, false), "an open group asks to close");
-    let second = click_event(titles[1]).expect("a title reports");
-    assert_eq!((second.index, second.tag), (1, 20));
-    let folded = grouped().with_closed_groups(0b10).with_state(SidebarState::Expanded).dom();
-    let titles = all(&folded, SIDEBAR_TOOLS_TITLE_CLASS);
-    let again = click_event(titles[1]).expect("a title reports");
-    assert_eq!((again.index, again.expand), (1, true), "a folded group asks to open");
-}
-
-#[test]
-fn a_groups_title_is_as_tall_as_a_row_folded_or_not() {
-    fn min_height(dom: &Dom) -> Option<f32> {
-        dom.root
-            .style
-            .iter_inline_properties()
-            .filter_map(|(p, _)| match p {
-                CssProperty::MinHeight(v) => v.get_property().map(|h| h.inner.number.get()),
-                _ => None,
-            })
-            .last()
-    }
-    for (form, row) in [(FormFactor::Phone, 44.0), (FormFactor::Desktop, 28.0)] {
-        for closed in [0_u64, 0b11] {
-            let dom = grouped().with_closed_groups(closed).with_form(form).with_state(SidebarState::Expanded).dom();
-            for title in all(&dom, SIDEBAR_TOOLS_TITLE_CLASS) {
-                assert_eq!(min_height(title), Some(row), "{form:?}, closed {closed:b}");
-            }
-        }
-    }
-}
-
-#[test]
-fn a_group_past_the_sixty_fourth_is_never_folded() {
-    assert!(group_closed(u64::MAX, 0));
-    assert!(group_closed(u64::MAX, 63));
-    assert!(!group_closed(u64::MAX, 64));
-    assert!(!group_closed(0, 5));
-    assert!(group_closed(0b100, 2) && !group_closed(0b100, 1));
-}
-
-#[test]
-fn the_tools_zone_takes_at_most_half_of_the_column_and_scrolls_inside() {
-    let dom = writer_zone().with_state(SidebarState::Expanded).dom();
-    let zone = first(&dom, SIDEBAR_TOOLS_CLASS).expect("the zone");
-    let max_h = zone.root.style.iter_inline_properties().find_map(|(p, _)| match p {
-        CssProperty::MaxHeight(v) => v.get_property().map(|h| (h.inner.metric, h.inner.number.get())),
-        _ => None,
-    });
-    assert_eq!(max_h, Some((SizeMetric::Percent, 50.0)));
-    assert_eq!(root_overflow_y(zone), Some(LayoutOverflow::Auto));
-}
-
-#[test]
-fn a_tool_shows_where_its_place_says_and_reports_its_place_in_the_apps_list() {
-    let tool = |name: &str, tag: usize, place: SidebarToolPlace| {
-        SidebarQuickAction::create(AzString::from(name), AzString::from("star")).with_tag(tag).with_place(place)
-    };
-    let sidebar = Sidebar::create()
-        .with_form(FormFactor::Desktop)
-        .with_quick_action(tool("A", 1, SidebarToolPlace::Rail))
-        .with_quick_action(tool("B", 2, SidebarToolPlace::Zone))
-        .with_quick_action(tool("C", 3, SidebarToolPlace::Both));
-    let rail = sidebar.clone().with_state(SidebarState::Rail).dom();
-    let in_rail: Vec<String> = all(&rail, SIDEBAR_QUICK_BUTTON_CLASS).into_iter().map(name_of).collect();
-    assert_eq!(in_rail, vec!["A", "C"]);
-    let expanded = sidebar.with_state(SidebarState::Expanded).dom();
-    let tools = all(&expanded, SIDEBAR_TOOL_BUTTON_CLASS);
-    let in_zone: Vec<String> = tools.iter().copied().map(name_of).collect();
-    assert_eq!(in_zone, vec!["B", "C"]);
-    // the index is the place in the list the app gave, in the zone and in the rail
-    let event = click_event(tools[1]).expect("the tool reports");
-    assert_eq!((event.kind, event.index, event.tag), (SidebarEventKind::QuickAction, 2, 3));
-    let rail_event = click_event(all(&rail, SIDEBAR_QUICK_BUTTON_CLASS)[1]).expect("the rail's tool reports");
-    assert_eq!((rail_event.index, rail_event.tag), (2, 3));
-}
-
-#[test]
-fn a_tool_button_says_its_state_to_a_screen_reader_in_the_zone_too() {
-    let dom = writer_zone().with_state(SidebarState::Expanded).dom();
-    let buttons = all(&dom, SIDEBAR_TOOL_BUTTON_CLASS);
-    let states = |d: &Dom| d.root.get_accessibility_info().expect("a11y").states.as_ref().to_vec();
-    assert!(states(buttons[1]).contains(&AccessibilityState::CheckedFalse));
-    assert!(states(buttons[2]).contains(&AccessibilityState::CheckedTrue));
-    assert!(states(buttons[3]).contains(&AccessibilityState::Unavailable));
-    assert!(click_event(buttons[3]).is_none(), "a disabled tool reports nothing");
-    let zone = first(&dom, SIDEBAR_TOOLS_CLASS).expect("the zone");
-    assert_eq!(name_of(zone), "Tools");
 }
 
 #[test]
@@ -1293,24 +997,14 @@ fn a_swatch_is_a_colour_bar_under_the_icon() {
 }
 
 #[test]
-fn more_pinned_tools_than_the_rail_has_room_for_leave_the_rail_and_the_first_are_kept() {
+fn more_quick_buttons_than_the_rail_has_room_for_are_dropped_and_the_first_are_kept() {
     let many: Vec<SidebarQuickAction> = (0..MAX_QUICK_ACTIONS + 4)
         .map(|i| SidebarQuickAction::create(AzString::from(format!("a{i}")), AzString::from("star")).with_tag(i))
         .collect();
-    let kept = rail_tools(&many);
+    let kept = limited_quick(many);
     assert_eq!(kept.len(), MAX_QUICK_ACTIONS);
-    assert_eq!((kept[0].0, kept[0].1.tag), (0, 0));
-    assert_eq!(kept[MAX_QUICK_ACTIONS - 1].1.tag, MAX_QUICK_ACTIONS - 1);
-}
-
-#[test]
-fn more_tools_than_the_zone_holds_are_dropped_and_the_first_are_kept() {
-    let many: Vec<SidebarQuickAction> = (0..MAX_TOOLS + 3)
-        .map(|i| SidebarQuickAction::create(AzString::from(format!("a{i}")), AzString::from("star")).with_tag(i))
-        .collect();
-    let kept = limited_tools(many);
-    assert_eq!(kept.len(), MAX_TOOLS);
-    assert_eq!(kept[MAX_TOOLS - 1].tag, MAX_TOOLS - 1);
+    assert_eq!(kept[0].tag, 0);
+    assert_eq!(kept[MAX_QUICK_ACTIONS - 1].tag, MAX_QUICK_ACTIONS - 1);
 }
 
 #[test]
@@ -1467,16 +1161,6 @@ fn flex_shrink_of(dom: &Dom) -> Option<f32> {
             _ => None,
         })
         .last()
-}
-
-#[test]
-fn the_rails_quick_strip_gives_way_before_the_foot_does() {
-    let dom = writer().with_state(SidebarState::Rail).dom();
-    let quick = first(&dom, SIDEBAR_QUICK_CLASS).expect("the strip");
-    assert_eq!(flex_shrink_of(quick), Some(1.0), "in a short window the strip is the one that shrinks");
-    assert_eq!(root_overflow_y(quick), Some(LayoutOverflow::Auto), "and scrolls inside itself");
-    let foot = first(&dom, SIDEBAR_FOOT_CLASS).expect("the foot");
-    assert_eq!(flex_shrink_of(foot), Some(0.0), "the toggle stays in the window");
 }
 
 #[test]

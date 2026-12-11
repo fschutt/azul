@@ -180,24 +180,14 @@ pub fn planted() -> Vec<Planted> {
             defect: Defect::LateRecordRebuildsAll,
             config: base,
             variants: 1,
-            // The record reaches a device whose copy has grown on the restored timeline. The list is
-            // short: it was found by shrinking variants of the directed scenario
-            // `restore_late_record_after_progress`.
-            steps: |_| {
-                [
-                    "offsite salt=0xdaa66d13",
-                    "append dev=0x00 chain=0x00 payload=0x0002 salt=0x17156075",
-                    "disaster copy=0x00 sig=map announce=1 salt=0x6df7ddce",
-                    "poll node=0x00 n=0xff salt=0x3efa2325",
-                    "deliver n=0x0c salt=0x489e4ae1",
-                    "poll node=0x00 n=0xff salt=0x657e7da0",
-                    "tick secs=0x00000003 salt=0xa4f3ccb5",
-                    "deliver n=0x0c salt=0x432b4666",
-                    "poll node=0x02 n=0x0c salt=0x1dd1b379",
-                ]
-                .iter()
-                .map(|line| Step::parse(line).unwrap_or_else(|e| panic!("{line}: {e:?}")))
-                .collect()
+            steps: |v| {
+                azlin_sim::directed_named("restore_late_record_keeps_progress").map_or_else(
+                    Vec::new,
+                    |d| {
+                        let _ = v;
+                        (d.steps)()
+                    },
+                )
             },
             accept: &[I::RestoreALateRecordKeepsProgress],
         },

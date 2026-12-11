@@ -186,8 +186,6 @@ pub(crate) struct RestoreEvent {
     pub(crate) pins_after: BTreeMap<ChainId, PinView>,
     pub(crate) copies_before: BTreeMap<ChainId, Option<Head>>,
     pub(crate) copies_after: BTreeMap<ChainId, Option<Head>>,
-    /// The restore epoch of the newest entry each chain copy held before the record.
-    pub(crate) copy_epochs_before: BTreeMap<ChainId, Option<RestoreEpoch>>,
     pub(crate) floor_before: RestoreEpoch,
     pub(crate) floor_after: RestoreEpoch,
 }
@@ -346,12 +344,7 @@ pub(crate) struct Ledger {
     pub(crate) losses: Vec<String>,
     pub(crate) restores: usize,
     pub(crate) restore_refused_exhausted: u64,
-    pub(crate) restore_refused_older: u64,
     pub(crate) resend_refusals: Vec<(Hash32, String)>,
-    /// For an entry that stands in the leader's chain because a device sent another one again: the
-    /// hash of the entry it was sent for. An entry that was sent again twice (a second restore lost
-    /// the first copy) leads back to the first one.
-    pub(crate) resent_as: BTreeMap<Hash32, Hash32>,
     pub(crate) first_restore_step: Option<u32>,
     pub(crate) leader_older_seen: BTreeSet<(usize, ChainId)>,
 }
@@ -380,9 +373,7 @@ impl Default for Ledger {
             losses: Vec::new(),
             restores: 0,
             restore_refused_exhausted: 0,
-            restore_refused_older: 0,
             resend_refusals: Vec::new(),
-            resent_as: BTreeMap::new(),
             first_restore_step: None,
             leader_older_seen: BTreeSet::new(),
         }
@@ -777,12 +768,9 @@ impl World {
         }
     }
 
-    /// The monotonic clock of a node in seconds. The timers of a node (the wait before a retry, the
-    /// pause between two fetches) run on it. They never run on the wall clock: a skew or a jump
-    /// moves that one, and it can be unreadable. The simulated global time is the monotonic clock
-    /// of every node.
-    pub(crate) fn node_secs(&self, _node: usize) -> u64 {
-        self.clocks.global()
+    /// The clock reading of a node in seconds (the node's own clock), `0` when it cannot be read.
+    pub(crate) fn node_secs(&self, node: usize) -> u64 {
+        self.clocks.read(node).map_or(0, |t| t.as_secs())
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1078,59 +1066,6 @@ impl World {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // What a step could do now (the generator reads these; a step that cannot apply is not drawn)
-    // ---------------------------------------------------------------------------------------
-
-    /// Whether a message is due now and not held by a partition.
-    pub(crate) fn can_deliver(&self) -> bool {
-        self.net
-            .next_deliverable()
-            .is_some_and(|at| at <= self.clocks.global())
-    }
-
-    /// Whether the leader is running and its disk is sound enough to work.
-    pub(crate) fn leader_works(&self) -> bool {
-        self.leader.up && !self.leader.faulted
-    }
-
-    /// Whether an off-site copy may be taken. A copy taken while a restore is open would be the
-    /// state the restore is replacing.
-    pub(crate) fn can_offsite(&self) -> bool {
-        self.leader_works() && !self.leader.restoring
-    }
-
-    /// Whether a restore may begin: a copy exists, none is open, and the counter has room.
-    pub(crate) fn can_restore(&self) -> bool {
-        self.ledger.restores < MAX_RESTORES
-            && !self.leader.offsite.is_empty()
-            && !self.leader.restoring
-    }
-
-    /// The nodes that are up and hold a record that is written but not yet durable: a crash of
-    /// one of them can keep a record that was being written, and tear it.
-    pub(crate) fn unsynced_nodes(&self) -> Vec<usize> {
-        let mut nodes = Vec::new();
-        if self.leader.up && self.leader.wal.len() > self.leader.wal.synced_len() {
-            nodes.push(0);
-        }
-        for dev in &self.devices {
-            if dev.up && dev.wal.len() > dev.wal.synced_len() {
-                nodes.push(dev.node);
-            }
-        }
-        nodes
-    }
-
-    /// The devices that are up and hold an entry to send again.
-    pub(crate) fn resend_devices(&self) -> Vec<usize> {
-        self.devices
-            .iter()
-            .filter(|d| d.up && d.resend.iter().any(|i| !d.resent.contains(&i.original)))
-            .map(|d| d.idx)
-            .collect()
-    }
-
     fn do_deliver(&mut self, n: u8) -> bool {
         let mut any = false;
         for _ in 0..n.max(1) {
@@ -1260,7 +1195,7 @@ impl World {
     }
 
     fn do_checkpoint(&mut self, chain: u8) -> bool {
-        if !self.leader_works() {
+        if !self.leader.up || self.leader.faulted {
             return false;
         }
         let ids: Vec<ChainId> = self.chains.iter().map(|c| c.id).collect();
@@ -1273,7 +1208,8 @@ impl World {
     }
 
     fn do_offsite(&mut self) -> bool {
-        if !self.can_offsite() {
+        // A copy taken while a restore is open would be the state the restore is replacing.
+        if !self.leader.up || self.leader.faulted || self.leader.restoring {
             return false;
         }
         let job = Job::new(JobKind::LOffsite, 0);
@@ -1281,7 +1217,10 @@ impl World {
     }
 
     fn do_disaster(&mut self, copy: u8, sig: SigChoice, announce: bool) -> bool {
-        if !self.can_restore() {
+        if self.ledger.restores >= MAX_RESTORES || self.leader.offsite.is_empty() {
+            return false;
+        }
+        if self.leader.restoring {
             return false;
         }
         if !self.leader.up {
@@ -1293,14 +1232,7 @@ impl World {
         job.sig = sig;
         job.announce = announce && self.cfg.leader != LeaderVariant::SilentRollback;
         self.sched.note_fault(OpKind::Restore);
-        // The operator's act takes the lock now, not when the job's first phase runs (other jobs of
-        // the leader may stand before it): a second restore cannot begin beside this one.
-        self.leader.restoring = true;
-        let spawned = self.spawn_and_run_first(job);
-        if !spawned {
-            self.leader.restoring = false;
-        }
-        spawned
+        self.spawn_and_run_first(job)
     }
 
     fn do_resend_step(&mut self, dev: u8) -> bool {
@@ -1466,14 +1398,12 @@ impl World {
     // Quiesce
     // ---------------------------------------------------------------------------------------
 
-    /// Heals every partition, puts the unreadable clocks right, stops the faults, restarts what is down and
-    /// drains everything, then the convergence checks run (the caller: `invariants`). `false` when
-    /// it did not converge within [`QUIESCE_ROUNDS`] rounds.
+    /// Heals every partition, stops the faults, restarts what is down and drains everything, then
+    /// the convergence checks run (the caller: `invariants`). `false` when it did not converge
+    /// within [`QUIESCE_ROUNDS`] rounds.
     pub(crate) fn quiesce(&mut self) -> bool {
         self.net.heal_all();
         self.net.clear_slow();
-        // A leader whose clock cannot be read signs nothing: such a clock is put right as well.
-        self.clocks.repair_unreadable();
         self.quiet = true;
         let mut stable_rounds = 0;
         let mut previous = self.fingerprint();
@@ -1726,7 +1656,7 @@ pub const GLUE_RULES: &[GlueRule] = &[
     },
     GlueRule {
         id: "G4",
-        rule: "a proposal refused as stale: the device fetches, rebuilds on the new tip, re-signs and retries at most five times, with a jittered backoff on its own monotonic clock",
+        rule: "a proposal refused as stale: the device fetches, rebuilds on the new tip, re-signs and retries at most five times, with a jittered backoff on its own clock",
         backing: "1.4 rule 10; drift row X-DELTA-W1SIM-13",
     },
     GlueRule {
@@ -1798,25 +1728,5 @@ pub const GLUE_RULES: &[GlueRule] = &[
         id: "G19",
         rule: "the leader holds a restore lock: while a restore is open it starts no append, head, checkpoint, fetch or off-site copy",
         backing: "6.10 V3 (a restore is one announcement); drift row X-DELTA-W1SIM-20",
-    },
-    GlueRule {
-        id: "G20",
-        rule: "a restore takes effect for the jobs that are in flight: an append that is not acknowledged when the restore is applied is dropped, and neither acknowledged nor announced",
-        backing: "6.10 V3; the restore replaces the timeline the append belongs to",
-    },
-    GlueRule {
-        id: "G21",
-        rule: "a head and a checkpoint are signed over the tip of the chain as it stands at the signing, never over a tip read earlier",
-        backing: "5.13 (a head never goes backwards)",
-    },
-    GlueRule {
-        id: "G22",
-        rule: "a restore goes forward: the snapshot must hold the last restore record, unless the leader's own state is gone; a device cannot tell its lost entries from a branch it does not share",
-        backing: "2.17 (the restore loads the newest snapshot)",
-    },
-    GlueRule {
-        id: "G23",
-        rule: "a device sends the entries it holds beyond the survivors one at a time on each chain, in the order it wrote them, and a second restore leads back to the first loss",
-        backing: "6.10 V3 (chat never reuses a sequence number and no fork appears)",
     },
 ];

@@ -7,20 +7,20 @@ use crate::{chatroom, ui};
 
 #[test]
 fn a_nameless_person_is_called_guest_in_the_windows_language() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(ui::person_name(chatroom::GUEST), "Guest");
     assert_eq!(ui::shown_name(chatroom::GUEST, false), "Guest");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(ui::person_name(chatroom::GUEST), "Gast");
     assert_eq!(ui::shown_name(chatroom::GUEST, false), "Gast");
     assert_eq!(ui::person_name("Ada"), "Ada", "a name given is shown as given");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 #[test]
 fn the_name_sent_for_a_nameless_person_stays_the_services_word() {
-    let _words = crate::l10n::in_english();
-    let _language = set_locale("de-DE");
+    crate::l10n::in_english();
+    set_locale("de-DE");
     assert_eq!(chatroom::clean_name("  "), "Guest");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

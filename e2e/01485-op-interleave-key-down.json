@@ -1,0 +1,113 @@
+{
+  "_source_hash": "6412b5a77d7f314d",
+  "_source": "[op/interleave] drive the key_down debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "key_down_during_smooth_scroll_completes_both_settles_6412b5a7",
+  "description": "Start a wheel-driven smooth scroll glide, issue key_down into a focused editable while it is still gliding, then assert both the scroll reached its target and the key was inserted, and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"editor\" contenteditable=\"true\">hello</div>",
+        "<div id=\"list\">",
+        "  <div id=\"tall\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#editor { width: 400px; height: 40px; background: white; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        "#list { width: 400px; height: 200px; overflow: auto; background: #eeeeee; }",
+        "#tall { width: 380px; height: 1000px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 150,
+      "delta_x": 0,
+      "delta_y": -240
+    },
+    {
+      "op": "key_down",
+      "key": "Q",
+      "text": "Q"
+    },
+    {
+      "op": "key_up",
+      "key": "Q"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 240
+    },
+    {
+      "op": "assert_dom",
+      "contains": "Q"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

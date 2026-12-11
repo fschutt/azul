@@ -114,11 +114,7 @@ pub(crate) fn facts_of(s: &DriveState) -> Facts {
         selected_bytes: (!sizes.is_empty()).then(|| sizes.iter().sum()),
         drives: s.slots.len(),
         pins: s.settings.pinned.len(),
-        search: s
-            .find
-            .as_ref()
-            .filter(|_| s.search_in_leaf())
-            .map(|find| t_text(&find.status_text().into())),
+        search: s.find.as_ref().map(|find| t_text(&find.status_text().into())),
         clipboard: s.clipboard.as_ref().map_or(0, |c| c.items.len()),
         transfers: t_text(&s.queue.status_text()),
     }

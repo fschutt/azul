@@ -1142,14 +1142,13 @@ fn the_chain_recipient_is_the_derive_key_stream_of_the_seal_seed() {
     let seal = Secret::<32>::from_slice(&seal_seed_of(&key)).expect("32 bytes");
 
     // The stream, read by hand: 32 bytes of X25519 secret, then 64 of ML-KEM seed.
-    let mut hasher = azul_crypto::kdf::Blake3Derive::new(CHAIN_WRAP.as_str());
+    let mut hasher = blake3::Hasher::new_derive_key(CHAIN_WRAP.as_str());
     hasher.update(seal.expose());
-    let mut stream = [0u8; 96];
-    hasher.finish_into(&mut stream);
+    let mut stream = hasher.finalize_xof();
     let mut kx = [0u8; 32];
     let mut pq = [0u8; 64];
-    kx.copy_from_slice(&stream[..32]);
-    pq.copy_from_slice(&stream[32..]);
+    stream.fill(&mut kx);
+    stream.fill(&mut pq);
     assert_eq!(derive(&CHAIN_WRAP, &seal).expose(), &kx);
     let by_hand = RecipientSecret::new(&Secret::from_bytes(kx), Some(&Secret::from_bytes(pq)));
     assert_eq!(key.chain_recipient(), by_hand.recipient());
@@ -1583,6 +1582,90 @@ fn sweep(total: usize, mut op: impl FnMut(&mut dyn Entropy) -> Result<(), KeyErr
         }
     }
     op(&mut FailingEntropy::after(total)).expect("the operation succeeds with all its bytes");
+}
+
+/// A `FailingEntropy` in the space key generator, the space key wraps and the chain wrap returns
+/// the error and no partial value.
+#[test]
+fn c11_entropy_failure_stops_everything_in_space_code() {
+    let chain = build_chain(SpaceId::from_bytes(pat16(0x80)), 3, 11);
+    let space = chain.space;
+    let mut ent = SeededEntropy::from_u64(110);
+    let member = Device::new(&mut ent);
+    let signer = chain.device.signer();
+
+    let total_of = |op: &dyn Fn(&mut dyn Entropy) -> Result<(), KeyError>| {
+        let mut counted = Recording::new(SeededEntropy::from_u64(3));
+        op(&mut counted).expect("the operation succeeds");
+        counted.total()
+    };
+    // generate: 64 bytes for a first or re-keyed epoch, 32 for a carried one.
+    let first = |e: &mut dyn Entropy| {
+        SpaceKey::generate(&space, epoch(1), DedupChoice::Fresh, None, e).map(drop)
+    };
+    assert_eq!(total_of(&first), 64);
+    sweep(64, first);
+    let carried = |e: &mut dyn Entropy| {
+        SpaceKey::generate(
+            &space,
+            epoch(4),
+            DedupChoice::Carry,
+            Some(&chain.keys[2]),
+            e,
+        )
+        .map(drop)
+    };
+    assert_eq!(total_of(&carried), 32);
+    sweep(32, carried);
+    let rekeyed = |e: &mut dyn Entropy| {
+        SpaceKey::generate(
+            &space,
+            epoch(4),
+            DedupChoice::Fresh,
+            Some(&chain.keys[2]),
+            e,
+        )
+        .map(drop)
+    };
+    assert_eq!(total_of(&rekeyed), 64);
+    sweep(64, rekeyed);
+
+    // The wraps: ephemeral key, (ML-KEM message), nonce.
+    let to_member = |e: &mut dyn Entropy| {
+        wrap_space_key(
+            &chain.keys[2],
+            &space,
+            &WrapTarget::Member(member.keys.public()),
+            &chain.device.id,
+            &signer,
+            e,
+        )
+        .map(drop)
+    };
+    let member_total = total_of(&to_member);
+    #[cfg(feature = "pq")]
+    assert_eq!(member_total, 32 + 32 + 24);
+    #[cfg(not(feature = "pq"))]
+    assert_eq!(member_total, 32 + 24);
+    sweep(member_total, to_member);
+
+    let link = |e: &mut dyn Entropy| {
+        chain_wrap(
+            &chain.keys[1],
+            &chain.keys[2],
+            &space,
+            &chain.device.id,
+            &signer,
+            e,
+        )
+        .map(drop)
+    };
+    let link_total = total_of(&link);
+    #[cfg(feature = "pq")]
+    assert_eq!(link_total, 32 + 32 + 24);
+    #[cfg(not(feature = "pq"))]
+    assert_eq!(link_total, 32 + 24);
+    sweep(link_total, link);
 }
 
 /// `Debug` of a space key shows no byte of it; `k_seal`, `k_chunk` and `to_plaintext` return

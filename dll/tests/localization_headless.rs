@@ -176,9 +176,7 @@ fn a_changed_argument_is_laid_out_after_the_next_rebuild() {
 // CallbackInfo::set_locale
 
 #[test]
-fn set_locale_on_a_window_with_translations_builds_the_dom_again_in_the_new_language() {
-    // The window has translations, so its `layout()` may say words with `t()`: the layout depends
-    // on the language, and a switch builds it again (the layout pass says its window's words).
+fn set_locale_relocalizes_the_laid_out_text_without_rebuilding_the_dom() {
     let model = Model::new(3);
     let mut window = make_window(model.clone());
     window.regenerate_layout().expect("first layout");
@@ -188,72 +186,18 @@ fn set_locale_on_a_window_with_translations_builds_the_dom_again_in_the_new_lang
     let result = window.apply_user_change(&CallbackChange::SetLocale {
         locale: "de-DE".into(),
     });
-    assert_eq!(
-        result,
-        ProcessEventResult::ShouldRegenerateDomCurrentWindow,
-        "layout() may have said words: its DOM is built again"
-    );
-    window.regenerate_layout().expect("the rebuild");
+    assert_ne!(result, ProcessEventResult::DoNothing, "the text changed: it must be re-laid out");
 
-    // The keys `layout()` returns are the same ones as before; the rebuild is still in the new language.
     let texts = laid_out_texts(&window);
     assert!(has(&texts, "Hallo"), "got {texts:?}");
     assert!(has(&texts, "3 neue E-Mails"), "got {texts:?}");
-    assert_eq!(
-        model.layout_calls.load(Ordering::SeqCst),
-        layout_calls_before + 1,
-        "layout() ran once more, for the new language"
-    );
-}
-
-/// A `layout()` of an app that registered nothing: it says one word of the engine's own.
-extern "C" fn engine_word_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
-    if let Some(model) = data.downcast_ref::<Model>() {
-        model.layout_calls.fetch_add(1, Ordering::SeqCst);
-    }
-    Dom::create_body().with_child(Dom::create_p_with_text(AzString::tr("azul-sheet-close")))
-}
-
-#[test]
-fn set_locale_relocalizes_the_laid_out_text_in_place_where_the_app_registered_no_translations() {
-    // No resources, no localizer: `layout()` has no word of its own to say, so only the strings of
-    // the laid-out DOM are translated again (the engine's words) and `layout()` does not run.
-    let model = Model::new(0);
-    let mut options = WindowCreateOptions::default();
-    options.window_state.layout_callback = LayoutCallback {
-        cb: engine_word_layout,
-        ctx: OptionRefAny::None,
-    };
-    let mut config = AppConfig::default();
-    config.system_style.language = SystemLanguage::new("en-US", false);
-    let mut window = HeadlessWindow::new(
-        options,
-        Arc::new(RefCell::new(RefAny::new(model.clone()))),
-        SharedUndoManager::new(),
-        config,
-        SharedIconProvider::from_handle(IconProviderHandle::default()),
-        Arc::new(FcFontCache::default()),
-        None,
-    )
-    .expect("HeadlessWindow construction must succeed");
-    window.regenerate_layout().expect("first layout");
-    assert!(has(&laid_out_texts(&window), "Close"), "got {:?}", laid_out_texts(&window));
-    let layout_calls_before = model.layout_calls.load(Ordering::SeqCst);
-
-    let result = window.apply_user_change(&CallbackChange::SetLocale {
-        locale: "de-DE".into(),
-    });
-    assert_ne!(result, ProcessEventResult::DoNothing, "the text changed: it must be laid out again");
-    assert!(has(&laid_out_texts(&window), "Schlie\u{00DF}en"), "got {:?}", laid_out_texts(&window));
+    // "Under normal circumstances this does not cause a full refresh, only
+    // the strings are re-localized."
     assert_eq!(
         model.layout_calls.load(Ordering::SeqCst),
         layout_calls_before,
         "layout() must not run again for a locale its DOM does not depend on"
     );
-
-    // The next rebuild builds the same keys: the kept DOM stands, in the language it was translated into.
-    window.regenerate_layout().expect("rebuild");
-    assert!(has(&laid_out_texts(&window), "Schlie\u{00DF}en"), "got {:?}", laid_out_texts(&window));
 }
 
 #[test]
@@ -390,9 +334,8 @@ fn an_app_that_registered_no_translations_has_no_localizer_to_hand_over() {
 // The platform's shell reports the language (`PlatformWindow::adopt_reported_language`: the Android
 // configuration, `NSLocale`, the user's locale name), or a scenario says it (`CallbackChange::
 // SetSystemLanguageOverride`, the e2e op `set_system_language`); the window follows it without a
-// restart: the laid-out text is translated again in place where the window has no translations of
-// its own, or `layout()` runs again (a window with translations says words in its layout), and the
-// app's own choice of language outranks the system's.
+// restart: the laid-out text is translated again in place, or `layout()` runs again where it can
+// not be, and the app's own choice of language outranks the system's.
 
 use azul_core::callbacks::SystemStyleDependency;
 use azul_css::accessibility::AccessibilityPreferences;
@@ -447,9 +390,7 @@ fn a_layout_that_declared_nothing_is_built_again_for_the_new_system_language() {
 }
 
 #[test]
-fn a_layout_that_reads_the_theme_only_is_built_again_for_the_new_system_language_when_the_window_has_translations() {
-    // The declaration says what of the STYLE `layout()` reads; the words it says are read from the
-    // window's localizer, and a window with translations says them in the language it is in.
+fn a_layout_that_reads_the_theme_only_is_translated_in_place_when_the_system_language_moves() {
     let model = Model::new(3);
     let mut window = make_window_with(RefAny::new(model.clone()), declared_layout);
     window.regenerate_layout().expect("first layout");
@@ -457,20 +398,18 @@ fn a_layout_that_reads_the_theme_only_is_built_again_for_the_new_system_language
     let calls = model.layout_calls.load(Ordering::SeqCst);
 
     assert!(window.adopt_reported_language(german()));
-    assert!(window.common.regeneration_pending(), "the DOM is to be built again");
-    window.regenerate_layout().expect("the rebuild");
     let texts = laid_out_texts(&window);
-    assert!(has(&texts, "Hallo"), "got {texts:?}");
+    assert!(has(&texts, "Hallo"), "translated in place, got {texts:?}");
     assert!(has(&texts, "3 neue E-Mails"), "got {texts:?}");
     assert_eq!(
         model.layout_calls.load(Ordering::SeqCst),
-        calls + 1,
-        "layout() ran once more, for the new language"
+        calls,
+        "layout() must not run again for a language its DOM does not depend on"
     );
 
     // the same report again (every poll of a shell reports): nothing to adopt
     assert!(!window.adopt_reported_language(german()));
-    assert_eq!(model.layout_calls.load(Ordering::SeqCst), calls + 1);
+    assert_eq!(model.layout_calls.load(Ordering::SeqCst), calls);
 }
 
 #[test]
@@ -500,15 +439,10 @@ fn the_override_of_the_systems_language_is_the_same_change_and_an_empty_one_puts
     let result = window.apply_user_change(&CallbackChange::SetSystemLanguageOverride {
         locale: "de_de.UTF-8".into(),
     });
-    assert_eq!(
-        result,
-        ProcessEventResult::ShouldRegenerateDomCurrentWindow,
-        "the window has translations: its DOM is built again"
-    );
+    assert_ne!(result, ProcessEventResult::DoNothing, "the text changed: it must be laid out again");
     assert_eq!(window.common.system_style.language.id.as_str(), "de-DE", "canonical, as the platforms say it");
-    window.regenerate_layout().expect("the rebuild");
     assert!(has(&laid_out_texts(&window), "Hallo"), "got {:?}", laid_out_texts(&window));
-    assert_eq!(model.layout_calls.load(Ordering::SeqCst), calls + 1, "built again, once");
+    assert_eq!(model.layout_calls.load(Ordering::SeqCst), calls, "translated in place");
     assert_eq!(window.common.detected_language.id.as_str(), "en-US", "the platform said nothing else");
 
     // the platform reports another language meanwhile: the override outranks it, the report is kept
@@ -536,7 +470,6 @@ fn the_apps_own_language_outranks_the_systems_and_a_system_change_leaves_it() {
 
     // the app chose German (its Language setting)
     let _ = window.apply_user_change(&CallbackChange::SetLocale { locale: "de-DE".into() });
-    window.regenerate_layout().expect("the rebuild");
     assert!(has(&laid_out_texts(&window), "Hallo"));
 
     // the system's language moves to English-GB and back to French: the app's choice stays
@@ -548,7 +481,6 @@ fn the_apps_own_language_outranks_the_systems_and_a_system_change_leaves_it() {
     // "System" in the app's setting (an empty locale): the system's language, which is French now -
     // the app has no French resource, so the lookup falls back to English
     let _ = window.apply_user_change(&CallbackChange::SetLocale { locale: "".into() });
-    window.regenerate_layout().expect("the rebuild");
     assert!(has(&laid_out_texts(&window), "Hello"), "got {:?}", laid_out_texts(&window));
 }
 

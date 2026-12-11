@@ -454,7 +454,7 @@ pub(crate) fn http_agent_trusting(pems: &[String]) -> Result<ureq::Agent, String
 fn agent_trusting(roots: ureq::tls::RootCerts) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
+        .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
         .root_certs(roots)
         .build();
     let config = ureq::Agent::config_builder()
@@ -462,19 +462,8 @@ fn agent_trusting(roots: ureq::tls::RootCerts) -> ureq::Agent {
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .build();
-    // The connector keeps one TLS configuration and the group each host took: a tile host
-    // without the first hybrid group costs its retry once for the whole download, not once per tile.
-    ureq::Agent::with_parts(
-        config,
-        rustls_rustcrypto::ureq_connector::connector(TLS_MEMORY_HOSTS),
-        ureq::unversioned::resolver::DefaultResolver::default(),
-    )
+    ureq::Agent::new_with_config(config)
 }
-
-/// How many hosts an agent remembers the key exchange group of: the tile host, the geocoder and
-/// the routing service of one app.
-#[cfg(feature = "http")]
-pub(crate) const TLS_MEMORY_HOSTS: usize = 64;
 
 /// Tiles downloaded from the hosting a manifest URL names (its tile
 /// template is relative to it), e.g.

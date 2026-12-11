@@ -2021,16 +2021,11 @@ fn scroll_shift_region_impl(
     // from the freshly-rasterised strips, showing internal seams); anchoring
     // both ends to the absolute offset keeps the cumulative error ≤ 1px
     // forever: round(new·dpi) − round(prev·dpi) telescopes across frames.
-    //
-    // An offset is whatever the app scrolled to: `as i32` saturates a hostile one (1e30) at the
-    // ends of the range, and the difference of two of those, like the `abs` below, overflows
-    // (a dev build panicked in `abs` of `i32::MIN`). They saturate too: a shift that large is
-    // larger than any clip, whichever way it overflowed.
     let prev_offset = (new_offset.0 - delta.0, new_offset.1 - delta.1);
-    let px_dx = ((new_offset.0 * dpi_factor).round() as i32)
-        .saturating_sub((prev_offset.0 * dpi_factor).round() as i32);
-    let px_dy = ((new_offset.1 * dpi_factor).round() as i32)
-        .saturating_sub((prev_offset.1 * dpi_factor).round() as i32);
+    let px_dx =
+        (new_offset.0 * dpi_factor).round() as i32 - (prev_offset.0 * dpi_factor).round() as i32;
+    let px_dy =
+        (new_offset.1 * dpi_factor).round() as i32 - (prev_offset.1 * dpi_factor).round() as i32;
 
     // Nothing actually moved (sub-pixel jitter rounds to zero).
     if px_dx == 0 && px_dy == 0 {
@@ -2057,9 +2052,7 @@ fn scroll_shift_region_impl(
 
     // Shift exceeds the region — every pixel is exposed, so skip the memmove and
     // let the caller repaint the whole clip.
-    if px_dx.unsigned_abs() >= region_w.unsigned_abs()
-        || px_dy.unsigned_abs() >= region_h.unsigned_abs()
-    {
+    if px_dx.abs() >= region_w || px_dy.abs() >= region_h {
         return vec![*clip_bounds];
     }
 
@@ -3391,38 +3384,6 @@ pub fn node_groups_on_screen(
     out
 }
 
-/// The offset a scroll frame is painted at: `offset` rounded to a whole device pixel.
-///
-/// A scroll step moves the pixels of a frame by whole device pixels (`scroll_shift_region`: the
-/// difference of the rounded offsets). What a frame paints afterwards, a strip the move exposed
-/// or a damage rect, has to be painted at the offset those pixels are at. A frame holds its
-/// offset when a step is under half a pixel, and painted at the fractional offset of the scroll
-/// manager it stood a fraction of a pixel off the picture a fresh paint gives. Hinted text hid
-/// that, because its baseline is a whole pixel. Text without hinting, the default on macOS, puts
-/// its baseline in a quarter of a pixel and showed it.
-///
-/// A dpi that is not a positive number leaves the offset as it is.
-#[must_use]
-pub fn snap_scroll_offset(offset: (f32, f32), dpi_factor: f32) -> (f32, f32) {
-    if !(dpi_factor.is_finite() && dpi_factor > 0.0) {
-        return offset;
-    }
-    let snap = |v: f32| (v * dpi_factor).round() / dpi_factor;
-    (snap(offset.0), snap(offset.1))
-}
-
-/// [`snap_scroll_offset`] for every frame of a map: the offsets the CPU renderer paints a
-/// frame's scroll frames at, in one place for the window's frame, a screenshot and the exits
-/// that still fade.
-#[must_use]
-#[allow(clippy::implicit_hasher)] // the map type of the renderer
-pub fn snap_scroll_offsets(offsets: &ScrollOffsetMap, dpi_factor: f32) -> ScrollOffsetMap {
-    offsets
-        .iter()
-        .map(|(id, offset)| (*id, snap_scroll_offset(*offset, dpi_factor)))
-        .collect()
-}
-
 /// Which scroll frames moved since the previous frame, with their clips
 /// PROJECTED INTO VIEWPORT SPACE — the one shared collector for the shell
 /// and the e2e twin (they used to carry identical copies).
@@ -4309,7 +4270,7 @@ pub fn apply_layer_filters(
             // semantics). On its own it paints the layer's whole box; a tint
             // follows it with `composite(in)`.
             StyleFilter::Flood(c) => {
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     chunk[0] = c.r;
                     chunk[1] = c.g;
                     chunk[2] = c.b;
@@ -4343,13 +4304,13 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Opacity(pct) => {
                 let op = (pct.normalized() * 255.0).clamp(0.0, 255.0) as u32;
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     chunk[3] = ((u32::from(chunk[3]) * op) / 255) as u8;
                 }
             }
             StyleFilter::Grayscale(pct) => {
                 let amount = pct.normalized().clamp(0.0, 1.0);
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     let r = f32::from(chunk[0]);
                     let g = f32::from(chunk[1]);
                     let b = f32::from(chunk[2]);
@@ -4361,7 +4322,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Brightness(pct) => {
                 let factor = pct.normalized().max(0.0);
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     chunk[0] = (f32::from(chunk[0]) * factor).clamp(0.0, 255.0) as u8;
                     chunk[1] = (f32::from(chunk[1]) * factor).clamp(0.0, 255.0) as u8;
                     chunk[2] = (f32::from(chunk[2]) * factor).clamp(0.0, 255.0) as u8;
@@ -4369,7 +4330,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Contrast(pct) => {
                 let factor = pct.normalized().max(0.0);
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     chunk[0] = ((((f32::from(chunk[0]) / 255.0) - 0.5) * factor + 0.5) * 255.0)
                         .clamp(0.0, 255.0) as u8;
                     chunk[1] = ((((f32::from(chunk[1]) / 255.0) - 0.5) * factor + 0.5) * 255.0)
@@ -4380,7 +4341,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Invert(pct) => {
                 let amount = pct.normalized().clamp(0.0, 1.0);
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     chunk[0] = (f32::from(chunk[0]) + (255.0 - 2.0 * f32::from(chunk[0])) * amount)
                         .clamp(0.0, 255.0) as u8;
                     chunk[1] = (f32::from(chunk[1]) + (255.0 - 2.0 * f32::from(chunk[1])) * amount)
@@ -4391,7 +4352,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Sepia(pct) => {
                 let amount = pct.normalized().clamp(0.0, 1.0);
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     let r = f32::from(chunk[0]);
                     let g = f32::from(chunk[1]);
                     let b = f32::from(chunk[2]);
@@ -4405,7 +4366,7 @@ pub fn apply_layer_filters(
             }
             StyleFilter::Saturate(pct) => {
                 let s = pct.normalized().max(0.0);
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     let r = f32::from(chunk[0]);
                     let g = f32::from(chunk[1]);
                     let b = f32::from(chunk[2]);
@@ -4419,7 +4380,7 @@ pub fn apply_layer_filters(
                 let rad = angle.to_degrees().to_radians();
                 let cos_a = rad.cos();
                 let sin_a = rad.sin();
-                for chunk in pixmap.data.as_chunks_mut::<4>().0 {
+                for chunk in pixmap.data.chunks_exact_mut(4) {
                     let r = f32::from(chunk[0]);
                     let g = f32::from(chunk[1]);
                     let b = f32::from(chunk[2]);
@@ -4463,8 +4424,8 @@ fn composite_with_source(
 
     for (a_px, b_px) in pixmap
         .data
-        .as_chunks_mut::<4>().0.iter_mut()
-        .zip(source.as_chunks::<4>().0.iter())
+        .chunks_exact_mut(4)
+        .zip(source.chunks_exact(4))
     {
         let unit = |v: u8| f32::from(v) / 255.0;
         let (aa, ba) = (unit(a_px[3]), unit(b_px[3]));
@@ -5527,10 +5488,11 @@ fn windowed_structural_damage(
                     let (sx, sy) = offsets.get(scroll_id).copied().unwrap_or((0.0, 0.0));
                     stack.push((ax + sx, ay + sy));
                 }
-                DisplayListItem::PopScrollFrame
-                    if stack.len() > 1 => {
+                DisplayListItem::PopScrollFrame => {
+                    if stack.len() > 1 {
                         stack.pop();
                     }
+                }
                 _ => {}
             }
             // Items that never RASTERIZE never produce paint damage — the
@@ -5895,10 +5857,11 @@ fn compute_display_list_damage_impl(
                     (acc_new.0 + n.0, acc_new.1 + n.1),
                 ));
             }
-            DisplayListItem::PopScrollFrame
-                if offset_stack.len() > 1 => {
+            DisplayListItem::PopScrollFrame => {
+                if offset_stack.len() > 1 {
                     offset_stack.pop();
                 }
+            }
             _ => {}
         }
 
@@ -12483,8 +12446,8 @@ mod lane_az_1_a_group_inside_a_turned_frame {
     /// Pixels where the two frames differ by more than a rounding.
     fn differing(a: &AzulPixmap, b: &AzulPixmap) -> usize {
         a.data()
-            .as_chunks::<4>().0.iter()
-            .zip(b.data().as_chunks::<4>().0.iter())
+            .chunks_exact(4)
+            .zip(b.data().chunks_exact(4))
             .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 48))
             .count()
     }

@@ -473,36 +473,15 @@ class A11yUnitsTests(unittest.TestCase):
         self.assertTrue(au["published_in_dp"])
         self.assertEqual(au["root_bounds"], [0.0, 48.8, 411.4, 866.3])
         self.assertGreaterEqual(au["outside"], 1)                     # the button's box divided by 2.625 is a fraction of its place
-        self.assertEqual(au["dp_like"], 2)                            # the root and the button: each a density-th of its layout node
         self.assertIn("DOES NOT match", la.report_markdown([r]))
         self.assertIn("published in dp", la.report_markdown([r]))
 
-    def test_the_touch_target_floors_growth_is_by_design_and_other_larger_boxes_are_counted(self):
-        # WP-A11Y (3 Dec 2026): layout/src/managers/a11y.rs touch_target_bounds publishes an interactive node smaller than the floor (48 dp) at the floor's size on the short axis, centred on the node
-        layout = [node(0, "body", 0, 48.76, 411.43, 817.52), node(1, "button", 20, 100, 28, 28), node(2, "div", 20, 200, 28, 28)]
-        tree = [a11y(0, 0, "Group", None, 0, 48.76, 411.43, 817.52), a11y(1, 1, "Button", "x", 10, 90, 48, 48, clickable=True, parent=0),
-                a11y(2, 2, "Button", "y", 5, 180, 48, 70, clickable=True, parent=0)]               # the second: not centred, longer than the floor on one axis
+    def test_a_grown_hit_box_lies_outside_the_layout_box(self):
+        # a 28 dp control published as its 48 dp hit box (WP-E1's hit-slop leaking into the tree) is counted: E16 says the tree reports its own 28 dp box
+        layout = [node(0, "body", 0, 48.76, 411.43, 817.52), node(1, "button", 20, 100, 28, 28)]
+        tree = [a11y(0, 0, "Group", None, 0, 48.76, 411.43, 817.52), a11y(1, 1, "Button", "x", 10, 90, 48, 48, clickable=True, parent=0)]
         r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait")
-        au = r["a11y_units"]
-        self.assertEqual((au["grown_by_the_floor"], au["outside"], au["dp_like"]), (1, 1, 0))
-
-    def test_a_checkbox_and_a_slider_of_run_46999482836_are_the_floors_growth(self):
-        self.assertTrue(la._grown_by_the_floor((25.5, 882.3, 73.5, 930.3), {"x": 42.0, "y": 898.8, "width": 15.0, "height": 15.0}))        # 15 x 15 -> 48 x 48 around its centre
-        self.assertTrue(la._grown_by_the_floor((42.0, 679.8, 226.0, 727.8), {"x": 42.0, "y": 693.8, "width": 200.0, "height": 20.0}))        # 200 x 20 -> 184 x 48: the long axis shrank, never grew
-        self.assertFalse(la._grown_by_the_floor((0.0, 0.0, 100.0, 100.0), {"x": 42.0, "y": 898.8, "width": 15.0, "height": 15.0}))
-
-    def test_a_landscape_tree_is_view_local_and_matches_by_width_and_bottom(self):
-        # run 46999482836: the root [0, 63, 2146, 1080] of a window letterboxed at x 128 against the app bounds [128, 0, 2274, 1080]
-        au = la.a11y_units([dict(a11y(0, 0, "Group", None, 0, 24, 817.5, 388), bounds=[0.0, 63.0, 2146.0, 1080.0])], {}, SCALE, 865.5, {"app": (128, 0, 2274, 1080)})
-        self.assertTrue(au["root_matches_app"])
-        self.assertFalse(la.a11y_units([dict(a11y(0, 0, "Group", None, 0, 24, 817.5, 388), bounds=[0.0, 63.0, 817.5, 411.4])], {}, SCALE, 865.5, {"app": (128, 0, 2274, 1080)})["root_matches_app"])
-
-    def test_the_uiautomator_witness_is_the_largest_node_of_the_apps_package(self):
-        xml = ("<hierarchy><node index=\"0\" class=\"android.widget.FrameLayout\" package=\"com.azul.AzWidgets\" bounds=\"[128,0][2274,1080]\"><node class=\"android.view.View\" package=\"com.azul.AzWidgets\" "
-               "bounds=\"[128,63][2274,1080]\"/></node><node class=\"x\" package=\"com.android.systemui\" bounds=\"[0,0][2400,1080]\"/></hierarchy>")
-        self.assertEqual(la.ui_root_bounds(xml, "com.azul.AzWidgets"), [128, 0, 2274, 1080])
-        self.assertIsNone(la.ui_root_bounds(xml, "com.azul.Other"))
-        self.assertIsNone(la.ui_root_bounds("", "com.azul.AzWidgets"))
+        self.assertEqual(r["a11y_units"]["outside"], 1)
 
 
 class WordsTests(unittest.TestCase):

@@ -356,7 +356,7 @@ mod audit_dom_builder_tests {
             dom.add_css_property(prop.clone());
         }
         for event in &spec.callbacks {
-            dom.add_callback(*event, shared.data.clone(), handler as *const () as usize);
+            dom.add_callback(*event, shared.data.clone(), handler as usize);
         }
         if let Some(key) = &spec.key {
             dom.set_key(key.as_str());
@@ -428,7 +428,7 @@ mod audit_dom_builder_tests {
             b.add_css_property(prop.clone());
         }
         for event in &spec.callbacks {
-            b.add_callback(*event, shared.data.clone(), handler as *const () as usize);
+            b.add_callback(*event, shared.data.clone(), handler as usize);
         }
         if let Some(key) = &spec.key {
             b.set_key(key.as_str());
@@ -786,7 +786,7 @@ mod audit_dom_builder_tests {
                 span.add_callback(
                     EventFilter::Hover(HoverEventFilter::MouseUp),
                     data.clone(),
-                    handler as *const () as usize,
+                    handler as usize,
                 );
             }
             children.push(span);
@@ -812,7 +812,7 @@ mod audit_dom_builder_tests {
                 b.add_callback(
                     EventFilter::Hover(HoverEventFilter::MouseUp),
                     data.clone(),
-                    handler as *const () as usize,
+                    handler as usize,
                 );
             }
             b.add_text_str(text);

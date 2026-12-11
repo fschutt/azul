@@ -443,8 +443,7 @@ impl<'a> TokenServer<'a> {
 
     /// A checkout of `tier` for `months` months (1, 3, 6, 12 or 24) paid by `method` (`sepa`,
     /// `card`, ...): where the browser pays. Its sign-up is sealed to `claim` (the public half
-    /// is sent, `claim_kem`, or `claim_key` for an X25519 key of before); the drive comes with
-    /// [`Self::checkout_status`], opened with it.
+    /// is sent, `claim_key`); the drive comes with [`Self::checkout_status`], opened with it.
     pub fn checkout(
         &self,
         tier: &str,
@@ -457,8 +456,8 @@ impl<'a> TokenServer<'a> {
             "tier": tier.trim(),
             "months": months,
             "method": method.trim(),
+            "claim_key": claim.public_base64(),
         });
-        claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
         let checkout = checkout_of(&value, months)?;
@@ -516,6 +515,7 @@ impl<'a> TokenServer<'a> {
             "surface": via.surface.trim(),
             "vat_country": via.vat_country.trim().to_ascii_uppercase(),
             "withdrawal_consent": via.withdrawal_consent,
+            "claim_key": claim.public_base64(),
         });
         // The payer's details go only where the method's provider wants them in this request;
         // the token server passes them on and keeps none.
@@ -527,7 +527,6 @@ impl<'a> TokenServer<'a> {
                 .collect();
             body["payer"] = Value::Object(payer);
         }
-        claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
         let checkout = checkout_of(&value, months)?;
@@ -561,8 +560,8 @@ impl<'a> TokenServer<'a> {
             "method": crate::cash::CASH_METHOD,
             "vat_country": vat_country.trim().to_ascii_uppercase(),
             "withdrawal_consent": withdrawal_consent,
+            "claim_key": claim.public_base64(),
         });
-        claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
         let checkout = checkout_of(&value, months)?;

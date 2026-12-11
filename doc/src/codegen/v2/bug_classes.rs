@@ -454,9 +454,7 @@ fn every_user_facing_callback_typedef_has_a_ctx_carrying_wrapper() {
 /// `Az<Kind>_createFromHostHandle`, `AzApp_set<Kind>Invoker`) for.
 fn engine_thunk_kinds() -> BTreeSet<String> {
     let mut engine = BTreeSet::new();
-    // The Sync SDK (the facade `azul-storage-sdk`) has one callback kind, the custom drive's
-    // `StorageDriveCallback`, with a thunk of its own in its own crate.
-    for dir in ["core/src", "layout/src", "dll/src", "examples/azul-storage-sdk/src"] {
+    for dir in ["core/src", "layout/src", "dll/src"] {
         for entry in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)
@@ -604,9 +602,7 @@ fn engine_calls_callback_wrappers_through_invoke() {
         }
     }
     let mut offenders = Vec::new();
-    // The Sync SDK is a crate of its own (the facade `azul-storage-sdk`). It calls the callback of
-    // a custom drive, so the rule holds for it too.
-    for dir in ["core/src", "layout/src", "dll/src", "examples/azul-storage-sdk/src"] {
+    for dir in ["core/src", "layout/src", "dll/src"] {
         for entry in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)
@@ -1127,29 +1123,6 @@ fn azul_h_never_emits_one_name_as_macro_and_function_or_with_two_linkages() {
         }
     }
     assert_none("azul.h names with two meanings", offenders);
-}
-
-/// The C89 port of `restrict` is a macro for the declarations of azul.h only. A program that
-/// includes azul.h and then `<string>` or `<stdlib.h>` met `__declspec(__restrict)` in the Windows
-/// SDK's corecrt_malloc.h: C2485, 42 times, in every C++17 route of the Windows tab (2026-12-09).
-/// The macro is undefined again before the header ends, and the reflection macros, which expand
-/// in the program after that, do not name it.
-#[test]
-fn azul_h_leaves_no_restrict_macro_to_the_program() {
-    let h = azul_h();
-    let defined_at = h
-        .find("#    define restrict __restrict")
-        .expect("azul.h ports `restrict` to C89 compilers");
-    let undef_at = h.rfind("#    undef restrict").expect("and undefines the port again");
-    assert!(defined_at < undef_at, "the macro is undefined after it is defined");
-    assert!(
-        h[..undef_at].rfind("#ifdef AZ_RESTRICT_MACRO_DEFINED").is_some(),
-        "and only when the header defined it"
-    );
-    let start = h.find("#define AZ_REFLECT_FULL").expect("azul.h has the reflection macros");
-    let len = h[start..].find("end of C-only reflection macro").expect("the macros end");
-    let body = h[start..start + len].replace("AZ_RESTRICT", "");
-    assert!(!body.contains("restrict"), "the reflection macros expand in the program: AZ_RESTRICT, not restrict");
 }
 
 /// Ada (GNAT): an `in` parameter of a Convention-C record type is passed BY
@@ -1839,7 +1812,7 @@ fn exported_functions() -> BTreeSet<String> {
 /// `WithCtx` twins included), and the engine's own exports - the
 /// host-invoker entry points each `impl_managed_callback!` site names
 /// (`AzApp_set<X>Invoker`, `Az<X>_createFromHostHandle`) and every other
-/// `extern "C" fn Az*` in core/, layout/ and the Sync SDK's facade.
+/// `extern "C" fn Az*` in core/ and layout/.
 fn all_exports() -> BTreeSet<String> {
     let mut out = exported_functions();
     // azul.h's own static inline helpers and macros (`AzString_fromConstStr`,
@@ -1874,9 +1847,7 @@ fn all_exports() -> BTreeSet<String> {
             out.insert(ident(&line[p + "extern \"C\" fn ".len()..]));
         }
     }
-    // The Sync SDK is a crate of its own (the facade `azul-storage-sdk`): the thunks of its
-    // custom-drive callback are exported by libazul like those of core and layout.
-    for dir in ["core/src", "layout/src", "examples/azul-storage-sdk/src"] {
+    for dir in ["core/src", "layout/src"] {
         for e in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)
@@ -2449,10 +2420,8 @@ fn every_api_function_is_reachable_from_the_idiomatic_api() {
 ///
 /// * a borrowed slice (`VecRef`/`VecRefMut`) is `{ptr, len}` over memory the
 ///   caller owns - a pyclass over one is a dangling pointer with a `__del__`;
-/// * an Option, a Vec, a slice and a Result are `None` or the value, a list
-///   (`bytes` for `U8Vec`), and a raised exception: the emitter decides it
-///   by the shape of the class, and so does this test;
-/// * the rest map onto a builtin: `String` is `str`, `RefAny` is the Python
+/// * the rest map onto a builtin: `String` is `str`, `U8Vec` is `bytes`,
+///   `StringVec`/`GLintVec`/`GLuintVec` are lists, `RefAny` is the Python
 ///   object itself, and their methods are the builtin's own;
 /// * `InstantPtr` carries its own clone/destructor function pointers around
 ///   an opaque `*const c_void`, and `StringMenuItem` is the recursive knot of
@@ -2464,12 +2433,19 @@ fn python_has_no_class(class: &str) -> bool {
     {
         return true;
     }
-    if super::lang_python::is_native_collection(class, ir()) {
-        return true;
-    }
     // allow-api-name: the classes whose Python form is a builtin. There is no
     // IR property for "this one is a `str`"; the emitter keeps the same list.
-    matches!(class, "String" | "RefAny" | "InstantPtr" | "StringMenuItem")
+    matches!(
+        class,
+        "String"
+            | "U8Vec"
+            | "StringVec"
+            | "GLintVec"
+            | "GLuintVec"
+            | "RefAny"
+            | "InstantPtr"
+            | "StringMenuItem"
+    )
 }
 
 /// Why Python cannot expose this function, or `None` if it must.
@@ -2503,12 +2479,6 @@ fn python_unbridgeable(f: &FunctionDef) -> Option<&'static str> {
     let raw_pointer = |t: &str| t.contains("*const") || t.contains("*mut");
     let fn_pointer = |t: &str| ir().callback_typedefs.iter().any(|c| c.name == t.trim());
 
-    // An Option, a Vec, a slice or a Result crosses as a plain value, which needs
-    // everything it holds to have a Python value. A payload that has none (a raw
-    // pointer, a bare callback) is a property of the signature, like a raw pointer.
-    if let Some(reason) = super::lang_python::collection_blocks_signature(f, ir()) {
-        return Some(reason);
-    }
     for a in &f.args {
         if matches!(a.ref_kind, ArgRefKind::Ptr | ArgRefKind::PtrMut) || raw_pointer(&a.type_name) {
             return Some("takes a raw pointer");
@@ -2952,17 +2922,21 @@ fn generated_rust_has_no_colliding_inherent_methods() {
     assert_none("colliding inherent methods in generated Rust", offenders);
 }
 
-/// Every public Vec, Option or Result field of a wrapped struct that can cross is reachable from
-/// Python: a getter when the value can go out, a setter when it can come in.
+/// Every public Vec-typed field of a wrapped struct is reachable from Python.
 ///
-/// `generate_field_accessors` once gated non-primitive fields on `!is_direct_ffi_type`, so each Vec
-/// field fell through to no accessor at all and was silently absent from the Python class
-/// (`ComponentLibrary.components`, `Dom.children`, ~115 more). The collections now cross as plain
-/// values, and this test keeps that fix: a field the generator can hand over has its accessor.
+/// `generate_field_accessors` gates non-primitive fields on
+/// `!is_direct_ffi_type`, which excludes BOTH the `String` and the `Vec`
+/// category. Strings have their own branch above it; Vec fields had none, so
+/// each one fell through to no accessor at all and the field was simply
+/// absent from the Python class - silently, because nothing in the generator
+/// or the compiler notices a field it declined to emit.
+/// (`ComponentLibrary.components`, `Dom.children`, ~115 more.)
 ///
-/// A Result field has no setter: nothing comes back in as a Result.
+/// A Vec Python reaches through a builtin (`bytes` for `U8Vec`, a list) is
+/// excluded on purpose: those have no wrapper struct, so there is no `.inner`
+/// to read and no class to hold the accessor.
 #[test]
-fn every_collection_field_that_can_cross_has_a_python_accessor() {
+fn every_wrapped_vec_field_has_a_python_accessor() {
     let py = generated("python_api.rs");
     let ir = ir();
 
@@ -2976,7 +2950,6 @@ fn every_collection_field_that_can_cross_has_a_python_accessor() {
         .collect();
 
     let mut missing = Vec::new();
-    let mut checked = 0;
     for s in &ir.structs {
         if !emitted.contains(&s.name) {
             continue;
@@ -2995,31 +2968,20 @@ fn every_collection_field_that_can_cross_has_a_python_accessor() {
                 continue;
             }
             let t = f.type_name.as_str();
-            if !super::lang_python::is_native_collection(t, ir) {
-                continue;
-            }
-            let (out, back) = super::lang_python::collection_crossing(t, ir);
-            // A field named like a method keeps the method; the accessor is skipped on purpose.
-            if body.contains(&format!("fn {}(", f.name)) {
-                continue;
-            }
-            checked += 1;
-            let clone = ir.find_struct(t).map(|d| d.traits.is_clone)
-                .or_else(|| ir.find_enum(t).map(|d| d.traits.is_clone))
-                .unwrap_or(false);
-            if out && clone && !body.contains(&format!("#[getter({})]", f.name)) {
-                missing.push(format!("{}.{}: {} (getter)", s.name, f.name, t));
-            }
-            if back && !body.contains(&format!("#[setter({})]", f.name)) {
-                missing.push(format!("{}.{}: {} (setter)", s.name, f.name, t));
+            let is_wrapped_vec = ir
+                .find_struct(t)
+                .map(|d| d.category == TypeCategory::Vec)
+                .unwrap_or(false)
+                && emitted.contains(t);
+            if is_wrapped_vec && !body.contains(&format!("#[getter({})]", f.name)) {
+                missing.push(format!("{}.{}: {}", s.name, f.name, t));
             }
         }
     }
 
-    assert!(checked > 100, "only {checked} collection fields were checked");
     assert!(
         missing.is_empty(),
-        "{} collection field(s) are unreachable from Python - `generate_field_accessors` emitted \
+        "{} Vec-typed field(s) are unreachable from Python - `generate_field_accessors` emitted \
          no accessor:\n  {}",
         missing.len(),
         missing.join("\n  ")

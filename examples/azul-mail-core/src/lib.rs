@@ -9,7 +9,6 @@
 //! - [`account`]: an account's files (`account.json`), the data folder, the keyring's entry names.
 //! - [`args`]: AzMail's command line and its facts for azul-appkit.
 //! - [`auth`]: which sign-in method an account's kind of secret and a server's offer give.
-//! - [`autoconfig`]: the servers of an address (autoconfig files, SRV records, the providers known, Mozilla's database).
 //! - [`azlin`]: the Azlin drive's mailbox (`AZLIN_MAIL.md`): names, state markers, the session,
 //!   the drive's folders.
 //! - [`dkim`]: the DKIM key pair and its DNS record, the DNS checks.
@@ -20,10 +19,8 @@
 //! - [`mutf7`]: IMAP's modified UTF-7 mailbox names.
 //! - [`pending_code`]: the marker of a new drive whose recovery code may not have been shown (the
 //!   order of "Create a new drive": record first, publish after).
-//! - [`search`]: searching the files of an account (the senders, the subjects and the text of the messages).
 //! - [`send`]: sending: the outbox, the route, DKIM, the per-domain policy, the Sent folder.
 //! - [`store`]: the mail store's files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`).
-//! - [`thread`]: the conversations of a folder (what answers what).
 //! - [`submit`]: signed-in submission to an account's own outgoing server.
 //!
 //! Every call that touches the network or the disk blocks: call it from a worker thread (an azul
@@ -32,35 +29,19 @@
 pub mod account;
 pub mod args;
 pub mod auth;
-pub mod autoconfig;
 pub mod azlin;
-pub mod categories;
 pub mod dkim;
-pub mod emlheader;
 pub mod folders;
-pub mod jmap;
-pub mod jmap_submit;
 pub mod mail_drive;
-pub mod managesieve;
 pub mod message;
 pub mod mutf7;
 pub mod oauth;
 pub mod pending_code;
-pub mod pop3;
-pub mod relay;
-pub mod rules;
-pub mod search;
 pub mod send;
-pub mod spam;
 pub mod store;
 pub mod submit;
-pub mod thread;
 pub mod tls;
 
 /// Test helpers: this crate's tests, and AzMail's through the `testing` feature.
 #[cfg(any(test, feature = "testing"))]
 pub mod testutil;
-
-// Submission against a real SMTP server (scripts/ci/mail_server_job.sh); every test is ignored.
-#[cfg(test)]
-mod real_smtp_test;

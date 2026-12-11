@@ -1,0 +1,62 @@
+{
+  "_source_hash": "bbc0231003a0a3b2",
+  "_source": "[op/smoke] drive the get_node_css_properties debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "get_node_css_properties_accepted_simple_box_bbc02310",
+  "description": "Drive the get_node_css_properties debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">Hello</div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_node_css_properties",
+      "selector": "#a"
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "not_contains": "error"
+    },
+    {
+      "op": "get_node_css_properties",
+      "selector": "#b"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "panic"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    }
+  ]
+}

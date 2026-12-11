@@ -249,7 +249,7 @@ fn what_is_written_is_what_is_kept_now_for_the_file_of_this_app() {
 
 #[test]
 fn the_settings_page_has_the_switch_off_by_default_its_status_and_a_note() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let s = app_with_file();
     let section = settings_section(&s, &RefAny::new(0u8));
     assert_eq!(section.title.as_str(), "Phone companion");
@@ -260,7 +260,7 @@ fn the_settings_page_has_the_switch_off_by_default_its_status_and_a_note() {
 
 #[test]
 fn the_line_under_the_switch_says_the_phones_and_why_a_start_failed() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(status_text(&Status::Listening { paired: 1, here: 0 }), "On. 1 of 4 phones are paired, 0 connected.");
     assert!(status_text(&Status::Failed("no socket".to_string())).contains("no socket"));
     assert!(!status_text(&Status::Starting).is_empty());
@@ -268,7 +268,6 @@ fn the_line_under_the_switch_says_the_phones_and_why_a_start_failed() {
 
 #[test]
 fn the_key_on_the_first_screen_is_there_until_the_companion_is_on() {
-    let _words = crate::l10n::in_english();
     let s = app_with_file();
     assert!(first_run_shown(&s));
     if let Ok(mut g) = s.companion.try_borrow_mut() {

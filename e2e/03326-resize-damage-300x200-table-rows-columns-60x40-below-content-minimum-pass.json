@@ -2,7 +2,7 @@
   "_source_hash": "be695f89e93e47e2",
   "_source": "[resize/damage] window starts at 300x200 with a table with 20 rows and 5 columns and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_shrink_below_min_bounded_patch_table_20x5_be695f89",
-  "description": "A 300x200 window holds a 20-row, 5-column table and is resized to 60x40, below the content's minimum. The resize must spend at least one layout pass and one DOM regeneration, and the repaint it schedules must be a bounded patch, not a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "A 300x200 window holds a 20-row, 5-column table and is resized to 60x40, below the content's minimum. The resize must spend at least one layout pass and one DOM regeneration, and the repaint it schedules must be a bounded patch, not a whole-window redraw.",
   "setup": {
     "window_width": 300,
     "window_height": 200,
@@ -70,7 +70,7 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "assert_damage",
@@ -80,6 +80,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

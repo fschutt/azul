@@ -37,7 +37,7 @@ use std::{
     time::Duration,
 };
 
-use azul_appkit_config::azlin_config::Endpoint;
+use azul_appkit::azlin_config::Endpoint;
 use azul_storage::{s3::Routed, Ctl, HttpCall, HttpReply, Method, ObjectInfo, S3Config, Transport};
 use serde::{Deserialize, Serialize};
 
@@ -298,7 +298,7 @@ pub trait IrohDialer: Send + Sync {
 }
 
 /// A closure dials as well: `|target, relay| ...`, an app's few lines over its iroh endpoint
-/// (AzDrive's and the bridge's over azul's: `azul_storage_azul::azul_iroh::dial`).
+/// (AzDrive's and the bridge's over azul's: `azul_storage::azul_iroh::dial`).
 impl<F> IrohDialer for F
 where
     F: Fn(&IrohTarget, Option<&str>) -> Result<Box<dyn Transport>, String> + Send + Sync,

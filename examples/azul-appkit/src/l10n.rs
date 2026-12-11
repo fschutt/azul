@@ -3,49 +3,28 @@
 //! - **The resources:** [`register`] gives the engine (`AppConfig::fluent_locales`) one Fluent
 //!   resource per language - appkit's own words ([`APPKIT_EN`], [`APPKIT_DE`]), then the app's
 //!   (its `resources/en.ftl`, `resources/de.ftl`) and anything it adds (azcloud-kit's error
-//!   table). The engine's window makes ONE localizer of them and translates the DOM with it.
-//! - **Who says which words:** the kit keeps no state of its own. The words [`t`] says are the
-//!   ones the engine has set for what runs on the thread (`FluentLocalizerHandle::enter_words`
-//!   is the one slot): a callback and a layout pass have their window's language and localizer
-//!   set for the whole call, whatever thread the loop runs, before the first layout pass and in
-//!   a second window that speaks another language. The text of a layout needs no call first.
+//!   table). The engine's window makes ONE localizer of them and translates the DOM with it; the
+//!   text that is no DOM text node is said with the same localizer, which the layout pass hands
+//!   to [`begin_layout`] (`LayoutCallbackInfo::get_fluent_localizer`), so the words are the
+//!   window's whatever thread the loop runs on (on Android the app's `start()` runs on the thread
+//!   that loads the library and the loop on the activity's thread: resources kept by `start()` on
+//!   its own thread were not there, and every key an app said as plain text came out as the key).
 //! - **DOM text:** [`tr`] marks a key (`AzString::tr`): the layout pass translates it into the
 //!   window's language. [`span`] is a key with arguments (`with_fluent_args`), [`text_dom`] a
 //!   [`Text`].
 //! - **A widget's words** (a button's, a ribbon's, a segmented control's label): [`label`] says
-//!   a key here, in the language of the pass - widgets measure, wrap and join their
+//!   a key here, in the language of the layout pass - widgets measure, wrap and join their
 //!   labels (a ribbon's two-line label, "Copy options" of a split button), which would take a
 //!   key apart - and passes plain words (an app not localized yet) as they are.
 //! - **Text that is no DOM text node** (a window title, a menu entry, an accessible name, a
-//!   tooltip, a placeholder; a notice, the name of a list a job's answer creates): [`t`] /
-//!   [`t_args`] / [`t_text`], with no special code, in a callback and in a layout pass.
-//!   [`translate`] / [`translate_text`] (`CallbackInfo::translate`) say the same words from the
-//!   info, for code that has it. A language a callback switches itself
-//!   (`CallbackInfo::set_locale`) is in force after the callback returns, not in it.
-//! - **Code that is neither** (an app's `start()`, which runs before the first window exists, a
-//!   worker thread, a test) says words while it holds a guard: [`register`] returns the one of
-//!   the start, in the system's language of the app's config, and the code that starts the app
-//!   keeps it for as long as `start()` runs. [`Voice::here`] on the UI thread and
-//!   [`Voice::adopt`] on the worker hand a worker the UI thread's words; [`keep`] gives a test
-//!   its own. A [`t`] with no words at all is a bug in the app, not a missing translation. In a
-//!   debug build and in a test it panics with a line that names the key and the thread. In a
-//!   release build it says the key and logs `[l10n]` once per key.
-//! - **The rule for a guard:** bind it, and bind it first. `start()` begins with
-//!   `let _words = crate::l10n::register(&mut config);`, a test with
-//!   `let _words = crate::l10n::in_english();`, a worker with `let _words = voice.adopt();`.
-//!   A guard that is not bound drops at once, and the code after it says no words. A helper
-//!   that builds the state of a test leaves the guard to the test, because the guard of a
-//!   helper drops when the helper returns.
+//!   tooltip, a placeholder): [`t`] / [`t_args`] / [`t_text`] in the language of the layout
+//!   pass, which an app's layout callback names first ([`begin_layout`] - asking for it makes
+//!   the layout depend on the language, so a switch builds it again); in a callback
+//!   [`translate`] / [`translate_text`] (the engine's `CallbackInfo::translate`).
 //! - **The language:** the engine's (the system's), or the Language setting / `--language`
-//!   (`ui` applies it with `CallbackInfo::set_locale`). The words said in `start()`, before a
-//!   window exists, are in the system's language too: [`register`] enters the language of the
-//!   app's config, and a language the app chose first ([`set_locale`]) is entered over it. The
-//!   phones tell it too: Android's Java shell puts the phone's language in the environment
-//!   before the library loads (`AZ_SYSTEM_LANGUAGE`), iOS reads `NSLocale.preferredLanguages`.
-//!   An Android app with no Java shell says English until the first callback says the window's
-//!   words.
+//!   (`ui` applies it with `CallbackInfo::set_locale`).
 
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use azul::{
     fluent::{FluentArg, FluentArgKV, FluentLocalizerHandle},
@@ -58,8 +37,6 @@ use azul::{
 
 pub use azul_pim::said::{Said, SaidArg};
 
-pub use azul::fluent::FluentWordsGuard;
-
 pub use crate::phrase::{Arg, Part, Phrase, Text};
 
 /// appkit's own words (the settings page, the About box), in English.
@@ -67,40 +44,28 @@ pub const APPKIT_EN: &str = include_str!("../resources/en.ftl");
 /// appkit's own words in German.
 pub const APPKIT_DE: &str = include_str!("../resources/de.ftl");
 
-/// The words [`t`] says here: a language and a localizer.
-struct Words {
-    locale: String,
-    localizer: Option<FluentLocalizerHandle>,
-    /// Whether the engine has set any words for what runs here (a callback, a layout pass, a
-    /// guard): the language is its, whether it came with a localizer or not.
-    set: bool,
-}
-
-/// The words the engine has set for what runs on this thread, or none.
+/// What [`t`] says its words with on a thread: a localizer and the language of the pass.
 ///
-/// `FluentLocalizerHandle::locale_of_running_callback` and `of_running_callback` say what the
-/// engine set: the window's words for a callback or a layout pass, a guard's for code that has no
-/// window. Nothing else keeps words: a thread that has none says none.
-fn words_here() -> Words {
-    match running_locale() {
-        Some(locale) => Words {
-            locale,
-            localizer: FluentLocalizerHandle::of_running_callback().into_option(),
-            set: true,
-        },
-        None => Words {
-            locale: String::from("en-US"),
-            localizer: None,
-            set: false,
-        },
-    }
+/// [`t`] is a free function, so the thread has to carry what it needs - and this is a COPY of what
+/// the window holds (a counted handle of the window's localizer, a language tag), never the owner:
+/// [`begin_layout`] sets it from the window at every layout pass, so the loop's thread says the
+/// window's words whichever thread the app started on. (It used to be the owner: `register` kept
+/// the app's resources in three `thread_local!`s of the thread that called it, and on Android
+/// that thread is not the loop's.)
+struct Context {
+    /// The window's localizer, or the one [`keep`] made of resources (a test, a thread no pass
+    /// has run on).
+    localizer: Option<FluentLocalizerHandle>,
+    /// The language of the layout pass ([`begin_layout`]).
+    locale: String,
 }
 
-/// The language of the words set for this thread, `None` when none are set.
-fn running_locale() -> Option<String> {
-    FluentLocalizerHandle::locale_of_running_callback()
-        .into_option()
-        .map(|locale| locale.as_str().to_string())
+thread_local! {
+    /// The thread's [`Context`], the only per-thread state of this module.
+    static CONTEXT: RefCell<Context> = RefCell::new(Context {
+        localizer: None,
+        locale: String::from("en-US"),
+    });
 }
 
 /// The resources per language: appkit's first, then `resources` in their order, each
@@ -124,8 +89,10 @@ pub fn sources(resources: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// Gives the engine the app's resources ([`sources`]: appkit's, then `resources`, e.g.
 /// `[("en", include_str!("../resources/en.ftl")), ("de", ...)]`); the engine's window makes its
-/// localizer of them. Returns the resources, for the code that says words with no window.
-pub fn set_resources(config: &mut AppConfig, resources: &[(&str, &str)]) -> Vec<(String, String)> {
+/// localizer of them. Also made into a localizer for [`t`] on this thread, for the words said
+/// before a window's first layout pass has handed over its own ([`begin_layout`]). Called once
+/// where the app builds its `AppConfig`.
+pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) {
     let sources = sources(resources);
     config.fluent_locales = StringPairVec::from_vec(
         sources
@@ -133,37 +100,26 @@ pub fn set_resources(config: &mut AppConfig, resources: &[(&str, &str)]) -> Vec<
             .map(|(tag, source)| StringPair::create(tag.as_str(), source.as_str()))
             .collect(),
     );
-    sources
+    keep(&sources);
 }
 
-/// [`set_resources`], and the words of the start: a localizer of the same resources, in the
-/// system's language (`config.system_style`), for the code that runs before a window exists (a
-/// blank document's title made in `start()` is in the language of the desktop). The words are
-/// said until the guard drops, so `start()` holds it. Called once where the app builds its
-/// `AppConfig`.
-#[must_use = "the words of the start are said until this guard drops: hold it for as long as start() runs"]
-pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) -> FluentWordsGuard {
-    let sources = set_resources(config, resources);
-    keep_in(&sources, config.system_style.language.id.as_str())
-}
-
-/// This thread says the words of `sources` in English, until the guard drops (a test, or the
-/// start of an app that asks no config).
-#[must_use = "the words are said until this guard drops"]
-pub fn keep(sources: &[(String, String)]) -> FluentWordsGuard {
-    keep_in(sources, "en-US")
-}
-
-/// This thread says the words of `sources` in `language` (a BCP 47 tag; empty says English),
-/// until the guard drops.
-#[must_use = "the words are said until this guard drops"]
-pub fn keep_in(sources: &[(String, String)], language: &str) -> FluentWordsGuard {
+/// Makes a localizer of `sources` for [`t`] on this thread (without a window: a test, the thread
+/// that starts an app, until a layout pass hands it the window's).
+pub fn keep(sources: &[(String, String)]) {
     let localizer = FluentLocalizerHandle::default();
     for (tag, source) in sources {
         let _ = localizer.add_resource(tag.as_str(), source.as_str());
     }
-    let language = if language.is_empty() { "en-US" } else { language };
-    localizer.enter_words(language)
+    CONTEXT.with(|c| c.borrow_mut().localizer = Some(localizer));
+}
+
+/// Whether two handles are the one localizer (the counted reference is the same).
+fn same_localizer(a: Option<&FluentLocalizerHandle>, b: Option<&FluentLocalizerHandle>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.ptr == b.ptr,
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// A thread's language and words, for a worker thread that writes words itself (a printout laid
@@ -179,32 +135,29 @@ pub struct Voice {
 }
 
 impl Voice {
-    /// This thread's language ([`locale`]) and localizer: the words the engine set for what runs
-    /// here.
+    /// This thread's language ([`locale`]) and localizer.
     #[must_use]
     pub fn here() -> Self {
-        let words = words_here();
-        Self {
-            locale: words.locale,
-            localizer: words.localizer,
-        }
+        CONTEXT.with(|c| {
+            let c = c.borrow();
+            Self {
+                locale: c.locale.clone(),
+                localizer: c.localizer.clone(),
+            }
+        })
     }
 
-    /// This thread says its words as the voice's thread does: its localizer, in its language,
-    /// until the guard drops.
-    #[must_use = "the words are said until this guard drops"]
-    pub fn adopt(&self) -> FluentWordsGuard {
-        let localizer = self.localizer.clone().unwrap_or_default();
-        localizer.enter_words(self.locale.as_str())
-    }
-}
-
-/// Whether two handles are the one localizer (the counted reference is the same).
-fn same_localizer(a: Option<&FluentLocalizerHandle>, b: Option<&FluentLocalizerHandle>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a.ptr == b.ptr,
-        (None, None) => true,
-        _ => false,
+    /// This thread says its words as the voice's thread does: its localizer, in its language.
+    pub fn adopt(&self) {
+        CONTEXT.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some(localizer) = &self.localizer {
+                if !same_localizer(c.localizer.as_ref(), Some(localizer)) {
+                    c.localizer = Some(localizer.clone());
+                }
+            }
+            c.locale.clone_from(&self.locale);
+        });
     }
 }
 
@@ -226,22 +179,44 @@ impl std::fmt::Debug for Voice {
     }
 }
 
-/// The app picks its language itself (the Language setting, `--language`): the words said here
-/// are the same localizer's, in `locale`, until the guard drops. Entered over the words of
-/// [`register`], so a language chosen at the start wins over the system's.
-#[must_use = "the language is said until this guard drops"]
-pub fn set_locale(locale: &str) -> FluentWordsGuard {
-    let localizer = FluentLocalizerHandle::of_running_callback()
-        .into_option()
-        .unwrap_or_default();
-    localizer.enter_words(locale)
+/// At the start of an app's layout callback: the window's language and words for [`t`] in this
+/// pass - the window's own localizer ([`enter_layout`]), so they are the window's on whatever
+/// thread the loop runs. Asking for the language makes the layout depend on it: a language
+/// switch builds it again.
+pub fn begin_layout(info: &LayoutCallbackInfo) {
+    let locale = info.get_locale();
+    enter_layout(locale.as_str(), info.get_fluent_localizer().into_option());
 }
 
-/// The language [`t`] translates into: the one of the words the engine set for what runs here
-/// (the window's, in a callback and a layout pass), English where none are set.
+/// What [`begin_layout`] does with what a layout pass hands over (a test hands it by hand): this
+/// thread says `locale`, and - when the window has one - the window's `localizer`, which is
+/// kept instead of the thread's own unless it is the same.
+pub fn enter_layout(locale: &str, window_localizer: Option<FluentLocalizerHandle>) {
+    CONTEXT.with(|c| {
+        let mut c = c.borrow_mut();
+        c.locale.clear();
+        c.locale.push_str(locale);
+        if let Some(window) = window_localizer {
+            if !same_localizer(c.localizer.as_ref(), Some(&window)) {
+                c.localizer = Some(window);
+            }
+        }
+    });
+}
+
+/// The language [`t`] translates into (what [`begin_layout`] reads; a test sets it).
+pub fn set_locale(locale: &str) {
+    CONTEXT.with(|c| {
+        let mut c = c.borrow_mut();
+        c.locale.clear();
+        c.locale.push_str(locale);
+    });
+}
+
+/// The language [`t`] translates into.
 #[must_use]
 pub fn locale() -> String {
-    running_locale().unwrap_or_else(|| String::from("en-US"))
+    CONTEXT.with(|c| c.borrow().locale.clone())
 }
 
 /// Whether `text` is a key (`kit-general-theme`): lowercase letters, digits and hyphens, at
@@ -344,45 +319,21 @@ pub fn t(key: &str) -> String {
 /// [`t`] with arguments.
 #[must_use]
 pub fn t_args(key: &str, args: &[(&str, Arg)]) -> String {
-    // The words of the arguments first: a word argument is a message of its own.
-    let args = fmt_args(args);
-    let words = words_here();
-    let Some(localizer) = words.localizer else {
-        // No words at all: a bug of the app (told), and the key as the last resort.
-        missing_words(key, words.set);
-        return key.to_string();
-    };
-    localizer
-        .translate(words.locale.as_str(), key, args)
-        .as_str()
-        .to_string()
-}
-
-/// A [`t`] that has no words at all: a panic in a build with debug assertions (a debug build, a
-/// test); else logged once per key (`[l10n]`) and the key said. It is a bug of the app, not a
-/// missing translation: the resources are in the window, and the words never reached the thread
-/// that asked.
-fn missing_words(key: &str, language_set: bool) {
-    let thread = std::thread::current();
-    let line = format!(
-        "[l10n] `{key}` said with no words on thread {}: {}; say it in a callback or a layout \
-         pass (the engine hands those the window's words), hold the guard `register` returned for \
-         as long as `start()` runs, give a worker thread the UI thread's `Voice`, or keep the app's \
-         words on the thread (`l10n::keep`, in a test the app's `in_english()`); a release build \
-         says the key",
-        thread.name().unwrap_or("(unnamed)"),
-        if language_set {
-            "the words set for it have a language and no localizer"
-        } else {
-            "it is no callback and no layout pass, and no guard says words here"
-        },
-    );
-    // A bug of the app says so where it is looked at: a debug build and a test stop here. (An `assert!` of a constant is the lint
-    // `assertions_on_constants`: the condition is the build profile.)
-    if cfg!(debug_assertions) {
-        panic!("{line}");
+    if CONTEXT.with(|c| c.borrow().localizer.is_none()) {
+        // An app that registered nothing: appkit's own words at least.
+        keep(&sources(&[]));
     }
-    let _ = FluentLocalizerHandle::report_once(key, line.as_str());
+    let locale = locale();
+    // The words of the arguments first: a word argument is a message of its own (and says
+    // itself with the context, which no borrow may be held across).
+    let args = fmt_args(args);
+    CONTEXT.with(|c| match c.borrow().localizer.as_ref() {
+        Some(localizer) => localizer
+            .translate(locale.as_str(), key, args)
+            .as_str()
+            .to_string(),
+        None => key.to_string(),
+    })
 }
 
 /// The message `key` in the language of the layout pass, `fallback` when the resources have
@@ -441,7 +392,7 @@ pub fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 * separator.len());
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
             out.push_str(&separator);
         }
         out.push(c);
@@ -530,10 +481,6 @@ pub enum DateStyle {
     ShortDateYear,
     /// Wednesday 30 September 2026 (a day heading not of this year).
     WeekdayDate,
-    /// 30 Sep 2026 (a day not of this year, in a column that is short of room).
-    DayShortMonthYear,
-    /// Wednesday 30 (a day of the last week, said in full).
-    WeekdayDay,
 }
 
 impl DateStyle {
@@ -551,8 +498,6 @@ impl DateStyle {
             DateStyle::DayOnly => "kit-date-style-day-only",
             DateStyle::ShortDateYear => "kit-date-style-short-date-year",
             DateStyle::WeekdayDate => "kit-date-style-weekday-date",
-            DateStyle::DayShortMonthYear => "kit-date-style-day-short-month-year",
-            DateStyle::WeekdayDay => "kit-date-style-weekday-day",
         }
     }
 }
@@ -602,39 +547,6 @@ pub fn date_text(style: DateStyle, year: i32, month: u32, day: u32, weekday: u32
             ("year", Arg::from(year)),
         ],
     )
-}
-
-/// The short date of a list's date column: `day` as it is written when it is `today`. Under "Last Week" the weekday and the
-/// day (`Sat 6`, `Sa. 6.`), before that the day and the month (`7 Dec`, `7. Dez.`), with the year when the day is not of
-/// this year (`7 Dec 2025`). The heading over the rows says the rest. A list writes the time for the days of this week
-/// (`azul_pim::dates::date_group`); this is the date for the days before.
-#[must_use]
-pub fn short_date(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
-    use azul_pim::dates::{date_group, DateGroup};
-    use chrono::Datelike;
-    let style = if date_group(day, today) == DateGroup::LastWeek {
-        DateStyle::ShortWeekdayDay
-    } else if day.year() == today.year() {
-        DateStyle::DayShortMonth
-    } else {
-        DateStyle::DayShortMonthYear
-    };
-    date_text(style, day.year(), day.month(), day.day(), day.weekday().num_days_from_monday())
-}
-
-/// [`short_date`] with the names in full, for a screen reader and for a tooltip: `Thursday 4`, `4 December`, `4 December 2025`.
-#[must_use]
-pub fn spoken_date(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
-    use azul_pim::dates::{date_group, DateGroup};
-    use chrono::Datelike;
-    let style = if date_group(day, today) == DateGroup::LastWeek {
-        DateStyle::WeekdayDay
-    } else if day.year() == today.year() {
-        DateStyle::DayMonth
-    } else {
-        DateStyle::Date
-    };
-    date_text(style, day.year(), day.month(), day.day(), day.weekday().num_days_from_monday())
 }
 
 /// Words azul-pim knows to say ([`Said`]: a message of these resources and its arguments, such
@@ -770,7 +682,3 @@ pub fn translate_text(info: &CallbackInfo, text: &Text) -> String {
     }
     out
 }
-
-#[cfg(all(test, feature = "azul"))]
-#[path = "l10n_test.rs"]
-mod l10n_test;

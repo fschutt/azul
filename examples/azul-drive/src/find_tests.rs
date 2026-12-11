@@ -299,7 +299,6 @@ fn a_cloud_listing_is_searched_by_name_with_each_folder_once() {
 /// cloud drive's slower one) and once it is done.
 #[test]
 fn the_status_line_says_how_far_the_search_got() {
-    let _words = crate::l10n::in_english();
     let mut find = state("pick", true, false);
     let rows: Vec<Found> = (0..1234).map(|i| found(&format!("f{i}.txt"), None)).collect();
     find.merge(rows);
@@ -606,7 +605,6 @@ fn x_ar5a_6_a_kept_listing_replaces_the_old_one_whole_and_leaves_no_temporary_fi
 /// A row the cached listing showed that the fresh listing has not got goes (deleted since).
 #[test]
 fn stale_results_go_when_the_fresh_listing_has_not_got_them() {
-    let _words = crate::l10n::in_english();
     let mut find = state("x", false, true);
     find.merge(vec![found("Docs/a.txt", Some((1, "x"))), found("Docs/b.txt", None)]);
     find.set_sort(Some(Sort {
@@ -661,7 +659,6 @@ fn a_drives_index_has_a_folder_of_its_own_and_reads_what_the_search_box_does() {
 /// index too, while it is brought up to date).
 #[test]
 fn an_index_says_how_far_it_got_and_is_asked_once_it_holds_the_drive() {
-    let _words = crate::l10n::in_english();
     use azul_search_index::{IndexStatus, UpdateProgress};
 
     let mut info = find::IndexInfo::default();
@@ -727,7 +724,6 @@ fn a_drive_keeps_its_listing_unless_its_names_are_encrypted() {
 /// bucket): the status line says so, not "in the cloud (slower)".
 #[test]
 fn an_encrypted_drives_search_says_it_reads_the_drives_names() {
-    let _words = crate::l10n::in_english();
     let mut find = state("pick", false, true);
     find.drive_index = true;
     assert_eq!(find.status_text().key, "azdrive-find-status-drive-names");

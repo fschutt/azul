@@ -653,7 +653,6 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // `WindowFlags::display_preset`: the window behaves as if it sat on the display of a phone (the
     // test hook of the cutout / system bar / fingerprint API), and `get_display_features` reads
     // what the window has. A window flag like any an app sets, so a legitimate drive surface.
-    // `under_bars` also sets the flags of a phone's shell for an app that draws under the bars (status bar hidden).
     ("set_display_preset",        None),
     // The on-screen keyboard a phone's shell reports (`set_keyboard_inset`, a height in px or 0): the window's own writer of the
     // insets, then the focused node is revealed above it. How a scenario puts a keyboard up on a window that has none.
@@ -852,8 +851,6 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("assert_layout",     Some("geometry — `azul-doc reftest` owns layout correctness")),
     ("assert_screenshot", Some("needs a reference PNG the generator cannot have; assert \
                                 RELATIVELY, vs. an earlier snapshot")),
-    ("assert_file",       Some("reads a file of the app's data folder, which the headless run of a generated \
-                                test is not given (`AZ_E2E_DATA_DIR`); assert the app's state instead")),
 ];
 
 /// The verdict for one op.
@@ -1540,14 +1537,12 @@ Concretely:
   `<method>` op (callback API section) runs that method on a real `CallbackInfo`, exactly as a
   callback would, so call it at the point the line names. "pending" only when the method has
   no op: "pending": "no op calls CallbackInfo::<method>". Never invent an op for it.
-- `assert_damage_sound` and `assert_damage_covers_changes` judge a change by the PRESENT damage
-  (what reached the screen) unless `"which": "paint"` asks for the re-rasterised rects: a box a
-  neighbour only MOVES is moved by a blit, its pixels are right and they are in no re-rasterised
-  rect. Leave `which` out, and use
+- `"which": "present"` is for a control or a bound on boxes that are only MOVED by a blit. A
+  change that repaints pixels in place (padding, border, overflow, clip, background, size of the
+  painted box itself) is checked on PAINT damage: leave `which` out, and use
   `assert_damage_sound {{"vs": …, "forbid_full": true, "pixel_identity": true}}` when the line
-  says the damage covers every changed pixel or that no pixel is left stale: `pixel_identity`
-  is what catches a pixel a blit carried wrong. A control or a bound that reads the damage
-  (`assert_changed`, `assert_damage`) is on PAINT damage unless it says `"which": "present"`.
+  says the damage covers every changed pixel or that nothing is left stale. `present` there
+  hides an under-paint.
 - Add only the assertions the line names. An `assert_exists`, an extra `assert_idle_stable`
   or a bound the line did not state (`exact_dom_regens` next to `max_dom_regens`) is a step
   the line did not ask for.
@@ -1800,9 +1795,8 @@ invalidation path completely broken. Only the ops listed above exist; use nothin
      frame reports zero paint damage" is therefore {{"op":"assert_damage","kind":"none","frame":"last"}};
      a plain `assert_damage none` after an input that legitimately repainted once (a :hover
      restyle, a scrollbar that appeared) fails on the repaint that was supposed to happen.
-   - `which` is exactly "paint" (the rects re-rasterised; the default of every damage assertion
-     but `assert_damage_sound` and `assert_damage_covers_changes`) or "present" (what changed
-     on screen; the default of those two) and `frame` is exactly "accumulated" (default) or "last"; any other value is
+   - `which` is exactly "paint" (default: the rects re-rasterised) or "present" (what changed
+     on screen) and `frame` is exactly "accumulated" (default) or "last"; any other value is
      refused, and "last" is a value of `frame`, never of `which`. A box displaced by a
      neighbour's size change is moved by a blit: it appears in PRESENT damage and not in PAINT
      damage, so for that case use "which":"present" on `assert_damage_covers_changes`, on
@@ -4704,7 +4698,7 @@ enum ClaudeBackend<'a> {
 fn make_anthropic_agent() -> ureq::Agent {
     let tls_config = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider_hybrid()))
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider()))
         .build();
 
     ureq::Agent::config_builder()
@@ -6070,7 +6064,6 @@ mod tests {
             "get_virtual_view_layout",
             "assert_layout",
             "assert_screenshot",
-            "assert_file",
         ] {
             assert!(s.is_known(op), "`{op}` is not a real op — fix the table");
             assert!(

@@ -1851,7 +1851,7 @@ mod tests {
     /// fetched ("download pictures"): no tracking pixel, no background, nothing not on the web.
     #[test]
     fn the_pre_pass_lists_the_web_pictures_fonts_and_style_sheets_and_the_shown_ones_are_fetched() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let html = "<html><head><link rel=\"stylesheet\" href=\"https://cdn.example/mail.css\">\
                     <style>@font-face { font-family: Brand; src: url(https://cdn.example/brand.woff2) }\
                     @import url(\"https://cdn.example/more.css\");\

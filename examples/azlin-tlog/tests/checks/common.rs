@@ -8,10 +8,10 @@ use azlin_tlog::{
     MemoryKey, Name, Note, NoteSig, Origin, Policy, ReleaseRecord, SigKind, SignerId, Span,
     SubjectKind, TreeSize, UnixTime, Verifier, Version, Witness,
 };
-use azul_crypto::compat::sha256;
+use sha2::{Digest as _, Sha256};
 
 pub fn sha(bytes: &[u8]) -> [u8; 32] {
-    sha256(bytes)
+    Sha256::digest(bytes).into()
 }
 
 pub fn hex_string(bytes: &[u8]) -> String {

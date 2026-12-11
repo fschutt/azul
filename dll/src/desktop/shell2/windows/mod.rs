@@ -1163,10 +1163,20 @@ impl Win32Window {
                 if let Some(ref mut layout_window) = self.common.layout_window {
                     layout_window.current_window_state = window_state;
 
-                    // Advance easing-based scroll animations: one frame, on the engine's clock.
-                    let _ = layout_window
-                        .scroll_manager
-                        .advance_easings(azul_core::task::Instant::now);
+                    // Advance easing-based scroll animations
+                    {
+                        #[cfg(feature = "std")]
+                        let now =
+                            azul_core::task::Instant::System(std::time::Instant::now().into());
+                        #[cfg(not(feature = "std"))]
+                        let now = azul_core::task::Instant::Tick(azul_core::task::SystemTick {
+                            tick_counter: 0,
+                        });
+                        let tick_result = layout_window.scroll_manager.tick(now);
+                        if tick_result.needs_repaint {
+                            layout_window.scroll_manager.calculate_scrollbar_states();
+                        }
+                    }
                 }
 
                 // Drain queued in-place VirtualView updates and rebuild the CPU hit-tester before
@@ -1633,10 +1643,19 @@ impl Win32Window {
                     self.common.layout_window.as_mut(),
                     self.common.render_api.as_mut(),
                 ) {
-                    // Advance easing-based scroll animations: one frame, on the engine's clock.
-                    let _ = layout_window
-                        .scroll_manager
-                        .advance_easings(azul_core::task::Instant::now);
+                    {
+                        #[cfg(feature = "std")]
+                        let now =
+                            azul_core::task::Instant::System(std::time::Instant::now().into());
+                        #[cfg(not(feature = "std"))]
+                        let now = azul_core::task::Instant::Tick(azul_core::task::SystemTick {
+                            tick_counter: 0,
+                        });
+                        let tick_result = layout_window.scroll_manager.tick(now);
+                        if tick_result.needs_repaint {
+                            layout_window.scroll_manager.calculate_scrollbar_states();
+                        }
+                    }
 
                     let has_virtual_view_updates =
                         !layout_window.pending_virtual_view_updates.is_empty();

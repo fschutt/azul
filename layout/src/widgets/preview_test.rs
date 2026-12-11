@@ -144,13 +144,11 @@ fn the_bottom_grip_has_a_pill_and_the_right_dock_has_only_a_border() {
 
 #[test]
 fn the_grip_is_a_named_focusable_splitter_with_the_size_as_its_value() {
-    // no title: `preview()` gives the pane the title "Preview", and the description is then that title as the app wrote it
-    let dom = preview().with_title(AzString::from("")).with_form(FormFactor::Phone).with_size(200.0).dom();
+    let dom = preview().with_form(FormFactor::Phone).with_size(200.0).dom();
     let grip = first(&dom, PREVIEW_GRIP_CLASS).expect("a grip");
     let a11y = grip.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::Grip);
-    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-preview-resize"), "the engine's word for Resize, by its key");
-    assert_eq!(a11y.description.as_ref().map(|n| n.as_str()), Some("azul-preview-title"), "what is resized: a pane without a title says the engine's word");
+    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("Resize Preview"));
     assert_eq!(a11y.accessibility_value.as_ref().map(|n| n.as_str()), Some("200"));
     assert_eq!(grip.root.get_tab_index(), Some(TabIndex::Auto));
 }
@@ -179,9 +177,9 @@ fn what_the_app_puts_at_the_end_of_the_header_is_in_the_header() {
 // ---- the size ----
 
 #[test]
-fn the_pane_starts_at_320_wide_or_at_its_212_px_peek_when_the_app_says_nothing() {
+fn the_pane_starts_at_320_wide_or_at_its_130_px_peek_when_the_app_says_nothing() {
     assert!(near(preview().with_form(FormFactor::Desktop).built_size(), 320.0));
-    assert!(near(preview().with_form(FormFactor::Phone).built_size(), 212.0));
+    assert!(near(preview().with_form(FormFactor::Phone).built_size(), 130.0));
 }
 
 #[test]
@@ -189,13 +187,13 @@ fn a_size_is_held_to_the_limits_and_a_bad_number_is_the_default() {
     assert!(near(preview().with_form(FormFactor::Desktop).with_size(50.0).built_size(), 200.0));
     assert!(near(preview().with_form(FormFactor::Desktop).with_size(f32::NAN).built_size(), 320.0));
     assert!(near(preview().with_form(FormFactor::Phone).with_size(5.0).built_size(), PANE_COLLAPSED));
-    assert!(near(preview().with_form(FormFactor::Phone).with_size(f32::INFINITY).built_size(), 212.0));
+    assert!(near(preview().with_form(FormFactor::Phone).with_size(f32::INFINITY).built_size(), 130.0));
 }
 
 #[test]
 fn the_pane_range_is_the_collapsed_bar_to_85_percent() {
     let (low, high) = pane_range(1000.0);
-    assert!(near(low, 48.0) && near(high, 850.0));
+    assert!(near(low, 30.0) && near(high, 850.0));
 }
 
 // ---- the grab zone and the drag ----
@@ -214,10 +212,10 @@ fn a_press_on_the_right_docks_border_grabs_it_and_one_elsewhere_does_not() {
 #[test]
 fn a_press_on_the_bottom_panes_grip_row_grabs_it_and_one_in_its_content_does_not() {
     let st = state(PreviewDock::Bottom, 200.0);
-    // a 800 px tall container: the pane starts at 600 and its grip row is 48 tall
+    // a 800 px tall container: the pane starts at 600 and its grip row is 28 tall
     assert!(st.grabs(100.0, 610.0, 400.0, 800.0));
     assert!(st.grabs(100.0, 599.0, 400.0, 800.0), "a hair above the pane");
-    assert!(!st.grabs(100.0, 660.0, 400.0, 800.0), "in the content");
+    assert!(!st.grabs(100.0, 640.0, 400.0, 800.0), "in the header");
     assert!(!st.grabs(100.0, 300.0, 400.0, 800.0), "over the body");
 }
 
@@ -312,11 +310,11 @@ fn a_rebuild_after_the_pointer_is_up_takes_the_apps_size() {
 fn a_rebuild_that_changed_the_dock_starts_over() {
     let mut old = state(PreviewDock::Right, 400.0);
     old.dragging = true;
-    let fresh = state(PreviewDock::Bottom, 212.0);
+    let fresh = state(PreviewDock::Bottom, 130.0);
     let mut merged = merge_preview_state(RefAny::new(fresh), RefAny::new(old));
     let got = merged.downcast_ref::<DragState>().expect("a drag state");
     assert!(!got.dragging, "the anchor was on the other axis");
-    assert!(near(got.size, 212.0));
+    assert!(near(got.size, 130.0));
 }
 
 // ---- the surface ----
@@ -478,33 +476,9 @@ fn a_collapsed_bottom_bar_still_shows_that_there_is_a_banner() {
     assert_eq!(icons(&with), icons(&without) + 1, "the tone's icon stands before the title");
 }
 
-/// Whether `dom` holds a text node that is a translation key (the window's DOM pass says it in its language).
-fn has_a_localizable_text(dom: &Dom) -> bool {
-    matches!(dom.root.get_node_type(), azul_core::dom::NodeType::Text(t) if t.as_ref().is_localizable())
-        || dom.children.as_ref().iter().any(has_a_localizable_text)
-}
-
 #[test]
-fn a_pane_without_a_title_says_the_engines_word_for_preview() {
-    // no title is no title: the build asks the engine's table (`azul-preview-title`: Preview, Vorschau), so the word follows the
-    // window's language
-    assert_eq!(Preview::default().title.as_str(), "");
-    let dom = Preview::create(Dom::create_div(), Dom::create_div()).with_form(FormFactor::Desktop).dom();
-    let header = first(&dom, PREVIEW_HEADER_CLASS).expect("the header");
-    assert_eq!(text_of(header), "azul-preview-title", "the visible title is the key");
-    assert!(has_a_localizable_text(header), "a key the DOM pass translates, not a text that happens to look like one");
-    let pane = first(&dom, PREVIEW_PANE_CLASS).expect("the pane");
-    let name = pane.root.get_accessibility_info().and_then(|a| a.accessibility_name.as_ref().cloned()).expect("a name");
-    assert_eq!(name.as_str(), "azul-preview-title");
-    assert!(name.is_localizable(), "the name is a key the tree says in the window's language");
-    // a title the app gave is the app's, as written
-    let titled = Preview::create(Dom::create_div(), Dom::create_div())
-        .with_form(FormFactor::Desktop)
-        .with_title(AzString::from("report.pdf"))
-        .dom();
-    let header = first(&titled, PREVIEW_HEADER_CLASS).expect("the header");
-    assert_eq!(text_of(header), "report.pdf");
-    assert!(!has_a_localizable_text(header));
+fn the_default_title_is_preview() {
+    assert_eq!(Preview::default().title.as_str(), "Preview");
 }
 
 // ---- the DOM id of the root ----

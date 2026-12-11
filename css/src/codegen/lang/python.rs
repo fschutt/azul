@@ -1,7 +1,7 @@
 //! Python `PyO3` codegen backend targeting the `azul` extension module.
 //!
 //! Emits `snake_case` constructors, `PascalCase` variant factories, `_with(X.default(), ...)`
-//! struct helpers, and plain lists for every Vec (`String`-payload variants are unsupported).
+//! struct helpers, and plain lists for styles (multi-item nested Vecs and `String`-payload variants are unsupported).
 
 use alloc::{
     format,
@@ -67,10 +67,6 @@ impl ExprSyntax for Python {
     }
 
     fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, broken: bool) -> Doc {
-        // An optional text is the text or `None`: the widget methods take it as `str | None`.
-        if ty == "OptionString" && matches!(variant, "Some" | "None") {
-            return args.into_iter().next().unwrap_or_else(|| Doc::text("None"));
-        }
         let access = if KEYWORDS.contains(&variant) {
             format!("getattr({ty}, \"{variant}\")")
         } else {
@@ -94,9 +90,13 @@ impl ExprSyntax for Python {
         Doc::call("_with", args, broken)
     }
 
-    /// A Vec is a Python `list`: the binding takes one wherever the API takes a Vec.
-    fn vec(&self, _ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
-        Doc::list("[", items, ", ", "]", false, broken, true)
+    fn vec(&self, ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
+        match items.len() {
+            0 => Doc::text(format!("{ty}.create()")),
+            1 => Doc::call(format!("{ty}.from_item"), items, broken),
+            // unreachable: `limitation` rejects these
+            _ => Doc::list("[", items, ", ", "]", false, broken, true),
+        }
     }
 
     fn unsupported(&self, _what: &str) -> Doc {
@@ -150,13 +150,14 @@ impl ExprSyntax for Python {
 
     fn limitation(&self, e: &Expr) -> Option<String> {
         match e {
+            Expr::Vec { ty, items, .. } if items.len() >= 2 => Some(format!(
+                "the Python bindings cannot build a {ty} of 2+ items (only create() / from_item())"
+            )),
             Expr::Variant {
                 ty, variant, args, ..
-            } if ty != "OptionString" && args.iter().any(|a| matches!(a, Expr::Str(_))) => {
-                Some(format!(
-                    "{ty}.{variant} has a String payload, which the Python bindings do not expose"
-                ))
-            }
+            } if args.iter().any(|a| matches!(a, Expr::Str(_))) => Some(format!(
+                "{ty}.{variant} has a String payload, which the Python bindings do not expose"
+            )),
             Expr::Struct { ty, fields } => fields
                 .iter()
                 .find(|(k, _)| KEYWORDS.contains(&k.as_str()))

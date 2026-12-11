@@ -12,7 +12,7 @@ use crate::{
 
 /// An S3 error answer of an Azlin node: its HTTP status, its S3 code, its `x-azlin-error`.
 fn azlin(status: u16, s3: &str, code: Option<&str>) -> DriveError {
-    DriveError::service(ServiceError {
+    DriveError::Service(ServiceError {
         status,
         code: s3.to_string(),
         message: String::from("the node's sentence"),

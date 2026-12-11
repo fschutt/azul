@@ -102,7 +102,7 @@ fn red_at(lw: &LayoutWindow, dl: &DisplayList, x: usize, y: usize) -> u8 {
 fn darkest_red(lw: &LayoutWindow, dl: &DisplayList) -> u8 {
     let (pixels, _) = rendered(lw, dl);
     pixels
-        .as_chunks::<4>().0.iter()
+        .chunks_exact(4)
         .map(|rgba| rgba[0])
         .min()
         .expect("the page has pixels")

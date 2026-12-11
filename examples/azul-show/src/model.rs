@@ -1693,24 +1693,6 @@ impl ShowState {
 
 // ==== Sample deck ====
 
-/// The deck of `--sample` and of File > New > Sample, a made-up festival plan.
-/// It has a title slide, a bar chart drawn with shapes, a table and a closing slide.
-/// It is a `.show` file like any other, and the app reads it the way it reads a file that comes in.
-pub const SHOWCASE: &str = include_str!("../sample/harbor_lights.show");
-
-/// The sample deck as a new deck `id`, read from the embedded file by `Deck::from_json`.
-/// A test holds the file to that. If it ever failed to read, [`sample_deck`] stands in.
-#[must_use]
-pub fn showcase_deck(id: &str) -> Deck {
-    match Deck::from_json(SHOWCASE) {
-        Ok(mut deck) => {
-            deck.id = id.to_string();
-            deck
-        }
-        Err(_) => sample_deck(id, Theme::office()),
-    }
-}
-
 /// The "Azlin Workspace" sample deck (the plan's sample data): title,
 /// agenda, bullets with builds, two-column comparison, a quote, section
 /// headers, shapes, a hidden slide, notes on every slide.
@@ -1866,10 +1848,10 @@ pub fn sample_deck(id: &str, theme: Theme) -> Deck {
     deck.slides[quote].notes = String::from("Pause after the quote.");
 
     let hidden = deck.add_slide(8, LayoutKind::TitleAndContent);
-    set(&mut deck, hidden, PlaceholderRole::Title, "Backup: how sync works");
-    set(&mut deck, hidden, PlaceholderRole::Body, "Files stay in your bucket\nChanges merge on every device");
+    set(&mut deck, hidden, PlaceholderRole::Title, "Backup: pricing details");
+    set(&mut deck, hidden, PlaceholderRole::Body, "Storage at cost\nNo seat licences");
     deck.slides[hidden].hidden = true;
-    deck.slides[hidden].notes = String::from("Only if someone asks how sync works.");
+    deck.slides[hidden].notes = String::from("Only if someone asks about money.");
 
     let next = deck.add_slide(9, LayoutKind::TitleAndContent);
     set(&mut deck, next, PlaceholderRole::Title, "What comes next");

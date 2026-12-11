@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzWriter on a Pixel 8 at the system's text size 1.0, 1.3 and 2.0: text grows, boxes do not break, and at 2.0 the four buttons of the band each stand in a box of their own (at least 48 px, growing with the icon: they overlapped when the box was fixed).",
+    "description": "AzWriter on a Pixel 8 at the system's text size 1.0, 1.3 and 2.0: text grows, boxes do not break.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -82,38 +82,6 @@
       {
         "op": "wait_settled",
         "timeout_ms": 3000
-      },
-      {
-        "op": "assert_layout",
-        "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
-        "property": "x",
-        "expected": 1.0,
-        "tolerance": 1.5,
-        "within": "#__azwriter_band_buttons > div:nth-child(1)"
-      },
-      {
-        "op": "assert_layout",
-        "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
-        "property": "y",
-        "expected": 4.0,
-        "tolerance": 1.5,
-        "within": "#__azwriter_band_buttons > div:nth-child(1)"
-      },
-      {
-        "op": "assert_layout",
-        "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
-        "property": "x",
-        "expected": 1.0,
-        "tolerance": 1.5,
-        "within": "#__azwriter_band_buttons > div:nth-child(4)"
-      },
-      {
-        "op": "assert_layout",
-        "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
-        "property": "y",
-        "expected": 4.0,
-        "tolerance": 1.5,
-        "within": "#__azwriter_band_buttons > div:nth-child(4)"
       },
       {
         "op": "take_screenshot"

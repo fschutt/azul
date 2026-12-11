@@ -33,18 +33,9 @@ pub(crate) const OPTIONS_WINDOW_ID: &str = "azmail-options";
 /// Its title (Outlook's "Outlook Options"): a key of the resources.
 const TITLE: &str = "azmail-options-title";
 
-/// The category `--screen options` opens at: `--category` of the command line, else the first (Mail).
-pub(crate) fn launch_category(s: &MailApp) -> String {
-    let mut handle = s.kit.clone();
-    let asked = handle.downcast_ref::<kit::Kit>().and_then(|k| k.args.category.clone());
-    asked.unwrap_or_else(|| crate::args::APP_CATEGORIES[0].to_string())
-}
-
 /// Opens File > Options at `category` (a category's name: "Mail", "Shortcuts") in its own
 /// window; while that is open, it only moves to `category` (the caller redraws every window).
 pub(crate) fn open(s: &mut MailApp, info: &mut CallbackInfo, category: &str) {
-    // The sorting rules of the On-device AI page are read when Options opens (a small file), not in a layout.
-    s.ai_rules_page = Some(crate::ui_ai_rules::read_page(s));
     if kit::open_settings_window(&s.kit, Some(category), OPTIONS_WINDOW_ID) {
         info.create_window(window());
         println!("AZMAIL_SETTINGS_OPEN {OPTIONS_WINDOW_ID}");
@@ -84,6 +75,7 @@ extern "C" fn layout_options(mut data: RefAny, info: LayoutCallbackInfo) -> Dom 
     // Reading the mode makes a light / dark switch rebuild the window; the layout's language
     // says the words.
     let _mode = info.get_mode();
+    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<MailApp>() else {
         return Dom::create_body();

@@ -28,17 +28,13 @@ use ironcalc::base::{
     BorderArea, Model, UserModel,
 };
 
-use azul_appkit::{
-    job::{Stop, Token},
-    l10n::{Phrase, Text},
-};
+use azul_appkit::l10n::{Phrase, Text};
 
 use crate::engine::{
     keyed_error, BorderPreset, CellAddr, CellArea, CellBorders, CellStyle, CellValue, CondLook, CondRule,
     ConditionalFormat, DefinedName, EngineError,
     FillTo, HAlign, SheetEngine, SheetInfo, StylePatch, VAlign, LAST_COLUMN, LAST_ROW,
 };
-use crate::undo_groups::UndoGroups;
 
 /// IronCalc's default column width, px (its constant is crate-private).
 const DEFAULT_COLUMN_WIDTH: f64 = 90.0;
@@ -52,8 +48,6 @@ const LANGUAGE: &str = "en";
 /// The real engine.
 pub struct IronCalcEngine {
     model: UserModel<'static>,
-    /// The undo steps that Undo and Redo take together.
-    groups: UndoGroups,
 }
 
 impl Default for IronCalcEngine {
@@ -72,45 +66,20 @@ impl IronCalcEngine {
     pub fn new_empty() -> Self {
         Self {
             model: empty_model("Book1").expect("the built-in locale, time zone and language"),
-            groups: UndoGroups::default(),
         }
     }
 
     /// The model of an `.xlsx` file, evaluated.
-    ///
-    /// # Errors
-    /// The importer's own error, in the app's words.
     pub fn from_xlsx_bytes(bytes: &[u8], name: &str) -> Result<Self, EngineError> {
-        Self::from_xlsx_bytes_with(bytes, name, &Token::free())
-    }
-
-    /// [`IronCalcEngine::from_xlsx_bytes`] for a job: `token` is asked between the steps, and says how far the load is. The last step,
-    /// IronCalc's evaluation of the whole workbook, is one call that cannot be interrupted: a cancel during it is seen when it ends.
-    ///
-    /// # Errors
-    /// The importer's own error, or the stop (cancelled, over the time budget) as a sentence.
-    pub fn from_xlsx_bytes_with(bytes: &[u8], name: &str, token: &Token) -> Result<Self, EngineError> {
-        let stopped = |stop: Stop| keyed_error(stop.key(), "");
-        token.progress(0.05, "kit-job-word-checking");
-        token.check().map_err(stopped)?;
-        // IronCalc's importer panics on a style sheet that leaves out an optional collection: those are added first (`azoffice::xlsx`)
-        let repaired = azoffice::xlsx::repair(bytes);
-        let bytes = repaired.as_deref().unwrap_or(bytes);
-        token.progress(0.15, "kit-job-word-parsing");
-        token.check().map_err(stopped)?;
         let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, LOCALE, TIMEZONE)
             .map_err(|e| keyed_error("azsheets-read-workbook-failed", &e.to_string()))?;
-        token.progress(0.45, "kit-job-word-parsing");
-        token.check().map_err(stopped)?;
         let model = Model::from_workbook(workbook, LANGUAGE)
             .map_err(|e| keyed_error("azsheets-open-failed", &e.to_string()))?;
         let mut model = UserModel::from_model(model);
-        token.check().map_err(stopped)?;
-        // The import keeps the cached values; recalculate once so every formula shows what IronCalc computes.
-        token.working("kit-job-word-calculating");
+        // The import keeps the cached values; recalculate once so every
+        // formula shows what IronCalc computes.
         model.evaluate();
-        token.check().map_err(stopped)?;
-        Ok(Self { model, groups: UndoGroups::default() })
+        Ok(Self { model })
     }
 
     /// `Ok` when the workbook has a sheet at index `sheet`.
@@ -430,7 +399,6 @@ impl IronCalcEngine {
 impl SheetEngine for IronCalcEngine {
     fn new_workbook(&mut self, name: &str) -> Result<(), EngineError> {
         self.model = empty_model(name)?;
-        self.groups.clear();
         Ok(())
     }
 
@@ -452,25 +420,11 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        for _ in 0..self.groups.undo_steps(self.model.can_undo()) {
-            self.model.undo()?;
-        }
-        Ok(())
+        self.model.undo()
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
-        for _ in 0..self.groups.redo_steps(self.model.can_redo()) {
-            self.model.redo()?;
-        }
-        Ok(())
-    }
-
-    fn group_undo(&mut self, steps: usize) {
-        self.groups.group(steps);
-    }
-
-    fn end_undo_groups(&mut self) {
-        self.groups.clear();
+        self.model.redo()
     }
 
     fn can_undo(&self) -> bool {
@@ -563,18 +517,6 @@ impl SheetEngine for IronCalcEngine {
         // that match it laid over (IronCalc evaluates them).
         match self.model.get_extended_cell_style(at.sheet, at.row, at.column) {
             Ok(extended) => style_from(&extended.style, &|c: &Color| self.model.resolve_color(c)),
-            Err(_) => CellStyle::default(),
-        }
-    }
-
-    fn occupied(&self, sheet: u32) -> Option<Vec<(i32, i32)>> {
-        let worksheet = self.model.get_model().workbook.worksheet(sheet).ok()?;
-        Some(worksheet.sheet_data.cells().map(|(row, column, _)| (row, column)).collect())
-    }
-
-    fn cell_own_style(&self, at: CellAddr) -> CellStyle {
-        match self.model.get_cell_style(at.sheet, at.row, at.column) {
-            Ok(style) => style_from(&style, &|c: &Color| self.model.resolve_color(c)),
             Err(_) => CellStyle::default(),
         }
     }
@@ -714,10 +656,6 @@ impl SheetEngine for IronCalcEngine {
         hidden: bool,
     ) -> Result<(), EngineError> {
         self.model.set_rows_hidden(sheet, first, last, hidden)
-    }
-
-    fn row_hidden(&self, sheet: u32, row: i32) -> bool {
-        self.model.get_model().is_row_hidden(sheet, row).unwrap_or(false)
     }
 
     fn frozen(&self, sheet: u32) -> (i32, i32) {
@@ -1225,7 +1163,7 @@ mod tests {
             .unwrap();
         let list = e.conditional_formats(0);
         assert_eq!(list.len(), 1);
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = azul_appkit::l10n::t_text(&list[0].description);
         assert_eq!((list[0].area, said.as_str()), (area, "Cell value > 5"));
         assert_eq!(e.cell_style(at(1, 1)).fill, None, "1 is not > 5");

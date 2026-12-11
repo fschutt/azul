@@ -1,0 +1,207 @@
+{
+  "_source_hash": "26951d0f53770eef",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb, then re-run the interaction against the subtree that replaced the old one, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_tab_swap_thumb_drag_fixpoint_scroller_26951d0f",
+  "description": "In one timeline, switch a tab so a whole subtree is replaced, drag the scrollbar thumb, re-run the drag against the replacement subtree, and assert the stages were entered in order and everything reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tabA\">A</div><div class=\"tab\" id=\"tabB\">B</div></div>",
+        "<div id=\"panelA\" class=\"panel\"><div class=\"kid\" id=\"kidA\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".tab:hover { background: orange; }",
+        ".panel { width: 200px; height: 100px; overflow-y: scroll; background: lightblue; }",
+        ".kid { width: 150px; height: 600px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#tabB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div class=\"tab\" id=\"tabA\">A</div><div class=\"tab\" id=\"tabB\">B</div></div>",
+        "<div id=\"panelB\" class=\"panel\"><div class=\"kid\" id=\"kidB\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 60px; height: 30px; background: gray; }",
+        ".tab:hover { background: orange; }",
+        ".panel { width: 200px; height: 100px; overflow-y: scroll; background: lightblue; }",
+        ".kid { width: 150px; height: 600px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panelA"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panelB"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 70
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 40
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 70
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active",
+        "drag_active",
+        "scroll_started"
+      ]
+    }
+  ]
+}

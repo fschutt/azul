@@ -23,19 +23,10 @@
 //!
 //! The scopes map onto azul's `CodeTokenKind`s ([`TokenKind`] here, the
 //! same list) - the colours are the app theme's, not a syntect theme's.
-//!
-//! The languages syntect has no grammar for (TOML, Dockerfile, `go.mod`, Protocol Buffers, Helm templates) are
-//! coloured by the small scanners of [`crate::simple`], in the same walk: their grammar ids come after
-//! syntect's, and their line state is part of [`LineState`].
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
-
-use crate::{
-    notes,
-    simple::{self, Lang},
-};
 
 /// Lines between two checkpoints.
 pub const EVERY: usize = 64;
@@ -94,30 +85,17 @@ impl Grammar {
         })
     }
 
-    /// The grammar for a file - its place: the scanners of [`crate::simple`] for the files they know (by the
-    /// path), else syntect's by the file's extension or its first line (a `#!` line), else plain text. The
-    /// places of the scanners follow the grammars of syntect.
+    /// The grammar for a file - its place in the set: by the file's extension, else by its first line (a `#!`
+    /// line), else plain text.
     #[must_use]
-    pub fn syntax_for(&self, path: &str, first_line: &str) -> usize {
-        let all = self.set.syntaxes();
-        if let Some(lang) = Lang::for_path(path) {
-            if let Some(k) = simple::ALL.iter().position(|l| *l == lang) {
-                return all.len() + k;
-            }
-        }
-        let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    pub fn syntax_for(&self, file_name: &str, first_line: &str) -> usize {
         let extension = file_name.rsplit_once('.').map_or("", |(_, e)| e);
         let found = self
             .set
             .find_syntax_by_extension(extension)
             .or_else(|| self.set.find_syntax_by_first_line(first_line))
             .unwrap_or_else(|| self.set.find_syntax_plain_text());
-        all.iter().position(|s| std::ptr::eq(s, found)).unwrap_or(0)
-    }
-
-    /// The scanner at place `index`, when the place is one of theirs.
-    fn simple_lang(&self, index: usize) -> Option<Lang> {
-        index.checked_sub(self.set.syntaxes().len()).and_then(|k| simple::ALL.get(k)).copied()
+        self.set.syntaxes().iter().position(|s| std::ptr::eq(s, found)).unwrap_or(0)
     }
 
     /// The grammar at `index` (the last one when the index is past the set).
@@ -126,52 +104,28 @@ impl Grammar {
         &all[index.min(all.len().saturating_sub(1))]
     }
 
-    /// The state before the first line of the grammar at `index`.
-    fn start_state(&self, index: usize) -> LineState {
-        match self.simple_lang(index) {
-            Some(lang) => LineState::simple(lang),
-            None => LineState::start(self.syntax(index)),
-        }
-    }
-
-    /// The name of the grammar at `index`.
-    fn name_of(&self, index: usize) -> &str {
-        match self.simple_lang(index) {
-            Some(lang) => lang.name(),
-            None => &self.syntax(index).name,
-        }
-    }
-
     /// One line parsed from `state`: its runs and the state after it.
     fn parse_line(&self, state: &LineState, text: &str) -> (Vec<CodeSpan>, LineState) {
-        let (parse, scopes) = match &state.engine {
-            Engine::Simple(lang, at) => {
-                let (spans, after) = simple::lex_line(*lang, *at, text);
-                return (notes::mark(text, spans), LineState { engine: Engine::Simple(*lang, after) });
-            }
-            Engine::Syntect { parse, scopes } => (parse, scopes),
-        };
-        let mut parse = parse.clone();
-        let mut scopes = scopes.clone();
+        let mut next = state.clone();
         let mut line = String::with_capacity(text.len() + 1);
         line.push_str(text);
         line.push('\n');
-        let ops = parse.parse_line(&line, &self.set).unwrap_or_default();
+        let ops = next.parse.parse_line(&line, &self.set).unwrap_or_default();
         let len = text.len();
         let mut spans = Vec::new();
         let mut last = 0_usize;
         for (at, op) in ops {
             let at = at.min(len);
             if at > last {
-                push_span(&mut spans, last, at, self.classify(scopes.as_slice()));
+                push_span(&mut spans, last, at, self.classify(next.scopes.as_slice()));
                 last = at;
             }
-            let _ = scopes.apply(&op);
+            let _ = next.scopes.apply(&op);
         }
         if len > last {
-            push_span(&mut spans, last, len, self.classify(scopes.as_slice()));
+            push_span(&mut spans, last, len, self.classify(next.scopes.as_slice()));
         }
-        (notes::mark(text, spans), LineState { engine: Engine::Syntect { parse, scopes } })
+        (spans, next)
     }
 
     /// The kind a run inside `scopes` is (outermost first): inside a comment or a string it is that; else the
@@ -198,31 +152,16 @@ impl Grammar {
 /// The parse state at the start (or the end) of a line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineState {
-    engine: Engine,
-}
-
-/// Who parses: syntect, or one of the scanners of [`crate::simple`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Engine {
-    Syntect { parse: ParseState, scopes: ScopeStack },
-    Simple(Lang, simple::State),
+    parse: ParseState,
+    scopes: ScopeStack,
 }
 
 impl LineState {
     /// The state before the first line of `syntax`.
     pub fn start(syntax: &SyntaxReference) -> LineState {
         LineState {
-            engine: Engine::Syntect {
-                parse: ParseState::new(syntax),
-                scopes: ScopeStack::new(),
-            },
-        }
-    }
-
-    /// The state before the first line of a file of `lang`.
-    fn simple(lang: Lang) -> LineState {
-        LineState {
-            engine: Engine::Simple(lang, simple::State::default()),
+            parse: ParseState::new(syntax),
+            scopes: ScopeStack::new(),
         }
     }
 }
@@ -266,13 +205,12 @@ pub struct JobResult {
 }
 
 impl Highlighter {
-    /// A highlighter for the file at `path` (its name alone will do) whose first line is `first_line`, knowing
-    /// nothing yet.
+    /// A highlighter for the file `file_name` whose first line is `first_line`, knowing nothing yet.
     #[must_use]
-    pub fn new(grammar: Arc<Grammar>, path: &str, first_line: &str) -> Highlighter {
-        let syntax = grammar.syntax_for(path, first_line);
+    pub fn new(grammar: Arc<Grammar>, file_name: &str, first_line: &str) -> Highlighter {
+        let syntax = grammar.syntax_for(file_name, first_line);
         Highlighter {
-            checkpoints: vec![(0, grammar.start_state(syntax))],
+            checkpoints: vec![(0, LineState::start(grammar.syntax(syntax)))],
             grammar,
             syntax,
             stale: Vec::new(),
@@ -284,7 +222,7 @@ impl Highlighter {
 
     /// The grammar's name ("Rust", "Markdown", "Plain Text").
     pub fn language(&self) -> &str {
-        self.grammar.name_of(self.syntax)
+        &self.grammar.syntax(self.syntax).name
     }
 
     /// Whether line `line`'s colours are cached.
@@ -384,7 +322,7 @@ impl Highlighter {
         let i = self.checkpoints.partition_point(|(l, _)| *l <= line).saturating_sub(1);
         let (mut at, mut state) = match self.checkpoints.get(i) {
             Some((l, s)) => (*l, s.clone()),
-            None => (0, self.grammar.start_state(self.syntax)),
+            None => (0, LineState::start(self.grammar.syntax(self.syntax))),
         };
         if let Some((&l, (_, end))) = self.cache.range(..line).next_back() {
             if l + 1 > at {
@@ -408,7 +346,7 @@ impl Highlighter {
             self.stale.remove(0);
             return false;
         }
-        let back: Vec<(usize, LineState)> = std::mem::take(&mut self.stale);
+        let back: Vec<(usize, LineState)> = self.stale.drain(..).collect();
         self.checkpoints.retain(|(l, _)| *l < at);
         self.checkpoints.extend(back);
         true
@@ -528,7 +466,3 @@ impl Rules {
 #[cfg(test)]
 #[path = "highlight_test.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "highlight_simple_test.rs"]
-mod simple_tests;

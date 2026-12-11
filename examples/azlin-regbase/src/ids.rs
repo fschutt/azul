@@ -322,8 +322,7 @@ impl TokenHash {
     /// The hash of a token's secret: the one derivation of a token hash (a second copy anywhere
     /// is a defect: a hash made another way never matches).
     pub fn of_secret<const N: usize>(secret: &Secret<N>) -> TokenHash {
-        let hash = azul_crypto::kdf::blake3_derive_key(TokenHash::DOMAIN, secret.expose());
-        TokenHash(*hash)
+        TokenHash(blake3::derive_key(TokenHash::DOMAIN, secret.expose()))
     }
 
     /// Whether the two hashes are equal, in constant time.

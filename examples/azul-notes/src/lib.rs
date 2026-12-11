@@ -1,21 +1,15 @@
-//! AzNotes: notes on the public azul API, a WRITING app on azul's app frame (the widget family
-//! every heavy Azlin app shares: `AppFrame`, `Sidebar`, `LocationBar`, `ActionSheet`).
+//! AzNotes: notes on the public azul API, in the three-pane PIM shell (S4).
 //!
-//! More like OneNote than like a mail client: the sidebar is the whole tree - the
-//! library (All notes, Pinned, Trash), the notebooks with their sections, the PAGES of the shown
-//! section, the tags - and the main view is ONLY the page, flowing like a mobile Markdown editor
-//! (azul-appkit's flow editor, the one AzWriter shares): no list, no Preview, so the text gets all
-//! the room. Collapsed to the 18 px rail the sidebar holds the quick-access buttons (the page's
-//! formatting and "New page", the most used last, nearest the thumb); the first tab, File, is the
-//! LOCATION (the notebook over the page's title, the page's info, tags and links behind a (?));
-//! Home, Insert and View are the ribbon (the formatting, the sort of the pages, the text size). On a
-//! phone the same model is the rail, the drawer that pushes the page aside and the quick-action
-//! sheet of a page row.
-//!
-//! The page's text is azul's shared rich-text editor (`editor.rs`) with Markdown shortcuts. As in
-//! Apple Notes a note has no title or tag field: its first line is its title, the `#tags` in its
-//! text are its tags. The bar (azul-appkit's `command_bar`, Ctrl/Cmd+F) searches the pages, and
-//! a `/` in it runs a command (open a page, new page, move to a notebook, ...: `commands.rs`).
+//! The navigation pane lists All notes / Pinned, the notebooks as a tree
+//! (nested, with counts) and the tags; the note list (azul's SummaryList,
+//! with the pin as its row mark) shows the scope's notes under "Pinned" /
+//! date sections, searched as you type over title, text, tags and
+//! notebook, sorted by date modified / created / title; the editor pane
+//! holds the formatting toolbar and azul's shared rich-text editor
+//! (`editor.rs`) with Markdown shortcuts. As in Apple Notes the window has no
+//! title row and a note has no title or tag field: its first line is its
+//! title, the `#tags` in its text are its tags. Ctrl/Cmd+K opens the command
+//! palette (open a note, new note, move to a notebook, ...).
 //!
 //! Every note is a Markdown file with a small front matter,
 //! `notes/<notebook>/<uuid>.md`, its images next to it, a version per save
@@ -32,15 +26,12 @@
 //! layout the user's bucket will have), the settings file
 //! (`notes/settings.json`: theme, mode and AzNotes' own values), the
 //! settings page, the About facts and the shortcut table are azul-appkit's.
-//! `AZNOTES_FORM=phone|desktop` makes a window build the phone's layout or the desktop's whatever
-//! its size is (the pictures and the scenarios of a desktop use it).
 //!
 //! On stdout, for scripts (`scripts/aznotes_e2e.py`): `AZNOTES_DATA <dir>`,
 //! `AZNOTES_LOADED <notes>`, `AZNOTES_OPEN <id>`, `AZNOTES_NEW <id>`,
 //! `AZNOTES_SAVED <id> <key>`, `AZNOTES_SCREEN <name>`.
 
 pub mod args;
-pub mod e2e_ops;
 pub mod editor;
 pub mod ids;
 pub mod l10n;
@@ -52,21 +43,7 @@ pub mod markdown;
 pub mod model;
 pub mod sample;
 pub mod store;
-mod actions;
-mod arrive;
-mod commands;
-mod nav;
 mod ui;
-mod ui_bar;
-mod ui_frame;
-mod ui_history;
-mod ui_location;
-mod ui_more;
-mod ui_page;
-mod ui_ribbon;
-mod ui_sheet;
-mod ui_sidebar;
-mod ui_status;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -79,7 +56,6 @@ use azul::{
     app::App,
     callbacks::{CallbackInfo, RefAny, Update},
     image::ImageRef,
-    widgets::{FormFactor, SidebarState},
 };
 use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as kit};
 use azul_storage::{Drive, LocalDrive};
@@ -89,10 +65,6 @@ use crate::{
     look::TextSize,
     model::{Library, Note, Query},
 };
-
-/// The environment variable that asks for the phone's layout (`phone`) or the desktop's (`desktop`) whatever the
-/// window is: what the scenarios and the pictures of a desktop window use for the phone preset.
-pub const FORM_VAR: &str = "AZNOTES_FORM";
 
 // ==== The app's facts (azul-appkit) ====
 
@@ -121,7 +93,7 @@ pub const APP_CATEGORIES: [&str; 2] = ["Editor", "Storage"];
 /// The keyboard shortcuts (the settings page and F1 list them).
 pub const SHORTCUTS: [Shortcut; 16] = [
     Shortcut::new("aznotes-notes", "Mod+N", "aznotes-new-note"),
-    Shortcut::new("aznotes-notes", "Mod+F", "aznotes-shortcut-palette"),
+    Shortcut::new("aznotes-notes", "Mod+K", "aznotes-shortcut-palette"),
     Shortcut::new("aznotes-notes", "Mod+S", "aznotes-shortcut-save"),
     Shortcut::new("aznotes-notes", "Mod+Shift+P", "aznotes-shortcut-pin"),
     Shortcut::new("aznotes-notes", "Mod+Shift+H", "aznotes-version-history"),
@@ -154,6 +126,8 @@ pub enum Screen {
 pub enum Overlay {
     #[default]
     None,
+    /// The command palette (Ctrl/Cmd+K).
+    Palette,
     /// The name of a new notebook.
     NewNotebook { name: String, error: String },
     /// The URL to link the selection to.
@@ -166,10 +140,6 @@ pub enum Overlay {
     },
     /// Delete a trashed note for good.
     ConfirmDelete { id: String },
-    /// The new path of a notebook: `from` is the one that is renamed.
-    RenameNotebook { from: String, name: String, error: String },
-    /// The notebook `path` and its pages go to the Trash.
-    ConfirmTrashNotebook { path: String },
 }
 
 /// The save state the status bar shows.
@@ -199,33 +169,29 @@ impl Status {
     }
 }
 
-/// The sidebar's own state (what it keeps besides the sidebar's open / rail state).
+/// The navigation pane's own state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavState {
-    /// Whether the Notebooks, Pages and Tags groups of the sidebar are open.
+    pub collapsed: bool,
+    /// Library, Notebooks, Tags.
     pub groups_open: [bool; 3],
     /// Notebooks shown open in the tree.
     pub expanded: BTreeSet<String>,
+    /// The navigation's and the list's share of the width.
+    pub navigation_ratio: f32,
+    pub list_ratio: f32,
 }
 
 impl Default for NavState {
     fn default() -> Self {
         NavState {
+            collapsed: false,
             groups_open: [true, true, true],
             expanded: BTreeSet::new(),
+            navigation_ratio: 0.2,
+            list_ratio: 0.32,
         }
     }
-}
-
-/// The phone's quick-action sheet that is open over the frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Sheet {
-    /// The actions of a page (a long press on its row in the drawer): the page's id.
-    Page(String),
-    /// File's old items (the `...` of the location).
-    File,
-    /// The actions of a notebook (a long press on its row in the drawer): its path.
-    Notebook(String),
 }
 
 /// The open note's versions (the History screen).
@@ -303,11 +269,7 @@ pub struct AppState {
     pub library: Library,
     /// The first load answered.
     pub loaded: bool,
-    /// What the system asked the app to open before the library was read (the request that started the app): it becomes pages when the load
-    /// answers.
-    pub pending_open: Vec<azul_appkit::arrive::Opened>,
-    /// A notice the status line shows instead of the status (an export's place, a file changed on disk, a read
-    /// that failed): the next edit or command clears it.
+    /// An error or notice over the list.
     pub notice: String,
     pub query: Query,
     /// The open note's id.
@@ -317,10 +279,7 @@ pub struct AppState {
     /// caret (azul's shared rich-text editor; `editor.rs`).
     pub editor: azul::widgets::RichTextEditorState,
     pub overlay: Overlay,
-    /// The bar's state: the text, the popup, the history (azul-appkit's `command_bar`).
-    pub bar: azul_appkit::command_bar::BarState,
-    /// An action the bar left to run once its own call is over (an export renders with the state let go).
-    pub(crate) deferred: Option<actions::Action>,
+    pub palette_query: String,
     pub screen: Screen,
     pub history: Option<HistoryView>,
     pub settings: Settings,
@@ -335,28 +294,14 @@ pub struct AppState {
     /// The window waits for its saves to close.
     pub closing: bool,
     pub status: Status,
-    /// Desktop or phone: `AZNOTES_FORM`, else the window decides.
-    pub form: FormFactor,
-    /// Whether the last layout was a phone's (`azul_appkit::form::phone_of`: the engine's rule, which
-    /// sees a desktop window that simulates a phone): what an event handler asks.
-    pub phone: bool,
-    /// The form the sidebar's state was decided for (`azul_appkit::shell::follow_form_factor`): a window that becomes a phone's or a
-    /// desktop's again gets the state of that form.
-    pub form_seen: Option<bool>,
-    /// The sidebar's state: the rail, expanded, or the handle.
-    pub sidebar: SidebarState,
-    /// The phone's quick-action sheet, when one is open.
-    pub sheet: Option<Sheet>,
-    /// The ribbon's tab: 0 File (the location), 1 Home, 2 Insert, 3 View.
-    pub ribbon_tab: usize,
+    /// The formatting toolbar's measured fit (its Resize events).
+    pub toolbar_fit: azul_appkit::pieces::ToolbarFit,
     /// Decoded images by key.
     pub images: HashMap<String, ImageRef>,
     /// Image keys asked for (loaded or on the way).
     pub images_requested: BTreeSet<String>,
     /// Storage jobs on the way.
     pub running: usize,
-    /// Notebook moves on the way (`Job::MoveTrees`): the drive is half changed until they answer, so it is not read.
-    pub moving: usize,
 }
 
 impl AppState {
@@ -381,8 +326,6 @@ impl AppState {
         }
         self.last_edit = Some(Instant::now());
         self.status = Status::Editing;
-        // what the status line said about something else (an export, a file changed on disk) is old now
-        self.notice.clear();
     }
 
     /// The local time's offset from UTC, seconds (the list's days).
@@ -421,20 +364,16 @@ pub fn start(args: Args) {
             Screen::Notes
         }
         args::Screen::History => Screen::History,
-        args::Screen::Notes => Screen::Notes,
+        args::Screen::Notes | args::Screen::Palette => Screen::Notes,
     };
-    let overlay = Overlay::None;
+    let overlay = if args.screen == args::Screen::Palette {
+        Overlay::Palette
+    } else {
+        Overlay::None
+    };
     let mut config = kit::app_config(&kit_ref).with_app_id("org.azul.AzNotes");
-    let _words = crate::l10n::register(&mut config);
-    e2e_ops::register_ops(&mut config);
-    let form = azul_appkit::form::form_from_env(FORM_VAR);
-    // a phone's window draws under the system bars: the tab strip takes the status bar's place (`azul_appkit::shell`); a writing app's
-    // ribbon band starts folded there, the page has the window (the chevron unfolds it, the choice holds for the session)
-    let phone_at_start = azul_appkit::form::starts_as_phone(form, azul_appkit::form::touch_platform());
-    let window = azul_appkit::shell::start_folded(
-        azul_appkit::shell::for_the_phone(kit::window_options(&kit_ref, ui::layout, (1200.0, 760.0), (720.0, 480.0), jobs::on_startup)),
-        phone_at_start,
-    );
+    crate::l10n::register(&mut config);
+    let window = kit::window_options(&kit_ref, ui::layout, (1200.0, 760.0), (720.0, 480.0), jobs::on_startup);
 
     let state = AppState {
         args,
@@ -443,18 +382,13 @@ pub fn start(args: Args) {
         root,
         library: Library::default(),
         loaded: false,
-        pending_open: Vec::new(),
         notice: String::new(),
         query: Query::default(),
         open: None,
-        nav: NavState {
-            groups_open: nav::groups_at_start(phone_at_start),
-            ..NavState::default()
-        },
+        nav: NavState::default(),
         editor: editor::state_for(&azul::widgets::RichTextDoc::create()),
         overlay,
-        bar: azul_appkit::command_bar::BarState::default(),
-        deferred: None,
+        palette_query: String::new(),
         screen,
         history: None,
         settings,
@@ -464,26 +398,12 @@ pub fn start(args: Args) {
         last_version: BTreeMap::new(),
         closing: false,
         status: Status::Idle,
-        form,
-        phone: false,
-        form_seen: Some(phone_at_start),
-        sidebar: azul_appkit::form::initial_sidebar(form, azul_appkit::form::touch_platform(), false),
-        sheet: None,
-        ribbon_tab: 1,
+        toolbar_fit: azul_appkit::pieces::ToolbarFit::default(),
         images: HashMap::new(),
         images_requested: BTreeSet::new(),
         running: 0,
-        moving: 0,
     };
     App::create(RefAny::new(state), config).run(window);
-}
-
-/// The entry point of the Android build: the activity loads the library and this constructor starts the app (a phone has
-/// no command line: the defaults, the data root in the app's own folder).
-#[cfg(target_os = "android")]
-#[ctor::ctor]
-fn azul_android_init() {
-    start(Args::default());
 }
 
 /// `Update::RefreshDom` when `changed`.
@@ -506,7 +426,7 @@ pub fn with_state(
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    f(&mut guard, info, &app)
+    f(&mut *guard, info, &app)
 }
 
 #[cfg(test)]

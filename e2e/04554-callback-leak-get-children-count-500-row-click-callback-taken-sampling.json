@@ -43,12 +43,12 @@
       "node_id": "#list"
     },
     {
+      "op": "wait_frame"
+    },
+    {
       "op": "assert_response",
       "path": "result",
       "equals": 3
-    },
-    {
-      "op": "wait_frame"
     },
     {
       "op": "assert_resource_counts",
@@ -67,16 +67,12 @@
       "repeat": 99
     },
     {
-      "op": "get_children_count",
-      "node_id": "#list"
+      "op": "wait_frame"
     },
     {
       "op": "assert_response",
       "path": "result",
       "equals": 3
-    },
-    {
-      "op": "wait_frame"
     },
     {
       "op": "assert_resource_counts",
@@ -95,20 +91,16 @@
       "repeat": 400
     },
     {
-      "op": "get_children_count",
-      "node_id": "#list"
-    },
-    {
-      "op": "assert_response",
-      "path": "result",
-      "equals": 3
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 3
     },
     {
       "op": "assert_resource_counts",

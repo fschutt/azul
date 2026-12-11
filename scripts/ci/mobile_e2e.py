@@ -40,7 +40,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -223,29 +222,6 @@ def scrolled_column(values):
     return None
 
 
-def grid_scroller(states):
-    """AzCalendar's time grid among the scroll states of `get_scroll_states`: the scroller with the tallest content (a day on a phone has one scroller; the grid is 24 hours high). -> its state or None."""
-    best = None
-    for st in states or []:
-        if best is None or (st.get("content_height") or 0.0) > (best.get("content_height") or 0.0):
-            best = st
-    return best
-
-
-def grid_opens_at(now_minutes, hour_dp, max_scroll):
-    """Where AzCalendar's time grid opens on today (week::first_minute_shown and y_of_minute): an hour before now, on the hour, held to the end of its range. `now_minutes` = minutes after midnight."""
-    first = max(now_minutes - 60, 0) // 60 * 60
-    return min(first * hour_dp / 60.0, max_scroll)
-
-
-def offset_drift(readings, slack=1.5):
-    """The readings of one offset taken one after the other: -> (the first reading, the readings that differ from it by more than `slack`, as (label, value) pairs). A reading is (label, value)."""
-    if not readings:
-        return None, []
-    first = readings[0][1]
-    return first, [(label, value) for label, value in readings[1:] if abs(value - first) > slack]
-
-
 def layers_key_verdict(now, later, window):
     """WP-E2 / main, 2 Dec 2026: the layers key of AzMaps opens nothing on a phone with a REAL tap, and it opens on the host (a Pixel 8 sized host window: popup_count 1 after the tap, the popover drawn inside
     the window below the key). Three candidates: (A) the real tap never reaches the invoker's click, (B) the popup opens and closes in the same pass (an 'outside' dismiss or a focus move after the tap),
@@ -327,22 +303,6 @@ def e2e_session(args):
         took, answer = srv.ready(args.server_timeout)
         s.check("the debug server answers get_state", took is not None, f"after {took:.1f} s" if took is not None else f"never: {answer}")
         state["ready"] = took is not None
-        if args.platform == "android" and (t is None or took is None):
-            # a start that showed no frame or never opened the server says why in the system log (a crash, a panic, a missing symbol): keep it,
-            # the crash buffer first (the session ends here and the emulator goes away with it)
-            crash = dev.adb("logcat", "-d", "-b", "crash", "-v", "threadtime", timeout=60)
-            dev.save_log("logcat-start-failed.txt", crash + "\n---- the whole log ----\n" + dev.adb("logcat", "-d", "-v", "threadtime", timeout=60))
-            pid = dev.pid()
-            s.note(f"the app's process after the failed start: {pid or 'gone'}")
-            if pid:
-                # alive and silent is a hang: where every thread of it stands (needs a rootable emulator image; the file says so when it is not)
-                dev.adb("root", timeout=30)
-                dev.adb("wait-for-device", timeout=60)
-                native = dev.sh(f"debuggerd -b {pid} 2>&1 | head -c 600000", timeout=90)
-                dev.sh(f"kill -3 {pid}", timeout=30)
-                dev.settle(3.0)
-                art = dev.sh("cat /data/anr/anr_* 2>&1 | head -c 600000", timeout=60)
-                dev.save_log("threads-start-failed.txt", "---- debuggerd -b ----\n" + native + "\n---- SIGQUIT traces (/data/anr) ----\n" + art)
         if took is not None:
             (run.logs_dir / "get_state.json").write_text(json.dumps(answer, indent=2), encoding="utf-8")
             state["get_state"] = answer
@@ -356,60 +316,6 @@ def e2e_session(args):
     if not state["ready"]:
         run.write()
         return run
-
-    # ---- AzCalendar's day grid: its offset is READ after the start and after each action, and never set by this harness before the last reading of the start.
-    # Why: the audit moments below (e03 and the ones after) scroll EVERY scroller to its top before they dump the layout. A grid that opened at 722 (e02, an hour before now
-    # at the end of its range) and read 0 at e03 looked like a reset by the app. It was this harness. The two steps here read the offset without touching it.
-    calendar_on_android = args.platform == "android" and str(getattr(args, "package", "") or "").endswith("AzCalendar")
-
-    def grid_now():
-        """The tallest scroller's state (the grid), or None."""
-        return grid_scroller(la.scroll_states(srv.op("get_scroll_states", timeout=30)))
-
-    def device_minutes():
-        """The device's clock as minutes after midnight (the grid opens from the app's local time)."""
-        text = dev.sh("date +%H:%M", timeout=20).strip().split()
-        h, m = text[-1].split(":")
-        return int(h) * 60 + int(m)
-
-    def s_grid_after_start(s):
-        before = device_minutes()
-        try:
-            srv.op("wait_settled", timeout_ms=3000, timeout=15)
-        except Exception as e:  # noqa: BLE001
-            s.note(f"wait_settled: {str(e)[:100]}")
-        readings, nodes = [], []
-        first_state = None
-        t0 = time.time()
-        for at in (0.0, 3.0, 6.0, 10.0):
-            wait = at - (time.time() - t0)
-            if wait > 0:
-                time.sleep(wait)
-            st = grid_now()
-            if st is None:
-                s.note(f"{at:.0f} s after the start: no scroller")
-                continue
-            first_state = first_state or st
-            readings.append((f"{time.time() - t0:.1f} s after the first reading", float(st.get("scroll_y", 0.0))))
-            nodes.append(st.get("node_id"))
-        after = device_minutes()
-        s.check("the day grid is among the scrollers (the tallest content, 24 hours)", first_state is not None and (first_state.get("content_height") or 0) > 0,
-                json.dumps(first_state)[:200] if first_state else "get_scroll_states names no scroller")
-        if not readings:
-            return
-        for (label, value), node in zip(readings, nodes):
-            s.note(f"offset {value:.1f} dp at {label} (node {node})")
-        first, drifted = offset_drift(readings)
-        s.check("the grid keeps its offset for ten seconds after the start (nothing scrolls it back to midnight)", not drifted,
-                f"readings {[round(v, 1) for _l, v in readings]}; moved: {drifted}")
-        s.check("the grid keeps its node", len({n for n in nodes if n is not None}) <= 1, f"nodes {nodes}")
-        hour_dp = (first_state.get("content_height") or 0.0) / 24.0
-        wanted = {round(grid_opens_at(m, hour_dp, first_state.get("max_scroll_y", 0.0)), 1) for m in (before, after)}
-        s.check("the grid opened an hour before now (on the hour), or at the end of its range", any(abs(first - w) < 2.0 for w in wanted),
-                f"offset {first:.1f} dp, wanted {sorted(wanted)} for the device clock {before // 60:02d}:{before % 60:02d} to {after // 60:02d}:{after % 60:02d}, hour {hour_dp:.1f} dp", required=False)
-
-    if calendar_on_android:
-        run.step("e01a-day-grid-offset-after-the-start", "AzCalendar's day grid: the offset read at the start and for ten seconds after it, never set", s_grid_after_start)
 
     # ---- the engine's frame against the device's frame
     def s_frames(s):
@@ -535,31 +441,8 @@ def e2e_session(args):
         au = result.get("a11y_units") or {}
         s.check(f"{orient}: the accessibility tree's root group has the window's bounds in device pixels", au.get("root_matches_app") is True,
                 f"root {au.get('root_bounds')} against the app bounds {au.get('app_bounds')}" + ("; published in dp" if au.get("published_in_dp") else ""), required=False)
-        s.check(f"{orient}: no accessibility box is published in dp (a box a density-th of its layout node's size)", au.get("dp_like", 0) == 0,
-                f"{au.get('dp_like')} of {au.get('compared')} are", required=False)
-        # 3 Dec 2026 (run 46999482836): 197 of 2247 boxes were LARGER than their layout node: the touch target floor's growth of a small control (a 15 x 15 dp checkbox is 48 x 48 in the tree: layout/src/managers/a11y.rs
-        # touch_target_bounds, commit 927d6f9e45, by design: WP-A11Y), now counted apart (grown_by_the_floor); what is left is a composite widget's container or a role on another node
-        s.check(f"{orient}: no accessibility box is larger than its layout node's box beyond the touch target floor's growth", au.get("outside", 0) == 0,
-                f"{au.get('outside')} of {au.get('compared')} are (plus {au.get('grown_by_the_floor', 0)} grown to the floor by design)", required=False)
-        # the screen-coordinate WITNESS for the tree's view-local boxes (WP-A11Y, 3 Dec 2026: the engine's dump is view-local, scripts/android/AzulAccessibilityBridge.java adds the host's location on the screen
-        # for setBoundsInScreen): the system's own view of the app's root (`uiautomator dump`) must be the tree's root plus the window's origin (the left letterbox of a landscape window: [128, 63][2274, 1080])
-        try:
-            dev.sh("uiautomator dump /sdcard/qa-ui.xml", timeout=60)
-            ui_xml = dev.sh("cat /sdcard/qa-ui.xml", timeout=60)
-            witness = la.ui_root_bounds(ui_xml, args.package) if ui_xml.strip() else None
-            if ui_xml.strip():
-                (run.logs_dir / f"uiautomator-{orient}.xml").write_text(ui_xml, encoding="utf-8")
-        except Exception as ex:  # noqa: BLE001
-            witness = None
-            s.note(f"uiautomator dump: {str(ex)[:100]}")
-        if witness and au.get("root_bounds"):
-            root = au["root_bounds"]
-            origin_x = bars["app"][0] if bars.get("app") and bars["app"][0] > 0 else 0
-            expected = [round(root[0] + origin_x), round(root[1]), round(root[2] + origin_x), round(root[3])]
-            s.check(f"{orient}: the system's own view of the app's root (uiautomator) is the tree's root plus the window's origin", all(abs(a - b) <= 2 for a, b in zip(witness, expected)),
-                    f"uiautomator {witness}; the tree's root {root} + x {origin_x} = {expected}", required=False)
-        else:
-            s.note(f"{orient}: no uiautomator witness of the app's root (the dump gave {'nothing' if witness is None else witness})")
+        s.check(f"{orient}: every accessibility box lies inside its layout node's box (no mixed units)", au.get("outside", 0) == 0,
+                f"{au.get('outside')} of {au.get('compared')} do not", required=False)
         sw = result["sideways_scroll"]
         pages = [e for e in sw["top"] if e.get("container_h", 0.0) > la.SIDEWAYS_ROW_MAX_SHARE * float(result["window_dp"][1])]
         s.check(f"{orient}: the page does not scroll sideways (no tall scroll container is wider than the window; {sw.get('rows', 0)} rows that scroll by design are not counted)", not pages,
@@ -731,34 +614,13 @@ def e2e_session(args):
         pkg = args.package
 
         def tree():
-            # The words of two trees are compared node by node (the DOM index). A tree taken while the app still adds nodes (a status pie that
-            # appears when the battery was read, a line that goes when the key is loaded) shifts every index after it: wait until the count is the
-            # same twice in a row.
-            last, kept = None, None
-            for _ in range(5):
-                kept = srv.op("get_accessibility_tree", timeout=90)
-                count = len(la.a11y_nodes(kept))
-                if count == last:
-                    break
-                last = count
-                dev.settle(1.5)
-            return kept
+            return srv.op("get_accessibility_tree", timeout=90)
 
         def wait_server(what):
             took, answer = srv.ready(args.server_timeout)
             s.check(f"the debug server answers again after {what}", took is not None, f"after {took:.1f} s" if took is not None else str(answer))
             return took is not None
 
-        # The two trees are compared node by node, so both come from the same state. The German tree comes from a cold start.
-        # The English tree gets one too. The steps before this one leave rooms, a pushed view or a draft in the app.
-        # A cold start has none of them, and the two trees would not be the same page.
-        dev.sh(f"am force-stop {pkg}")
-        dev.home()
-        time.sleep(2.0)
-        dev.launch(cold=True)
-        dev.wait_for_front(timeout=args.first_frame_timeout)
-        wait_server("a cold start in English before the comparison")
-        dev.settle(2.0)
         base, pid0 = tree(), dev.pid()
         dev.sh(f"cmd locale set-app-locales {pkg} --locales de-DE")
         dev.settle(4.0)
@@ -855,13 +717,12 @@ def e2e_session(args):
             state["focus_note"] = str(e)[:80]
         return state
 
-    def find_named(name, role=None, min_y=None):
-        """The centre (device pixels) of the first node the ENGINE's accessibility tree names `name` (role optional; `min_y`: only below that line, so that
-        a tab pill of the same name in the strip is not the one), or None. Not uiautomator: it waits for an idle app and finds nothing in one that redraws all
-        the time."""
+    def find_named(name, role=None):
+        """The centre (device pixels) of the first node the ENGINE's accessibility tree names `name` (role optional), or None. Not uiautomator: it
+        waits for an idle app and finds nothing in one that redraws all the time."""
         for n in la.a11y_nodes(srv.op("get_accessibility_tree", timeout=90)):
             b = n.get("bounds")
-            if n.get("name") == name and b and (role is None or n.get("role") == role) and (min_y is None or b[1] >= min_y):
+            if n.get("name") == name and b and (role is None or n.get("role") == role):
                 return int((b[0] + b[2]) / 2), int((b[1] + b[3]) / 2)
         return None
 
@@ -1091,43 +952,6 @@ def e2e_session(args):
         showing = [k for k in ("azmeet-loading-key", "Loading this device") if k in xml]       # the raw key, and its English text
         s.check("the lobby no longer shows the 'loading this device's key' line (the create callback ran load_identity)", not showing,
                 f"still on the screen: {showing}" if showing else f"not in the {len(xml)} bytes of the accessibility tree")
-        if showing:
-            return
-        # The camera in a call: the sample call's screen (its people are the sample's, nothing is dialled), the permission granted the way a
-        # person grants it, the camera switch pressed. AzMeet opens the camera only then (the start screen opens no device). The emulator
-        # has a virtual camera and no microphone (-no-audio): the microphone switch must say so and leave the app alive. Nothing is kept.
-        dev.sh(f"pm grant {dev.package} android.permission.CAMERA", timeout=60)
-        settle_steps = [{"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled"}]
-        call_steps = [{"op": "azmeet_reset"}] + settle_steps + [{"op": "azmeet_load_sample"}] + settle_steps + [{"op": "azmeet_demo_call", "room": "release-night"}] + settle_steps
-        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_call_screen", "steps": call_steps}])
-        dev.settle(2.0)
-        call_before = device_shot(s, "meet-call-before-camera")
-        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_camera_on", "steps": [{"op": "click", "selector": "#__azmeet_cam"}] + settle_steps}])
-        dev.settle(5.0)
-        call_cam = device_shot(s, "meet-call-camera-on")
-        s.check("the camera switch of the call changes the picture (the own tile shows the camera or says why not)", q.sig_diff(call_cam, call_before) > q.SAME_BELOW,
-                f"differs {q.sig_diff(call_cam, call_before):.3f}", required=False)
-        s.check("the process is alive with the camera open", dev.alive(), f"pid {dev.pid() or '-'}")
-        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_microphone_on", "steps": [{"op": "click", "selector": "#__azmeet_mic"}] + settle_steps}])
-        dev.settle(3.0)
-        device_shot(s, "meet-call-microphone-on")
-        s.check("the process is alive after the microphone switch (the emulator has no microphone)", dev.alive(), f"pid {dev.pid() or '-'}")
-        srv.op("run_e2e_tests", timeout=120, timeout_secs=120, tests=[{"name": "azmeet_android_back_to_start", "steps": [{"op": "azmeet_reset"}] + settle_steps}])
-        # A link of a room, opened the way another app opens it: a VIEW intent for azlin://meet/<room> through the system. The manifest's
-        # filter (scheme azlin, host meet) hands it to AzMeet, the engine's open handler starts the room's lookup (a meeting server is not
-        # reachable here: the screen changes to the room's opening and ends in a notice), and a link of another host is left alone.
-        lobby = device_shot(s, "meet-before-link")
-        dev.sh(f"am start -W -a android.intent.action.VIEW -d azlin://meet/a2h859hyqkfaa11nhzxfh3gd7f {dev.package}", timeout=60)
-        dev.settle(5.0)
-        opened = device_shot(s, "meet-after-link")
-        s.check("an azlin://meet link of the system reaches the app: the screen changes (the room's lookup started)", q.sig_diff(opened, lobby) > q.SAME_BELOW,
-                f"differs {q.sig_diff(opened, lobby):.3f}")
-        said = [l for l in dev.adb("logcat", "-d", "-v", "threadtime", timeout=60).splitlines() if "[azmeet] not opened" in l]
-        s.check("the open handler did not refuse the link", not said, said[0][-160:] if said else "")
-        s.check("the process is alive after the link", dev.alive(), f"pid {dev.pid() or '-'}")
-        # the manifest names the host: a drive link of the same scheme is not offered to AzMeet at all
-        other = dev.sh(f"am start -W -a android.intent.action.VIEW -d azlin://drive/abc-def-ghj {dev.package}", timeout=60)
-        s.check("a link of another host (azlin://drive) is not offered to AzMeet by the system", "unable to resolve" in other.lower() or "error" in other.lower(), other.strip()[:160])
 
     def box_of(selector):
         """The window-space box (logical px) of the node the server names, or None."""
@@ -1452,200 +1276,7 @@ def e2e_session(args):
         s.check("the system BACK closes the drawer: one press, its node is gone, the app is still in front", drawer_up and not node_present("#__azcode_drawer") and dev.alive(),
                 f"the drawer stood: {drawer_up}")
 
-    def s_script_notes(s):
-        """AzNotes on a phone (a WRITING app on the widget family, WP-B): the first start has no data; the app's own op loads the sample (a phone has no
-        command line); the page is the whole main view; a REAL tap into the text raises the soft keyboard; the frame ends where the keyboard begins (the
-        status line stays in sight); the input method types into the page; the rail's last button, New page, makes a page; the drawer opens beside the rail
-        and pushes the page aside; a row of the pages section opens its page and the drawer closes."""
-        dev.settle(8.0)
-        device_shot(s, "notes-first-start")
-        engine_frame(s, "notes-engine-first-start")
-        s.check("the keyboard is down at the first start", not dev.ime_shown(), "")
-        loaded = srv.op("aznotes_load_sample", timeout=60)
-        s.note(f"the sample op answered {json.dumps(loaded)[:160]}")
-        dev.settle(5.0)
-        device_shot(s, "notes-sample")
-        s.check("the sample library is read: its first page is in the accessibility tree", tree_says("Offsite agenda"), "")
-        height0 = (find_key(srv.op("get_state"), "logical_height") or 0)
-        at = tap_node(s, "#__aznotes_note-body")
-        if not at:
-            w, h = dev.dims
-            dev.tap(int(w * 0.5), int(h * 0.4))
-        dev.settle(2.0)
-        up = dev.ime_shown()
-        device_shot(s, "notes-keyboard-up")
-        s.check("a real tap into the page raises the soft keyboard", up, "the window system says " + ("shown" if up else "hidden"))
-        # a phone has no standing status line: the page's own box is what ends where the keyboard begins
-        footer = srv.op("get_node_layout", selector=".__azul-native-app-frame-body", timeout=30)
-        box = find_key(footer, "screen_rect") or find_key(footer, "rect")
-        bottom = (box["y"] + box["height"]) if isinstance(box, dict) else None
-        s.check("the page stands above the keyboard (the frame ends where the keyboard begins)",
-                bottom is not None and bool(height0) and bottom < height0 * 0.75, f"its bottom is at {bottom} dp, the window is {height0} dp high")
-        dev.sh("input text hello")
-        dev.settle(2.0)
-        device_shot(s, "notes-typed")
-        engine_frame(s, "notes-engine-typed")
-        s.check("the typed text 'hello' is in the accessibility tree", tree_says("hello"), "")
-        dev.back()
-        dev.settle(1.0)
-        s.check("Back takes the keyboard down", not dev.ime_shown(), "")
-        # the rail's last button is New page (nearest the thumb)
-        last = tap_node(s, ".__azul-native-sidebar-quick-button:last-child")
-        s.note(f"the rail's last quick-access button is at {last}")
-        dev.settle(2.0)
-        device_shot(s, "notes-new-page")
-        s.check("the rail's last button made a page (the location names it Untitled)", tree_says("Untitled"), "", required=False)
-        # the drawer
-        toggle = tap_node(s, ".__azul-native-sidebar-toggle")
-        s.check("the server names the sidebar's toggle with a box", bool(toggle), str(toggle))
-        dev.settle(2.0)
-        device_shot(s, "notes-drawer")
-        s.check("the drawer shows the library", tree_says("All pages") and tree_says("Collapse the sidebar"), "")
-        row = find_named("Packing list")
-        s.check("the pages section names the page 'Packing list'", bool(row), str(row))
-        if row:
-            dev.tap(*row)
-            dev.settle(2.0)
-        device_shot(s, "notes-page-chosen")
-        # the rail keeps its own label, so the drawer is the state that has the toggle's "Collapse the sidebar"
-        s.check("choosing a page closes the drawer", not tree_says("Collapse the sidebar"), "")
-        # the page leaves the app: File's "..." -> Export as Markdown writes it into the app's folder and hands it to the system's share sheet
-        mark = dev.now_mark()
-        srv.op("toggle_tab_content", hidden=False)         # a writing app's phone starts with the ribbon folded
-        dev.settle(1.0)
-        # File is shown by the app's op: where the strip puts the pills of a window with a camera is the strip's, and a pill under the chevron
-        # cannot be tapped by a finger (the strip's own check says so)
-        shown = srv.op("aznotes_show_tab", index=0, timeout=30)
-        file_pill = "\"success\":true" in json.dumps(shown).replace(" ", "")
-        dev.settle(2.0)
-        more = tap_node(s, ".__azul-native-location-more")
-        s.check("File, the first tab, shows the location with its ... button", bool(file_pill) and bool(more), f"shown {file_pill}, more {more}")
-        dev.settle(1.5)
-        device_shot(s, "notes-file-sheet")
-        export = find_named("Export as Markdown", role="PushButton") or find_named("Export as Markdown")
-        s.check("File's sheet has Export as Markdown", bool(export), str(export))
-        if export:
-            dev.tap(*export)
-            dev.settle(4.0)
-        device_shot(s, "notes-share-sheet")
-        focus = (dev.focus() or "").lower()
-        s.check("the system's share sheet (the chooser) is the focused window", any(w in focus for w in ("chooser", "resolver", "sharesheet")), focus[:160], required=False)
-        shared = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZNOTES_SHARED", since=mark)
-        s.check("the page was handed to the share sheet (the app prints AZNOTES_SHARED <path> shown)", any(v.endswith(" shown") for v in shared), f"printed {shared}")
-        dev.back()
-        dev.settle(1.0)
-
-    def s_script_tasks(s):
-        """AzTasks on a phone (WP-B): the planned month and the board for a finger. The sample is loaded by the app's op, the month is shown by the layout op (a phone's
-        ribbon has icons and no words), a REAL tap picks a busy day (its tasks stand under the grid), a REAL swipe through Android's input steps the month; then the
-        board: one column under a switch, a real swipe steps the column (the engine's SwipeLeft / SwipeRight on the board) and the picture changes."""
-        dev.settle(8.0)
-        device_shot(s, "tasks-first-start")
-        loaded = srv.op("aztasks_load_sample", timeout=60)
-        s.note(f"the sample op answered {json.dumps(loaded)[:160]}")
-        dev.settle(5.0)
-        shown = srv.op("aztasks_show_layout", layout="month", timeout=60)
-        s.check("the layout op shows the planned month", "\"success\":true" in json.dumps(shown).replace(" ", ""), json.dumps(shown)[:160])
-        dev.settle(3.0)
-        month = device_shot(s, "tasks-month")
-        busy = tap_node(s, ".__aztasks_month-busy")
-        s.check("a busy day of the month has a box a finger can tap", bool(busy), str(busy))
-        dev.settle(2.0)
-        picked = device_shot(s, "tasks-month-day-picked")
-        s.check("a real tap on a busy day changes the picture (the day is picked, its tasks are listed)", q.sig_diff(picked, month) > q.SAME_BELOW, f"differs {q.sig_diff(picked, month):.3f}", required=False)
-        w, h = dev.dims
-        dev.swipe(w * 0.8, h * 0.4, w * 0.2, h * 0.4, 300)
-        dev.settle(2.0)
-        swiped = device_shot(s, "tasks-month-swiped-left")
-        s.check("a real swipe to the left steps the month (the grid changes)", q.sig_diff(swiped, picked) > q.SAME_BELOW, f"differs {q.sig_diff(swiped, picked):.3f}", required=False)
-        shown = srv.op("aztasks_show_layout", layout="board", timeout=60)
-        s.check("the layout op shows the first list's board", "\"success\":true" in json.dumps(shown).replace(" ", ""), json.dumps(shown)[:160])
-        dev.settle(3.0)
-        todo = device_shot(s, "tasks-board")
-        dev.swipe(w * 0.8, h * 0.55, w * 0.2, h * 0.55, 300)
-        dev.settle(2.0)
-        doing = device_shot(s, "tasks-board-swiped-left")
-        s.check("a real swipe to the left shows the next column (the picture changes)", q.sig_diff(doing, todo) > q.SAME_BELOW, f"differs {q.sig_diff(doing, todo):.3f}", required=False)
-        dev.swipe(w * 0.2, h * 0.55, w * 0.8, h * 0.55, 300)
-        dev.settle(2.0)
-        back = device_shot(s, "tasks-board-swiped-right")
-        s.check("a real swipe to the right comes back to the first column", q.sig_diff(back, todo) < q.sig_diff(doing, todo), f"differs {q.sig_diff(back, todo):.3f} from the first, the second column differed {q.sig_diff(doing, todo):.3f}", required=False)
-        # the list leaves the app: File's "..." -> Export as iCalendar writes the file and, once it landed, hands it to the system's share sheet
-        mark = dev.now_mark()
-        # Export is greyed while the shown list has no task: Scheduled (the month) has some
-        srv.op("aztasks_show_layout", layout="month", timeout=60)
-        dev.settle(2.0)
-        # File is shown by the app's op: where the strip puts the pills of a window with a camera is the strip's
-        shown = srv.op("aztasks_show_tab", index=0, timeout=30)
-        file_pill = "\"success\":true" in json.dumps(shown).replace(" ", "")
-        dev.settle(2.0)
-        more = tap_node(s, ".__azul-native-location-more")
-        s.check("File, the first tab, shows the location with its ... button", bool(file_pill) and bool(more), f"shown {file_pill}, more {more}")
-        dev.settle(1.5)
-        device_shot(s, "tasks-file-sheet")
-        export = find_named("Export as iCalendar", role="PushButton") or find_named("Export as iCalendar")
-        s.check("File's sheet has Export as iCalendar", bool(export), str(export))
-        if export:
-            dev.tap(*export)
-            dev.settle(5.0)
-        device_shot(s, "tasks-share-sheet")
-        focus = (dev.focus() or "").lower()
-        s.check("the system's share sheet (the chooser) is the focused window", any(w in focus for w in ("chooser", "resolver", "sharesheet")), focus[:160], required=False)
-        shared = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZTASKS_SHARED", since=mark)
-        s.check("the export was handed to the share sheet (the app prints AZTASKS_SHARED <path> shown)", any(v.endswith(" shown") for v in shared), f"printed {shared}")
-        dev.back()
-        dev.settle(1.0)
-
-    def s_script_contacts(s):
-        """AzContacts on a phone (WP-B): the sample is loaded by the app's op; the A-Z strip is a finger wide: a REAL finger down on it, dragged along it and lifted (the
-        engine's touch events through Android's `input motionevent`) - the list follows the letter and the picture changes; a contact's sheet (the app's op stands in for the
-        long press) has a Share row, which writes the card as a .vcf file and hands it to the system's share sheet."""
-        dev.settle(8.0)
-        device_shot(s, "contacts-first-start")
-        loaded = srv.op("azcontacts_load_sample", timeout=60)
-        s.note(f"the sample op answered {json.dumps(loaded)[:160]}")
-        dev.settle(5.0)
-        first = device_shot(s, "contacts-sample")
-        s.check("the sample address book is read: its first contact is in the accessibility tree", tree_says("Amelie Becker"), "")
-        strip = srv.op("get_node_layout", selector="#__azcontacts_contacts-jump", timeout=30)
-        box = find_key(strip, "screen_rect") or find_key(strip, "rect")
-        s.check("the A-Z strip has a box a finger can touch, at least 44 dp wide", isinstance(box, dict) and box.get("width", 0) >= 44, str(box))
-        if isinstance(box, dict):
-            scale = state.get("scale") or 1.0
-            x = int((box["x"] + box["width"] / 2) * scale)
-            top, height = int(box["y"] * scale), int(box["height"] * scale)
-            y_first, y_second = top + int(height * 0.30), top + int(height * 0.60)
-            dev.touch_down(x, y_first)
-            dev.settle(1.0)
-            down = device_shot(s, "contacts-strip-finger-down")
-            dev.touch_move(x, y_second)
-            dev.settle(1.0)
-            dragged = device_shot(s, "contacts-strip-dragged")
-            dev.touch_up(x, y_second)
-            dev.settle(1.5)
-            device_shot(s, "contacts-strip-lifted")
-            s.check("a real finger down on the strip changes the picture (the letter is lit, the bubble shows)", q.sig_diff(down, first) > q.SAME_BELOW, f"differs {q.sig_diff(down, first):.3f}", required=False)
-            s.check("dragging along the strip moves the list (the picture changes again)", q.sig_diff(dragged, down) > q.SAME_BELOW, f"differs {q.sig_diff(dragged, down):.3f}", required=False)
-        mark = dev.now_mark()
-        opened = srv.op("azcontacts_open_sheet", index=0, timeout=60)
-        s.note(f"the sheet op answered {json.dumps(opened)[:160]}")
-        dev.settle(2.0)
-        device_shot(s, "contacts-sheet")
-        # the ribbon has a tab named Share too: the sheet's row is below the strip
-        share = find_named("Share", role="PushButton", min_y=400) or find_named("Share", min_y=400)
-        s.check("the contact's sheet has a Share row (the platform has a share sheet)", bool(share), str(share))
-        if share:
-            dev.tap(*share)
-            dev.settle(4.0)
-        device_shot(s, "contacts-share-sheet")
-        focus = (dev.focus() or "").lower()
-        s.check("the system's share sheet (the chooser) is the focused window", any(w in focus for w in ("chooser", "resolver", "sharesheet")), focus[:160], required=False)
-        shared = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCONTACTS_SHARED", since=mark)
-        s.check("the card was handed to the share sheet (the app prints AZCONTACTS_SHARED <uid> <path> shown)", any(v.endswith(" shown") for v in shared), f"printed {shared}")
-        dev.back()
-        dev.settle(1.0)
-
-    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code, "clock": s_script_clock, "calculator": s_script_calculator, "reader": s_script_reader, "notes": s_script_notes, "tasks": s_script_tasks, "contacts": s_script_contacts}
+    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code, "clock": s_script_clock, "calculator": s_script_calculator, "reader": s_script_reader}
     if args.script and args.platform == "android":
         run.step(f"e40-script-{args.script}", f"the scripted check of the {args.script} app", scripts[args.script])
 
@@ -1707,68 +1338,15 @@ def e2e_session(args):
             # AzCode (2 Dec 2026, its agent's note on run 46964421327): the sample is 23 lines, so a margin swipe moves it by a few lines (the picture differs 0.015 / 0.009, under SAME_BELOW); the app's own
             # swipe check (AZCODE_SCROLLED, and the sideways pan with its column) is the REQUIRED one there: this generic picture check is informational for it
             short_sample = args.script == "code" or str(getattr(args, "package", "") or "").endswith("AzCode")
-            # a page that fits the screen has nothing to scroll (AzMeet's start page, AzCalendar's day): the swipe checks are for pages that scroll
-            try:
-                page_scrolls = any(x.get("max_scroll_y", 0) > 100 for x in la.scroll_states(st0))
-            except Exception:  # noqa: BLE001
-                page_scrolls = True
-            if not page_scrolls:
-                s.note("the page has nothing to scroll (no scroller with more than 100 px of range): the swipe checks are informational")
-                short_sample = True
-            # AzCalendar: the left 4 % of the width is the sidebar rail (it does not scroll); its day grid starts right of it, so the finger goes down on the grid
-            on_calendar = str(getattr(args, "package", "") or "").endswith("AzCalendar")
-            sx = w * (0.6 if on_calendar else 0.04)
-            # The finger stays on the scroller for both swipes. AzCalendar's day grid fills the lower half of the window only (the
-            # band, the notice and the navigation row are above it), so its swipes run between 85 % and 55 % of the height. A swipe
-            # that starts above the grid scrolls nothing. The grid is nearly one color, so the picture hardly differs after a scroll:
-            # the scroller's own offset counts as well.
-            y_start, y_end = (0.85, 0.55) if on_calendar else (0.7, 0.3)
-
-            def page_offset():
-                try:
-                    return max((x.get("scroll_y", 0) or 0) for x in la.scroll_states(srv.op("get_scroll_states")))
-                except Exception:  # noqa: BLE001
-                    return None
-
-            def swipe_traced(label, x1, y1, x2, y2):
-                """The adb swipe and the 1.5 s after it, with the scroll offsets of every scroller read every 100 ms (the server answers at the
-                engine's frames): logs/swipe-<label>-trace.json says WHICH node moved, how far and when. Run 48023826638 (the tab strip's finger
-                hit test, cc63119589): the page scrolled 74 dp of a 366 dp swipe, and the swipe back moved nothing; a final offset cannot tell
-                a pan that stopped early from one that was sprung back."""
-                samples, stop, t0 = [], threading.Event(), time.time()
-
-                def poll():
-                    while not stop.is_set():
-                        try:
-                            states = la.scroll_states(srv.op("get_scroll_states"))
-                            moved = {str(x.get("node_id")): round(x.get("scroll_y", 0) or 0, 1) for x in states if (x.get("scroll_y", 0) or 0) or (x.get("max_scroll_y", 0) or 0) > 0}
-                            samples.append([round(time.time() - t0, 2), moved])
-                        except Exception as ex:  # noqa: BLE001
-                            samples.append([round(time.time() - t0, 2), {"error": str(ex)[:80]}])
-                        stop.wait(0.1)
-
-                poller = threading.Thread(target=poll, daemon=True)
-                poller.start()
-                dev.swipe(x1, y1, x2, y2, 350)
-                swiped = round(time.time() - t0, 2)
-                dev.settle(1.5)
-                stop.set()
-                poller.join(timeout=5)
-                (run.logs_dir / f"swipe-{label}-trace.json").write_text(json.dumps({"swipe_returned_at": swiped, "samples": samples}), encoding="utf-8")
-
-            offset0 = page_offset()
-            swipe_traced("up", sx, h * y_start, sx, h * y_end)
+            sx = w * 0.04
+            dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
+            dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
-            offset1 = page_offset()
-            moved_down = offset0 is not None and offset1 is not None and offset1 - offset0 > 20
-            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW or moved_down,
-                    f"differs {q.sig_diff(down, after):.3f}, offset {offset0} -> {offset1}", required=not short_sample)
-            swipe_traced("back", sx, h * y_end, sx, h * y_start)
+            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}", required=not short_sample)
+            dev.swipe(sx, h * 0.3, sx, h * 0.7, 350)
+            dev.settle(1.5)
             back = device_shot(s, "after-adb-swipe-back")
-            offset2 = page_offset()
-            moved_back = offset1 is not None and offset2 is not None and offset1 - offset2 > 20
-            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW or moved_back,
-                    f"differs {q.sig_diff(back, down):.3f}, offset {offset1} -> {offset2}", required=not short_sample)
+            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}", required=not short_sample)
 
     full_step("e05-touch", "in-process touch events as a swipe (and on Android a real one through adb)", s_touch)
 
@@ -1805,8 +1383,6 @@ def e2e_session(args):
                 if args.platform == "android":
                     text = dev.adb("logcat", "-d", "-v", "threadtime", timeout=120)
                     dev.save_log(f"reconcile-{name}.txt", "\n".join(l for l in text.splitlines() if "[reconcile]" in l))
-                    # what the engine's keyring and the app say about the device key: the way back when an identity never loads
-                    dev.save_log(f"keyring-{name}.txt", "\n".join(l for l in text.splitlines() if "[keyring]" in l or "[azmeet]" in l))
             data = answer.get("data") if isinstance(answer, dict) else None
             results = (data or {}).get("results") if isinstance(data, dict) else None
             if results is None and isinstance(data, dict) and isinstance(data.get("value"), dict):
@@ -1825,54 +1401,6 @@ def e2e_session(args):
             device_shot(s, f"after-{name}")
 
         full_step(f"e{10 + i}-scenario-{name}", f"the scenario file {path} through the server", s_scenario)
-
-    # ---- AzCalendar's day grid after each action: the harness puts the offset at a known place ONCE, then only reads
-    def s_grid_after_actions(s):
-        x, y, how = dev.tap_label("Cancel")
-        if x is not None:
-            s.note(f"the event editor of the scenario before is left with Cancel ({how})")
-            dev.settle(1.5)
-        srv.op("azcal_reset")
-        srv.op("wait_frame")
-        dev.settle(1.0)
-        st = grid_now()
-        s.check("the day grid is among the scrollers", st is not None, "get_scroll_states names no scroller" if st is None else "")
-        if st is None:
-            return
-        target = min(300.0, float(st.get("max_scroll_y", 0.0)) / 2.0)
-        srv.op("scroll_node_to", node_id=st["node_id"], x=0.0, y=target, timeout=30)
-        srv.op("wait_frame")
-        dev.settle(0.5)
-        base = grid_now()
-        readings = [("set by the harness", float(base.get("scroll_y", 0.0)) if base else -1.0)]
-        s.note(f"the harness set the offset to {target:.1f} dp and read {readings[0][1]:.1f} dp (node {base.get('node_id') if base else None})")
-        s.check("the harness's own scroll arrives (the base of the readings below)", abs(readings[0][1] - target) < 2.0, f"set {target:.1f}, read {readings[0][1]:.1f}")
-
-        def after_action(label, act, required):
-            act()
-            try:
-                srv.op("wait_settled", timeout_ms=3000, timeout=15)
-            except Exception as e:  # noqa: BLE001
-                s.note(f"wait_settled: {str(e)[:100]}")
-            srv.op("wait_frame")
-            dev.settle(1.0)
-            now = grid_now()
-            value = float(now.get("scroll_y", 0.0)) if now else -1.0
-            s.note(f"after {label}: offset {value:.1f} dp of {float(now.get('max_scroll_y', 0.0)) if now else 0.0:.1f} (node {now.get('node_id') if now else None})")
-            moved = abs(value - readings[0][1]) > 1.5
-            s.check(f"the grid keeps its offset after {label}", not moved, f"{readings[0][1]:.1f} dp before, {value:.1f} dp after", required=required)
-            return value
-
-        after_action("ten seconds without input", lambda: time.sleep(10.0), True)
-        after_action("events are loaded (a rebuild with new data)", lambda: srv.op("azcal_load_many", count=3), True)
-        after_action("the View tab and back to the Home tab", lambda: (srv.op("azcal_tab", index=2), srv.op("wait_frame"), srv.op("azcal_tab", index=1)), True)
-        # a selected event opens the bottom pane: the grid gets shorter, and the app may reveal the event: informational
-        after_action("an event is selected (the bottom pane opens)", lambda: srv.op("azcal_select_event", title="Team standup"), False)
-        srv.op("azcal_reset")
-        srv.op("wait_frame")
-
-    if calendar_on_android:
-        full_step("e19-day-grid-offset-after-each-action", "AzCalendar's day grid: the offset read after ten idle seconds, a data load, a tab change and a selection", s_grid_after_actions)
 
     # ---- AZ_QA_PROBES=hover: touch has no hover (Android: real taps through adb)
     def s_probe_hover(s):
@@ -2023,23 +1551,6 @@ def e2e_session(args):
         return None
 
     def s_keyboard(s):
-        # AzCalendar and AzMeet have no field on a page of their own: the one of the search bar stands in the Home tab (tab 1), which the scenarios before may have left
-        package = str(getattr(args, "package", "") or "")
-        tab_op = "azcal_tab" if package.endswith("AzCalendar") else "azmeet_tab" if package.endswith("AzMeet") else None
-        if package.endswith("AzCalendar") and args.platform == "android":
-            # the last scenario leaves the event editor open (a pushed view of its own): Cancel leaves it, and the keyboard goes with it
-            x, y, how = dev.tap_label("Cancel")
-            if x is not None:
-                s.note(f"the event editor of the scenario before is left with Cancel ({how})")
-                dev.settle(1.5)
-        if tab_op and not first_field_name():
-            try:
-                srv.op(tab_op, index=1)
-                srv.op("wait_frame")
-                dev.settle(1.0)
-                s.note("no text field on the page: the Home tab, which holds the search bar, is brought forward")
-            except Exception as e:  # noqa: BLE001
-                s.note(f"{tab_op}: {e}")
         # AzWidgets' field is named TextInput; any other app's own first field is used (AzMaps: 'Search places'): the step no longer fails for an app that has no field of that name
         field_name = "TextInput"
         if not (find_named("TextInput", "MultilineTextInput") or find_named("TextInput", "TextInput")):
@@ -2196,7 +1707,7 @@ def main(argv):
     ap.add_argument("--server-timeout", type=int, default=60)
     ap.add_argument("--logical-scale", type=float, default=0.0, help="device pixels per logical pixel of the window (the touch ops take logical pixels)")
     ap.add_argument("--audit-only", action="store_true", help="the phone-fit session of any app: frames, the layout audit in both orientations, the dark mode, --script")
-    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code", "clock", "calculator", "reader", "notes", "tasks", "contacts"], default="", help="the scripted check of one app (Android)")
+    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code", "clock", "calculator", "reader"], default="", help="the scripted check of one app (Android)")
     args = ap.parse_args(argv)
     run = e2e_session(args)
     failed = [s.name for s in run.steps if not s.ok]

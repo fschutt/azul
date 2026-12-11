@@ -450,7 +450,8 @@ fn styled_node_state(
         .styled_nodes
         .as_container()
         .get(node)
-        .map_or_default(|n| n.styled_node_state)
+        .map(|n| n.styled_node_state)
+        .unwrap_or_default()
 }
 
 /// The link the box at `index` adds to the chains of what is painted in its
@@ -470,7 +471,8 @@ pub fn chain_link(
         .styled_nodes
         .as_container()
         .get(node)
-        .map_or_default(|n| n.styled_node_state);
+        .map(|n| n.styled_node_state)
+        .unwrap_or_default();
     let clips = get_overflow_x(styled_dom, node, &state).is_clipped()
         || get_overflow_y(styled_dom, node, &state).is_clipped();
     if !clips && !has_scroll_id {

@@ -188,8 +188,6 @@ fn export_page(app: &RefAny, st: &AppState) -> Dom {
         )),
         buttons(vec![
             primary(app, ids::EXPORT_PDF, "azwriter-export-pdf", Command::ExportPdf),
-            button(app, ids::EXPORT_DOCX, "azwriter-export-word", Command::ExportWord),
-            button(app, ids::SAVE_COPY_DOCX, "azwriter-save-copy-word", Command::SaveCopyWord),
             button(app, ids::EXPORT_MD, "azwriter-export-markdown", Command::ExportMarkdown),
         ]),
     ])

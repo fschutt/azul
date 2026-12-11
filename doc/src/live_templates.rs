@@ -9,13 +9,6 @@
 //! instead, which returns the current file under `doc/templates/` when it
 //! can be read and the compiled-in copy otherwise. Production deploys never
 //! enable live mode, so CI output is unaffected.
-//!
-//! The files are looked up from the working directory, which the tool sets
-//! to `doc/` of the checkout it operates on (see `resolve_project_root` in
-//! `main.rs`). So the same binary, built on another machine, shows the
-//! wording of the checkout it is started in. The data files of the site
-//! (`site_map.toml`, `product_pages.toml`, ...) are read the same way through
-//! [`data`].
 
 use std::{
     borrow::Cow,
@@ -25,13 +18,8 @@ use std::{
 
 static LIVE: AtomicBool = AtomicBool::new(false);
 
-/// `doc/templates`, as seen from the working directory (`doc/`). This used to
-/// be a path baked in at compile time, which names a folder of the machine
-/// that built the tool.
-const TEMPLATE_DIR: &str = "templates";
-
-/// `doc/`, as seen from the working directory.
-const DOC_DIR: &str = ".";
+/// `doc/templates`, resolved at compile time from the crate manifest.
+const TEMPLATE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/templates");
 
 /// Switch to reading templates from disk (debug deploys only).
 pub fn enable() {
@@ -50,35 +38,16 @@ pub fn is_live() -> bool {
 /// aborting the deploy.
 pub fn get(name: &str, compiled: &'static str) -> Cow<'static, str> {
     if is_live() {
-        return read_from(Path::new(TEMPLATE_DIR), name, compiled);
-    }
-    Cow::Borrowed(compiled)
-}
-
-/// A data file of the site, `rel` being its path under `doc/` (for example
-/// `site_map.toml` or `storage_pages/storage_server.toml`): the on-disk file
-/// in live mode, the compiled-in copy otherwise. The same rules as [`get`].
-pub fn data(rel: &str, compiled: &'static str) -> Cow<'static, str> {
-    if is_live() {
-        return read_from(Path::new(DOC_DIR), rel, compiled);
-    }
-    Cow::Borrowed(compiled)
-}
-
-/// The file `name` under `dir`, or `compiled` with a line on stderr when it
-/// cannot be read.
-fn read_from(dir: &Path, name: &str, compiled: &'static str) -> Cow<'static, str> {
-    let path = dir.join(name);
-    match std::fs::read_to_string(&path) {
-        Ok(s) => Cow::Owned(s),
-        Err(e) => {
-            eprintln!(
+        let path = Path::new(TEMPLATE_DIR).join(name);
+        match std::fs::read_to_string(&path) {
+            Ok(s) => return Cow::Owned(s),
+            Err(e) => eprintln!(
                 "[live-templates] cannot read {}: {e} - using the compiled-in copy",
                 path.display()
-            );
-            Cow::Borrowed(compiled)
+            ),
         }
     }
+    Cow::Borrowed(compiled)
 }
 
 /// Concatenation of several templates (the page-family stylesheets are
@@ -90,7 +59,3 @@ pub fn join(parts: &[(&str, &'static str)]) -> String {
     }
     out
 }
-
-#[cfg(test)]
-#[path = "live_templates_test.rs"]
-mod live_templates_test;

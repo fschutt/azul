@@ -2,7 +2,7 @@
   "_source_hash": "6d91fd074197d537",
   "_source": "[compose/3] in one timeline, change the DPI, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "incremental_repaint_dpi_tab_switch_hover_tabbed_panel_6d91fd07",
-  "description": "Change the DPI, switch a tab so a whole subtree is replaced, then re-run the hover interaction on the replacement subtree, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Change the DPI, switch a tab so a whole subtree is replaced, then re-run the hover interaction on the replacement subtree, and assert every repaint along the way is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -173,6 +173,5 @@
       "vs": "h2_before",
       "forbid_full": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

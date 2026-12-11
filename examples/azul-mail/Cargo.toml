@@ -26,11 +26,12 @@ azul-pim = { path = "../azul-pim" }
 # The Azlin apps' skeleton: switches, the data root, settings.json, the settings page, the
 # shortcut table, file jobs on a Thread.
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+# Haiku's icons, which the kit registers for the flora theme: their credit in the About box.
+azul-icons-haiku = { path = "../azul-icons-haiku" }
 # The drive every durable write goes through (LocalDrive today, S3 later) and the id seed; its
 # `azul` feature is AzulTransport, azul's HTTP client under an Azlin account's S3 drive and its
 # token server calls (azlin.rs).
-azul-storage = { path = "../azul-storage" }
-azul-storage-azul = { path = "../azul-storage-azul" }
+azul-storage = { path = "../azul-storage", features = ["azul"] }
 # The Azlin cloud client the apps share: an Azlin account's token server calls, the drive bundle
 # they answer, the address checks and the credentials' margins (azlin.rs).
 azcloud-kit = { path = "../azcloud-kit" }
@@ -39,8 +40,6 @@ azcloud-kit = { path = "../azcloud-kit" }
 # its modules under their old names.
 # Its features come from AzMail's (`encryption` below), so `--no-default-features` is plain.
 azul-mail-core = { path = "../azul-mail-core", default-features = false }
-# The on-device sorting pass (ai_run.rs): rules, the words first, a model for the rest. No azul types.
-azul-localai = { path = "../azul-localai" }
 # The same features azul-layout builds chrono with: UTC dates for the files, local dates for the list.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # A sync IMAP client over any Read + Write stream (it runs on an azul Thread). No TLS feature: the
@@ -81,8 +80,7 @@ ctor = "0.2"
 # The one temporary folder for tests (azul_storage::testing::TempDir), and the keyring a test reaches
 # (`azlin_keyring()`): a map of the process, never the owner's system keychain (X-TESTFIX-AZUL2-4).
 # Dev only: azul-srcgate's memory_keyring_gate refuses the name in any other table.
-azul-storage = { path = "../azul-storage", features = ["testing"] }
-azul-storage-azul = { path = "../azul-storage-azul", default-features = false, features = ["memory-keyring"] }
+azul-storage = { path = "../azul-storage", features = ["testing", "memory-keyring"] }
 # A keyring whose locks are in a folder of the test's own (SharedKeyring::with_lock_root): the sync thread's job is
 # built by a test (sync_drive_tests.rs), never with the locks in the user's folder.
 azcloud-kit = { path = "../azcloud-kit", features = ["testing"] }
@@ -90,9 +88,6 @@ azcloud-kit = { path = "../azcloud-kit", features = ["testing"] }
 azul-mail-core = { path = "../azul-mail-core", default-features = false, features = ["testing"] }
 
 [features]
-# The tests against a real mail server (Dovecot, aiosmtpd: scripts/ci/mail_server_job.sh), which a person with those
-# servers switches on: `cargo test --features real-server`. Without it they are ignored, and say why.
-real-server = []
 # The test switches (RF38; decision of 2026-11-04: a shipped build reads none): the password and
 # the certificate of a headless run (AZMAIL_TEST_PASSWORD, AZMAIL_TEST_CA), and - through the Azlin
 # kit - the local stack's token server and the keyring stand-in file's locks. The E2E builds

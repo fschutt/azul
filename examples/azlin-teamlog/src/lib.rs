@@ -24,11 +24,9 @@
 //! | roles and the order of privilege | [`roles`] | 7.2 |
 //! | members: state, invitation, app principal | [`members`] | 5.3, 5.11 |
 //! | devices: keys, state, the enrollment hold | [`devices`] | 5.3, 7.5 |
-//! | the group tree, the kind, state and roles of its groups, and the subtree queries a scope is made of | [`groups`] | 7.2, 5.3 |
+//! | the group tree and the subtree queries a scope is made of | [`groups`] | 7.2 |
 //! | `TeamState` and its plain `StateView`; the limits | [`state`] | 5.9, 5.3 |
 //! | the canonical `state_hash` and the entry hash | [`hash`] | 5.9 |
-//! | the company directory (`azul-directory`) read from the state | [`directory`] | 5.3, 5.11 |
-//! | the groups a member is in through nesting, the assertion's list, the members of a group | [`effective`] | 5.11, 7.2 |
 //! | `Effects`, `RegistryDelta`, `Notice` | [`effects`] | 5.9, 5.3 |
 //! | `apply` and the `Admitted` witness | [`apply`](mod@apply) | 5.9 |
 //! | the entry as it arrives, `Proposal`, `TrustedKeys` | [`proposal`] | 5.9 |
@@ -44,8 +42,8 @@
 //! Nothing here does I/O, reads a clock or draws entropy by itself: the stamp, the verifier and the
 //! entropy are parameters. Every collection is ordered, so two replicas that apply the same entries hold
 //! equal states and equal state hashes. The crate depends on the azul crates `azlin-seams`,
-//! `azlin-chain`, `azlin-policy` and `azul-directory` (std only) only (and BLAKE3, XChaCha20-Poly1305,
-//! `zeroize`, `thiserror`); it builds for `wasm32` without a change, because the clients check the log too.
+//! `azlin-chain` and `azlin-policy` only (and BLAKE3, XChaCha20-Poly1305, `zeroize`, `thiserror`);
+//! it builds for `wasm32` without a change, because the clients check the log too.
 //!
 //! The authority table is the owner's to ratify (ARCH29 9.13, X-D-54): until then lanes S17c and S47a
 //! implement table v0 and every place where the plan is silent is a row of the drift register
@@ -68,8 +66,6 @@
 
 pub mod apply;
 pub mod devices;
-pub mod directory;
-pub mod effective;
 pub mod effects;
 pub mod groups;
 pub mod hash;
@@ -89,31 +85,26 @@ pub mod replay;
 pub mod sealed;
 pub mod verify;
 
-pub use admit::{
-    admit, CrossDepartmentAdd, Invalid, PolicyReason, Refusal, CROSS_DEPARTMENT_ADD, MUTANT_IDS,
-};
+pub use admit::{admit, Invalid, PolicyReason, Refusal, MUTANT_IDS};
 pub use apply::{apply, Admitted};
 pub use decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
 pub use delegate::{delegable_ops, is_delegable};
 pub use devices::{Device, DeviceState, EnrolledBy, PublicKeys};
-pub use directory::DisplayNames;
-pub use effective::{AssertionGroups, ASSERTION_GROUPS_MAX, GUEST_MEMBERSHIP_GOES_UP};
 pub use effects::{
-    subject_of, Audience, Effects, Notice, PersonChange, PersonNotice, RegistryDelta,
-    RevocationReason, RevocationSubject, Subject,
+    subject_of, Audience, Effects, Notice, RegistryDelta, RevocationReason, RevocationSubject,
+    Subject,
 };
-pub use groups::{Group, GroupFacts, Groups, MemberFacts};
+pub use groups::{Group, Groups};
 pub use hash::{entry_hash, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
 pub use invite::{invite_hash, INVITE_HASH_DOMAIN};
 pub use members::{AppSpec, Invite, Member, MemberState};
 pub use ops::{
-    AppName, BadAppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole,
-    GroupState, InviteSecret, Op, OpName, PolicyScope, UnknownOp, APP_BODY_MAX, APP_NAME_MAX_LEN,
-    SEALED_MAX,
+    AppName, BadAppName, EntitlementState, EntitlementVersion, EscrowReason, InviteSecret, Op,
+    OpName, PolicyScope, UnknownOp, APP_BODY_MAX, APP_NAME_MAX_LEN, SEALED_MAX,
 };
 pub use proposal::{
     AssertionVerdict, Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX,
-    PREIMAGE_MAX, TEAM_LOG_DOMAIN,
+    PREIMAGE_MAX, SIG_MAX_LEN, TEAM_LOG_DOMAIN,
 };
 pub use replay::replay;
 pub use roles::{MemberKind, Role};
@@ -138,14 +129,9 @@ mod tests {
     mod admit_tests;
     mod delegate_tests;
     mod determinism_tests;
-    mod directory_tests;
-    mod effective_tests;
     mod escalation_tests;
-    mod group_ops_tests;
     mod invite_tests;
     mod matrix_tests;
     mod replay_tests;
-    mod sealed_format_tests;
     mod sealed_tests;
-    mod strong_tests;
 }

@@ -45,19 +45,19 @@ fn every_label_of_the_views_has_its_words_in_english_and_german() {
             );
         }
     }
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let labels = crate::views::Labels::en();
     assert_eq!(labels.get("fields.book_value.label"), "Book value");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(labels.get("fields.book_value.label"), "Buchwert");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 #[test]
 fn switching_the_language_changes_a_label_of_azerp() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(t("azerp-status-checked-out"), "Checked out");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(t("azerp-status-checked-out"), "Ausgeliehen");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

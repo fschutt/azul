@@ -1062,7 +1062,6 @@ mod tests {
 
     #[test]
     fn a_table_is_edited_in_place_cell_by_cell() {
-        let _words = crate::l10n::in_english();
         let mut ed = editor();
         let table = ed.insert_table(3, 2);
         let at = ed.slide().index_of(table).expect("the table");

@@ -12,7 +12,6 @@ use azlin_content::pointer::{
 };
 use azlin_content::{ChunkError, ChunkRef, FileSize};
 use azlin_keys::VerifyAt;
-use azul_crypto::hash::blake3_256;
 use pointer_common::*;
 use zeroize::Zeroizing;
 
@@ -62,7 +61,7 @@ fn c7_chunk_list_object_seals_and_binds() {
     assert_eq!(decoded.len(), 1025);
 
     // The name is the BLAKE3 of the sealed bytes, the count and the total are the list's.
-    assert_eq!(list.name, blake3_256(&sealed));
+    assert_eq!(list.name, *blake3::hash(&sealed).as_bytes());
     assert_eq!(list.count, 1025);
     assert_eq!(list.total_raw.get(), total_raw(&refs));
     // The sealer was given the purpose string and the space as its context.

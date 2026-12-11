@@ -1,43 +1,23 @@
-//! The two blocks of the ribbon's first tabs.
-//!
-//! The File tab shows the location (azul's `LocationBar`): "Documents" as the parent line, the shown document's title big and bold under
-//! it. The crumb opens the list of documents and the `...` beside the title opens File's other pages (Info, New, Open, Save, Export,
-//! Close), the backstage. There is no pen: a document's title is its first heading, so it is edited in the page.
-//!
-//! The Home tab shows the band, the same rows as in the other document apps:
-//!
-//! - the title of the document, big (two lines on a phone, the second ending in an ellipsis);
-//! - the search bar, which also takes `/commands` (`ui_search`).
-//!
-//! There is no small line of "Page 1 of 2, 220 words" over the title: it says nothing the person needs while writing. The count is there
-//! on demand: the command `/word count`, the Review tab's "Word count" button and File > Info (`Command::WordCount`, the notice).
-//!
-//! At the side of the rows stand four buttons of one size in a grid of two by two: bold, italic, bullets and undo. On a desktop the
-//! groups of the Home tab follow the band. The view switch is the first button of the rail's quick group.
+//! The location block at the head of the ribbon's File tab (azul's `LocationBar`): "Documents" as
+//! the parent line, the shown document's title big and bold under it. The old File menu is gone:
+//! its pages (Info, New, Open, Save, Export, Close) are the backstage, which the `...` beside the
+//! title opens, and the crumb "Documents" opens its Open page. There is no pen: a document's title
+//! is its first heading, so the name is not a field.
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, CallbackInfo, LocationOnEventCallbackType, RefAny, Update},
+    callbacks::{CallbackInfo, LocationOnEventCallbackType, RefAny, Update},
     dom::Dom,
-    widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind, RichBlockKind, RichFormat},
+    widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
 };
-use azul_appkit::{
-    edit_line::band_button,
-    flow::Quick,
-    command_bar::command_bar,
-    home_band::{HomeBand, Row, LEAD_PX},
-    l10n::t,
-};
+use azul_appkit::l10n::t;
 
-use crate::{
-    app::{command, AppState, BackstagePage, Command},
-    commands::on_command,
-    ids,
-};
+use crate::app::{AppState, BackstagePage, Command};
 
 /// The tag of the "Documents" crumb.
 const DOCUMENTS: usize = 1;
 
-/// What the band names: the title of the shown document. With nothing open it is the app's own name.
+/// What the location says: the title big, "Documents" as the parent. With nothing open it is the
+/// app's own name.
 #[must_use]
 pub(crate) fn place(st: &AppState) -> String {
     st.doc().map_or_else(|| "AzWriter".to_string(), crate::model::DocumentModel::title)
@@ -63,42 +43,6 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
         _ => return Update::DoNothing,
     };
     crate::commands::run(&mut data, cmd, &mut info)
-}
-
-/// One button of the band: it runs `cmd`, a screen reader hears `name`. A `toggled` one is lit.
-fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: bool, phone: bool) -> Dom {
-    band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, toggled, None, phone)
-}
-
-/// The four buttons of the band's grid, the formatting a writer reaches for first. The rail does not offer them again.
-pub(crate) static BAND_QUICK: [Quick; 4] = [Quick::Bold, Quick::Italic, Quick::Bullets, Quick::Undo];
-
-/// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
-#[must_use]
-pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) -> Dom {
-    let editor = st.doc().map(|d| &d.editor);
-    let lit = |quick: Quick| {
-        editor.is_some_and(|e| match quick {
-            Quick::Bold => e.is_current_format(RichFormat::Bold),
-            Quick::Italic => e.is_current_format(RichFormat::Italic),
-            Quick::Bullets => e.is_current_kind(RichBlockKind::Bullet(0)),
-            _ => false,
-        })
-    };
-    let quick = |quick: Quick| band_icon(app, quick.icon(), quick.key(), Command::Quick(quick), lit(quick), phone);
-    let band = HomeBand::create(
-        ids::BAND.as_str(),
-        Row::Hidden,
-        Row::Text(place(st)),
-        command_bar::<AppState>(app, st, window_width),
-    )
-    .with_buttons(BAND_QUICK.iter().map(|q| quick(*q)).collect())
-    .with_phone(phone);
-    if phone {
-        band.dom()
-    } else {
-        band.with_width(LEAD_PX).dom()
-    }
 }
 
 #[cfg(test)]

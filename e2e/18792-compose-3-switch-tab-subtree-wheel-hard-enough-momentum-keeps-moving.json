@@ -1,0 +1,211 @@
+{
+  "_source_hash": "a4e3c0e569e60439",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then wheel-scroll the container hard enough that momentum keeps it moving, then let the scroll animation run to a stop, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_switch_then_momentum_scroll_manager_keys_live_a4e3c0e5",
+  "description": "Switch a tab by replacing a whole subtree, wheel-scroll the container hard so momentum keeps it moving, let the scroll animation run to a stop, and assert no manager key points at a dead node at any checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "<div class=\"tab\" id=\"tab_a\"></div>",
+        "<div class=\"tab\" id=\"tab_b\"></div>",
+        "</div>",
+        "<div id=\"content\">",
+        "<div class=\"panel\" id=\"panel_a\">",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row a\"></div>",
+        "<div class=\"row a\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#tabs { display: flex; flex-direction: row; width: 300px; height: 20px; }",
+        "#tabs .tab { width: 60px; height: 20px; background: gray; }",
+        "#content { width: 300px; height: 200px; overflow: auto; background: white; }",
+        ".panel { width: 280px; }",
+        ".row { width: 280px; height: 100px; flex-shrink: 0; }",
+        ".a { background: blue; }",
+        ".b { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#content",
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "id": "panel_b",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row",
+        "b"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row",
+        "b"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row",
+        "b"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row",
+        "b"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row",
+        "b"
+      ]
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel_b",
+      "node_type": "div",
+      "classes": [
+        "row",
+        "b"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panel_a"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": "#panel_b .row",
+      "expected": 6
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 120,
+      "delta_x": 0,
+      "delta_y": -3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#content",
+      "y": 400
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

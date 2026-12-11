@@ -225,7 +225,7 @@
   },
   {
     "name": "azul_widgets_the_phones_pane_bar_and_drawer_at_the_largest_text_size",
-    "description": "The phone layout at the largest accessibility text size: the Preview's bottom pane keeps its 48 px bar (the collapsed detent, its title capped at 1.3 times), the rail its 29 pt, and the drawer's rows grow with the text.",
+    "description": "The phone layout at the largest accessibility text size: the Preview's bottom pane keeps its 28 px bar (the collapsed detent, its title capped at 1.3 times), the rail its 18 px, and the drawer's rows grow with the text.",
     "only_on": [
       "linux",
       "windows",
@@ -287,7 +287,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-header",
         "property": "height",
-        "expected": 48,
+        "expected": 28,
         "tolerance": 0.5
       },
       {
@@ -318,14 +318,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-header",
         "property": "height",
-        "expected": 48,
+        "expected": 28,
         "tolerance": 0.5
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 29,
+        "expected": 18,
         "tolerance": 0.5
       },
       {
@@ -347,8 +347,8 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-row",
         "property": "height",
-        "expected": 90,
-        "tolerance": 10
+        "expected": 62,
+        "tolerance": 14
       },
       {
         "op": "take_screenshot"

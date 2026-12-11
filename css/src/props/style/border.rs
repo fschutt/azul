@@ -154,7 +154,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBorderTopStyle {
     fn format_as_rust_code(&self, tabs: usize) -> String {
         format!(
             "StyleBorderTopStyle {{ inner: {} }}",
-            self.inner.format_as_rust_code(tabs)
+            &self.inner.format_as_rust_code(tabs)
         )
     }
 }
@@ -164,7 +164,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBorderRightStyle {
     fn format_as_rust_code(&self, tabs: usize) -> String {
         format!(
             "StyleBorderRightStyle {{ inner: {} }}",
-            self.inner.format_as_rust_code(tabs)
+            &self.inner.format_as_rust_code(tabs)
         )
     }
 }
@@ -174,7 +174,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBorderLeftStyle {
     fn format_as_rust_code(&self, tabs: usize) -> String {
         format!(
             "StyleBorderLeftStyle {{ inner: {} }}",
-            self.inner.format_as_rust_code(tabs)
+            &self.inner.format_as_rust_code(tabs)
         )
     }
 }
@@ -184,7 +184,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBorderBottomStyle {
     fn format_as_rust_code(&self, tabs: usize) -> String {
         format!(
             "StyleBorderBottomStyle {{ inner: {} }}",
-            self.inner.format_as_rust_code(tabs)
+            &self.inner.format_as_rust_code(tabs)
         )
     }
 }
@@ -417,8 +417,6 @@ fn parse_border_side(input: &str) -> Result<StyleBorderSide, CssBorderSideParseE
     let mut width = None;
     let mut style = None;
     let mut color = None;
-    // `currentcolor` names the colour the side has when the shorthand names none: it follows the text colour.
-    let mut current_color = false;
 
     if input.trim().is_empty() {
         return Err(CssBorderSideParseError::InvalidDeclaration(input));
@@ -442,14 +440,8 @@ fn parse_border_side(input: &str) -> Result<StyleBorderSide, CssBorderSideParseE
             }
         }
 
-        // `currentcolor`: no colour of its own, so the side is drawn in the text colour as it is when painted.
-        if color.is_none() && !current_color && part.eq_ignore_ascii_case("currentcolor") {
-            current_color = true;
-            continue;
-        }
-
         // Try to parse as a color (a `system:` keyword included).
-        if color.is_none() && !current_color {
+        if color.is_none() {
             if let Ok(c) = parse_color_or_system_token(part) {
                 color = Some(c);
                 continue;
@@ -594,26 +586,14 @@ pub fn parse_border_left_color(
 
 // --- Border Color Shorthand ---
 
-/// Parsed result of `border-color` shorthand (1-4 color values).
-///
-/// A side that is `None` is `currentcolor`: it has no colour of its own and is drawn in the text colour
-/// as it is when painted.
+/// Parsed result of `border-color` shorthand (1-4 color values)
 #[cfg(feature = "parser")]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StyleBorderColors {
-    pub top: Option<ColorU>,
-    pub right: Option<ColorU>,
-    pub bottom: Option<ColorU>,
-    pub left: Option<ColorU>,
-}
-
-/// One value of a `border-color` shorthand: a colour, or `None` for `currentcolor` (in any case).
-#[cfg(feature = "parser")]
-fn parse_border_color_side(input: &str) -> Result<Option<ColorU>, CssColorParseError<'_>> {
-    if input.trim().eq_ignore_ascii_case("currentcolor") {
-        return Ok(None);
-    }
-    parse_color_or_system_token(input).map(Some)
+    pub top: ColorU,
+    pub right: ColorU,
+    pub bottom: ColorU,
+    pub left: ColorU,
 }
 
 /// Parses `border-color` shorthand: 1-4 color values
@@ -621,8 +601,6 @@ fn parse_border_color_side(input: &str) -> Result<Option<ColorU>, CssColorParseE
 /// - 2 values: top/bottom, left/right
 /// - 3 values: top, left/right, bottom
 /// - 4 values: top, right, bottom, left
-///
-/// A value may be `currentcolor`: that side comes back as `None`.
 #[cfg(feature = "parser")]
 /// # Errors
 ///
@@ -634,7 +612,7 @@ pub fn parse_style_border_color(input: &str) -> Result<StyleBorderColors, CssCol
 
     match parts.len() {
         1 => {
-            let color = parse_border_color_side(parts[0])?;
+            let color = parse_color_or_system_token(parts[0])?;
             Ok(StyleBorderColors {
                 top: color,
                 right: color,
@@ -643,8 +621,8 @@ pub fn parse_style_border_color(input: &str) -> Result<StyleBorderColors, CssCol
             })
         }
         2 => {
-            let top_bottom = parse_border_color_side(parts[0])?;
-            let left_right = parse_border_color_side(parts[1])?;
+            let top_bottom = parse_color_or_system_token(parts[0])?;
+            let left_right = parse_color_or_system_token(parts[1])?;
             Ok(StyleBorderColors {
                 top: top_bottom,
                 right: left_right,
@@ -653,9 +631,9 @@ pub fn parse_style_border_color(input: &str) -> Result<StyleBorderColors, CssCol
             })
         }
         3 => {
-            let top = parse_border_color_side(parts[0])?;
-            let left_right = parse_border_color_side(parts[1])?;
-            let bottom = parse_border_color_side(parts[2])?;
+            let top = parse_color_or_system_token(parts[0])?;
+            let left_right = parse_color_or_system_token(parts[1])?;
+            let bottom = parse_color_or_system_token(parts[2])?;
             Ok(StyleBorderColors {
                 top,
                 right: left_right,
@@ -664,10 +642,10 @@ pub fn parse_style_border_color(input: &str) -> Result<StyleBorderColors, CssCol
             })
         }
         4 => {
-            let top = parse_border_color_side(parts[0])?;
-            let right = parse_border_color_side(parts[1])?;
-            let bottom = parse_border_color_side(parts[2])?;
-            let left = parse_border_color_side(parts[3])?;
+            let top = parse_color_or_system_token(parts[0])?;
+            let right = parse_color_or_system_token(parts[1])?;
+            let bottom = parse_color_or_system_token(parts[2])?;
+            let left = parse_color_or_system_token(parts[3])?;
             Ok(StyleBorderColors {
                 top,
                 right,
@@ -1849,10 +1827,10 @@ mod autotest_generated {
         assert_eq!(
             one,
             StyleBorderColors {
-                top: Some(red),
-                right: Some(red),
-                bottom: Some(red),
-                left: Some(red)
+                top: red,
+                right: red,
+                bottom: red,
+                left: red
             }
         );
 
@@ -1861,10 +1839,10 @@ mod autotest_generated {
         assert_eq!(
             two,
             StyleBorderColors {
-                top: Some(red),
-                right: Some(blue),
-                bottom: Some(red),
-                left: Some(blue)
+                top: red,
+                right: blue,
+                bottom: red,
+                left: blue
             }
         );
 
@@ -1873,10 +1851,10 @@ mod autotest_generated {
         assert_eq!(
             three,
             StyleBorderColors {
-                top: Some(red),
-                right: Some(blue),
-                bottom: Some(green),
-                left: Some(blue)
+                top: red,
+                right: blue,
+                bottom: green,
+                left: blue
             }
         );
 
@@ -1885,10 +1863,10 @@ mod autotest_generated {
         assert_eq!(
             four,
             StyleBorderColors {
-                top: Some(red),
-                right: Some(blue),
-                bottom: Some(green),
-                left: Some(white)
+                top: red,
+                right: blue,
+                bottom: green,
+                left: white
             }
         );
     }
@@ -1956,18 +1934,17 @@ mod autotest_generated {
     #[test]
     fn parse_style_border_color_round_trips_through_to_hash() {
         let colors = StyleBorderColors {
-            top: Some(ColorU::new(1, 2, 3, 4)),
-            right: Some(ColorU::new(255, 0, 0, 255)),
-            bottom: Some(ColorU::TRANSPARENT),
-            left: Some(ColorU::new(9, 8, 7, 6)),
+            top: ColorU::new(1, 2, 3, 4),
+            right: ColorU::new(255, 0, 0, 255),
+            bottom: ColorU::TRANSPARENT,
+            left: ColorU::new(9, 8, 7, 6),
         };
-        let hash = |side: Option<ColorU>| side.expect("a colour").to_hash();
         let encoded = format!(
             "{} {} {} {}",
-            hash(colors.top),
-            hash(colors.right),
-            hash(colors.bottom),
-            hash(colors.left)
+            colors.top.to_hash(),
+            colors.right.to_hash(),
+            colors.bottom.to_hash(),
+            colors.left.to_hash()
         );
         assert_eq!(parse_style_border_color(&encoded).unwrap(), colors);
     }
@@ -2313,7 +2290,3 @@ mod autotest_generated {
         assert!(format!("{err}").contains("bogus"));
     }
 }
-
-#[cfg(test)]
-#[path = "border_test.rs"]
-mod border_test;

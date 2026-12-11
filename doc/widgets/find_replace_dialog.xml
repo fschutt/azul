@@ -1,6 +1,0 @@
-<widget class="FindReplaceDialog">
-  <field name="find" value="TODO"/>
-  <field name="replace" value="DONE" unset="true"/>
-  <field name="status" value="3 of 12"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

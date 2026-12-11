@@ -4,7 +4,6 @@
 mod common;
 
 use azlin_compress::{container, decode, encode, Error, Limits, Options};
-use azul_crypto::hash::blake3_256;
 use common::Rng;
 
 fn options() -> Options {
@@ -91,7 +90,7 @@ fn end(transformed: u64, original: u64, hash: &[u8; 32]) -> Vec<u8> {
 
 #[test]
 fn what_a_newer_version_wrote_is_refused_by_name() {
-    let empty_end = end(0, 0, &blake3_256(b""));
+    let empty_end = end(0, 0, blake3::hash(b"").as_bytes());
     let ok = [header(1, 0, 0, 0, 1 << 20), empty_end.clone()].concat();
     assert_eq!(&decode(&ok, &options()).unwrap()[..], b"");
     for bytes in [
@@ -122,7 +121,7 @@ fn what_a_newer_version_wrote_is_refused_by_name() {
         bytes.extend_from_slice(&4u32.to_le_bytes());
         bytes.extend_from_slice(&2u32.to_le_bytes());
         bytes.extend_from_slice(b"ab");
-        bytes.extend_from_slice(&end(4, 4, &blake3_256(b"abcd")));
+        bytes.extend_from_slice(&end(4, 4, blake3::hash(b"abcd").as_bytes()));
         assert!(matches!(decode(&bytes, &options()), Err(Error::Unsupported(_))), "codec {codec}");
     }
     // A dictionary this version does not know.
@@ -164,7 +163,7 @@ fn lengths_out_of_range_are_refused_before_anything_is_allocated() {
         bytes.extend_from_slice(&3u32.to_le_bytes());
         bytes.extend_from_slice(b"abc");
     }
-    bytes.extend_from_slice(&end(6, 6, &blake3_256(b"abcabc")));
+    bytes.extend_from_slice(&end(6, 6, blake3::hash(b"abcabc").as_bytes()));
     assert!(matches!(decode(&bytes, &options()), Err(Error::Damaged(_))));
 }
 

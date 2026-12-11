@@ -1305,7 +1305,7 @@ mod dedicated_widgets {
             let button = one_with_class(&styled, BUTTON_CLASS);
             assert_eq!(text_under(&styled, button), label, "HTML's default label for type={ty}");
             assert!(
-                has_callback(&styled, button, default_on_form_button_click as *const () as usize),
+                has_callback(&styled, button, default_on_form_button_click as usize),
                 "type={ty} must act on its form"
             );
             assert!(node(&styled, button)
@@ -1331,7 +1331,7 @@ mod dedicated_widgets {
         assert_eq!(raw_form_nodes(&styled), vec![]);
         let button = one_with_class(&styled, BUTTON_CLASS);
         assert!(
-            has_callback(&styled, button, default_on_form_button_click as *const () as usize),
+            has_callback(&styled, button, default_on_form_button_click as usize),
             "an image button submits its form"
         );
         let name = node(&styled, button)
@@ -1621,7 +1621,7 @@ mod forms {
         assert_eq!(submit_handlers.len(), 1, "only the form's own Submit handler");
         assert_eq!(
             submit_handlers[0].callback.cb,
-            default_on_form_submit_event as *const () as usize
+            default_on_form_submit_event as usize
         );
         mount(&mut lw, styled);
         let payload = submit_handlers[0].refany.clone();
@@ -1636,7 +1636,7 @@ mod forms {
         let calls = RefAny::new(Calls::default());
         let mut lw = styling_window();
         let styled = lw.style_user_dom(signup(&calls));
-        let (button, payload) = with_callback_to(&styled, default_on_form_button_click as *const () as usize);
+        let (button, payload) = with_callback_to(&styled, default_on_form_button_click as usize);
         mount(&mut lw, styled);
         let _ = with_info(&lw, dom_node(button), |info| {
             default_on_form_button_click(payload, info)
@@ -2321,7 +2321,7 @@ mod raw_buttons {
                     .get_callbacks()
                     .as_slice()
                     .iter()
-                    .find(|c| c.callback.cb == default_on_form_button_click as *const () as usize)?
+                    .find(|c| c.callback.cb == default_on_form_button_click as usize)?
                     .refany
                     .clone();
                 let mut payload = handler.clone();

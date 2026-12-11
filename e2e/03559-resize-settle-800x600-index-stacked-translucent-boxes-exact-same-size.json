@@ -1,0 +1,93 @@
+{
+  "_source_hash": "d5e7bccff549bf40",
+  "_source": "[resize/settle] window starts at 800x600 with two z-index stacked translucent boxes and is resized to 800x600 (resize to the exact same size), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_same_size_settles_stacked_translucent_boxes_d5e7bccf",
+  "description": "Window starts at 800x600 with two z-index stacked translucent boxes and is resized to the exact same size; the resize costs at least one layout pass and one DOM regeneration, the window is at zero paint damage within 6 frames, stays at zero 3 frames later, and the invalidation depth cap is never tripped.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"stage\">",
+        "  <div id=\"a\" class=\"box a\"></div>",
+        "  <div id=\"b\" class=\"box b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#stage { position: relative; width: 800px; height: 600px; background: white; }",
+        ".box { position: absolute; width: 200px; height: 150px; }",
+        ".a { left: 50px; top: 50px; z-index: 1; background: rgba(255,0,0,0.5); }",
+        ".b { left: 120px; top: 100px; z-index: 2; background: rgba(0,0,255,0.5); }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "before"
+    },
+    {
+      "op": "assert_window_state",
+      "property": "width",
+      "expected": 800
+    },
+    {
+      "op": "assert_window_state",
+      "property": "height",
+      "expected": 600
+    }
+  ]
+}

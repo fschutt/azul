@@ -83,7 +83,6 @@ impl Book {
                 id: id.to_string(),
                 title: title.to_string(),
                 dirty: false,
-                origin: None,
             },
             name_box: None,
             renaming: None,
@@ -320,12 +319,6 @@ impl AppState {
             }
         }
         id
-    }
-
-    /// Switches the collaboration icon of the workbook on screen (the command `/collaboration`; UI only). Returns the new state.
-    pub fn toggle_collab(&mut self) -> bool {
-        self.collab = !self.collab;
-        self.collab
     }
 
     /// Sets the collaboration icon of workbook `id` (UI only).

@@ -63,34 +63,6 @@ impl ScreenCaptureConfig {
             ..Self::default()
         }
     }
-
-    /// A default config capturing the primary display (backend-chosen fps, `BGRA8`, the cursor
-    /// shown, this application's own windows left out).
-    #[must_use]
-    pub fn primary_display() -> Self {
-        Self::new(ScreenCaptureSource::PrimaryDisplay)
-    }
-
-    /// The preferred frame rate. A `0` leaves it to the backend.
-    #[must_use]
-    pub const fn with_fps(mut self, fps: u32) -> Self {
-        self.fps = fps;
-        self
-    }
-
-    /// Whether the cursor is in the picture.
-    #[must_use]
-    pub const fn with_show_cursor(mut self, show_cursor: bool) -> Self {
-        self.show_cursor = show_cursor;
-        self
-    }
-
-    /// Whether this application's own windows appear in the capture.
-    #[must_use]
-    pub const fn with_include_own_windows(mut self, include_own_windows: bool) -> Self {
-        self.include_own_windows = include_own_windows;
-        self
-    }
 }
 
 #[cfg(test)]

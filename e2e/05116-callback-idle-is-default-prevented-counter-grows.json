@@ -17,7 +17,6 @@
         "</div>"
       ],
       "css": [
-        "body { margin: 0; }",
         "#root { width: 400px; height: 300px; background: white; }",
         ".box { width: 100px; height: 60px; background: blue; }"
       ]
@@ -42,19 +41,13 @@
     },
     {
       "op": "is_default_prevented",
-      "repeat": 19,
+      "repeat": 20,
       "frame_each": true
-    },
-    {
-      "op": "is_default_prevented"
     },
     {
       "op": "assert_response",
       "path": "result",
       "equals": false
-    },
-    {
-      "op": "wait_frame"
     },
     {
       "op": "tick_ms",

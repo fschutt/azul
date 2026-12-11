@@ -1,0 +1,81 @@
+{
+  "_source_hash": "b10d5a26d97be74a",
+  "_source": "[op/interleave] drive the scroll debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "scroll_op_during_wheel_glide_settles_scroller_b10d5a26",
+  "description": "Drive the scroll op while a smooth wheel scroll started earlier in the same timeline is still gliding, then assert both movements completed (120 + 50 px) and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div id=\"kid\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#list { width: 200px; height: 200px; overflow: auto; background: white; }",
+        "#kid { width: 180px; height: 1000px; background: blue; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "scroll",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 170,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "settled"
+    }
+  ]
+}

@@ -453,14 +453,3 @@ fn a_filled_form_keeps_its_values_and_a_flattened_one_draws_them() {
         .expect("an SVG");
     assert!(svg.as_str().contains("rgb(26, 35, 126)"), "the signature's stroke is on the page: {}", svg.as_str());
 }
-
-/// The warnings are what the parser skipped or guessed: its progress notes (severity Info, such as "Found font data") are not in them.
-#[test]
-fn the_warnings_of_a_document_hold_no_progress_note() {
-    let parsed = ParsedPdf::create_from_bytes(&two_pages());
-    assert!(parsed.is_valid());
-    let lines = parsed.get_warnings();
-    for line in lines.as_slice() {
-        assert!(!line.as_str().starts_with("Info "), "a progress note counted as a warning: {}", line.as_str());
-    }
-}

@@ -1,0 +1,196 @@
+{
+  "_source_hash": "5b4f8b5335ff5a9d",
+  "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "long_press_menu_tab_switch_stays_incremental_tabs_5b4f8b53",
+  "description": "Long-press a node and open a context menu for it with open_menu_for_node, switch a tab so a whole subtree is replaced, then repeat the long-press and menu on the replacement subtree, asserting every repaint is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\">",
+        "<div class=\"tab active\" id=\"tabA\"></div>",
+        "<div class=\"tab\" id=\"tabB\"></div>",
+        "</div>",
+        "<div id=\"panels\">",
+        "<div class=\"panel on\" id=\"panelA\"><div class=\"item\" id=\"itemA\"></div></div>",
+        "<div class=\"panel\" id=\"panelB\"><div class=\"item itemb\" id=\"itemB\"></div></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 100px; height: 40px; background: #cccccc; }",
+        ".active { background: #336699; }",
+        ".panel { display: none; width: 200px; height: 100px; background: #eeeeee; }",
+        ".on { display: block; }",
+        ".item { width: 200px; height: 100px; background: orange; }",
+        ".itemb { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "long_press",
+      "x": 100,
+      "y": 80,
+      "duration_ms": 600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 700
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#itemA"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pre_switch"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tabA",
+      "classes": [
+        "tab"
+      ],
+      "id": "tabA"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#tabB",
+      "classes": [
+        "tab",
+        "active"
+      ],
+      "id": "tabB"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "panel"
+      ],
+      "id": "panelA"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel",
+        "on"
+      ],
+      "id": "panelB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "pre_switch",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "post_switch"
+    },
+    {
+      "op": "long_press",
+      "x": 100,
+      "y": 80,
+      "duration_ms": 600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 700
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "open_menu_for_node",
+      "menu": [
+        "Copy",
+        "Paste"
+      ],
+      "node_id": "#itemB"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

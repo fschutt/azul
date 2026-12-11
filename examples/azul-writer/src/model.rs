@@ -6,7 +6,7 @@
 //! A document is a Markdown file in the data tree, `writer/<uuid>.md`
 //! (`crate::storage`), read with `RichTextDoc::create_from_markdown` and
 //! written with `to_markdown` (headings, lists, check items, quotes, code,
-//! tables, rules, page breaks and the alignment of paragraphs and headings round-trip).
+//! tables, rules and page breaks round-trip; alignment has no Markdown form).
 
 use azul::widgets::{RichBlockKind, RichTextDoc, RichTextEditorState};
 
@@ -14,16 +14,6 @@ use crate::{ids, paginate::Pages};
 
 /// The name a document has before it has a title of its own.
 pub const UNTITLED: &str = "Document1";
-
-/// The Word file a document was made from, and the document as it was when it was made. A document that is the same as it was made is saved
-/// as that file, with everything the editor does not show (styles, headers, comments, text boxes, fields, themes, pictures). A document in
-/// which only the text of runs changed is saved as that file with the text changed in place (`azoffice::text_patch`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocxOrigin {
-    /// Shared, so a copy of the document model does not copy the file.
-    pub bytes: std::sync::Arc<Vec<u8>>,
-    pub doc: RichTextDoc,
-}
 
 /// A document AzWriter has open.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,11 +37,6 @@ pub struct DocumentModel {
     pub collab: bool,
     /// The last write of this document failed; cleared by the next write that lands.
     pub save_failed: bool,
-    /// The Word file the document was made from in this session, `None` for a document made here or opened from the data tree.
-    pub docx_origin: Option<DocxOrigin>,
-    /// The number of the opening (`crate::opening`) whose whole file has not replaced this document yet: the document is the first page of
-    /// a Word file that is still being read. Such a document is read-only, is not saved, and counts as clean.
-    pub opening: Option<u64>,
 }
 
 impl DocumentModel {
@@ -85,16 +70,7 @@ impl DocumentModel {
             paginating: None,
             collab: false,
             save_failed: false,
-            docx_origin: None,
-            opening: None,
         }
-    }
-
-    /// Whether the document is the first page of a file that is still opening: nothing may change it until the whole file replaces it
-    /// (what is typed now would be lost at that moment, and what is saved now would be a part of the file).
-    #[must_use]
-    pub fn is_read_only(&self) -> bool {
-        self.opening.is_some()
     }
 
     /// The document (the editor's).
@@ -113,9 +89,6 @@ impl DocumentModel {
     /// once it has text).
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        if self.is_read_only() {
-            return false;
-        }
         if self.saved.is_empty() {
             return !self.editor.doc.is_blank();
         }

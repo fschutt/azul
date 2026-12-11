@@ -1,0 +1,93 @@
+{
+  "_source_hash": "461446ed203e5e7e",
+  "_source": "[manager/text_edit] exercise the text_edit manager by typing into a contenteditable node, then assert it keeps exactly one entry per live node, never two",
+  "name": "text_edit_manager_invariants_contenteditable_461446ed",
+  "description": "Type into a contenteditable node, then assert the text_edit manager holds state, stays consistent (exactly one entry per live node, never two), and only the text_edit-related managers changed.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" class=\"editor\" contenteditable=\"true\">hello</div>",
+        "  <div id=\"other\" class=\"other\">static</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".editor { width: 200px; height: 40px; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 16px; }",
+        ".other { width: 200px; height: 40px; background: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 16px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_managers",
+      "as": "before"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "text_input",
+      "text": "abc"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "text_input",
+      "text": "def"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "text_edit"
+      ],
+      "min_checked": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_only_managers_changed",
+      "vs": "before",
+      "changed": [
+        "focus",
+        "text_edit",
+        "text_input",
+        "selection",
+        "undo_redo",
+        "hover",
+        "gpu_state"
+      ],
+      "min_populated": 1
+    }
+  ]
+}

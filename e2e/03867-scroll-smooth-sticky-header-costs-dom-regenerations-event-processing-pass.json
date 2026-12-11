@@ -1,0 +1,164 @@
+{
+  "_source_hash": "af839b21ae5d97b1",
+  "_source": "[scroll/smooth] perform a smooth animated scroll on a scroll container with a sticky header, assert the scroll costs zero DOM regenerations, no event-processing pass at all, and at most one layout pass — moving an offset is not a reason to re-lay-out the tree",
+  "name": "smooth_scroll_into_view_no_regen_sticky_header_af839b21",
+  "description": "Smoothly scroll a container with a sticky header via scroll_into_view and assert zero DOM regenerations, no event pass, at most one layout pass, and that pixels really changed.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"box\">",
+        "<div id=\"hdr\">Header</div>",
+        "<div class=\"item a\" id=\"item-0\"></div>",
+        "<div class=\"item b\" id=\"item-1\"></div>",
+        "<div class=\"item a\" id=\"item-2\"></div>",
+        "<div class=\"item b\" id=\"item-3\"></div>",
+        "<div class=\"item a\" id=\"item-4\"></div>",
+        "<div class=\"item b\" id=\"item-5\"></div>",
+        "<div class=\"item a\" id=\"item-6\"></div>",
+        "<div class=\"item b\" id=\"item-7\"></div>",
+        "<div class=\"item a\" id=\"item-8\"></div>",
+        "<div class=\"item b\" id=\"item-9\"></div>",
+        "<div class=\"item a\" id=\"item-10\"></div>",
+        "<div class=\"item b\" id=\"item-11\"></div>",
+        "<div class=\"item a\" id=\"item-12\"></div>",
+        "<div class=\"item b\" id=\"item-13\"></div>",
+        "<div class=\"item a\" id=\"item-14\"></div>",
+        "<div class=\"item b\" id=\"item-15\"></div>",
+        "<div class=\"item a\" id=\"item-16\"></div>",
+        "<div class=\"item b\" id=\"item-17\"></div>",
+        "<div class=\"item a\" id=\"item-18\"></div>",
+        "<div class=\"item c\" id=\"item-19\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#box { width: 200px; height: 150px; overflow: auto; background: #eeeeee; }",
+        "#hdr { position: sticky; top: 0px; height: 24px; background: black; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".item { height: 40px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }",
+        ".c { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#item-19",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_dom_regens": 0,
+      "exact_relayouts": 0,
+      "max_layout_passes": 1
+    }
+  ]
+}

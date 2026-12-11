@@ -20,11 +20,7 @@ namespace AzulUi
                 .WithChild(RenderBadge(tag));
         }
 
-        public static Dom RenderUi()
-        {
-            return Dom.CreateBody()
-                .WithChild(RenderCard("Hi", "Beta"))
-                .WithChild(Button.Create("OK").Dom());
-        }
+        // not expressible with the C# bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo
+        public static Dom RenderUi() => null;
     }
 }

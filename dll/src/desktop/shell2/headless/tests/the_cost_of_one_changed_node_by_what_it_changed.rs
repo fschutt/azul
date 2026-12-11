@@ -1,11 +1,13 @@
-//! What a rebuild that changed ONE node costs, by what it changed (E78, 2026-11-28): the exit each change takes.
+//! What a rebuild that changed ONE node costs, by what it changed (E78, 2026-11-28): the table.
 //!
 //! The phone's emulator spent 0.3 to 0.9 s on the rebuild that follows a one-node change of a page of 2,700 nodes, and the
-//! diff-first design (`audit/diff-first.md`) estimates 1 to 5 ms for it. These tests apply each kind of change to the page of
-//! the diff-first tests (rows of three nodes) and pin the exit the pass took (a change that takes a slower exit than the
-//! design says is a failure of its own) and what a composing step of the soft keyboard builds. The timings of that table
-//! (the ledger holds the one measured at the size of AzWidgets, 2,700 nodes) are no test: `measure` returns the phases, the
-//! counters and the spans of a pass for a tool to print.
+//! diff-first design (`audit/diff-first.md`) estimates 1 to 5 ms for it. This test applies each kind of change to the page of
+//! the diff-first tests (rows of three nodes) and prints, for each, the exit the pass took, the phases it spent its time in
+//! (`layout_phases`, as the timeline prints them) and the spans that took the most (`Probe`, what `AZ_PROFILE=cpu` prints).
+//!
+//! The always-run test pins the EXIT of each kind of change on a small page (a change that takes a slower exit than the
+//! design says is a failure of its own); the ignored one measures at the size of AzWidgets (about 2,700 nodes) and is run in a
+//! release build with `--include-ignored --nocapture`: its output is the table the ledger holds.
 
 use super::{a_pass_names_the_exit_it_took_and_why_not_the_others::rows_window, *};
 use crate::desktop::startup_timeline::StartupTimeline;
@@ -119,8 +121,32 @@ impl Change {
 struct Pass {
     /// The `layout_exit` line.
     exit: String,
+    /// The `layout_phases` line of the pass.
+    phases: String,
+    /// Its total, in ms (`layout_phases`: what `regenerate_layout` spent).
+    total_ms: f64,
+    /// The whole call of the rebuild, in ms: the pass, what the window does around it (the hit tester, the callbacks it
+    /// queued) and the lifecycle passes it loops over.
+    wall_ms: f64,
+    /// The spans that took the longest, `name x count = ms`, by total time (nested spans count in their parents too).
+    spans: Vec<String>,
+    /// The spans that took the longest of their OWN time (what is left of a span when its children are taken off).
+    own: Vec<String>,
+    /// What the layout cache says the pass did: boxes reused and built fresh, intrinsic sizes recomputed, whether the list was
+    /// patched, how many full lists were built.
+    counters: String,
     /// How many passes the rebuild made (one is the design).
     passes: usize,
+}
+
+/// The ms after `total ` in a `layout_phases` line.
+fn total_of(phases: &str) -> f64 {
+    phases
+        .split("total ")
+        .nth(1)
+        .and_then(|rest| rest.split("ms").next())
+        .and_then(|ms| ms.trim().parse().ok())
+        .unwrap_or(f64::NAN)
 }
 
 /// The marks named `name` of `timeline` after the first `skip` marks, their details in order.
@@ -134,19 +160,107 @@ fn details(timeline: &StartupTimeline, name: &str, skip: usize) -> Vec<String> {
         .collect()
 }
 
+/// `(wall ms, spans by total time, spans by own time)` of `work`, as `AZ_PROFILE=cpu` records them.
+///
+/// A span is emitted when it closes, carrying the depth it opened at: a span's own time is its duration less the durations of
+/// the spans that closed since it opened one level below.
+fn profiled(work: impl FnOnce()) -> (f64, Vec<String>, Vec<String>) {
+    use azul_layout::probe::{EventKind, Probe};
+    use std::collections::BTreeMap;
+
+    let _recording = Probe::record_on_this_thread(true);
+    let _ = Probe::drain();
+    let started = std::time::Instant::now();
+    work();
+    let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let events = Probe::drain();
+
+    let mut total: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    let mut own: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    // Closed spans whose parent has not closed yet: (depth, duration).
+    let mut open_below: Vec<(u16, u64)> = Vec::new();
+    for event in &events {
+        let EventKind::Span { dur_ns } = event.kind else {
+            continue;
+        };
+        let mut children = 0_u64;
+        while let Some(&(depth, dur)) = open_below.last() {
+            if depth <= event.depth {
+                break;
+            }
+            if depth == event.depth + 1 {
+                children += dur;
+            }
+            open_below.pop();
+        }
+        open_below.push((event.depth, dur_ns));
+        let entry = total.entry(event.name).or_default();
+        entry.0 += 1;
+        entry.1 += dur_ns;
+        let entry = own.entry(event.name).or_default();
+        entry.0 += 1;
+        entry.1 += dur_ns.saturating_sub(children);
+    }
+    let top = |spans: BTreeMap<&'static str, (u64, u64)>, take: usize| -> Vec<String> {
+        let mut by_time: Vec<_> = spans.into_iter().collect();
+        by_time.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        by_time
+            .into_iter()
+            .take(take)
+            .map(|(name, (count, ns))| format!("{name} x{count} = {:.1}ms", ns as f64 / 1.0e6))
+            .collect()
+    };
+    (wall_ms, top(total, 12), top(own, 16))
+}
+
+/// What the window's layout cache says its last pass did.
+fn counters_of(window: &HeadlessWindow) -> String {
+    window
+        .common
+        .layout_window
+        .as_ref()
+        .map_or_else(String::new, |lw| {
+            format!(
+                "boxes reused {} fresh {}, intrinsic recomputed {}, list patched {}, full lists {}, layout passes {}",
+                lw.layout_cache.last_reconcile_reused,
+                lw.layout_cache.last_reconcile_fresh,
+                lw.layout_cache.last_intrinsic_dirty,
+                lw.frame_report.last_dl_build_patched,
+                lw.frame_report.dl_rebuilds,
+                lw.frame_report.layout_passes,
+            )
+        })
+}
+
+/// How many times the window built the display list of its page WHOLESALE so far (`regenerate_display_list_for_dom`: 4 us a node).
+fn lists_built(window: &HeadlessWindow) -> u32 {
+    window
+        .common
+        .layout_window
+        .as_ref()
+        .map_or(0, |lw| lw.frame_report.dl_rebuilds)
+}
+
 /// One rebuild of a page of `rows` rows after `change`, with `steps` of the diff-first pipeline on.
 fn measure(rows: usize, change: Change, steps: &[DiffFirstStep]) -> Pass {
     let (mut window, timeline, state) = rows_window(rows);
     change.apply(&mut window, &state);
     let before = timeline.marks().len();
 
-    df_rebuild(&mut window, steps);
+    let (wall_ms, spans, own) = profiled(|| df_rebuild(&mut window, steps));
 
+    let phases = details(&timeline, "layout_phases", before);
     Pass {
         exit: details(&timeline, "layout_exit", before)
             .pop()
             .unwrap_or_else(|| "no exit named".to_string()),
-        passes: details(&timeline, "layout_phases", before).len(),
+        total_ms: phases.iter().map(|line| total_of(line)).sum(),
+        wall_ms,
+        passes: phases.len(),
+        phases: phases.last().cloned().unwrap_or_default(),
+        spans,
+        own,
+        counters: counters_of(&window),
     }
 }
 
@@ -268,6 +382,23 @@ fn composing_step(
     (ms, result, built(window).saturating_sub(before))
 }
 
+/// One character typed into the editor of [`typing_window`] (`CreateTextInput`: the one text pipeline), followed at the weight the
+/// pass classified it: `(ms it took, what the pass classified)`.
+fn typed_character(window: &mut HeadlessWindow, text: &str) -> (f64, azul_core::events::ProcessEventResult) {
+    use crate::desktop::shell2::common::event::{IncrementalRelayout, PlatformWindow};
+
+    let started = std::time::Instant::now();
+    window.snapshot_window_state_baseline("test.typed_character");
+    let result = window.apply_text_input_event(text);
+    if matches!(result, azul_core::events::ProcessEventResult::ShouldIncrementalRelayout) {
+        let mut debug_messages = None;
+        window
+            .incremental_relayout_dispatching(IncrementalRelayout::Restyle, &mut debug_messages)
+            .expect("the incremental relayout");
+    }
+    (started.elapsed().as_secs_f64() * 1000.0, result)
+}
+
 /// A step of a composition, followed at the weight the pass classified it, builds the app's DOM no time: the shell of today
 /// builds it once per step. The step's pass is no DOM regeneration, and nothing is left pending.
 ///
@@ -305,4 +436,112 @@ fn every_kind_of_change_takes_the_exit_the_design_gives_it() {
         );
         assert_eq!(pass.passes, 1, "{}: one pass is the design: {}", change.name(), pass.exit);
     }
+}
+
+/// The table, at the size of AzWidgets: a page of 900 rows (2,702 nodes). Release build, `--include-ignored --nocapture`.
+#[test]
+#[ignore = "measures, prints the table of E78; run in a release build with --include-ignored --nocapture"]
+fn the_table_of_what_one_changed_node_costs() {
+    const ROWS: usize = 900;
+    const REPEAT: usize = 5;
+
+    println!(
+        "[E78 table] page of {ROWS} rows ({} nodes); each line is the median of {REPEAT} rebuilds, every step of the diff-first pipeline on unless the line says off",
+        2 + 3 * ROWS
+    );
+    let all: &[DiffFirstStep] = &DiffFirstStep::ALL;
+    let off: &[DiffFirstStep] = &[];
+    let mut cases: Vec<(Change, &[DiffFirstStep], &str)> =
+        Change::ALL.iter().map(|change| (*change, all, "")).collect();
+    for change in [Change::Text, Change::Class, Change::RowCame] {
+        cases.push((change, off, " (every step off)"));
+    }
+    let mut lines = Vec::new();
+    for (change, steps, label) in cases {
+        let mut runs: Vec<Pass> = (0..REPEAT).map(|_| measure(ROWS, change, steps)).collect();
+        runs.sort_by(|a, b| a.total_ms.total_cmp(&b.total_ms));
+        let median = &runs[REPEAT / 2];
+        lines.push(format!(
+            "[E78 table] {:<30} | layout {:>8.1} ms | call {:>8.1} ms | passes {} | {}",
+            format!("{}{label}", change.name()),
+            median.total_ms,
+            median.wall_ms,
+            median.passes,
+            median.exit
+        ));
+        lines.push(format!("[E78 table]   phases: {}", median.phases));
+        lines.push(format!("[E78 table]   counters: {}", median.counters));
+        lines.push(format!("[E78 table]   spans (total): {}", median.spans.join(" | ")));
+        lines.push(format!("[E78 table]   spans (own time): {}", median.own.join(" | ")));
+    }
+    for how in [Follows::ARebuildOfTheDom, Follows::TheLadder] {
+        let mut runs: Vec<(f64, azul_core::events::ProcessEventResult, u32, Vec<String>, String)> = (0..REPEAT)
+            .map(|_| {
+                let mut window = typing_window(ROWS);
+                // A composition is a run of steps; the third is the one measured, the first two warm what a start leaves cold.
+                let _ = composing_step(&mut window, "k", how);
+                let _ = composing_step(&mut window, "ka", how);
+                let lists_before = lists_built(&window);
+                let mut step = None;
+                let (_, _, own) = profiled(|| step = Some(composing_step(&mut window, "kai", how)));
+                let (ms, result, built) = step.expect("the step ran");
+                let counters = format!("{}, lists built by the step {}", counters_of(&window), lists_built(&window) - lists_before);
+                (ms, result, built, own, counters)
+            })
+            .collect();
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (ms, result, built, own, counters) = &runs[REPEAT / 2];
+        let name = match how {
+            Follows::ARebuildOfTheDom => "one composing step, Android shell of today",
+            Follows::TheLadder => "one composing step, followed at its weight",
+        };
+        lines.push(format!(
+            "[E78 table] {name:<44} | call {ms:>8.1} ms | the app's DOM built {built} times | the pass classified: {result:?}"
+        ));
+        lines.push(format!("[E78 table]   counters: {counters}"));
+        lines.push(format!("[E78 table]   spans (own time): {}", own.join(" | ")));
+    }
+    // A typed character (a commit: what every shell does for a key of a hardware keyboard and for the soft keyboard's
+    // commit), followed at the weight the pass classified.
+    let mut runs: Vec<(f64, azul_core::events::ProcessEventResult, Vec<String>, String)> = (0..REPEAT)
+        .map(|_| {
+            let mut window = typing_window(ROWS);
+            let _ = typed_character(&mut window, "k");
+            let lists_before = lists_built(&window);
+            let mut step = None;
+            let (_, _, own) = profiled(|| step = Some(typed_character(&mut window, "a")));
+            let (ms, result) = step.expect("the step ran");
+            let counters = format!("{}, lists built by the step {}", counters_of(&window), lists_built(&window) - lists_before);
+            (ms, result, own, counters)
+        })
+        .collect();
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (ms, result, own, counters) = &runs[REPEAT / 2];
+    lines.push(format!(
+        "[E78 table] {:<44} | call {ms:>8.1} ms | the pass classified: {result:?}",
+        "one typed character, followed at its weight"
+    ));
+    lines.push(format!("[E78 table]   counters: {counters}"));
+    lines.push(format!("[E78 table]   spans (own time): {}", own.join(" | ")));
+    for line in &lines {
+        println!("{line}");
+    }
+    // Something was measured: every line names a pass.
+    assert!(lines.iter().all(|line| !line.contains("no exit named")), "every rebuild names its exit");
+}
+
+/// One change of a page of 2,702 nodes, alone, for a profiler (`scripts/ci/one_node_callgrind.sh`): the page is built and settled,
+/// the change is made, and ONE rebuild runs. Which change is `AZ_E78_CHANGE` (`text`, `class`, `row`, `bars`; default `text`).
+#[test]
+#[ignore = "for a profiler: scripts/ci/one_node_callgrind.sh"]
+fn one_changed_node_of_a_page_of_2702_nodes_for_a_profiler() {
+    let change = match std::env::var("AZ_E78_CHANGE").as_deref() {
+        Ok("class") => Change::Class,
+        Ok("row") => Change::RowCame,
+        Ok("bars") => Change::BarsAndText,
+        _ => Change::Text,
+    };
+    let (mut window, _timeline, state) = rows_window(900);
+    change.apply(&mut window, &state);
+    df_rebuild(&mut window, &DiffFirstStep::ALL);
 }

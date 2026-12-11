@@ -6,169 +6,9 @@
 //! distrusted some), the Azlin Bridge the set of its config. Without them the Mozilla roots
 //! apply. An account's extra certificate (a test server's) is trusted on top of either.
 
-use std::{
-    fmt,
-    path::Path,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
-};
+use std::{path::Path, sync::Arc};
 
-use lettre::transport::smtp::client::TlsParameters;
-use rustls::client::Resumption;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
-use rustls_rustcrypto::kx_memory::{Notice, RememberingSessions, KX_HINT_LIFETIME};
-
-/// How many hosts a [`TlsMemory`] remembers the key exchange group of: the IMAP, SMTP and
-/// submission servers of one account.
-pub const TLS_MEMORY_HOSTS: usize = 64;
-
-/// The key exchange group each mail host took in its last handshake, kept for the life of the
-/// program's account object and not for one connection.
-///
-/// The configurations of the mail connections are built anew for each sync and each send (the
-/// roots can change in between), and rustls keeps its memory of a host's group per configuration.
-/// A host that does not know the first hybrid group (most do not) then costs a
-/// `HelloRetryRequest`, one round trip, on every connection. A [`TlsMemory`] is handed to each
-/// configuration instead ([`client_config_remembering`]) and survives them.
-///
-/// It keeps the groups and no session ticket: every connection is verified in full against the
-/// roots it is given, also after the user distrusted a root. It is bounded
-/// ([`TLS_MEMORY_HOSTS`]) and forgets a host after 24 hours. A copy shares the memory. There is no
-/// global memory: the account object that makes connections owns one.
-///
-/// Signed-in submission goes through lettre, which builds its own rustls configuration and takes
-/// no store. For it the memory keeps the lettre parameters of each outgoing server
-/// ([`TlsMemory::submission_parameters`]), built once for the roots they were made for.
-#[derive(Clone)]
-pub struct TlsMemory {
-    sessions: Arc<RememberingSessions>,
-    submission: Arc<Mutex<Vec<Submission>>>,
-}
-
-/// The lettre parameters of one outgoing server, and what they were made from.
-struct Submission {
-    host: String,
-    roots: Option<Vec<String>>,
-    extra_ca: Option<Vec<u8>>,
-    parameters: TlsParameters,
-}
-
-impl TlsMemory {
-    /// An empty memory.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::with_lifetime(KX_HINT_LIFETIME)
-    }
-
-    /// An empty memory that forgets a host after `lifetime` (tests pass a short one).
-    #[must_use]
-    pub fn with_lifetime(lifetime: Duration) -> Self {
-        Self {
-            sessions: Arc::new(
-                RememberingSessions::kx_only(TLS_MEMORY_HOSTS, lifetime).with_notice(Arc::new(say)),
-            ),
-            submission: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    /// How many hosts it remembers now.
-    #[must_use]
-    pub fn hosts(&self) -> usize {
-        self.sessions.memory().hosts()
-    }
-
-    /// How many outgoing servers it keeps lettre parameters for now.
-    #[must_use]
-    pub fn submission_hosts(&self) -> usize {
-        self.submission
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
-
-    /// The lettre parameters for the outgoing server `host`: the ones made before for the same
-    /// `roots` and `extra_ca` (the bytes of the extra certificate), else those `build` makes,
-    /// kept for the next send. A server with other roots than before gets new parameters, and the
-    /// old ones are dropped with their sessions: a connection is never resumed under roots it
-    /// was not verified with.
-    ///
-    /// # Errors
-    ///
-    /// What `build` returns.
-    pub fn submission_parameters(
-        &self,
-        host: &str,
-        roots: Option<&[String]>,
-        extra_ca: Option<&[u8]>,
-        build: impl FnOnce() -> Result<TlsParameters, String>,
-    ) -> Result<TlsParameters, String> {
-        let mut kept = self.submission.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(found) = kept.iter().find(|s| {
-            s.host == host && s.roots.as_deref() == roots && s.extra_ca.as_deref() == extra_ca
-        }) {
-            return Ok(found.parameters.clone());
-        }
-        let parameters = build()?;
-        kept.retain(|s| s.host != host);
-        if kept.len() >= TLS_MEMORY_HOSTS {
-            let forgotten = kept.remove(0);
-            eprintln!(
-                "[azmail][tls] the memory of the outgoing servers is full ({TLS_MEMORY_HOSTS} \
-                 hosts); {} is forgotten to make room, and is offered the strongest group first \
-                 again",
-                forgotten.host
-            );
-        }
-        kept.push(Submission {
-            host: host.to_string(),
-            roots: roots.map(<[String]>::to_vec),
-            extra_ca: extra_ca.map(<[u8]>::to_vec),
-            parameters: parameters.clone(),
-        });
-        drop(kept);
-        Ok(parameters)
-    }
-}
-
-/// What the memory says when it is full: said once by the memory itself.
-fn say(notice: &Notice) {
-    // `Notice` may get more variants: what this client does not know it does not say.
-    let Notice::Full {
-        capacity,
-        forgotten,
-    } = notice
-    else {
-        return;
-    };
-    eprintln!(
-        "[azmail][tls] the key exchange memory of the mail connections is full ({capacity} hosts); \
-         {forgotten} is forgotten to make room, and is offered the strongest group first again \
-         (one extra round trip if it knows another)"
-    );
-}
-
-impl fmt::Debug for TlsMemory {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TlsMemory")
-            .field("hosts", &self.hosts())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Default for TlsMemory {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// A memory is a cache: it never makes two settings that hold one differ.
-impl PartialEq for TlsMemory {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for TlsMemory {}
 
 /// The roots the mail connections trust, PEM text (each entry one or more certificates):
 /// exactly these, nothing of the Mozilla set. `None`: the Mozilla roots.
@@ -223,9 +63,7 @@ pub fn root_store(
 }
 
 /// A rustls client configuration trusting [`root_store`], with the pure-Rust crypto provider
-/// (the one azul's HTTP client uses): what the IMAP sync and micromail's STARTTLS take. It has
-/// the memory rustls gives every configuration, which ends with the configuration: use
-/// [`client_config_remembering`] where a [`TlsMemory`] is at hand.
+/// (the one azul's HTTP client uses): what the IMAP sync and micromail's STARTTLS take.
 ///
 /// # Errors
 ///
@@ -234,40 +72,12 @@ pub fn client_config(
     roots: Option<&[String]>,
     extra_ca: Option<&Path>,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
-    Ok(Arc::new(configuration(roots, extra_ca)?))
-}
-
-/// [`client_config`] whose key exchange memory is `memory`: the next configuration made with it
-/// starts the handshake with the group each host took in the last connection, whichever
-/// configuration that connection used.
-///
-/// # Errors
-///
-/// As [`root_store`].
-pub fn client_config_remembering(
-    roots: Option<&[String]>,
-    extra_ca: Option<&Path>,
-    memory: &TlsMemory,
-) -> Result<Arc<rustls::ClientConfig>, String> {
-    let mut config = configuration(roots, extra_ca)?;
-    config.resumption = Resumption::store(memory.sessions.clone());
-    Ok(Arc::new(config))
-}
-
-fn configuration(
-    roots: Option<&[String]>,
-    extra_ca: Option<&Path>,
-) -> Result<rustls::ClientConfig, String> {
     let store = root_store(roots, extra_ca)?;
     let config =
-        rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
             .with_root_certificates(store)
             .with_no_client_auth();
-    Ok(config)
+    Ok(Arc::new(config))
 }
-
-#[cfg(test)]
-#[path = "tls_test.rs"]
-mod tls_test;

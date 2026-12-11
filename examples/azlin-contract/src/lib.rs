@@ -54,7 +54,6 @@ mod period;
 mod read_only;
 mod refresh;
 mod renewal;
-mod sca;
 mod time;
 
 pub mod dbtokens;
@@ -100,10 +99,6 @@ pub use renewal::{
 pub use ids::{
     minor_digits, BucketName, Cents, CheckoutId, Currency, DriveId, FamilyId, InvalidValue,
     LogicalBytes, MemberId, Months, StoredBytes, TierId,
-};
-pub use sca::{
-    banner, standing, ActionAnswer, ActionKind, ActionRefusal, Banner, PageUrl, Standing, Urgency,
-    CARD_3DS_FIELD, CARD_3DS_REQUEST, CARD_3DS_VALUES,
 };
 pub use time::{Deadline, DeadlineKind, Rfc3339};
 

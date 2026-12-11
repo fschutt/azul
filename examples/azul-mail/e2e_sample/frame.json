@@ -207,7 +207,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Items: 15"
+        "text": "Items: 4"
       },
       {
         "op": "assert_response",
@@ -215,7 +215,7 @@
       },
       {
         "op": "click",
-        "text": "Offer for Q4"
+        "text": "Seed invoice 2026-114"
       },
       {
         "op": "wait_frame"
@@ -406,7 +406,7 @@
       },
       {
         "op": "click",
-        "text": "Offer for Q4"
+        "text": "Seed invoice 2026-114"
       },
       {
         "op": "wait_frame"

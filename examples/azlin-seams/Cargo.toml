@@ -4,7 +4,7 @@
 name = "azlin-seams"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin seams: the engine's vocabulary adapter (hashes, stamps, sizes, signature verifier seam, mutation guards, seeded simulation)"
@@ -12,7 +12,8 @@ publish = false
 
 [dependencies]
 azlin-keys = { path = "../azlin-keys", default-features = false }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+blake3 = "1.8"
+ed25519-dalek = "2.2.0"
 zeroize = "1.8"
 thiserror = "2"
 

@@ -13,7 +13,7 @@
 //! - Tear-off: popups handle `-azul-app-region: drag` locally and report parent-relative drop
 //!   coordinates to `LayoutWindow::drop_transient_window`.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::vec::Vec;
 
 use azul_core::{
     callbacks::{LayoutCallback, LayoutCallbackInfo},
@@ -31,13 +31,12 @@ use azul_layout::{
     placement::{screen_for_anchor, FloatingPlacement, ScreenPoint, ScreenRects, WindowToScreen},
     thread::Thread,
     transient::{OpenTransientWindow, TransientPlacement},
-    transient_surface::SurfacePicture,
     window::LayoutWindow,
     window_state::{FullWindowState, WindowCreateOptions},
 };
 
 use super::debug_server::LogCategory;
-use crate::{log_debug, log_warn};
+use crate::log_debug;
 
 /// Shared between a parent window and one of its popups -- see the module doc.
 #[derive(Debug, Clone)]
@@ -97,12 +96,6 @@ pub struct TransientWindowData {
     /// Popup -> parent: threads started in this popup (`CallbackInfo::add_thread`) that belong to
     /// the owner and must outlive the popup ([`post_owner_thread`], [`SyncOutcome::threads`]).
     pub owner_threads: Vec<(ThreadId, Thread)>,
-    /// Popup to parent: the last frame this popup painted, for a screenshot of the parent
-    /// ([`publish_frame`]). Only a window a script can ask about publishes it.
-    pub frame: Option<SurfacePicture>,
-    /// Popup to parent: the pictures of the windows this popup holds open ([`publish_nested`]).
-    /// They stand in the coordinates of the popup.
-    pub nested: Vec<SurfacePicture>,
 }
 
 /// Keyboard transition received by a parent while its popup held keyboard focus.
@@ -378,8 +371,6 @@ pub fn popup_create_options(
         autofocused: false,
         close_owner: false,
         owner_threads: Vec::new(),
-        frame: None,
-        nested: Vec::new(),
     });
 
     // Titled as its parent until the caller knows better: a popup is part
@@ -462,8 +453,6 @@ pub fn toplevel_create_options(
         autofocused: false,
         close_owner: false,
         owner_threads: Vec::new(),
-        frame: None,
-        nested: Vec::new(),
     });
 
     // Use the borderless, parent-relative `Menu` popup setup rather than a `Normal` toplevel so
@@ -1236,63 +1225,6 @@ fn take_owner_threads(mailbox: &RefAny) -> Vec<(ThreadId, Thread)> {
     let mut taken = Vec::new();
     write(mailbox, |d| taken = core::mem::take(&mut d.owner_threads));
     taken
-}
-
-/// Popup side: the frame this popup just painted, for the screenshot of the window it hangs from.
-/// It is `width` x `height` device pixels, premultiplied RGBA. On a desktop a popup is a window of its
-/// own, and the frame of its parent does not hold it ([`azul_layout::transient_surface`]). Nothing is
-/// published by a window that is no popup, or by a frame that is empty or over the cap of a surface.
-pub fn publish_frame(state: &FullWindowState, width: u32, height: u32, rgba: Arc<Vec<u8>>) {
-    let Some(mailbox) = mailbox_of(state) else {
-        return;
-    };
-    let mut refused = false;
-    write(&mailbox, |d| {
-        d.frame = SurfacePicture::new(d.content_dom, LogicalPosition::zero(), width, height, rgba);
-        refused = d.frame.is_none();
-    });
-    if refused {
-        log_warn!(
-            LogCategory::Rendering,
-            "[transient] a popup frame of {}x{} pixels is not published: a surface is at most {} pixels on a side",
-            width,
-            height,
-            azul_layout::transient_surface::MAX_SURFACE_SIDE
-        );
-    }
-}
-
-/// Popup side: the pictures of the windows this popup holds open, for the screenshot of the window it
-/// hangs from. An example is a list that hangs off a sheet. They stand in the coordinates of the popup.
-pub fn publish_nested(state: &FullWindowState, nested: &[SurfacePicture]) {
-    if let Some(mailbox) = mailbox_of(state) {
-        write(&mailbox, |d| d.nested = nested.to_vec());
-    }
-}
-
-/// Parent side: the pictures of the surfaces of the windows `lw` holds open, as their popups
-/// published them. They are in the order the app opened the windows. The frame of a popup comes
-/// first, then the windows it holds open. They stand in the coordinates of `lw`. The screenshot of the
-/// window paints them over its page ([`azul_layout::callbacks::CallbackInfo::render_screenshot`]).
-pub fn collect_pictures(lw: &mut LayoutWindow) {
-    let mut pictures = Vec::new();
-    for w in lw.transient_windows.open_windows() {
-        let OptionRefAny::Some(mailbox) = &w.surface else {
-            continue;
-        };
-        let Some((frame, nested, origin)) =
-            read(mailbox, |d| (d.frame.clone(), d.nested.clone(), d.origin))
-        else {
-            continue;
-        };
-        pictures.extend(
-            frame
-                .iter()
-                .chain(nested.iter())
-                .map(|picture| picture.handed_up(w.content_dom, origin)),
-        );
-    }
-    lw.transient_windows.set_surface_pictures(pictures);
 }
 
 /// Popup side: notifies the parent when a popup or torn toplevel closes independently (e.g. close

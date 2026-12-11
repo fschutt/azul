@@ -363,7 +363,7 @@ fn t15_policy_is_bounded() {
     same_name[1].name = same_name[0].name.clone();
     assert_eq!(new(same_name, 1).err(), Some(PolicyError::DuplicateWitness));
     let mut same_key = verifiers(2);
-    same_key[1].public = same_key[0].public.clone();
+    same_key[1].public = same_key[0].public;
     assert_eq!(new(same_key, 1).err(), Some(PolicyError::DuplicateWitness));
     // the log as a witness: its operator would cosign alone
     let mut with_log = verifiers(2);
@@ -383,7 +383,7 @@ fn t15_policy_is_bounded() {
     let mut identity = [0u8; 32];
     identity[0] = 1;
     let mut weak = verifiers(2);
-    weak[1].public = identity.to_vec();
+    weak[1].public = identity;
     assert_eq!(new(weak, 1).err(), Some(PolicyError::BadKey));
     let mut found_off_curve = false;
     for y in 2u8..=64 {
@@ -391,7 +391,7 @@ fn t15_policy_is_bounded() {
         candidate[1].public = {
             let mut bytes = [0u8; 32];
             bytes[0] = y;
-            bytes.to_vec()
+            bytes
         };
         if new(candidate, 1).err() == Some(PolicyError::BadKey) {
             found_off_curve = true;
@@ -403,7 +403,7 @@ fn t15_policy_is_bounded() {
         "some y below 65 is on no point of the curve"
     );
     let mut bad_log = log_vkey();
-    bad_log.verifier.public = identity.to_vec();
+    bad_log.verifier.public = identity;
     assert_eq!(
         Policy::new(bad_log, verifiers(2), 1, Span::from_secs(60)).err(),
         Some(PolicyError::BadKey)

@@ -9,9 +9,6 @@ use crate::model::ViewLayout;
 
 // ==== ids ====
 
-/// The band of the File tab: the location, four buttons and the bar.
-pub const BAND: AzString = AzString::from_const_str("__azdrive_band");
-
 /// The InfoBar over the content (an error, until it is dismissed).
 pub const INFO_BAR: AzString = AzString::from_const_str("__azdrive_info_bar");
 /// The notices' toast stack at the window's foot.
@@ -65,6 +62,10 @@ pub const FIND_SUGGESTIONS: AzString = AzString::from_const_str("__azdrive_find_
 pub const TAB_OVERVIEW: AzString = AzString::from_const_str("__azdrive_tab_overview");
 /// Quick Look's scrim (Space): the selected item's preview, large.
 pub const QUICK_LOOK: AzString = AzString::from_const_str("__azdrive_quick_look");
+/// The command palette's scrim (Cmd+K), its box, a row of it.
+pub const PALETTE: AzString = AzString::from_const_str("__azdrive_palette");
+pub const PALETTE_INPUT: AzString = AzString::from_const_str("__azdrive_palette_input");
+pub const PALETTE_ROW_CLASS: AzString = AzString::from_const_str("__azdrive_palette_row");
 
 /// Windows 8's ribbon (its tab strip is the window's title bar; its first tab is the location).
 pub const RIBBON: AzString = AzString::from_const_str("__azdrive_ribbon");
@@ -252,8 +253,6 @@ pub const LOCKDOWN_BAR: AzString = AzString::from_const_str("__azdrive_lockdown_
 pub const RENEWAL_BAR: AzString = AzString::from_const_str("__azdrive_renewal_bar");
 pub const RENEWAL_RENEW: AzString = AzString::from_const_str("__azdrive_renewal_renew");
 pub const RENEWAL_CANCEL_PLAN: AzString = AzString::from_const_str("__azdrive_renewal_cancel_plan");
-/// The bank wants a renewal confirmed: opens the provider's page.
-pub const RENEWAL_CONFIRM_PAYMENT: AzString = AzString::from_const_str("__azdrive_renewal_confirm_payment");
 pub const LOCKDOWN_CANCEL: AzString = AzString::from_const_str("__azdrive_lockdown_cancel");
 /// The cancel dialog's recovery code and its "Cancel the lockdown" (F12: the code signs).
 pub const LOCKDOWN_CANCEL_CODE: AzString =

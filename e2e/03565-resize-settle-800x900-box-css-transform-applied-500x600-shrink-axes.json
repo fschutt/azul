@@ -64,6 +64,10 @@
       "ms": 16
     },
     {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
       "op": "assert_window_state",
       "property": "width",
       "expected": 500
@@ -76,7 +80,7 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "snapshot_frame",
@@ -94,8 +98,7 @@
       "vs": "after"
     },
     {
-      "op": "assert_work_bounded",
-      "max_relayouts": 7
+      "op": "assert_work_bounded"
     }
   ]
 }

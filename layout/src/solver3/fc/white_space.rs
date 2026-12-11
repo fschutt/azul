@@ -359,7 +359,8 @@ pub fn white_space_runs(
         let styled_nodes = styled_dom.styled_nodes.as_container();
         let parent_state = styled_nodes
             .get(parent)
-            .map_or_default(|n| n.styled_node_state);
+            .map(|n| n.styled_node_state)
+            .unwrap_or_default();
 
         match get_white_space_property(styled_dom, parent, &parent_state) {
             MultiValue::Exact(ws) => ws,

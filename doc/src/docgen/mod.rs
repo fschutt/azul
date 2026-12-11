@@ -1,29 +1,9 @@
 mod agentic;
 mod apidocs;
-pub mod app_copy;
-pub mod apps;
 pub mod blog;
-pub mod blog_header;
-pub mod diagram;
-pub mod display_p3;
-pub mod embed;
-pub mod example_block;
-pub mod notify;
-pub mod orb;
 pub mod donate;
 pub mod guide;
-pub mod img_dims;
-pub mod product_docs;
-pub mod product_page;
 mod search;
-pub mod site_map;
-pub mod site_nav;
-pub mod site_screens;
-pub mod site_urls;
-pub mod widgets;
-pub use site_urls::{absolute_url, site_relative};
-pub mod storage_pages;
-pub mod sync_sdk;
 use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};
@@ -39,9 +19,10 @@ pub const SITE_ROOT: &str = "https://azul.rs";
 /// Sub-path the docs/UI site is served under. The marketing landing lives at the
 /// domain root; the whole generated docs site lives under SITE_ROOT + UI_PATH.
 pub const UI_PATH: &str = "/ui";
-/// Fully-qualified root of the generated docs/UI site (`SITE_ROOT` + `UI_PATH`), for text that
-/// leaves the site: the agent files and the commands a reader copies. Links and images on a page
-/// start at `UI_PATH` instead. See `site_urls`.
+/// Fully-qualified root of the generated docs/UI site (`SITE_ROOT` + `UI_PATH`).
+/// Every docs page, release-asset link and search source must build its URLs
+/// from this so the /ui move (and any future relocation) can't silently
+/// re-break cross-page links — see deploy.rs / regression.rs which import it.
 pub const HTML_ROOT: &str = "https://azul.rs/ui";
 
 #[test]
@@ -542,6 +523,7 @@ fn generate_index_html(
         "index.template.html",
         include_str!("../../templates/index.template.html"),
     )
+    .replace("$$ROOT_RELATIVE$$", "https://azul.rs")
     .replace("<!-- HEAD -->", &get_landing_head_tags(inline_css))
     .replace("<!-- NAV -->", &azlin_nav("overview"))
     .replace("<!-- FOOTER -->", &azlin_footer())
@@ -561,7 +543,9 @@ fn generate_index_html(
     let index_example_html_template = crate::live_templates::get(
         "index.section.template.html",
         include_str!("../../templates/index.section.template.html"),
-    );
+    )
+    .replace("$$ROOT_RELATIVE$$", "https://azul.rs")
+    .replace("$$LANGUAGE_TABS$$", &language_tabs_html);
 
     let examples_html = index_examples
         .iter()
@@ -572,6 +556,7 @@ fn generate_index_html(
                 .replace("$$EXAMPLE_TITLE$$", &ex.title)
                 .replace("$$EXAMPLE_DESCRIPTION$$", &ex.description)
                 .replace("$$EXAMPLE_ID$$", &ex.id)
+                .replace("$$EXAMPLE_CODE$$", &escape_code(&ex.code_python))
                 .replace("$$EXAMPLE_IMAGE_ALT$$", &ex.alt)
                 .replace(
                     "$$EXAMPLE_IMAGE_SOURCE_LINUX_LIGHT$$",
@@ -595,15 +580,9 @@ fn generate_index_html(
                     &ex.screenshot_windows_dark,
                 )
                 .replace("$$IS_FIRST$$", if is_first { "true" } else { "false" })
-                // The right column is the one component of the examples, see example_block.
                 .replace(
-                    "$$EXAMPLE_CODE_COLUMN$$",
-                    &example_block::code_column_html(
-                        &language_tabs_html,
-                        &ex.id,
-                        &escape_code(&ex.code_python),
-                        if is_first { "" } else { "display:none;" },
-                    ),
+                    "$$INSTALL_DISPLAY$$",
+                    if is_first { "" } else { "display:none;" },
                 )
         })
         .collect::<Vec<_>>()
@@ -618,30 +597,22 @@ fn generate_index_html(
     .unwrap_or_default();
 
     // Generate installation instructions JSON
-    let installation_json = generate_installation_json(
-        &latest_version.installation,
-        latest_version_str,
-        hostname,
-        true,
-    );
+    let installation_json =
+        generate_installation_json(&latest_version.installation, latest_version_str, hostname);
 
     Ok(index_html_template
         .replace("$$INDEX_SECTION_EXAMPLES$$", &examples_html)
-        .replace(
-            "<!-- EXAMPLE_BLOCKS_SCRIPT -->",
-            &example_block::script_html(&ex_json, &installation_json),
-        )
+        .replace("$$JAVASCRIPT_EXAMPLES$$", &ex_json)
+        .replace("$$JAVASCRIPT_INSTALLATION$$", &installation_json)
         .replace("$$LATEST_VERSION$$", latest_version_str)
         .replace("$$LATEST_DATE$$", latest_version_date))
 }
 
-/// Generate JavaScript-compatible installation instructions. With `routes` false the languages
-/// carry no install routes: a page whose product has no package yet shows the tabs and no lines.
-pub(crate) fn generate_installation_json(
+/// Generate JavaScript-compatible installation instructions
+fn generate_installation_json(
     installation: &crate::api::Installation,
     version: &str,
     hostname: &str,
-    routes: bool,
 ) -> String {
     use crate::api::InstallationStep;
 
@@ -770,7 +741,6 @@ pub(crate) fn generate_installation_json(
         let install = lang_config
             .install
             .iter()
-            .filter(|_| routes)
             .map(|v| RouteJson {
                 id: v.id.clone(),
                 label: v.label.clone(),
@@ -814,7 +784,7 @@ fn escape_code(s: &str) -> String {
 /// Uses CDN-hosted Prism with autoloader for automatic language loading.
 /// Should be included at the end of the body for code highlighting.
 pub fn get_prism_script() -> String {
-    format!(r#"<script src="{UI_PATH}/prism/prism.min.js" defer></script>"#)
+    format!(r#"<script src="{HTML_ROOT}/prism/prism.min.js" defer></script>"#)
 }
 
 /// CSS + JS that turns every `<h1>` … `<h4>` with an inner
@@ -977,7 +947,7 @@ document.addEventListener('DOMContentLoaded', function () {
 /// deploy root by main.rs) so CSS edits don't need a docgen re-run.
 pub fn get_landing_head_tags(inline_css: bool) -> String {
     // Search assets live under the docs sub-path, same rule as the docs head.
-    let base_url: &str = UI_PATH;
+    let base_url: &str = if inline_css { HTML_ROOT } else { UI_PATH };
 
     let css_tag = if inline_css {
         let flora_css =
@@ -1005,8 +975,10 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
       <meta name='keywords' content='gui, rust, user interface'>
 
       {theme_boot}
-      <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
-         type='font/ttf' crossorigin='anonymous'>
+      <link rel='preload' as='font' href='{base_url}/fonts/EBGaramond-Variable.woff2' \
+         type='font/woff2' crossorigin='anonymous'>
+      <link rel='preload' as='font' href='{base_url}/fonts/GrenzeGotisch-Variable.woff2' \
+         type='font/woff2' crossorigin='anonymous'>
       <link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>
       <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>
       <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
@@ -1065,12 +1037,7 @@ pub fn get_search_init(kind: PageKind<'_>) -> String {
             // found nothing wherever the CLI was absent, and pairing it with
             // the api index meant it found the wrong corpus. The guide text
             // is in the generator, so it indexes itself.
-            // The pages of the site map ride along, so a reader finds the
-            // product pages from here too.
-            format!(
-                "[{{ type: 'api-index', url: '{UI_PATH}/guide/search.json' }}, \
-                 {{ type: 'api-index', url: '/site.search.json' }}]"
-            ),
+            format!("{{ type: 'api-index', url: '{UI_PATH}/guide/search.json' }}"),
             "Search guide",
         ),
         // Individual guide page: search the API index and open new tabs so a
@@ -1125,7 +1092,31 @@ document.addEventListener('DOMContentLoaded', function () {{
     )
 }
 
-// ====================================================================// Azlin docs shell (2026-07-04 CSS rearchitecture)
+pub fn get_sidebar() -> String {
+    // A RAW string on purpose: rustfmt (`format_strings = true`) rewraps an
+    // ordinary multi-line literal with `\` continuations that swallow the
+    // following line, and did — the `<li>`s were being joined onto each other.
+    // Raw strings are never reformatted, and nothing here is interpolated.
+    String::from(
+        r"
+        <nav>
+        <ul class='nav-grid'>
+          <li><a href='https://azul.rs/ui'>overview</a></li>
+          <li><a href='https://azul.rs/ui/releases'>releases</a></li>
+          <li><a href='https://github.com/fschutt/azul'>code</a></li>
+          <li><a href='https://azul.rs/ui/guide'>guide</a></li>
+          <li><a href='https://azul.rs/ui/api'>api</a></li>
+          <li><a href='https://azul.rs/ui/reftest'>reftests</a></li>
+          <li><a href='https://azul.rs/ui/blog'>blog</a></li>
+          <li><a href='https://azul.rs/ui/donate'>donate</a></li>
+        </ul>
+      </nav>
+    ",
+    )
+}
+
+// ===========================================================================
+// Azlin docs shell (2026-07-04 CSS rearchitecture)
 //
 // ONE shell for every docs page: floating nav strip + airy opener +
 // footer, styled by flora.css (tokens/nav/buttons) + azul-docs.css (docs
@@ -1133,7 +1124,8 @@ document.addEventListener('DOMContentLoaded', function () {{
 // passed as `page_css`); ad-hoc inline <style> blocks in Rust strings are
 // forbidden - that patchwork is what produced the unreadable-blue-links /
 // two-designs situation this replaces.
-// ====================================================================
+// ===========================================================================
+
 /// Everything `azlin_page` needs to assemble a full docs page.
 pub struct AzlinPage {
     /// `<title>` content (" - Azul GUI framework" is NOT appended).
@@ -1183,11 +1175,12 @@ pub fn azlin_theme_toggle() -> &'static str {
         </button>"##
 }
 
-/// Head tags for docs pages: fonts (Calmet, Red Hat Mono), favicon, prism theme, search css, flora.css +
+/// Head tags for docs pages: fonts (Grenze Gotisch / EB Garamond / Fira Sans
+/// + Red Hat Mono), favicon, prism theme, search css, flora.css +
 ///   azul-docs.css (linked in debug, inlined in prod - same rule as the /ui
 ///   landing).
 pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
-    let base_url: &str = UI_PATH;
+    let base_url: &str = if inline_css { HTML_ROOT } else { UI_PATH };
 
     let mut css_tag = if inline_css {
         let flora_css =
@@ -1217,8 +1210,10 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
       <meta name='keywords' content='gui, rust, user interface'>
 
       {theme_boot}
-      <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
-         type='font/ttf' crossorigin='anonymous'>
+      <link rel='preload' as='font' href='{base_url}/fonts/EBGaramond-Variable.woff2' \
+         type='font/woff2' crossorigin='anonymous'>
+      <link rel='preload' as='font' href='{base_url}/fonts/GrenzeGotisch-Variable.woff2' \
+         type='font/woff2' crossorigin='anonymous'>
       <link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>
       <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>
       <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
@@ -1227,7 +1222,6 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
       {anchor_link}
       <!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
       <script defer src='{base_url}/azul-review.js'></script>
-      <script defer src='{base_url}/docs-justify.js'></script>
     ",
         base_url = base_url,
         css_tag = css_tag,
@@ -1236,38 +1230,108 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
     )
 }
 
-/// The navigation of every page: the strip with its tabs and flyovers, the beta banner, and the
-/// drawer the logo orb opens on a phone. All of it is drawn from the site map
-/// (`doc/site_map.toml`), so the pages of the site are listed in one place.
-///
-/// `active` is the id of the page being built, as the site map names it (`"guide"`,
-/// `"workspace"`, ...). The tab of its product is lit and the page is marked in the flyover.
+/// The floating nav strip + mobile menu, identical to the /ui landing's
+/// (single source of truth for docs pages; the landing templates keep their
+/// static copies - keep the link list in sync with index.template.html and
+/// azlin-index.template.html).
+/// The corner assembly on the selected tab: the flare, the cove, the run-out
+/// and the foot, on each side. Order matters - the cove's outer antialias has
+/// to land over the flare, not under it. See `.fl-tab-flare` in flora.css.
+pub const AZLIN_TAB_SHOULDERS: &str =
+    "<span class=\"fl-tab-flare fl-tab-flare-l\" aria-hidden=\"true\"></span><span \
+     class=\"fl-tab-flare fl-tab-flare-r\" aria-hidden=\"true\"></span><span class=\"fl-tab-cove \
+     fl-tab-cove-l\" aria-hidden=\"true\"></span><span class=\"fl-tab-cove fl-tab-cove-r\" \
+     aria-hidden=\"true\"></span><span class=\"fl-tab-runout fl-tab-runout-l\" \
+     aria-hidden=\"true\"></span><span class=\"fl-tab-runout fl-tab-runout-r\" \
+     aria-hidden=\"true\"></span><span class=\"fl-tab-foot\" aria-hidden=\"true\"></span>";
+
+/// The docs strip: everything under /ui.
 pub fn azlin_nav(active: &str) -> String {
-    let map = apps::site_map();
-    let tabs = site_nav::tabs_html(&map, active);
-    let banner = site_nav::banner_html(&map, active);
-    // The popover that the button of the banner opens. The banner brings the script and the styles.
-    let notify_popover = notify::banner_popover(&banner);
-    let drawer = site_nav::drawer_html(&map, active);
+    // `home` leads the strip and is never the active tab: from inside /ui
+    // there was no way back to the front page at all, and "overview" reads
+    // as the top of the DOCS, which is where the reader already is.
+    // `code` points off-site, so it sits last: between them the strip reads
+    // left to right as a path through the site, with the one exit at the end.
+    const LINKS: [(&str, &str); 9] = [
+        ("home", "https://azul.rs/"),
+        ("overview", "https://azul.rs/ui"),
+        ("releases", "https://azul.rs/ui/releases"),
+        ("guide", "https://azul.rs/ui/guide"),
+        ("api", "https://azul.rs/ui/api"),
+        ("reftests", "https://azul.rs/ui/reftest"),
+        ("blog", "https://azul.rs/ui/blog"),
+        ("donate", "https://azul.rs/ui/donate"),
+        ("code", "https://github.com/fschutt/azul"),
+    ];
+    render_nav(&LINKS, active)
+}
+
+/// The product strip: the marketing pages at the domain root.
+///
+/// There is no separate home page - the workspace IS the front page, so its
+/// tab points at `/`. The three root templates used to carry a hand-written
+/// copy of this each, which is how `/os` ended up still saying "/OS" after
+/// the labels were rewritten. One list, one renderer, no drift.
+pub fn azlin_root_nav(active: &str) -> String {
+    const LINKS: [(&str, &str); 3] = [
+        ("workspace", "/"),
+        ("ui toolkit", "/ui/"),
+        ("operating system", "/os"),
+    ];
+    render_nav(&LINKS, active)
+}
+
+/// Renders a nav strip and its drop panel from ONE ordered list, so a label
+/// or an order can never differ between the two.
+fn render_nav(links: &[(&str, &str)], active: &str) -> String {
+    let nav_links = links
+        .iter()
+        .map(|(name, href)| {
+            // The selected tab carries the shoulder elements: the cove
+            // fillets that flare it out to meet the strip's rule. They are
+            // decorative geometry, hence aria-hidden.
+            if *name == active {
+                format!(
+                    "<a href=\"{href}\" role=\"menuitem\" class=\"active\">{shoulders}{name}</a>",
+                    shoulders = AZLIN_TAB_SHOULDERS
+                )
+            } else {
+                format!("<a href=\"{href}\" role=\"menuitem\">{name}</a>")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n          ");
+    let panel = links
+        .iter()
+        .map(|(name, href)| {
+            let class = if *name == active {
+                " class=\"active\""
+            } else {
+                ""
+            };
+            format!("<a href=\"{href}\"{class}>{name}</a>")
+        })
+        .collect::<Vec<_>>()
+        .join("\n    ");
     let theme_toggle = azlin_theme_toggle();
-    // On the pages of a product the glass disc of the orb takes its color.
-    let orb = azlin_orb(map.product_of(active).map(|p| p.accent.as_str()));
+    let orb = azlin_orb();
     format!(
         r##"<a href="#main-content" class="skip-to-content">Skip to main content</a>
-  <nav class="navbar" aria-label="Main navigation">
+  <nav class="navbar" role="navigation" aria-label="Main navigation">
     <div class="container">
-      {tabs}
+      <div class="nav-links" role="menu">
+        {nav_links}
+      </div>
       <div class="nav-right">
         {theme_toggle}
         {orb}
       </div>
     </div>
   </nav>
-  {banner}
-  {notify_popover}
   <div class="nav-overlay" aria-hidden="true" onclick="document.body.classList.remove('nav-open')"></div>
-  {drawer}
-  <script src="/site-nav.js" defer></script>"##
+  <aside class="mobile-menu" id="site-nav-panel" aria-label="Site navigation">
+    {panel}
+  </aside>"##
     )
 }
 
@@ -1286,23 +1350,15 @@ pub fn azlin_nav(active: &str) -> String {
 /// the light bouncing back off the far wall, a metal collar, the domed mark,
 /// its gloss, and the reflection the well throws onto the mark's lower rim.
 /// Each is its own element so the widget port can map one to one.
-///
-/// The mark is the logo as an inline SVG ([`orb::orb_mark`]), one copy for each orb with its own
-/// ids. `accent` is the accent of the product of the page. Only the glass disc of the mark has
-/// the color of the product. The well, the collar and the gold edge of the mark are the same on
-/// every page.
-pub fn azlin_orb(accent: Option<&str>) -> String {
-    let home = orb::orb_mark(accent, "orb-h-");
-    let menu = orb::orb_mark(accent, "orb-m-");
-    format!(
-        r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
+pub fn azlin_orb() -> &'static str {
+    r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
           <span class="fl-orb-well" aria-hidden="true">
             <span class="fl-orb-well-shadow"></span>
             <span class="fl-orb-well-bounce"></span>
           </span>
           <span class="fl-orb-collar" aria-hidden="true"></span>
           <span class="fl-orb-stone">
-            {home}
+            <img src="/logo.svg" alt="Azul" class="nav-brand-logo">
             <span class="fl-orb-gloss" aria-hidden="true"></span>
             <span class="fl-orb-edge" aria-hidden="true"></span>
           </span>
@@ -1315,12 +1371,11 @@ pub fn azlin_orb(accent: Option<&str>) -> String {
           </span>
           <span class="fl-orb-collar" aria-hidden="true"></span>
           <span class="fl-orb-stone">
-            {menu}
+            <img src="/logo.svg" alt="Azul" class="nav-brand-logo">
             <span class="fl-orb-gloss" aria-hidden="true"></span>
             <span class="fl-orb-edge" aria-hidden="true"></span>
           </span>
         </button>"##
-    )
 }
 
 /// THE footer. Every page on the site gets this one - docs pages call it
@@ -1397,10 +1452,6 @@ pub fn azlin_page(page: &AzlinPage, inline_css: bool) -> String {
 pub fn write_page_clean_url(dir: &std::path::Path, name: &str, html: &str) -> anyhow::Result<()> {
     use std::fs;
     fs::create_dir_all(dir)?;
-    // a name such as `storage/docs` has a folder of its own
-    if let Some(parent) = dir.join(name).parent() {
-        fs::create_dir_all(parent)?;
-    }
     fs::write(dir.join(format!("{name}.html")), html)?;
     let clean_dir = dir.join(name);
     fs::create_dir_all(&clean_dir)?;
@@ -1439,32 +1490,23 @@ mod stylesheet_contract {
         // tokens + the two dark blocks
         "--fl-pg:",
         "--fl-acc:",
-        "--fl-rule-metal-bg:",
+        "--fl-metal-turn:",
         "--fl-text:",
         ":root[data-theme=\"dark\"]",
         "prefers-color-scheme: dark",
         // chrome
         ".navbar {",
         ".navbar::after",
+        ".nav-links a {",
+        ".nav-links a.active {",
         ".fl-orb {",
         ".fl-orb-well",
         ".fl-lamp {",
-        // the tabs, the flyover, the drawer, the beta banner and the feature blocks
-        ".fl-tab.btn {",
-        ".fl-fly {",
-        ".fl-fly-in {",
-        ".fl-m-head",
-        ".fl-beta {",
-        ".fl-beta-x {",
-        ".pf-list {",
-        ".shots {",
-        ".docs-card-grid {",
-        ".docs-card {",
-        ".app-actions {",
-        // the colours of the products
-        "THE SITE ACCENTS",
-        ":root[data-accent=\"green\"]",
-        "--site-accent-violet-band:",
+        // the tab corner assembly
+        ".fl-tab-flare",
+        ".fl-tab-cove",
+        ".fl-tab-runout",
+        ".fl-tab-foot",
         // buttons - the section that keeps disappearing
         ".btn {",
         ".btn-primary {",
@@ -1491,6 +1533,7 @@ mod stylesheet_contract {
         ".docs-copy-btn {",
         "STONE RIG",
         "FLORA DESIGN - MOTION",
+        "@keyframes fl-sheen",
         "prefers-reduced-motion",
         // The language picker (moved here from ui-landing.css by the shared-picker commit a4e1553545).
         ".lang-grid button.active,",
@@ -1501,6 +1544,8 @@ mod stylesheet_contract {
         ".docs-hero",
         ".docs-content p,",
         ".docs-content pre",
+        ".docs-card {",
+        ".docs-card {",
         ".docs-list-item {",
         ".docs-layout",
     ];
@@ -1520,7 +1565,7 @@ mod stylesheet_contract {
 
     const LANDING_REQUIRED: &[&str] = &[
         ".ui-hero {",
-        // The GUI builder, the last section of the page (index.template.html #azbuilder).
+        // AzBuilder, front and center under the hero (index.template.html #azbuilder).
         ".ui-builder {",
         ".ui-builder-grid {",
         ".feature-section {",
@@ -1573,8 +1618,12 @@ mod stylesheet_contract {
                 include_str!("../../templates/azlin-index.template.html"),
             ),
             (
-                "product.template.html",
-                include_str!("../../templates/product.template.html"),
+                "azlin-os.html",
+                include_str!("../../templates/azlin-os.html"),
+            ),
+            (
+                "azlin-ws.html",
+                include_str!("../../templates/azlin-ws.html"),
             ),
             (
                 "report_template.html",
@@ -1585,7 +1634,7 @@ mod stylesheet_contract {
             assert!(
                 !html.contains("<nav class=\"navbar\""),
                 "{name} carries its own nav strip - use <!-- NAV --> and let                  \
-                 docgen::azlin_nav render it"
+                 docgen::azlin_nav / azlin_root_nav render it"
             );
             assert!(
                 !html.contains("class=\"docs-footer\""),
@@ -1668,9 +1717,7 @@ mod shipped_tier_tests {
             "docgen::SHIPPED_LANGUAGES (what the site shows) != SHIPPED_LANGS in \
              scripts/e2e_language_matrix.sh (what CI gates). Change both, or neither."
         );
-        let bstart = script
-            .find("BETA_LANGS=(")
-            .expect("BETA_LANGS=( in the script");
+        let bstart = script.find("BETA_LANGS=(").expect("BETA_LANGS=( in the script");
         let bend = script[bstart..].find(')').expect("closing paren") + bstart;
         let beta: Vec<&str> = script[bstart + "BETA_LANGS=(".len()..bend]
             .split_whitespace()
@@ -1683,12 +1730,3 @@ mod shipped_tier_tests {
         }
     }
 }
-
-/// The navigation is on a page once. The footer does not repeat it.
-#[cfg(test)]
-#[path = "nav_once_test.rs"]
-mod nav_once_test;
-
-#[cfg(test)]
-#[path = "site_style_test.rs"]
-mod site_style_test;

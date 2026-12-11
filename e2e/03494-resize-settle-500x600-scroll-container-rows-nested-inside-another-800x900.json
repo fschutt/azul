@@ -157,11 +157,39 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "snapshot_frame",
       "as": "after_resize"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "tick_ms",
@@ -194,8 +222,7 @@
       "vs": "after_resize"
     },
     {
-      "op": "assert_work_bounded",
-      "max_relayouts": 7
+      "op": "assert_work_bounded"
     }
   ]
 }

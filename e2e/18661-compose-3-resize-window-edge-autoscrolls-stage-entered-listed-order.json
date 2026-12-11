@@ -1,0 +1,132 @@
+{
+  "_source_hash": "908e0f9ac3488f84",
+  "_source": "[compose/3] in one timeline, resize the window, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_resize_thumb_drag_autoscroll_scroll_container_908e0f9a",
+  "description": "In one timeline, resize the window, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert each stage is entered in order and everything reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"list\">",
+        "<div id=\"content\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 150px; overflow: scroll; background: #eeeeee; }",
+        "#content { width: 150px; height: 1000px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 195,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 40
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 195,
+      "y": 400
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 195,
+      "y": 400,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "drag_active",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ]
+}

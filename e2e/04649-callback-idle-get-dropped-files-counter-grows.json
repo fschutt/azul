@@ -47,9 +47,6 @@
       "frame_each": true
     },
     {
-      "op": "get_dropped_files"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "len": 0

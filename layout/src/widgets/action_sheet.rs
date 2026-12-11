@@ -485,12 +485,12 @@ fn build(sheet: ActionSheet) -> Dom {
     let handle = styled(
         Dom::create_div().with_child(styled(
             Dom::create_div(),
-            &format!("width: 62px; height: 6px; border-radius: 3px; background: {}; opacity: 0.4;", surface.ink()),
+            &format!("width: 38px; height: 4px; border-radius: 2px; background: {}; opacity: 0.4;", surface.ink()),
         )),
         "display: flex; align-items: center; justify-content: center; flex-shrink: 0; height: 24px; width: 100%; cursor: pointer;",
     )
     .with_ids_and_classes(classes(&[SHEET_HANDLE_CLASS]))
-    .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-sheet-close"), AccessibilityRole::PushButton))
+    .with_accessibility_info(AccessibilityInfo::named("Close", AccessibilityRole::PushButton))
     .with_callbacks(
         alloc::vec![cb(EventFilter::Hover(HoverEventFilter::Click), dismiss(&on_event), on_part_click)].into(),
     );
@@ -499,18 +499,18 @@ fn build(sheet: ActionSheet) -> Dom {
     if !title.as_str().is_empty() {
         let mut lines: Vec<Dom> = alloc::vec![styled(
             widget_p_with_text(title.clone()),
-            "margin: 0px; font-size: 20px; font-weight: 700; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;"
+            "margin: 0px; font-size: 15px; font-weight: 700; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;"
         )];
         if !subtitle.as_str().is_empty() {
             lines.push(styled(
                 widget_p_with_text(subtitle),
-                "margin: 0px; font-size: 18px; opacity: 0.7; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;",
+                "margin: 0px; font-size: 12px; opacity: 0.7; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;",
             ));
         }
         kids.push(
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(lines)),
-                "display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; padding: 4px 24px 10px 24px; \
+                "display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; padding: 4px 16px 10px 16px; \
                  border-bottom: 1px solid rgba(127, 127, 127, 0.28);",
             )
             .with_ids_and_classes(classes(&[SHEET_HEADER_CLASS])),
@@ -523,18 +523,18 @@ fn build(sheet: ActionSheet) -> Dom {
         if !item.icon.as_str().is_empty() {
             row_kids.push(styled(
                 Dom::create_icon(item.icon.clone()),
-                "font-size: 28px; width: 30px; flex-shrink: 0; text-align: center;",
+                "font-size: 22px; width: 24px; flex-shrink: 0; text-align: center;",
             ));
         }
         row_kids.push(styled(
             widget_p_with_text(item.label.clone()),
-            "flex-grow: 1; min-width: 0px; margin: 0px; font-size: 20px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;",
+            "flex-grow: 1; min-width: 0px; margin: 0px; font-size: 15px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;",
         ));
         let mut row = styled(
             Dom::create_div().with_children(DomVec::from_vec(row_kids)),
             &format!(
-                "display: flex; flex-direction: row; align-items: center; gap: 24px; flex-shrink: 0; \
-                 box-sizing: border-box; min-height: {ITEM_HEIGHT}px; padding: 0px 24px; cursor: pointer; {color} {} \
+                "display: flex; flex-direction: row; align-items: center; gap: 16px; flex-shrink: 0; \
+                 box-sizing: border-box; min-height: {ITEM_HEIGHT}px; padding: 0px 16px; cursor: pointer; {color} {} \
                  :active {{ background: rgba(127, 127, 127, 0.20); }} \
                  :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
                 if disabled { "opacity: 0.45;" } else { "" }
@@ -593,7 +593,7 @@ fn build(sheet: ActionSheet) -> Dom {
     )
     .with_ids_and_classes(classes(&[SHEET_PANEL_CLASS]))
     .with_accessibility_info(AccessibilityInfo::named(
-        if title.as_str().is_empty() { AzString::tr("azul-sheet-actions") } else { title },
+        if title.as_str().is_empty() { "Actions" } else { title.as_str() },
         AccessibilityRole::Dialog,
     ));
 

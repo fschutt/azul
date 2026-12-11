@@ -10,9 +10,7 @@
 
 use std::fmt;
 
-use azul_crypto::hash::sha256_parts;
-use azul_crypto::policy::Policy;
-use azul_crypto::{registry, SuiteId};
+use sha2::{Digest, Sha256};
 
 /// The longest key name or origin in bytes (C2SP `tlog-cosignature`: "at most 255 bytes long"; the brief's
 /// 64 and 128 are drift row X-DELTA-W1S45C-9).
@@ -130,63 +128,26 @@ impl fmt::Display for Origin {
 }
 
 /// The signature types of this crate, as the byte of the key hash names them (C2SP `signed-note`, signature
-/// types). The log signs with [`SigKind::Ed25519`] or [`SigKind::StrongLog`]. A witness cosigns with
-/// [`SigKind::Cosignature`] or [`SigKind::StrongCosignature`].
-///
-/// The types `0x01` and `0x04` stay readable and writable. A log and witnesses that exist today keep
-/// working.
-///
-/// The two strong types are new. They carry a signature set of `azul-crypto`. Suite 3 signs with Ed25519
-/// and ML-DSA-87 together, and both must verify. C2SP has no byte for them. They use the byte `0xFF`, which
-/// `signed-note` reserves for "signature types without an identifier byte assigned". A longer identifier
-/// "unlikely to collide" follows the byte: `azlin.io/signed-note/suite-<n>/log` or
-/// `azlin.io/signed-note/suite-<n>/cosignature`, then a zero byte.
-///
-/// The suite number is in the identifier, so a key of one suite is never a key of another. The sizes of the
-/// key and of the signature come from the suite and from no constant of this crate.
-///
-/// The post-quantum type `0x06` of the current C2SP texts is not built. It is ML-DSA-44 alone, one weaker
-/// component (drift row X-DELTA-W1S45C-10).
+/// types): the log signs with [`SigKind::Ed25519`], a witness cosigns with [`SigKind::Cosignature`]. The
+/// post-quantum type `0x06` of the current C2SP texts is not built (drift row X-DELTA-W1S45C-10).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum SigKind {
     /// Type `0x01`: an Ed25519 signature over the note text (the log's own signature).
     Ed25519,
     /// Type `0x04`: a timestamped Ed25519 checkpoint cosignature (`tlog-cosignature`, "cosignature/v1").
     Cosignature,
-    /// Type `0xFF` and the identifier of the suite: a signature set under the suite over the note text (the
-    /// log's own signature).
-    StrongLog(SuiteId),
-    /// Type `0xFF` and the identifier of the suite: a timestamped cosignature of the same message as
-    /// type `0x04`, signed with a signature set under the suite.
-    StrongCosignature(SuiteId),
 }
 
-/// The text before the suite number in the identifier of a strong type.
-const STRONG_PREFIX: &str = "azlin.io/signed-note/suite-";
-
-/// The end of the identifier of the log's strong type, after the suite number.
-const STRONG_LOG_TAIL: &str = "/log";
-
-/// The end of the identifier of the witnesses' strong type, after the suite number.
-const STRONG_COSIGNATURE_TAIL: &str = "/cosignature";
-
-/// The type byte of the types without a byte of their own (C2SP `signed-note`: "reserved for signature
-/// types without an identifier byte assigned").
-const TYPE_BYTE_IDENTIFIED: u8 = 0xFF;
-
 impl SigKind {
-    /// The signature type byte of the key hash. The strong types give `0xFF` and are told apart by their
-    /// identifier ([`SigKind::key_material`]).
+    /// The signature type byte of the key hash.
     pub const fn type_byte(self) -> u8 {
         match self {
             SigKind::Ed25519 => 0x01,
             SigKind::Cosignature => 0x04,
-            SigKind::StrongLog(_) | SigKind::StrongCosignature(_) => TYPE_BYTE_IDENTIFIED,
         }
     }
 
-    /// The classic kind a type byte names; `None` for any other byte. The byte `0xFF` names no kind alone:
-    /// read it with [`SigKind::from_key_material`].
+    /// The kind a type byte names; `None` for any other type.
     pub const fn from_type_byte(byte: u8) -> Option<SigKind> {
         match byte {
             0x01 => Some(SigKind::Ed25519),
@@ -194,107 +155,22 @@ impl SigKind {
             _ => None,
         }
     }
-
-    /// Whether this is a type that signs the log's checkpoints.
-    pub const fn is_log(self) -> bool {
-        matches!(self, SigKind::Ed25519 | SigKind::StrongLog(_))
-    }
-
-    /// Whether this is a type of a witness's cosignature.
-    pub const fn is_cosignature(self) -> bool {
-        matches!(self, SigKind::Cosignature | SigKind::StrongCosignature(_))
-    }
-
-    /// The suite of a strong type; `None` for the classic types.
-    pub const fn suite(self) -> Option<SuiteId> {
-        match self {
-            SigKind::StrongLog(suite) | SigKind::StrongCosignature(suite) => Some(suite),
-            SigKind::Ed25519 | SigKind::Cosignature => None,
-        }
-    }
-
-    /// The bytes that stand before the public key in the key hash and in the verifier key: the type byte, and
-    /// for a strong type its identifier and a zero byte.
-    pub fn prefix(self) -> Vec<u8> {
-        let mut out = vec![self.type_byte()];
-        let (suite, tail) = match self {
-            SigKind::StrongLog(suite) => (suite, STRONG_LOG_TAIL),
-            SigKind::StrongCosignature(suite) => (suite, STRONG_COSIGNATURE_TAIL),
-            SigKind::Ed25519 | SigKind::Cosignature => return out,
-        };
-        out.extend_from_slice(STRONG_PREFIX.as_bytes());
-        out.extend_from_slice(suite.0.to_string().as_bytes());
-        out.extend_from_slice(tail.as_bytes());
-        out.push(0);
-        out
-    }
-
-    /// The key material of a verifier key: [`SigKind::prefix`] and the public key.
-    pub fn key_material(self, public: &[u8]) -> Vec<u8> {
-        let mut out = self.prefix();
-        out.extend_from_slice(public);
-        out
-    }
-
-    /// Splits key material into its kind and its public key. `None` for a type this crate does not know, an
-    /// identifier that is not the canonical one of a strong type (a leading zero, a plus sign, another tail)
-    /// and a missing zero byte.
-    pub fn from_key_material(material: &[u8]) -> Option<(SigKind, &[u8])> {
-        let (&byte, rest) = material.split_first()?;
-        if byte != TYPE_BYTE_IDENTIFIED {
-            return SigKind::from_type_byte(byte).map(|kind| (kind, rest));
-        }
-        let end = rest.iter().position(|b| *b == 0)?;
-        let (identifier, public) = rest.split_at_checked(end)?;
-        let (_, public) = public.split_first()?;
-        let identifier = std::str::from_utf8(identifier).ok()?;
-        let tail = identifier.strip_prefix(STRONG_PREFIX)?;
-        let (number, tail) = tail.split_once('/')?;
-        let suite = SuiteId(number.parse::<u16>().ok()?);
-        let kind = match tail {
-            "log" => SigKind::StrongLog(suite),
-            "cosignature" => SigKind::StrongCosignature(suite),
-            _ => return None,
-        };
-        // Only the canonical text is a name of the kind: no leading zero, no plus sign.
-        (kind.prefix().get(1..)? == rest.get(..=end)?).then_some((kind, public))
-    }
-
-    /// Whether a public key of `len` bytes is the size this type takes: 32 bytes for the classic types, and
-    /// for a strong type the size of the key bundle of its suite (`azul_crypto::sig::sig_public_len`).
-    pub fn public_len_ok(self, len: usize) -> bool {
-        match self.suite() {
-            None => len == 32,
-            Some(suite) => azul_crypto::sig::sig_public_len(suite).is_ok_and(|bytes| bytes == len),
-        }
-    }
-
-    /// Whether the suite of a strong type may sign a note: a suite that signs, that is not for roots only
-    /// (its signature set must fit a note line) and that the strongest policy of `azul-crypto` accepts. The
-    /// classic types have no suite and are always fine here.
-    pub fn suite_usable(self) -> bool {
-        match self.suite() {
-            None => true,
-            Some(suite) => {
-                let signs = registry::suite(suite).is_ok_and(|s| s.can_sign() && !s.root_only);
-                signs && Policy::strongest().accept.contains(&suite)
-            }
-        }
-    }
 }
 
 /// The 4-byte key identifier of a signature line: `SHA-256(name || 0x0A || type || public key)[..4]`
-/// (C2SP `signed-note`; for a strong type the identifier of the type stands between the type byte and the
-/// key). The hash is fixed by the specification, so it stays SHA-256: it is an identifier, not a strong hash.
-/// A verifier is configured with the key and checks the signature (T3).
+/// (C2SP `signed-note`). It is an identifier, not a strong hash: a verifier is configured with the key and
+/// checks the signature (T3).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyHash([u8; 4]);
 
 impl KeyHash {
     /// The key hash of a key `public` with the name `name` under the signature type `kind`.
-    pub fn of(name: &KeyName, kind: SigKind, public: &[u8]) -> KeyHash {
-        let prefix = kind.prefix();
-        let digest = sha256_parts(&[name.as_str().as_bytes(), &[0x0A], &prefix, public]);
+    pub fn of(name: &KeyName, kind: SigKind, public: &[u8; 32]) -> KeyHash {
+        let mut hasher = Sha256::new();
+        hasher.update(name.as_str().as_bytes());
+        hasher.update([0x0A, kind.type_byte()]);
+        hasher.update(public);
+        let digest: [u8; 32] = hasher.finalize().into();
         let [a, b, c, d, ..] = digest;
         KeyHash([a, b, c, d])
     }

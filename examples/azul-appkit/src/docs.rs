@@ -3,8 +3,7 @@
 //!
 //! The wireframe's rule: in these apps the left sidebar is the document switcher (the open
 //! documents are its "tabs", so one switches between `book1.xlsx` and `book2.xlsx` at once), and
-//! a row carries a SYNC PIE and a COLLABORATION icon only when there is news: a saved document that is not
-//! shared shows its name alone. The sync kit that would fill
+//! every row carries a SYNC PIE and a COLLABORATION icon (off / on). The sync kit that would fill
 //! them (presence, comments, merging edits; `briefs/sync_kit_todo_2026-11-28.md`) is a TODO, so
 //! this is UI only, and the honest parts of it are real:
 //!
@@ -69,30 +68,6 @@ pub enum Tone {
     Danger,
 }
 
-/// The colour of the dot on the save icon ([`DocSync::dot`]): the save state as a signal light.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SaveDot {
-    /// Saved: the device has the document as it is on screen.
-    Green,
-    /// Saving, or waiting to be saved: a write is on its way or the changes are not written yet.
-    Yellow,
-    /// The last write failed.
-    Red,
-}
-
-impl SaveDot {
-    /// The ink of the dot: the theme's success, warning and danger colours (`system:success`, `system:warning`, `system:danger`), so that a
-    /// theme and a dark mode decide the exact colour and an app names no colour of its own.
-    #[must_use]
-    pub const fn ink(self) -> &'static str {
-        match self {
-            Self::Green => "system:success",
-            Self::Yellow => "system:warning",
-            Self::Red => "system:danger",
-        }
-    }
-}
-
 impl DocSync {
     /// The state a document is in, from what the app knows: a write on its way wins, then a
     /// failed write, then changes not written yet, else saved.
@@ -118,22 +93,6 @@ impl DocSync {
             Self::Saving => 0.5,
             Self::Unsaved => 0.25,
         }
-    }
-
-    /// The dot of the save icon: green when saved, yellow while saving or waiting, red when the write failed.
-    #[must_use]
-    pub const fn dot(self) -> SaveDot {
-        match self {
-            Self::Saved => SaveDot::Green,
-            Self::Saving | Self::Unsaved => SaveDot::Yellow,
-            Self::Failed => SaveDot::Red,
-        }
-    }
-
-    /// Whether the state is news a row of the sidebar marks: everything but saved. A saved document has nothing to say.
-    #[must_use]
-    pub const fn is_news(self) -> bool {
-        !matches!(self, Self::Saved)
     }
 
     /// What the pie's colour says.

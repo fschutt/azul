@@ -1,0 +1,114 @@
+{
+  "_source_hash": "609c2edbf6274787",
+  "_source": "[contract/clipboard] mount a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" (one family emoji ZWJ sequence, 18 bytes, between two ASCII letters), focus_node #ed, select bytes 0..10 with set_selection {\"node_id\": \"#ed\", \"selection\": {\"start\": 0, \"end\": 10}}, wait_frame, press primary+c (key_down {\"key\": \"c\", \"modifiers\": {\"primary\": true}} then key_up), wait_frame, and assert get_clipboard_content's plain_text is exactly the selected text; then call set_clipboard_content {\"content\": \"XY\"}, move the caret to the end with move_cursor_to_document_end, call paste_from_clipboard, wait_frame, and assert get_node_text_content ends with \"XY\" and get_node_text_length grew by exactly 2",
+  "name": "clipboard_copy_paste_zwj_cluster_contenteditable_609c2edb",
+  "description": "Copy a selection ending inside a family-emoji ZWJ sequence from a contenteditable, check the clipboard text, then set the clipboard to XY, caret to the end, paste, and check the text and its length grew by 2.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">a👨‍👩‍👧b</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 60px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "set_selection",
+      "node_id": "#ed",
+      "selection": {
+        "start": 0,
+        "end": 10
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_clipboard_content"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.plain_text",
+      "equals": "a👨‍👩‍👧"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 20
+    },
+    {
+      "op": "set_clipboard_content",
+      "content": "XY"
+    },
+    {
+      "op": "move_cursor_to_document_end",
+      "target": "#ed",
+      "extend_selection": false
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "paste_from_clipboard"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_text_content",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": "a👨‍👩‍👧bXY"
+    },
+    {
+      "op": "get_node_text_length",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": 22
+    }
+  ]
+}

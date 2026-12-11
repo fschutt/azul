@@ -1,7 +1,8 @@
-//! Integration test (ignored unless the feature `speech-engine-static` is on) running the built-in speech engine (Whistle / Cactus 4.1.4) against
+//! Ignored integration test running the built-in speech engine (Whistle / Cactus 4.1.4) against
 //! `en.wav` and `de.wav` recordings (requires `scripts/fetch_whistle.sh target/speech-engine`).
 //!
-//! Run it with the engine linked: fetch with `--static`, then run with `--features speech-engine-static`
+//! Run dynamic (`dlopen`) test: `cargo test -p azul-dll --test speech_builtin_engine -- --ignored`
+//! Run static-linked test: fetch with `--static`, then run with `--features speech-engine-static`
 //! (on Linux, install `libc++-dev` and `libc++abi-dev`, and set `AZUL_CACTUS_CXX_DIR` if needed).
 
 use std::{collections::VecDeque, path::PathBuf};
@@ -154,7 +155,7 @@ fn stream(wav: &str, language: &str) -> Vec<(EventKind, String)> {
 
 /// Runs both languages sequentially in one test because the engine shares one non-thread-safe process-global model.
 #[test]
-#[cfg_attr(not(feature = "speech-engine-static"), ignore = "needs the vendor's engine linked (scripts/fetch_whistle.sh --static target/speech-engine) and two recordings, en.wav and de.wav, in target/speech-engine")]
+#[ignore = "X-EDGE-C-2: a hand-run measurement; it needs scripts/fetch_whistle.sh target/speech-engine and two recordings, en.wav and de.wav, there"]
 fn the_real_engine_turns_a_recorded_english_and_german_sentence_into_timed_words() {
     let answer = transcribe("en.wav", "en-US");
     println!("english: {answer:#?}");

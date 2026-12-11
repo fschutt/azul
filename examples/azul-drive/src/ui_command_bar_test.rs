@@ -1,37 +1,42 @@
-//! The bar's shell state without a window.
-
 use super::*;
 
-/// A fresh bar has run nothing, shows no output and keeps no history until the file is read.
+/// A search and a command of the window run no program: the line keeps its status and drops the shell's
+/// buttons while one of them is typed; a path, a shell command and an action are the shell's look.
 #[test]
-fn a_fresh_bar_runs_nothing() {
-    let bar = CommandBar::default();
-    assert!(!bar.running());
-    assert!(bar.run.is_none());
-    assert!(!bar.output_open);
-    assert!(bar.notice.is_none());
-    assert_eq!(bar.history_file, HistoryFile::Unread);
-    assert!(bar.bar.history().entries().is_empty());
+fn a_search_and_a_colon_command_are_the_windows_own_lines() {
+    assert!(windows_own("?notes"));
+    assert!(windows_own("  ?"));
+    assert!(windows_own(":options"));
+    assert!(windows_own(":"));
+    assert!(!windows_own(""));
+    assert!(!windows_own("ls -la"));
+    assert!(!windows_own("cd Documents"));
+    assert!(!windows_own("/help"));
+    assert!(!windows_own("Home/Documents"));
 }
 
-/// The box around the output's TerminalView is positioned and as tall as the pane, so the absolute view fills that box
-/// and not the window.
+/// A line that held a search goes back to its status when the search closed and nothing keeps it open; one
+/// with a command typed in it, a program's output or a notice stays open.
 #[test]
-fn the_output_view_sits_in_a_positioned_box_of_the_panes_height() {
-    let css = output_body_css();
-    assert!(css.contains("position: relative;"), "{css}");
-    assert!(css.contains(&format!("height: {OUTPUT_PX}px;")), "{css}");
-}
+fn the_line_folds_when_a_search_closed_and_nothing_keeps_it_open() {
+    let mut bar = CommandBar {
+        expanded: true,
+        input: String::from("  "),
+        ..CommandBar::default()
+    };
+    fold_if_idle(&mut bar);
+    assert!(!bar.expanded, "empty and idle: back to the status");
 
-/// A window with its own `--home` calls that folder `~` in the prompt of the output, not the user's home folder.
-#[test]
-fn the_home_drive_folder_is_what_the_prompt_calls_tilde() {
-    let drive = Some(PathBuf::from("/data/Azlin/drive-home"));
-    let user = Some(PathBuf::from("/home/runner"));
-    let home = home_of(drive, user.clone());
-    assert_eq!(home.as_deref(), Some(std::path::Path::new("/data/Azlin/drive-home")));
-    let prompt = pane::tilde_folder(std::path::Path::new("/data/Azlin/drive-home/Garden"), home.as_deref());
-    assert_eq!(prompt, "~/Garden");
-    // A bucket has no folder: the user's home folder is the fallback.
-    assert_eq!(home_of(None, user), Some(PathBuf::from("/home/runner")));
+    bar.expanded = true;
+    bar.input = String::from("ls");
+    fold_if_idle(&mut bar);
+    assert!(bar.expanded, "a command being typed keeps it open");
+
+    bar.input.clear();
+    bar.notice = Some(Notice {
+        text: Text::plain(String::from("a notice")),
+        open_terminal: false,
+    });
+    fold_if_idle(&mut bar);
+    assert!(bar.expanded, "a notice keeps it open");
 }

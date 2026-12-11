@@ -76,13 +76,13 @@ fn a_while_ago_is_typed_in_german_too() {
 #[test]
 fn the_time_fields_first_words_parse_in_english_and_german() {
     use azul_appkit::l10n::{keep, set_locale, t};
-    let _words = keep(&crate::l10n::sources());
+    keep(&crate::l10n::sources());
     for locale in ["en-US", "de-DE"] {
-        let _language = set_locale(locale);
+        set_locale(locale);
         let first = t("azdrive-restore-default-as-of");
         assert_eq!(parse_as_of(&first, NOW), Ok(NOW - 3_600), "{locale}: {first}");
     }
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// A restore refused (the time typed is no time) or failed says so on stdout for scripts, on

@@ -1,0 +1,95 @@
+{
+  "_source_hash": "bc37b5e3431a6205",
+  "_source": "[contract/extend-selection] mount a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" (one family emoji ZWJ sequence, 18 bytes, between two ASCII letters), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 10}, wait_frame, call move_cursor_to_document_start {\"target\": \"#ed\", \"extend_selection\": true}, wait_frame, then assert get_node_selection_ranges on #ed returns exactly ONE range whose start (the anchor, ranges are not sorted) has offset 10 and whose end (the focus) is where inspect_move_cursor_to_document_start (called before the move) said the caret would go, node_has_selection is true unless the caret could not move, and get_selection_state agrees with both",
+  "name": "extend_selection_to_doc_start_zwj_emoji_contenteditable_bc37b5e3",
+  "description": "Place the caret at byte 10 inside a ZWJ family emoji in a contenteditable, extend the selection to the document start, and check that the selection ranges, node_has_selection and get_selection_state all agree with the inspected target.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"ed\" contenteditable=\"true\">a👨‍👩‍👧b</div>"
+      ],
+      "css": [
+        "#ed { width: 300px; height: 60px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: white; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#ed"
+    },
+    {
+      "op": "move_cursor",
+      "node_id": "#ed",
+      "cursor": 10
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "inspect_move_cursor_to_document_start",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.offset",
+      "equals": 0
+    },
+    {
+      "op": "move_cursor_to_document_start",
+      "target": "#ed",
+      "extend_selection": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_selection_ranges",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].start.offset",
+      "equals": 10
+    },
+    {
+      "op": "assert_response",
+      "path": "result[0].end.offset",
+      "equals": 0
+    },
+    {
+      "op": "node_has_selection",
+      "target": "#ed"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state",
+      "contains": "10"
+    }
+  ]
+}

@@ -84,15 +84,15 @@ fn thumbs_column(app: &RefAny, d: &OpenDeck) -> Dom {
         .with_child(views::strip(app, d, ThumbnailStripLayout::Column, pane::THUMB_WIDTH).with_css("flex-grow: 1;"))
 }
 
-/// The thumbnails as a grid under the slide on a phone. They take the room the slide leaves, three to a row.
+/// The thumbnails as a grid under the slide (a phone's, on demand).
 fn thumbs_grid(app: &RefAny, d: &OpenDeck) -> Dom {
     Dom::create_div()
         .with_id(ids::THUMBS)
         .with_css(
-            "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
+            "display: flex; flex-direction: column; height: 150px; flex-shrink: 0; min-height: 0px; \
              border-top: 1px solid system:separator;",
         )
-        .with_child(views::strip(app, d, ThumbnailStripLayout::Grid, pane::PHONE_THUMB_WIDTH).with_css("flex-grow: 1;"))
+        .with_child(views::strip(app, d, ThumbnailStripLayout::Grid, 96.0).with_css("flex-grow: 1;"))
 }
 
 /// The outline as a column beside the slide (a desktop's).
@@ -118,16 +118,11 @@ fn main_view(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, room: pane::
             row(kids)
         }
         (View::Normal, true) => {
-            let canvas = views::canvas(app, st, d, scale, true);
+            let mut kids = vec![views::canvas(app, st, d, scale, true)];
             if st.thumbs {
-                // The slide keeps its own height at the top. The thumbnails under it take the rest.
-                let top = Dom::create_div()
-                    .with_css("display: flex; flex-direction: column; flex-shrink: 0; min-width: 0px;")
-                    .with_child(canvas);
-                column(vec![top, thumbs_grid(app, d)])
-            } else {
-                column(vec![canvas])
+                kids.push(thumbs_grid(app, d));
             }
+            column(kids)
         }
         (View::Sorter, _) => Dom::create_div()
             .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; min-height: 0px; padding: 8px;")
@@ -179,16 +174,14 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
     let scale = st.canvas_scale(room, phone);
     // the zoom buttons step from the zoom that fits now
     st.fit_percent.set(pane::percent_of(st.fit_scale(room, phone)));
-    let footer = views::status_bar(app, st, pane::percent_of(scale), phone, shell.main_width);
+    let footer = views::status_bar(app, st, pane::percent_of(scale), phone);
     // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
     let body = match st.deck() {
         Some(d) => main_view(app, st, d, scale, room, phone),
         None => empty_state(app),
     };
     // the notes pane is the frame's: beside the body, or under it on a phone
-    let frame = shell.frame(header, body, footer, ui_notes::pane(app, st), ui_sheet::sheet(st, app, phone), ids::FRAME);
-    // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar
-    azul_appkit::command_bar::attach_shortcut::<AppState>(frame, app)
+    shell.frame(header, body, footer, ui_notes::pane(app, st), ui_sheet::sheet(st, app, phone), ids::FRAME)
 }
 
 #[cfg(test)]

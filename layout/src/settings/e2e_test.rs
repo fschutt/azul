@@ -14,9 +14,6 @@ fn an_empty_environment_is_the_default() {
     assert_eq!(none.shot_dir, None);
     assert_eq!(none.synthetic_devices, None);
     assert_eq!(none.allow_http, None);
-    assert_eq!(none.data_dir, None);
-    assert_eq!(none.file_read_cap, None);
-    assert_eq!(none.file_read_limit(), DEFAULT_FILE_READ_CAP);
 }
 
 #[test]
@@ -30,9 +27,7 @@ fn every_variable_is_read_by_its_name() {
         .with("AZ_ACT_DEBUG", "1")
         .with("AZ_ANIM_DEBUG", "")
         .with("AZ_SYNTHETIC_DEVICES", "camera,screen")
-        .with("AZ_E2E_ALLOW_HTTP", "http://127.0.0.1:*")
-        .with("AZ_E2E_DATA_DIR", "/tmp/data")
-        .with("AZ_E2E_FILE_READ_CAP", "4096");
+        .with("AZ_E2E_ALLOW_HTTP", "http://127.0.0.1:*");
     assert_eq!(
         E2eSettings::from_lookup(&env),
         E2eSettings {
@@ -45,8 +40,6 @@ fn every_variable_is_read_by_its_name() {
             anim_debug: true,
             synthetic_devices: Some("camera,screen".to_string()),
             allow_http: Some("http://127.0.0.1:*".to_string()),
-            data_dir: Some(PathBuf::from("/tmp/data")),
-            file_read_cap: Some(4096),
         }
     );
 }
@@ -80,22 +73,4 @@ fn a_trace_is_on_when_its_variable_is_set_to_anything() {
     let env = MapEnv::new().with("AZ_ACT_DEBUG", "0");
     assert!(E2eSettings::from_lookup(&env).act_debug, "set to 0 is still set");
     assert!(!E2eSettings::from_lookup(&env).anim_debug);
-}
-
-#[test]
-fn an_empty_data_folder_is_no_folder() {
-    let dir = |value: &str| E2eSettings::from_lookup(&MapEnv::new().with("AZ_E2E_DATA_DIR", value)).data_dir;
-    assert_eq!(dir("/srv/app"), Some(PathBuf::from("/srv/app")));
-    assert_eq!(dir(""), None, "an empty value must not become the working directory");
-}
-
-#[test]
-fn the_file_read_limit_is_the_setting_with_zero_for_no_limit_and_a_default_for_nonsense() {
-    let limit = |value: &str| E2eSettings::from_lookup(&MapEnv::new().with("AZ_E2E_FILE_READ_CAP", value)).file_read_limit();
-    assert_eq!(limit("4096"), 4096);
-    assert_eq!(limit(" 4096 "), 4096, "the blanks around a number are not part of it");
-    assert_eq!(limit("0"), u64::MAX, "0 is the explicit no limit");
-    assert_eq!(limit(""), DEFAULT_FILE_READ_CAP);
-    assert_eq!(limit("-1"), DEFAULT_FILE_READ_CAP, "a negative cap is no cap");
-    assert_eq!(limit("big"), DEFAULT_FILE_READ_CAP);
 }

@@ -1,0 +1,60 @@
+{
+  "_source_hash": "bb10ab44661dc189",
+  "_source": "[op/smoke] drive the unmount debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "unmount_op_accepted_mounted_div_bb10ab44",
+  "description": "Drive the unmount debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".box { width: 100px; height: 50px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#box"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "panic"
+    },
+    {
+      "op": "get_dom"
+    },
+    {
+      "op": "assert_dom",
+      "min_node_count": 1
+    }
+  ]
+}

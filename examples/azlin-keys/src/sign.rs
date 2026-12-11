@@ -3,9 +3,6 @@
 //! string", section 5.5 "Envelopes carry the signer", section 5.9; build unit S15, lane
 //! W1-S15a).
 //!
-//! The curve is the compatibility helper of azul-crypto (`compat::Ed25519Pair`). This crate names
-//! no signature crate. The strong signatures of the post-quantum suite are in `strong`.
-//!
 //! THE ONE SIGNING RULE (ARCH29 9.13 decision 2, COMMON-W1R R4): the preimage of every signature
 //! is `domain || 0x00 || bytes`, built once by [`signing_input`]; [`sign`], [`verify`] and
 //! [`verify_with`] are built on it, and azlin-regbase re-exports it. A signature made under one
@@ -34,7 +31,7 @@
 
 use core::fmt;
 
-use azul_crypto::compat::{ed25519_from_seed, ed25519_verify_strict, Ed25519Pair};
+use ed25519_dalek::{Signature as DalekSignature, Signer, SigningKey, VerifyingKey};
 
 use crate::error::EntropyError;
 pub use crate::error::{DirectoryError, SignError};
@@ -134,14 +131,14 @@ pub fn signing_input(domain: &Domain, msg: &[u8]) -> Vec<u8> {
 ///
 /// Caller: S15c1 (`KeyBundle::signer`), S15b (the wrapping device signs), S14d, S16, S17.
 pub struct SignKeypair {
-    key: Ed25519Pair,
+    key: SigningKey,
 }
 
 impl SignKeypair {
     /// The key pair of this 32-byte seed (RFC 8032 section 5.1.5).
     pub fn from_seed(seed: &Secret<32>) -> SignKeypair {
         SignKeypair {
-            key: ed25519_from_seed(seed.expose()),
+            key: SigningKey::from_bytes(seed.expose()),
         }
     }
 
@@ -153,15 +150,7 @@ impl SignKeypair {
 
     /// The public key.
     pub fn verify_key(&self) -> VerifyKey {
-        VerifyKey(self.key.public())
-    }
-
-    /// The seed, as a secret of its own: the strong lane derives the keys of suite 3 from it
-    /// (the Ed25519 half of the strong signer is this very key).
-    ///
-    /// Caller: `strong::sign_of`.
-    pub(crate) fn seed(&self) -> Secret<32> {
-        Secret::from_bytes(*self.key.seed())
+        VerifyKey(self.key.verifying_key().to_bytes())
     }
 }
 
@@ -277,7 +266,8 @@ pub fn verify(
 /// Caller: `sign`, the RFC 8032 known-answer tests; azlin-seams' and S9e's signers that frame
 /// with [`signing_input`] themselves.
 pub fn sign_preimage(preimage: &[u8], key: &SignKeypair) -> Signature {
-    Signature(key.key.sign(preimage))
+    let signature: DalekSignature = key.key.sign(preimage);
+    Signature(signature.to_bytes())
 }
 
 /// Verifies a signature over an already-framed preimage: the raw layer under [`verify`], with
@@ -286,11 +276,11 @@ pub fn sign_preimage(preimage: &[u8], key: &SignKeypair) -> Signature {
 ///
 /// Caller: `verify`; azlin-seams' `Ed25519Verifier` (R4: its preimage is already framed).
 pub fn verify_preimage(preimage: &[u8], key: &VerifyKey, sig: &Signature) -> Result<(), SignError> {
-    if ed25519_verify_strict(key.as_bytes(), preimage, sig.as_bytes()) {
-        Ok(())
-    } else {
-        Err(SignError::Bad)
-    }
+    let verifying = VerifyingKey::from_bytes(key.as_bytes()).map_err(|_| SignError::Bad)?;
+    let signature = DalekSignature::from_bytes(sig.as_bytes());
+    verifying
+        .verify_strict(preimage, &signature)
+        .map_err(|_| SignError::Bad)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -321,20 +311,6 @@ pub enum VerifyAt {
 pub trait DeviceDirectory {
     /// The signing key of `device` at `at`.
     fn verify_key(&self, device: &DeviceId, at: VerifyAt) -> Result<VerifyKey, DirectoryError>;
-
-    /// The signing bundle of suite 3 of `device` at `at` (`VerifyKeys::to_bytes`, 2,624 bytes: the
-    /// Ed25519 key of [`DeviceDirectory::verify_key`] and the ML-DSA-87 key), when the device has one.
-    /// A device that has one signs with a signature set of suite 3 and with nothing else, so the
-    /// directory is where a signature is held to the strongest suite of its key. The answer is `None`
-    /// for a device with an Ed25519 key only, and that is the answer of a directory that does not know
-    /// bundles. The errors are those of `verify_key`.
-    fn strong_key(
-        &self,
-        _device: &DeviceId,
-        _at: VerifyAt,
-    ) -> Result<Option<Vec<u8>>, DirectoryError> {
-        Ok(None)
-    }
 }
 
 /// Verifies `sig` over `msg` under `domain` with the key the directory names for `device` at `at`.

@@ -4,7 +4,7 @@
 name = "azlin-sync"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin sync: space heads, compare-and-swap, append logs and the device's head guard"
@@ -13,4 +13,5 @@ publish = false
 [dependencies]
 azlin-seams = { path = "../azlin-seams" }
 azlin-chain = { path = "../azlin-chain" }
+blake3 = "1.8"
 thiserror = "2"

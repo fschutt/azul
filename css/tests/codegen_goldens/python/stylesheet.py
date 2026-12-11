@@ -8,6 +8,9 @@ def _with(value, **fields):
 
 # The whole stylesheet as a `Css` value.
 # dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
+# dropped a value these bindings cannot build: the Python bindings cannot build a CssPathSelectorVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a CssPathSelectorVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a CssPathSelectorVec of 2+ items (only create() / from_item())
 # dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
 # dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
 # dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
@@ -15,13 +18,11 @@ def _with(value, **fields):
 # dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
 # dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
 # dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
+# dropped a value these bindings cannot build: the Python bindings cannot build a CssPathSelectorVec of 2+ items (only create() / from_item())
 # dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
-# dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
-# dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
-# dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
-# dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
-# dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
-# dropped a value these bindings cannot build: CssPathSelector.Id has a String payload, which the Python bindings do not expose
-# dropped a value these bindings cannot build: CssPathSelector.Class has a String payload, which the Python bindings do not expose
+# dropped a value these bindings cannot build: the Python bindings cannot build a CssPathSelectorVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a CssPathSelectorVec of 2+ items (only create() / from_item())
+# dropped a value these bindings cannot build: the Python bindings cannot build a CssPathSelectorVec of 2+ items (only create() / from_item())
 def stylesheet():
-    return _with(Css.default(), rules=[], keyframes=[])
+    # not expressible with the Python bindings: the Python bindings cannot build a CssRuleBlockVec of 2+ items (only create() / from_item())
+    return None

@@ -2,7 +2,7 @@
   "_source_hash": "1cae39785b6184f0",
   "_source": "[compose/2] in one timeline, click into a text node to give it focus and select the whole paragraph with ctrl+a, then scroll a virtual-view list past its over-scan window, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "damage_matches_full_repaint_focus_selectall_vv_scroll_1cae3978",
-  "description": "Click into a text node to focus it, select all with ctrl+a, then scroll a virtual-view list past its over-scan window, asserting at each checkpoint that the damage-driven frame is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Click into a text node to focus it, select all with ctrl+a, then scroll a virtual-view list past its over-scan window, asserting at each checkpoint that the damage-driven frame is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -158,6 +158,5 @@
       "vs": "cp3",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

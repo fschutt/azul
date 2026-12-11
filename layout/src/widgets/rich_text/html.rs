@@ -517,7 +517,8 @@ pub fn plain_text_to_doc(text: &str, extra_quote: u8) -> RichTextDoc {
 #[must_use]
 pub fn html_to_doc(html: &str) -> RichTextDoc {
     let doms = crate::paste_html::sanitize_html(html)
-        .map_or_default(|fragment| fragment.to_doms());
+        .map(|fragment| fragment.to_doms())
+        .unwrap_or_default();
     let blocks: Vec<RichBlock> = blocks_from_doms(&doms)
         .into_iter()
         .map(|part| {

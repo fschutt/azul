@@ -2,7 +2,7 @@
   "_source_hash": "bdf077c64204f4a0",
   "_source": "[css/structural] mount a virtual-view list with 5000 virtual rows and change its display from block to none via set_node_css_override, assert every manager key still points at a live node afterwards",
   "name": "virtual_view_display_none_manager_invariants_bdf077c6",
-  "description": "Mount a virtual-view list with 5000 virtual rows, set its display from block to none via set_node_css_override, and assert every manager key still points at a live node. [known failure, E97: the engine's own cross-manager invariant (X1 scroll / X4 drag / X10 gpu_state ...) is violated by an ordinary interaction]",
+  "description": "Mount a virtual-view list with 5000 virtual rows, set its display from block to none via set_node_css_override, and assert every manager key still points at a live node.",
   "setup": {
     "window_width": 400,
     "window_height": 300,

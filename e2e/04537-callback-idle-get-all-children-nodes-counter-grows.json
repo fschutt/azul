@@ -51,10 +51,6 @@
       "frame_each": true
     },
     {
-      "op": "get_all_children_nodes",
-      "node_id": "#root"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "len": 3

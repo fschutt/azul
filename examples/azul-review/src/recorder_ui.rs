@@ -30,7 +30,7 @@ use azul::{
     video::VideoFrame,
     widgets::{Button, CameraWidget, ConsumerFrame, FrameConsumer, LevelMeter, MicrophoneWidget, ScreenCaptureWidget},
 };
-use azul_appkit::l10n::{label, phrase_dom, t, t_text, text_dom};
+use azul_appkit::l10n::{begin_layout, label, phrase_dom, t, t_text, text_dom};
 
 use crate::{
     ids,
@@ -238,6 +238,7 @@ fn text_line(text: &azul_appkit::phrase::Text, css: &str) -> Dom {
 /// The window's content. `info` is the layout's own: the window keeps the pause key while it is drawn.
 pub fn hud(host: &Host, info: &LayoutCallbackInfo) -> Dom {
     let _mode = info.get_mode();
+    begin_layout(info);
 
     // The pause key belongs to what this state draws, as a button's callback does: not declared, it is let go.
     info.add_global_hotkey_with_description(

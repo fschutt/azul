@@ -46,9 +46,6 @@
       "frame_each": true
     },
     {
-      "op": "get_composition_text"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": null

@@ -237,12 +237,7 @@ pub fn normalize_generic_type(type_str: &str) -> (String, Option<GenericTypeInfo
             // Recursively normalize both types
             let (ok_normalized, _) = normalize_generic_type(&parts[0]);
             let (err_normalized, _) = normalize_generic_type(&parts[1]);
-            // `()` has no name in the C API. The repo calls it `Void` (`ResultVoidString`), so
-            // `Result<(), E>` is `ResultVoidE`, never `Result()E`.
-            let ok_type = match ok_normalized.replace(" ", "").as_str() {
-                "()" => "Void".to_string(),
-                other => other.to_string(),
-            };
+            let ok_type = ok_normalized.replace(" ", "");
             let err_type = err_normalized.replace(" ", "");
             let normalized = format!("Result{}{}", ok_type, err_type);
             return (
@@ -525,7 +520,3 @@ pub fn canonicalize_option_type_name(element_type: &str) -> String {
         other => format!("Option{}", other),
     }
 }
-
-#[cfg(test)]
-#[path = "utils_unit_result_test.rs"]
-mod utils_unit_result_test;

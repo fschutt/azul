@@ -16,7 +16,7 @@ lab_sdk() {   # lab_sdk <out dir>: the SDK on the PATH, the packages installed, 
   LAB_DEVICE="${AZ_ANDROID_DEVICE:-pixel_6}"
   LAB_GPU="${AZ_LAB_GPU:-swiftshader_indirect}"
   yes | sdkmanager --licenses >/dev/null 2>&1 || true
-  AZ_SDK_LOG="$out/sdkmanager.log" az_sdk_install sdkmanager "emulator" "platform-tools" "build-tools;34.0.0" "platforms;android-34" "platforms;android-36" "ndk;27.0.12077973" "$LAB_IMAGE" \
+  AZ_SDK_LOG="$out/sdkmanager.log" az_sdk_install sdkmanager "emulator" "platform-tools" "build-tools;34.0.0" "platforms;android-34" "ndk;27.0.12077973" "$LAB_IMAGE" \
     || { echo "sdkmanager failed (the lines of the failed tries are above and in $out/sdkmanager.log)"; return 2; }
   export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
   emulator -version 2>&1 | head -n 3 | tee "$out/emulator-version.txt"

@@ -236,7 +236,7 @@ pub(crate) fn clear_remote(remote: &Remote) {
 }
 
 fn service(status: u16, code: &str, message: String, azlin: Option<AzlinError>) -> DriveError {
-    DriveError::service(ServiceError {
+    DriveError::Service(ServiceError {
         status,
         code: code.to_string(),
         message,

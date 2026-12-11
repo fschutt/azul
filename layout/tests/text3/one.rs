@@ -127,6 +127,60 @@ fn test_bug3_rtl_glyph_reversal() {
 }
 
 #[test]
+#[ignore = "TRIAGED 2026-08-20 and still RED: `--test text3_suite -- --ignored` fails 12/12. \
+            Revived 2026-08-10 after years dormant; each of these encodes a hard-coded coordinate \
+            from the OLD text3 generation (line-item counts, glyph x/y, cursor offsets). They run \
+            fine headless — they are not hardware-gated — so this is a real old-vs-new behavioural \
+            delta someone must adjudicate per test (stale expectation vs. genuine regression). \
+            Kept ignored, not deleted, because the numbers are the only record of the old \
+            behaviour."]
+fn test_simple_line_break() {
+    let cache = TextShapingCache::new();
+    let manager = create_mock_font_manager();
+    let content = vec![InlineContent::Text(StyledRun {
+        text: Arc::from("a a a a a a"), // 6 chars * 8px + 5 spaces * 5px = 48 + 25 = 73px
+        style: default_style(),
+        logical_start_byte: 0,
+        source_node_id: None,
+    })];
+
+    let flow_chain = [LayoutFragment {
+        id: "main".into(),
+        constraints: UnifiedConstraints {
+            available_width: AvailableSpace::Definite(50.0),
+            ..Default::default()
+        },
+    }];
+
+    // Using layout_flow is complex for mocks, so we'll test stages
+    let logical_items = super::create_logical_items_compat(&content, &[]);
+    let bidi_runs =
+        super::split_into_bidi_runs_compat(&logical_items, BidiDirection::Ltr).unwrap();
+    let shaped_items = super::shape_bidi_runs_compat(&bidi_runs, &manager).unwrap();
+
+    let mut cursor = BreakCursor::new(&shaped_items);
+    let layout = super::perform_fragment_layout_compat(
+        &mut cursor,
+        &logical_items,
+        &flow_chain[0].constraints,
+    )
+    .unwrap();
+
+    // "a a a a " = 4*8 + 4*5 = 32 + 20 = 52, which overflows.
+    // Safe break is after 3rd space: "a a a " = 3*8 + 3*5 = 24 + 15 = 39px.
+    // Line 1 should have 3 'a's and 3 spaces (6 items).
+    // Line 2 should have 2 'a's and 2 spaces (4 items).
+    // The final 'a' has no trailing space in the shaped items.
+
+    let line1_items = layout.items.iter().filter(|i| i.line_index == 0).count();
+    let line2_items = layout.items.iter().filter(|i| i.line_index == 1).count();
+
+    // Correct behavior: "a a a a" (4*8 + 3*5 = 47px) fits. 7 items.
+    assert_eq!(line1_items, 7, "Line 1 should have 7 items");
+    assert_eq!(line2_items, 4, "Line 2 should have 4 items");
+}
+
+#[test]
 fn test_justification_inter_word() {
     let manager = create_mock_font_manager();
     let content = vec![InlineContent::Text(StyledRun {

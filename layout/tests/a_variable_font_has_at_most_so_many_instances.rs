@@ -10,7 +10,6 @@
 //! registration (and again for every spelling of its family), all of them visible to every query.
 
 use azul_layout::{
-    settings::TextSettings,
     solver3::getters::select_variable_instances,
     text3::cache::FontRequest,
 };
@@ -41,7 +40,7 @@ fn chain_of_source(source: FontId) -> FontFallbackChain {
 /// The face the chain of `source` draws for `request`.
 fn face_for(cache: &FcFontCache, source: FontId, request: &FontRequest) -> FontId {
     let mut chain = chain_of_source(source);
-    select_variable_instances(&mut chain, request, cache, &TextSettings::default());
+    select_variable_instances(&mut chain, request, cache);
     first_face(&chain)
 }
 

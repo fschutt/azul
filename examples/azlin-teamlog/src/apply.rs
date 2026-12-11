@@ -19,18 +19,16 @@
 use azlin_chain::{Admitted as ChainAdmitted, ChainEntry, ChainId};
 use azlin_policy::{apply as apply_patch, next_epoch, PolicyPatch};
 use azlin_seams::{
-    AccountId, ChainSeq, DeviceId, GroupId, Hash32, KeyId, MemberId, MemberKind, RestoreEpoch,
-    Stamp,
+    AccountId, ChainSeq, DeviceId, Hash32, KeyId, MemberId, MemberKind, RestoreEpoch, Stamp,
 };
 
 use crate::devices::{Device, DeviceState, EnrolledBy};
 use crate::effects::{
-    subject_of, Effects, Notice, PersonChange, PersonNotice, RegistryDelta, RevocationReason,
-    RevocationSubject,
+    subject_of, Effects, Notice, RegistryDelta, RevocationReason, RevocationSubject,
 };
-use crate::groups::{Group, GroupFacts, MemberFacts};
+use crate::groups::Group;
 use crate::members::{Invite, Member, MemberState};
-use crate::ops::{GroupKind, Op, PolicyScope};
+use crate::ops::{Op, PolicyScope};
 use crate::roles::needs_scope;
 use crate::state::{
     Delegation, EntitlementFacts, PendingOpen, TeamState, MAX_DELEGATIONS, MAX_PENDING_ESCROW_OPENS,
@@ -198,7 +196,6 @@ impl Admitted {
 struct Out {
     registry: Vec<RegistryDelta>,
     credentials_invalidated: bool,
-    persons: Vec<PersonNotice>,
 }
 
 impl Out {
@@ -207,16 +204,6 @@ impl Out {
         Some(Out {
             registry,
             credentials_invalidated: false,
-            persons: Vec::new(),
-        })
-    }
-
-    /// A change that also tells a person's devices what happened to the person.
-    fn rows_and_person(registry: Vec<RegistryDelta>, notice: PersonNotice) -> Option<Out> {
-        Some(Out {
-            registry,
-            credentials_invalidated: false,
-            persons: vec![notice],
         })
     }
 }
@@ -270,31 +257,10 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
                 }],
                 credentials_invalidated: out.credentials_invalidated,
                 applied: true,
-                persons: out.persons,
             }
         }
         None => Effects::not_applied(),
     }
-}
-
-/// Stores the facts of a group and gives the delta of the row that holds them. `None`: the group is not
-/// in the state (nothing was changed).
-fn group_facts_out(
-    state: &mut TeamState,
-    group: &GroupId,
-    facts: GroupFacts,
-    seq: ChainSeq,
-) -> Option<Out> {
-    if !state.groups.set_facts(group, facts, seq) {
-        return None;
-    }
-    Out::rows(vec![RegistryDelta::GroupFacts {
-        group: *group,
-        kind: facts.kind,
-        state: facts.state,
-        ends: facts.ends,
-        log_seq: seq,
-    }])
 }
 
 /// The change of one op. `None`: the op does not fit the state (nothing was changed).
@@ -543,23 +509,11 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             } else {
                 state.groups.remove_member(group, member);
             }
-            Out::rows_and_person(
-                vec![RegistryDelta::GroupMember {
-                    group: *group,
-                    member: *member,
-                    present: *present,
-                }],
-                PersonNotice {
-                    op: a.op.name(),
-                    group: *group,
-                    member: *member,
-                    change: if *present {
-                        PersonChange::Added
-                    } else {
-                        PersonChange::Removed
-                    },
-                },
-            )
+            Out::rows(vec![RegistryDelta::GroupMember {
+                group: *group,
+                member: *member,
+                present: *present,
+            }])
         }
         Op::GroupMove { group, new_parent } => {
             // `group_move`: the group never becomes its own ancestor, and a top-level group never moves.
@@ -573,63 +527,6 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             state.groups.set_parent(group, Some(*new_parent), seq);
             let row = state.groups.get(group)?.clone();
             Out::rows(vec![RegistryDelta::Group(row)])
-        }
-        Op::GroupKind { group, kind } => {
-            // `group_kind`: only a project keeps an end.
-            let mut facts = state.groups.facts_of(group);
-            facts.kind = *kind;
-            if *kind != GroupKind::Project {
-                facts.ends = None;
-            }
-            group_facts_out(state, group, facts, seq)
-        }
-        Op::GroupRename { group } => {
-            // `group_rename`: the new name is the entry's `sealed` field.
-            if !state.groups.set_name(group, a.sealed.clone(), seq) {
-                return None;
-            }
-            let row = state.groups.get(group)?.clone();
-            Out::rows(vec![RegistryDelta::Group(row)])
-        }
-        Op::GroupState {
-            group,
-            state: to,
-            ends,
-        } => {
-            // `group_state`: archives or restores, and sets the end of a project.
-            let mut facts = state.groups.facts_of(group);
-            facts.state = *to;
-            facts.ends = *ends;
-            group_facts_out(state, group, facts, seq)
-        }
-        Op::GroupRole {
-            group,
-            member,
-            role,
-            ends,
-        } => {
-            // `group_role`: the role and the end of a direct membership.
-            let facts = MemberFacts {
-                role: *role,
-                ends: *ends,
-            };
-            if !state.groups.set_member_facts(group, member, facts) {
-                return None;
-            }
-            Out::rows_and_person(
-                vec![RegistryDelta::GroupRole {
-                    group: *group,
-                    member: *member,
-                    role: *role,
-                    ends: *ends,
-                }],
-                PersonNotice {
-                    op: a.op.name(),
-                    group: *group,
-                    member: *member,
-                    change: PersonChange::RoleChanged(*role),
-                },
-            )
         }
         Op::PolicySet { scope, patch } => policy_set(state, scope, patch),
         Op::EscrowSet {
@@ -668,7 +565,6 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                     epoch,
                 }],
                 credentials_invalidated: moved,
-                persons: Vec::new(),
             })
         }
         Op::EscrowOpen { member, reason } => {
@@ -818,7 +714,6 @@ fn policy_set(state: &mut TeamState, scope: &PolicyScope, patch: &PolicyPatch) -
                     epoch,
                 }],
                 credentials_invalidated: moved,
-                persons: Vec::new(),
             })
         }
         PolicyScope::Group(group) => {
@@ -847,7 +742,6 @@ fn policy_set(state: &mut TeamState, scope: &PolicyScope, patch: &PolicyPatch) -
             Some(Out {
                 registry,
                 credentials_invalidated: moved,
-                persons: Vec::new(),
             })
         }
     }

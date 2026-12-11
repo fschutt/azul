@@ -1,0 +1,179 @@
+{
+  "_source_hash": "a7eb672bd1793f2b",
+  "_source": "[compose/3] in one timeline, resize the window, then drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "resize_then_thumb_drag_autoscroll_incremental_patches_scroller_a7eb672b",
+  "description": "Resize the window, drag the scrollbar thumb, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"band a\"></div>",
+        "  <div class=\"band b\"></div>",
+        "  <div class=\"band a\"></div>",
+        "  <div class=\"band b\"></div>",
+        "  <div class=\"band a\"></div>",
+        "  <div class=\"band b\"></div>",
+        "  <div class=\"band a\"></div>",
+        "  <div class=\"band b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#scroller { width: 300px; height: 250px; overflow-y: scroll; background: white; }",
+        ".band { width: 280px; height: 100px; flex-shrink: 0; }",
+        ".a { background: red; }",
+        ".b { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pre_resize"
+    },
+    {
+      "op": "resize",
+      "width": 500,
+      "height": 400
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "pre_resize",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "wait_settled"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pre_thumb"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 20
+    },
+    {
+      "op": "mouse_down",
+      "x": 295,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 120
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 50
+    },
+    {
+      "op": "assert_changed",
+      "vs": "pre_thumb",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "pre_auto"
+    },
+    {
+      "op": "mouse_move",
+      "x": 295,
+      "y": 390
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "pre_auto",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects"
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "mouse_up",
+      "x": 295,
+      "y": 390,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

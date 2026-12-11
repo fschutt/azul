@@ -95,7 +95,7 @@ fn no_folder_tag_is_a_module_tag() {
 
 #[test]
 fn the_sections_are_the_accounts_then_local_folders_then_the_module_buttons() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -112,7 +112,6 @@ fn the_sections_are_the_accounts_then_local_folders_then_the_module_buttons() {
 
 #[test]
 fn local_folders_are_a_section_only_when_they_show() {
-    let _words = crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -125,7 +124,7 @@ fn local_folders_are_a_section_only_when_they_show() {
 
 #[test]
 fn a_folder_row_has_its_icon_its_label_its_unread_count_and_its_depth() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -142,7 +141,7 @@ fn a_folder_row_has_its_icon_its_label_its_unread_count_and_its_depth() {
 
 #[test]
 fn only_the_shown_folder_of_the_shown_mailbox_is_selected() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -159,7 +158,7 @@ fn only_the_shown_folder_of_the_shown_mailbox_is_selected() {
 
 #[test]
 fn the_rail_has_the_shown_mailbox_s_top_level_and_the_module_buttons_only() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -178,7 +177,7 @@ fn the_rail_has_the_shown_mailbox_s_top_level_and_the_module_buttons_only() {
 
 #[test]
 fn a_folder_with_folders_under_it_has_a_triangle_and_a_closed_one_hides_them() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -201,7 +200,7 @@ fn a_folder_with_folders_under_it_has_a_triangle_and_a_closed_one_hides_them() {
 
 #[test]
 fn a_folder_closed_in_another_mailbox_stays_open_here() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -212,7 +211,6 @@ fn a_folder_closed_in_another_mailbox_stays_open_here() {
 
 #[test]
 fn a_section_is_open_as_the_mailbox_s_slot_says_and_open_without_one() {
-    let _words = crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let closed = BTreeSet::new();
@@ -227,7 +225,7 @@ fn a_section_is_open_as_the_mailbox_s_slot_says_and_open_without_one() {
 
 #[test]
 fn the_tag_of_a_row_leads_back_to_its_folder() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -247,7 +245,6 @@ fn the_tag_of_a_row_leads_back_to_its_folder() {
 
 #[test]
 fn the_mail_button_carries_the_inbox_s_unread_count_and_the_others_none() {
-    let _words = crate::l10n::in_english();
     let accounts = accounts();
     let folders = folders();
     let open = vec![true; 4];
@@ -259,7 +256,6 @@ fn the_mail_button_carries_the_inbox_s_unread_count_and_the_others_none() {
 
 #[test]
 fn a_window_with_no_account_still_has_local_folders_and_the_modules() {
-    let _words = crate::l10n::in_english();
     let accounts: Vec<String> = Vec::new();
     let folders = vec![vec![info("drafts", Role::Drafts, 0), info("sent", Role::Sent, 0)]];
     let open = vec![true; 2];
@@ -522,34 +518,4 @@ fn back_closes_the_nearest_layer_first() {
     assert_eq!(back_target(true, false), BackLayer::Sheet);
     assert_eq!(back_target(false, true), BackLayer::Backstage);
     assert_eq!(back_target(false, false), BackLayer::Nothing, "nothing of AzMail's is open");
-}
-
-#[test]
-fn the_first_message_is_the_one_under_the_first_strip() {
-    let rows = [
-        ListRow::Group(DateGroup::Today),
-        ListRow::Message(7),
-        ListRow::Message(5),
-        ListRow::Group(DateGroup::Older),
-        ListRow::Message(2),
-    ];
-    assert_eq!(first_message(&rows), Some((1, 7)));
-    assert_eq!(first_message(&rows[3..]), Some((1, 2)));
-    assert_eq!(first_message(&rows[..1]), None, "a strip alone holds no message");
-    assert_eq!(first_message(&[]), None);
-}
-
-#[test]
-fn the_nth_message_skips_the_strips() {
-    let rows = [
-        ListRow::Group(DateGroup::Today),
-        ListRow::Message(7),
-        ListRow::Message(5),
-        ListRow::Group(DateGroup::Older),
-        ListRow::Message(2),
-    ];
-    assert_eq!(nth_message(&rows, 0), Some((1, 7)));
-    assert_eq!(nth_message(&rows, 1), Some((2, 5)));
-    assert_eq!(nth_message(&rows, 2), Some((4, 2)), "the strip between them is no message");
-    assert_eq!(nth_message(&rows, 3), None);
 }

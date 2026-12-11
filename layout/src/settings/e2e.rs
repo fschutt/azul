@@ -21,10 +21,6 @@ use azul_css::env::EnvSource;
 
 use super::platform::os_var;
 
-/// The name of the variable that names the folder every screenshot is copied to ([`E2eSettings::shot_dir`]): for the
-/// messages that tell a person which setting a refusal is about, so the name is written here and nowhere else.
-pub const SHOT_DIR_VAR: &str = "AZ_E2E_SHOT_DIR";
-
 /// What the environment asks of the e2e machinery and the debug server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 // A bag of independent switches, each its own variable: a state machine of enums would only
@@ -55,33 +51,9 @@ pub struct E2eSettings {
     /// `AZ_E2E_ALLOW_HTTP=<patterns>`: the URL patterns a scripted run fetches for real, as the text
     /// the run was started with (comma-separated, `http://127.0.0.1:*`).
     pub allow_http: Option<String>,
-    /// `AZ_E2E_DATA_DIR=<dir>`: the folder `assert_file` reads under (the `data:` of its `path`): the folder
-    /// the app under test was given as its data folder (`--data-dir`, `AZLIN_DATA`, ...). Every app picks its
-    /// own, so the library cannot derive it: whoever starts the run says it. Without it `assert_file` fails
-    /// and says so.
-    pub data_dir: Option<PathBuf>,
-    /// `AZ_E2E_FILE_READ_CAP=<bytes>`: how many bytes of a file `assert_file` reads to look for a `contains`
-    /// text; `0` reads without a limit. Unset, or not a number: [`DEFAULT_FILE_READ_CAP`]. Read it through
-    /// [`E2eSettings::file_read_limit`].
-    pub file_read_cap: Option<u64>,
 }
 
-/// The bytes of a file `assert_file` reads for a `contains` text when `AZ_E2E_FILE_READ_CAP` says nothing: 16 MiB,
-/// far more than any export is.
-pub const DEFAULT_FILE_READ_CAP: u64 = 16 * 1024 * 1024;
-
 impl E2eSettings {
-    /// The most bytes `assert_file` reads of one file: the setting, [`DEFAULT_FILE_READ_CAP`] without one, and
-    /// no limit (`u64::MAX`) for the explicit `0`.
-    #[must_use]
-    pub const fn file_read_limit(&self) -> u64 {
-        match self.file_read_cap {
-            None => DEFAULT_FILE_READ_CAP,
-            Some(0) => u64::MAX,
-            Some(bytes) => bytes,
-        }
-    }
-
     /// What the environment `env` asks for; an empty environment asks for nothing.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
@@ -92,16 +64,11 @@ impl E2eSettings {
                 .var("AZ_E2E_RECORD")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
             dump_divergent_pixels: env.is_set("AZ_E2E_DUMP"),
-            shot_dir: os_var(env, SHOT_DIR_VAR).map(PathBuf::from),
+            shot_dir: os_var(env, "AZ_E2E_SHOT_DIR").map(PathBuf::from),
             act_debug: env.is_set("AZ_ACT_DEBUG"),
             anim_debug: env.is_set("AZ_ANIM_DEBUG"),
             synthetic_devices: env.var("AZ_SYNTHETIC_DEVICES"),
             allow_http: env.var("AZ_E2E_ALLOW_HTTP"),
-            // An empty value is no folder: it must never become the root of `assert_file` by joining to the working directory.
-            data_dir: os_var(env, "AZ_E2E_DATA_DIR")
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from),
-            file_read_cap: env.var("AZ_E2E_FILE_READ_CAP").and_then(|bytes| bytes.trim().parse().ok()),
         }
     }
 

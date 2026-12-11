@@ -104,7 +104,7 @@ mod audit_tests {
         nd.add_callback(
             crate::events::EventFilter::Hover(crate::events::HoverEventFilter::MouseUp),
             data.clone(),
-            handler as *const () as usize,
+            handler as usize,
         );
         assert_eq!(data.get_ref_count(), alone + 1, "harness: the node holds the data");
 
@@ -1576,7 +1576,7 @@ mod autotest_generated {
 
         nd.set_merge_callback(merge_cb_a as DatasetMergeCallbackType);
         let cb = nd.get_merge_callback().expect("merge callback was set");
-        assert_eq!(cb.cb as usize, merge_cb_a as *const () as usize);
+        assert_eq!(cb.cb as usize, merge_cb_a as usize);
         assert_eq!(cb.callable, OptionRefAny::None);
 
         // Overwriting swaps the pointer.
@@ -1584,7 +1584,7 @@ mod autotest_generated {
         let cb = nd
             .get_merge_callback()
             .expect("merge callback was replaced");
-        assert_eq!(cb.cb as usize, merge_cb_b as *const () as usize);
+        assert_eq!(cb.cb as usize, merge_cb_b as usize);
     }
 
     #[test]
@@ -1592,7 +1592,7 @@ mod autotest_generated {
         let via_ptr = DatasetMergeCallback::from_ptr(merge_cb_a);
         let via_from = DatasetMergeCallback::from(merge_cb_a as DatasetMergeCallbackType);
         assert_eq!(via_ptr, via_from);
-        assert_eq!(via_ptr.cb as usize, merge_cb_a as *const () as usize);
+        assert_eq!(via_ptr.cb as usize, merge_cb_a as usize);
         assert_eq!(via_ptr.callable, OptionRefAny::None);
 
         // Distinct functions must not compare equal.

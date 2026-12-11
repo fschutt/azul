@@ -65,6 +65,10 @@
       "ms": 16
     },
     {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
       "op": "assert_idle_stable",
       "vs": "after",
       "max_frames": 5

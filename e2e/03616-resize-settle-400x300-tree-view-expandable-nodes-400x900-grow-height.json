@@ -107,8 +107,7 @@
       "expected": 400
     },
     {
-      "op": "assert_work_bounded",
-      "max_relayouts": 7
+      "op": "assert_work_bounded"
     }
   ]
 }

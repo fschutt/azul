@@ -398,7 +398,7 @@ pub(crate) fn measure_tiles(s: &mut MeetState, info: &mut CallbackInfo) {
                 .into_option();
             // A tile not laid out yet counts as visible (its box's height asks).
             r.tile_visible[slot] = match &node {
-                Some(node) => info.is_node_visible(*node),
+                Some(node) => info.is_node_visible(node.clone()),
                 None => true,
             };
             let size = node.and_then(|node| info.get_node_size(node).into_option());
@@ -473,9 +473,7 @@ pub(crate) fn configure_network(s: &mut MeetState) {
         Some("chat") => SidePanel::Chat,
         Some("statistics") => SidePanel::Statistics,
         Some("closed") => SidePanel::Closed,
-        Some("people") => SidePanel::People,
-        // the call's chat is what the Preview shows unless asked otherwise
-        _ => SidePanel::Chat,
+        _ => SidePanel::People,
     };
     if let Some(endpoint) = s.endpoint.as_ref() {
         s.me = routes::peer_key(endpoint.endpoint_id().as_str());
@@ -567,7 +565,6 @@ pub(crate) fn receive_item(
         // A connection waiting for its signed announcement: what it says about itself is kept
         // for when it is confirmed (`settle_pending`); its media is not taken.
         let about_itself = routes::decode_sync(bytes).is_some()
-            || transcript::decode_consent(bytes).is_some()
             || matches!(video_wire::decode_message(bytes), Some(Message::Control(_)))
             || matches!(
                 audio::decode_control(bytes),
@@ -593,12 +590,6 @@ pub(crate) fn receive_item(
     }
     if let Some(sync) = routes::decode_sync(bytes) {
         return apply_sync(s, conn, sync);
-    }
-    // A device's consent to be transcribed: only a peer that is connected to this one says it (it is not passed on).
-    if event.kind == IrohEventKind::Message {
-        if let Some(kind) = transcript::decode_consent(bytes) {
-            return transcribe::on_consent(s, sender, kind);
-        }
     }
     match video_wire::decode_message(bytes) {
         Some(Message::Packet(header, payload)) => {
@@ -738,7 +729,7 @@ pub(crate) fn pass_on_video(
                     .relay
                     .windows
                     .entry((handle, origin, header.track, header.height))
-                    .or_default();
+                    .or_insert_with(video_wire::SendWindow::new);
                 if window.offer(header.seq, header.keyframe) {
                     endpoint.send_message(handle, envelope.clone());
                     s.relay.packets += 1;

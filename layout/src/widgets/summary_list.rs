@@ -68,7 +68,7 @@ use azul_css::{
         layout::{
             LayoutAlignItems, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection,
             LayoutFlexGrow, LayoutFlexShrink, LayoutFlexWrap, LayoutHeight, LayoutMinHeight,
-            LayoutMinWidth, LayoutOverflow, LayoutWidth,
+            LayoutMinWidth, LayoutOverflow,
         },
         property::CssProperty,
         style::{StyleCursor, StyleUserSelect},
@@ -79,9 +79,7 @@ use azul_css::{
 use crate::{
     callbacks::{Callback, CallbackInfo},
     widgets::{
-        button::{
-            hide_disabled_reason, show_disabled_reason, Button, ButtonOnClickCallbackType, DisabledReason,
-        },
+        button::{Button, ButtonOnClickCallbackType},
         list_view::{scroll_settled_hook, scroll_window_of, ListView},
         roving::{self, Step},
         segmented::{Segmented, SegmentedOnChangeCallbackType, SegmentedState},
@@ -168,15 +166,6 @@ static ATTACHMENT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 ))];
 static FLAG_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-summary-list-flag",
-))];
-static FLAGGED_GLYPH_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
-    "__azul-native-summary-list-flagged",
-))];
-static DOT_SLOT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
-    "__azul-native-summary-list-dot-slot",
-))];
-static DOT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
-    "__azul-native-summary-list-unread-dot",
 ))];
 
 /// What happened in the list.
@@ -368,12 +357,6 @@ pub struct SummaryRow {
     pub has_attachment: bool,
     /// Drawn and announced as selected.
     pub selected: bool,
-    /// What a screen reader says for the row, when the list's own "<from>: <subject>" is too little
-    /// ("unread, Iris Takahashi, Planning meeting moved to 14:00, Thursday 4"). Empty: the list's own.
-    pub accessible_name: AzString,
-    /// The full text of the date, shown as a tooltip while the pointer rests on the row's date
-    /// ("Thursday, 4 December 2026, 14:03"). Empty: no tooltip.
-    pub tooltip: AzString,
 }
 
 impl SummaryRow {
@@ -402,8 +385,6 @@ impl SummaryRow {
             flagged: false,
             has_attachment: false,
             selected: false,
-            accessible_name: AzString::from_const_str(""),
-            tooltip: AzString::from_const_str(""),
         }
     }
 
@@ -471,20 +452,6 @@ impl SummaryRow {
         self.selected = selected;
         self
     }
-
-    /// What a screen reader says for the row.
-    #[must_use]
-    pub fn with_accessible_name(mut self, accessible_name: AzString) -> Self {
-        self.accessible_name = accessible_name;
-        self
-    }
-
-    /// The tooltip of the row's date.
-    #[must_use]
-    pub fn with_tooltip(mut self, tooltip: AzString) -> Self {
-        self.tooltip = tooltip;
-        self
-    }
 }
 
 impl_option!(
@@ -505,7 +472,7 @@ impl_vec_clone!(SummaryRow, SummaryRowVec, SummaryRowVecDestructor);
 impl_vec_debug!(SummaryRow, SummaryRowVec);
 impl_vec_mut!(SummaryRow, SummaryRowVec);
 
-/// The message list: a search row, the sort header (both optional) and the rows in view.
+/// The message list: a search row, the sort header and the rows in view.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct SummaryList {
@@ -571,14 +538,6 @@ pub struct SummaryList {
     /// the scroll report names the row at the top edge exactly. Off: the rows are as tall as their
     /// content and the heights are estimates.
     pub fixed_heights: bool,
-    /// The search row and the sort header stand over the rows (the default). Off: the list is
-    /// its rows only, for a phone whose search is the command line at its foot and whose order is
-    /// a command of its ribbon.
-    pub header: bool,
-    /// A dot instead of the glyph column: an unread row has a small dot in the margin and a read row has
-    /// none, so the text starts further left. The rows' `icon` is not drawn then, and a flagged row of a
-    /// list without a mark shows the flag as a glyph. Off (the default): the glyph column.
-    pub unread_dot: bool,
 }
 
 /// What a theme decides about a message list: the SKIN of each part, laid
@@ -619,8 +578,6 @@ pub(crate) struct SummaryListLook {
     pub date: Vec<CssPropertyWithConditions>,
     /// The paper clip.
     pub attachment: Vec<CssPropertyWithConditions>,
-    /// The unread dot (its shape is the base's; the look gives the round corners and the colour).
-    pub unread_dot: Vec<CssPropertyWithConditions>,
     /// The box around the flag button.
     pub flag: Vec<CssPropertyWithConditions>,
     /// The theme's marker class on the list, if it has one.
@@ -696,33 +653,6 @@ pub(crate) static SUMMARY_LIST_FIXED_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
     })),
-];
-
-/// The width of the slot the unread dot stands in, px.
-const DOT_SLOT_PX: isize = 12;
-/// The side of the unread dot, px.
-const DOT_PX: isize = 8;
-
-/// The slot of the unread dot, in place of the glyph column: a fixed width, so that the text of every row starts
-/// at one place whether the row is unread or not.
-pub(crate) static SUMMARY_LIST_DOT_SLOT_BASE: &[CssPropertyWithConditions] = &[
-    CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
-    CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
-    CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
-    CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
-        inner: FloatValue::const_new(0),
-    })),
-    CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(DOT_SLOT_PX))),
-];
-
-/// The unread dot: a small box that keeps its size; the look rounds it and paints it.
-pub(crate) static SUMMARY_LIST_DOT_BASE: &[CssPropertyWithConditions] = &[
-    CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
-    CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
-        inner: FloatValue::const_new(0),
-    })),
-    CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(DOT_PX))),
-    CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(DOT_PX))),
 ];
 
 /// The rows box: the rest of the list, scrolling.
@@ -814,8 +744,6 @@ impl SummaryList {
             theme: crate::widgets::themes::OptionUiTheme::None,
             sort_descending: true,
             fixed_heights: false,
-            header: true,
-            unread_dot: false,
         }
     }
 
@@ -879,30 +807,6 @@ impl SummaryList {
     #[must_use]
     pub const fn with_fixed_heights(mut self, fixed_heights: bool) -> Self {
         self.set_fixed_heights(fixed_heights);
-        self
-    }
-
-    /// Shows the search row and the sort header over the rows (the default) or leaves them out.
-    pub const fn set_header(&mut self, header: bool) {
-        self.header = header;
-    }
-
-    /// Builder method for `set_header`.
-    #[must_use]
-    pub const fn with_header(mut self, header: bool) -> Self {
-        self.set_header(header);
-        self
-    }
-
-    /// An unread row wears a dot in the margin, and no row has a glyph column (the default is the glyph column).
-    pub const fn set_unread_dot(&mut self, unread_dot: bool) {
-        self.unread_dot = unread_dot;
-    }
-
-    /// Builder method for `set_unread_dot`.
-    #[must_use]
-    pub const fn with_unread_dot(mut self, unread_dot: bool) -> Self {
-        self.set_unread_dot(unread_dot);
         self
     }
 
@@ -1758,8 +1662,6 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         theme,
         sort_descending,
         fixed_heights,
-        header,
-        unread_dot,
     } = list;
     let theme = theme.into_option();
     let row_height = row_height.max(1);
@@ -1924,8 +1826,6 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
             flagged,
             has_attachment,
             selected,
-            accessible_name,
-            tooltip,
         } = row;
         let data = RefAny::new(RowData {
             index,
@@ -1933,30 +1833,13 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
             shared: shared.clone(),
         });
 
-        // The row's lead: the glyph column, or (with `unread_dot`) the slot with the dot of an unread row.
-        let icon_node = if unread_dot {
-            let slot = Dom::create_div()
-                .with_ids_and_classes(IdOrClassVec::from_const_slice(DOT_SLOT_CLASS))
-                .with_css_props(part(SUMMARY_LIST_DOT_SLOT_BASE, &[]));
-            if unread {
-                slot.with_child(
-                    Dom::create_div()
-                        .with_ids_and_classes(IdOrClassVec::from_const_slice(DOT_CLASS))
-                        .with_css_props(part(SUMMARY_LIST_DOT_BASE, &look.unread_dot)),
-                )
-            } else {
-                slot
-            }
+        let icon_node = if icon.as_str().is_empty() {
+            Dom::create_div()
         } else {
-            let glyph = if icon.as_str().is_empty() {
-                Dom::create_div()
-            } else {
-                Dom::create_icon(icon)
-            };
-            glyph
-                .with_ids_and_classes(IdOrClassVec::from_const_slice(ICON_CLASS))
-                .with_css_props(part(TILE_ICON_BASE, &look.icon))
-        };
+            Dom::create_icon(icon)
+        }
+        .with_ids_and_classes(IdOrClassVec::from_const_slice(ICON_CLASS))
+        .with_css_props(part(TILE_ICON_BASE, &look.icon));
 
         let line = |text: AzString, class: &'static [IdOrClass], skin: &[CssPropertyWithConditions]| {
             crate::widgets::widget_p_with_text(text)
@@ -1991,14 +1874,6 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         // The mark (the flag, or a pinned note's pin): a row of a kind the
         // mark leaves bare carries none.
         let mark_icon = mark.icon(flagged);
-        // A list that has no glyph column and no mark still tells a flagged row: the flag is a glyph, not a button.
-        if unread_dot && flagged && mark == SummaryListMark::None {
-            marks.push(
-                Dom::create_icon(AzString::from_const_str("flag"))
-                    .with_ids_and_classes(IdOrClassVec::from_const_slice(FLAGGED_GLYPH_CLASS))
-                    .with_css_props(part(SUMMARY_LIST_FIXED_BASE, &look.attachment)),
-            );
-        }
         if !mark_icon.is_empty() {
             let on_click: ButtonOnClickCallbackType = on_flag_click;
             let mut flag = Button::create(AzString::from_const_str(""))
@@ -2016,23 +1891,11 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
                     .with_child(flag.dom()),
             );
         }
-        // The full text of the date, while the pointer rests on it.
-        let mut date_line = line(date, DATE_CLASS, &look.date);
-        if !tooltip.as_str().is_empty() {
-            let reason = RefAny::new(DisabledReason(tooltip));
-            date_line = date_line.with_callbacks(
-                alloc::vec![
-                    click(EventFilter::Hover(HoverEventFilter::MouseEnter), show_disabled_reason, reason.clone()),
-                    click(EventFilter::Hover(HoverEventFilter::MouseLeave), hide_disabled_reason, reason),
-                ]
-                .into(),
-            );
-        }
         let meta = Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_const_slice(META_CLASS))
             .with_css_props(part(SUMMARY_LIST_META_BASE, &[]))
             .with_children(DomVec::from_vec(alloc::vec![
-                date_line,
+                line(date, DATE_CLASS, &look.date),
                 Dom::create_div()
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(MARKS_CLASS))
                     .with_css_props(part(SUMMARY_LIST_FIXED_BASE, &[]))
@@ -2079,11 +1942,11 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
                 // not; its dataset says which row it is.
                 .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                     role: azul_core::a11y::AccessibilityRole::ListItem,
-                    accessibility_name: Some(if accessible_name.as_str().is_empty() {
-                        AzString::from(alloc::format!("{}: {}", from.as_str(), subject.as_str()))
-                    } else {
-                        accessible_name
-                    })
+                    accessibility_name: Some(AzString::from(alloc::format!(
+                        "{}: {}",
+                        from.as_str(),
+                        subject.as_str()
+                    )))
                     .into(),
                     states: if selected {
                         azul_core::a11y::AccessibilityStateVec::from_vec(alloc::vec![
@@ -2130,11 +1993,7 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_vec(classes))
         .with_css_props(part(SUMMARY_LIST_BASE, &look.list))
-        .with_children(DomVec::from_vec(if header {
-            alloc::vec![toolbar, sort, rows_box]
-        } else {
-            alloc::vec![rows_box]
-        }))
+        .with_children(DomVec::from_vec(alloc::vec![toolbar, sort, rows_box]))
 }
 
 #[cfg(test)]
@@ -2891,11 +2750,3 @@ mod a_sort_header_fits_its_column_tests {
 #[cfg(test)]
 #[path = "summary_list_fixed_test.rs"]
 mod summary_list_fixed_test;
-
-#[cfg(test)]
-#[path = "summary_list_header_test.rs"]
-mod summary_list_header_test;
-
-#[cfg(test)]
-#[path = "summary_list_dot_test.rs"]
-mod summary_list_dot_test;

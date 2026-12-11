@@ -21,7 +21,7 @@
 //! one, the second the largest chunk count a file may declare.
 
 use azlin_keys::Secret;
-use azul_crypto::kdf::{blake3_derive_key, Blake3Derive};
+use blake3::Hasher;
 
 use crate::units::{ChunkLen, PackLen, Percent};
 
@@ -158,17 +158,16 @@ impl ContentContext {
 
     /// The key derived from `key` under this context: BLAKE3 `derive_key`, one key for one
     /// purpose. The 32 bytes are written straight into the returned [`Secret`], so no unwiped
-    /// copy of the key is made on the way. The state of the hasher is wiped when it drops: the
-    /// key-derivation role of azul-crypto has the `zeroize` feature of blake3 on (it closes DRIFT
-    /// X-DELTA-W1S14B-9).
+    /// copy of the key is made on the way (the hasher's own state is not wiped: DRIFT
+    /// X-DELTA-W1S14B-9, the manifest has no `zeroize` feature of blake3).
     ///
     /// Caller: `Full::chunk_key` (the chunk key), S14c (the trailer key and the padding key of a
     /// pack).
     pub fn derive(&self, key: &Secret<32>) -> Secret<32> {
-        let mut hasher = Blake3Derive::new(self.text);
+        let mut hasher = Hasher::new_derive_key(self.text);
         hasher.update(key.expose());
         let mut derived = Secret::from_bytes([0u8; 32]);
-        hasher.finish_into(derived.expose_mut());
+        hasher.finalize_xof().fill(derived.expose_mut());
         derived
     }
 
@@ -177,7 +176,7 @@ impl ContentContext {
     ///
     /// Caller: S14d (the name of a chunk-list object), S14c (ids derived from public bytes).
     pub fn derive_public(&self, material: &[u8]) -> [u8; 32] {
-        *blake3_derive_key(self.text, material)
+        blake3::derive_key(self.text, material)
     }
 }
 

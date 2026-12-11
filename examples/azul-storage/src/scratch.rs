@@ -33,7 +33,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock, PoisonError,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -1047,13 +1050,14 @@ fn clean_purpose(purpose: &str) -> String {
     }
 }
 
-/// A name for a new file of `purpose`: `<purpose>-<pid>-<run>-<n>`, `n` a random number.
+/// A name for a new file of `purpose`: `<purpose>-<pid>-<run>-<n>`.
 fn file_name(purpose: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     format!(
         "{purpose}-{}-{:x}-{}",
         std::process::id(),
         run_id(),
-        crate::ids::random_seed()
+        NEXT.fetch_add(1, Ordering::SeqCst)
     )
 }
 

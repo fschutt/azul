@@ -33,11 +33,11 @@ fn the_engine_gets_azdashboard_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azdashboard() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(t("azdashboard-clear-sort"), "Clear sort");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(t("azdashboard-clear-sort"), "Sortierung aufheben");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 
@@ -52,9 +52,9 @@ fn every_column_title_of_azdashboard_has_its_words() {
             assert!(source.contains(&format!("\n{key} = ")), "{tag} lacks {key}");
         }
     }
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(named(app, "col", "Order date"), "Order date");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(named(app, "col", "Order date"), "Bestelldatum");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

@@ -1,7 +1,0 @@
-<widget class="Slider">
-  <field name="value" value="35"/>
-  <field name="min" value="0"/>
-  <field name="max" value="100"/>
-  <field name="accessibility_name" value="Volume"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

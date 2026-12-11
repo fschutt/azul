@@ -65,13 +65,6 @@ for row in range(36, 42):
         ICON[at:at + 3] = bytes((31, 90, 107))
 DARK_SPLASH_WITH_ICON = bytes(ICON)
 DARK_PAGE = sig((18, 20, 22), (36, 40, 44))
-# the same window with the icon of Android 16: a plate about a tenth of the samples (run 47889673393, lab36/AzWidgets-dark/strip.png)
-BIG_ICON = bytearray(sig((0, 0, 0)))
-for row in range(32, 52):
-    for col in range(12, 28):
-        at = (row * q.COLS + col) * 3
-        BIG_ICON[at:at + 3] = bytes((250, 250, 250))
-DARK_SPLASH_WITH_BIG_ICON = bytes(BIG_ICON)
 LIGHT_PAGE = sig((238, 233, 220), (255, 255, 255))
 
 
@@ -155,11 +148,6 @@ class NightTests(unittest.TestCase):
         self.assertEqual(lab.dark_kind(DARK_SPLASH), "B")
         self.assertIsNone(lab.dark_kind(DARK_PAGE), "a page of cards is a picture")
         self.assertIsNone(lab.dark_kind(LIGHT_PAGE))
-
-    def test_the_big_icon_of_a_newer_android_is_still_the_starting_window(self):
-        self.assertEqual(lab.dark_kind(DARK_SPLASH_WITH_BIG_ICON), "S")
-        labels = lab.label_frames([LAUNCHER] * 2 + [DARK_SPLASH_WITH_BIG_ICON] * 8 + [DARK_PAGE] * 4, night=True)
-        self.assertEqual(lab.runs_text(labels), "L2 S8 2x4")
 
     def test_a_night_start_with_the_window_held_has_no_black(self):
         labels = lab.label_frames([LAUNCHER] * 2 + [DARK_SPLASH_WITH_ICON] * 8 + [DARK_PAGE] * 4, night=True)
@@ -395,19 +383,6 @@ class RelaunchTests(unittest.TestCase):
         self.assertTrue(all(r["relaunch"] for r in lab.real_rows(["AzWidgets", "AzWriter"])))
 
 
-class RealLiveRowsTests(unittest.TestCase):
-    def test_every_real_app_gets_a_night_row_and_a_contrast_row_that_put_the_setting_back(self):
-        rows = lab.real_live_rows(["AzWidgets", "AzWriter"])
-        self.assertEqual([r["name"] for r in rows], ["AzWidgets-live-night", "AzWidgets-live-contrast", "AzWriter-live-night", "AzWriter-live-contrast"])
-        self.assertTrue(all(r["live"] and r["undo"] for r in rows))
-        contrast = next(r for r in rows if r["name"] == "AzWidgets-live-contrast")
-        self.assertIn("settings put secure contrast_level 1.0", contrast["live"])
-        self.assertIn("settings put secure contrast_level 0.0", contrast["undo"])
-
-    def test_a_live_row_is_not_a_relaunch_row(self):
-        self.assertFalse(any(r.get("relaunch") for r in lab.real_live_rows(["AzWidgets"])))
-
-
 class EngineEventsTests(unittest.TestCase):
     LOG = "\n".join([
         "11-28 03:12:26.410   525  2222 I ActivityTaskManager: START u0 {flg=0x10000000 cmp=com.azul.AzWidgets/com.azul.app.AzulActivity}",
@@ -457,71 +432,6 @@ class VerdictTests(unittest.TestCase):
         text = lab.report_text(results)
         self.assertIn("| before-450 | before | p1=450 | 1 | 4 | 5 / 5 | 5 / 5 | 0 | no |", text, "an old record with no split has all its black as gap")
         self.assertIn("L3 S4 B5 2x6", text)
-
-
-
-class LiveTests(unittest.TestCase):
-    """A setting changed under the running app: did the system make the app again?"""
-
-    def setUp(self):
-        self.no_sleep = unittest.mock.patch.object(lab.time, "sleep", lambda s: None)
-        self.no_frames = unittest.mock.patch.object(lab.fa, "cut_frames", lambda v: None)
-        self.no_sleep.start()
-        self.no_frames.start()
-        self.addCleanup(self.no_sleep.stop)
-        self.addCleanup(self.no_frames.stop)
-
-    ROW = {"live": ["settings put secure contrast_level 1.0"], "undo": ["settings put secure contrast_level 0.0"], "night": False}
-
-    def run_live(self, dev):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            return lab.live_start(dev, "com.azul.startctl.tree", "com.azul.app.AzulActivity", self.ROW, Path(d))
-
-    def test_the_change_is_made_while_the_app_is_in_front_and_the_recording_runs(self):
-        dev = FakeDevice(["4242", "4242"])
-        self.run_live(dev)
-        calls = dev.calls
-        order = [calls.index(c) for c in ("am start -n com.azul.startctl.tree/com.azul.app.AzulActivity", "pidof com.azul.startctl.tree", "record_start",
-                                          "settings put secure contrast_level 1.0", "record_stop")]
-        self.assertEqual(order, sorted(order), "the app first, the pid, the recording, then the change, then the end of the recording")
-        self.assertEqual(calls.count("settings put secure contrast_level 0.0"), 2, "the setting is neutral before the row and put back after it")
-
-    def test_the_same_pid_is_an_app_that_lived_through_the_change(self):
-        self.assertTrue(self.run_live(FakeDevice(["4242", "4242"]))["same_process"])
-        self.assertFalse(self.run_live(FakeDevice(["4242", "5151"]))["same_process"], "another pid: the system made the app again")
-        self.assertFalse(self.run_live(FakeDevice(["4242", ""]))["same_process"], "no process after the change")
-
-    def test_the_systems_relaunch_lines_and_the_activitys_own_word_are_told(self):
-        class Logged(FakeDevice):
-            def adb(self, *args, timeout=90, binary=False):
-                super().adb(*args, timeout=timeout, binary=binary)
-                if "-d" not in args:
-                    return ""
-                return ("12-07 10:00:01.000  1  1 I wm_relaunch_activity: [0,1,2,com.azul.startctl.tree/com.azul.app.AzulActivity]\n"
-                        "12-07 10:00:01.050  1  1 I wm_relaunch_activity: [0,1,3,com.android.launcher3/.uioverrides.QuickstepLauncher,200]\n"
-                        "12-07 10:00:01.060  1  1 I am_proc_died: [0,1525,com.android.music,999,19]\n"
-                        "12-07 10:00:01.100  1  1 I azul    : AzulActivity: the configuration changed in place: {1.0 ...}\n"
-                        "12-07 10:00:01.200  1  1 I other: nothing\n")
-        record = self.run_live(Logged(["4242", "4242"]))
-        self.assertEqual(len(record["relaunch_lines"]), 1, "the launcher's and the other apps' lines are not this app's")
-        self.assertTrue(record["in_place"])
-        self.assertIn("lived through it", lab.live_text(record))
-
-    def test_an_app_that_was_made_again_says_so_in_capitals(self):
-        self.assertIn("MADE AGAIN", lab.live_text({"same_process": False, "commands": ["x"], "flat": "BLACK 30 frames at 4"}))
-
-    def test_the_verdict_counts_the_changes_the_app_lived_through(self):
-        starts = [{"live": {"same_process": True, "in_place": True, "relaunch_lines": []}}, {"live": {"same_process": False, "in_place": False, "relaunch_lines": ["a", "b"]}}]
-        self.assertEqual(lab.live_verdict(starts), {"starts": 2, "lived": 1, "in_place": 1, "relaunch_lines": 2})
-
-    def test_a_live_row_has_its_own_table_in_the_report(self):
-        row = {"name": "live-contrast-old", "apk": "before", "props": {}, "live": ["settings put secure contrast_level 1.0"],
-               "starts": [{"live": {"same_process": False, "in_place": False, "relaunch_lines": ["x"], "commands": ["c"], "flat": "BLACK 9 frames at 3"}, "runs": "live", "events": []}],
-               "verdict": {"starts": 1, "lived": 0, "in_place": 0, "relaunch_lines": 1}}
-        text = lab.report_text([row])
-        self.assertIn("| live-contrast-old | before | settings put secure contrast_level 1.0 | 1 | 0 of 1 | 0 of 1 | 1 |", text)
-        self.assertIn("MADE AGAIN", text)
 
 
 if __name__ == "__main__":

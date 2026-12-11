@@ -1,0 +1,103 @@
+{
+  "_source_hash": "09859cc5ef2a14fe",
+  "_source": "[manager/selection] exercise the selection manager by selecting a run of text, then assert it remaps its key when a preceding sibling is deleted",
+  "name": "selection_key_remaps_after_preceding_sibling_delete_text_blocks_09859cc5",
+  "description": "Select a word in the third text block, delete the preceding first block, and assert the selection manager still holds the selection and stays consistent (its key remapped to the shifted node).",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"line\" id=\"first\">alpha</div>",
+        "  <div class=\"line\" id=\"second\">beta</div>",
+        "  <div class=\"line\" id=\"third\">gamma</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        ".line { width: 60px; height: 24px; margin: 0; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "double_click",
+      "selector": "#third"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "has_selection"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#first"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#first"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#third",
+      "expected": "gamma"
+    },
+    {
+      "op": "has_selection"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "equals": true
+    },
+    {
+      "op": "get_selection_state"
+    },
+    {
+      "op": "assert_response",
+      "type": "selection_state"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "managers": [
+        "selection"
+      ],
+      "min_checked": 1
+    }
+  ]
+}

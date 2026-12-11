@@ -9,8 +9,6 @@
 //! encode -> mux -> demux -> decode round trip), and the project plays them
 //! from there; elsewhere they stay generated pictures.
 
-use azul::video::VideoEncoder;
-
 use crate::{
     export::{run_export, ExportRange, ExportSettings, ExportShared, OutputFormat},
     model::{Edit, Effects, MediaItem, MediaSource, Pattern, Project, Transition, TransitionKind},
@@ -78,11 +76,6 @@ pub fn sample_project(id: String) -> Project {
 /// no H.264 encoder (the export answers with a Y4M then).
 #[must_use]
 pub fn encode_clip(pattern: &Pattern, frames: i64) -> Option<Vec<u8>> {
-    // Without an H.264 encoder the export would compose every frame into a Y4M file that is thrown away here: the
-    // sample project opened tens of seconds late on machines without a video stack (the screenshot runners).
-    if !can_encode() {
-        return None;
-    }
     let mut tiny = Project::create(String::from("sample-clip"), String::from("clip"), CLIP_WIDTH, CLIP_HEIGHT, FPS);
     let m = tiny.add_media(MediaItem::generated("clip", pattern.clone(), frames, CLIP_WIDTH, CLIP_HEIGHT));
     let clip = tiny.clip_from_media(m, 0, frames);
@@ -99,11 +92,6 @@ pub fn encode_clip(pattern: &Pattern, frames: i64) -> Option<Vec<u8>> {
         Ok((bytes, OutputFormat::Mp4)) => Some(bytes),
         _ => None,
     }
-}
-
-/// Whether this machine has an H.264 encoder: the only case in which the sample clips are encoded.
-pub fn can_encode() -> bool {
-    VideoEncoder::open(CLIP_WIDTH, CLIP_HEIGHT, false, 2000).is_open()
 }
 
 /// Points the sample's generated clip `name` at its encoded file `key`.
@@ -136,7 +124,3 @@ mod tests {
         assert!(p.media.iter().all(MediaItem::is_generated));
     }
 }
-
-#[cfg(test)]
-#[path = "sample_tests.rs"]
-mod encoder_tests;

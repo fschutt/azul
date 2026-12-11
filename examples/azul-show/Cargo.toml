@@ -22,8 +22,7 @@ publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-azul-storage = { path = "../azul-storage" }
-azul-storage-azul = { path = "../azul-storage-azul" }
+azul-storage = { path = "../azul-storage", features = ["azul"] }
 # The app skeleton: switches, the data root, the settings file and page, the
 # shortcuts table, the undo / redo stack (`azul_appkit::UndoHistory`).
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
@@ -31,17 +30,11 @@ azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 pulldown-cmark = { version = "0.9", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# PowerPoint files in and out (package limits, the deck model and its writer): no libazul in it.
-azul-office-core = { path = "../azul-office-core", features = ["pptx", "crypto", "odf"] }
 # A `.show` file carries the deck's pictures inside it as base64 (the crate and the version azul-storage uses).
 base64 = "0.22"
 
 [target.'cfg(target_os = "android")'.dependencies]
 ctor = "0.2"
-
-[dev-dependencies]
-# The tests of the text patch build a small presentation package.
-zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 [lib]
 name = "azshow"

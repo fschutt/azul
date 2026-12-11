@@ -1,11 +1,9 @@
 //! The window's sidebar (azul's `Sidebar`), the one AzWriter shares with the other document apps:
-//! the OPEN DOCUMENTS (the tabs: a row is marked only when there is news, the sync pie of an unsaved document and the people
-//! glyph of a shared one; a "New or open" row after them), then the OUTLINE of the shown document and its PAGES (in the page layout).
-//! The styles are the Home tab's gallery and are not offered twice. Collapsed it is the 18 px rail:
-//! the open documents' icons at the top, the quick access (the view switch, the size, the marker, the
-//! ink: what the Home band's quadrant has not) at the bottom, then the status slot (the shown
-//! document's save, the page count) and the toggle. A phone's rail holds as many quick buttons as
-//! its window's height leaves room for (`azul_appkit::rail_budget`).
+//! the OPEN DOCUMENTS (the tabs: each row with its sync pie and its collaboration icon, a "New or
+//! open" row after them), then the OUTLINE of the shown document, its PAGES (in the page layout)
+//! and its STYLES. Collapsed it is the 18 px rail: the open documents' icons at the top, the
+//! formatting quick access (undo, the size, italic, a list, bold LAST, nearest to the thumb) at the
+//! bottom, then the status slot (the shown document's save, the page count) and the toggle.
 //!
 //! What the rows are and how their tags are told apart is `nav.rs` and azul-appkit's `docs`; this
 //! file turns it into widgets and runs what the sidebar reports. UI only for the sync and the
@@ -13,49 +11,27 @@
 
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
+    dom::{DomId, DomNodeId, ScrollIntoViewOptions},
+    str::String as AzString,
     widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
-        SidebarState, SidebarStatus, SidebarSurface,
+        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarState,
+        SidebarStatus, SidebarSurface,
     },
 };
 use azul_appkit::{
     docs::DocSync,
     docs_ui::{self, DocEvent},
-    flow::{self, Quick},
+    flow::{self, Quick, WRITER_QUICK},
     l10n::{label, t_args, Arg},
 };
 
 use crate::{
     app::{AppState, BackstagePage, Command, View},
     commands, ids, model, nav,
+    ribbon::{current_style, style_commands, STYLES},
 };
 
-/// The formatting buttons of the collapsed rail, from the top: the size, the marker and the ink. Bold, italic, the list and undo are the
-/// Home band's quadrant, so the rail does not offer them again. The ink is last, nearest to the thumb. The marker and the ink show the
-/// color under the caret as a bar.
-pub static RAIL: [Quick; 3] = [Quick::SizeUp, Quick::Highlight, Quick::FontColor];
-
-/// How many buttons of the rail are the app's own and stay at any height: the view switch.
-const OWN_QUICK: usize = 1;
-
-/// The tag of the rail's view switch: the first of the app's own tags, above the kit's formatting tags.
-pub(crate) const VIEW_TAG: usize = flow::TAG_LIMIT;
-
-/// The rail's view switch, the first button of its quick group (the formatting keys stand under it, the most used nearest the thumb). A phone has no
-/// status bar to switch the view in: one tap here goes between the flowing text and the pages, the pages lit while they are shown. It
-/// stands for the page layout (or the flow) that the next tap goes to.
-#[must_use]
-pub(crate) fn view_switch(st: &AppState) -> SidebarQuickAction {
-    let (name, icon) = match st.view {
-        View::Flow => ("azwriter-page-layout", View::Pages.icon()),
-        View::Pages => ("azwriter-flow-layout", View::Flow.icon()),
-    };
-    SidebarQuickAction::create(label(name), icon)
-        .with_tag(VIEW_TAG)
-        .with_state(if st.view == View::Pages { SidebarQuickState::On } else { SidebarQuickState::Off })
-}
-
-/// The icon of an open document's row: with `azul-appkit/haiku-icons`, flora draws a page of text for it.
+/// The icon of an open document's row: azul's Haiku pack draws a page of text for it under flora.
 const DOC_ICON: &str = "description";
 
 /// The sidebar of the window, as the app's state asks for it (what the widgets need to know of the
@@ -64,7 +40,7 @@ const DOC_ICON: &str = "description";
 pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
     let mut sidebar = Sidebar::create()
         .with_section(docs_ui::documents_section(&st.doc_rows(), DOC_ICON, model::UNTITLED))
-        .with_quick_access(quick_access(st))
+        .with_quick_access(flow::quick_access(st.doc().map(|d| &d.editor), &WRITER_QUICK))
         .with_label(label("azwriter-sidebar-label"))
         .with_state(st.sidebar)
         .with_surface(SidebarSurface::Theme)
@@ -77,6 +53,7 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
         if st.view == View::Pages {
             sidebar = sidebar.with_section(pages_section(doc));
         }
+        sidebar = sidebar.with_section(styles_section(doc));
         for status in statuses(st, doc) {
             sidebar = sidebar.with_status(status);
         }
@@ -84,18 +61,10 @@ pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
     sidebar
 }
 
-/// The rail's buttons: the view switch, then the formatting.
-fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
-    let mut quick = vec![view_switch(st)];
-    quick.extend(flow::quick_access(st.doc().map(|d| &d.editor), &RAIL));
-    quick
-}
-
 /// The sidebar of the window now, with the window's width and the room of its controls.
 #[must_use]
 pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> Sidebar {
-    let sidebar = azul_appkit::rail_budget::fit(build(st, app), OWN_QUICK, st.phone, "AzWriter", &st.rail_note, info);
-    azul_appkit::frame::sidebar_in_window(sidebar, info)
+    azul_appkit::frame::sidebar_in_window(build(st, app), info)
 }
 
 /// The OUTLINE section: the headings of the shown document, a click scrolls to one. `None`
@@ -142,6 +111,21 @@ fn pages_section(doc: &model::DocumentModel) -> SidebarSection {
     SidebarSection::create(label("azwriter-pages-title")).with_rows(rows)
 }
 
+/// The STYLES section: Normal, Heading 1 - 3, Quote, Code; the caret's block's style selected.
+fn styles_section(doc: &model::DocumentModel) -> SidebarSection {
+    let current = current_style(&doc.editor);
+    let rows: Vec<SidebarRow> = STYLES
+        .iter()
+        .enumerate()
+        .map(|(i, (key, _))| {
+            SidebarRow::create(label(key))
+                .with_tag(nav::style_tag(i))
+                .with_selected(i == current)
+        })
+        .collect();
+    SidebarSection::create(label("azwriter-styles-title")).with_rows(rows)
+}
+
 /// What the status slot holds: the shown document's save (a pie) and its page count (a badge). The
 /// slot is the app's data: nothing here is the widget's.
 fn statuses(st: &AppState, doc: &model::DocumentModel) -> Vec<SidebarStatus> {
@@ -158,6 +142,16 @@ fn statuses(st: &AppState, doc: &model::DocumentModel) -> Vec<SidebarStatus> {
 #[must_use]
 pub(crate) fn status_notice(title: &str, sync: DocSync, collab: bool) -> String {
     docs_ui::status_notice(title, sync, collab)
+}
+
+/// Scrolls the document so that block `block` stands at the top of its page.
+fn scroll_to_block(info: &mut CallbackInfo, block: usize) {
+    let dom = DomId { inner: 0 };
+    let id = format!("{}{block}", ids::BLOCK_PREFIX);
+    let node = info.get_node_id_by_id_attribute(dom, AzString::from(id.as_str()));
+    if node.into_raw() != 0 {
+        info.scroll_node_into_view(DomNodeId { dom, node }, ScrollIntoViewOptions::start());
+    }
 }
 
 /// The drawer of a phone closes once something was chosen in it; a desktop keeps its sidebar.
@@ -203,8 +197,23 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
     update
 }
 
-/// A row of the app's own was chosen: an outline row or a page scrolls the text there.
+/// A row of the app's own was chosen: a style is applied, an outline row or a page scrolls the
+/// text there.
 fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update {
+    if let Some(index) = nav::style_of_tag(tag, STYLES.len()) {
+        let picked = match data.downcast_ref::<AppState>() {
+            Some(st) => match st.doc() {
+                Some(doc) => style_commands(&doc.editor, index),
+                None => return Update::DoNothing,
+            },
+            None => return Update::DoNothing,
+        };
+        let mut update = Update::DoNothing;
+        for cmd in picked {
+            update.max_self(commands::run(data, Command::Rich(cmd), info));
+        }
+        return update;
+    }
     let block = match data.downcast_ref::<AppState>() {
         Some(st) => match st.doc() {
             Some(doc) => {
@@ -224,7 +233,7 @@ fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update 
     let Some(block) = block else {
         return Update::DoNothing;
     };
-    crate::place::scroll_to_block(info, block);
+    scroll_to_block(info, block);
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         after_choice(&mut st);
     }
@@ -232,13 +241,9 @@ fn on_own_row(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update 
 }
 
 /// Every report of the sidebar: a document chosen, its collaboration icon or its pie, a long press,
-/// an outline row, the toggle, a quick-access button.
+/// a style, an outline row, the toggle, a quick-access button.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
     if event.kind == SidebarEventKind::QuickAction {
-        if event.tag == VIEW_TAG {
-            let to = data.downcast_ref::<AppState>().map_or(View::Pages, |st| st.view.other());
-            return commands::run(&mut data, Command::View(to), &mut info);
-        }
         return match Quick::of_tag(event.tag) {
             Some(quick) => commands::run(&mut data, Command::Quick(quick), &mut info),
             None => Update::DoNothing,

@@ -1,165 +1,77 @@
-//! The two blocks of the ribbon's first tabs.
-//!
-//! The File tab shows the location (azul's `LocationBar`): "Presentations" as the parent line, the shown deck's title big and bold under
-//! it. The crumb opens the list of decks and the `...` beside the title opens File's other pages (Info, New, Open, Save, Export, Close),
-//! the backstage. The title is renamed in the band of the Home tab.
-//!
-//! The Home tab shows the band, the same rows as in the other document apps:
-//!
-//! - the title of the shown deck, big and editable with a pencil, which a phone and a touch platform leave out (a tap on the title edits
-//!   it; Enter or leaving the line gives the deck the title typed, one undo step, and the sidebar's row follows; Escape gives it up);
-//! - the search bar, which also takes `/commands` (`ui_search`).
-//!
-//! There is no small line of "Slide 3 of 11" over the title: it says nothing the person needs while editing. The count is there on demand:
-//! the command `/slide count` says it in the status line ([`where_text`]), and File > Info has the number of slides.
-//!
-//! At the side of the rows stand four buttons of one size in a grid of two by two (new slide, layout, play, undo). On a desktop the
-//! groups of the Home tab follow the band.
+//! The location block at the head of the ribbon's File tab (azul's `LocationBar`): "Presentations"
+//! as the parent line, the shown deck's title big and bold under it. The old File menu is gone:
+//! its pages (Info, New, Open, Save, Export, Close) are the backstage, which the `...` beside the
+//! title opens, and the crumb "Presentations" opens its Open page. The pen turns the title into a
+//! text field: the deck takes the title typed (one undo step), and the sidebar's row follows.
 
 use azul::{
-    callbacks::{
-        ButtonOnClickCallbackType, CallbackInfo, LocationOnEventCallbackType, RefAny, TextInputOnFocusLostCallbackType,
-        TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, Update,
-    },
-    dom::{Dom, VirtualKeyCode},
-    widgets::{
-        LocationBar, LocationCrumb, LocationEvent, LocationEventKind, OnTextInputReturn, TextInputState, TextInputValid,
-    },
+    callbacks::{CallbackInfo, LocationOnEventCallbackType, RefAny, Update},
+    dom::Dom,
+    str::String as AzString,
+    widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
 };
-use azul_appkit::{
-    edit_line::band_button,
-    command_bar::command_bar,
-    home_band::{Binding, HomeBand, Row, LEAD_PX},
-    l10n::{t, t_args, Arg},
-};
+use azul_appkit::l10n::t;
 
-use crate::{
-    app::{command, AppState, BackstagePage, Command, NEW_SLIDE_LAYOUT},
-    commands::on_command,
-    ids, limits,
-};
+use crate::app::{AppState, BackstagePage, Command};
 
 /// The tag of the "Presentations" crumb.
 const PRESENTATIONS: usize = 1;
 
-/// What the band names: the title of the shown deck. With nothing open it is the app's own name.
+/// What the location says: the title big, "Presentations" as the parent. With nothing open it is the
+/// app's own name.
 #[must_use]
 pub(crate) fn place(st: &AppState) -> String {
     st.editor().map_or_else(|| "AzShow".to_string(), |e| e.deck.title.clone())
 }
 
-/// Where the person is, as `/slide count` says it: the slide on the canvas and how many there are.
-#[must_use]
-pub(crate) fn where_text(st: &AppState) -> String {
-    match st.editor() {
-        Some(e) => t_args(
-            "azshow-where",
-            &[("n", Arg::from((e.current + 1).to_string())), ("count", Arg::from(e.deck.slides.len().to_string()))],
-        ),
-        None => t("azshow-status-no-deck"),
-    }
-}
-
-/// One button of the band: it runs `cmd`, a screen reader hears `name`. A button with a `reason` is idle and says why.
-fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, reason: Option<&str>, phone: bool) -> Dom {
-    band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, false, reason, phone)
-}
-
-/// Why the band's new-slide button is idle, as a key of the resources: the deck holds the most slides it can (`limits::MAX_SLIDES`). `None`
-/// while a slide can be added, and with no deck open (the button has nothing to add to and does nothing).
-#[must_use]
-pub(crate) fn new_slide_reason(st: &AppState) -> Option<&'static str> {
-    let ed = st.editor()?;
-    (!limits::can_add_slides(ed.deck.slides.len(), 1)).then_some("azshow-new-slide-full")
-}
-
-const fn done(update: Update) -> OnTextInputReturn {
-    OnTextInputReturn { update, valid: TextInputValid::Yes }
-}
-
-/// What is typed in the title is kept; the window is not rebuilt for it (the line shows its own text).
-extern "C" fn on_title_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    if let Some(mut st) = data.downcast_mut::<AppState>() {
-        st.rename_text = state.get_text().as_str().to_string();
-        st.renaming = true;
-    }
-    done(Update::DoNothing)
-}
-
-/// Enter gives the deck the title typed, Escape gives it up.
-extern "C" fn on_title_key(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
-    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    let typed = match data.downcast_ref::<AppState>() {
-        Some(st) if st.renaming => st.rename_text.clone(),
-        _ => return done(Update::DoNothing),
-    };
-    match key {
-        Some(VirtualKeyCode::Return) => done(crate::commands::run(&mut data, Command::Rename(typed), &mut info)),
-        Some(VirtualKeyCode::Escape) => {
-            if let Some(mut st) = data.downcast_mut::<AppState>() {
-                st.renaming = false;
-                st.rename_text.clear();
-            }
-            done(Update::RefreshDom)
-        }
-        _ => done(Update::DoNothing),
-    }
-}
-
-/// Leaving the title gives the deck the title typed, when something was typed.
-extern "C" fn on_title_blur(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> Update {
-    let typed = match data.downcast_ref::<AppState>() {
-        Some(st) if st.renaming => st.rename_text.clone(),
-        _ => return Update::DoNothing,
-    };
-    crate::commands::run(&mut data, Command::Rename(typed), &mut info)
-}
-
-/// The location block of the File tab.
+/// The location block of the File tab. The pen is there while a deck is open (a title to rename).
 #[must_use]
 pub(crate) fn location(app: &RefAny, st: &AppState) -> Dom {
+    let open = st.editor().is_some();
     LocationBar::create(place(st))
         .with_parent(LocationCrumb::create(t("azshow-location-presentations"), PRESENTATIONS))
-        .with_editable(false)
+        .with_editable(open)
+        .with_editing(open && st.renaming, AzString::from(st.rename_text.as_str()))
         .with_more(true)
         .with_on_event(app.clone(), on_location as LocationOnEventCallbackType)
         .dom()
 }
 
-/// The block's reports: the crumb opens the list of decks, `...` File's other pages.
+/// The block's reports: the crumb opens the list of decks, `...` File's other pages, the pen starts a
+/// rename, every key of the field is kept, Enter gives the deck its new title, Escape gives it up.
 extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: LocationEvent) -> Update {
     let cmd = match event.kind {
         LocationEventKind::CrumbClicked if event.tag == PRESENTATIONS => Command::OpenBackstage(BackstagePage::Open),
         LocationEventKind::MoreClicked => Command::OpenBackstage(BackstagePage::Info),
+        LocationEventKind::EditStarted => {
+            let Some(mut st) = data.downcast_mut::<AppState>() else {
+                return Update::DoNothing;
+            };
+            let title = place(&st);
+            st.renaming = true;
+            st.rename_text = title;
+            return Update::RefreshDom;
+        }
+        // the field shows its own text: nothing to build again
+        LocationEventKind::EditChanged => {
+            let Some(mut st) = data.downcast_mut::<AppState>() else {
+                return Update::DoNothing;
+            };
+            st.rename_text = event.text.as_str().to_string();
+            return Update::DoNothing;
+        }
+        LocationEventKind::EditCommitted => Command::Rename(event.text.as_str().to_string()),
+        LocationEventKind::EditCancelled => {
+            let Some(mut st) = data.downcast_mut::<AppState>() else {
+                return Update::DoNothing;
+            };
+            st.renaming = false;
+            st.rename_text.clear();
+            return Update::RefreshDom;
+        }
         _ => return Update::DoNothing,
     };
     crate::commands::run(&mut data, cmd, &mut info)
-}
-
-/// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
-#[must_use]
-pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) -> Dom {
-    let open = st.editor().is_some();
-    let title = Binding::create(ids::TITLE.as_str(), &place(st), "azshow-deck-title")
-        .with_pencil(open)
-        .with_on_text(app.clone(), on_title_text as TextInputOnTextInputCallbackType)
-        .with_on_key(app.clone(), on_title_key as TextInputOnVirtualKeyDownCallbackType)
-        .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType);
-    // The four buttons of the grid are what the rail has at hand for a slide.
-    let band =
-        HomeBand::create(ids::BAND.as_str(), Row::Hidden, Row::Edit(title), command_bar::<AppState>(app, st, window_width))
-        .with_buttons(vec![
-            band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), new_slide_reason(st), phone),
-            band_icon(app, "view_quilt", "azshow-quick-next-layout", Command::NextLayout, None, phone),
-            band_icon(app, "play_arrow", "azshow-quick-play", Command::StartShow { from_current: false }, None, phone),
-            band_icon(app, "undo", "azshow-undo", Command::Undo, None, phone),
-        ])
-        .with_phone(phone);
-    if phone {
-        band.dom()
-    } else {
-        band.with_width(LEAD_PX).dom()
-    }
 }
 
 #[cfg(test)]

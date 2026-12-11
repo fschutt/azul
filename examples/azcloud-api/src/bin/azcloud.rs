@@ -73,12 +73,10 @@ commands:
   packs [--grace-days D]         the packs small files share: uploads a crash left half done
                                  cleared up, packs under half live repacked, retired packs
                                  deleted D days after they were retired (default 30)
-  mail-drop [--classic] [--cloudflare-account ID --cloudflare-token-file F] [--worker W]
-                                 incoming mail for the encrypted drive: its hybrid drop key
-                                 (suite 5, ML-KEM-1024); with your Cloudflare account and API
-                                 token, set on your mail Worker (default azlin-mail-worker; the
-                                 token goes to Cloudflare only). --classic gives the AZD1 key
-                                 (X25519 only) to a Worker that does not read the record
+  mail-drop [--cloudflare-account ID --cloudflare-token-file F] [--worker W]
+                                 incoming mail for the encrypted drive: its drop key; with your
+                                 Cloudflare account and API token, set on your mail Worker
+                                 (default azlin-mail-worker; the token goes to Cloudflare only)
   git-remote <remote> <url>      git's remote helper over the drive index (git-remote-azlin
                                  runs it for `git clone azlin::drive://<drive id>`)
                                  (encryption .. git-remote: builds with the feature `encryption`)
@@ -173,7 +171,6 @@ const SWITCHES: &[&str] = &[
     "--no-refresh",
     "--allow-plain-secrets",
     "--erase-old-versions",
-    "--classic",
 ];
 
 /// The command line, parsed.
@@ -1551,14 +1548,13 @@ fn cmd_mail_drop(settings: &Settings, net: &Net, args: &Args) -> Result<Output> 
         _ => bail!("--cloudflare-account and --cloudflare-token-file go together"),
     };
     let account = encrypted_account(settings, net, args)?;
-    let key = account.enable_worker_mail_drop(&account.state().secrets(), args.on("--classic"))?;
-    let public = key.value();
+    let public = account.enable_mail_drop(&account.state().secrets())?.to_hex();
     let id = account.record().id.clone();
     if let Some(cloudflare) = &cloudflare {
         cloudflare.set_worker_secret(&worker, DROP_KEY_VARIABLE, &public)?;
     }
-    let value = json!({"ok": true, "drive": id, "drop_public_key": public, "drop_suite": key.suite(),
-                       "worker": worker, "worker_updated": cloudflare.is_some()});
+    let value = json!({"ok": true, "drive": id, "drop_public_key": public, "worker": worker,
+                       "worker_updated": cloudflare.is_some()});
     let text = if cloudflare.is_some() {
         format!(
             "incoming mail of drive {id} is sealed to its drop key; the Worker {worker} has the \
@@ -1567,9 +1563,8 @@ fn cmd_mail_drop(settings: &Settings, net: &Net, args: &Args) -> Result<Output> 
     } else {
         format!(
             "incoming mail of drive {id} is sealed to its drop key. Give your mail Worker the \
-             public half (suite {}):\n\n    npx wrangler secret put {DROP_KEY_VARIABLE}    # {public}\n\nor \
-             run this again with --cloudflare-account ID --cloudflare-token-file F\n",
-            key.suite()
+             public half:\n\n    npx wrangler secret put {DROP_KEY_VARIABLE}    # {public}\n\nor \
+             run this again with --cloudflare-account ID --cloudflare-token-file F\n"
         )
     };
     Ok((value, text))

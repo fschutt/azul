@@ -46,11 +46,11 @@ fn the_engine_gets_azcalendars_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azcalendar() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(t("azcalendar-tab-home"), "Home");
-    let _language = set_locale("de-DE");
-    assert_eq!(t("azcalendar-tab-home"), "Start");
-    let _language = set_locale("en-US");
+    crate::l10n::in_english();
+    assert_eq!(t("azcalendar-tab-home"), "HOME");
+    set_locale("de-DE");
+    assert_eq!(t("azcalendar-tab-home"), "START");
+    set_locale("en-US");
 }
 
 /// `--language` picks the run's language; Options > Language keeps it in the settings file.
@@ -70,7 +70,7 @@ fn the_language_is_a_switch_and_a_line_of_the_settings_file() {
 fn an_imports_notes_are_said_in_the_windows_language() {
     use crate::{chrome::import_note, ics::ImportNote};
 
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let party = || String::from("Party");
     assert_eq!(
         import_note(&ImportNote::PastMidnight(party())),
@@ -84,7 +84,7 @@ fn an_imports_notes_are_said_in_the_windows_language() {
         import_note(&ImportNote::ZoneWithoutRules(String::from("Mars/Olympus"))),
         "The time zone \"Mars/Olympus\" has no rules in the file: its times are kept as written."
     );
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(
         import_note(&ImportNote::Cancelled(party())),
         "„Party“ ist abgesagt und wird ausgelassen."
@@ -97,5 +97,5 @@ fn an_imports_notes_are_said_in_the_windows_language() {
         t("azcalendar-import-not-icalendar"),
         "Das ist keine iCalendar-Datei (kein BEGIN:VCALENDAR)."
     );
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

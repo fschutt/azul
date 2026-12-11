@@ -380,7 +380,7 @@ impl HeaderFooterConfig {
     // `&self` is only reached via the recursive Combined arm; it is kept because this is a
     // public method and converting to an associated fn would break the `x.generate_content(..)`
     // API.
-    #[allow(clippy::only_used_in_recursion, clippy::self_only_used_in_recursion)]
+    #[allow(clippy::only_used_in_recursion)]
     #[must_use]
     pub fn generate_content(&self, content: &MarginBoxContent, info: PageInfo) -> String {
         match content {

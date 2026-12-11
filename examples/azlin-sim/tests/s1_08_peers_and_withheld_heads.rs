@@ -13,7 +13,7 @@ fn s1_08_a_withheld_head_shows_a_peers_junk_is_quiet_and_a_peer_fork_is_an_alarm
     let mut met = 0u64;
     let mut attempted = 0u64;
     for seed in 0..100u64 {
-        let Ok(scenario) = Scenario::new(0x5108 + seed, small_world()) else {
+        let Ok(scenario) = Scenario::new(0x5_1_08 + seed, small_world()) else {
             panic!("the small world must validate");
         };
         let outcome = scenario.replay(&(d.steps)());

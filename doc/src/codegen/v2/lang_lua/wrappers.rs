@@ -465,58 +465,7 @@ fn emit_struct_wrapper(out: &mut String, ir: &CodegenIR, s: &StructDef) {
             _ => {}
         }
     }
-    emit_lua_from_list(out, s, ir);
     out.push_str("}\n\n");
-}
-
-/// `Vec.from_list(items)`: a Vec built from a Lua table. `copy_from_ptr` clones the items, so
-/// the caller keeps its own.
-///
-/// The items are Lua strings, Lua numbers or wrapper values of a class. A Vec of anything else
-/// has no list constructor.
-fn emit_lua_from_list(out: &mut String, s: &StructDef, ir: &CodegenIR) {
-    use super::super::managed_lang_helpers::{vec_list, VecItems};
-    let Some(list) = vec_list(s, ir) else {
-        return;
-    };
-    let copy = &list.copy.c_name;
-    let armed = lua_arm(&format!("C.{copy}(arr, n)"), &lua_finalizer_for(&s.name, ir));
-    match &list.items {
-        VecItems::Prim(p) => {
-            let ty = match p.as_str() {
-                "u8" => "uint8_t",
-                "i8" => "int8_t",
-                "u16" => "uint16_t",
-                "i16" => "int16_t",
-                "u32" => "uint32_t",
-                "i32" => "int32_t",
-                "u64" => "uint64_t",
-                "i64" => "int64_t",
-                "f32" => "float",
-                "f64" => "double",
-                _ => return,
-            };
-            out.push_str(&format!(
-                "    from_list = function(items)\n        local n = #items\n        local arr = \
-                 ffi.new('{ty}[?]', math.max(n, 1), items)\n        return {armed}\n    end,\n"
-            ));
-        }
-        VecItems::Str => {
-            out.push_str(&format!(
-                "    from_list = function(items)\n        local n = #items\n        local arr = \
-                 ffi.new('AzString[?]', math.max(n, 1))\n        for i = 1, n do arr[i - 1] = \
-                 azul._az_string(items[i]) end\n        local _ret = {armed}\n        for i = 0, n - 1 do C.AzString_delete(arr[i]) end\n        \
-                 return _ret\n    end,\n"
-            ));
-        }
-        VecItems::Wrapper(item) | VecItems::Raw(item) => {
-            out.push_str(&format!(
-                "    from_list = function(items)\n        local n = #items\n        local arr = \
-                 ffi.new('Az{item}[?]', math.max(n, 1))\n        for i = 1, n do arr[i - 1] = \
-                 items[i] end\n        return {armed}\n    end,\n"
-            ));
-        }
-    }
 }
 
 // ============================================================================

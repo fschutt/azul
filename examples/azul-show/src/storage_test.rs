@@ -364,16 +364,3 @@ fn a_write_that_fails_names_the_deck_that_was_not_written() {
     }
     let _ = std::fs::remove_dir_all(root);
 }
-
-/// The sample deck of `--sample` is a deck the model keeps whole: nothing in its file is dropped on reading (a misspelt field is not an
-/// error of serde, it is a default), so what the screenshots show is what the file says.
-#[test]
-fn the_showcase_file_is_a_deck_the_model_keeps_whole() {
-    let mut file_json: serde_json::Value = serde_json::from_str(crate::model::SHOWCASE).expect("JSON");
-    let deck = crate::model::showcase_deck("showcase-1");
-    // the deck takes the id the app gives it, and its pictures are not the deck's: they are read apart
-    file_json["id"] = serde_json::Value::from("showcase-1");
-    file_json.as_object_mut().expect("an object").remove("media");
-    let kept_json = serde_json::to_value(&deck).expect("the model's JSON");
-    assert_eq!(kept(&file_json, &kept_json), Ok(()));
-}

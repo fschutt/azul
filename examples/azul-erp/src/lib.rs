@@ -26,13 +26,11 @@
 //! - [`reports`]: totals by category and location, depreciation per year,
 //!   maintenance due, overdue check-outs.
 //!
-//! The window is azul's widget family (`AppFrame`), the same on a desktop and on a phone: the
-//! sidebar lists the modules and their pages (Register, Categories, Locations, Maintenance,
-//! Check-outs, Reports) with their counts, the tab ribbon (File is the location, then Home, Reports,
-//! View) holds the commands the views name, the body is the record table (azul's DataTable,
-//! virtualised) or the record's page or a form, the Preview shows the selected record (its details
-//! behind (?) buttons), the status line says what is saved. Records are read on an azul `Thread` at
-//! start and written through azul-pim's write queue as azul-appkit file jobs.
+//! The window is azul's S6 `RecordsShell`: the title row, the section tabs
+//! (Register, Categories, Locations, Maintenance, Check-outs, Reports), the
+//! record table (azul's DataTable), the record form in the side pane, the
+//! status bar. Records are read on an azul `Thread` at start and written
+//! through azul-pim's write queue as azul-appkit file jobs.
 
 /// The app's state without a window: navigation, forms, what changes write.
 pub mod app;
@@ -40,29 +38,17 @@ pub mod app;
 pub mod csv_io;
 /// Straight-line and declining-balance schedules, the book value on a day.
 pub mod depreciation;
-/// AzERP's ops for the scenario files: a first start, the form factor.
-pub mod e2e_ops;
-/// What the window's tests share: the sample register as a state, the app on it.
-#[cfg(test)]
-#[path = "fixtures_test.rs"]
-pub(crate) mod fixtures_test;
-/// The Preview and the selection follow the row at the table's top edge.
-pub mod follow;
 /// The DOM ids and classes (`__azerp_` prefix), each defined once.
 pub mod ids;
 /// AzERP's words in English and German.
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
-/// The room the window gives the table, as plain arithmetic.
-pub mod metrics;
 /// The records (asset, category, location, maintenance entry, check-out)
 /// and their files.
 pub mod model;
 /// Amounts in integer minor units.
 pub mod money;
-/// What the sidebar, the rail's quick access, the sheet and a phone's table are made of.
-pub mod nav;
 /// Totals by category and location, the depreciation forecast,
 /// maintenance due, overdue check-outs.
 pub mod reports;
@@ -70,7 +56,7 @@ pub mod reports;
 pub mod sample;
 /// The data tree (`erp/<kind>/<uuid>.json`) and the records in memory.
 pub mod store;
-/// The window: the widget family around the interpreted views.
+/// The window: the RecordsShell around the interpreted views.
 pub mod ui;
 /// The view-JSON interpreter (first slice): the ERP's view dialect, routing,
 /// labels, view -> columns / fields / tabs / steps, records by field name.
@@ -88,7 +74,7 @@ use chrono::NaiveDate;
 // ==== The app's facts ====
 
 /// The screens `--screen` opens, and the paths they are.
-pub static SCREENS: [&str; 9] = [
+pub const SCREENS: [&str; 9] = [
     "register",
     "categories",
     "locations",
@@ -115,7 +101,7 @@ pub fn screen_path(screen: &str) -> &'static str {
     }
 }
 
-pub static SPEC: AppSpec = AppSpec {
+pub const SPEC: AppSpec = AppSpec {
     name: "AzERP",
     binary: "AzERP",
     summary: "asset management: the register, depreciation, maintenance, check-out / check-in, CSV, reports",
@@ -123,7 +109,7 @@ pub static SPEC: AppSpec = AppSpec {
     files_help: "a .csv file of assets to import",
 };
 
-pub static ABOUT: AboutInfo = AboutInfo {
+pub const ABOUT: AboutInfo = AboutInfo {
     name: "AzERP",
     version: env!("CARGO_PKG_VERSION"),
     summary: "The ERP's asset management on azul: fixed assets with straight-line and declining-balance \
@@ -136,7 +122,7 @@ pub static ABOUT: AboutInfo = AboutInfo {
 
 /// The keyboard shortcuts the settings page lists: the groups and what the keys do are keys of
 /// AzERP's words.
-pub static SHORTCUTS: [Shortcut; 6] = [
+pub const SHORTCUTS: [Shortcut; 6] = [
     Shortcut::new(
         "azerp-shortcuts-register",
         "Up  Down  Page Up  Page Down",
@@ -162,7 +148,7 @@ pub static SHORTCUTS: [Shortcut; 6] = [
 ];
 
 /// The settings page's own categories (none: the kit's are enough).
-static APP_CATEGORIES: [&str; 0] = [];
+const APP_CATEGORIES: [&str; 0] = [];
 
 /// The day the app works on: `AZERP_TODAY` (`YYYY-MM-DD`, for scripts that
 /// need the same book values every run), else today.
@@ -187,13 +173,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = l10n::register(&mut config);
-    e2e_ops::register_ops(&mut config);
+    l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let mut state = app::State::new(today());
     match args.screen.as_deref() {
         Some("settings") => kit::open_settings(&kit_ref, None),
@@ -209,41 +194,25 @@ pub fn start() {
         .iter()
         .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv")))
     {
-        // a file over the kit's cap is refused with the kit's sentence, unread
-        if let Some(refusal) =
-            azul_appkit::share::open_refusal_at(path, azul_appkit::docs::MAX_OPEN_BYTES)
-        {
-            eprintln!("[AzERP] {}: {refusal}", path.display());
-        } else {
-            match azul_appkit::files::read_outside(path) {
-                Ok(bytes) => {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    erp.pending_import =
-                        Some((name, String::from_utf8_lossy(&bytes).into_owned()));
-                }
-                Err(e) => eprintln!("[AzERP] {e}"),
+        match azul_appkit::files::read_outside(path) {
+            Ok(bytes) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                erp.pending_import = Some((name, String::from_utf8_lossy(&bytes).into_owned()));
             }
+            Err(e) => eprintln!("[AzERP] {e}"),
         }
     }
-    // a phone's window draws under the system bars: the tab strip takes the status bar's place
-    let window = azul_appkit::shell::for_the_phone(kit::window_options(
+    let window = kit::window_options(
         &kit_ref,
         ui::layout,
         (1280.0, 800.0),
         (800.0, 520.0),
         on_window_created,
-    ));
+    );
     App::create(RefAny::new(erp), config).run(window);
-}
-
-/// The Android entry: the loaded library's constructor starts the app (the other phone apps do the same).
-#[cfg(target_os = "android")]
-#[ctor::ctor]
-fn azul_android_init() {
-    start();
 }
 
 /// The window is up: the `--shot` timer, then the records on the file thread.
@@ -256,8 +225,6 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     kit::on_window_created(&kit_ref, &mut info);
-    // what the system hands to the app ("Open with AzERP", a CSV shared to it): the import page shows the preview
-    info.set_open_handler(app.clone(), ui::share::on_open);
     ui::spawn_load(&mut info, &app, &root);
     Update::DoNothing
 }

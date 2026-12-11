@@ -55,9 +55,6 @@ OBJCOPY="$(find_objcopy)" || { echo "::error::strip_staticlib.sh: no llvm-objcop
 _azul_sysroot="$(rustc --print sysroot 2>/dev/null || true)"
 if [ -n "$_azul_sysroot" ] && [ -d "$_azul_sysroot/lib" ]; then
     export LD_LIBRARY_PATH="$_azul_sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    # macOS: the loader's variable is DYLD_LIBRARY_PATH, and the rust-objcopy of Rust 1.100 asks for @rpath/libLLVM.dylib, which its
-    # own folders do not hold.
-    export DYLD_LIBRARY_PATH="$_azul_sysroot/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
 fi
 PYTHON="$(command -v python3 || command -v python)" || true
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -137,8 +134,6 @@ for f in "$@"; do
     before=$(wc -c < "$f")
     if ! "$OBJCOPY" "${FLAGS[@]}" "$f"; then
         echo "::error::llvm-objcopy failed on $f" >&2
-        # say where the toolchain keeps its LLVM library, so that the next failure is read in one look
-        find "$_azul_sysroot" -name 'libLLVM*' 2>/dev/null | head -5 >&2 || true
         rc=1
         continue
     fi

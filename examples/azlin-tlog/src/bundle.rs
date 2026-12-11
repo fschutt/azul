@@ -3,8 +3,7 @@
 //! with an inclusion proof under a witnessed checkpoint"; section 2.20 point 6: for a node the bundle sits in
 //! `rel` beside the image, because a node reaches only `ctl` and `rel`, 4.1).
 //!
-//! The text form `azlin-proof-v1` is strict (T27) and at most [`max_bundle_bytes`] (about 150 KiB, 16 signature
-//! lines of the strongest suite included):
+//! The text form `azlin-proof-v1` is strict (T27) and at most [`MAX_BUNDLE_BYTES`] (64 KiB):
 //!
 //! ```text
 //! azlin-proof-v1\n
@@ -36,31 +35,15 @@ use azlin_merkle::{
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::codec::{b64_decode, b64_encode, b64_hash, parse_decimal, NumberError};
 use crate::names::KeyName;
-use crate::note::{max_note_bytes, Note, NoteError};
+use crate::note::{Note, NoteError, MAX_NOTE_BYTES};
 use crate::policy::{Policy, PolicyError};
 use crate::record::{
     Arch, Digest, Name, RecordError, ReleaseRecord, SubjectKind, Version, MAX_RECORD_BYTES,
 };
 use crate::time::UnixTime;
 
-/// The bytes of a bundle besides its checkpoint: the header, the `leaf=` and `size=` lines with 20 digits, 64
-/// path lines of 44 characters, and the record at its longest in base64.
-const BUNDLE_FIXED_BYTES: usize = BUNDLE_HEADER.len()
-    + 1
-    + 2 * (5 + 20 + 1)
-    + MAX_PROOF_HASHES * (5 + 44 + 1)
-    + 7
-    + MAX_RECORD_BYTES.div_ceil(3) * 4
-    + 1
-    + 11
-    + 1;
-
-/// The longest bundle text in bytes: the fixed lines and the base64 of the longest note. The note takes up
-/// most of it. Its limit follows the largest signature set of the registry of `azul-crypto`, so a bundle
-/// with 16 signature lines of suite 3 fits.
-pub fn max_bundle_bytes() -> usize {
-    BUNDLE_FIXED_BYTES + max_note_bytes().div_ceil(3) * 4
-}
+/// The longest bundle text in bytes (brief section 5).
+pub const MAX_BUNDLE_BYTES: usize = 64 * 1024;
 
 /// The first line of a bundle.
 pub const BUNDLE_HEADER: &str = "azlin-proof-v1";
@@ -100,7 +83,7 @@ pub enum ExpectField {
 /// Why a bundle is malformed, or did not verify. Never a string.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum BundleError {
-    /// The text is longer than [`max_bundle_bytes`], or a part is longer than its limit.
+    /// The text is longer than [`MAX_BUNDLE_BYTES`], or a part is longer than its limit.
     TooLarge,
     /// The text is not valid UTF-8.
     NotUtf8,
@@ -209,7 +192,7 @@ pub struct ProofBundle {
 impl ProofBundle {
     /// The text form (see the module documentation); refused when a part or the whole is over its limit.
     pub fn to_text(&self) -> Result<String, BundleError> {
-        if self.record.len() > MAX_RECORD_BYTES || self.checkpoint.len() > max_note_bytes() {
+        if self.record.len() > MAX_RECORD_BYTES || self.checkpoint.len() > MAX_NOTE_BYTES {
             return Err(BundleError::TooLarge);
         }
         if self.proof.path.len() > MAX_PROOF_HASHES {
@@ -229,7 +212,7 @@ impl ProofBundle {
         text.push_str("\ncheckpoint=");
         text.push_str(&b64_encode(&self.checkpoint));
         text.push('\n');
-        if text.len() > max_bundle_bytes() {
+        if text.len() > MAX_BUNDLE_BYTES {
             return Err(BundleError::TooLarge);
         }
         Ok(text)
@@ -237,7 +220,7 @@ impl ProofBundle {
 
     /// Parses the text form strictly (T27): this form and no other. `parse(to_text(b)) == b`.
     pub fn parse(bytes: &[u8]) -> Result<ProofBundle, BundleError> {
-        if bytes.len() > max_bundle_bytes() {
+        if bytes.len() > MAX_BUNDLE_BYTES {
             return Err(BundleError::TooLarge);
         }
         let text = std::str::from_utf8(bytes).map_err(|_| BundleError::NotUtf8)?;
@@ -274,12 +257,12 @@ impl ProofBundle {
             .next()
             .and_then(|line| line.strip_prefix("checkpoint="))
             .ok_or(BundleError::Line(BundleLine::Checkpoint))?;
-        if checkpoint.len() > max_note_bytes().div_ceil(3) * 4 {
+        if checkpoint.len() > MAX_NOTE_BYTES.div_ceil(3) * 4 {
             return Err(BundleError::TooLarge);
         }
         let checkpoint =
             b64_decode(checkpoint).ok_or(BundleError::Base64(BundleLine::Checkpoint))?;
-        if checkpoint.len() > max_note_bytes() {
+        if checkpoint.len() > MAX_NOTE_BYTES {
             return Err(BundleError::TooLarge);
         }
         if lines.next().is_some() {

@@ -1,6 +1,0 @@
-<widget class="HiddenInput">
-  <field name="name" value="csrf_token"/>
-  <field name="value" value="a3f9c2d1e7b4"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <blank reason="It has no look: it only carries a value to its form."/>
-</widget>

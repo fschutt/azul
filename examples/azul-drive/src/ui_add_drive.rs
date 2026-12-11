@@ -1712,7 +1712,7 @@ mod tests {
     /// Buy storage with two tiers loaded, for a buyer who declared where they live (the
     /// tiers come after that question).
     fn buy_page() -> Dom {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let tier = |id: &str, gb: u64| Tier {
             id: id.to_string(),
             quota_bytes: gb * 1_000_000_000,
@@ -1776,7 +1776,7 @@ mod tests {
     /// Buy storage from Poland, paying through Stripe: BLIK (a code from the banking app) and
     /// PayPal (its website).
     fn polish_buy_page() -> Dom {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let tier = |id: &str, gb: u64| Tier {
             id: id.to_string(),
             quota_bytes: gb * 1_000_000_000,
@@ -1837,7 +1837,7 @@ mod tests {
     /// price, and there is no "Pay yearly" switch to turn off.
     #[test]
     fn a_tier_sold_only_by_the_year_shows_the_years_price_and_no_switch() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut d = AddDialog::new(1);
         assert!(d.set_country("DE"));
         d.choose_buy();
@@ -1871,7 +1871,7 @@ mod tests {
     /// "Try again" (asking again does not change it).
     #[test]
     fn a_refused_country_shows_the_refusal_and_offers_no_try_again() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut d = AddDialog::new(1);
         assert!(d.set_country("DE"));
         d.choose_buy();

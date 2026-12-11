@@ -1,0 +1,77 @@
+{
+  "_source_hash": "2dd8838424b312fe",
+  "_source": "[callback/effect] call CallbackInfo::trigger_virtual_view_rerender from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "trigger_virtual_view_rerender_refreshes_frame_virtual_view_list_2dd88384",
+  "description": "Call CallbackInfo::trigger_virtual_view_rerender on a VirtualView host after a click and assert the resulting frame has non-empty damage and differing pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\"></div>"
+      ],
+      "css": [
+        "#list { width: 300px; height: 200px; overflow: auto; background: white; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#list",
+          "rows": 50,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-family: \"Azul Mock Mono\"; font-size: 14px; background: lightblue; color: black; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#list"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "trigger_virtual_view_rerender",
+      "node_id": "#list"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

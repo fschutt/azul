@@ -4,7 +4,7 @@
 name = "azlin-teamlog"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin team log: ops, roles, groups, the permission check (admit) and the deterministic apply"
@@ -14,7 +14,7 @@ publish = false
 azlin-seams = { path = "../azlin-seams" }
 azlin-chain = { path = "../azlin-chain" }
 azlin-policy = { path = "../azlin-policy" }
-azul-directory = { path = "../azul-directory" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+blake3 = "1.8"
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 zeroize = "1.8"
 thiserror = "2"

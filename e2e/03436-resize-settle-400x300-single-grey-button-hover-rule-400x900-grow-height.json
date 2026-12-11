@@ -58,6 +58,10 @@
       "ms": 16
     },
     {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
       "min_dom_regens": 1

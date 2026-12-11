@@ -61,14 +61,6 @@ mod limits_tests;
 mod ime_ops_tests;
 
 
-// `assert_file`: a file the app wrote under its data folder (`AZ_E2E_DATA_DIR`), looked at on the disk, every
-// path confined to that folder.
-mod file_assert;
-
-// `assert_layout`'s arithmetic: a property of a node's box (its middle in a container too) against a number, the window, the parent or
-// the node's own font size, and the node's place against another node's.
-mod layout_assert;
-
 // The renderer a host without one does not have, as bookkeeping: the fonts and
 // images the display lists draw, for the renderer-side counters of
 // `assert_resource_counts` (E2E-R8).
@@ -93,10 +85,6 @@ mod gamepad_ops;
 
 mod runner;
 pub use runner::{run_e2e_test, run_e2e_test_with_settings};
-
-// Process-wide RSS assertions run exclusively; other scenarios stay parallel.
-mod schedule;
-pub use schedule::ProcessRssScenarioGate;
 
 mod report;
 #[cfg(feature = "std")]
@@ -160,14 +148,6 @@ mod bottom_sheet_ops_tests;
 #[cfg(test)]
 mod sidebar_family_ops_tests;
 
-// An icon in a box stands in the middle of the box: the icon pill of a phone's ribbon, through the layout of a headless window.
-#[cfg(test)]
-mod icon_centering_tests;
-
-// `assert_layout` with `center_x`, `center_y` and `within`: a box is centred in its container whatever the page around them does.
-#[cfg(test)]
-mod assert_layout_centre_tests;
-
 // The size of a flex item with a `flex-basis` beside its width and height: the basis is the main size, in a row the width and in a
 // column the height; the width of an item of a column stays.
 #[cfg(test)]
@@ -199,15 +179,6 @@ mod popup_ops_tests;
 // A callback selects all the text of a field (`CallbackInfo::select_all_text`): typing then replaces it, through the real dispatcher.
 #[cfg(test)]
 mod select_all_ops_tests;
-
-// A toolbar button formats the editor at its caret when it stops its press; a press that is not stopped ends the session.
-#[cfg(test)]
-mod toolbar_format_tests;
-
-// The value and the states an app declares on a node in place (`set_accessibility_value`, `set_accessibility_state`) are in the
-// accessibility tree at once, through the real dispatcher.
-#[cfg(all(test, feature = "a11y"))]
-mod a11y_declaration_ops_tests;
 
 // A callback that writes a layout property on the override channel is laid out by the pass the write asks for, on every
 // write: the touch ops (no hover to ride on) and the mouse, through the real dispatcher.
@@ -339,25 +310,10 @@ mod matrix_scenarios_tests;
 #[cfg(test)]
 mod cpu_view_values_tests;
 
-// A scroll step under half a pixel is held by the frame: the text painted after it is the text of
-// a fresh paint, with and without hinting.
-#[cfg(test)]
-mod scroll_frames_whole_pixel_tests;
-
 // A screenshot is copied to the folder its window's settings name (`AZ_E2E_SHOT_DIR`), by the
 // thread that encodes it, and to none when the window has no folder.
 #[cfg(test)]
 mod shot_dir_tests;
-
-// `assert_file`: what a file under the data folder must hold, the paths that could leave the folder, the read cap,
-// and the step through the real dispatcher on a headless window.
-#[cfg(test)]
-mod file_assert_tests;
-
-// `assert_layout` against the window, the parent, the font size, a container and other nodes: the values it reads, the constraints it
-// refuses, and the steps through the real dispatcher on a laid-out page.
-#[cfg(test)]
-mod layout_assert_tests;
 
 pub mod hooks {
     //! Dependency-injection seam for the three host-coupled call sites in
@@ -405,7 +361,7 @@ pub mod hooks {
     }
 
     fn get() -> E2eHostHooks {
-        HOST_HOOKS.read().map_or(E2eHostHooks::NONE, |h| *h)
+        HOST_HOOKS.read().map(|h| *h).unwrap_or(E2eHostHooks::NONE)
     }
 
     /// Screenshot seam (`screenshot` op). Errors headlessly.

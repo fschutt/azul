@@ -91,7 +91,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
             && out
                 .id
                 .as_deref()
-                .is_none_or(|want| want.eq_ignore_ascii_case(node_id));
+                .map_or(true, |want| want.eq_ignore_ascii_case(node_id));
         if ours {
             out.handle = Some(handle);
             out.id = Some(node_id.to_string());
@@ -121,12 +121,12 @@ pub(crate) fn on_disconnected(s: &mut MeetState, handle: u64) -> bool {
     s.direct.knocks.retain(|k| k.handle != handle);
     if s.direct.incoming.as_ref().is_some_and(|c| c.handle == handle) {
         s.direct.incoming = None;
-        s.direct.note = Text::key("azmeet-direct-caller-gone");
+        s.direct.note = t("azmeet-direct-caller-gone");
         changed = true;
     }
     if s.direct.outgoing.as_ref().is_some_and(|o| o.handle == Some(handle)) {
         s.direct.outgoing = None;
-        s.direct.note = Text::key("azmeet-direct-no-answer");
+        s.direct.note = t("azmeet-direct-no-answer");
         changed = true;
     }
     if let Some(pos) = s.direct.people.iter().position(|(h, _)| *h == handle) {
@@ -143,7 +143,7 @@ pub(crate) fn end_if_alone(s: &mut MeetState) -> bool {
         return false;
     }
     let _ = leave_meeting(s);
-    s.notice = Text::key("azmeet-direct-ended");
+    s.notice = t("azmeet-direct-ended");
     true
 }
 
@@ -224,7 +224,7 @@ fn on_declined(s: &mut MeetState, handle: u64, busy: bool) -> bool {
         return false;
     }
     s.direct.outgoing = None;
-    s.direct.note = Text::key(if busy { "azmeet-direct-busy" } else { "azmeet-direct-declined" });
+    s.direct.note = t(if busy { "azmeet-direct-busy" } else { "azmeet-direct-declined" });
     println!("AZMEET_DIRECT_DECLINED {}", if busy { "busy" } else { "no" });
     disconnect(s, handle);
     true
@@ -270,7 +270,7 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
         if let Some(room) = s.room.as_mut() {
             room.enter_direct();
         }
-        s.notice = say("azmeet-direct-in-call", &[("words", Arg::from(words.as_str()))]);
+        s.notice = t_args("azmeet-direct-in-call", &[("words", Arg::from(words.as_str()))]);
         s.link_status = String::from("in a direct call");
     }
     println!("AZMEET_DIRECT_CALL {words} {}", person.name);
@@ -304,7 +304,7 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
         if let Some(handle) = s.direct.outgoing.take().and_then(|o| o.handle) {
             disconnect(s, handle);
         }
-        s.direct.note = Text::key("azmeet-direct-no-answer");
+        s.direct.note = t("azmeet-direct-no-answer");
         return true;
     }
     false
@@ -318,7 +318,7 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
     let status = match (&s.direct.outgoing, s.direct.note.is_empty()) {
         (Some(out), _) if out.handle.is_some() => t_args("azmeet-direct-ringing", &[("words", Arg::from(out.words.as_str()))]),
         (Some(_), _) => t("azmeet-direct-dialing"),
-        (None, false) => t_text(&s.direct.note),
+        (None, false) => s.direct.note.clone(),
         (None, true) => String::new(),
     };
     let recents = s
@@ -444,26 +444,26 @@ fn dial(s: &mut MeetState) -> Update {
     }
     let address = s.direct.call_text.trim().to_string();
     if address.is_empty() {
-        s.direct.note = Text::key("azmeet-direct-no-address");
+        s.direct.note = t("azmeet-direct-no-address");
         return Update::RefreshDom;
     }
     if address == own_ticket(s) || address.eq_ignore_ascii_case(&own_id(s)) {
-        s.direct.note = Text::key("azmeet-direct-yourself");
+        s.direct.note = t("azmeet-direct-yourself");
         return Update::RefreshDom;
     }
     // A bare id is found on the local network: the endpoint looks there when nothing else is connected.
     ensure_endpoint(s, true);
     let Some(endpoint) = s.endpoint.clone() else {
-        s.direct.note = Text::key("azmeet-direct-no-network");
+        s.direct.note = t("azmeet-direct-no-network");
         return Update::RefreshDom;
     };
     if !endpoint.connect(address.as_str()) {
-        s.direct.note = Text::key("azmeet-direct-cannot-dial");
+        s.direct.note = t("azmeet-direct-cannot-dial");
         return Update::RefreshDom;
     }
     println!("AZMEET_DIRECT_DIALING");
     let id = direct::is_bare_id(&address).then(|| address.to_ascii_lowercase());
-    s.direct.note = Text::default();
+    s.direct.note.clear();
     s.direct.outgoing = Some(Outgoing {
         address,
         handle: None,
@@ -486,7 +486,7 @@ pub(crate) extern "C" fn on_cancel(mut data: RefAny, _info: CallbackInfo) -> Upd
     if let Some(handle) = out.handle {
         disconnect(s, handle);
     }
-    s.direct.note = Text::key("azmeet-direct-cancelled");
+    s.direct.note = t("azmeet-direct-cancelled");
     Update::RefreshDom
 }
 

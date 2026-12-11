@@ -90,10 +90,6 @@ const ROOTS: &[Root] = &[
         min_files: 80,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
-        min_files: 5,
-    },
-    Root {
         dir: "examples/azcloud-kit/src",
         min_files: 72,
     },
@@ -103,11 +99,7 @@ const ROOTS: &[Root] = &[
     },
     Root {
         dir: "examples/azul-appkit/src",
-        min_files: 20,
-    },
-    Root {
-        dir: "examples/azul-appkit-config/src",
-        min_files: 7,
+        min_files: 26,
     },
 ];
 
@@ -745,7 +737,7 @@ const ALLOWED: &[Allow] = &[
          synced folder's bookkeeping",
     ),
     Allow::exactly(
-        "examples/azul-appkit-config/src/azlin_config.rs",
+        "examples/azul-appkit/src/azlin_config.rs",
         BOOKKEEPING_NAME,
         1,
         "CONFIG_DIR: the user's `~/.azlin` config folder, a different thing from a synced \
@@ -893,6 +885,28 @@ fn gate(roots: &'static [Root], allowed: &'static [Allow]) -> Gate<'static> {
 #[test]
 fn the_bookkeeping_name_is_spelled_in_names_rs_and_parent_of_is_called_from_the_list() {
     gate(ROOTS, ALLOWED).run();
+}
+
+/// Prints every hit: `cargo test -p azul-srcgate --test names_gate -- --ignored --nocapture
+/// print_hits`, to write the list above.
+#[test]
+#[ignore = "X-EDGE-C-1: prints the hits; the list above is written from it"]
+fn print_hits() {
+    let hits = azul_srcgate::hits(
+        &azul_srcgate::files(&azul_srcgate::workspace(), ROOTS, Orphans::Ignore)
+            .unwrap_or_else(|wrong| panic!("{wrong:#?}")),
+        &rules(),
+    );
+    let mut per_file: std::collections::BTreeMap<(&str, &str), usize> =
+        std::collections::BTreeMap::new();
+    for h in &hits {
+        *per_file
+            .entry((h.rel.as_str(), h.rule.as_str()))
+            .or_default() += 1;
+    }
+    for ((file, rule), n) in per_file {
+        println!("{n:>3} {rule:<16} {file}");
+    }
 }
 
 /// Every allowance names a file that exists: a deleted or renamed file is a failure on its own.
@@ -1260,9 +1274,8 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
 // admits or makes a name (the text rules about the engine's own spelling stay with the four crates that own the
 // bookkeeping). A crate that needs one of these is a new line in the list above, with its reason.
 
-/// The crates the allowances above are written for. azul-appkit-config is the part of azul-appkit that holds the
-/// config file and the data layout.
-const OWNERS: &[&str] = &["azul-storage", "azcloud-kit", "azul-drive", "azul-appkit", "azul-appkit-config"];
+/// The four crates the allowances above are written for.
+const OWNERS: &[&str] = &["azul-storage", "azcloud-kit", "azul-drive", "azul-appkit"];
 
 /// Whether the manifest `text` names azul-storage as a dependency of any table (`azul-storage = ..`,
 /// `azul-storage.workspace = true`, `[dependencies.azul-storage]`).

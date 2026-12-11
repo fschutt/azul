@@ -2,7 +2,7 @@
   "_source_hash": "72c2ac50b95e9c80",
   "_source": "[resize/damage] window starts at 300x200 with a contenteditable multi-line textarea holding 40 lines of text, twice its own height and is resized to 60x40 (shrink below the content's minimum) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_shrink_patch_damage_contenteditable_multiline_72c2ac50",
-  "description": "A 300x200 window with a 40-line contenteditable box twice its own height is shrunk to 60x40: the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch, not a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "A 300x200 window with a 40-line contenteditable box twice its own height is shrunk to 60x40: the resize must spend at least one layout pass and one DOM regeneration, and the repaint must be a bounded patch, not a whole-window redraw.",
   "setup": {
     "window_width": 300,
     "window_height": 200,
@@ -119,13 +119,12 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "assert_damage",
       "kind": "rects",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use azul_appkit_config::azlin_config::{
+use azul_appkit::azlin_config::{
     AzlinConfig, Endpoint, EndpointFlags, EndpointsSection, Profile, Source,
 };
 

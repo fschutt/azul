@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn the_songs_sort_by_a_column_and_back_and_the_number_column_is_the_librarys_order() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let by_title = SongSort::default().toggled(SortKey::Title);
         assert_eq!(
@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn the_catalog_finds_recent_albums_an_artists_albums_by_year_and_a_genres_albums() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let cat = Catalog::of(&lib);
         let names = |albums: Vec<usize>| -> Vec<String> {
@@ -910,7 +910,7 @@ mod tests {
 
     #[test]
     fn a_song_is_filed_under_its_albums_artist_and_title() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut t = track("X", "Guest", "  ", 1, 1.0);
         t.album_artist = "Various Artists".into();
         assert_eq!(
@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn time_and_counts_read_as_words() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(duration_words(0.0), "0 min");
         assert_eq!(duration_words(20.0), "1 min", "a few seconds are a minute");
         assert_eq!(duration_words(48.0 * 60.0), "48 min");
@@ -939,7 +939,7 @@ mod tests {
 
     #[test]
     fn a_row_of_cards_fills_the_width_and_never_drops_below_one_card() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let (columns, card) = grid(1000.0);
         assert_eq!(columns, 5);
         assert!(card >= CARD_MIN);
@@ -950,7 +950,7 @@ mod tests {
 
     #[test]
     fn the_lines_in_view_are_found_by_their_tops() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lines = vec![
             Line::Title {
                 title: "Songs".into(),
@@ -985,7 +985,7 @@ mod tests {
 
     #[test]
     fn an_albums_page_is_its_header_over_its_songs_in_track_order() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let cat = Catalog::of(&lib);
         let view = View::Album {
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn an_artists_page_puts_each_album_beside_its_songs_and_counts_the_rows_through() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let cat = Catalog::of(&lib);
         let view = View::Artist("Northlight Quartet".into());
@@ -1061,7 +1061,7 @@ mod tests {
 
     #[test]
     fn the_grid_pages_cut_their_cards_into_rows() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let cat = Catalog::of(&lib);
         let page = build(&input(&View::Albums, &lib, &cat, &[], &[]), 2);
@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn a_playlists_page_skips_songs_gone_from_the_library_and_says_when_it_is_empty() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let cat = Catalog::of(&lib);
         let mut p = Playlist::new("p1".into(), "Mix".into());
@@ -1107,7 +1107,7 @@ mod tests {
 
     #[test]
     fn search_shows_the_artists_albums_and_songs_that_match() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let cat = Catalog::of(&lib);
         let mut page_input = input(&View::Search, &lib, &cat, &[], &[]);
@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn the_queue_page_is_what_plays_now_then_what_comes_next() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let lib = library();
         let cat = Catalog::of(&lib);
         let queue = vec!["id-Low Tide".to_string(), "id-Old Pier".to_string()];

@@ -23,7 +23,6 @@ use azlin_content::pack::{
     MAX_CHUNKS,
 };
 use azlin_content::{PackClass, PackLen};
-use azul_crypto::hash::blake3_256;
 use pack_common::{
     build, cbor_head, chunk, k_chunk, ref_seal, seal_key, small_geometry, space, RefParams,
 };
@@ -170,7 +169,7 @@ fn c14_nothing_is_allocated_for_a_claim() {
         pad_len: 0,
         nonce: [3; 24],
     };
-    let hash = blake3_256(&body);
+    let hash = *blake3::hash(&body).as_bytes();
     let claims: [(&str, Vec<u8>); 5] = [
         ("2^31 lines", vec![0x9a, 0x80, 0, 0, 0]),
         ("2^32 - 1 lines", vec![0x9a, 0xff, 0xff, 0xff, 0xff]),

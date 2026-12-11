@@ -11,7 +11,7 @@ use crate::problems::{Problems, NOTIFY_EVERY_SECS, TRANSIENT_NOTIFY_SECS, TRANSI
 const NOW: u64 = 1_791_450_000;
 
 fn unpaid() -> DriveError {
-    DriveError::service(ServiceError {
+    DriveError::Service(ServiceError {
         status: 403,
         code: String::from("AccessDenied"),
         message: String::from("read-only"),

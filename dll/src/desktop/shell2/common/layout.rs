@@ -279,29 +279,25 @@ impl SystemFontsGate for RegistryGate {
     }
 }
 
-/// A [`SystemFontsGate`] over `registry` for a font manager that lays out outside a window's pass (the tray's icon, the
-/// app icon): its layouts wait for the registry's scan only where they need a face from the system.
-pub(crate) fn registry_gate(registry: &Arc<FcFontRegistry>) -> Arc<dyn SystemFontsGate> {
-    let common = rust_fontconfig::config::tokenize_common_families(rust_fontconfig::OperatingSystem::current());
-    Arc::new(RegistryGate::new(Arc::clone(registry), common))
-}
-
 /// Records whether this layout pass blocked on or skipped the font registry scan for `frame_report`
-/// and `StartupTimeline`. A pass that began while the scan was pending but found it finished by
-/// the time a face was needed decided nothing, and records nothing.
+/// and `StartupTimeline`.
 fn report_font_waits(
     layout_window: &mut LayoutWindow,
     startup: &crate::desktop::startup_timeline::StartupTimeline,
 ) {
-    let gate = layout_window.font_manager.system_fonts_gate.clone();
-    let waits = gate.as_deref().map(SystemFontsGate::take_waits).unwrap_or_default();
+    let waits = layout_window
+        .font_manager
+        .system_fonts_gate
+        .as_deref()
+        .map(SystemFontsGate::take_waits)
+        .unwrap_or_default();
     if let Some(first) = waits.first() {
         layout_window.frame_report.font_waits_blocked =
             layout_window.frame_report.font_waits_blocked.saturating_add(1);
         let millis: f64 = waits.iter().map(|wait| wait.millis).sum();
         // The reason is the first thing the DOM needs the system for: what an app that wants the skip changes.
         startup.mark_once_with("fonts:first_layout_wait", || format!("waited {millis:.1} ms: {}", first.why));
-    } else if gate.as_deref().is_some_and(SystemFontsGate::pending) {
+    } else {
         layout_window.frame_report.font_waits_skipped =
             layout_window.frame_report.font_waits_skipped.saturating_add(1);
         startup.mark_once_with("fonts:first_layout_wait", || {
@@ -568,17 +564,6 @@ pub fn regenerate_layout(
         window_id: &current_window_state.window_id,
     };
 
-    // The words this pass says, set for the whole call as a callback's are: the window's language and
-    // its localizer. The layout callback takes them from the thread's slot (its info has none of its
-    // own), so `t()` in a layout says them with no call first, on whichever thread the loop runs.
-    // A window that has a localizer (the app registered translations) says words in its layout, so
-    // the layout depends on the language: a switch builds it again.
-    let layout_words = layout_window.callback_words(Some(&**system_style));
-    #[cfg(feature = "fluent")]
-    if layout_window.fluent_localizer.is_some() {
-        layout_ref_data.accessed_locale.set(true);
-    }
-
     let callback_info = LayoutCallbackInfo::new_with_reason(
         &layout_ref_data,
         current_window_state.size,
@@ -609,11 +594,9 @@ pub fn regenerate_layout(
             current_window_state.flags.display_preset != azul_core::display_features::DisplayPreset::Off,
         );
     // Use `.invoke()` so foreign-language/FFI callbacks receive their stored `ctx` via `info.get_ctx()`.
-    let words_scope = azul_core::host_invoker::enter_words(layout_words);
     let user_dom = current_window_state
         .layout_callback
         .invoke((*app_data_borrowed).clone(), callback_info);
-    drop(words_scope);
     drop(window_scope);
     drop(_cb_span);
 
@@ -678,18 +661,6 @@ pub fn regenerate_layout(
     // Matching on both tiers lets us skip `create_from_dom`, icon resolution, CSD injection,
     // and equivalence checks; disabled during E2E mount overrides or node-count mismatches (e.g. CSD).
     let span_fingerprint = azul_layout::probe::Probe::span("regen_fingerprint_dom");
-    // The retained DOM says its words in the language it was built for. The fingerprints are made of
-    // the keys `layout()` returns, so a rebuild in another language equals them and would keep the
-    // old words: the kept build is no build to compare with, and the DOM is made and translated
-    // anew, as the first one was.
-    if layout_window
-        .translated_into
-        .as_ref()
-        .is_some_and(|built_for| built_for.as_str() != active_language.id.as_str())
-    {
-        layout_window.last_dom_fingerprints = None;
-    }
-    layout_window.translated_into = Some(active_language.id.clone());
     // Flat DOMs fingerprint from builder hashes and materialize into a full tree only on mismatch.
     let precascade = if layout_window.e2e_mount.xml().is_none() {
         Some(azul_core::dom::fingerprint_built_dom_against(
@@ -719,17 +690,11 @@ pub fn regenerate_layout(
         layout_window.current_window_state.mode != current_window_state.mode;
     // Decoration mode flips (e.g. compositor switching between SSD and CSD) add or remove titlebar
     // nodes in step 3 while leaving the app DOM identical, so they must bypass the skip.
-    let csd_changed_precheck = csd::csd_injection_changed_for_device(
-        (
-            layout_window.current_window_state.flags.has_decorations,
-            layout_window.current_window_state.flags.decorations,
-            layout_window.current_window_state.flags.display_preset.is_simulated(),
-        ),
-        (
-            current_window_state.flags.has_decorations,
-            current_window_state.flags.decorations,
-            current_window_state.flags.display_preset.is_simulated(),
-        ),
+    let csd_changed_precheck = csd::csd_injection_changed(
+        layout_window.current_window_state.flags.has_decorations,
+        layout_window.current_window_state.flags.decorations,
+        current_window_state.flags.has_decorations,
+        current_window_state.flags.decorations,
     );
     // Re-running `layout()` retires acked text/structural edits via `layout_new_generation`.
     let overlay_retires = layout_window.rebuild_must_lay_out();
@@ -1300,10 +1265,9 @@ pub fn regenerate_layout(
         && !theme_rebuild
         && !csd_changed_precheck
         && matches!(
-            csd::csd_injection_for_device(
+            csd::csd_injection_for(
                 current_window_state.flags.has_decorations,
                 current_window_state.flags.decorations,
-                current_window_state.flags.display_preset.is_simulated(),
             ),
             csd::CsdInjection::None
         )
@@ -1386,13 +1350,12 @@ pub fn regenerate_layout(
     azul_layout::probe::emit_phase_heap("after_create_from_dom");
     phases.mark("after_create_from_dom");
 
-    // 3. Inject Client-Side Decorations (CSD) via `csd::csd_injection_for_device` before state migration
+    // 3. Inject Client-Side Decorations (CSD) via `csd::csd_injection_for` before state migration
     // so old and new trees have matching titlebar node offsets, and update `drawn_titlebar` for `env(titlebar-area-*)`.
     let span_csd = azul_layout::probe::Probe::span("regen_csd");
-    let injection = csd::csd_injection_for_device(
+    let injection = csd::csd_injection_for(
         current_window_state.flags.has_decorations,
         current_window_state.flags.decorations,
-        current_window_state.flags.display_preset.is_simulated(),
     );
     // Every injection appends a styled tree to the user's (`append_child`).
     let decorations_appended = !matches!(injection, csd::CsdInjection::None);
@@ -1506,10 +1469,9 @@ pub fn regenerate_layout(
             }
             if csd_changed_precheck
                 || !matches!(
-                    csd::csd_injection_for_device(
+                    csd::csd_injection_for(
                         current_window_state.flags.has_decorations,
                         current_window_state.flags.decorations,
-                        current_window_state.flags.display_preset.is_simulated(),
                     ),
                     csd::CsdInjection::None
                 )

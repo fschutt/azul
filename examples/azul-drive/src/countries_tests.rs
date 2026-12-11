@@ -81,7 +81,7 @@ fn every_listed_country_has_a_name_in_english_and_in_german() {
 
 #[test]
 fn the_search_finds_a_country_by_its_name_or_its_code_best_first() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(name("pl"), "Poland");
     assert_eq!(search("pol").first(), Some(&"PL"));
     assert_eq!(search("PL").first(), Some(&"PL"), "the code typed in full");
@@ -95,11 +95,11 @@ fn the_search_finds_a_country_by_its_name_or_its_code_best_first() {
     let all = search("");
     assert_eq!(all.len(), COUNTRIES.len(), "an empty query lists every country");
     assert_eq!(all.first(), Some(&"AF"), "by name: Afghanistan first");
-    let _language = azul_appkit::l10n::set_locale("de-DE");
+    azul_appkit::l10n::set_locale("de-DE");
     assert_eq!(name("AT"), "Österreich");
     assert_eq!(search("oster").first(), Some(&"AT"), "accents do not matter");
     assert_eq!(search("vereinigte").len(), 3);
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
 }
 
 #[test]

@@ -1,0 +1,177 @@
+{
+  "_source_hash": "8bcf5a4e991259d7",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then resize the window, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "tab_switch_resize_reinteract_no_dead_manager_keys_8bcf5a4e",
+  "description": "In one timeline, switch a tab so a whole subtree is replaced, resize the window, re-run the interaction against the replacement subtree, and assert the managers hold no key pointing at a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div id=\"tabA\" class=\"tab\">A</div><div id=\"tabB\" class=\"tab\">B</div></div>",
+        "<div id=\"panelA\" class=\"panel\">",
+        "<div id=\"listA\" class=\"list\"><div id=\"tallA\" class=\"tall\"></div></div>",
+        "<div id=\"editA\" class=\"edit\" contenteditable=\"true\" tabindex=\"0\">alpha</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".panel { width: 380px; height: 250px; background: lightblue; }",
+        ".list { width: 200px; height: 100px; overflow: auto; background: yellow; }",
+        ".tall { width: 150px; height: 400px; background: green; }",
+        ".edit { width: 200px; height: 40px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panelA"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#listA"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#listA",
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#listA",
+      "y": 50
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editA"
+    },
+    {
+      "op": "click",
+      "selector": "#editA"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "click",
+      "selector": "#tabB"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"app\">",
+        "<div id=\"tabs\"><div id=\"tabA\" class=\"tab\">A</div><div id=\"tabB\" class=\"tab\">B</div></div>",
+        "<div id=\"panelB\" class=\"panel\">",
+        "<div id=\"listB\" class=\"list\"><div id=\"tallB\" class=\"tall\"></div></div>",
+        "<div id=\"editB\" class=\"edit\" contenteditable=\"true\" tabindex=\"0\">beta</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#app { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        ".panel { width: 380px; height: 250px; background: lightpink; }",
+        ".list { width: 200px; height: 100px; overflow: auto; background: yellow; }",
+        ".tall { width: 150px; height: 400px; background: green; }",
+        ".edit { width: 200px; height: 40px; background: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panelA"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panelB"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#listB"
+    },
+    {
+      "op": "scroll_node_by",
+      "selector": "#listB",
+      "delta_x": 0,
+      "delta_y": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#listB",
+      "y": 50
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editB"
+    },
+    {
+      "op": "click",
+      "selector": "#editB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

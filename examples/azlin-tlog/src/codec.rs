@@ -94,9 +94,12 @@ pub(crate) fn hex_decode<const N: usize>(text: &str) -> Option<[u8; N]> {
         return None;
     }
     let mut out = [0u8; N];
-    let (pairs, _) = bytes.as_chunks::<2>();
-    for (slot, [high, low]) in out.iter_mut().zip(pairs) {
-        *slot = (hex_value(*high)? << 4) | hex_value(*low)?;
+    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+        let (high, low) = match pair {
+            [high, low] => (hex_value(*high)?, hex_value(*low)?),
+            _ => return None,
+        };
+        *slot = (high << 4) | low;
     }
     Some(out)
 }

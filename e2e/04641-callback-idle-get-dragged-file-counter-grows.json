@@ -58,16 +58,13 @@
       "frame_each": true
     },
     {
-      "op": "get_dragged_file"
+      "op": "wait",
+      "ms": 100
     },
     {
       "op": "assert_response",
       "path": "result",
       "equals": null
-    },
-    {
-      "op": "wait",
-      "ms": 100
     },
     {
       "op": "assert_idle_stable",

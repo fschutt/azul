@@ -1,0 +1,131 @@
+{
+  "_source_hash": "3f53cc2c8d85a5cc",
+  "_source": "[leak/hover_histories-control] Sweep the pointer across a table with 20 rows and 5 columns, snapshot the resource counters while it is still live, then unmount it and force 3 GC frames, and assert the count of hover hit-test histories is STRICTLY LESS than that snapshot — proving the RELEASE path runs at all, which \"returned to baseline\" cannot show",
+  "name": "hover_sweep_release_fonts_lt_live_table_20x5_3f53cc2c",
+  "description": "Sweep the pointer across a 20x5 grid, snapshot resource counters while live, unmount and run 3 GC frames, then assert the counter is strictly less than the live snapshot (release path ran).",
+  "pending": "no op exposes the hover hit-test history count; the closest honest proxy is the on-screen font counter, which must fall strictly below the live snapshot after unmount",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"table\">",
+        "<div class=\"row\"><div class=\"cell\" id=\"r0c0\">r0c0</div><div class=\"cell\" id=\"r0c1\">r0c1</div><div class=\"cell\" id=\"r0c2\">r0c2</div><div class=\"cell\" id=\"r0c3\">r0c3</div><div class=\"cell\" id=\"r0c4\">r0c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r1c0\">r1c0</div><div class=\"cell\" id=\"r1c1\">r1c1</div><div class=\"cell\" id=\"r1c2\">r1c2</div><div class=\"cell\" id=\"r1c3\">r1c3</div><div class=\"cell\" id=\"r1c4\">r1c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r2c0\">r2c0</div><div class=\"cell\" id=\"r2c1\">r2c1</div><div class=\"cell\" id=\"r2c2\">r2c2</div><div class=\"cell\" id=\"r2c3\">r2c3</div><div class=\"cell\" id=\"r2c4\">r2c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r3c0\">r3c0</div><div class=\"cell\" id=\"r3c1\">r3c1</div><div class=\"cell\" id=\"r3c2\">r3c2</div><div class=\"cell\" id=\"r3c3\">r3c3</div><div class=\"cell\" id=\"r3c4\">r3c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r4c0\">r4c0</div><div class=\"cell\" id=\"r4c1\">r4c1</div><div class=\"cell\" id=\"r4c2\">r4c2</div><div class=\"cell\" id=\"r4c3\">r4c3</div><div class=\"cell\" id=\"r4c4\">r4c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r5c0\">r5c0</div><div class=\"cell\" id=\"r5c1\">r5c1</div><div class=\"cell\" id=\"r5c2\">r5c2</div><div class=\"cell\" id=\"r5c3\">r5c3</div><div class=\"cell\" id=\"r5c4\">r5c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r6c0\">r6c0</div><div class=\"cell\" id=\"r6c1\">r6c1</div><div class=\"cell\" id=\"r6c2\">r6c2</div><div class=\"cell\" id=\"r6c3\">r6c3</div><div class=\"cell\" id=\"r6c4\">r6c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r7c0\">r7c0</div><div class=\"cell\" id=\"r7c1\">r7c1</div><div class=\"cell\" id=\"r7c2\">r7c2</div><div class=\"cell\" id=\"r7c3\">r7c3</div><div class=\"cell\" id=\"r7c4\">r7c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r8c0\">r8c0</div><div class=\"cell\" id=\"r8c1\">r8c1</div><div class=\"cell\" id=\"r8c2\">r8c2</div><div class=\"cell\" id=\"r8c3\">r8c3</div><div class=\"cell\" id=\"r8c4\">r8c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r9c0\">r9c0</div><div class=\"cell\" id=\"r9c1\">r9c1</div><div class=\"cell\" id=\"r9c2\">r9c2</div><div class=\"cell\" id=\"r9c3\">r9c3</div><div class=\"cell\" id=\"r9c4\">r9c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r10c0\">r10c0</div><div class=\"cell\" id=\"r10c1\">r10c1</div><div class=\"cell\" id=\"r10c2\">r10c2</div><div class=\"cell\" id=\"r10c3\">r10c3</div><div class=\"cell\" id=\"r10c4\">r10c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r11c0\">r11c0</div><div class=\"cell\" id=\"r11c1\">r11c1</div><div class=\"cell\" id=\"r11c2\">r11c2</div><div class=\"cell\" id=\"r11c3\">r11c3</div><div class=\"cell\" id=\"r11c4\">r11c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r12c0\">r12c0</div><div class=\"cell\" id=\"r12c1\">r12c1</div><div class=\"cell\" id=\"r12c2\">r12c2</div><div class=\"cell\" id=\"r12c3\">r12c3</div><div class=\"cell\" id=\"r12c4\">r12c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r13c0\">r13c0</div><div class=\"cell\" id=\"r13c1\">r13c1</div><div class=\"cell\" id=\"r13c2\">r13c2</div><div class=\"cell\" id=\"r13c3\">r13c3</div><div class=\"cell\" id=\"r13c4\">r13c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r14c0\">r14c0</div><div class=\"cell\" id=\"r14c1\">r14c1</div><div class=\"cell\" id=\"r14c2\">r14c2</div><div class=\"cell\" id=\"r14c3\">r14c3</div><div class=\"cell\" id=\"r14c4\">r14c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r15c0\">r15c0</div><div class=\"cell\" id=\"r15c1\">r15c1</div><div class=\"cell\" id=\"r15c2\">r15c2</div><div class=\"cell\" id=\"r15c3\">r15c3</div><div class=\"cell\" id=\"r15c4\">r15c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r16c0\">r16c0</div><div class=\"cell\" id=\"r16c1\">r16c1</div><div class=\"cell\" id=\"r16c2\">r16c2</div><div class=\"cell\" id=\"r16c3\">r16c3</div><div class=\"cell\" id=\"r16c4\">r16c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r17c0\">r17c0</div><div class=\"cell\" id=\"r17c1\">r17c1</div><div class=\"cell\" id=\"r17c2\">r17c2</div><div class=\"cell\" id=\"r17c3\">r17c3</div><div class=\"cell\" id=\"r17c4\">r17c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r18c0\">r18c0</div><div class=\"cell\" id=\"r18c1\">r18c1</div><div class=\"cell\" id=\"r18c2\">r18c2</div><div class=\"cell\" id=\"r18c3\">r18c3</div><div class=\"cell\" id=\"r18c4\">r18c4</div></div>",
+        "<div class=\"row\"><div class=\"cell\" id=\"r19c0\">r19c0</div><div class=\"cell\" id=\"r19c1\">r19c1</div><div class=\"cell\" id=\"r19c2\">r19c2</div><div class=\"cell\" id=\"r19c3\">r19c3</div><div class=\"cell\" id=\"r19c4\">r19c4</div></div>",
+        "</div>"
+      ],
+      "css": [
+        "#table { width: 400px; }",
+        ".row { display: flex; flex-direction: row; height: 14px; }",
+        ".cell { width: 70px; height: 14px; font-family: \"Azul Mock Mono\"; font-size: 10px; background: #dde; }",
+        ".cell:hover { background: #fa0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r0c0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r2c1"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r5c2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r8c3"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r10c4"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r13c2"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r16c1"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r19c0"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#r19c4"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "live"
+    },
+    {
+      "op": "unmount"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "live",
+      "fonts": "lt"
+    }
+  ]
+}

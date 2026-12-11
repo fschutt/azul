@@ -3,10 +3,8 @@
 
     demo_apps.py check                 the manifest, the workspace, the manifests of the apps and the
                                        release-page generator agree (fails with every disagreement)
-    demo_apps.py plan [--e2e] [--only "AzA AzB"]   the build matrices of a `demos` run, as GITHUB_OUTPUT lines (--e2e: also the
-                                       artifact-only QA variant of the phone libazul and the apps that ask for it; --only: just
-                                       these apps, and so just the libraries they link)
-    demo_apps.py desktop-lib <package>      the library variant a desktop app links (desktop, desktop-debug)
+    demo_apps.py plan [--e2e]          the build matrices of a `demos` run, as GITHUB_OUTPUT lines (--e2e: also the
+                                       artifact-only QA variant of the phone libazul and the apps that ask for it)
     demo_apps.py features <leg> <variant>   the cargo features of one library of the plan (android-x86_64 mobile-e2e, linux desktop-e2e)
     demo_apps.py mobile-lib <package>       the library variant a phone app links (mobile, mobile-iroh)
     demo_apps.py e2e-lib <package>          the QA library variant of its QA build (mobile-e2e, mobile-e2e-iroh)
@@ -62,12 +60,6 @@ LEG_CODEGEN_OS = {"linux": "Linux", "macos-arm64": "macOS", "macos-intel": "macO
 MAX_DESCRIPTION = 110
 DEFAULT_E2E_LIB = "mobile-e2e"
 DEFAULT_E2E_DESKTOP_LIB = "desktop-e2e"
-# The library every desktop app links unless it names another (`desktop_lib`): the shipped libazul, with no debug server.
-DEFAULT_DESKTOP_LIB = "desktop"
-# The apps whose own build carries the engine's debug server (a [lib.*] that is not artifact_only and has `debug-server`): AzBuilder's
-# editor IS the page that server serves. Every other app links the shipped library; a new name here is a decision of the owner
-# (scripts/test_demo_apps.py pins the list, `check` refuses any other app that names such a library).
-DEBUG_SERVER_APPS = ("AzBuilder",)
 # What an app's sources say when it uses the engine's iroh API (azul.iroh: the endpoint of a meeting, the link to AzReview).
 IROH_USE = re.compile(r"\bIroh(?:Endpoint|Config|Connection|Event|RelayMode)\b|\bazul::iroh\b")
 # The Info.plist text iOS wants for what an Android permission stands for (the engine refuses the feature without it, naming the key).
@@ -82,10 +74,6 @@ IOS_KEY_OF_PERMISSION = {
 # ---------------------------------------------------------------------------------------------
 # The manifest
 # ---------------------------------------------------------------------------------------------
-# The status an app can carry.
-APP_STATUSES = ("demo",)
-
-
 def load(path=MANIFEST):
     with open(path, "rb") as fh:
         m = tomllib.load(fh)
@@ -106,7 +94,6 @@ def load(path=MANIFEST):
         app.setdefault("e2e", False)
         app.setdefault("e2e_lib", DEFAULT_E2E_LIB)
         app.setdefault("e2e_desktop_lib", DEFAULT_E2E_DESKTOP_LIB)
-        app.setdefault("desktop_lib", DEFAULT_DESKTOP_LIB)
         app.setdefault("iroh", False)
     # An app that says `qa_only = true` is no app of the release: it is built only as a QA build, when a run asks for them, and it is no
     # row or link of the page, no release asset, no cell of the status table and no entry of the shipped plan. It is kept apart HERE, in
@@ -162,26 +149,6 @@ def iroh_use_in(app_dir):
     return hits[0] if hits else None
 
 
-def android_entry_missing(app):
-    """Why an app's own crate has no Android entry (what is missing), or "" when it has one: `ctor::ctor` in src/lib.rs and a `ctor`
-    dependency in the Cargo.toml."""
-    base = ROOT / app["dir"]
-    try:
-        lib = (base / "src" / "lib.rs").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return f"{app['dir']}/src/lib.rs is not readable"
-    try:
-        manifest = (base / "Cargo.toml").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return f"{app['dir']}/Cargo.toml is not readable"
-    lacks = []
-    if not re.search(r"#\[ctor::ctor\]", lib):
-        lacks.append(f"no `#[ctor::ctor]` function in {app['dir']}/src/lib.rs")
-    if not re.search(r"^ctor\s*=", manifest, re.M):
-        lacks.append(f"no `ctor` dependency in {app['dir']}/Cargo.toml")
-    return "; ".join(lacks)
-
-
 def iroh_use(app):
     """Where an app says it uses the engine's iroh API: a file of its own sources, or "scripts/demo_apps.toml (iroh = true)", or None."""
     return iroh_use_in(app["dir"]) or ("scripts/demo_apps.toml (iroh = true)" if app.get("iroh") else None)
@@ -190,24 +157,6 @@ def iroh_use(app):
 def has_iroh(lib):
     """Whether a [lib.*] table has the cargo feature `iroh`."""
     return "iroh" in str((lib or {}).get("features", "")).split(",")
-
-
-def has_debug_server(lib):
-    """Whether a [lib.*] table has the cargo feature `debug-server`."""
-    return "debug-server" in str((lib or {}).get("features", "")).split(",")
-
-
-def select(m, only):
-    """`m` with only the apps named in `only` (a list of packages; empty or None: all of them). A name that is no app is an error."""
-    if not only:
-        return m
-    known = {a["package"] for a in m["app"]}
-    unknown = sorted(set(only) - known)
-    if unknown:
-        raise ValueError(f"demo_apps: --only names {unknown}, which are no apps of the release in scripts/demo_apps.toml ({sorted(known)})")
-    chosen = dict(m)
-    chosen["app"] = [a for a in m["app"] if a["package"] in only]
-    return chosen
 
 
 def lib_family(lib):
@@ -271,10 +220,6 @@ def check(m=None):
     names = [a["package"] for a in apps]
     for dup in sorted({n for n in names if names.count(n) > 1}):
         err(f"{dup} is listed twice")
-    # the status of an app: the website reads it
-    for a in apps:
-        if a.get("status") not in APP_STATUSES:
-            err(f"{a['package']} needs a `status` of {list(APP_STATUSES)} (the label it carries on /apps), not {a.get('status')!r}")
     workspace = workspace_az_packages()
     for pkg in sorted(set(workspace) - set(names)):
         err(f"{pkg} is a package of the workspace ({workspace[pkg]}) but not in scripts/demo_apps.toml: "
@@ -305,43 +250,6 @@ def check(m=None):
                 f"or of the desktop legs {list(DESKTOP)}, not a mix")
         if "debug-server" not in str(lib.get("features", "")).split(","):
             err(f"lib {name} is artifact_only (the QA variant with the engine's debug server) and carries no debug-server feature")
-    # A library that is shipped (not artifact_only) and has the engine's debug server is private to the apps that name it, and only the apps of
-    # DEBUG_SERVER_APPS may: the shared `desktop` library and the DLL stay shut (dll/tests/run_mode_gate.rs pins the DLL's recipes).
-    for name, lib in libs.items():
-        if lib.get("artifact_only") or not has_debug_server(lib):
-            continue
-        only_for = lib.get("only_for")
-        if not isinstance(only_for, list) or not only_for:
-            err(f"lib {name} is shipped and has the cargo feature debug-server: it needs `only_for` = the apps that link it")
-            continue
-        if name == DEFAULT_DESKTOP_LIB:
-            err(f"lib {name} is the library every desktop app links by default and it has the debug server: a shut door must stay shut")
-        for p in only_for:
-            if p not in DEBUG_SERVER_APPS:
-                err(f"lib {name} lists {p} in only_for: only {list(DEBUG_SERVER_APPS)} may link a shipped library with the debug server "
-                    f"(scripts/demo_apps.py DEBUG_SERVER_APPS; a new name is the owner's decision)")
-        if lib_family(lib) != "desktop":
-            err(f"lib {name} has the debug server and ships: targets {lib.get('targets')} must be desktop legs {list(DESKTOP)}")
-    for a in apps:
-        p = a["package"]
-        chosen = libs.get(a["desktop_lib"])
-        if a["desktop_lib"] != DEFAULT_DESKTOP_LIB or p in DEBUG_SERVER_APPS:
-            if chosen is None or chosen.get("artifact_only") or lib_family(chosen) != "desktop":
-                err(f"{p}: desktop_lib {a['desktop_lib']!r} must name a shipped desktop lib ({sorted(k for k, v in libs.items() if lib_family(v) == 'desktop' and not v.get('artifact_only'))})")
-            elif has_debug_server(chosen) and p not in (chosen.get("only_for") or []):
-                err(f"{p}: desktop_lib {a['desktop_lib']!r} has the debug server and lists only {chosen.get('only_for')}")
-        if chosen is not None and lib_family(chosen) == "desktop":
-            lacking = [c for c in columns_of(a) if c in DESKTOP and c not in chosen.get("targets", [])]
-            if lacking:
-                err(f"{p}: desktop_lib {a['desktop_lib']!r} is not built for {lacking} (its targets: {chosen.get('targets')})")
-        if p in DEBUG_SERVER_APPS and chosen is not None and not has_debug_server(chosen):
-            err(f"{p}: its editor is the page of the engine's debug server, and desktop_lib {a['desktop_lib']!r} has none")
-        if p not in DEBUG_SERVER_APPS and chosen is not None and has_debug_server(chosen):
-            err(f"{p}: desktop_lib {a['desktop_lib']!r} has the debug server: only {list(DEBUG_SERVER_APPS)} link one")
-    for name, lib in libs.items():
-        for p in lib.get("only_for") or []:
-            if not any(a["package"] == p and a["desktop_lib"] == name for a in apps):
-                err(f"lib {name} lists {p} in only_for and {p} does not name it as desktop_lib")
     assets = {}
     for a in apps:
         p = a["package"]
@@ -440,13 +348,6 @@ def check(m=None):
             if not qa_built:
                 err(f"{where} says e2e = true but no QA lib builds a column of it ({sorted(columns_of(a))}; "
                     f"e2e_lib {a['e2e_lib']!r}, e2e_desktop_lib {a['e2e_desktop_lib']!r})")
-        # The activity of an APK only loads the library; what starts the app is the constructor of the app's own library
-        # (`#[cfg(target_os = "android")] #[ctor::ctor] fn azul_android_init`, the `ctor` crate under `cfg(target_os = "android")`).
-        # An app without it installs, opens to the empty activity and is "alive" with nothing on the screen, a failure only a boot test finds.
-        if "android" in a.get("platforms", []):
-            missing = android_entry_missing(a)
-            if missing:
-                err(f"{where} lists android but has no Android entry: {missing}")
         # An app that uses the engine's iroh API needs a library that has it: with the lean `mobile` one its endpoint cannot bind on a phone
         # (bind_failure), and its QA build needs the iroh twin of the QA library as well. iOS drops the local-network traffic of an app that
         # says nothing about it, and the call goes through the relay only.
@@ -535,18 +436,11 @@ def azul_version():
     return m.group(1) if m else ""
 
 
-def phone_lib_features(m, lib, column):
-    """The cargo features the phone library `lib` ([lib.*] of the manifest) is built with for `column`: the table's own, and on Android the
-    one the engine's activity glue needs. The lib job of the plan builds it with these, and its libazul.info.json says them back."""
-    return m["lib"][lib]["features"] + (",android-activity" if column.startswith("android") else "")
-
-
-def plan(m=None, e2e=False, only=None):
-    """The matrices of a run. `e2e`: also the artifact-only QA variant (the input of the run asks for it). `only`: a list of packages, and
-    the run is those apps and the libraries they link, nothing else (a library is built when an app of the run links it)."""
-    m = select(m or load(), only)
+def plan(m=None, e2e=False):
+    """The matrices of a run. `e2e`: also the artifact-only QA variant (the input of the run asks for it)."""
+    m = m or load()
     plan_cfg = m.get("plan", {})
-    out = {"version": azul_version(), "only": " ".join(only or [])}
+    out = {"version": azul_version()}
     libs = m["lib"]
     desktop_targets = {
         "linux": dict(target="", os=LEG_RUNNER["linux"], lib_file="libazul.a"),
@@ -557,15 +451,12 @@ def plan(m=None, e2e=False, only=None):
     family = {"linux": "linux", "macos-arm64": "macos", "macos-intel": "macos", "windows": "windows"}
     lib_jobs = {k: [] for k in ("linux", "macos", "windows", "android", "ios")}
     for leg in DESKTOP:
-        # one library per variant an app of this leg links: the shipped `desktop` one, and a variant only the app that names it uses
-        # (`desktop_lib`: AzBuilder's static archive with the debug server, which is built when AzBuilder is part of the run)
-        for variant in sorted({a["desktop_lib"] for a in apps_of(m, leg)}, key=lambda v: (v != DEFAULT_DESKTOP_LIB, v)):
+        if apps_of(m, leg):
             t = desktop_targets[leg]
-            suffix = "" if variant == DEFAULT_DESKTOP_LIB else "-" + variant
             lib_jobs[family[leg]].append(dict(
-                id=f"lib-{leg}{suffix}", kind="desktop", leg=leg, variant=variant, features=libs[variant]["features"],
-                profile=libs[variant].get("profile", "prod-release"), codegen_os=LEG_CODEGEN_OS[leg],
-                artifact=f"demolib-{leg}{suffix}", **{k: v for k, v in t.items() if k != "lib_file"}))
+                id=f"lib-{leg}", kind="desktop", leg=leg, variant="desktop", features=libs["desktop"]["features"],
+                profile=libs["desktop"].get("profile", "prod-release"), codegen_os=LEG_CODEGEN_OS[leg],
+                artifact=f"demolib-{leg}", **{k: v for k, v in t.items() if k != "lib_file"}))
     needed_variants = {}
     for a in m["app"]:
         if any(p in MOBILE for p in a["platforms"]):
@@ -575,7 +466,7 @@ def plan(m=None, e2e=False, only=None):
             kind = "android" if col.startswith("android") else "ios"
             if not any(col in columns_of(a) for a in vapps):
                 continue
-            features = phone_lib_features(m, variant, col)
+            features = libs[variant]["features"] + (",android-activity" if kind == "android" else "")
             lib_jobs[kind].append(dict(
                 id=f"lib-{col}-{variant}", kind=kind, leg=col, variant=variant, features=features, target=target,
                 os="ubuntu-22.04" if kind == "android" else "macos-15", codegen_os="Linux" if kind == "android" else "macOS",
@@ -589,7 +480,7 @@ def plan(m=None, e2e=False, only=None):
                 kind = "android" if col.startswith("android") else "ios"
                 lib_jobs[kind].append(dict(
                     id=f"lib-{col}-{variant}", kind=kind, leg=col, variant=variant,
-                    features=phone_lib_features(m, variant, col), target=MOBILE_TARGETS[col],
+                    features=lib["features"] + (",android-activity" if kind == "android" else ""), target=MOBILE_TARGETS[col],
                     os="ubuntu-22.04" if kind == "android" else "macos-15", codegen_os="Linux" if kind == "android" else "macOS",
                     artifact=f"demolib-{col}-{variant}"))
     if e2e:   # the desktop QA libraries: the shipped one plus the debug server, for the apps that say e2e = true
@@ -611,20 +502,13 @@ def plan(m=None, e2e=False, only=None):
         apps = apps_of(m, leg)
         if not apps:
             continue
-        # the apps of a leg are packed per library they link (an app builds against ONE library), the shipped one first
-        by_lib = {}
-        for a in apps:
-            by_lib.setdefault(a["desktop_lib"], []).append(a)
-        groups = []
-        for variant in sorted(by_lib, key=lambda v: (v != DEFAULT_DESKTOP_LIB, v)):
-            n = plan_cfg.get("groups", {}).get(leg, 4) if variant == DEFAULT_DESKTOP_LIB else 1
-            groups += [(variant, group) for group in pack(by_lib[variant], n)]
-        for i, (variant, group) in enumerate(groups, 1):
+        n = plan_cfg.get("groups", {}).get(leg, 4)
+        groups = pack(apps, n)
+        for i, group in enumerate(groups, 1):
             t = desktop_targets[leg]
-            suffix = "" if variant == DEFAULT_DESKTOP_LIB else "-" + variant
             apps_by_family[family[leg]].append(dict(
                 leg=leg, group=i, groups=len(groups), apps=" ".join(group), os=LEG_RUNNER[leg], os_suffix=OS_SUFFIX[leg],
-                bin_ext=BIN_EXT.get(leg, ""), codegen_os=LEG_CODEGEN_OS[leg], lib_artifact=f"demolib-{leg}{suffix}",
+                bin_ext=BIN_EXT.get(leg, ""), codegen_os=LEG_CODEGEN_OS[leg], lib_artifact=f"demolib-{leg}",
                 lib_file=t["lib_file"], target=t["target"], deployment_target=t.get("deployment_target", ""),
                 artifact=f"demoapps-{leg}-{i}", results_artifact=f"demoresults-{leg}-{i}", variant=""))
     if e2e:   # the QA builds of the desktop apps: one job per leg, against the QA library, in artifacts the shipped-files patterns never match
@@ -641,12 +525,6 @@ def plan(m=None, e2e=False, only=None):
                     artifact=f"demoe2e-{leg}", results_artifact=f"demoresults-{leg}-e2e", variant=variant))
     for k, v in apps_by_family.items():
         out["apps_" + k] = v
-    # --- the editor proof: the apps that carry the engine's debug server are started the way a user starts them (nothing set), on Linux,
-    # from the artifact of the group that built them (scripts/ci/azbuilder_proof.py)
-    by_package = {a["package"]: a for a in m["app"]}
-    out["proof_linux"] = [dict(app=package, artifact=e["artifact"], staged=staged_name(by_package[package], "linux"))
-                          for e in apps_by_family["linux"] for package in e["apps"].split()
-                          if e["variant"] == "" and package in DEBUG_SERVER_APPS]
     # --- the phone apps: one job per target, every app of it against its own variant of the library
     for kind in ("android", "ios"):
         entries = []
@@ -779,28 +657,6 @@ def read_startchecks(dirs):
     return found
 
 
-def read_proofs(dirs):
-    """{(package, leg): {"pass": bool, "checks": n, "failed": [names], "skipped": n}} from the editor proofs of a run
-    (scripts/ci/azbuilder_proof.py: <dir>/demoproof-<package>-<leg>/proof.json)."""
-    found = {}
-    for d in dirs:
-        for f in sorted(pathlib.Path(d).rglob("proof.json")):
-            try:
-                r = json.loads(f.read_text(encoding="utf-8"))
-                # who it is for: named in the file; else by the directory (a download of several artifacts has one per artifact,
-                # a download of one artifact has none)
-                package, leg = r.get("package") or "", r.get("leg") or ""
-                if not (package and leg) and f.parent.name.startswith("demoproof-"):
-                    package, _, leg = f.parent.name[len("demoproof-"):].rpartition("-")
-                if not (package and leg):
-                    continue
-                found[(package, leg)] = {"pass": bool(r.get("pass")), "checks": len(r.get("checks", [])), "skipped": len(r.get("skipped", [])),
-                                         "failed": [c["name"] for c in r.get("checks", []) if not c.get("ok")]}
-            except (ValueError, TypeError, AttributeError):
-                continue
-    return found
-
-
 def read_symbols(dirs):
     """{(package, column): {min_os, imports, unchecked, violations}} from the <App>.<column>.symbols.json files the iOS builds leave
     (scripts/ci/ios_symbol_gate.py through AZ_IOS_SYMBOL_JSON): the counts of its strong imports, `violations` as a number. The files
@@ -821,28 +677,21 @@ def read_symbols(dirs):
     return found
 
 
-def lib_label(lib):
-    """Which library: its target, and for the host target (Linux, arm64 macOS and Windows all build it) the system it was built on."""
-    target = lib.get("target") or "host"
-    return f"host, {lib['host_os']}" if target == "host" and lib.get("host_os") else target
-
-
 def lib_deltas(libs):
-    """What each library adds to the closest smaller one built for the same target and system (the one whose cargo features it contains,
-    with the most of them): [{target, kind, added, size, seconds, base_size, base_seconds}]. `seconds` is the wall clock of the library
-    job's build. `target` is lib_label: "host" alone would pair the Linux library with the Windows one."""
+    """What each library adds to the closest smaller one built for the same target (the one whose cargo features it contains, with the most
+    of them): [{target, kind, added, size, seconds, base_size, base_seconds}]. `seconds` is the wall clock of the library job's build."""
     deltas = []
     for lib in libs:
         features = set(str(lib.get("features", "")).split(","))
         base = None
         for other in libs:
-            if other is lib or (other.get("kind"), other.get("target"), other.get("host_os")) != (lib.get("kind"), lib.get("target"), lib.get("host_os")):
+            if other is lib or (other.get("kind"), other.get("target")) != (lib.get("kind"), lib.get("target")):
                 continue
             theirs = set(str(other.get("features", "")).split(","))
             if theirs < features and (base is None or len(theirs) > len(base[0])):
                 base = (theirs, other)
         if base:
-            deltas.append({"target": lib_label(lib), "kind": lib.get("kind"), "added": sorted(features - base[0]),
+            deltas.append({"target": lib.get("target"), "kind": lib.get("kind"), "added": sorted(features - base[0]),
                            "size": int(lib.get("size") or 0) - int(base[1].get("size") or 0),
                            "seconds": int(lib.get("seconds") or 0) - int(base[1].get("seconds") or 0),
                            "base_size": int(base[1].get("size") or 0), "base_seconds": int(base[1].get("seconds") or 0)})
@@ -964,11 +813,10 @@ def pending_cell(jobs, plan_, app, column, run_open=False):
     return "missing", "the job failed before it wrote a result"
 
 
-def status(dirs, m=None, extra=None, jobs=None, only=None):
+def status(dirs, m=None, extra=None, jobs=None):
     """-> (json-able dict, markdown). `extra`: {"artifacts": n, "runner_minutes": x, "smoke": {...}}. `jobs`: {job name: (status, conclusion)}
-    of the run (read_jobs): what a cell without a result file says (pending, or why it is missing). `only`: the apps the run was asked
-    for (plan's `only`); the table lists those and no others."""
-    m = select(m or load(), only)
+    of the run (read_jobs): what a cell without a result file says (pending, or why it is missing)."""
+    m = m or load()
     extra = extra or {}
     jobs = jobs_by_name(jobs) if isinstance(jobs, list) else (jobs or {})
     plan_ = plan(m) if jobs else {}
@@ -978,7 +826,6 @@ def status(dirs, m=None, extra=None, jobs=None, only=None):
     smoke = read_smoke(dirs)
     starts = read_startchecks(dirs)
     symbols = read_symbols(dirs)
-    proofs = read_proofs(dirs)
     rows = []
     total_files = total_bytes = total_shipped = 0
     unexplained = []
@@ -1014,10 +861,6 @@ def status(dirs, m=None, extra=None, jobs=None, only=None):
                 cell["start"] = start
             if (a["package"], col) in symbols:
                 cell["symbols"] = symbols[(a["package"], col)]
-            proof = proofs.get((a["package"], col))
-            if proof:    # the editor proof: the app started with nothing set, its editor reached, the refusals checked
-                cell["proof"] = (f"editor proof passes ({proof['checks']} checks" + (f", {proof['skipped']} skipped" if proof["skipped"] else "") + ")"
-                                 if proof["pass"] else "EDITOR PROOF FAILED: " + "; ".join(proof["failed"])[:110])
             if cell["status"] in ("built", "reused"):
                 total_files += 1
                 total_bytes += cell.get("size") or 0
@@ -1073,8 +916,6 @@ def render_markdown(data):
                 st += ", " + cell["boot"]
             if cell.get("start") and cell["status"] in ("built", "reused"):
                 st += ", starts" if str(cell["start"]).startswith("ok") else ", NO START: " + str(cell["start"])[:60]
-            if cell.get("proof") and cell["status"] in ("built", "reused"):
-                st += ", " + str(cell["proof"]).replace("|", "/")
             cells.append(st)
             secs += int(cell.get("seconds") or 0)
             engine += len(cell.get("engine_crates") or [])
@@ -1115,9 +956,9 @@ def render_markdown(data):
     if s["libs"]:
         lines += ["", "### The libazul every app of a target links (built once)", "",
                   "| target | features | seconds | size | checks |", "|---|---|---|---|---|"]
-        for l in sorted(s["libs"], key=lambda l: (l.get("kind", ""), l.get("target", ""), l.get("host_os", ""), l.get("features", ""))):
+        for l in sorted(s["libs"], key=lambda l: (l.get("kind", ""), l.get("target", ""), l.get("features", ""))):
             checks = "16 KiB pages aligned" if l.get("page_aligned") else "-"
-            lines.append(f"| {lib_label(l)} ({l.get('kind')}) | {l.get('features')} | {l.get('seconds')} | {human(l.get('size'))} | {checks} |")
+            lines.append(f"| {l.get('target') or 'host'} ({l.get('kind')}) | {l.get('features')} | {l.get('seconds')} | {human(l.get('size'))} | {checks} |")
     if s.get("lib_deltas"):
         lines += ["", "### What a library adds to the one without it (same target; seconds are the library job's wall clock)", "",
                   "| target | adds | size | build time |", "|---|---|---|---|"]
@@ -1126,7 +967,7 @@ def render_markdown(data):
                 return ("+" if n >= 0 else "-") + human(abs(n))
             pct = lambda n, base: f" ({'+' if n >= 0 else '-'}{abs(n) * 100 / base:.0f} %)" if base else ""
             seconds = f"{'+' if d['seconds'] >= 0 else '-'}{abs(d['seconds'])} s{pct(d['seconds'], d['base_seconds'])}"
-            lines.append(f"| {d['target']} ({d['kind']}) | {', '.join(d['added'])} | {signed(d['size'])}{pct(d['size'], d['base_size'])} | {seconds} |")
+            lines.append(f"| {d['target'] or 'host'} ({d['kind']}) | {', '.join(d['added'])} | {signed(d['size'])}{pct(d['size'], d['base_size'])} | {seconds} |")
     if s["smoke"]:
         lines += ["", "### Boot tests", ""] + [f"- {k}: {v}" for k, v in sorted(s["smoke"].items())]
     if s["boot_failures"]:
@@ -1157,32 +998,10 @@ def main(argv):
                   f"{sum(len(columns_of(a)) for a in m['app'])} built files")
         return 1 if errors else 0
     if cmd == "plan":
-        only = []
-        if "--only" in rest:
-            at = rest.index("--only")
-            if at + 1 >= len(rest):
-                print('usage: demo_apps.py plan [--e2e] [--only "AzA AzB"]', file=sys.stderr)
-                return 2
-            only = rest[at + 1].split()
-        try:
-            out = plan(e2e="--e2e" in rest, only=only)
-        except ValueError as e:
-            print(e, file=sys.stderr)
-            return 2
+        out = plan(e2e="--e2e" in rest)
         for line in write_github_output(out):
             print(line)
         return 0
-    if cmd == "desktop-lib":
-        # demo_apps.py desktop-lib <package>: the library variant a desktop app links ([[app]] desktop_lib), for the scripts that build by hand
-        if len(rest) != 1:
-            print("usage: demo_apps.py desktop-lib <package>", file=sys.stderr)
-            return 2
-        for a in load()["app"]:
-            if a["package"] == rest[0] and any(p in DESKTOP for p in a["platforms"]):
-                print(a["desktop_lib"])
-                return 0
-        print(f"demo_apps: {rest[0]} is no desktop app of scripts/demo_apps.toml", file=sys.stderr)
-        return 1
     if cmd == "features":
         # demo_apps.py features <leg> <variant>: the cargo features of one library of the plan (the QA variants included), for the
         # scripts that build one by hand (scripts/ci/ios_build_qa.sh, scripts/ci/desktop_e2e_build.sh)
@@ -1259,10 +1078,9 @@ def main(argv):
         extra = {}
         for flag in (x for x in rest if x.startswith("--")):
             k, _, v = flag[2:].partition("=")
-            extra[k] = v if k == "only" else (json.loads(v) if v[:1] in "[{0123456789" else v)
+            extra[k] = json.loads(v) if v[:1] in "[{0123456789" else v
         jobs_file = extra.pop("jobs", None)
-        only = str(extra.pop("only", "")).split()
-        data, md = status(dirs, extra=extra, jobs=read_jobs(jobs_file) if jobs_file else None, only=only)
+        data, md = status(dirs, extra=extra, jobs=read_jobs(jobs_file) if jobs_file else None)
         pathlib.Path("demo-status.json").write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
         pathlib.Path("demo-status.md").write_text(md, encoding="utf-8")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")

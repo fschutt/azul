@@ -54,16 +54,3 @@ fn a_file_of_another_format_or_a_newer_version_is_still_refused() {
     newer.version = DECK_VERSION + 1;
     assert!(Deck::from_json(&json_of(&newer)).is_err());
 }
-
-#[test]
-fn the_showcase_deck_reads_as_a_show_file_and_is_the_festival_plan_of_four_slides() {
-    let deck = showcase_deck("showcase-1");
-    assert_eq!(deck.id, "showcase-1", "it is a deck of its own, not the id of the file");
-    assert_eq!(deck.title, "Harbor Lights Festival");
-    let titles: Vec<String> = deck.slides.iter().map(Slide::title).collect();
-    assert_eq!(
-        titles,
-        ["Harbor Lights Festival", "Three days on the waterfront", "The weekend schedule", "Thank you"]
-    );
-    assert!(Deck::from_json(SHOWCASE).is_ok(), "the file reads as any other .show file; the stand-in is for nothing");
-}

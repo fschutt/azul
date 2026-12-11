@@ -715,7 +715,7 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
                     .with_callbacks(
                         alloc::vec![CoreCallbackData::create(
                             EventFilter::Hover(HoverEventFilter::Click),
-                            data,
+                            data.clone(),
                             on_section_click as usize,
                         )]
                         .into(),
@@ -801,7 +801,7 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
             CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::DragLeave), data.clone(), on_item_drag_leave as usize),
             CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::DragEnd), data.clone(), on_item_drag_end as usize),
             CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::Drop), data.clone(), on_item_drop as usize),
-            CoreCallbackData::create(EventFilter::Focus(FocusEventFilter::VirtualKeyDown), data, on_item_key as usize),
+            CoreCallbackData::create(EventFilter::Focus(FocusEventFilter::VirtualKeyDown), data.clone(), on_item_key as usize),
         ];
         let parts = if grid {
             alloc::vec![thumb, number]

@@ -52,7 +52,6 @@ fn status_key(
 
 #[test]
 fn the_status_line_says_up_to_date_syncing_paused_read_only_and_conflicts() {
-    let _words = crate::l10n::in_english();
     use azul_appkit::l10n::Arg;
 
     let mut states = SyncStates::default();
@@ -291,7 +290,6 @@ fn a_new_pairing_is_a_folder_under_home_named_after_the_drive() {
 /// pairing; the old rule replaced three characters. The one name policy makes the folder name.
 #[test]
 fn x_delta_azdrive_files_32_no_drive_name_makes_the_pairing_folder_leave_azdrive() {
-    let _words = crate::l10n::in_english();
     let home = Path::new("/home/me");
     let inside = |name: &str| {
         let folder = sync_view::default_folder(home, name);
@@ -1270,7 +1268,7 @@ fn x_delta_sync8_5_a_base_that_cannot_be_read_is_told_to_the_click_and_is_no_emp
 /// lets it go, in the window's language.
 #[test]
 fn a_trashed_file_says_when_it_was_deleted_and_until_when_it_can_be_restored() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let item = azcloud_kit::sync::trash::Trashed {
         key: String::from("photos/a.jpg"),
         trashed_at: Some(1_792_839_600),
@@ -1635,7 +1633,7 @@ fn az_cn4_an_opendal_or_database_drive_is_refused_the_folder_sync_and_a_bucket_i
 /// The sentence the ribbon and the menu show exists in both languages and says what is missing.
 #[test]
 fn az_cn4_the_refusal_is_said_in_english_and_german() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let said = azul_appkit::l10n::t("azdrive-sync-why-no-conditional-writes");
     assert!(said.contains("only if unchanged"), "{said}");
     for (tag, source) in crate::l10n::sources() {

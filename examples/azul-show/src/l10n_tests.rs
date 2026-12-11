@@ -4,7 +4,6 @@
 
 use std::path::Path;
 
-use azul::{css::SystemLanguage, prelude::AppConfig};
 use azul_appkit::{
     l10n::{set_locale, t},
     l10n_check::check,
@@ -33,24 +32,24 @@ fn the_engine_gets_azshow_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azshow() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(t("azshow-tab-home"), "HOME");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(t("azshow-tab-home"), "START");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 #[test]
 fn the_words_of_the_window_the_rail_and_the_pane_speak_german_too() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(t("azshow-tab-present"), "PRESENT");
     assert_eq!(t("azshow-quick-next-layout"), "Next layout");
     assert_eq!(t("azshow-pane-notes"), "Notes");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(t("azshow-tab-present"), "PR\u{c4}SENTIEREN");
     assert_eq!(t("azshow-quick-next-layout"), "N\u{e4}chstes Layout");
     assert_eq!(t("azshow-pane-notes"), "Notizen");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// The things AzShow names in English (`crate::l10n::word`): no key in the source names their
@@ -84,35 +83,9 @@ fn every_view_layout_shape_effect_transition_size_page_and_role_has_its_words() 
             assert!(source.contains(&format!("\n{key} = ")), "{tag} lacks {key} ({name})");
         }
     }
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(crate::l10n::word("view", "Slide Sorter"), "Slide Sorter");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(crate::l10n::word("view", "Slide Sorter"), "Foliensortierung");
-    let _language = set_locale("en-US");
-}
-
-/// What `start` does first on a desktop whose language is `language`: the app's words are
-/// registered with the config of that system, before any window exists.
-fn start_on_a_desktop_in(language: &str) -> azul_appkit::l10n::FluentWordsGuard {
-    let mut config = AppConfig::create();
-    config.system_style.language = SystemLanguage {
-        id: language.into(),
-        is_rtl: false,
-    };
-    crate::l10n::register(&mut config)
-}
-
-/// A start with nothing to open makes a blank deck before any window or callback has said a
-/// language: its title is in the language of the desktop.
-#[test]
-fn the_blank_deck_of_a_start_is_titled_in_the_language_of_the_desktop() {
-    for (desktop, title) in [("de-DE", "Pr\u{e4}sentation"), ("en-US", "Presentation")] {
-        std::thread::spawn(move || {
-            let _words = start_on_a_desktop_in(desktop);
-            let st = crate::app::AppState::new(crate::Args::default(), std::path::PathBuf::from("data"));
-            assert_eq!(crate::blank_deck(&st).title, title, "a desktop in {desktop}");
-        })
-        .join()
-        .expect("the thread ends");
-    }
+    set_locale("en-US");
 }

@@ -12,7 +12,6 @@ let render_card ?(title = "Hello") ?(tag = "New") () : Dom.t =
     |> Fun.flip Dom.with_child (Dom.create_h2_with_text title)
     |> Fun.flip Dom.with_child (render_badge ~text:tag ())
 
+(* not expressible with the OCaml bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo *)
 let render_ui () : Dom.t =
-  Dom.create_body ()
-    |> Fun.flip Dom.with_child (render_card ~title:"Hi" ~tag:"Beta" ())
-    |> Fun.flip Dom.with_child (Button.create_raw "OK" |> Button.dom)
+  failwith "not expressible: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo"

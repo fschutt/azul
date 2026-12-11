@@ -2951,9 +2951,11 @@ impl CssPropertyWithConditionsVec {
         // Parse selector to get conditions
         let mut conditions = inherited_conditions.to_vec();
 
-        {
-            let new_conditions = Self::parse_selector_to_conditions(selector)?;
+        if let Some(new_conditions) = Self::parse_selector_to_conditions(selector) {
             conditions.extend(new_conditions);
+        } else {
+            // Unknown selector, skip this block
+            return None;
         }
 
         // Recursively parse the content with the new conditions

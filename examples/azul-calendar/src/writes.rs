@@ -159,12 +159,6 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
                     ),
                 ),
             }
-            // a file the system asked the app to open has no Open page to say what became of it: the
-            // window's notice does (an import that worked has set it), and the next queued file goes on
-            if std::mem::take(&mut s.import_notify) && s.io_failed {
-                s.notice = azul_appkit::l10n::Text::plain(s.io_message.clone());
-            }
-            crate::share::next_open(s, &mut info, &handle);
             refresh = true;
         }
         tag @ (store::TAG_DATA | store::TAG_TASKS) => {
@@ -186,12 +180,6 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
                     s.on_landing.push((key, line));
                 }
             }
-            // a file to hand to the share sheet goes now that it is whole on disk
-            for write in flight.batch.iter().filter(|w| landed(w.key())) {
-                if let Some(title) = s.take_share(write.key()) {
-                    refresh |= crate::share::share_out(s, &mut info, &root.join(write.key()), &title);
-                }
-            }
             for (write, why) in &failed {
                 println!("AZCAL_SAVE_FAILED {} {why}", write.key());
                 eprintln!(
@@ -200,7 +188,7 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
                 );
             }
             if let Some((write, why)) = failed.first() {
-                s.notice = crate::l10n::say(
+                s.notice = t_args(
                     "azcalendar-write-failed",
                     &[
                         (
@@ -229,7 +217,7 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
         }
         Some(_) => {
             // Not lost without a word: the window stays, says so, and closes on the next try.
-            s.notice = crate::l10n::say("azcalendar-changes-not-written", &[("count", Arg::from(failures))]);
+            s.notice = t_args("azcalendar-changes-not-written", &[("count", Arg::from(failures))]);
             refresh = true;
         }
         None => {}

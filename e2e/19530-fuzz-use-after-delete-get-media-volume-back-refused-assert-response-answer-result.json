@@ -81,16 +81,16 @@
       "may_refuse": true
     },
     {
+      "op": "assert_node_count",
+      "selector": "#v",
+      "expected": 0
+    },
+    {
       "op": "assert_response",
       "path": "result",
       "type": "number",
       "at_least": -10000000,
       "at_most": 10000000
-    },
-    {
-      "op": "assert_node_count",
-      "selector": "#v",
-      "expected": 0
     },
     {
       "op": "wait_frame"

@@ -8,7 +8,7 @@ use azul::widgets::SidebarCollab;
 use super::*;
 
 fn state() -> AppState {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     AppState::new(PathBuf::from("data"))
 }
 
@@ -33,7 +33,6 @@ fn sheets(names: &[&str]) -> Vec<crate::engine::SheetInfo> {
 
 #[test]
 fn the_sidebar_starts_with_the_open_workbooks_and_their_new_row_and_nothing_else_before_a_snapshot() {
-    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     assert_eq!(titles(&sidebar), vec!["Open documents"]);
     let rows = rows_of(&sidebar, 0);
@@ -45,8 +44,7 @@ fn the_sidebar_starts_with_the_open_workbooks_and_their_new_row_and_nothing_else
 }
 
 #[test]
-fn every_open_workbook_is_a_row_and_only_news_is_marked_on_it() {
-    let _words = crate::l10n::in_english();
+fn every_open_workbook_is_a_row_with_its_pie_and_its_collaboration_icon() {
     let mut s = state();
     s.doc.title = "Budget".to_string();
     s.blank = false;
@@ -59,16 +57,14 @@ fn every_open_workbook_is_a_row_and_only_news_is_marked_on_it() {
     assert_eq!(rows[0].label.as_str(), "Budget");
     assert_eq!(rows[1].label.as_str(), "Prices");
     assert!(!rows[0].selected && rows[1].selected);
-    assert!(!rows[0].has_pie() && !rows[1].has_pie(), "a saved workbook carries no pie");
-    assert_eq!(rows[0].collab, SidebarCollab::None, "a workbook that is not shared carries no invitation");
-    assert_eq!(rows[1].collab, SidebarCollab::On, "a shared one carries the people glyph");
-    assert!(rows[0].tooltip.as_str().starts_with("Budget, "), "the state stays in the name the rail and a long press say: {}", rows[0].tooltip.as_str());
+    assert!(rows[0].has_pie() && rows[1].has_pie());
+    assert_eq!(rows[0].collab, SidebarCollab::Off);
+    assert_eq!(rows[1].collab, SidebarCollab::On);
     assert!(rows[0].is_rail_button() && rows[1].is_rail_button(), "the rail keeps the workbooks' icons");
 }
 
 #[test]
 fn the_sheets_of_the_shown_workbook_are_a_section_with_the_shown_sheet_selected_and_hidden_ones_left_out() {
-    let _words = crate::l10n::in_english();
     let mut s = state();
     let mut book = sheets(&["Budget", "Prices", "Archive"]);
     book[1].hidden = true;
@@ -90,7 +86,6 @@ fn the_sheets_of_the_shown_workbook_are_a_section_with_the_shown_sheet_selected_
 
 #[test]
 fn the_defined_names_are_a_section_of_their_own() {
-    let _words = crate::l10n::in_english();
     let mut s = state();
     let snapshot = crate::worker::Snapshot {
         sheets: sheets(&["Budget"]),
@@ -125,10 +120,8 @@ fn the_tags_of_the_documents_the_sheets_and_the_names_never_meet() {
 
 #[test]
 fn the_rails_quick_access_ends_with_the_chart_nearest_the_thumb() {
-    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
-    assert_eq!(quick.len(), 5, "fill, percent, undo, the function catalogue and the chart");
     assert_eq!(quick.len(), QUICK.len());
     assert_eq!(quick.first().map(|q| q.label.as_str()), Some("Fill colour"));
     assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Chart"));
@@ -137,13 +130,12 @@ fn the_rails_quick_access_ends_with_the_chart_nearest_the_thumb() {
 
 #[test]
 fn only_the_fill_shows_the_colour_it_applies_under_its_icon() {
-    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     for (quick, action) in QUICK.iter().zip(sidebar.quick_access.as_slice()) {
         assert_eq!(action.swatch.into_option().is_some(), quick.swatch().is_some(), "{quick:?}");
     }
     assert!(Quick::Fill.swatch().is_some());
-    assert!(Quick::Percent.swatch().is_none());
+    assert!(Quick::Sum.swatch().is_none());
 }
 
 #[test]
@@ -156,39 +148,15 @@ fn every_quick_action_has_its_own_tag_runs_the_ribbons_command_and_is_decoded_ba
         }
     }
     assert_eq!(Quick::of_tag(0), None);
+    assert_eq!(Quick::Sum.action(), Action::AutoSum);
     assert_eq!(Quick::Undo.action(), Action::Undo);
     assert_eq!(Quick::Chart.action(), Action::Chart);
     assert_eq!(Quick::Percent.action(), Action::FormatPercent);
     assert_eq!(Quick::Fill.action(), Action::FillYellow);
-    assert_eq!(Quick::Function.action(), Action::InsertFunction, "the function catalogue left the band for the rail");
-}
-
-#[test]
-fn nothing_stands_twice_on_one_screen_no_quick_action_runs_the_sum_of_the_bands_quadrant() {
-    assert!(QUICK.iter().all(|quick| quick.action() != Action::AutoSum));
-}
-
-#[test]
-fn a_short_phone_keeps_the_last_quick_buttons_and_the_chart_stays_at_every_height() {
-    let _words = crate::l10n::in_english();
-    let note = azul_appkit::rail_budget_rules::RailNote::default();
-    let names = |budget: usize| -> Vec<String> {
-        azul_appkit::rail_budget::fit_to(build(&state(), &RefAny::new(())), 0, budget, "AzSheets", &note)
-            .quick_access
-            .as_slice()
-            .iter()
-            .map(|q| q.label.as_str().to_string())
-            .collect()
-    };
-    assert_eq!(names(5).len(), 5, "a Pixel 8 (five): all");
-    assert_eq!(names(3), ["Undo", "Insert function", "Chart"]);
-    assert_eq!(names(1), ["Chart"]);
-    assert!(names(0).is_empty());
 }
 
 #[test]
 fn the_status_slot_holds_the_shown_workbooks_save() {
-    let _words = crate::l10n::in_english();
     let mut s = state();
     let sidebar = build(&s, &RefAny::new(()));
     assert_eq!(sidebar.statuses.as_slice().len(), 1);
@@ -204,7 +172,6 @@ fn the_status_slot_holds_the_shown_workbooks_save() {
 
 #[test]
 fn the_sidebar_starts_where_the_state_says() {
-    let _words = crate::l10n::in_english();
     let mut s = state();
     s.sidebar = SidebarState::Expanded;
     assert_eq!(build(&s, &RefAny::new(())).state, SidebarState::Expanded);
@@ -214,7 +181,6 @@ fn the_sidebar_starts_where_the_state_says() {
 
 #[test]
 fn the_drawer_of_a_phone_closes_after_a_choice_and_a_desktops_sidebar_stays() {
-    let _words = crate::l10n::in_english();
     let mut s = state();
     s.sidebar = SidebarState::Expanded;
     s.phone = true;
@@ -224,20 +190,4 @@ fn the_drawer_of_a_phone_closes_after_a_choice_and_a_desktops_sidebar_stays() {
     s.phone = false;
     after_choice(&mut s);
     assert_eq!(s.sidebar, SidebarState::Expanded);
-}
-
-#[test]
-fn a_phones_sheets_end_with_the_row_that_adds_one_because_it_has_no_tab_strip_with_a_plus() {
-    let _words = crate::l10n::in_english();
-    let mut s = state();
-    let snapshot = crate::worker::Snapshot { sheets: sheets(&["Budget", "Prices"]), ..crate::worker::Snapshot::default() };
-    s.cache = std::sync::Arc::new(crate::ViewCache::of(snapshot));
-    let desktop = rows_of(&build(&s, &RefAny::new(())), 1);
-    assert_eq!(desktop.len(), 2, "a desktop lists the sheets: its tab strip has the plus");
-    s.phone = true;
-    let phone = rows_of(&build(&s, &RefAny::new(())), 1);
-    assert_eq!(phone.len(), 3, "the sheets and the new-sheet row");
-    assert_eq!(phone[2].label.as_str(), "New sheet");
-    assert_eq!(phone[2].tag, NEW_SHEET_TAG);
-    assert!(sheet_of_tag(NEW_SHEET_TAG).is_none() && name_of_tag(NEW_SHEET_TAG).is_none(), "no sheet and no name has that tag");
 }

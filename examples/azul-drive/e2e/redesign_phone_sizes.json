@@ -331,7 +331,7 @@
   },
   {
     "name": "azdrive_phone_landscape",
-    "description": "A phone turned on its side: the pane at the foot and the list share 411 px of height. The rail holds a quick strip of four 40 pt buttons, the help row, two pies and the toggle. The strip gives way when the window is short: it scrolls inside itself. The toggle at the foot stays in the window and opens the list.",
+    "description": "A phone turned on its side: the pane at the foot and the list share 411 px of height. EXPECTED FAILURE (finding for SIDEBAR, 2026-12-02): at 411 px of height the rail (the quick strip of four 48 px buttons, the help row, two pies and the toggle) does not fit, the middle shrinks to nothing and the toggle at the foot lies below the window, so the list cannot be opened; the rail should keep its foot reachable (scroll the middle, or drop the strip). The test passes (XPASS fails the gate) once it does.",
     "only_on": [
       "linux",
       "windows",
@@ -410,7 +410,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone landscape 915 x 411: the toggle at the foot of the rail is in the window and opens the list"
+        "text": "SHOT Phone landscape 915 x 411: the toggle at the foot of the rail is below the window, so the list does not open (finding for SIDEBAR)"
       },
       {
         "op": "take_screenshot"
@@ -437,7 +437,8 @@
     ],
     "config": {
       "continue_on_failure": true
-    }
+    },
+    "expect": "fail"
   },
   {
     "name": "azdrive_phone_small_dark",

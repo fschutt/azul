@@ -96,7 +96,7 @@ mod drive_key {
         assert!(window.open(b"other", &before).is_err(), "still bound to its place");
 
         let after = window.seal(b"ctx", b"after").unwrap();
-        assert_eq!(&after[7..23], &new.id().0, "the key id sits in the AZX header");
+        assert_eq!(&after[4..20], &new.id().0);
         assert_eq!(new.open(b"ctx", &after).unwrap(), b"after");
         assert!(old.open(b"ctx", &after).is_err());
         assert_eq!(window.name_hash(b"pack"), new.name_hash(b"pack"));
@@ -112,8 +112,8 @@ mod drive_key {
     fn the_drive_key_seals_an_object_that_opens_only_in_its_place() {
         let key = DriveKey::generate().unwrap();
         let sealed = key.seal(b".azlin/meta/manifest", b"Holiday photos").unwrap();
-        assert_eq!(&sealed[..4], b"AZX\x04", "the AZX header, kind Pack");
-        assert_eq!(&sealed[7..23], &key.id().0);
+        assert_eq!(&sealed[..4], b"AZM1");
+        assert_eq!(&sealed[4..20], &key.id().0);
         assert!(!contains(&sealed, b"Holiday"));
         assert_eq!(key.open(b".azlin/meta/manifest", &sealed).unwrap(), b"Holiday photos");
         assert!(key.open(b".azlin/meta/log/1", &sealed).is_err());

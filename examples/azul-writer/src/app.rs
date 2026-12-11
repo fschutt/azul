@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use azul::{
-    callbacks::{CallbackInfo, RefAny, Update},
+    callbacks::RefAny,
     font::FontCacheSnapshot,
     str::String as AzString,
     widgets::{RichAlign, RichBlockKind, RichFormat, RichTextCommand, SidebarState},
@@ -12,10 +12,9 @@ use azul::{
 use azul_appkit::{
     docs::{self, DocRow, DocSync},
     flow_rules::Quick,
-    job::{Board, JobId},
 };
 
-use crate::{model::DocumentModel, opening::Opening, storage::DocEntry};
+use crate::{model::DocumentModel, storage::DocEntry};
 
 /// What the window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,11 +69,11 @@ impl BackstagePage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum View {
     /// The text FLOWS: one continuous column as wide as is comfortable, like a mobile Markdown
-    /// editor. The default, and where a phone always starts.
+    /// editor. The default, and the only layout a phone has.
     #[default]
     Flow,
-    /// A4 sheets, as printed: the page layout (a View option). A phone shows them as a read-only
-    /// preview scaled to its width; another window narrower than a sheet shows the flow instead.
+    /// A4 sheets, as printed: the page layout (a View option; a window narrower than a sheet shows
+    /// the flow instead).
     Pages,
 }
 
@@ -90,15 +89,6 @@ impl View {
         }
     }
 
-    /// The other view: where a switch from this one goes.
-    #[must_use]
-    pub const fn other(self) -> Self {
-        match self {
-            View::Flow => View::Pages,
-            View::Pages => View::Flow,
-        }
-    }
-
     #[must_use]
     pub fn index(self) -> usize {
         VIEWS.iter().position(|v| *v == self).unwrap_or(0)
@@ -109,7 +99,7 @@ impl View {
 pub const ZOOM_MIN: f32 = 50.0;
 pub const ZOOM_MAX: f32 = 200.0;
 
-/// The ribbon's tabs (keys of the resources): File shows the location, Home the three rows, the rest are bands.
+/// The ribbon's tabs (keys of the resources): File shows the location, the rest are bands.
 pub static TABS: [&str; 6] = [
     "azwriter-tab-file",
     "azwriter-tab-home",
@@ -122,8 +112,8 @@ pub static TABS: [&str; 6] = [
 /// The icons of the tabs, where a phone's pills are icons (the same order as [`TABS`]).
 pub static TAB_ICONS: [&str; 6] = ["folder", "home", "add_circle", "view_quilt", "rate_review", "visibility"];
 
-/// The tab the window starts on: Home, the three rows of the band.
-pub const START_TAB: usize = 1;
+/// The tab the window starts on: File, the location of the document (the wireframe's first tab).
+pub const START_TAB: usize = 0;
 
 /// Everything AzWriter knows.
 pub struct AppState {
@@ -144,26 +134,10 @@ pub struct AppState {
     pub listed: bool,
     /// The window's fonts, for the pagination thread (taken in `layout`).
     pub fonts: Option<FontCacheSnapshot>,
-    /// What is typed in the band's search line.
-    pub find: String,
-    /// The match of the last search that the text shows, counted from 0 among the blocks that hold it.
-    pub find_at: usize,
-    /// The state of the band's search and command bar.
-    pub bar: azul_appkit::command_bar::BarState,
-    /// The block to scroll to the top of the text once the next layout stands.
-    /// A switch between the flow and the page layout sets it (`place::reveal_later`), and the timer of the switch takes it.
-    pub reveal_block: Option<usize>,
-    /// Ticks of the pagination timer since the text last changed (`paginate::is_due`). While the text flows, its pages wait for a rest.
-    pub quiet_ticks: u32,
     pub zoom_percent: f32,
     pub view: View,
-    /// Whether the view a person chose last time (`pages::VIEW_KEY`, kept per device) was looked at: once, at the first layout, when
-    /// the window's width is known; it is applied only to a window that holds a sheet.
-    pub view_applied: bool,
     /// The state of the sidebar: the rail (a phone starts there), expanded (a desktop starts so).
     pub sidebar: SidebarState,
-    /// How many quick buttons the phone's rail left out the last time (said once per change).
-    pub rail_note: azul_appkit::rail_budget_rules::RailNote,
     /// Whether the last layout was a phone's (an event handler asks what the layout decided).
     pub phone: bool,
     /// The form (phone or not) the sidebar's state was last decided for: the rail on a phone, open on a desktop (`shell::follow_form_factor`).
@@ -177,8 +151,9 @@ pub struct AppState {
     pub pending_saves: Vec<(String, String)>,
     /// The sample document was made (`--sample`, once).
     pub sample_done: bool,
-    /// A file named on the command line: it opens like a file the person picked, once the window is up (`crate::opening`).
-    pub start_file: Option<PathBuf>,
+    /// A document imported at start (a file on the command line) is saved
+    /// into the data tree once the window is up.
+    pub save_on_start: bool,
     /// The window closes once the save on the way is done.
     pub close_after_save: bool,
     /// The "Save changes?" question is showing.
@@ -188,42 +163,6 @@ pub struct AppState {
     pub sample: bool,
     /// The status bar's word count segment (updated while typing).
     pub word_count_marker: AzString,
-    /// The jobs of the files that are opening: the status bar says "Opening ..." with the progress of the one in front, and Cancel stops it.
-    pub board: Board,
-    /// The Word files that are opening, each with its jobs and the first page its document shows meanwhile.
-    pub opening: Vec<Opening>,
-    /// The number the next opening takes.
-    pub next_opening: u64,
-    /// The jobs that write Word files (`crate::exporting`), until their results arrive.
-    pub exporting: Vec<JobId>,
-    /// The question "What is the password of this file?", while the dialog is open (`azul_appkit::office_password_ui`).
-    pub password_ask: Option<azul_appkit::office_password::PasswordAsk>,
-}
-
-impl azul_appkit::office_password_ui::PasswordHost for AppState {
-    fn password_ask(&mut self) -> &mut Option<azul_appkit::office_password::PasswordAsk> {
-        &mut self.password_ask
-    }
-
-    fn open_with(&mut self, info: &mut CallbackInfo, app: &RefAny, answer: azul_appkit::office_password::Answer) -> Update {
-        crate::opening::reopen(self, info, app, answer)
-    }
-
-    fn cancelled(&mut self, _name: &str) -> Update {
-        self.notice = azul_appkit::l10n::t(azul_appkit::job::Stop::Cancelled.key());
-        Update::RefreshDom
-    }
-}
-
-/// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
-impl azul_appkit::notice::NoticeHost for AppState {
-    fn notice(&self) -> &str {
-        &self.notice
-    }
-
-    fn clear_notice(&mut self) {
-        self.notice.clear();
-    }
 }
 
 impl AppState {
@@ -241,33 +180,21 @@ impl AppState {
             docs: Vec::new(),
             listed: false,
             fonts: None,
-            find: String::new(),
-            find_at: 0,
-            bar: azul_appkit::command_bar::BarState::default(),
-            reveal_block: None,
-            quiet_ticks: 0,
             zoom_percent: 100.0,
             view: View::Flow,
-            view_applied: false,
             sidebar: SidebarState::Rail,
-            rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
             phone: false,
             form_seen: None,
             sheet_doc: None,
             notice: String::new(),
             pending_saves: Vec::new(),
             sample_done: false,
-            start_file: None,
+            save_on_start: false,
             close_after_save: false,
             asking_close: false,
             about_open: false,
             sample,
             word_count_marker: azul::uuid::Uuid::short(),
-            board: Board::default(),
-            opening: Vec::new(),
-            next_opening: 0,
-            exporting: Vec::new(),
-            password_ask: None,
         }
     }
 
@@ -379,8 +306,6 @@ pub enum Export {
     Pdf,
     /// The text as Markdown.
     Markdown,
-    /// The document as a Word file.
-    Word,
 }
 
 /// What a button, a key, a menu or the sidebar asks of the app.
@@ -399,8 +324,6 @@ pub enum Command {
     Switch(usize),
     /// Closes open document `index` (saved first when it has changes).
     Close(usize),
-    /// Switches collaboration for the shown document: on when it is off, off when it is on (the command `/collaboration`; UI only).
-    ToggleCollab,
     /// Switches collaboration on or off for open document `index` (UI only).
     Collab(usize, bool),
     /// Opens the document at this index of the backstage's list.
@@ -410,9 +333,6 @@ pub enum Command {
     Save,
     ExportPdf,
     ExportMarkdown,
-    ExportWord,
-    /// Asks where to put a Word copy of the shown document (the system's save dialog).
-    SaveCopyWord,
     /// Exports open document `index` (the document's row of the sidebar: it is shown first, the pages are laid out for the shown one).
     ExportOf(usize, Export),
     /// Deletes the shown document's file (the document closes).

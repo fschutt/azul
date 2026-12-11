@@ -10,11 +10,11 @@
 //! `scripts/demo_apps.py`, to the byte: a build stages `<Name>-linux`, the release carries
 //! `<Name>-linux.tar.gz`, and the link of the page is the third place that has to spell it the same.
 //!
-//! The Demos section is a row of columns, one per kind of file, and in each column a link per app.
-//! Nothing else is on it. An app that is not built for a platform, or whose build the manifest lists in
-//! `known_failing`, has no link in that column. The links are written whether or not the file has been
-//! published yet, and the deploy (`scripts/prune_dead_release_links.py`) drops the ones whose file does
-//! not exist.
+//! The page makes no claim about what CI published. Every link of the manifest is written, and the
+//! deploy (`scripts/prune_dead_release_links.py`) turns the ones whose file does not exist into a
+//! visible "not available". What the page does say by itself is what the manifest says: a dash for a
+//! platform the app is not built for, and "not available" with the reason for a build the manifest
+//! lists in `known_failing`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,7 +82,7 @@ pub static PLATFORMS: [Platform; 6] = [
     Platform::Ios,
 ];
 
-/// One built file of an app, which is one column of the Demos section. A desktop platform is one file, a
+/// One built file of an app, which is one column of the table. A desktop platform is one file, a
 /// phone platform two (the order of `ARTIFACT_COLUMNS` in `scripts/demo_apps.py`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Column {
@@ -149,7 +149,7 @@ impl Column {
         )
     }
 
-    /// The heading of the file on the pages of the apps (`docgen/apps.rs`).
+    /// The heading of the column on the page.
     pub fn heading(self) -> &'static str {
         match self {
             Column::Linux => "Linux",
@@ -163,39 +163,44 @@ impl Column {
         }
     }
 
-    /// The heading of the column on the release page: `doc/templates/release-demos.toml`.
-    pub fn release_heading(self) -> String {
-        headings()
-            .column
-            .get(self.id())
-            .cloned()
-            .unwrap_or_else(|| panic!("doc/templates/release-demos.toml has no heading for {}", self.id()))
+    /// The small line under the heading: what the file is.
+    pub fn note(self) -> &'static str {
+        match self {
+            Column::Linux => "x86-64",
+            Column::MacosArm64 => "macOS 11+",
+            Column::MacosIntel => "macOS 10.12+",
+            Column::Windows => "x86-64",
+            Column::AndroidArm64 => "sideload it",
+            Column::AndroidX86_64 => "x86_64",
+            Column::IosDevice => "unsigned .app",
+            Column::IosSim => "runs unsigned",
+        }
     }
-}
 
-/// The words of the Demos section, `doc/templates/release-demos.toml` compiled in. The owner's text: the file is locked by
-/// `scripts/docs_lock.py`, so no heading is spelled in this module.
-pub const HEADINGS_TOML: &str = include_str!("../../templates/release-demos.toml");
+    /// The sentence behind the heading (its `title`): what the file is and how to use it.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Column::Linux => "a binary for Linux, x86-64",
+            Column::MacosArm64 => "a binary for Apple Silicon Macs, macOS 11 and later",
+            Column::MacosIntel => "a binary for Intel Macs, macOS 10.12 and later",
+            Column::Windows => "a binary for Windows, x86-64",
+            Column::AndroidArm64 => {
+                "an APK for arm64 phones: sideload it (adb install, or open the file on the phone)"
+            }
+            Column::AndroidX86_64 => "an x86_64 APK for the Android emulator",
+            Column::IosDevice => "an unsigned .app (zipped): AzReview signs it for your phone",
+            Column::IosSim => "a .app (zipped) for the iOS Simulator, which runs it unsigned",
+        }
+    }
 
-#[derive(Debug, Deserialize)]
-struct Headings {
-    column: BTreeMap<String, String>,
-    web: WebHeading,
-}
-
-#[derive(Debug, Deserialize)]
-struct WebHeading {
-    heading: String,
-}
-
-fn headings() -> Headings {
-    toml::from_str(HEADINGS_TOML)
-        .unwrap_or_else(|e| panic!("doc/templates/release-demos.toml does not parse: {e}"))
-}
-
-/// The heading of the web column.
-pub fn web_heading() -> String {
-    headings().web.heading
+    /// What the link of a cell says: the kind of file it downloads.
+    pub fn file_kind(self) -> &'static str {
+        match self {
+            Column::Linux | Column::MacosArm64 | Column::MacosIntel | Column::Windows => ".tar.gz",
+            Column::AndroidArm64 | Column::AndroidX86_64 => ".apk",
+            Column::IosDevice | Column::IosSim => ".app.zip",
+        }
+    }
 }
 
 /// One app of `scripts/demo_apps.toml`. The keys the page does not need (`weight`'s balancing, the
@@ -210,34 +215,30 @@ pub struct App {
     /// What the page calls the app (the package when the manifest names none).
     #[serde(default)]
     pub name: Option<String>,
-    /// One line: what the app is. The scripts read it; the release page does not show it.
+    /// One line, for the row of the table.
     pub description: String,
     pub platforms: Vec<Platform>,
     /// 1 (light) .. 3 (heavy): what the plan job balances its build groups by.
     #[serde(default = "default_weight")]
     pub weight: u32,
-    /// The app has a Dockerfile (a command in the web column of the release page).
+    /// The app has a Dockerfile (a web row on the page).
     #[serde(default)]
     pub docker: bool,
-    /// What the app needs to show anything. The scripts read it; the release page does not show it.
+    /// What the app needs to show anything: a note under its name.
     #[serde(default)]
     pub needs: Vec<String>,
     /// A column (`android-arm64`) or a platform (`android`, `ios`) whose build is known to fail, with
-    /// the reason: the release page links nothing there.
+    /// the reason: the page links nothing there and says why.
     #[serde(default)]
     pub known_failing: BTreeMap<String, String>,
     /// Which libazul of `[lib.*]` a phone build links.
     #[serde(default)]
     pub mobile_lib: Option<String>,
     /// The app exists only as a QA build (AzSelfTest: every device capability, one probe each): an artifact of a
-    /// run that asks for QA builds, linked against an artifact-only libazul. It is no link of the page, no
+    /// run that asks for QA builds, linked against an artifact-only libazul. It is no row or link of the page, no
     /// release asset and no count, so `Manifest` never holds it (`apps_of_the_release`).
     #[serde(default)]
     pub qa_only: bool,
-    /// `demo` until the app ships. The apps page shows no label for it any more; the field stays
-    /// because the manifest lists it.
-    #[serde(default)]
-    pub status: Option<String>,
 }
 
 fn default_weight() -> u32 {
@@ -410,14 +411,14 @@ pub fn known_failing(app: &App, column: Column) -> Option<&str> {
         .find(|why| !why.trim().is_empty())
 }
 
-/// What the Demos section holds for one app and one column.
+/// What one cell of the table holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cell<'a> {
-    /// The app is not built for this platform at all: no link.
+    /// The app is not built for this platform at all: a dash.
     NotBuilt,
     /// A build exists in principle: a link to the file (`path` goes to `deploy::asset_url`).
     Download { path: String },
-    /// The manifest lists the build as failing: no link on the release page.
+    /// The manifest lists the build as failing: no link, the reason instead.
     Unavailable { reason: &'a str },
 }
 
@@ -433,53 +434,90 @@ pub fn cell<'a>(app: &'a App, column: Column) -> Cell<'a> {
     }
 }
 
-/// One file of an app that the release has.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Build {
-    pub column: Column,
-    /// The name `deploy::asset_url` gets for the file.
-    pub path: String,
-    /// The name of the file on the release.
-    pub file: String,
+// ---------------------------------------------------------------------------------------------
+// The numbers
+// ---------------------------------------------------------------------------------------------
+
+/// What the Demos section holds, counted from the manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Numbers {
+    /// The rows of the table.
+    pub apps: usize,
+    /// The cells that are no dash: files the apps are built as.
+    pub built_files: usize,
+    /// The built files that are not known to fail: a link each.
+    pub downloads: usize,
+    /// The cells that say "not available" and why.
+    pub unavailable: usize,
+    /// The cells that are a dash.
+    pub dashes: usize,
+    /// The web rows: the apps with `docker = true`, a link to the Dockerfile each.
+    pub web_rows: usize,
 }
 
-/// The files of an app that the release has, desktop and phone, in the one order of [`COLUMNS`].
-/// Every page that lists downloads (the tiles of the app page, the panel of the front page) takes
-/// its list from here. A page may move the build of the visitor's system to the top. It never
-/// leaves a build out, and the other columns of the list keep their place.
-pub fn builds_of(app: &App) -> Vec<Build> {
-    columns_of(app)
-        .into_iter()
-        .filter_map(|column| match cell(app, column) {
-            Cell::Download { path } => Some(Build { column, path, file: release_name(app, column) }),
-            Cell::NotBuilt | Cell::Unavailable { .. } => None,
-        })
-        .collect()
+impl Numbers {
+    /// Every `<a>` of the section.
+    pub fn links(&self) -> usize {
+        self.downloads + self.web_rows
+    }
 }
 
-/// The columns an app is built for whose build the manifest lists as failing: they have no file.
-pub fn unavailable_of(app: &App) -> Vec<Column> {
-    columns_of(app)
-        .into_iter()
-        .filter(|column| matches!(cell(app, *column), Cell::Unavailable { .. }))
-        .collect()
+impl std::fmt::Display for Numbers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} apps x {} columns: {} built files = {} downloads + {} not available; {} dashes; \
+             {} web rows; {} links in all",
+            self.apps,
+            COLUMNS.len(),
+            self.built_files,
+            self.downloads,
+            self.unavailable,
+            self.dashes,
+            self.web_rows,
+            self.links()
+        )
+    }
+}
+
+pub fn numbers(manifest: &Manifest) -> Numbers {
+    let mut n = Numbers {
+        apps: manifest.apps.len(),
+        built_files: 0,
+        downloads: 0,
+        unavailable: 0,
+        dashes: 0,
+        web_rows: 0,
+    };
+    for app in &manifest.apps {
+        for column in COLUMNS.iter().copied() {
+            match cell(app, column) {
+                Cell::NotBuilt => n.dashes += 1,
+                Cell::Download { .. } => {
+                    n.built_files += 1;
+                    n.downloads += 1;
+                }
+                Cell::Unavailable { .. } => {
+                    n.built_files += 1;
+                    n.unavailable += 1;
+                }
+            }
+        }
+        if app.docker {
+            n.web_rows += 1;
+        }
+    }
+    n
 }
 
 // ---------------------------------------------------------------------------------------------
-// The web (Docker) column
+// The web (Docker) rows
 // ---------------------------------------------------------------------------------------------
 
 /// The name the Dockerfile of a web app is published under, next to the other small assets of the
 /// release (`release/<version>/<Package>.Dockerfile`).
 pub fn dockerfile_name(app: &App) -> String {
     format!("{}.Dockerfile", app.package)
-}
-
-/// The anchor of the commands of a web app on the release page. The page of the app links to it
-/// (`docgen/apps.rs`), so the button and the anchor come from this one function: an app without a
-/// web row has neither.
-pub fn web_anchor(app: &App) -> Option<String> {
-    app.docker.then(|| format!("demo-web-{}", app.package))
 }
 
 /// What the deploy copies for the web rows: the Dockerfile of every app with `docker = true`
@@ -522,85 +560,154 @@ fn esc(s: &str) -> String {
     out
 }
 
-/// One column of the Demos section: the heading of the file and a link for each app that is built as
-/// that file. The class `release-os` is the one `docs-release.css` lays out as a column and
-/// `scripts/prune_dead_release_links.py` reads as a list of downloads.
-fn column_html(version: &str, manifest: &Manifest, column: Column, asset_url: AssetUrl) -> String {
-    let items: Vec<String> = manifest
-        .apps
-        .iter()
-        .filter_map(|app| match cell(app, column) {
-            Cell::Download { path } => Some(format!(
-                "<li><a href='{}'>{}</a></li>",
-                esc(&asset_url(version, &path)),
-                esc(app.display_name())
-            )),
-            Cell::NotBuilt | Cell::Unavailable { .. } => None,
-        })
-        .collect();
-    if items.is_empty() {
-        return String::new();
+/// Text of the manifest for an HTML text node: escaped, and a `code` span of the markdown
+/// (`` `meet` ``) is a `<code>` element.
+fn inline(s: &str) -> String {
+    let parts: Vec<&str> = s.split('`').collect();
+    if parts.len() % 2 == 0 {
+        // an odd number of backticks: one is not closed, so none of them is code
+        return esc(s);
     }
-    format!(
-        "<li class='release-os'><strong>{}</strong>\n                  <ul>\n                    {}\n                  </ul></li>",
-        esc(&column.release_heading()),
-        items.join("\n                    ")
-    )
+    let mut out = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i % 2 == 1 {
+            out.push_str(&format!("<code>{}</code>", esc(part)));
+        } else {
+            out.push_str(&esc(part));
+        }
+    }
+    out
 }
 
-/// The last column: for each app with a Dockerfile, the two commands that run it as a web app. The
-/// image reuses the Linux x86-64 binary of the app and serves it in the browser.
-fn web_column_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> String {
-    let items: Vec<String> = manifest
+/// One cell of the table.
+fn cell_html(version: &str, app: &App, column: Column, asset_url: AssetUrl) -> String {
+    let id = column.id();
+    match cell(app, column) {
+        Cell::NotBuilt => format!(
+            "<td class='demo-none' data-column='{id}' title='not built for this platform'>-</td>"
+        ),
+        Cell::Unavailable { reason } => format!(
+            "<td class='demo-cell is-missing' data-column='{id}' title='not available: {title}'>\
+             <span class='demo-na'>not available</span><small class='demo-reason'>{text}</small></td>",
+            title = esc(reason),
+            text = inline(reason),
+        ),
+        Cell::Download { path } => format!(
+            "<td class='demo-cell' data-column='{id}'><a href='{url}' title='{file}' \
+             aria-label='{label}'>{kind}</a></td>",
+            url = esc(&asset_url(version, &path)),
+            file = esc(&release_name(app, column)),
+            label = esc(&format!("{} for {}", app.display_name(), column.heading())),
+            kind = column.file_kind(),
+        ),
+    }
+}
+
+/// One row of the table: the app, then one cell per column.
+fn row_html(version: &str, app: &App, asset_url: AssetUrl) -> String {
+    let mut head = format!(
+        "<strong>{}</strong><span class='demo-desc'>{}</span>",
+        esc(app.display_name()),
+        inline(&app.description)
+    );
+    if !app.needs.is_empty() {
+        let needs: Vec<String> = app.needs.iter().map(|n| inline(n)).collect();
+        head.push_str(&format!(
+            "<span class='demo-needs'>Needs {}</span>",
+            needs.join("; ")
+        ));
+    }
+    let mut row = format!(
+        "<tr id='demo-{}'>\n<th scope='row' class='demo-app'>{head}</th>\n",
+        esc(&app.package)
+    );
+    for column in COLUMNS.iter().copied() {
+        row.push_str(&cell_html(version, app, column, asset_url));
+        row.push('\n');
+    }
+    row.push_str("</tr>");
+    row
+}
+
+/// The table of the downloads: a row per app of the manifest, a column per built file, in a box that
+/// scrolls on a screen too narrow for it.
+pub fn downloads_table_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> String {
+    let mut html = String::new();
+    html.push_str(
+        "<div class='release-demo-table' role='region' aria-label='Demo downloads' tabindex='0'>\n",
+    );
+    html.push_str("<table>\n<thead>\n<tr><th scope='col'>App</th>");
+    for column in COLUMNS.iter().copied() {
+        html.push_str(&format!(
+            "<th scope='col' data-column='{id}' title='{hint}'>{heading}<small>{note}</small></th>",
+            id = column.id(),
+            hint = esc(column.hint()),
+            heading = esc(column.heading()),
+            note = esc(column.note()),
+        ));
+    }
+    html.push_str("</tr>\n</thead>\n<tbody>\n");
+    for app in &manifest.apps {
+        html.push_str(&row_html(version, app, asset_url));
+        html.push('\n');
+    }
+    html.push_str("</tbody>\n</table>\n</div>");
+    html
+}
+
+/// The web rows: for each app with a Dockerfile, the Dockerfile and the two commands that run it.
+/// The image reuses the Linux x86-64 binary of the app and serves it in the browser.
+pub fn web_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> String {
+    let rows: Vec<String> = manifest
         .apps
         .iter()
         .filter(|a| a.docker)
         .map(|app| {
-            // a command is copied out of the page, so its address names the site
-            let url = esc(&crate::docgen::absolute_url(&asset_url(
-                version,
-                &dockerfile_name(app),
-            )));
+            let url = esc(&asset_url(version, &dockerfile_name(app)));
             // the image tag is the app's own name, lower-cased: the command a reader copies names the
             // thing they just clicked on
             let tag = esc(&app.package.to_lowercase());
-            let anchor = web_anchor(app).unwrap_or_default();
             format!(
-                "<li><strong>{name}</strong>\n                      <pre id='{anchor}'><code \
-                 class='language-bash'>docker build {url} -t {tag}\ndocker run -p 8080:8080 \
-                 {tag}</code></pre></li>",
+                "<li id='demo-web-{package}'><strong>{name}</strong> <a href='{url}'>Dockerfile</a>\n\
+                 <pre><code class='language-bash'>docker build {url} -t {tag}\n\
+                 docker run -p 8080:8080 {tag}</code></pre></li>",
+                package = esc(&app.package),
                 name = esc(app.display_name()),
             )
         })
         .collect();
-    if items.is_empty() {
+    if rows.is_empty() {
         return String::new();
     }
     format!(
-        "<li class='release-os release-os-web'><strong>{}</strong>\n                  \
-         <ul>\n                    {}\n                  </ul></li>",
-        esc(&web_heading()),
-        items.join("\n                    ")
+        "<h3 id='demos-web'>Web (Docker, experimental)</h3>\n\
+         <p class='release-note'>Run a demo as a web app with one command: the image reuses the Linux \
+         x86-64 binary of the app and serves it in your browser.</p>\n\
+         <ul class='release-demos-web'>\n{}\n</ul>",
+        rows.join("\n")
     )
 }
 
-/// The Demos section of the release page: a list of columns, one per kind of file of the manifest, in
-/// the order of [`COLUMNS`], then the web column.
+/// What the page says before the table, once for every row.
+pub fn intro_html() -> &'static str {
+    "<p class='release-note'>One row per demo app, one column per file. A desktop download is a \
+     .tar.gz holding a self-contained binary: the app is linked statically against the prebuilt \
+     libazul, so nothing else needs to be installed. The iOS device .app is unsigned: AzReview signs \
+     it for your phone. A dash means the app is not built for that platform; \"not available\" says \
+     why a build is missing.</p>"
+}
+
+/// The whole of the Demos section below the AzBuilder text: the intro, the table and the web rows.
 pub fn demos_section_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> String {
-    let mut columns: Vec<String> = COLUMNS
-        .iter()
-        .copied()
-        .map(|column| column_html(version, manifest, column, asset_url))
-        .filter(|html| !html.is_empty())
-        .collect();
-    let web = web_column_html(version, manifest, asset_url);
+    let mut parts = vec![
+        intro_html().to_string(),
+        downloads_table_html(version, manifest, asset_url),
+    ];
+    let web = web_html(version, manifest, asset_url);
     if !web.is_empty() {
-        columns.push(web);
+        parts.push(web);
     }
-    format!(
-        "<ul class='release-demos' id='demo-list'>\n                {}\n              </ul>",
-        columns.join("\n                ")
-    )
+    parts.join("\n")
 }
 
 #[cfg(test)]

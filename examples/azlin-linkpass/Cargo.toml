@@ -1,12 +1,11 @@
 # W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
 # opaque-ke is NOT here yet (approval A2, D-W1 point 2): the coordinator's dependency commit adds the line (pinned with =).
-# No primitive crate: the password hash is the pwhash role and the derivations are the kdf role of `azul-crypto`.
 
 [package]
 name = "azlin-linkpass"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin linkpass: link_login with OPAQUE and the guess ledger"
@@ -14,6 +13,7 @@ publish = false
 
 [dependencies]
 azlin-seams = { path = "../azlin-seams" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1.8"
+blake3 = "1.8"
 thiserror = "2"

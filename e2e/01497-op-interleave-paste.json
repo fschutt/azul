@@ -1,0 +1,134 @@
+{
+  "_source_hash": "216fb234ca7864c6",
+  "_source": "[op/interleave] drive the paste debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "paste_during_smooth_scroll_completes_both_list_editor_216fb234",
+  "description": "Drive the paste debug op into a focused contenteditable while a wheel-started smooth scroll glide is still running, then assert the scroll reaches its target, the pasted text lands, and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"row\">r1</div>",
+        "  <div class=\"row\">r2</div>",
+        "  <div class=\"row\">r3</div>",
+        "  <div class=\"row\">r4</div>",
+        "  <div class=\"row\">r5</div>",
+        "  <div class=\"row\">r6</div>",
+        "  <div class=\"row\">r7</div>",
+        "  <div class=\"row\">r8</div>",
+        "  <div class=\"row\">r9</div>",
+        "  <div class=\"row\">r10</div>",
+        "</div>",
+        "<div id=\"editor\" contenteditable=\"true\">abc</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#list { width: 200px; height: 100px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 180px; height: 50px; flex-shrink: 0; background: #99ccff; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#editor { width: 200px; height: 30px; background: #ffffcc; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wheel",
+      "x": 50,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "paste",
+      "text": "XYZ"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "assert_dom",
+      "contains": "XYZ"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

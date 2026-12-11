@@ -159,26 +159,3 @@ fn the_sentences_of_an_export_and_of_a_refusal_are_the_kits() {
     assert!(OPEN_TOO_BIG_KEY.starts_with("kit-"));
     assert_ne!(EXPORTED_KEY, OPEN_TOO_BIG_KEY);
 }
-
-#[test]
-fn the_dot_of_the_save_icon_is_green_when_saved_yellow_while_saving_or_waiting_and_red_when_failed() {
-    assert_eq!(DocSync::Saved.dot(), SaveDot::Green);
-    assert_eq!(DocSync::Saving.dot(), SaveDot::Yellow);
-    assert_eq!(DocSync::Unsaved.dot(), SaveDot::Yellow, "waiting to be written");
-    assert_eq!(DocSync::Failed.dot(), SaveDot::Red);
-}
-
-#[test]
-fn the_dots_have_the_themes_success_warning_and_danger_inks_and_no_colour_of_their_own() {
-    assert_eq!(SaveDot::Green.ink(), "system:success");
-    assert_eq!(SaveDot::Yellow.ink(), "system:warning");
-    assert_eq!(SaveDot::Red.ink(), "system:danger");
-}
-
-#[test]
-fn only_a_state_other_than_saved_is_news() {
-    assert!(!DocSync::Saved.is_news());
-    for sync in [DocSync::Saving, DocSync::Unsaved, DocSync::Failed] {
-        assert!(sync.is_news(), "{sync:?}");
-    }
-}

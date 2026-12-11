@@ -1945,19 +1945,6 @@ impl CompactLayoutCache {
         }
     }
 
-    /// Adds `additional` nodes at the end, each with the rows of a node nothing has been read for
-    /// yet (the rows `with_capacity` makes). The cache of a DOM that grew by appended nodes becomes
-    /// the cache of the whole DOM when their rows are built after it (`rebuild_compact_rows`),
-    /// instead of building every row again.
-    pub fn extend_with_defaults(&mut self, additional: usize) {
-        let total = self.node_count().saturating_add(additional);
-        self.tier1_enums.resize(total, 0);
-        self.tier2_dims.resize(total, CompactNodeProps::default());
-        self.tier2_cold.resize(total, CompactNodePropsCold::default());
-        self.tier2b_text.resize(total, CompactTextProps::default());
-        self.prev_font_hashes.resize(total, 0);
-    }
-
     /// The length the px slot of `property` cannot hold for the node at
     /// `node_idx` ([`Self::px_overflow`]), `None` when the slot holds its
     /// value or the builder noted none.

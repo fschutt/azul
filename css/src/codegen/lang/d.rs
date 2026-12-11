@@ -113,13 +113,6 @@ impl ExprSyntax for D {
     }
 
     fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, broken: bool) -> Doc {
-        // An optional text is the `Nullable!string` the constructors and methods of the binding take.
-        if ty == "OptionString" && matches!(variant, "Some" | "None") {
-            return args.into_iter().next().map_or_else(
-                || Doc::text("Nullable!string.init"),
-                |text| Doc::call("Nullable!string".to_string(), vec![text], false),
-            );
-        }
         match shape {
             EnumShape::CLike => Doc::text(format!("{ty}.{}", member(variant))),
             EnumShape::Tagged | EnumShape::TaggedShadowed | EnumShape::Generic { .. } => {

@@ -2,7 +2,6 @@
 module Ui (renderBadge, renderCard, renderUi) where
 
 import Azul
-import qualified Azul.Button as Button
 import qualified Azul.Dom as Dom
 
 -- `user:badge` (Badge)
@@ -19,10 +18,6 @@ renderCard title tag = do
     >>= Dom.withChild child1
     >>= Dom.withChild child2
 
+-- not expressible with the Haskell bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo
 renderUi :: IO Dom
-renderUi = do
-  child1 <- renderCard "Hi" "Beta"
-  value1 <- Button.create "OK" >>= Button.dom
-  Dom.createBody
-    >>= Dom.withChild child1
-    >>= Dom.withChild value1
+renderUi = ioError (userError "not expressible: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo")

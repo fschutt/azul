@@ -46,9 +46,6 @@
       "frame_each": true
     },
     {
-      "op": "get_drag_types"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "len": 0

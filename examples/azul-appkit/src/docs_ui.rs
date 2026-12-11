@@ -1,13 +1,12 @@
 //! The open documents of a document app as azul's sidebar rows (feature `azul`): the rows of
-//! [`crate::docs`] with their marks (only news carries one), the "New or open" row, the section
+//! [`crate::docs`] with their sync pie and collaboration icon, the "New or open" row, the section
 //! that holds them, the status slot's pie for the shown document, and the decoding of what the
 //! sidebar reports about them. AzWriter, AzSheets and AzShow call these and nothing else about
 //! their documents list, so the three behave the same.
 
-use azul::{
-    dom::Dom,
-    str::String as AzString,
-    widgets::{PieTone, SidebarCollab, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarStatus},
+use azul::widgets::{
+    PieTone, SidebarCollab, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection,
+    SidebarStatus,
 };
 
 use crate::{
@@ -28,14 +27,9 @@ pub const fn pie_tone(tone: Tone) -> PieTone {
 }
 
 /// The sidebar's rows of the open documents, in the order given: the document's icon (`icon`, a
-/// Material name: `description`, `table_chart`, `slideshow`) and its name (`untitled` for a blank
-/// one); the shown one is selected. Every row is a button of the collapsed rail.
-///
-/// A row carries a mark only when there is news: the sync pie when the document is not saved (a wedge
-/// while it waits or is being written, red when the write failed: [`DocSync::is_news`]) and the people
-/// glyph when it is shared. A saved document that is not shared shows nothing, so the list is names.
-/// The state is in the row's name whatever the marks are (`"Packing list, Unsaved changes"`), which
-/// is what the rail says under the pointer and a long press says.
+/// Material name: `description`, `table_chart`, `slideshow`), its name (`untitled` for a blank
+/// one), its sync pie and its collaboration icon; the shown one is selected. Every row is a
+/// button of the collapsed rail (the pie sits at the corner of its icon there).
 #[must_use]
 pub fn doc_rows(rows: &[DocRow], icon: &str, untitled: &str) -> Vec<SidebarRow> {
     rows.iter()
@@ -43,18 +37,13 @@ pub fn doc_rows(rows: &[DocRow], icon: &str, untitled: &str) -> Vec<SidebarRow> 
         .enumerate()
         .map(|(index, row)| {
             let name = row.shown_name(untitled);
-            let mut built = SidebarRow::create(name.clone())
+            SidebarRow::create(name.clone())
                 .with_icon(icon)
                 .with_tag(docs::doc_tag(index))
                 .with_selected(row.selected)
-                .with_tooltip(format!("{name}, {}", t(row.sync.key())));
-            if row.sync.is_news() {
-                built = built.with_pie(row.sync.fraction(), pie_tone(row.sync.tone()));
-            }
-            if row.collab {
-                built = built.with_collab(SidebarCollab::On);
-            }
-            built
+                .with_pie(row.sync.fraction(), pie_tone(row.sync.tone()))
+                .with_collab(if row.collab { SidebarCollab::On } else { SidebarCollab::Off })
+                .with_tooltip(format!("{name}, {}", t(row.sync.key())))
         })
         .collect()
 }
@@ -84,43 +73,6 @@ pub fn sync_status(sync: DocSync) -> SidebarStatus {
     SidebarStatus::create(label("kit-doc-sync"), sync.fraction(), pie_tone(sync.tone()))
         .with_text(t(sync.key()))
         .with_detail(t(sync.detail_key()))
-}
-
-/// The size of the floppy disk of [`save_icon`], in dp.
-pub const SAVE_ICON_PX: u32 = 22;
-
-/// The size of the dot at the corner of the floppy disk, in dp.
-pub const SAVE_DOT_PX: u32 = 9;
-
-/// The save state of a document as ONE icon: a floppy disk (the Material "save" icon) with a dot at its corner, green when saved, yellow
-/// while saving or waiting to be saved, red when the write failed ([`DocSync::dot`]). It takes the place of the word "Saved" in a status
-/// line, so no language and no file path stand there. A screen reader hears the state ("Saved", "Not saved") and the hover says what it
-/// means; the words are the kit's (`kit-doc-*`), the same as the sidebar's.
-#[must_use]
-pub fn save_icon(sync: DocSync) -> Dom {
-    let dot = Dom::create_div().with_css(format!(
-        "position: absolute; right: 0px; bottom: 0px; width: {SAVE_DOT_PX}px; height: {SAVE_DOT_PX}px; border-radius: {}px; \
-         background: {}; border: 1px solid system:window-background;",
-        SAVE_DOT_PX / 2 + 1,
-        sync.dot().ink()
-    ));
-    Dom::create_div()
-        .with_css(format!(
-            "position: relative; display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; \
-             flex-shrink: 0; width: {}px; height: {}px;",
-            SAVE_ICON_PX + 2,
-            SAVE_ICON_PX + 2
-        ))
-        .with_child(Dom::create_icon(AzString::from("save")).with_css(format!("font-size: {SAVE_ICON_PX}px; color: system:icon;")))
-        .with_child(dot)
-        .with_accessibility_name(save_icon_name(sync))
-}
-
-/// The name of the save icon for a screen reader and the hover: the short word and what it means ("Saved: The document is saved on this
-/// device.").
-#[must_use]
-pub fn save_icon_name(sync: DocSync) -> AzString {
-    AzString::from(format!("{}: {}", t(sync.key()), t(sync.detail_key())))
 }
 
 /// The sentence a notice says when a document's sync pie is pressed: what the state means, and where collaboration stands (UI only,

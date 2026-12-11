@@ -90,7 +90,7 @@ impl TrayIconImage {
     pub fn to_argb32_be(&self) -> U8Vec {
         let src = self.rgba.as_ref();
         let mut out = Vec::with_capacity(src.len());
-        for px in src.as_chunks::<4>().0 {
+        for px in src.chunks_exact(4) {
             // RGBA -> ARGB, big-endian == [A, R, G, B] in memory order.
             out.extend_from_slice(&[px[3], px[0], px[1], px[2]]);
         }

@@ -600,7 +600,7 @@ impl Drive for CutShort {
         let mut bytes = self.inner.get_range(key, range)?;
         let cut = self
             .cuts
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok();
         if cut {
             bytes.truncate(bytes.len() / 2);
@@ -947,7 +947,7 @@ impl Drive for Room {
         if ObjectId::from_bucket_key(key).is_some()
             && self.data_bytes() + bytes.len() as u64 > self.room
         {
-            return Err(DriveError::service(crate::ServiceError {
+            return Err(DriveError::Service(crate::ServiceError {
                 status: 507,
                 code: String::from("QuotaExceeded"),
                 ..crate::ServiceError::default()

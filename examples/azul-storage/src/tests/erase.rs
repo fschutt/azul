@@ -546,7 +546,7 @@ mod encrypted {
         let recording = Recording::default();
         let a = object(5);
         let node = |code: AzlinError| {
-            DriveError::service(ServiceError {
+            DriveError::Service(ServiceError {
                 status: 403,
                 azlin_error: Some(code),
                 ..ServiceError::default()

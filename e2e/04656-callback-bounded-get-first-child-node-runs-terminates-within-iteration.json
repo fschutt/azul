@@ -41,16 +41,16 @@
       "node_id": "#parent"
     },
     {
-      "op": "assert_response",
-      "path": "result.selector",
-      "contains": "kid1"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "result.selector",
+      "contains": "kid1"
     },
     {
       "op": "assert_work_bounded",

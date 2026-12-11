@@ -427,22 +427,8 @@ fn setup_debug_and_e2e(
             // identical either way.
             #[cfg(feature = "debug-server")]
             let rx = if let Some(port) = debug_port {
-                let require_key = config.remote_control.require_key;
-                match debug_server::start_debug_server_checked(port, require_key, startup) {
-                    Ok((_handle, rx)) => rx,
-                    // `AZ_DEBUG` on a port that is taken ends the process, as it always did. An app
-                    // that asked for a free port or a key reads the missing address
-                    // (`RemoteControlConfig::running_address`) and says so itself.
-                    Err(why) if require_key || port == 0 => {
-                        eprintln!("{why}");
-                        let (_handle, rx) = debug_server::create_debug_channel();
-                        rx
-                    }
-                    Err(why) => {
-                        eprintln!("{why}");
-                        exit_dumping_profile(1);
-                    }
-                }
+                let (_handle, rx) = debug_server::start_debug_server_with_startup(port, startup);
+                rx
             } else {
                 let (_handle, rx) = debug_server::create_debug_channel();
                 rx
@@ -745,14 +731,17 @@ pub fn run(
         }
 
         if let Some(tray) = tray {
-            // Share the app-level `font_manager` pools via `clone_shared()`. The tray's picture waits for
-            // the scan only where it needs a face from the system (its manager's gate), not before the
-            // event loop.
+            // Share the app-level `font_manager` pools via `clone_shared()` and wait on `wait_for_fonts`
+            // so tray/icon shaping has a warm `fc_cache` even before any window lays out.
             let own = font_manager.as_ref().map(|fm| {
                 let mut fm = fm.clone_shared();
                 if let Some(reg) = font_registry.as_ref() {
+                    let stacks = rust_fontconfig::config::tokenize_common_families(
+                        rust_fontconfig::OperatingSystem::current(),
+                    );
+                    // Loaded, not resolved: the tray's layout resolves its own chains.
+                    reg.wait_for_fonts(&stacks);
                     fm.replace_fc_cache(reg.shared_cache());
-                    fm.system_fonts_gate = Some(crate::desktop::shell2::common::layout::registry_gate(reg));
                 }
                 fm
             });
@@ -2158,8 +2147,11 @@ fn run_linux_windows(
         let own = resources.font_manager.as_ref().map(|fm| {
             let mut fm = fm.clone_shared();
             if let Some(reg) = resources.font_registry.as_ref() {
+                let stacks = rust_fontconfig::config::tokenize_common_families(
+                    rust_fontconfig::OperatingSystem::current(),
+                );
+                reg.request_fonts(&stacks);
                 fm.replace_fc_cache(reg.shared_cache());
-                fm.system_fonts_gate = Some(crate::desktop::shell2::common::layout::registry_gate(reg));
             }
             fm
         });
@@ -2671,14 +2663,17 @@ pub fn run_tray_only(
         headless.share_registered_fonts(&font_manager.registered_fonts);
     }
 
-    // Same as the windowed path: the registry scans on background threads, and the icon's picture waits
-    // for it where it needs a face from the system, through its manager's gate, rather than shaping
-    // against a half-built cache and drawing a tofu box.
+    // Same warm-then-install as the windowed path: the registry scans on
+    // background threads, so block on the fonts this icon needs rather than
+    // shaping against a half-built cache and drawing a tofu box.
     let own = font_manager.as_ref().map(|fm| {
         let mut fm = fm.clone_shared();
         if let Some(reg) = font_registry.as_ref() {
+            let stacks = rust_fontconfig::config::tokenize_common_families(
+                rust_fontconfig::OperatingSystem::current(),
+            );
+            reg.request_fonts(&stacks);
             fm.replace_fc_cache(reg.shared_cache());
-            fm.system_fonts_gate = Some(crate::desktop::shell2::common::layout::registry_gate(reg));
         }
         fm
     });

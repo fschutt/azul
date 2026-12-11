@@ -2496,7 +2496,8 @@ impl SystemStyle {
         let title_font_family = tb
             .title_font
             .as_option()
-            .map_or_default(|f| format!("font-family: \"{f}\"; "));
+            .map(|f| format!("font-family: \"{f}\"; "))
+            .unwrap_or_default();
 
         // Titlebar container
         let _ = write!(

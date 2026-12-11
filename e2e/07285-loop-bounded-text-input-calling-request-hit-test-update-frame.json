@@ -1,0 +1,138 @@
+{
+  "_source_hash": "f844e54689332be5",
+  "_source": "[loop/bounded] trigger a text_input that responds by calling request_hit_test_update on every frame, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "text_input_hit_test_update_loop_reaches_fixpoint_editor_f844e546",
+  "description": "Trigger a text_input, respond with request_hit_test_update on every frame, and assert the engine reaches a fixpoint: relayouts stay under the cap, hit_depth_cap is not tripped, and the window settles to no damage.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"editor\" contenteditable=\"true\" tabindex=\"0\">abc</div>",
+        "  <div id=\"other\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: column; background: white; width: 400px; height: 300px; }",
+        "#editor { width: 200px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 16px; background: #eeeeee; }",
+        ".box { width: 60px; height: 40px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "text_input",
+      "text": "x"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 10.0,
+        "y": 10.0
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 10.0,
+        "y": 10.0
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "request_hit_test_update",
+      "position": {
+        "x": 10.0,
+        "y": 10.0
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_relayouts": 1,
+      "max_relayouts": 4
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#editor",
+      "expected": "abcx"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16,
+      "vs": "settled"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    }
+  ]
+}

@@ -13,12 +13,9 @@ use core::fmt::Write;
 
 use crate::codegen::{
     doc::{render, Doc},
-    ir::{snake_to_lower_camel, EnumShape, Expr, Ident, Item, Module, Prim},
+    ir::{snake_to_lower_camel, EnumShape, Ident, Item, Module, Prim},
     lang::{
-        dom::{
-            is_dom_item, one_line, optional_or_unit_limitation, registration_note,
-            wrapper_struct_limitation, WrapperDom, WrapperDomSyntax,
-        },
+        dom::{is_dom_item, one_line, registration_note, WrapperDom, WrapperDomSyntax},
         escape_quoted, item_comments, item_doc, unicode_braced, variant_ctor_method, ConcatPart,
         ExprSyntax, MethodLayout,
     },
@@ -189,29 +186,6 @@ impl WrapperDomSyntax for LuaDom {
             recv,
             Doc::call(format!(":{}", lua_method(method)), args, layout.args_tall),
         )
-    }
-
-    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, broken: bool) -> Doc {
-        match (shape, variant) {
-            (EnumShape::CLike, _) => Doc::text(format!("azul.{ty}.{variant}")),
-            (_, "Some") => Doc::call(format!("azul.{ty}.some"), args, broken),
-            _ => Doc::text(format!("azul.{ty}.none()")),
-        }
-    }
-
-    fn list(&self, ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
-        if items.is_empty() {
-            return Doc::text(format!("azul.{ty}.create()"));
-        }
-        Doc::cat(vec![
-            Doc::text(format!("azul.{ty}.from_list(")),
-            Doc::list("{", items, ", ", "}", false, broken, true),
-            Doc::text(")"),
-        ])
-    }
-
-    fn limitation(&self, e: &Expr) -> Option<String> {
-        optional_or_unit_limitation(e).or_else(|| wrapper_struct_limitation(e))
     }
 
     fn param(&self, name: &Ident) -> Doc {

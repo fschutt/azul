@@ -1,0 +1,100 @@
+{
+  "_source_hash": "8be72d25f4d475bd",
+  "_source": "[resize/settle] window starts at 800x600 with a table with 20 rows and 5 columns and is resized to 800x600 (resize to the exact same size), assert the resize DID cost work — at least one layout pass and at least one DOM regeneration, so an engine that ignored the resize fails too — and that the window is back to zero paint damage within 6 frames of the change — a max_frames budget the harness enforces, not prose — and still reports zero damage 3 frames later, and does not re-enter an invalidation loop (MAX_EVENT_RECURSION_DEPTH is never tripped)",
+  "name": "resize_same_size_settles_idle_table_20x5_8be72d25",
+  "description": "Mount an 800x600 window with a 20-row, 5-column table, resize to the identical 800x600, assert the resize cost at least one layout pass and one DOM regeneration without tripping the depth cap, then assert zero damage within 6 frames and for 3 frames after.",
+  "setup": {
+    "window_width": 800,
+    "window_height": 600,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<table id=\"grid\">",
+        "<tr class=\"r\"><td>a1</td><td>b1</td><td>c1</td><td>d1</td><td>e1</td></tr>",
+        "<tr class=\"r\"><td>a2</td><td>b2</td><td>c2</td><td>d2</td><td>e2</td></tr>",
+        "<tr class=\"r\"><td>a3</td><td>b3</td><td>c3</td><td>d3</td><td>e3</td></tr>",
+        "<tr class=\"r\"><td>a4</td><td>b4</td><td>c4</td><td>d4</td><td>e4</td></tr>",
+        "<tr class=\"r\"><td>a5</td><td>b5</td><td>c5</td><td>d5</td><td>e5</td></tr>",
+        "<tr class=\"r\"><td>a6</td><td>b6</td><td>c6</td><td>d6</td><td>e6</td></tr>",
+        "<tr class=\"r\"><td>a7</td><td>b7</td><td>c7</td><td>d7</td><td>e7</td></tr>",
+        "<tr class=\"r\"><td>a8</td><td>b8</td><td>c8</td><td>d8</td><td>e8</td></tr>",
+        "<tr class=\"r\"><td>a9</td><td>b9</td><td>c9</td><td>d9</td><td>e9</td></tr>",
+        "<tr class=\"r\"><td>a10</td><td>b10</td><td>c10</td><td>d10</td><td>e10</td></tr>",
+        "<tr class=\"r\"><td>a11</td><td>b11</td><td>c11</td><td>d11</td><td>e11</td></tr>",
+        "<tr class=\"r\"><td>a12</td><td>b12</td><td>c12</td><td>d12</td><td>e12</td></tr>",
+        "<tr class=\"r\"><td>a13</td><td>b13</td><td>c13</td><td>d13</td><td>e13</td></tr>",
+        "<tr class=\"r\"><td>a14</td><td>b14</td><td>c14</td><td>d14</td><td>e14</td></tr>",
+        "<tr class=\"r\"><td>a15</td><td>b15</td><td>c15</td><td>d15</td><td>e15</td></tr>",
+        "<tr class=\"r\"><td>a16</td><td>b16</td><td>c16</td><td>d16</td><td>e16</td></tr>",
+        "<tr class=\"r\"><td>a17</td><td>b17</td><td>c17</td><td>d17</td><td>e17</td></tr>",
+        "<tr class=\"r\"><td>a18</td><td>b18</td><td>c18</td><td>d18</td><td>e18</td></tr>",
+        "<tr class=\"r\"><td>a19</td><td>b19</td><td>c19</td><td>d19</td><td>e19</td></tr>",
+        "<tr class=\"r\"><td>a20</td><td>b20</td><td>c20</td><td>d20</td><td>e20</td></tr>",
+        "</table>"
+      ],
+      "css": [
+        "#grid { background: white; }",
+        "td { font-family: \"Azul Mock Mono\"; font-size: 12px; padding: 2px; background: #eeeeee; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".r",
+      "expected": 20
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "resize",
+      "width": 800,
+      "height": 600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1,
+      "min_dom_regens": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after",
+      "max_frames": 6
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 3,
+      "step_ms": 16,
+      "vs": "after"
+    }
+  ]
+}

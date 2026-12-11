@@ -1364,6 +1364,8 @@ pub fn folder_sync_refused(e: &io::Error) -> bool {
 /// The name of a temporary file for `name` in its own folder; [`is_temp_name`] knows it.
 #[must_use]
 pub fn temp_name(name: &str) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
     // A long name is cut so the temporary one stays a valid name (255 bytes).
     let mut stem: String = String::new();
     for c in name.chars() {
@@ -1375,7 +1377,7 @@ pub fn temp_name(name: &str) -> String {
     format!(
         ".{stem}.azul-storage-{}-{}.tmp",
         std::process::id(),
-        crate::ids::random_seed()
+        COUNTER.fetch_add(1, Ordering::SeqCst)
     )
 }
 

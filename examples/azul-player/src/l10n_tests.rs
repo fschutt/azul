@@ -32,11 +32,11 @@ fn the_engine_gets_azplayer_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azplayer() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(t("azplayer-music"), "Music");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(t("azplayer-music"), "Musik");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// The things AzPlayer names in English (`crate::l10n::word`: the strip's categories and items,
@@ -69,9 +69,9 @@ fn every_strip_item_page_view_settings_category_button_and_library_has_its_words
             );
         }
     }
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(crate::l10n::word("music library"), "music library");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(crate::l10n::word("music library"), "musikbibliothek");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

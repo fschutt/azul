@@ -1,5 +1,0 @@
-<widget class="NumberInput">
-  <field name="input" value="42"/>
-  <field name="accessibility_name" value="Quantity"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

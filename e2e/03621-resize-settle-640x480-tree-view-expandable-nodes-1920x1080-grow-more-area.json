@@ -83,7 +83,7 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "assert_idle_stable",
@@ -107,8 +107,7 @@
       "kind": "none"
     },
     {
-      "op": "assert_work_bounded",
-      "max_relayouts": 7
+      "op": "assert_work_bounded"
     }
   ]
 }

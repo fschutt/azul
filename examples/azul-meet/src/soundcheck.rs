@@ -214,7 +214,7 @@ fn packets(rate: u32, samples: &[f32]) -> Vec<Vec<i16>> {
             packet
         })
         .collect();
-    out.extend(std::iter::repeat_n(vec![0; size], TAIL_PACKETS));
+    out.extend(std::iter::repeat(vec![0; size]).take(TAIL_PACKETS));
     out
 }
 

@@ -692,6 +692,42 @@ fn low_order_points() -> Vec<(&'static str, [u8; 32])> {
         .collect()
 }
 
+#[test]
+fn c7_a_recipient_key_of_low_order_is_refused_at_wrap_time() {
+    let f = Fixture::new(7);
+    for (hex, kx) in low_order_points() {
+        let mut ent = SeededEntropy::from_u64(1);
+        let r = wrap_x25519(
+            &RecipientX25519 { kx },
+            &f.ctx,
+            b"key",
+            &f.device,
+            &f.signer,
+            &mut ent,
+        );
+        assert_eq!(r.err(), Some(WrapError::NonContributory), "{hex}");
+    }
+}
+
+#[cfg(feature = "pq")]
+#[test]
+fn c7_a_hybrid_recipient_key_of_low_order_is_refused_at_wrap_time() {
+    let f = Fixture::new(7);
+    let pq = f.me.pq_public().expect("an ML-KEM key").to_vec();
+    for (hex, kx) in low_order_points() {
+        let mut ent = SeededEntropy::from_u64(1);
+        let r = wrap_hybrid(
+            &RecipientHybrid { kx, pq: pq.clone() },
+            &f.ctx,
+            b"key",
+            &f.device,
+            &f.signer,
+            &mut ent,
+        );
+        assert_eq!(r.err(), Some(WrapError::NonContributory), "{hex}");
+    }
+}
+
 /// An ephemeral key of low order in a correctly signed envelope: `open` refuses it as
 /// `NonContributory` (it depends on the public key alone) and never keys anything with the
 /// all-zero secret.

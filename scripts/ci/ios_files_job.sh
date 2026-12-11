@@ -3,7 +3,7 @@
 # AzSelfTest app built for the Simulator from THIS tree (what scripts/ci/ios_sim_selftest_job.sh builds), then
 # scripts/ci/ios_files_proof.py drives the rows and the links with pictures.
 #
-#   bash scripts/ci/ios_files_job.sh              (AZ_FILES_IDB=1 bash ... installs idb 1.8.0, the prebuilt companion and the client, for the tap on the links' alert)
+#   bash scripts/ci/ios_files_job.sh              (AZ_FILES_IDB=1 bash ... installs idb for the tap on the links' alert)
 #
 # On a runner (ONE of the two jobs a work package may have at once):
 #   scripts/remote.sh run <ref> macos-15 'bash scripts/ci/ios_files_job.sh' --codegen --artifacts 'demo-out/ios-files/**
@@ -35,26 +35,16 @@ bundle="$(find demo-out/files-app -maxdepth 2 -name '*.app' -type d | head -n 1)
 [ -n "$bundle" ] || { echo "the zip holds no .app"; exit 1; }
 echo "== the app: $bundle"
 # AZ_FILES_IDB=1: idb (the tool that gives a Simulator a real tap) for the one tap of the proof, the system's "Open in <app>?" alert of a link.
-# Off by default: the proof then says that it did not send the links (an alert nobody answers would keep the app inactive in every step after it).
-# The companion is the prebuilt one of idb's own release (idb-companion.macos-arm64.tar.gz, run 47907288131 showed why not Homebrew: no bottle for this macOS, and a
-# build from source wants /Applications/Xcode.app 26.0, which the runner does not have under that name) and the client is the wheel of the same release.
-# The client starts the companion of a Simulator itself when idb_companion is on the PATH.
+# Best effort and slow (a build from source when the runner's macOS has no bottle), so off by default: the proof then says that it did not send
+# the links (an alert nobody answers would keep the app inactive in every step after it).
 if [ "${AZ_FILES_IDB:-0}" = "1" ]; then
-  idbver="${AZ_IDB_VERSION:-1.8.0}"
-  idbdir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/idb-$idbver"
-  mkdir -p "$idbdir/companion" demo-out
-  idburl="https://github.com/facebook/idb/releases/download/v$idbver"
-  if curl -fsSL -o "$idbdir/companion.tgz" "$idburl/idb-companion.macos-arm64.tar.gz" >demo-out/idb-install.log 2>&1 \
-     && tar -xzf "$idbdir/companion.tgz" -C "$idbdir/companion" >>demo-out/idb-install.log 2>&1; then
-    export PATH="$idbdir/companion:$PATH"
-    idbenv="$idbdir/venv"
-    if python3 -m venv "$idbenv" >>demo-out/idb-install.log 2>&1 \
-       && "$idbenv/bin/pip" install "$idburl/fb_idb-$idbver-py3-none-any.whl" >>demo-out/idb-install.log 2>&1; then
-      export PATH="$idbenv/bin:$PATH"
-    fi
+  brew tap facebook/fb >/dev/null 2>&1 || true
+  brew trust facebook/fb >/dev/null 2>&1 || true
+  if brew install idb-companion >demo-out/idb-install.log 2>&1; then
+    idbenv="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/idb-venv"
+    python3 -m venv "$idbenv" && "$idbenv/bin/pip" install fb-idb >>demo-out/idb-install.log 2>&1 && export PATH="$idbenv/bin:$PATH"
   fi
-  { command -v idb_companion && idb_companion --help 2>&1 | head -n 3; command -v idb && idb --help 2>&1 | head -n 3; } >demo-out/idb-version.txt 2>&1 || true
-  command -v idb >/dev/null 2>&1 && command -v idb_companion >/dev/null 2>&1 && echo "idb $idbver is installed" || { echo "idb did not install (demo-out/idb-install.log)"; tail -n 8 demo-out/idb-install.log; }
+  command -v idb >/dev/null 2>&1 && echo "idb is installed" || { echo "idb did not install (demo-out/idb-install.log)"; tail -n 5 demo-out/idb-install.log; }
 fi
 python3 scripts/ci/ios_files_proof.py --app "$bundle" --device "iPhone 16 Pro" --out demo-out/ios-files
 code=$?

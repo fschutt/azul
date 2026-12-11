@@ -221,7 +221,7 @@ pub fn occurrences(
     let mut out: Vec<Occurrence> = events
         .iter()
         .enumerate()
-        .filter(|(_, e)| shown(e))
+        .filter(|(_, e)| shown(*e))
         .flat_map(|(index, e)| {
             let span = Duration::days(e.span_days());
             e.starts_between(from, to)
@@ -436,7 +436,6 @@ mod tests {
 
     #[test]
     fn each_view_has_its_title() {
-        let _words = crate::l10n::in_english();
         assert_eq!(title(ViewKind::Day, wed()), "Wednesday, 30 September 2026");
         assert_eq!(
             title(ViewKind::Week, wed()),
@@ -498,7 +497,7 @@ mod tests {
 
     #[test]
     fn a_month_cell_shows_what_fits_and_says_how_many_more() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(month_cell(2, 3), (2, 0));
         assert_eq!(month_cell(3, 3), (3, 0));
         assert_eq!(month_cell(5, 3), (2, 3));
@@ -511,7 +510,7 @@ mod tests {
 
     #[test]
     fn the_list_has_the_days_with_events_and_names_today_and_tomorrow() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let events = vec![event(1, "A", wed(), 9), event(2, "B", d(2026, 10, 2), 9)];
         let all = occurrences(&events, wed(), d(2026, 10, 6), |_| true);
         let days: Vec<NaiveDate> = agenda(&all, wed(), d(2026, 10, 6))

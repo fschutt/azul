@@ -57,11 +57,6 @@
       "frame_each": true
     },
     {
-      "op": "is_node_focused_for_seat",
-      "seat_id": 0,
-      "node_id": "#box"
-    },
-    {
       "op": "assert_response",
       "path": "result",
       "equals": false

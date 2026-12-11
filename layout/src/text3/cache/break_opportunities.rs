@@ -168,19 +168,21 @@ pub(crate) fn is_break_opportunity_with_word_break(
                     return true;
                 }
             }
+            false
         }
         WordBreak::BreakAll => {
             // Every typographic letter unit is a break opportunity.
             if let ShapedItem::Cluster(_) = item {
                 return true;
             }
+            false
         }
         WordBreak::KeepAll => {
             // +spec:line-breaking:aa3044 - keep-all suppresses CJK (incl. Korean) inter-character
             // breaks Only break at spaces/hyphens (already handled above).
+            false
         }
     }
-    false
 }
 
 /// Whether a line may break between `prev` and `next`, two items next to
@@ -646,7 +648,7 @@ pub(super) mod audit_a8_tests {
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
         let mut chains = HashMap::new();
         chains.insert(key.clone(), chain.clone());
         let mut resolved = crate::solver3::getters::ResolvedFontChains::default();

@@ -221,9 +221,7 @@ pub fn request(
     user: &StandInUser,
 ) {
     let service = service_of(namespace);
-    let backend = backend_of_run();
-    crate::plog_info!("[keyring] a {} goes to the {} keyring", op_name(req), backend_name(&backend));
-    match backend {
+    match backend_of_run() {
         Backend::Platform => platform_request(service, req, results),
         stand_in => results.push(answer_with(
             &service,
@@ -232,25 +230,6 @@ pub fn request(
             Interaction::UserCheck,
             user,
         )),
-    }
-}
-
-/// The op of `req`, for the log: never its key or its secret.
-const fn op_name(req: &KeyringRequest) -> &'static str {
-    match req {
-        KeyringRequest::Store { .. } => "store",
-        KeyringRequest::Get { .. } => "get",
-        KeyringRequest::Unlock { .. } => "unlock",
-        KeyringRequest::Delete { .. } => "delete",
-    }
-}
-
-/// The backend's name, for the log.
-const fn backend_name(backend: &Backend) -> &'static str {
-    match backend {
-        Backend::Platform => "platform",
-        Backend::Memory => "memory",
-        Backend::File(_) => "file",
     }
 }
 

@@ -22,8 +22,6 @@ use azlin_content::pointer::{
 };
 use azlin_content::{ChunkLen, ChunkRef, FileSize, FileTime, Full, PackId, PackOffset};
 use azlin_keys::{DeviceId, MapDirectory, Secret, SignKeypair, Signature, SpaceId, UnixTime};
-use azul_crypto::hash::blake3_256;
-use azul_crypto::kdf::Blake3Keyed;
 use zeroize::Zeroizing;
 
 // ---------------------------------------------------------------------------------------------
@@ -474,7 +472,7 @@ fn base(size: u64, chunks: ChunkList) -> PointerV2 {
         size: FileSize::new(size),
         mtime: FileTime::new(1_700_000_000, 0).expect("a time"),
         mode: 0o644,
-        blake3: blake3_256(b"the original file"),
+        blake3: *blake3::hash(b"the original file").as_bytes(),
         transform: None,
         chunks,
         author_device: author_id(),
@@ -665,11 +663,11 @@ impl TestSealer {
     }
 
     fn tag(&self, context: &[u8], plaintext: &[u8]) -> [u8; 32] {
-        let mut h = Blake3Keyed::new(&self.key);
+        let mut h = blake3::Hasher::new_keyed(&self.key);
         h.update(&(context.len() as u64).to_le_bytes());
         h.update(context);
         h.update(plaintext);
-        *h.finish()
+        *h.finalize().as_bytes()
     }
 }
 

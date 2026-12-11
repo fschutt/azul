@@ -7,9 +7,6 @@ use azul::str::String as AzString;
 
 /// The code view of the file in front.
 pub const EDITOR: AzString = AzString::from_const_str("__azcode_editor");
-/// The code view of the pane that does not have the focus (the focused pane has [`EDITOR`], whichever side it is on).
-pub const BREADCRUMBS_OTHER: AzString = AzString::from_const_str("__azcode_breadcrumbs-other");
-pub const EDITOR_OTHER: AzString = AzString::from_const_str("__azcode_editor-other");
 /// The explorer's tree.
 pub const EXPLORER: AzString = AzString::from_const_str("__azcode_explorer");
 /// The explorer's Refresh button (in the side bar's title row).
@@ -131,22 +128,6 @@ pub const GIT_PANEL: AzString = AzString::from_const_str("__azcode_git-panel");
 pub const GIT_REFRESH: AzString = AzString::from_const_str("__azcode_git-refresh");
 /// The source control view's line when there is nothing to list (no repository, no git, no changes).
 pub const GIT_EMPTY: AzString = AzString::from_const_str("__azcode_git-empty");
-/// The source control view's button that shows the repository on its forge.
-pub const GIT_REPOSITORY: AzString = AzString::from_const_str("__azcode_git-repository");
-/// The Repository page (the forge's views of the workspace's repository, in the editor's place).
-pub const REPO_PAGE: AzString = AzString::from_const_str("__azcode_repo-page");
-/// The Repository page's tab in the strip over the editor.
-pub const REPO_TAB: AzString = AzString::from_const_str("__azcode_repo-tab");
-/// The Repository page's Reload button.
-pub const REPO_RELOAD: AzString = AzString::from_const_str("__azcode_repo-reload");
-/// The Repository page's Accounts button (the accounts pages in its place).
-pub const REPO_ACCOUNTS: AzString = AzString::from_const_str("__azcode_repo-accounts");
-/// The accounts pages' Back button (the repository's views again).
-pub const REPO_BACK: AzString = AzString::from_const_str("__azcode_repo-back");
-/// The Repository page's Close button.
-pub const REPO_CLOSE: AzString = AzString::from_const_str("__azcode_repo-close");
-/// The line the Repository page says when it has no repository to show.
-pub const REPO_WHY: AzString = AzString::from_const_str("__azcode_repo-why");
 /// The run view in the side bar.
 pub const RUN_PANEL: AzString = AzString::from_const_str("__azcode_run-panel");
 /// The run view's line when the workspace has no tasks.
@@ -253,15 +234,6 @@ pub fn change(i: usize) -> AzString {
     AzString::from(format!("__azcode_change-{i}"))
 }
 
-/// Repository `i` of the source control view's list of repositories.
-#[must_use]
-pub fn repo(i: usize) -> AzString {
-    AzString::from(format!("__azcode_repo-{i}"))
-}
-
-/// The row of the source control view that goes back to the list of repositories.
-pub const GIT_BACK: AzString = AzString::from_const_str("__azcode_git-back");
-
 /// Task `i` of the run view's list.
 #[must_use]
 pub fn task(i: usize) -> AzString {
@@ -285,31 +257,6 @@ pub fn key(i: usize) -> AzString {
 pub fn result_row(i: usize) -> AzString {
     AzString::from(format!("__azcode_result-{i}"))
 }
-
-/// The panel's Compile tab button.
-pub const PANEL_TAB_COMPILE: AzString = AzString::from_const_str("__azcode_panel-tab-compile");
-/// The Compile tab's list.
-pub const COMPILE: AzString = AzString::from_const_str("__azcode_compile");
-/// The Compile tab's status line.
-pub const COMPILE_STATUS: AzString = AzString::from_const_str("__azcode_compile-status");
-/// The Compile tab's stop button.
-pub const COMPILE_STOP: AzString = AzString::from_const_str("__azcode_compile-stop");
-
-/// Line `i` of the Compile tab.
-#[must_use]
-pub fn compile_line(i: usize) -> AzString {
-    AzString::from(format!("__azcode_compile-line-{i}"))
-}
-
-/// The settings page's choice of keys (VSCode's or Emacs').
-pub const SETTING_KEYMAP: AzString = AzString::from_const_str("__azcode_setting-keymap");
-/// The settings page's choice of what `Meta` is on a Mac.
-pub const SETTING_META: AzString = AzString::from_const_str("__azcode_setting-meta");
-/// The settings page's choice of clearing tabs on save.
-pub const SETTING_UNTABIFY: AzString = AzString::from_const_str("__azcode_setting-untabify");
-pub const SETTING_FORMAT_ON_SAVE: AzString = AzString::from_const_str("__azcode_setting-format-on-save");
-/// The settings page's choice of the editing aids.
-pub const SETTING_EDIT_AIDS: AzString = AzString::from_const_str("__azcode_setting-edit-aids");
 
 #[cfg(test)]
 #[path = "ids_test.rs"]

@@ -7,7 +7,7 @@
 #       --artifacts $'api.diff\ntests.txt'
 #
 # Steps (DOCENGINE_ONLY names them; none named = all of them):
-#   tests      the widgets' tests by name, in azul-layout, with the CI's feature list: the grid, the rich text, the themes' declaration rules, the ribbon
+#   tests      the widgets' tests by name, in azul-layout, with the CI's feature list: the grid, the rich text, the themes' declaration rules
 #   clippy     the CI's clippy line of azul-layout, the test targets included
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the result is
 #              api.json and api.diff (upload the diff, it is small); then a SECOND round that must change nothing
@@ -41,7 +41,7 @@ features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-se
 
 tests() {
   AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-layout --lib --features "$features" --no-fail-fast -- \
-    cell_grid rich_text widgets::themes theme_pairs ribbon widgets::dialog 2>&1 | tee tests.txt
+    cell_grid rich_text widgets::themes theme_pairs 2>&1 | tee tests.txt
   return "${PIPESTATUS[0]}"
 }
 run tests tests

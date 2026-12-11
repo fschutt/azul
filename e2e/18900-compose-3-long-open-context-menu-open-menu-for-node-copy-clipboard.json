@@ -2,7 +2,7 @@
   "_source_hash": "5afd5a1e4b463a14",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then copy the selection to the clipboard, and assert no manager key points at a dead node at any checkpoint",
   "name": "long_press_menu_click_select_all_copy_no_dead_node_keys_5afd5a1e",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, click into a paragraph to focus it, select all with ctrl+a, copy, and assert no manager key points at a dead node at every checkpoint. [known failure, E111: Ctrl+A over static text selects no text while no node has the focus, so has_selection stays false]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, click into a paragraph to focus it, select all with ctrl+a, copy, and assert no manager key points at a dead node at every checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,

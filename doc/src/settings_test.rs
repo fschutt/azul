@@ -38,7 +38,6 @@ fn everything() -> MapEnv {
         .with("TELEGRAM_BOT_TOKEN", "bot-token")
         .with("AZ_DOC_TG_CHAT_ID", "42")
         .with("TELEGRAM_CHAT_ID", "43")
-        .with("AZ_REQUIRE_SITE_SCREENS", "1")
 }
 
 #[test]
@@ -69,7 +68,6 @@ fn an_empty_environment_is_the_default_of_every_field() {
     assert!(!none.anthropic_api_key_set);
     assert_eq!(none.telegram_token, None);
     assert_eq!(none.telegram_chat_id, None);
-    assert!(!none.require_site_screens);
 }
 
 #[test]
@@ -96,7 +94,6 @@ fn every_variable_reaches_its_field() {
     assert!(s.anthropic_api_key_set);
     assert_eq!(s.telegram_token.as_deref(), Some("doc-token"));
     assert_eq!(s.telegram_chat_id.as_deref(), Some("42"));
-    assert!(s.require_site_screens);
 }
 
 #[test]
@@ -182,15 +179,6 @@ fn a_value_that_is_not_utf8_is_set_for_var_os_questions_and_unset_for_var_questi
     assert_eq!(s.home, Some(raw()), "a path keeps its bytes");
     assert_eq!(s.home_utf8(), None, "var(\"HOME\").ok() is None");
     assert_eq!(s.path_utf8(), "", "var(\"PATH\").unwrap_or_default() is empty");
-}
-
-#[test]
-fn the_site_screenshots_are_required_for_any_value_but_empty_and_zero() {
-    let with = |value: &str| ToolSettings::from_lookup(&MapEnv::new().with("AZ_REQUIRE_SITE_SCREENS", value)).require_site_screens;
-    assert!(with("1"));
-    assert!(with("yes"));
-    assert!(!with("0"));
-    assert!(!with(""));
 }
 
 #[test]

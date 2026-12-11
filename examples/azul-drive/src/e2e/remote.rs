@@ -512,7 +512,7 @@ pub(crate) struct FaultDrive {
 
 impl FaultDrive {
     fn service(status: u16, code: &str, message: &str) -> DriveError {
-        DriveError::service(ServiceError {
+        DriveError::Service(ServiceError {
             status,
             code: code.to_string(),
             message: message.to_string(),
@@ -573,7 +573,7 @@ impl FaultDrive {
                 c.rate_limited += 1;
                 c.blocked_until = Some(now + Duration::from_secs(faults.retry_after));
                 c.refused += 1;
-                return Err(DriveError::service(ServiceError {
+                return Err(DriveError::Service(ServiceError {
                     status: 429,
                     code: String::from("SlowDown"),
                     message: String::from("too many requests"),
@@ -596,7 +596,7 @@ impl FaultDrive {
                 let mut all = lock(&self.remote.counters);
                 let c = all.entry(self.device.clone()).or_default();
                 c.refused += 1;
-                return Err(DriveError::service(ServiceError {
+                return Err(DriveError::Service(ServiceError {
                     status: 507,
                     code: String::from("QuotaExceeded"),
                     message: String::from("the drive is full"),

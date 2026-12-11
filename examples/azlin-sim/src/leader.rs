@@ -516,11 +516,6 @@ impl World {
         if job.aborted {
             return;
         }
-        // A restore took effect since the append began: the entry belongs to the timeline that was
-        // replaced. It is neither acknowledged nor announced, and no head is signed over it.
-        if job.gen != self.leader.gen && job.sealed.is_some() {
-            return self.l_abort(job);
-        }
         self.l_send_ack(job);
         let (None, Some(sealed)) = (&job.answer, job.sealed.clone()) else {
             return;
@@ -531,15 +526,7 @@ impl World {
             Err(_) => return,
         };
         let epoch = self.leader.epoch;
-        // The head is signed over the tip of the chain as it stands: another append may have moved
-        // the tip past this entry, and a head behind one already served would be a rollback.
-        let tip = self
-            .leader
-            .chains
-            .get(&sealed.chain)
-            .and_then(|lc| lc.chain.head())
-            .unwrap_or_else(|| sealed.head());
-        let head = self.sign_tip(tip, epoch, stamp);
+        let head = self.sign_tip(sealed.head(), epoch, stamp);
         let nodes = match self.account_of(&sealed.chain) {
             Some(account) => self.account_nodes(account),
             None => Vec::new(),
@@ -617,19 +604,7 @@ impl World {
                 return;
             }
         };
-        // The tips are read again at the signing, in the same step: a head signed over a tip that an
-        // append has moved on since the job began would be a head behind one already served.
-        let tips: Vec<Head> = job
-            .tips
-            .iter()
-            .filter_map(|tip| {
-                self.leader
-                    .chains
-                    .get(&tip.chain)
-                    .and_then(|lc| lc.chain.head())
-            })
-            .collect();
-        for (index, tip) in tips.into_iter().enumerate() {
+        for (index, tip) in job.tips.clone().into_iter().enumerate() {
             let signed = self.sign_tip(tip, job.epoch, stamp);
             job.heads.push(signed);
             if self.leader.variant == LeaderVariant::DoubleSign && index == 0 {
@@ -678,7 +653,10 @@ impl World {
                 job.gen = self.leader.gen;
                 if self.leader.faulted || self.leader.restoring {
                     job.skip_rest = true;
-                } else if chain.is_some_and(|id| self.leader.chains.contains_key(&id)) {
+                } else if let Some(lc) = chain.and_then(|id| self.leader.chains.get(&id)) {
+                    job.tips = lc.chain.head().into_iter().collect();
+                    job.state_hash = Some(self.machine.state_hash(&lc.replica));
+                    job.stamp = lc.chain.last_at();
                     job.epoch = self.leader.epoch;
                 } else {
                     job.skip_rest = true;
@@ -688,36 +666,22 @@ impl World {
                 if !job.skip_rest {
                     if job.gen != self.leader.gen {
                         job.skip_rest = true;
-                    } else {
-                        // The tip, the state of the chain and the stamp are read where the checkpoint
-                        // is signed, in the same step. A tip read earlier may be behind a head that
-                        // an append has served since, and a head behind one served is a rollback.
-                        let snapshot = chain
-                            .and_then(|id| self.leader.chains.get(&id))
-                            .and_then(|lc| {
-                                Some((
-                                    lc.chain.head()?,
-                                    self.machine.state_hash(&lc.replica),
-                                    lc.chain.last_at()?,
-                                ))
-                            });
-                        match snapshot {
-                            Some((tip, state, at)) => match self.leader_stamp() {
-                                Ok(now) => {
-                                    let signed = self.sign_tip(tip, job.epoch, now);
-                                    job.checkpoint = Some(Checkpoint::new(signed, at, state));
-                                }
-                                Err(_) => job.skip_rest = true,
-                            },
-                            None => job.skip_rest = true,
+                    } else if let (Some(tip), Some(state), Some(at)) =
+                        (job.tips.first().copied(), job.state_hash, job.stamp)
+                    {
+                        match self.leader_stamp() {
+                            Ok(now) => {
+                                let signed = self.sign_tip(tip, job.epoch, now);
+                                job.checkpoint = Some(Checkpoint::new(signed, at, state));
+                            }
+                            Err(_) => job.skip_rest = true,
                         }
+                    } else {
+                        job.skip_rest = true;
                     }
                 }
             }
             2 => {
-                if job.gen != self.leader.gen {
-                    job.skip_rest = true;
-                }
                 if !job.skip_rest {
                     if let (Some(cp), Some(id)) = (job.checkpoint.clone(), chain) {
                         if self
@@ -732,9 +696,6 @@ impl World {
                 }
             }
             3 => {
-                if job.gen != self.leader.gen {
-                    job.skip_rest = true;
-                }
                 if !job.skip_rest {
                     let lies = self.rates().lost_fsync.hit(&mut self.rng);
                     match self.leader.wal.fsync(lies) {
@@ -793,17 +754,11 @@ impl World {
     pub(crate) fn l_fetch_phase(&mut self, job: &mut Job) -> Next {
         match job.phase {
             0 => {
-                job.gen = self.leader.gen;
                 if self.leader.faulted || self.leader.restoring {
                     job.skip_rest = true;
                 }
             }
             1 => {
-                // A restore began since the fetch did: the answer would be signed in an epoch that
-                // is being replaced.
-                if job.gen != self.leader.gen {
-                    job.skip_rest = true;
-                }
                 if !job.skip_rest {
                     self.l_fetch_read(job);
                 }
@@ -893,21 +848,6 @@ impl World {
             return;
         };
         let restored = replay_leader(&copy, &self.machine, self.leader.start_epoch);
-        // A restore goes forward. A snapshot that does not hold the last restore record is a snapshot
-        // of the timeline that record replaced. The restored chain would stand on a branch that the
-        // devices' chains do not share below the survivor, and a device could not tell which of its
-        // entries are lost. The operator's tool refuses such a snapshot, unless the leader's own state
-        // is gone (then no device chain can be told from the leader's).
-        if restored.epoch < self.leader.epoch && !self.ledger.degraded {
-            self.ledger.restore_refused_older += 1;
-            self.trace.push(format!(
-                "restore refused: the snapshot is of epoch {}, the leader is at epoch {}",
-                restored.epoch, self.leader.epoch
-            ));
-            self.leader.restoring = false;
-            job.skip_rest = true;
-            return;
-        }
         let base = restored
             .epoch
             .max(self.leader.epoch)
@@ -920,10 +860,8 @@ impl World {
             return;
         };
         // The record is stamped by the leader that is restored: its clock, never below the
-        // survivors' stamps, never below a stamp this leader gave before (a head of the old epoch
-        // signed after the record would look like a head of the restored timeline), never past the
-        // voters.
-        let mut stamper = Stamper::resume(restored.last_stamp.max(self.leader.stamper.last()));
+        // survivors' stamps, never past the voters.
+        let mut stamper = Stamper::resume(restored.last_stamp);
         let d = self.devices.len();
         let voters = [
             self.clocks.read(0),
@@ -985,13 +923,6 @@ impl World {
         }
         job.staged = staged;
         job.records = made;
-        // The restore is applied under the group's lock: the leader's jobs that are in flight (an
-        // append that has not been acknowledged, a head that has not been signed) belong to the
-        // timeline that is being replaced and stop here. Their devices ask again.
-        self.leader.gen = self.leader.gen.saturating_add(1);
-        self.leader.reserved.clear();
-        self.leader.cp_pending.clear();
-        job.gen = self.leader.gen;
     }
 
     /// The account a restore record is about: the account of the first chain it lists.
@@ -1169,14 +1100,6 @@ impl World {
         }
         let before = self.leader.epoch;
         let replayed = replay_leader(&prefix.records, &self.machine, self.leader.start_epoch);
-        if replayed.epoch < before && self.ledger.lies_told > 0 {
-            // A restore the leader applied, and the disk said it had made durable, is not on the disk.
-            self.ledger.degraded = true;
-            self.ledger.losses.push(format!(
-                "step {}: the leader's disk holds restore epoch {}, the leader had applied {}",
-                self.step_no, replayed.epoch, before
-            ));
-        }
         // A restore that was durable when the leader crashed, before it was applied, takes effect now.
         let fresh: Vec<RestoreRecord> = replayed
             .records

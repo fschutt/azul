@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" data-accent="green" data-tile="horns">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Azlin Workspace is a native productivity suite (Office, Meet, Calendar and a Drive alternative) built on the open-source Azlin UI Toolkit. Fast, local-first, no telemetry. In beta. The Azlin UI Toolkit is available today.">
+    <meta name="description" content="Azlin Workspace is a native productivity suite (Office, Video, Calendar and a Drive alternative) built on the open-source Azlin UI Toolkit. Fast, local-first, no telemetry. Coming soon. The Azlin UI Toolkit is available today.">
     <title>Azlin - a native productivity suite, done right</title>
     <link rel="icon" type="image/x-icon" href="/favicon.ico">
     <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico">
@@ -18,9 +18,9 @@
       })();
     </script>
     <link rel="stylesheet" href="/flora.css">
-    <!-- HEAD -->
 </head>
 <body>
+    <a href="#main-content" class="skip-to-content">Skip to main content</a>
     <!-- NAV -->
 
     <main id="main-content" role="main">
@@ -31,7 +31,7 @@
                 <h1 id="hero-heading" tabindex="0" role="heading" aria-level="1">Built for beauty and speed</h1>
                 <p class="hero-subtitle" tabindex="0" role="text">Azlin Workspace is a native productivity suite built on the Azul UI toolkit - working with your data privately across six platforms, including mobile and web.</p>
                 <div class="cta-buttons">
-                    <!-- HERO_ACTIONS -->
+                    <a href="#notify" class="btn btn-primary btn-hero-primary">Get notified</a>
                 </div>
             </div>
             <div class="hero-image-wrapper">
@@ -41,12 +41,46 @@
         </div>
     </section>
 
-    <section class="features-section first-content-section" id="apps" tabindex="0" role="region" aria-labelledby="suite-heading" aria-label="Inside Azlin Workspace">
+    <section class="features-section first-content-section" tabindex="0" role="region" aria-labelledby="suite-heading" aria-label="Inside Azlin Workspace">
         <div class="container">
             <h2 id="suite-heading">Inside Azlin Workspace</h2>
             <div class="features-grid grid-2x2" role="list">
 
-        <!-- APP_CARDS -->
+        <article class="feature-card has-gradient" role="region" aria-label="Office" tabindex="0">
+            <div class="feature-media"></div>
+            <h3 role="heading" aria-level="3">Office <span class="pill pill-soon">Coming soon</span></h3>
+            <p>Open, edit and save .docx and .odf files and print to PDF</p>
+        </article>
+
+        <article class="feature-card" role="region" aria-label="Video" tabindex="0">
+            <div class="feature-media"></div>
+            <h3 role="heading" aria-level="3">Video <span class="pill pill-soon">Coming soon</span></h3>
+            <p>Peer-to-peer video calls, meetings and chatrooms that integrate with your calendar</p>
+        </article>
+
+        <article class="feature-card" role="region" aria-label="Calendar" tabindex="0">
+            <div class="feature-media"></div>
+            <h3 role="heading" aria-level="3">Calendar <span class="pill pill-soon">Coming soon</span></h3>
+            <p>Gain an overview of your weekly schedule, integrated with Notes, Mail and Video</p>
+        </article>
+
+        <article class="feature-card has-gradient" role="region" aria-label="Drive" tabindex="0">
+            <div class="feature-media"></div>
+            <h3 role="heading" aria-level="3">Drive <span class="pill pill-soon">Coming soon</span></h3>
+            <p>File explorer with S3 storage integration - bring your own bucket and share it with your team</p>
+        </article>
+
+        <article class="feature-card has-gradient" role="region" aria-label="Mail" tabindex="0">
+            <div class="feature-media"></div>
+            <h3 role="heading" aria-level="3">Mail <span class="pill pill-soon">Coming soon</span></h3>
+            <p>Local mail client that intelligently sorts spam locally, with minimal mail server involvement</p>
+        </article>
+
+        <article class="feature-card" role="region" aria-label="And more" tabindex="0">
+            <div class="feature-media"></div>
+            <h3 role="heading" aria-level="3">…and more</h3>
+            <p>Notes, Contacts, Photo and Video editing</p>
+        </article>
             </div>
         </div>
     </section>
@@ -65,7 +99,7 @@
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-0" role="region" tabindex="0">
-                <p>Azlin is a family of native, privacy-respecting software built on the open-source <a href="/ui/">Azlin UI Toolkit</a>. The flagship is Azlin Workspace - a productivity suite of native desktop apps (Office, Meet, Calendar, a Drive alternative and more) - alongside the UI toolkit available today and a planned desktop OS.</p>
+                <p>Azlin is a family of native, privacy-respecting software built on the open-source <a href="/ui/">Azlin UI Toolkit</a>. The flagship is Azlin Workspace - a productivity suite of native desktop apps (Office, Video, Calendar, a Drive alternative and more) - alongside the UI toolkit available today and a planned desktop OS.</p>
             </div>
         </div>
 
@@ -76,7 +110,7 @@
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-1" role="region" tabindex="0">
-                <p>Partly - Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail and more) are in beta, and you can try them from the <a href="/apps">apps page</a>. What is also available today is the <a href="/ui/">Azlin UI Toolkit</a> that the whole suite is built on. You can explore its documentation, examples and API right now under the <a href="/ui/">UI section</a>.</p>
+                <p>Not yet - Azlin Workspace and its apps (Office, Video, Calendar, Drive, Mail and more) are in development. What <em>is</em> available today is the <a href="/ui/">Azlin UI Toolkit</a> that the whole suite is built on. You can explore its documentation, examples and API right now under the <a href="/ui/">UI section</a>.</p>
             </div>
         </div>
 
@@ -87,7 +121,7 @@
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-2" role="region" tabindex="0">
-                <p>Azlin Workspace is Office (documents, spreadsheets, presentations), Meet (calls and meetings), Calendar, a Drive storage/sync alternative, Mail, and the everyday tools like notes and contacts - every one a real native desktop app sharing a single fast engine, available on desktop and mobile.</p>
+                <p>Azlin Workspace is planned as Office (documents, spreadsheets, presentations), Video (calls and meetings), Calendar, a Drive storage/sync alternative, Mail, and the everyday tools like notes and contacts - every one a real native desktop app sharing a single fast engine, available on desktop and mobile.</p>
             </div>
         </div>
 

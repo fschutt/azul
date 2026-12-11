@@ -407,7 +407,8 @@ fn compute_taffy_scrollbar_info<T: ParsedFontTrait>(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map_or_default(|s| s.styled_node_state);
+        .map(|s| s.styled_node_state)
+        .unwrap_or_default();
 
     // Compute padding + border from the node's box_props
     let (padding_width, padding_height, border_width, border_height, border_left, border_top) =
@@ -786,7 +787,8 @@ fn gutter_dom_id<T: ParsedFontTrait>(
         .styled_nodes
         .as_container()
         .get(dom_id)
-        .map_or_default(|s| s.styled_node_state);
+        .map(|s| s.styled_node_state)
+        .unwrap_or_default();
     matches!(
         get_overflow_y(ctx.styled_dom, dom_id, &state).unwrap_or_default(),
         LayoutOverflow::Auto | LayoutOverflow::Scroll
@@ -1537,7 +1539,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(grid_template_rows_to_taffy);
+                .map(grid_template_rows_to_taffy)
+                .unwrap_or_default();
 
             // Grid template columns - convert GridTemplate to Vec<GridTemplateComponent>
             taffy_style.grid_template_columns = cache
@@ -1554,7 +1557,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(grid_template_columns_to_taffy);
+                .map(grid_template_columns_to_taffy)
+                .unwrap_or_default();
 
             // Grid template areas - convert GridTemplateAreas to
             // Vec<taffy::GridTemplateArea<String>>
@@ -1572,7 +1576,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(|areas| {
+                .map(|areas| {
                     areas
                         .areas
                         .as_ref()
@@ -1585,7 +1589,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                             column_end: a.column_end,
                         })
                         .collect::<Vec<_>>()
-                });
+                })
+                .unwrap_or_default();
 
             taffy_style.grid_auto_rows = cache
                 .get_property(node_data, &id, node_state, &CssPropertyType::GridAutoRows)
@@ -1596,7 +1601,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(grid_auto_rows_to_taffy);
+                .map(grid_auto_rows_to_taffy)
+                .unwrap_or_default();
 
             taffy_style.grid_auto_columns = cache
                 .get_property(
@@ -1612,7 +1618,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(grid_auto_columns_to_taffy);
+                .map(grid_auto_columns_to_taffy)
+                .unwrap_or_default();
 
             taffy_style.grid_auto_flow = cache.compact_cache.as_ref().map_or_else(
                 || {
@@ -1625,7 +1632,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                                 None
                             }
                         })
-                        .map_or_default(grid_auto_flow_to_taffy)
+                        .map(grid_auto_flow_to_taffy)
+                        .unwrap_or_default()
                 },
                 |cc| {
                     #[allow(clippy::wildcard_imports)]
@@ -2078,36 +2086,6 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         (px(style.min_size.height), px(style.max_size.height))
     }
 
-    /// Whether the min-content `calculate_intrinsic_sizes` stored for `node_idx` is the box's own `width` and not its content's: that is
-    /// the css-sizing contribution of a box with a definite preferred size, which it stores for a length that needs no containing block
-    /// (`px`, `em`, ... not `%` or a viewport unit) and not for a table cell. Read from the CSS, not from the taffy style: a flex item
-    /// with a `flex-basis` has the `width` of that style cleared (`definite_basis_takes_the_width`), and its stored min-content is
-    /// still its width.
-    fn stored_min_content_is_the_own_width(&self, node_idx: usize) -> bool {
-        use azul_css::props::layout::dimensions::LayoutWidth;
-        let Some(node) = self.tree.get(LayoutNodeId::new(node_idx)) else {
-            return false;
-        };
-        if node.formatting_context == FormattingContext::TableCell {
-            return false;
-        }
-        let Some(dom_id) = node.dom_node_id else {
-            return false;
-        };
-        let state = &self.ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
-        match get_css_width(self.ctx.styled_dom, dom_id, state) {
-            MultiValue::Exact(LayoutWidth::Px(px)) => !matches!(
-                px.metric,
-                SizeMetric::Percent
-                    | SizeMetric::Vw
-                    | SizeMetric::Vh
-                    | SizeMetric::Vmin
-                    | SizeMetric::Vmax
-            ),
-            _ => false,
-        }
-    }
-
     /// The BORDER-BOX width the node's own style fixes: its `width` - a
     /// length, or a percentage of a known `parent_width` - clamped by its
     /// `min-width` / `max-width` of the same kinds, content-box sizing adding
@@ -2543,28 +2521,6 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
             inputs
         };
 
-        // An auto-height flex COLUMN is as tall as its content: the sum of its items' hypothetical main sizes (an item's flex
-        // base size, raised to its automatic minimum, which is its content), at whatever height the page has left. The height
-        // that is left is not a question the block axis answers: it decides no box's own height (only a flex line's wrap, in
-        // a column that has a height of its own). taffy's answer for a DEFINITE available main space is the sum of the flex
-        // BASES, cheaper and smaller: an item with `flex-basis: 260px` that holds 600 px of content made its column 260
-        // (`flex_item_ops_tests`), and with `align-content: stretch` the row around it spread the difference over its lines.
-        // So the available height of a column with no height of its own is asked as an unbounded one, as for min-content.
-        let inputs = if matches!(inputs.available_space.height, AvailableSpace::Definite(_))
-            && inputs.known_dimensions.height.is_none()
-            && self.is_flex_column_with_auto_height(node_idx)
-        {
-            LayoutInput {
-                available_space: Size {
-                    width: inputs.available_space.width,
-                    height: AvailableSpace::MaxContent,
-                },
-                ..inputs
-            }
-        } else {
-            inputs
-        };
-
         // DEBUG: Log the style being used for this child
         if self.ctx.debug_messages.is_some() {
             let style = self.get_taffy_style(node_idx);
@@ -2586,7 +2542,8 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
         let fc = self
             .tree
             .get(LayoutNodeId::new(node_idx))
-            .map_or_default(|s| s.formatting_context);
+            .map(|s| s.formatting_context)
+            .unwrap_or_default();
 
         // A WIDTH-ONLY measure of a flex ROW (a parent asking for its
         // min-/max-content width, or its width at a known height): taffy runs
@@ -2784,7 +2741,8 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
             let fc = tree
                 .tree
                 .get(LayoutNodeId::new(node_idx))
-                .map_or_default(|s| s.formatting_context);
+                .map(|s| s.formatting_context)
+                .unwrap_or_default();
 
             // Whatever this computes - a measure or the final layout - it
             // rewrites the subtree's state (children's used sizes and
@@ -3203,23 +3161,6 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             .is_some_and(|cc| !cc.uses_viewport_units)
     }
 
-    /// Whether `node_idx` is a flex container whose main axis is the column and whose height is `auto`: the box
-    /// whose own height is its content's, whatever height is available to it.
-    fn is_flex_column_with_auto_height(&self, node_idx: usize) -> bool {
-        let is_flex = self
-            .tree
-            .get(LayoutNodeId::new(node_idx))
-            .is_some_and(|n| n.formatting_context == FormattingContext::Flex);
-        if !is_flex {
-            return false;
-        }
-        let style = self.get_taffy_style(node_idx);
-        matches!(
-            style.flex_direction,
-            FlexDirection::Column | FlexDirection::ColumnReverse
-        ) && style.size.height == Dimension::auto()
-    }
-
     /// Whether the width `node_idx` answers when asked how wide it is comes
     /// out the same at every height it is given
     /// (`cache::answers_its_width_alike_at_every_given_height`, memoised in
@@ -3272,10 +3213,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             AvailableSpace::MaxContent => false,
             AvailableSpace::Definite(_) => return None,
         };
-        if content_size_query
-            && min_content
-            && (own.is_some() || self.stored_min_content_is_the_own_width(node_idx))
-        {
+        if content_size_query && min_content && own.is_some() {
             return None;
         }
         if let Some(dom_id) = node.dom_node_id {
@@ -3314,7 +3252,8 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             .styled_nodes
             .as_container()
             .get(dom_id)
-            .map_or_default(|s| s.styled_node_state);
+            .map(|s| s.styled_node_state)
+            .unwrap_or_default();
         let overflow_x = azul_overflow_to_taffy(get_overflow_x(self.ctx.styled_dom, dom_id, &state));
         if let Some(style) = self
             .ctx
@@ -3578,12 +3517,13 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             .tree
             .get(LayoutNodeId::new(node_idx))
             .and_then(|node| node.dom_node_id)
-            .map_or_default(|dom_id| {
+            .map(|dom_id| {
                 let node_state =
                     &self.ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
                 crate::solver3::getters::get_text_align(self.ctx.styled_dom, dom_id, node_state)
                     .unwrap_or_default()
-            });
+            })
+            .unwrap_or_default();
 
         // Convert CSS text-align to our internal TextAlign enum
         let fc_text_align = match text_align {
@@ -3713,32 +3653,43 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                 let fc = self
                     .tree
                     .get(LayoutNodeId::new(node_idx))
-                    .map_or_default(|s| s.formatting_context);
+                    .map(|s| s.formatting_context)
+                    .unwrap_or_default();
 
                 let is_shrink_to_fit = matches!(fc, FormattingContext::InlineBlock)
                     && inputs.known_dimensions.width.is_none();
 
                 let effective_content_width = match inputs.available_space.width {
-                    // A content-size query of a box with its own width: taffy
-                    // asks for the CONTENT SIZE SUGGESTION of a flex item (its
-                    // automatic minimum is min(that, the specified size), CSS
-                    // Flexbox 4.5). The stored min-content is the box's own
-                    // width (its css-sizing CONTRIBUTION, not its content), so
-                    // the content's own width - what this layout at min-content
-                    // just measured - answers, and an EMPTY box, which has no
-                    // content, answers 0: a row item `width: 200px;
-                    // flex-basis: 50px` is 50 wide, as in Chrome, and an empty
-                    // spacer or swatch with a width may shrink to nothing.
+                    // A content-size query of a box with its own width: the
+                    // stored min-content is that width (its css-sizing
+                    // contribution); the content's own is what this layout
+                    // at min-content just measured.
+                    //
+                    // KNOWN DEVIATION (SIDEBAR ledger S27, the open-items
+                    // ledger "Flex: automatic minimum of an EMPTY box with its
+                    // own width"): the automatic minimum size of a flex item is
+                    // min(content size suggestion, specified size suggestion)
+                    // (CSS Flexbox 4.5), and the content size suggestion of a
+                    // box with no content is 0. `content_width > 0.0` sends an
+                    // EMPTY box to the next arm, `intrinsic.min_content_width`,
+                    // which `calculate_intrinsic_sizes` set to the box's OWN
+                    // width (its min-content CONTRIBUTION, not its content): a
+                    // row item `width: 200px; flex-basis: 50px` is 200 wide
+                    // here, 50 in Chrome (the two `#[ignore]`d tests of
+                    // `e2e/flex_item_ops_tests.rs` carry the numbers). Allowing
+                    // 0 here changes the minimum of every empty box with its
+                    // own width in every flex row (spacers, swatches): its own
+                    // commit behind the golden corpus, WPT and the reftests.
                     AvailableSpace::MinContent
                         if content_size_query
-                            && (self.stored_min_content_is_the_own_width(node_idx)
-                                || self
-                                    .own_definite_width(
-                                        node_idx,
-                                        inputs.parent_size.width,
-                                        node_padding_width + node_border_width,
-                                    )
-                                    .is_some()) =>
+                            && content_width > 0.0
+                            && self
+                                .own_definite_width(
+                                    node_idx,
+                                    inputs.parent_size.width,
+                                    node_padding_width + node_border_width,
+                                )
+                                .is_some() =>
                     {
                         content_width
                     }
@@ -3828,7 +3779,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                 let final_width = inputs
                     .known_dimensions
                     .width
-                    .unwrap_or(border_box_width);
+                    .map_or(border_box_width, |border_box_w| border_box_w);
 
                 // For grid items: if known_dimensions.height is None but available_space.height
                 // is definite, use the available space. This ensures empty grid items stretch

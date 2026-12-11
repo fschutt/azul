@@ -29,7 +29,7 @@ export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 yes | "$SDKM" --licenses >/dev/null 2>&1 || true
 . "$(dirname "${BASH_SOURCE[0]}")/sdk_install.sh"
-az_sdk_install "$SDKM" "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;android-34" "platforms;android-36" || { echo "SDK INSTALL FAILED"; exit 3; }
+az_sdk_install "$SDKM" "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;android-34" || { echo "SDK INSTALL FAILED"; exit 3; }
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
 export JAVA_HOME="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}"
 rustup target add "$target"

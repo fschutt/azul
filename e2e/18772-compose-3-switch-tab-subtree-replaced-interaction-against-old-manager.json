@@ -1,0 +1,292 @@
+{
+  "_source_hash": "d875c7198d2c0bed",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then drag the scrollbar thumb, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_tab_swap_scrollbar_drag_no_dead_manager_keys_d875c719",
+  "description": "Switch a tab so a whole subtree is replaced, drag the scrollbar thumb, then repeat against the replacing subtree, checking that no manager key points at a dead node at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab-a-btn\" class=\"tab\">A</div><div id=\"tab-b-btn\" class=\"tab\">B</div></div>",
+        "<div id=\"pane-a\" class=\"pane\">",
+        "<div id=\"focus-a\" tabindex=\"0\" class=\"field\">field a</div>",
+        "<div id=\"scroller-a\" class=\"scroller\"><div id=\"tall-a\" class=\"tall a\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        ".tab { width: 60px; height: 30px; background: silver; }",
+        ".pane { width: 400px; height: 270px; background: white; }",
+        ".field { width: 100px; height: 20px; background: yellow; }",
+        ".scroller { width: 200px; height: 100px; overflow: auto; background: lightgray; }",
+        ".tall { width: 180px; height: 600px; background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#focus-a"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#scroller-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab-a-btn\" class=\"tab\">A</div><div id=\"tab-b-btn\" class=\"tab\">B</div></div>",
+        "<div id=\"pane-b\" class=\"pane\">",
+        "<div id=\"focus-b\" tabindex=\"0\" class=\"field\">field b</div>",
+        "<div id=\"scroller-b\" class=\"scroller\"><div id=\"tall-b\" class=\"tall b\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        ".tab { width: 60px; height: 30px; background: silver; }",
+        ".pane { width: 400px; height: 270px; background: white; }",
+        ".field { width: 100px; height: 20px; background: yellow; }",
+        ".scroller { width: 200px; height: 100px; overflow: auto; background: lightgray; }",
+        ".tall { width: 180px; height: 600px; background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller-b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_drag_b"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 70
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_drag_b"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\"><div id=\"tab-a-btn\" class=\"tab\">A</div><div id=\"tab-b-btn\" class=\"tab\">B</div></div>",
+        "<div id=\"pane-c\" class=\"pane\">",
+        "<div id=\"focus-c\" tabindex=\"0\" class=\"field\">field c</div>",
+        "<div id=\"scroller-c\" class=\"scroller\"><div id=\"tall-c\" class=\"tall c\"></div></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; background: gray; }",
+        ".tab { width: 60px; height: 30px; background: silver; }",
+        ".pane { width: 400px; height: 270px; background: white; }",
+        ".field { width: 100px; height: 20px; background: yellow; }",
+        ".scroller { width: 200px; height: 100px; overflow: auto; background: lightgray; }",
+        ".tall { width: 180px; height: 600px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane-b"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#scroller-c"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_drag_c"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#focus-c"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 40
+    },
+    {
+      "op": "mouse_down",
+      "x": 196,
+      "y": 40,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 70
+    },
+    {
+      "op": "mouse_move",
+      "x": 196,
+      "y": 100
+    },
+    {
+      "op": "mouse_up",
+      "x": 196,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_drag_c"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

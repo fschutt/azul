@@ -53,8 +53,7 @@ fn a_window_without_a_status_bar_or_a_cutout_has_no_band_and_one_lane() {
 fn the_pixel_8_band_is_two_lanes_around_the_camera() {
     let band = band_of(DisplayPreset::Pixel8, 360.0, 720.0);
     assert!(band.is_in_band());
-    // the status bar is 48 dp; a phone's row of icon pills is taller
-    assert!(near(band.height, PHONE_ROW));
+    assert!(near(band.height, 48.0));
     assert!(!band.is_one_lane());
     // The hole is 24 wide in the middle; the margin of 8 on each side makes the gap 160..200.
     assert!(spans_near(
@@ -78,8 +77,7 @@ fn on_its_side_the_pixel_8_has_one_lane_left_of_which_the_inset_is_a_gap() {
 #[test]
 fn the_dynamic_island_band_has_two_equal_lanes() {
     let band = band_of(DisplayPreset::IPhoneDynamicIsland, 393.0, 852.0);
-    // the island's inset is 54, a phone's row of icon pills 62
-    assert!(near(band.height, PHONE_ROW));
+    assert!(near(band.height, 54.0));
     let lanes = band.lane_spans();
     assert_eq!(lanes.len(), 2);
     assert!(near(lanes[0].0, 0.0) && near(lanes[1].1, 393.0));
@@ -135,7 +133,7 @@ fn the_covers_are_the_gaps_as_tall_as_the_band() {
     let covers = cover_rects(&band);
     assert_eq!(covers.len(), 1);
     assert!(near(covers[0].origin.x, 160.0) && near(covers[0].size.width, 40.0));
-    assert!(near(covers[0].size.height, PHONE_ROW));
+    assert!(near(covers[0].size.height, 48.0));
 }
 
 #[test]
@@ -295,20 +293,6 @@ fn lane_index_of(span: (f32, f32), lanes: &[(f32, f32)]) -> Option<usize> {
 }
 
 #[test]
-fn a_phones_strip_has_the_proportions_of_the_wireframe_not_its_pixels() {
-    // the wireframe draws a phone 252 px wide with a 38 px band of 30 px pills; a Pixel 8 is 412 pt wide
-    let share = |px: f32, whole: f32| px / whole;
-    let (drawing, phone) = (252.0, 412.0);
-    assert!((share(PHONE_ROW, phone) - share(38.0, drawing)).abs() < 0.005, "the band");
-    assert!((share(ICON_PILL_MAX, phone) - share(30.0, drawing)).abs() < 0.005, "the pill");
-    // the pill and 7 px above and below it make the band
-    assert!(near(ICON_PILL_MAX + 14.0, PHONE_ROW));
-}
-
-// a pill is never smaller than the touch target of a finger less 8: checked when this compiles
-const _: () = assert!(ICON_PILL_MIN >= 40.0 && ICON_PILL_MIN < ICON_PILL_MAX);
-
-#[test]
 fn six_icon_pills_on_a_pixel_8_stand_three_and_three_around_the_camera() {
     let band = band_of(DisplayPreset::Pixel8, 411.0, 914.0);
     let lanes = band.lane_spans();
@@ -366,8 +350,7 @@ fn the_dynamic_island_has_room_for_two_icon_pills_either_side() {
     let lanes = band.lane_spans();
     let four = icon_pill_layout(&lanes, 4, GAP);
     assert!(four.fits, "{four:?}");
-    // lanes of 125.5 less 12 at both ends: 101.5 px; two pills and a gap are 100 at 46
-    assert!(near(four.pill_width, 46.0), "{}", four.pill_width);
+    assert!(near(four.pill_width, ICON_PILL_MAX));
     let spans = pill_spans(&four);
     assert_eq!(
         spans.iter().map(|&s| lane_index_of(s, &lanes)).collect::<Vec<_>>(),
@@ -380,7 +363,7 @@ fn the_dynamic_island_has_room_for_two_icon_pills_either_side() {
         pill_spans(&three).iter().map(|&s| lane_index_of(s, &lanes)).collect::<Vec<_>>(),
         vec![Some(0), Some(0), Some(1)]
     );
-    // Five do not fit two lanes of 125 px at 40 px: the row scrolls, as a strip of text does.
+    // Five do not fit two lanes of 125 px at 32 px: the row scrolls, as a strip of text does.
     let five = icon_pill_layout(&lanes, 5, GAP);
     assert!(!five.fits);
     assert!(near(five.pill_width, ICON_PILL_MIN));
@@ -392,8 +375,8 @@ fn a_strip_with_one_lane_is_one_group_centred_in_it() {
     assert!(layout.fits);
     assert!(near(layout.pill_width, ICON_PILL_MAX));
     let spans = pill_spans(&layout);
-    // 6 * 48 + 5 * 8 = 328 in 360: 16 each side.
-    assert!(near(spans[0].0, 16.0) && near(spans[5].1, 344.0), "{spans:?}");
+    // 6 * 40 + 5 * 8 = 280 in 360: 40 each side.
+    assert!(near(spans[0].0, 40.0) && near(spans[5].1, 320.0), "{spans:?}");
 }
 
 #[test]
@@ -421,7 +404,7 @@ fn twelve_icon_pills_do_not_fit_and_scroll_as_a_row_of_the_smallest_pills() {
     assert!(!layout.fits);
     assert!(near(layout.pill_width, ICON_PILL_MIN));
     assert_eq!(layout.positions.len(), 12);
-    // The plain row of a strip: the first at the first lane's lead, the others 48 apart.
+    // The plain row of a strip: the first at the first lane's lead, the others 40 apart.
     assert!(near(layout.positions[0], LANE_INSET));
     for pair in layout.positions.windows(2) {
         assert!(near(pair[1] - pair[0], ICON_PILL_MIN + GAP), "{pair:?}");
@@ -518,26 +501,26 @@ fn lanes_that_are_not_numbers_make_a_row_not_a_crash() {
 
 #[test]
 fn a_strip_with_no_band_takes_the_widest_pill_the_window_lets_it() {
-    // A 360 dp window: 6 pills at 48 with 12 at both ends and 8 between: 352.
+    // A 360 dp window: 6 pills at 40 with 12 at both ends and 8 between: 304.
     let fits = |total: f32| total <= 360.0;
-    assert_eq!(icon_pill_width_where(6, 12.0, 8.0, fits), (48.0, true));
-    // 7 pills: only at 40 (24 + 280 + 48 = 352; at 44 it is 380).
-    assert_eq!(icon_pill_width_where(7, 12.0, 8.0, fits), (40.0, true));
-    // 8 pills: not even at 40 (400): the smallest and a scrolling row.
-    assert_eq!(icon_pill_width_where(8, 12.0, 8.0, fits), (40.0, false));
+    assert_eq!(icon_pill_width_where(6, 12.0, 8.0, fits), (40.0, true));
+    // 8 pills: only at 32 (24 + 256 + 56 = 336; at 36 it is 368).
+    assert_eq!(icon_pill_width_where(8, 12.0, 8.0, fits), (32.0, true));
+    // 10 pills: not even at 32 (416): the smallest and a scrolling row.
+    assert_eq!(icon_pill_width_where(10, 12.0, 8.0, fits), (32.0, false));
     // Nothing to fit always fits.
-    assert_eq!(icon_pill_width_where(0, 12.0, 8.0, |_| false), (48.0, true));
+    assert_eq!(icon_pill_width_where(0, 12.0, 8.0, |_| false), (40.0, true));
 }
 
 #[test]
 fn the_window_is_asked_widest_row_first_and_only_as_far_as_it_has_to() {
     let mut asked = Vec::new();
-    let result = icon_pill_width_where(7, 12.0, 8.0, |total| {
+    let result = icon_pill_width_where(8, 12.0, 8.0, |total| {
         asked.push(total);
         total <= 360.0
     });
-    assert_eq!(result, (40.0, true));
-    // 48, 44, 40: three questions, from the widest row.
+    assert_eq!(result, (32.0, true));
+    // 40, 36, 32: three questions, from the widest row.
     assert_eq!(asked.len(), 3, "{asked:?}");
     assert!(asked.windows(2).all(|w| w[0] > w[1]), "{asked:?}");
     let mut once = 0;

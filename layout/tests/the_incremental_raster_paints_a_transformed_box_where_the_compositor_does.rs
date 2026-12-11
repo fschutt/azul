@@ -189,8 +189,8 @@ fn the_incremental_raster_and_the_compositor_paint_the_same_transformed_frame() 
         let (full, damaged) = (composited(&lw), repainted(&lw));
         let differing = full
             .data()
-            .as_chunks::<4>().0.iter()
-            .zip(damaged.data().as_chunks::<4>().0.iter())
+            .chunks_exact(4)
+            .zip(damaged.data().chunks_exact(4))
             .filter(|(a, b)| {
                 a.iter()
                     .zip(b.iter())
@@ -221,8 +221,8 @@ fn a_translated_box_with_a_shadow_is_painted_alike_by_both_paths() {
     let (full, damaged) = (composited(&lw), repainted(&lw));
     let differing = full
         .data()
-        .as_chunks::<4>().0.iter()
-        .zip(damaged.data().as_chunks::<4>().0.iter())
+        .chunks_exact(4)
+        .zip(damaged.data().chunks_exact(4))
         .filter(|(a, b)| a != b)
         .count();
     assert_eq!(differing, 0, "the two paths disagree on {differing} pixels");

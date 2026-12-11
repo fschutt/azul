@@ -2226,8 +2226,7 @@ fn a_streamed_jpeg_is_stored_as_a_transformed_object() {
         .unwrap();
     let object = drive.entry("photos/streamed.jpg").unwrap().object.unwrap();
     let in_bucket = drive.inner().get(&object.id.bucket_key()).unwrap();
-    let header = crate::crypto::azl1::PublicHeader::parse(&in_bucket).unwrap();
-    assert_eq!(header.version, 2, "AZL1 version 2");
+    assert_eq!(u16::from_le_bytes([in_bucket[4], in_bucket[5]]), 2, "AZL1 version 2");
     let mut reader = drive.open_reader("photos/streamed.jpg").unwrap();
     let mut back = Vec::new();
     std::io::Read::read_to_end(&mut reader, &mut back).unwrap();

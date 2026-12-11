@@ -71,16 +71,32 @@ use azul_appkit::{
 use azul_storage::config::SlotId;
 #[cfg(test)]
 use azul_storage::config::{DriveId, EncryptionRecord};
-use azul_storage::{durable, keyring::Asking, crypto::{
+use azul_storage::{
+    azul_keyring::azlin_keyring,
+    azul_transport::AzulTransport,
+    durable,
+    keyring::Asking,
+    crypto::{
         device,
         keys::{load_recovery_wrap, RecoveryCode, RecoveryKdf, RecoveryWrap},
         keystate::{self, Evidence, Op, PaidMonths, Read, TokenFacts, VaultFacts, Verdict},
         random_bytes, CryptoError, KeyId, Zeroizing,
-    }, encrypted::{open_encrypted, AutoEncrypted, IndexProvider, Recorded, TellKeyId}, packing::{pack_reads, PackUpkeep}, keyring::KeyringStore, scratch::Scratch, meta::{
+    },
+    encrypted::{open_encrypted, AutoEncrypted, IndexProvider, Recorded, TellKeyId},
+    packing::{pack_reads, PackUpkeep},
+    keyring::KeyringStore,
+    scratch::Scratch,
+    meta::{
         merge::keep_both, DriveBucket, IndexProfile, Maintained, Maintenance, MetaIndexProvider,
         MetaRepo, ReclaimOptions, RestoreSource,
-    }, migrate::{migrate, MigrationState}, recompress::{run_pass, RecompressPolicy, RecompressState}, rotation::{self, reencrypt_pass, ReencryptState}, time::now_unix, trust::{EncState, RestoreKind, Via}, Drive, LocalDrive};
-use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
+    },
+    migrate::{migrate, MigrationState},
+    recompress::{run_pass, RecompressPolicy, RecompressState},
+    rotation::{self, reencrypt_pass, ReencryptState},
+    time::now_unix,
+    trust::{EncState, RestoreKind, Via},
+    Drive, LocalDrive,
+};
 
 use crate::{
     browse,
@@ -5079,7 +5095,7 @@ mod tests {
     /// anything is signed; a code this computer has no public key of goes to the server.
     #[test]
     fn only_the_drives_current_recovery_code_cancels_a_lockdown_or_signs_a_new_one() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let code = RecoveryCode::from_bytes([0x5A; 16]);
         let old = RecoveryCode::from_bytes([0x11; 16]);
         let known = recovery_key_of(&code, "d_1").public_base64();
@@ -5145,7 +5161,7 @@ mod tests {
     /// is not used until a new code's sheet does.
     #[test]
     fn a_new_drives_sheet_is_the_purchases_and_the_drive_waits_for_it() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let code = RecoveryCode::from_bytes([0x5A; 16]);
         let sheet = Sheet::new("d_new", code.to_text()).for_new_drive();
         assert_eq!(sheet.title(), "Your new drive's recovery code");
@@ -5194,7 +5210,7 @@ mod tests {
         assert!(set_up_failure_shows_as_dialog(failed, Some(&busy)), "the busy note gives way");
         assert!(!set_up_failure_shows_as_dialog(ENCRYPTED_ELSEWHERE, None));
         assert!(!set_up_failure_shows_as_dialog(ENCRYPTED_ELSEWHERE, Some(&busy)));
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = t_args(ENCRYPTED_ELSEWHERE, &[("name", Arg::from("Photos"))]);
         assert!(said.starts_with("Photos was encrypted on"), "{said}");
         assert!(said.contains("recovery code"), "{said}");
@@ -5311,7 +5327,7 @@ mod tests {
     /// what was typed, and only the groups asked for, typed on that page, confirm.
     #[test]
     fn az_k12_the_page_that_asks_for_the_groups_does_not_show_the_code() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let code = RecoveryCode::from_bytes([0x5A; 16]);
         let mut sheet = Sheet::new("d_1", code.to_text());
         assert!(!sheet.checking, "the first step shows the code");
@@ -9295,12 +9311,12 @@ mod tests {
     /// "this is not this drive's recovery code", which would tell a user with the right paper that it is wrong.
     #[test]
     fn x_delta_keys5_1_the_red_sentence_is_in_both_languages_and_does_not_blame_the_paper() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         for (locale, key_words, advice) in [
             ("en-US", "another drive key", "join the drive again"),
             ("de-DE", "anderen Laufwerksschlüssel", "tritt dem Laufwerk"),
         ] {
-            let _language = azul_appkit::l10n::set_locale(locale);
+            azul_appkit::l10n::set_locale(locale);
             let said = t("azdrive-drill-wrap-of-another-key");
             assert_ne!(
                 said, "azdrive-drill-wrap-of-another-key",
@@ -9311,7 +9327,7 @@ mod tests {
             assert_ne!(said, t("azdrive-drill-not-this-drives"), "{locale}");
             assert_ne!(said, t("azdrive-drill-not-the-code"), "{locale}");
         }
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
     }
 
     // ==== X-DELTA-KEYS5-6: a new code's failures are the new code's, not the setup's ====
@@ -9360,7 +9376,7 @@ mod tests {
     #[test]
     fn x_delta_keys5_6_a_failed_look_or_put_of_a_new_code_says_the_buckets_words_and_not_that_the_drive_is_not_encrypted(
     ) {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         type Arrange = fn(&mut WrapFaults, &azul_storage::meta::MemoryBucket);
         let cases: [(&'static str, Arrange, &str); 4] = [
             (
@@ -9417,13 +9433,14 @@ mod tests {
                     "noch nicht verschlüsselt",
                 ),
             ] {
-                let _language = azul_appkit::l10n::set_locale(locale);
+                azul_appkit::l10n::set_locale(locale);
                 let line = t_text(&said);
                 assert!(line.contains("Photos"), "{drive} {locale}: {line}");
                 assert!(line.contains(&why), "{drive} {locale}: {line}");
                 assert!(line.contains(encrypted), "{drive} {locale}: {line}");
                 assert!(!line.contains(not_yet), "{drive} {locale}: {line}");
             }
+            crate::l10n::in_english();
         }
     }
 
@@ -9549,11 +9566,11 @@ mod tests {
     /// failed setup.
     #[test]
     fn x_delta_keys4_2_the_two_refusals_have_a_sentence_of_their_own_in_both_languages() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         for label in [NEW_CODE_OLD_KEY, NEW_CODE_WRAP_MOVED] {
             assert!(new_code_was_left_unmade(label));
             for (locale, name) in [("en-US", "Photos"), ("de-DE", "Fotos")] {
-                let _language = azul_appkit::l10n::set_locale(locale);
+                azul_appkit::l10n::set_locale(locale);
                 let said = t_args(label, &[("name", Arg::from(name))]);
                 assert!(said.contains(name), "{locale} {label}: {said}");
                 assert_ne!(said, label, "{locale}: the label has its words");
@@ -9564,7 +9581,7 @@ mod tests {
                 );
             }
         }
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert!(!new_code_was_left_unmade(ENCRYPTED_ELSEWHERE));
         assert!(!new_code_was_left_unmade("azdrive-enc-err-no-key"));
     }

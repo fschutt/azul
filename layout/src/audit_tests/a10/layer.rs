@@ -200,8 +200,8 @@ fn shown(frame: &AzulPixmap, backend: &CpuBackend) -> AzulPixmap {
 fn differing(a: &AzulPixmap, b: &AzulPixmap) -> usize {
     assert_eq!((a.width(), a.height()), (b.width(), b.height()));
     a.data()
-        .as_chunks::<4>().0.iter()
-        .zip(b.data().as_chunks::<4>().0.iter())
+        .chunks_exact(4)
+        .zip(b.data().chunks_exact(4))
         .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 1))
         .count()
 }

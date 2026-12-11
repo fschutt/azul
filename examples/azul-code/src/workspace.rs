@@ -347,16 +347,8 @@ pub fn letters_in_order(query: &str, text: &str) -> bool {
 /// first among equals. At most `max`.
 #[must_use]
 pub fn quick_matches(files: &[String], query: &str, max: usize) -> Vec<usize> {
-    quick_matches_recent(files, query, max, &[])
-}
-
-/// [`quick_matches`] with the files used lately first: among the files of one rank, those in `recent` (the most
-/// recent first) come before the others - with nothing typed that is the list of the files last worked on.
-#[must_use]
-pub fn quick_matches_recent(files: &[String], query: &str, max: usize, recent: &[String]) -> Vec<usize> {
     let query = query.trim().to_lowercase();
-    let place: std::collections::HashMap<&str, usize> = recent.iter().enumerate().map(|(i, f)| (f.as_str(), i)).rev().collect();
-    let mut hits: Vec<(u8, usize, usize, usize)> = files
+    let mut hits: Vec<(u8, usize, usize)> = files
         .iter()
         .enumerate()
         .filter(|(_, f)| letters_in_order(&query, f))
@@ -371,11 +363,11 @@ pub fn quick_matches_recent(files: &[String], query: &str, max: usize, recent: &
             } else {
                 2
             };
-            (rank, place.get(f.as_str()).copied().unwrap_or(usize::MAX), f.len(), i)
+            (rank, f.len(), i)
         })
         .collect();
     hits.sort_unstable();
-    hits.into_iter().take(max).map(|(_, _, _, i)| i).collect()
+    hits.into_iter().take(max).map(|(_, _, i)| i).collect()
 }
 
 /// What a tab holds, for [`Tabs`].
@@ -450,23 +442,6 @@ impl<D: TabDoc> Tabs<D> {
     }
 }
 
-/// The most files the list of those used lately keeps.
-pub const RECENT_FILES_MAX: usize = 200;
-
-/// `key` put first in `recent` (the files used lately, the latest first), the list cut to [`RECENT_FILES_MAX`].
-pub fn touch_recent(recent: &mut Vec<String>, key: &str) {
-    if recent.first().is_some_and(|f| f == key) {
-        return;
-    }
-    recent.retain(|f| f != key);
-    recent.insert(0, key.to_string());
-    recent.truncate(RECENT_FILES_MAX);
-}
-
 #[cfg(test)]
 #[path = "workspace_test.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "workspace_recent_test.rs"]
-mod recent_tests;

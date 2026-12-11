@@ -49,7 +49,7 @@ a `Makefile` and the counter example. Unpack it next to the native library:
 
 ```sh
 mkdir hello-world && cd hello-world
-curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/azul-fortran-$VERSION.tar.gz
+curl -LO https://azul.rs/ui/release/$VERSION/azul-fortran-$VERSION.tar.gz
 tar xzf azul-fortran-$VERSION.tar.gz
 
 # macOS
@@ -194,20 +194,72 @@ result (`Update_DoNothing`) instead:
 [azul][error] azul: ButtonOnClickCallback expected an Update (0 to 2), got 7
 ```
 
+### Missing values and errors in callbacks
+
+Fortran has no optional value type, and an Option or a Result is a tagged 
+union, which the binding declares as an opaque blob of the right size. Build 
+one with the exports (`az_option_string_none()`, 
+`az_option_string_some(azul_string('...'))`), and read one with the generic 
+`azul_try_get_some(option, value)`: it is `.true.` when there is a value and 
+copies it into `value`. `azul_try_get_ok(result, value)` and 
+`azul_try_get_err(result, error)` do the same for a Result. The copy is a view: 
+the option still owns what it points to, so delete the option, not the copy.
+
+A folder picker. Before, the picked folder could not be read at all: the 
+`AzOptionFileOpenResult` that `file_open_result_downcast` returns had no 
+accessor. Now:
+
+```fortran
+  function on_pick_folder(model, info, ref_any) result(update)
+    class(*), intent(inout) :: model
+    type(callback_info_t), intent(inout) :: info
+    type(ref_any_t), intent(inout) :: ref_any
+    integer :: update
+    type(AzOptionFileOpenResult), target :: picked
+    type(AzFileOpenResult) :: opened
+    type(AzFilePath) :: path
+
+    update = Update_DoNothing
+    picked = file_open_result_downcast(ref_any)
+    if (azul_try_get_some(picked, opened)) then
+      if (azul_try_get_some(opened%path, path)) then
+        select type (model)
+        type is (model_t)
+          model%folder = azul_string_value(path%inner)
+          update = Update_RefreshDom
+        end select
+      end if
+    end if
+    call az_option_file_open_result_delete(c_loc(picked))
+  end function on_pick_folder
+
+  function on_choose_folder(model, info) result(update)
+    class(*), intent(inout) :: model
+    type(callback_info_t), intent(inout) :: info
+    integer :: update
+    type(request_id_t) :: request
+
+    request = file_dialog_open_directory('Choose a folder', az_option_string_none(), model, on_pick_folder)
+    update = Update_DoNothing
+  end function on_choose_folder
+```
+
 ### Class Constructors
 
-In modern Fortran, you can often use the type name as a constructor 
-(e.g., `app_t(model, config)`). Under the hood, 
-this routes to the explicit constructor function (like `app_create(...)`). You 
-can use either spelling freely.
+In modern Fortran the type name can be the constructor: `app_t(model, config)` calls
+`app_create(model, config)` and `window_create_options_t(layout)` calls
+`window_create_options_create(layout)`. A type gets that spelling when the types of the
+arguments tell all of its constructors apart; the flat name works for every type either
+way.
 
-However, some types like `dom_t` and `button_t` have several constructors with identical argument 
-signatures (e.g., `create_body()` and `create_div()` both take zero arguments, `button_create` and 
-`button_create_submit` both take one string).
-
-Because Fortran cannot resolve overloaded interfaces with identical signatures, these types 
-do not have a generic constructor. For these types, you must call the explicit creation 
-functions by name, such as `dom_create_body()`, `dom_create_p_with_text(text)` or `button_create(text)`.
+`button_t` does not get it. `button_create(label)`, `button_create_reset(label)` and
+`button_create_submit(label)` all take one string, Fortran resolves a generic by the type,
+kind and rank of the arguments alone, and a type name that quietly meant the first of
+them would hide which button you built. So you call the creation function by name:
+`button_create('Increase counter')`. Likewise `dom_t` has dozens of constructors with
+identical argument lists (`dom_create_body()` and `dom_create_div()` both take none), so
+you build a `dom_t` with `dom_create_body()` or `dom_create_p_with_text(text)`. A comment
+above each such type in `azul_api.f90` lists the constructors to use.
 
 ## Build and run
 

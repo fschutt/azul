@@ -49,13 +49,6 @@ pub const SPEAKER: &str = "speaker";
 pub const CAMERA: &str = "camera";
 pub const MIRROR: &str = "mirror";
 pub const JOIN_MUTED: &str = "join_muted";
-/// "Let others transcribe my voice": a switch, off until the person turns it on.
-pub const TRANSCRIBE_ME: &str = "transcribe_me";
-/// The rooms the question "Let the others transcribe your voice?" was asked in, comma-separated, each with its answer in front:
-/// `+room` for yes, `-room` for not now (a room is asked once).
-pub const TRANSCRIBE_ASKED: &str = "transcribe_asked";
-/// The most rooms the list remembers (the newest); a room that fell off is asked again.
-pub const MAX_ASKED: usize = 200;
 pub const JOIN_CAMERA_OFF: &str = "join_camera_off";
 /// The recent direct calls, as JSON (`direct.rs`): kept on this device's data, never sent.
 pub const DIRECT_CALLS: &str = "direct_calls";
@@ -94,10 +87,6 @@ pub struct Prefs {
     pub join_camera_off: bool,
     /// The recent direct calls, as `direct::recents_to_text` writes them; `None`: none yet.
     pub direct_calls: Option<String>,
-    /// The others may transcribe this side's voice (the setting "Let others transcribe my voice").
-    pub transcribe_me: bool,
-    /// The rooms in which the question was asked with the answer in front (`+room`, `-room`), oldest first.
-    pub transcribe_asked: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -116,8 +105,6 @@ impl Default for Prefs {
             join_muted: false,
             join_camera_off: false,
             direct_calls: None,
-            transcribe_me: false,
-            transcribe_asked: Vec::new(),
         }
     }
 }
@@ -154,8 +141,6 @@ impl Prefs {
             join_muted: settings.get_bool(JOIN_MUTED, defaults.join_muted),
             join_camera_off: settings.get_bool(JOIN_CAMERA_OFF, defaults.join_camera_off),
             direct_calls: text(DIRECT_CALLS),
-            transcribe_me: settings.get_bool(TRANSCRIBE_ME, defaults.transcribe_me),
-            transcribe_asked: asked_rooms(settings.get(TRANSCRIBE_ASKED).unwrap_or("")),
         }
     }
 
@@ -181,28 +166,7 @@ impl Prefs {
         settings.set_bool(MIRROR, self.mirror);
         settings.set_bool(JOIN_MUTED, self.join_muted);
         settings.set_bool(JOIN_CAMERA_OFF, self.join_camera_off);
-        settings.set_bool(TRANSCRIBE_ME, self.transcribe_me);
-        let asked: Vec<&String> = self.transcribe_asked.iter().rev().take(MAX_ASKED).collect::<Vec<_>>().into_iter().rev().collect();
-        if asked.is_empty() {
-            settings.values.remove(TRANSCRIBE_ASKED);
-        } else {
-            settings.set(TRANSCRIBE_ASKED, &asked.iter().map(|room| room.as_str()).collect::<Vec<_>>().join(","));
-        }
     }
-}
-
-/// The entries of a `transcribe_asked` line (`+room`, `-room`): a room's id has no comma; entries without an answer in front, empty
-/// ones and more than [`MAX_ASKED`] are left out (the newest are kept).
-#[must_use]
-pub fn asked_rooms(line: &str) -> Vec<String> {
-    let rooms: Vec<String> = line
-        .split(',')
-        .map(str::trim)
-        .filter(|room| room.len() > 1 && (room.starts_with('+') || room.starts_with('-')))
-        .map(str::to_string)
-        .collect();
-    let skip = rooms.len().saturating_sub(MAX_ASKED);
-    rooms.into_iter().skip(skip).collect()
 }
 
 /// `meet/settings.json`.
@@ -520,8 +484,6 @@ pub struct Earlier {
     pub meeting: String,
     pub chat: Option<String>,
     pub record: Option<String>,
-    /// `transcript.jsonl` (`None`: not there).
-    pub transcript: Option<String>,
 }
 
 /// What the read thread needs: where, which meeting, whom to tell.
@@ -548,7 +510,6 @@ extern "C" fn read_thread(mut init: RefAny, mut sender: ThreadSender, _receiver:
     let earlier = Earlier {
         chat: read(chat_key(&meeting)),
         record: read(meeting_key(&meeting)),
-        transcript: read(crate::notes::transcript_key(&meeting)),
         meeting,
     };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(

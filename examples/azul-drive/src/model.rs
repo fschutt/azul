@@ -603,46 +603,10 @@ pub struct ColumnWidth {
 }
 
 /// The Details layout's columns, in order, with their widths.
-///
-/// Read from a settings file, the layout that is exactly the earlier default ([`EXPLORER_COLUMNS`]
-/// at their default widths) is the default of today ([`DEFAULT_COLUMNS`]): that file only ever
-/// held the default, nobody chose the Type column. Any other layout is kept as it is, so a Type
-/// column the user brought back (it stands at the end) stays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(from = "StoredColumns")]
 pub struct ColumnLayout {
     pub columns: Vec<ColumnWidth>,
 }
-
-/// What a settings file holds of a [`ColumnLayout`], before the earlier default is told from a
-/// layout somebody chose.
-#[derive(Deserialize)]
-struct StoredColumns {
-    columns: Vec<ColumnWidth>,
-}
-
-impl From<StoredColumns> for ColumnLayout {
-    fn from(stored: StoredColumns) -> Self {
-        let layout = ColumnLayout {
-            columns: stored.columns,
-        };
-        if layout.is_earlier_default() {
-            ColumnLayout::default()
-        } else {
-            layout
-        }
-    }
-}
-
-/// The columns of a window nobody has changed: Name, Date modified and Size. The Type column is
-/// off: the icon says the kind, the name keeps its extension and Properties says the kind in
-/// words. "Add columns" (the View tab) brings it back.
-pub static DEFAULT_COLUMNS: [Column; 3] = [Column::Name, Column::Modified, Column::Size];
-
-/// Explorer's four columns: what the default showed until the Type column went off, and what "Sort
-/// by" offers whichever columns are shown.
-pub static EXPLORER_COLUMNS: [Column; 4] =
-    [Column::Name, Column::Modified, Column::Type, Column::Size];
 
 /// A column's width before anyone resized it.
 #[must_use]
@@ -657,50 +621,26 @@ pub fn default_width(column: Column) -> f32 {
     }
 }
 
-impl ColumnLayout {
-    /// The columns of `shown`, each at its default width.
-    fn of_default_widths(shown: &[Column]) -> Self {
+impl Default for ColumnLayout {
+    fn default() -> Self {
         ColumnLayout {
-            columns: shown
-                .iter()
-                .map(|&column| ColumnWidth {
+            columns: [Column::Name, Column::Modified, Column::Type, Column::Size]
+                .into_iter()
+                .map(|column| ColumnWidth {
                     column,
                     width: default_width(column),
                 })
                 .collect(),
         }
     }
-
-    /// Whether this is the layout the default was before the Type column went off: those four
-    /// columns, in that order, every one at its default width.
-    #[must_use]
-    pub fn is_earlier_default(&self) -> bool {
-        self.columns.len() == EXPLORER_COLUMNS.len()
-            && self
-                .columns
-                .iter()
-                .zip(EXPLORER_COLUMNS.iter())
-                .all(|(c, &column)| {
-                    c.column == column && (c.width - default_width(column)).abs() < 0.5
-                })
-    }
 }
 
-impl Default for ColumnLayout {
-    fn default() -> Self {
-        ColumnLayout::of_default_widths(&DEFAULT_COLUMNS)
-    }
-}
-
-/// What a cell of the Details layout says. The Date modified cell is the short date
-/// ([`browse::short_modified`]); the full stamp is its tooltip's.
+/// What a cell of the Details layout says.
 #[must_use]
 pub fn cell_text(entry: &Entry, column: Column, show_extensions: bool) -> String {
     match column {
         Column::Name => entry.display_name(show_extensions),
-        Column::Modified => {
-            browse::short_modified(entry.modified, Local::now().timestamp(), &Local)
-        }
+        Column::Modified => browse::format_modified(entry.modified, &Local),
         Column::Type => entry.kind(),
         Column::Size => browse::format_size(entry.size),
         Column::Path => entry.key.clone(),
@@ -1089,10 +1029,6 @@ impl Settings {
 }
 
 #[cfg(test)]
-#[path = "model_columns_test.rs"]
-mod model_columns_test;
-
-#[cfg(test)]
 mod tests {
     use chrono::{FixedOffset, TimeZone};
 
@@ -1350,7 +1286,7 @@ mod tests {
 
     #[test]
     fn group_by_name_size_type_and_date_puts_items_into_explorers_groups() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(GroupBy::Name.group(&file("apple.txt", 1, 0), 0).1, "A - H");
         assert_eq!(GroupBy::Name.group(&file("Quince", 1, 0), 0).1, "Q - Z");
         assert_eq!(GroupBy::Name.group(&file("7up", 1, 0), 0).1, "0 - 9");
@@ -1429,6 +1365,35 @@ mod tests {
         );
         assert_eq!(group_entries(&refs, GroupBy::None, 0).len(), 1);
         assert!(group_entries(&[], GroupBy::Name, 0).is_empty());
+    }
+
+    #[test]
+    fn columns_can_be_added_resized_and_sized_to_fit() {
+        // The titles are measured as the window says them: in English here.
+        crate::l10n::in_english();
+        let mut columns = ColumnLayout::default();
+        assert_eq!(
+            columns.visible(),
+            vec![Column::Name, Column::Modified, Column::Type, Column::Size]
+        );
+        columns.toggle(Column::Path);
+        assert!(columns.visible().contains(&Column::Path));
+        columns.toggle(Column::Path);
+        assert!(!columns.visible().contains(&Column::Path));
+        columns.toggle(Column::Name);
+        assert!(columns.visible().contains(&Column::Name), "Name never goes");
+        columns.resize(Column::Size, 10.0);
+        assert_eq!(columns.width(Column::Size), ColumnLayout::MIN_WIDTH);
+        columns.resize(Column::Size, 150.0);
+        assert_eq!(columns.width(Column::Size), 150.0);
+        let long = file("a-very-long-file-name-that-needs-room.txt", 1, 0);
+        columns.fit(&[&long], true);
+        assert!(
+            columns.width(Column::Name) > 250.0,
+            "{}",
+            columns.width(Column::Name)
+        );
+        assert!(columns.width(Column::Size) < 150.0, "fits the short sizes");
     }
 
     #[test]

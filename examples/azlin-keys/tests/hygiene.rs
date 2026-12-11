@@ -66,10 +66,16 @@ fn c10_crate_hygiene() {
         .collect();
     let expected: BTreeSet<String> = [
         "azlin-cbor",
-        "azul-crypto",
+        "blake3",
+        "chacha20poly1305",
+        "x25519-dalek",
+        "ed25519-dalek",
+        "argon2",
         "subtle",
         "zeroize",
         "getrandom",
+        "ml-kem",
+        "p256",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -94,26 +100,21 @@ fn c10_crate_hygiene() {
             "{forbidden} is not a dependency of this crate"
         );
     }
-    // The one dev-dependency is the test oracle of sign.rs: the independent control of the small-order and no-point cases.
-    let dev: BTreeSet<String> = section_keys(&manifest, "[dev-dependencies]")
-        .into_iter()
-        .collect();
-    let expected_dev: BTreeSet<String> = ["ed25519-dalek"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    assert_eq!(dev, expected_dev, "the one dev-dependency is the test oracle");
-    // No build-dependencies, no build script.
-    assert!(
-        section_keys(&manifest, "[build-dependencies]").is_empty(),
-        "[build-dependencies] is empty"
-    );
+    // No dev-dependencies, no build-dependencies, no build script.
+    for section in ["[dev-dependencies]", "[build-dependencies]"] {
+        assert!(
+            section_keys(&manifest, section).is_empty(),
+            "{section} is empty"
+        );
+    }
     assert!(!root().join("build.rs").exists());
 
     // The optional ones are the features' business.
-    let optional = "getrandom";
-    let value = section_value(&manifest, "[dependencies]", optional).expect("a dependency line");
-    assert!(value.contains("optional = true"), "{optional} is optional");
+    for optional in ["getrandom", "ml-kem", "p256"] {
+        let value =
+            section_value(&manifest, "[dependencies]", optional).expect("a dependency line");
+        assert!(value.contains("optional = true"), "{optional} is optional");
+    }
 
     // The features of the brief; `pq` is NOT a default feature (ARCH29 9.13 decision 3, DRIFT
     // X-DELTA-W1SCAF-4: ml-kem stays behind a feature the owner turns on after reviewing it).
@@ -134,11 +135,11 @@ fn c10_crate_hygiene() {
     );
     assert_eq!(
         section_value(&manifest, "[features]", "pq").as_deref(),
-        Some("[]")
+        Some("[\"dep:ml-kem\"]")
     );
     assert_eq!(
         section_value(&manifest, "[features]", "binding").as_deref(),
-        Some("[]")
+        Some("[\"dep:p256\"]")
     );
     assert_eq!(
         section_value(&manifest, "[features]", "test-support").as_deref(),
@@ -156,7 +157,7 @@ fn c10_crate_hygiene() {
     );
     assert_eq!(
         section_value(&manifest, "[package]", "rust-version").as_deref(),
-        Some("\"1.100\"")
+        Some("\"1.91\"")
     );
     assert_eq!(
         section_value(&manifest, "[package]", "publish").as_deref(),

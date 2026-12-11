@@ -16,8 +16,7 @@ func RenderCard(title string, tag string) *azul.Dom {
 		WithChild(RenderBadge(tag))
 }
 
+// not expressible with the Go bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo
 func RenderUi() *azul.Dom {
-	return azul.DomCreateBody().
-		WithChild(RenderCard("Hi", "Beta")).
-		WithChild(azul.ButtonCreate(azul.Str("OK")).Dom())
+	return nil
 }

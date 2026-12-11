@@ -987,7 +987,7 @@ mod in_drive {
         /// The vault of `drive`.
         #[must_use]
         pub fn new(drive: &UnlockedDrive) -> DriveVault {
-            let derived = azul_crypto::kdf::blake3_derive_key("azlin period vault v1", drive.drive_id.as_bytes());
+            let derived = blake3::derive_key("azlin period vault v1", drive.drive_id.as_bytes());
             let mut id = [0_u8; 16];
             id.copy_from_slice(&derived[..16]);
             DriveVault {
@@ -1074,7 +1074,7 @@ mod in_drive {
         fn seal(&self, state: &VaultState) -> CloudResult<Vec<u8>> {
             let plain = serde_json::to_vec(state)
                 .map_err(|e| CloudError::failed(format!("the period vault: {e}")))?;
-            let (sealed, _) = azl1::encrypt_in(azl1::DRIVE_LAYOUT, &plain, self.object, &self.drive.key, &WriteOptions::default())
+            let (sealed, _) = azl1::encrypt(&plain, self.object, &self.drive.key, &WriteOptions::default())
                 .map_err(|e| CloudError::failed(format!("the period vault is not sealed: {e}")))?;
             Ok(sealed)
         }

@@ -18,31 +18,19 @@
 //!
 //! Draws from the entropy seam, in this order: the 16-byte salt, then the 24-byte nonce.
 
-use azul_crypto::policy::Policy;
-use azul_crypto::pwhash::{password_hash_in, KdfCost, KdfMemory};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::code::RecoveryCode;
 use super::error::RecoveryError;
-use super::open::{malformed, open_recovery};
-#[cfg(any(test, feature = "test-support"))]
-use super::open::require_method;
-#[cfg(any(test, feature = "test-support"))]
-use super::open::slot_rcpt;
+use super::open::{malformed, open_recovery, require_method, slot_rcpt};
 use crate::derive::{derive, RECOVERY_WRAP};
-#[cfg(any(test, feature = "test-support"))]
-use crate::envelope::{seal_with_key, Header};
-#[cfg(any(test, feature = "test-support"))]
-use crate::envelope::Alg;
-use crate::envelope::{Ctx, Envelope, EnvelopeError, Params, ParamsError, RecoveryMethod};
-#[cfg(any(test, feature = "test-support"))]
+use crate::envelope::{
+    seal_with_key, Alg, Ctx, Envelope, EnvelopeError, Header, Params, ParamsError, RecoveryMethod,
+};
 use crate::ids::DeviceId;
-#[cfg(any(test, feature = "test-support"))]
 use crate::seam::Entropy;
 use crate::secret::Secret;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sign::SignKeypair;
-use crate::sign::{DeviceDirectory, VerifyAt};
+use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
 
 /// A memory size in KiB (1,024 bytes): the unit of Argon2id's memory cost.
 ///
@@ -189,29 +177,37 @@ pub(crate) fn check_limits(params: &KdfParams) -> Result<(), RecoveryError> {
 }
 
 /// The root key of `code`: Argon2id (version 1.3) over the code's bytes, the salt and the cost,
-/// 32 bytes, through the password role of azul-crypto. The memory is taken fallibly (a device that
-/// cannot give it gets `Kdf`, not an abort) and wiped afterwards.
+/// 32 bytes. The memory is taken fallibly (a device that cannot give it gets `Kdf`, not an abort)
+/// and wiped afterwards.
 fn derive_root(
     code: &RecoveryCode,
     salt: &[u8; 16],
     params: &KdfParams,
 ) -> Result<Secret<32>, RecoveryError> {
-    let cost = KdfCost {
-        memory_kib: params.memory.get(),
-        passes: params.passes,
-        lanes: params.lanes,
-    };
-    let mut memory = KdfMemory::try_new(&cost).map_err(|_| RecoveryError::Kdf)?;
-    let outcome = password_hash_in(
-        &Policy::strongest(),
+    let argon_params =
+        argon2::Params::new(params.memory.get(), params.passes, params.lanes, Some(32))
+            .map_err(|_| RecoveryError::Kdf)?;
+    let blocks = argon_params.block_count();
+    let argon = argon2::Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        argon_params,
+    );
+    let mut memory: Vec<argon2::Block> = Vec::new();
+    memory
+        .try_reserve_exact(blocks)
+        .map_err(|_| RecoveryError::Kdf)?;
+    memory.resize(blocks, argon2::Block::default());
+    let mut root = Secret::<32>::from_bytes([0u8; 32]);
+    let outcome = argon.hash_password_into_with_memory(
         code.as_secret().expose(),
         salt,
-        &cost,
+        root.expose_mut().as_mut_slice(),
         &mut memory,
     );
     memory.zeroize();
-    let root = outcome.map_err(|_| RecoveryError::Kdf)?;
-    Ok(Secret::from_bytes(*root.expose()))
+    outcome.map_err(|_| RecoveryError::Kdf)?;
+    Ok(root)
 }
 
 /// The AEAD key of an algorithm 3 wrap: BLAKE3 `derive_key` under the context
@@ -249,11 +245,7 @@ fn argon_params_of(env: &Envelope) -> Result<([u8; 16], KdfParams), RecoveryErro
 /// NO envelope. Only the code opens the wrap again; a Shamir share never wraps the member key (it
 /// wraps a share of the CODE: the chain is shares to code to member key).
 ///
-/// Not built without the feature `test-support`: nothing writes this wrap any more, the strong
-/// lane does (`strong::recovery::wrap_with_code`). It makes the input of the tests of the readers.
-///
-/// Caller: the tests of the readers.
-#[cfg(any(test, feature = "test-support"))]
+/// Caller: INT-S15-1 (account setup, and whenever the member key or the recovery code changes).
 pub fn wrap_with_code<const N: usize>(
     member_key: &Secret<N>,
     code: &RecoveryCode,
@@ -276,7 +268,6 @@ pub fn wrap_with_code<const N: usize>(
 
 /// `wrap_with_code` for any cost within the limits: the one function that makes an algorithm 3
 /// envelope. The tests make weak wraps (below every floor) with it.
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn wrap_code_with_params(
     plaintext: &[u8],
     code: &RecoveryCode,

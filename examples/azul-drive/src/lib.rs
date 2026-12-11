@@ -12,8 +12,8 @@
 //! narrows the folder and takes a path -, Home, Share, View; Computer at This PC) whose tab strip
 //! is the window's title bar - its tabs are buttons on the leather, and its right end holds the
 //! location tabs' button -, the body under it, and the command line at the foot
-//! (`ui_command_bar`: how the folder stands, then the kit's bar: text searches the folder, a `/`
-//! lists the commands, `/go` takes a path and `/sh` a shell command). The body is a Finder window in the app theme (`look`: flora's
+//! (`ui_command_bar`: how the folder stands at rest, a `?` search, a path, a `:` command or a
+//! shell command when typed in). The body is a Finder window in the app theme (`look`: flora's
 //! linen, leaves and Calmet UI's capitals; Office 2010's silver in flat): the content is a leaf
 //! on the page (This PC's drive tiles, Quick access's pinned folders, or a folder in one of
 //! Explorer's eight layouts - Details by default, the icon layouts on azul's IconGrid - grouped
@@ -168,6 +168,12 @@
 //! plain drive's own listing waited for).
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
 
+// `azul_storage::DriveError` and `azcloud_kit::CloudResult` are large (the service's answer sits in them inline), so
+// every function of the app that returns one trips `result_large_err`. Boxing the error is the storage crate's and the
+// kit's change, not something 33 signatures of the app can do alone (the kit carries ~1,000 of these itself, see
+// lints/clippy.toml): the gate lets them pass here and the finding is the storage / kit owner's.
+#![allow(clippy::result_large_err)]
+
 mod actions;
 /// One notice per user action that moves files: what it does, then how it went.
 mod transfer_actions;
@@ -282,8 +288,6 @@ mod periods_tests;
 mod devices_tests;
 #[cfg(test)]
 mod renewals_tests;
-#[cfg(test)]
-mod confirm_tests;
 /// The opening of an Azlin drive over a fake bucket: the gate it comes out as, the notice, the vault, the Lock.
 #[cfg(all(test, feature = "encryption"))]
 mod open_tests;
@@ -293,8 +297,6 @@ mod problems_tests;
 mod restore_tests;
 #[cfg(test)]
 mod l10n_tests;
-#[cfg(test)]
-mod start_words_tests;
 /// Encrypted drives: AutoEncrypted around Azlin drives, the recovery sheet, the unlock.
 #[cfg(feature = "encryption")]
 mod encryption;
@@ -328,8 +330,8 @@ pub mod location_tabs;
 /// The body's looks in flat and flora, by day and at night.
 mod look;
 pub mod model;
-/// The hot row of a list the arrows walk (the git switcher).
-pub mod hot_row;
+/// The command palette (Cmd+K): what it lists for what was typed.
+pub mod palette;
 mod paper;
 mod pay_words;
 #[cfg(test)]
@@ -364,7 +366,7 @@ mod ui_quick;
 mod ui_ribbon;
 /// The location tabs in the window: the keys' commands, the tab overview.
 mod ui_tabs;
-/// Quick Look, over the window on a scrim.
+/// Quick Look and the command palette, over the window on a scrim.
 mod ui_overlays;
 /// The navigation pane: Finder's source list.
 mod sync_lookup;
@@ -382,18 +384,20 @@ mod sync_store;
 mod git_repo;
 #[cfg(test)]
 mod git_repo_tests;
-/// The command bar's shell model: what `/sh` takes, how the shell runs it.
+/// The command bar's model: what a typed line is, how the shell runs it, the history.
 mod command_line;
 #[cfg(test)]
 mod command_line_tests;
 #[cfg(test)]
+mod command_line_search_test;
+#[cfg(test)]
 mod model_sidebar_test;
 #[cfg(test)]
 mod args_form_test;
-/// The commands of the bar: the table the kit lists and what each one runs.
-mod bar_commands;
-/// The bar's host glue: what the kit's bar asks of AzDrive's window.
-mod ui_bar_host;
+/// The command bar's "/" actions: a registry later macros and agent actions join.
+mod micro_actions;
+#[cfg(test)]
+mod micro_actions_tests;
 /// The address row's branch chip and its quick switcher.
 mod ui_git;
 /// The command bar at the foot of the folder view.
@@ -422,8 +426,15 @@ use azul::{
     url::Url,
     widgets::{AlertKind, Dialog, IconGridView, ToastKind},
 };
-use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, keyring::KeyringNamespace, key, scratch::{self, Scratch}, Credentials, Drive, DriveError, LocalDrive};
-use azul_storage_azul::{azul_keyring::azul_namespace, azul_transport::AzulTransport};
+use azul_storage::{
+    azul_keyring::azul_namespace,
+    azul_transport::AzulTransport,
+    config::{self, DriveEntry, DriveLocation, DrivesFile},
+    keyring::KeyringNamespace,
+    key,
+    scratch::{self, Scratch},
+    Credentials, Drive, DriveError, LocalDrive,
+};
 use azul_appkit::l10n::{Phrase, Text};
 use browse::{Entry, History, Place};
 use l10n::drive_error_text;
@@ -1309,15 +1320,15 @@ pub(crate) struct DriveState {
     /// The search view is open: from the first key typed into the search box until Escape on
     /// an empty box (or another place). An empty query shows the recent and saved searches.
     pub search_open: bool,
-    /// The search typed in the bar shows its results as a popover under the bar: the leaf keeps the folder, whole and unfiltered, and
-    /// the search view takes the leaf only when "Show all" asks for it (or a search is opened from the Search tab or a recent search).
-    /// The search itself runs as before; only where its results show differs.
-    pub search_popover: bool,
     /// The search box's own Escape emptied it just now: the window hears the same Escape next,
     /// which then is not the second Escape that closes the search view.
     pub search_cleared_now: bool,
     /// Quick Look shows over the window (Space): the selected item's preview, large.
     pub quick_look: bool,
+    /// Quick Look opens once the open folder is listed (a file the palette found).
+    pub quick_look_when_listed: bool,
+    /// The command palette, while it is open (Cmd+K): what was typed, the hot row.
+    pub palette: Option<ui_overlays::PaletteState>,
     /// The location block's pen is open: its field takes the typed text (`location_text`), and
     /// the folder's rows narrow to the names holding it.
     pub editing_path: bool,
@@ -1558,21 +1569,15 @@ impl DriveState {
     /// type filter (folders, and the files it lets through).
     fn shows_entry(&self, e: &Entry) -> bool {
         (self.settings.show_hidden || !e.is_hidden())
-            // the folder under the results popover is whole: its names are not narrowed by the word typed
-            && (self.search_popover || browse::matches_search(e, &self.search))
+            && browse::matches_search(e, &self.search)
             && (!self.editing_path || browse::matches_search(e, &self.location_text))
             && self.picker.as_ref().is_none_or(|p| p.shows(&e.name, e.is_folder))
-    }
-
-    /// Whether the search view (the results as rows) takes the leaf: a search is open and the bar's popover does not show its results.
-    pub fn search_in_leaf(&self) -> bool {
-        (self.search_open || self.find.is_some()) && !self.search_popover
     }
 
     /// The rows shown: the search's results while a search is open (the walk left the hidden
     /// items out unless they show), else the open folder's rows - hidden items only when asked.
     pub fn visible_entries(&self) -> Vec<&Entry> {
-        if let Some(find) = self.find.as_ref().filter(|_| !self.search_popover) {
+        if let Some(find) = &self.find {
             return find.shown();
         }
         self.entries.iter().filter(|e| self.shows_entry(e)).collect()
@@ -1580,7 +1585,7 @@ impl DriveState {
 
     /// The first row shown ([`Self::visible_entries`] without building them all).
     pub fn first_visible(&self) -> Option<&Entry> {
-        if let Some(find) = self.find.as_ref().filter(|_| !self.search_popover) {
+        if let Some(find) = &self.find {
             return find.shown().into_iter().next();
         }
         self.entries.iter().find(|e| self.shows_entry(e))
@@ -1589,7 +1594,7 @@ impl DriveState {
     /// The layout the folder view draws: the search's results always in Details (a row each,
     /// with its folder and the line it matched on), else the user's.
     pub fn view_layout(&self) -> model::ViewLayout {
-        if self.search_in_leaf() {
+        if self.find.is_some() || self.search_open {
             model::ViewLayout::Details
         } else {
             self.settings.layout
@@ -1599,7 +1604,7 @@ impl DriveState {
     /// The grouping the folder view draws: none for the search's results (they come in the
     /// order they were found: names first), else the user's.
     pub fn view_grouping(&self) -> model::GroupBy {
-        if self.search_in_leaf() {
+        if self.find.is_some() || self.search_open {
             model::GroupBy::None
         } else {
             self.settings.group_by
@@ -2588,7 +2593,6 @@ pub(crate) fn go(
         save_settings(info, app, s);
     }
     s.search_open = false;
-    s.search_popover = false;
     ui_overlays::close_quick_look(s);
     s.recent.retain(|p| *p != place);
     s.recent.insert(0, place.clone());
@@ -3236,12 +3240,16 @@ fn scanned(
     if let Some(y) = s.scroll_when_listed.take() {
         ui_view::scroll_view_to(info, s, y);
     }
-    // Open file location: the result the folder was opened for is selected, in view.
+    // Open file location: the result the folder was opened for is selected, in view (and in
+    // Quick Look, for a file the palette found).
     if let Some(key) = s.select_when_listed.take() {
         if s.entries.iter().any(|e| e.key == key) {
             s.selection.set(vec![key.clone()]);
             s.print_selection();
             ui_view::reveal_item(info, s, &key);
+            if std::mem::take(&mut s.quick_look_when_listed) {
+                ui_overlays::toggle_quick_look(info, app, s);
+            }
         }
     }
     if let Place::Folder { drive, prefix } = &s.place {
@@ -3687,9 +3695,6 @@ pub(crate) extern "C" fn on_job_done(
         Outcome::PlanCancelled { drive_id, result } => {
             renewals::plan_cancelled(s, &drive_id, result);
         }
-        Outcome::PlanAction { drive_id, result } => {
-            renewals::plan_action_seen(&mut info, &handle, s, &drive_id, result);
-        }
         Outcome::ArchiveProven {
             drive_id,
             checkout,
@@ -3951,6 +3956,7 @@ const PREVIEW_HEIGHT_PX: f32 = 168.0;
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for the text that is no DOM text node (titles, tooltips, menus);
     // reading it makes a language switch rebuild the window.
+    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let dark = matches!(info.get_mode(), DarkLightMode::Dark);
     let window = (info.get_window_width(), info.get_window_height());
@@ -4048,12 +4054,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             app.clone(),
             actions::on_resized,
         )
-        // The payer comes back from the bank's page: a plan that waits is asked again.
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::WindowFocusReceived),
-            app.clone(),
-            renewals::on_window_focus,
-        )
         .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
             app.clone(),
@@ -4076,12 +4076,16 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if let Some(strip) = picker::strip(s, &app) {
         body.add_child(strip);
     }
-    // The location tabs' overview and Quick Look over the window, while they are open.
+    // The location tabs' overview, Quick Look and the command palette over the window, while
+    // they are open.
     if let Some(overview) = ui_tabs::overview(s, &app) {
         body.add_child(overview);
     }
     if let Some(quick_look) = ui_overlays::quick_look(s, &app, dark) {
         body.add_child(quick_look);
+    }
+    if let Some(palette) = ui_overlays::palette(s, &app) {
+        body.add_child(palette);
     }
     // The notices at the window's foot, above where the status bar would be.
     if !s.toasts.is_empty() {
@@ -4442,11 +4446,7 @@ pub fn start() {
     let place = args
         .open
         .as_deref()
-        .and_then(|text| {
-            // No window yet: the start thread keeps the words that name This PC and Quick access.
-            let _words = l10n::keep_for_start();
-            browse::parse_path(text, &drive_names)
-        })
+        .and_then(|text| browse::parse_path(text, &drive_names))
         .unwrap_or(place);
     // A picker opens at its request's folder (when `--open` names none), in the drive of this
     // computer that holds it.
@@ -4469,14 +4469,14 @@ pub fn start() {
     // The keyring as the worker threads use it (azul's blocking calls); the locks of its
     // entries are the keyring's, shared by every Azlin app and profile of this user.
     let keyring = azcloud_kit::SharedKeyring::new(
-        Arc::new(azul_storage_azul::azul_keyring::azlin_keyring(
+        Arc::new(azul_storage::azul_keyring::azlin_keyring(
             azul_storage::keyring::Asking::User,
         )),
         KeyringNamespace::azlin_shared(),
     );
     // The same entries and locks, for background work: never a prompt.
     let quiet_keyring = azcloud_kit::SharedKeyring::new(
-        Arc::new(azul_storage_azul::azul_keyring::azlin_keyring(
+        Arc::new(azul_storage::azul_keyring::azlin_keyring(
             azul_storage::keyring::Asking::Never,
         )),
         KeyringNamespace::azlin_shared(),
@@ -4562,9 +4562,10 @@ pub fn start() {
         tab_overview: false,
         tab_overview_highlight: usize::MAX,
         search_open: false,
-        search_popover: false,
         search_cleared_now: false,
         quick_look: false,
+        quick_look_when_listed: false,
+        palette: None,
         editing_path: false,
         location_text: String::new(),
         form: match args.form.unwrap_or_default() {
@@ -4688,10 +4689,10 @@ pub fn start() {
     // The theme and mode: a switch for this run, else the ones saved on the Options' Appearance.
     let mut config = azul_appkit::ui::app_config(&state.kit);
     // The design draws azul's monochrome Material icons in the icon ink under flora as well,
-    // not the colourful Haiku pack of `azul-appkit/haiku-icons`.
+    // not the flora theme's colourful Haiku pack.
     azul_appkit::ui::remove_kit_icons(&mut config);
     // AzDrive's words, appkit's and the kit's error table for the engine's localization.
-    let _words = l10n::register(&mut config);
+    l10n::register(&mut config);
     // The design's typeface, Calmet UI (regular and italic): the app ships it, not libazul.
     // Its stack is `azul_fonts_calmet::STACK`.
     azul_fonts_calmet::register(&mut config);
@@ -4722,12 +4723,4 @@ pub fn start() {
     let _ = azul::sensor::BatteryState::query();
     let app = App::create(RefAny::new(state), config);
     app.run(window);
-}
-
-/// The Android activity loads this library; starting the app on load is how a `cdylib` app begins there (the binary's
-/// `main` is the desktop's and iOS's way in).
-#[cfg(target_os = "android")]
-#[ctor::ctor]
-fn azul_android_init() {
-    start();
 }

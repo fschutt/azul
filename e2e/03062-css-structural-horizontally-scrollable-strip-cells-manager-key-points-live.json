@@ -1,0 +1,158 @@
+{
+  "_source_hash": "b9bc420b12fef6ec",
+  "_source": "[css/structural] mount a horizontally scrollable strip of 40 cells and change its display from block to none via set_node_css_override, assert every manager key still points at a live node afterwards",
+  "name": "display_none_scroll_strip_manager_invariants_b9bc420b",
+  "description": "Mount a horizontally scrollable strip of 40 cells, switch its display from block to none via set_node_css_override, and assert every manager key still points at a live node.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"strip\">",
+        "<div class=\"cell\" id=\"c0\">0</div>",
+        "<div class=\"cell\" id=\"c1\">1</div>",
+        "<div class=\"cell\" id=\"c2\">2</div>",
+        "<div class=\"cell\" id=\"c3\">3</div>",
+        "<div class=\"cell\" id=\"c4\">4</div>",
+        "<div class=\"cell\" id=\"c5\">5</div>",
+        "<div class=\"cell\" id=\"c6\">6</div>",
+        "<div class=\"cell\" id=\"c7\">7</div>",
+        "<div class=\"cell\" id=\"c8\">8</div>",
+        "<div class=\"cell\" id=\"c9\">9</div>",
+        "<div class=\"cell\" id=\"c10\">10</div>",
+        "<div class=\"cell\" id=\"c11\">11</div>",
+        "<div class=\"cell\" id=\"c12\">12</div>",
+        "<div class=\"cell\" id=\"c13\">13</div>",
+        "<div class=\"cell\" id=\"c14\">14</div>",
+        "<div class=\"cell\" id=\"c15\">15</div>",
+        "<div class=\"cell\" id=\"c16\">16</div>",
+        "<div class=\"cell\" id=\"c17\">17</div>",
+        "<div class=\"cell\" id=\"c18\">18</div>",
+        "<div class=\"cell\" id=\"c19\">19</div>",
+        "<div class=\"cell\" id=\"c20\">20</div>",
+        "<div class=\"cell\" id=\"c21\">21</div>",
+        "<div class=\"cell\" id=\"c22\">22</div>",
+        "<div class=\"cell\" id=\"c23\">23</div>",
+        "<div class=\"cell\" id=\"c24\">24</div>",
+        "<div class=\"cell\" id=\"c25\">25</div>",
+        "<div class=\"cell\" id=\"c26\">26</div>",
+        "<div class=\"cell\" id=\"c27\">27</div>",
+        "<div class=\"cell\" id=\"c28\">28</div>",
+        "<div class=\"cell\" id=\"c29\">29</div>",
+        "<div class=\"cell\" id=\"c30\">30</div>",
+        "<div class=\"cell\" id=\"c31\">31</div>",
+        "<div class=\"cell\" id=\"c32\">32</div>",
+        "<div class=\"cell\" id=\"c33\">33</div>",
+        "<div class=\"cell\" id=\"c34\">34</div>",
+        "<div class=\"cell\" id=\"c35\">35</div>",
+        "<div class=\"cell\" id=\"c36\">36</div>",
+        "<div class=\"cell\" id=\"c37\">37</div>",
+        "<div class=\"cell\" id=\"c38\">38</div>",
+        "<div class=\"cell\" id=\"c39\">39</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#strip { display: block; width: 300px; height: 60px; overflow-x: scroll; overflow-y: hidden; white-space: nowrap; background: #ddd; font-family: \"Azul Mock Mono\"; }",
+        "#strip { display: flex; flex-direction: row; }",
+        "#strip { display: block; }",
+        ".cell { display: inline-block; width: 50px; height: 50px; background: blue; flex-shrink: 0; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_node_to",
+      "selector": "#strip",
+      "x": 200,
+      "y": 0
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#strip",
+      "x": 200,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#strip",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_css",
+      "selector": "#strip",
+      "property": "display",
+      "expected": "none"
+    },
+    {
+      "op": "assert_work_bounded",
+      "min_layout_passes": 1
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".cell",
+      "expected": 40
+    }
+  ]
+}

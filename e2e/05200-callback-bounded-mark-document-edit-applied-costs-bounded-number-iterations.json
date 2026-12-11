@@ -36,16 +36,16 @@
       "id": 1
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "mark_document_edit_applied"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "mark_document_edit_applied"
     },
     {
       "op": "assert_work_bounded",

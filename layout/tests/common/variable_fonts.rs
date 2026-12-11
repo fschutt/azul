@@ -10,7 +10,7 @@ use azul_core::{dom::Dom, styled_dom::StyledDom};
 use azul_layout::{
     font::parsed::ParsedFont,
     solver3::getters::{
-        collect_font_stacks_from_styled_dom, resolve_font_chains, resolve_font_chains_with_memory_faces,
+        collect_font_stacks_from_styled_dom, resolve_font_chains, resolve_font_chains_with_registry,
         ResolvedFontChains,
     },
     text3::cache::{FontChainKeyOrRef, FontManager},
@@ -150,9 +150,10 @@ pub fn chain_through(manager: &Manager, family: &str, css: &str) -> FontFallback
     let styled = page(family, "", css, "W");
     let collected =
         collect_font_stacks_from_styled_dom(&styled, &azul_css::system::Platform::current());
-    let resolved = resolve_font_chains_with_memory_faces(
+    let resolved = resolve_font_chains_with_registry(
         &collected,
         &manager.fc_cache,
+        None,
         Some(&[]),
         &manager.memory_families,
         &manager.settings,

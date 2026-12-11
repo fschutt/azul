@@ -33,12 +33,15 @@ pub(crate) fn detect_cpu_features() {
             use core::arch::x86_64::__cpuid;
 
             let mut found = CpuFeatures::default();
-            // `cpuid` exists on every x86_64 CPU; leaf 1 is asked only after leaf 0 said the CPU has one.
-            let mut cpuid = __cpuid(0);
-            if cpuid.eax > 0 {
-                cpuid = __cpuid(1);
-                found.sse = (cpuid.edx & (1_u32 << 25)) != 0;
-                found.avx = (cpuid.ecx & (1_u32 << 28)) != 0;
+            // SAFETY: `cpuid` exists on every x86_64 CPU; leaf 1 is asked only after leaf 0 said
+            // the CPU has one.
+            unsafe {
+                let mut cpuid = __cpuid(0);
+                if cpuid.eax > 0 {
+                    cpuid = __cpuid(1);
+                    found.sse = (cpuid.edx & (1_u32 << 25)) != 0;
+                    found.avx = (cpuid.ecx & (1_u32 << 28)) != 0;
+                }
             }
             found
         });
@@ -1447,10 +1450,14 @@ mod audit_a2_gpu_tests {
 
         // A perspective tilt is inverted too: there and back is where it was.
         let there_and_back = tilt().then(&tilt().try_inverse().expect("a tilt of 60 degrees"));
-        for (row, values) in there_and_back.m.iter().enumerate() {
-            for (column, value) in values.iter().enumerate() {
+        for row in 0..4 {
+            for column in 0..4 {
                 let want = if row == column { 1.0 } else { 0.0 };
-                assert!(close(*value, want, 1e-4), "m[{row}][{column}] = {value}");
+                assert!(
+                    close(there_and_back.m[row][column], want, 1e-4),
+                    "m[{row}][{column}] = {}",
+                    there_and_back.m[row][column]
+                );
             }
         }
     }

@@ -1,0 +1,96 @@
+{
+  "_source_hash": "ff9463abee13de2f",
+  "_source": "[compose/3] in one timeline, change the DPI, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_dpi_then_smooth_scroll_into_view_fixpoint_ff9463ab",
+  "description": "In one timeline change the DPI, start a smooth scroll_into_view towards an off-screen node, let the scroll animation run to a stop, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"list\">",
+        "    <div class=\"row\" id=\"r0\">0</div>",
+        "    <div class=\"row\" id=\"r1\">1</div>",
+        "    <div class=\"row\" id=\"r2\">2</div>",
+        "    <div class=\"row\" id=\"r3\">3</div>",
+        "    <div class=\"row\" id=\"r4\">4</div>",
+        "    <div class=\"row\" id=\"r5\">5</div>",
+        "    <div class=\"row\" id=\"r6\">6</div>",
+        "    <div class=\"row\" id=\"r7\">7</div>",
+        "    <div class=\"row\" id=\"r8\">8</div>",
+        "    <div class=\"row\" id=\"r9\">9</div>",
+        "    <div class=\"row\" id=\"r10\">10</div>",
+        "    <div class=\"row\" id=\"r11\">11</div>",
+        "    <div class=\"row\" id=\"r12\">12</div>",
+        "    <div class=\"row\" id=\"r13\">13</div>",
+        "    <div class=\"row\" id=\"r14\">14</div>",
+        "    <div class=\"row\" id=\"r15\">15</div>",
+        "    <div class=\"row\" id=\"r16\">16</div>",
+        "    <div class=\"row\" id=\"r17\">17</div>",
+        "    <div class=\"row\" id=\"r18\">18</div>",
+        "    <div class=\"row\" id=\"r19\">19</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".row { width: 280px; height: 50px; flex-shrink: 0; background: #88aaff; border-bottom: 2px solid #223366; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#r19",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50,
+      "repeat": 20,
+      "frame_each": true
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "damage_full",
+        "scroll_started",
+        "scroll_animating"
+      ]
+    }
+  ]
+}

@@ -371,7 +371,7 @@ fn the_generated_text_paints() {
         },
     )
     .expect("renders");
-    let inked = r.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 128).count();
+    let inked = r.rgba.chunks_exact(4).filter(|p| p[3] > 128).count();
     assert!(
         inked > 40,
         "the div is empty, so every inked pixel is the generated text: got {inked}"

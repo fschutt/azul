@@ -20,7 +20,7 @@
 //! width is what the app sizes its stream by) - beside an `<aside>` column
 //! of the side panel (participants or chat, `shell-side-panel`) over the
 //! devices panel (`shell-devices`), with the CONTROLS bar as the footer
-//! (`shell-controls`, a labelled group: the app's own buttons, each a tab stop).
+//! (`shell-controls`, a `Toolbar`).
 //!
 //! Key types: [`CallShell`].
 
@@ -35,8 +35,8 @@ use azul_css::{
     props::{
         basic::pixel::PixelValue,
         layout::{
-            LayoutAlignContent, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
-            LayoutFlexShrink, LayoutMinHeight, LayoutMinWidth, LayoutOverflow, LayoutWidth,
+            LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutFlexShrink, LayoutMinHeight,
+            LayoutMinWidth, LayoutOverflow, LayoutWidth,
         },
         property::CssProperty,
         basic::length::FloatValue,
@@ -306,23 +306,13 @@ fn gallery(tiles: Vec<Dom>, look: &ShellLook) -> Dom {
     let columns = gallery_columns(tiles.len());
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     let share = (100.0 / columns as f32).floor() as isize;
-    // A cell's share of the row includes its padding (border-box). With the default content-box a
-    // cell of 50% and 4 px of padding is wider than half the row. Two of them do not fit one line,
-    // and the gallery wraps to one column for two, three and four people.
     let cells: Vec<Dom> = tiles
         .into_iter()
-        .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_percent(share)), true, look))
+        .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_percent(share)), look))
         .collect();
-    // The rows keep their tile's height and the block sits in the middle. With the default
-    // `align-content: stretch` every row takes an equal share of the grid's height. A 16:9 tile
-    // then stands at the top of a tall empty cell, and the rows are far apart on a phone.
-    let mut grid: Vec<CssPropertyWithConditions> = WRAP_ROW_BASE.to_vec();
-    grid.push(CssPropertyWithConditions::simple(CssProperty::const_align_content(
-        LayoutAlignContent::Center,
-    )));
     Dom::create_div()
         .with_class(AzString::from_const_str(GRID_CLASS))
-        .with_css_props(part(&grid, &look.tiles_grid))
+        .with_css_props(part(WRAP_ROW_BASE, &look.tiles_grid))
         .with_children(DomVec::from_vec(cells))
 }
 
@@ -341,7 +331,7 @@ fn speaker_layout(stage: Dom, tiles: Vec<Dom>, look: &ShellLook) -> Dom {
     if !tiles.is_empty() {
         let cells: Vec<Dom> = tiles
             .into_iter()
-            .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_px(FILMSTRIP_CELL_PX)), false, look))
+            .map(|t| tile_cell(t, LayoutWidth::Px(PixelValue::const_px(FILMSTRIP_CELL_PX)), look))
             .collect();
         column = column.with_child(
             Dom::create_div()
@@ -353,16 +343,10 @@ fn speaker_layout(stage: Dom, tiles: Vec<Dom>, look: &ShellLook) -> Dom {
     column
 }
 
-/// One tile's cell, `width` wide. With `border_box` the width counts the cell's padding (a share of
-/// the row). Without it the width is the tile's own (a filmstrip cell's 16:9 stream).
-fn tile_cell(tile: Dom, width: LayoutWidth, border_box: bool, look: &ShellLook) -> Dom {
+/// One tile's cell, `width` wide.
+fn tile_cell(tile: Dom, width: LayoutWidth, look: &ShellLook) -> Dom {
     let mut base: Vec<CssPropertyWithConditions> = CELL_BASE.to_vec();
     base.push(CssPropertyWithConditions::simple(CssProperty::const_width(width)));
-    if border_box {
-        base.push(CssPropertyWithConditions::simple(CssProperty::const_box_sizing(
-            LayoutBoxSizing::BorderBox,
-        )));
-    }
     Dom::create_div()
         .with_class(AzString::from_const_str(TILE_CLASS))
         .with_css_props(part(&base, &look.tile_cell))
@@ -394,11 +378,7 @@ fn office_shell_in(shell: CallShell, look: &ShellLook) -> OfficeShell {
             Dom::create_div()
                 .with_ids_and_classes(id_and_class(&AzString::from_const_str(CONTROLS_ID), CONTROLS_CLASS))
                 .with_css_props(part(CHROME_ROW_BASE, &look.toolbar_row))
-                // A labelled group, not a Toolbar. A toolbar is one tab stop, and the arrow keys move
-                // between its items. A shell cannot give the app's own buttons that: each keeps its own
-                // tab stop. Claiming the role made the a11y check of the Tab order fail for every call
-                // ("a Toolbar with 6 Tab stops inside it").
-                .with_accessibility_info(AccessibilityInfo::named("Call controls", AccessibilityRole::Grouping))
+                .with_accessibility_info(AccessibilityInfo::named("Call controls", AccessibilityRole::Toolbar))
                 .with_child(controls),
         ),
         theme,
@@ -495,11 +475,9 @@ mod call_shell_tests {
         );
         assert_eq!(tc::find_all(&dom, TILE_CLASS).len(), 3);
         let controls = tc::find(&dom, CONTROLS_CLASS).expect("controls");
-        // A labelled group: the buttons in it are the app's, each a tab stop. A Toolbar would be one
-        // stop with arrow keys between its items.
         assert_eq!(
-            controls.root.get_accessibility_info().map(|i| (i.role, i.accessibility_name.as_ref().map(|n| n.as_str().to_string()))),
-            Some((AccessibilityRole::Grouping, Some(String::from("Call controls"))))
+            controls.root.get_accessibility_info().map(|i| i.role),
+            Some(AccessibilityRole::Toolbar)
         );
         // Three tiles: two columns, so every cell takes half the row.
         let cell = tc::find(&dom, TILE_CLASS).expect("a cell");
@@ -513,50 +491,6 @@ mod call_shell_tests {
                 assert!((pv.number.get() - 50.0).abs() < 0.01, "{pv:?}");
             }
             other => panic!("{other:?}"),
-        }
-    }
-
-    /// The gallery's cells are a share of the row including their padding (border-box). With the
-    /// default content-box a cell of 50% and 4 px of padding on each side is wider than half the
-    /// row. Two of them do not fit one line, and the gallery of two, three or four people wrapped
-    /// to a single column. The filmstrip's cells keep the tile's own width (content-box).
-    #[test]
-    fn a_gallery_cell_counts_its_padding_in_its_share_of_the_row() {
-        let sizing = |dom: &Dom, class: &str| {
-            let cell = tc::find(dom, class).expect("a cell");
-            tc::resolve(cell, azul_css::props::property::CssPropertyType::BoxSizing, false, None)
-        };
-        for theme in [UiTheme::Flat, UiTheme::Flora] {
-            let gallery = full(3).with_theme(theme).dom();
-            assert!(
-                matches!(sizing(&gallery, TILE_CLASS), Some(CssProperty::BoxSizing(ref b)) if b.get_property() == Some(&LayoutBoxSizing::BorderBox)),
-                "{theme:?}: {:?}",
-                sizing(&gallery, TILE_CLASS)
-            );
-            let staged = full(3).with_stage(slot()).with_theme(theme).dom();
-            let strip = tc::find(&staged, FILMSTRIP_CLASS).expect("the filmstrip");
-            let cell = tc::find(strip, TILE_CLASS).expect("a filmstrip cell");
-            let own = tc::resolve(cell, azul_css::props::property::CssPropertyType::BoxSizing, false, None);
-            assert!(
-                !matches!(own, Some(CssProperty::BoxSizing(ref b)) if b.get_property() == Some(&LayoutBoxSizing::BorderBox)),
-                "{theme:?}: the filmstrip keeps the tile's own width: {own:?}"
-            );
-        }
-    }
-
-    /// The gallery's rows keep their tile's height and sit in the middle of the grid. The default
-    /// `align-content: stretch` gave each row an equal share of a tall grid, with the tile at the top
-    /// of its share and the rows far apart.
-    #[test]
-    fn the_gallery_rows_are_centered_and_not_stretched() {
-        for theme in [UiTheme::Flat, UiTheme::Flora] {
-            let gallery = full(5).with_theme(theme).dom();
-            let grid = tc::find(&gallery, GRID_CLASS).expect("the grid");
-            let align = tc::resolve(grid, azul_css::props::property::CssPropertyType::AlignContent, false, None);
-            assert!(
-                matches!(align, Some(CssProperty::AlignContent(ref a)) if a.get_property() == Some(&LayoutAlignContent::Center)),
-                "{theme:?}: {align:?}"
-            );
         }
     }
 

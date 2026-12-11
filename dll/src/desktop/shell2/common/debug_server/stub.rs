@@ -52,13 +52,6 @@ pub fn is_debug_enabled() -> bool {
     false
 }
 
-/// No debug server runs in the lean build: no address (`RemoteControlConfig::running_address`).
-#[inline(always)]
-#[must_use]
-pub fn debug_server_address() -> azul_css::OptionString {
-    azul_css::OptionString::None
-}
-
 /// Always `false` in the lean build: no scripted run can own the animation
 /// clock when the E2E engine is compiled out.
 #[inline(always)]

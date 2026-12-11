@@ -11,9 +11,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_seams::{ChainSeq, GroupId, MemberId, Stamp};
+use azlin_seams::{ChainSeq, GroupId, MemberId};
 
-use crate::ops::{GroupKind, GroupRole, GroupState};
 use crate::state::MAX_GROUP_DEPTH;
 
 /// One group, as the team log defines it: the columns of `reg_group` that the log writes (the
@@ -49,60 +48,6 @@ pub struct Groups {
     groups: BTreeMap<GroupId, Group>,
     members: BTreeMap<GroupId, BTreeSet<MemberId>>,
     memberships: BTreeMap<MemberId, BTreeSet<GroupId>>,
-    facts: BTreeMap<GroupId, GroupFacts>,
-    roles: BTreeMap<(GroupId, MemberId), MemberFacts>,
-}
-
-/// What the log knows of a group besides its row: the kind, the state and the end of a project. A
-/// group that no `group_kind` or `group_state` entry touched has the default: a department, active, no
-/// end.
-///
-/// Implements planning/architecture.md section 5.3 (`reg_group`: `kind`, `state`, `ends_at`) and
-/// section 5.9 (`group_kind`, `group_state`).
-///
-/// Caller: `Groups::facts_of`, `RegistryDelta::GroupFacts`, `admit.rs`, `apply.rs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GroupFacts {
-    /// What the group is for.
-    pub kind: GroupKind,
-    /// Whether it takes members.
-    pub state: GroupState,
-    /// The leader's stamp from which a project is over; `None`: no end.
-    pub ends: Option<Stamp>,
-}
-
-impl Default for GroupFacts {
-    fn default() -> Self {
-        GroupFacts {
-            kind: GroupKind::Department,
-            state: GroupState::Active,
-            ends: None,
-        }
-    }
-}
-
-/// What the log knows of one membership besides the pair: the role in the group and the end of the
-/// membership. A membership that no `group_role` entry touched is a plain member with no end.
-///
-/// Implements planning/architecture.md section 5.3 (`reg_group_member`: `role`, `expires_at`) and
-/// section 5.9 (`group_role`).
-///
-/// Caller: `Groups::member_facts`, `RegistryDelta::GroupRole`, `admit.rs`, `apply.rs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemberFacts {
-    /// The role in the group.
-    pub role: GroupRole,
-    /// The leader's stamp from which the membership is over; `None`: no end.
-    pub ends: Option<Stamp>,
-}
-
-impl Default for MemberFacts {
-    fn default() -> Self {
-        MemberFacts {
-            role: GroupRole::Member,
-            ends: None,
-        }
-    }
 }
 
 impl Groups {
@@ -271,116 +216,6 @@ impl Groups {
         deepest.checked_sub(base)
     }
 
-    /// The kind, state and end of a group: the default for a group no entry has touched.
-    pub fn facts_of(&self, group: &GroupId) -> GroupFacts {
-        match self.facts.get(group) {
-            Some(facts) => *facts,
-            None => GroupFacts::default(),
-        }
-    }
-
-    /// The kind of a group (a department when no `group_kind` entry named it).
-    pub fn kind_of(&self, group: &GroupId) -> GroupKind {
-        self.facts_of(group).kind
-    }
-
-    /// The groups whose facts differ from the default, in order, for the hash and the registry.
-    pub fn facts_iter(&self) -> impl Iterator<Item = (&GroupId, &GroupFacts)> {
-        self.facts.iter()
-    }
-
-    /// The role and the end of a membership: the default for one no `group_role` entry has touched.
-    pub fn member_facts(&self, group: &GroupId, member: &MemberId) -> MemberFacts {
-        match self.roles.get(&(*group, *member)) {
-            Some(facts) => *facts,
-            None => MemberFacts::default(),
-        }
-    }
-
-    /// The memberships whose facts differ from the default, in order, for the hash and the registry.
-    pub fn member_facts_iter(&self) -> impl Iterator<Item = (&(GroupId, MemberId), &MemberFacts)> {
-        self.roles.iter()
-    }
-
-    /// Whether any group or membership has facts that differ from the default.
-    pub fn has_facts(&self) -> bool {
-        !self.facts.is_empty() || !self.roles.is_empty()
-    }
-
-    /// The role of a member in a group at the leader's stamp `now`: `None` when the member is not a
-    /// direct member of the group or its membership is over.
-    pub fn role_in(&self, group: &GroupId, member: &MemberId, now: Stamp) -> Option<GroupRole> {
-        if !self.members.get(group)?.contains(member) {
-            return None;
-        }
-        let facts = self.member_facts(group, member);
-        match facts.ends {
-            Some(ends) if ends <= now => None,
-            _ => Some(facts.role),
-        }
-    }
-
-    /// The highest role the member holds in the group or in a group above it at `now` (a role acts on
-    /// the group and every group below). `None` when the member holds none of them. A damaged tree
-    /// (a chain longer than `MAX_GROUP_DEPTH`) gives `None`.
-    pub fn best_role_on_path(
-        &self,
-        group: &GroupId,
-        member: &MemberId,
-        now: Stamp,
-    ) -> Option<GroupRole> {
-        let mut current = *group;
-        let mut best: Option<GroupRole> = None;
-        for _ in 0..=MAX_GROUP_DEPTH {
-            let found = self.groups.get(&current)?;
-            if let Some(role) = self.role_in(&current, member, now) {
-                best = Some(best.map_or(role, |held| held.max(role)));
-            }
-            match found.parent {
-                Some(parent) => current = parent,
-                None => return best,
-            }
-        }
-        None
-    }
-
-    /// Whether the member administers any group (is an admin or an owner of one) at `now`.
-    pub fn administers_any(&self, member: &MemberId, now: Stamp) -> bool {
-        match self.memberships.get(member) {
-            Some(groups) => groups.iter().any(|group| {
-                self.role_in(group, member, now)
-                    .is_some_and(GroupRole::administers)
-            }),
-            None => false,
-        }
-    }
-
-    /// Whether the member belongs, directly or through nesting, to a group of the subtree of a group
-    /// that the other member administers at `now`.
-    pub fn member_in_administered_subtree(
-        &self,
-        admin: &MemberId,
-        member: &MemberId,
-        now: Stamp,
-    ) -> bool {
-        let Some(admin_groups) = self.memberships.get(admin) else {
-            return false;
-        };
-        admin_groups.iter().any(|root| {
-            self.role_in(root, admin, now)
-                .is_some_and(GroupRole::administers)
-                && self.member_in_subtree(member, root)
-        })
-    }
-
-    /// The groups directly under a group, in order.
-    pub fn children_of<'a>(&'a self, group: &'a GroupId) -> impl Iterator<Item = &'a GroupId> + 'a {
-        self.groups
-            .values()
-            .filter(move |found| found.parent.as_ref() == Some(group))
-            .map(|found| &found.id)
-    }
-
     /// A group, to change it in a test.
     #[cfg(test)]
     pub(crate) fn get_mut(&mut self, group: &GroupId) -> Option<&mut Group> {
@@ -414,68 +249,6 @@ impl Groups {
         }
     }
 
-    /// Sets the facts of a group. A group whose facts are the default has none stored, so a state
-    /// that was never touched hashes as it did before the group ops existed. `false` (and no change)
-    /// for an unknown group.
-    pub(crate) fn set_facts(
-        &mut self,
-        group: &GroupId,
-        facts: GroupFacts,
-        log_seq: ChainSeq,
-    ) -> bool {
-        let Some(found) = self.groups.get_mut(group) else {
-            return false;
-        };
-        found.log_seq = log_seq;
-        if facts == GroupFacts::default() {
-            self.facts.remove(group);
-        } else {
-            self.facts.insert(*group, facts);
-        }
-        true
-    }
-
-    /// Sets the name of a group and the position of the entry; `false` (and no change) for an unknown
-    /// group.
-    pub(crate) fn set_name(
-        &mut self,
-        group: &GroupId,
-        name_sealed: Option<Vec<u8>>,
-        log_seq: ChainSeq,
-    ) -> bool {
-        match self.groups.get_mut(group) {
-            Some(found) => {
-                found.name_sealed = name_sealed;
-                found.log_seq = log_seq;
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Sets the role and the end of a membership; `false` (and no change) when the member is not in
-    /// the group. A plain membership has none stored.
-    pub(crate) fn set_member_facts(
-        &mut self,
-        group: &GroupId,
-        member: &MemberId,
-        facts: MemberFacts,
-    ) -> bool {
-        let there = self
-            .members
-            .get(group)
-            .is_some_and(|set| set.contains(member));
-        if !there {
-            return false;
-        }
-        if facts == MemberFacts::default() {
-            self.roles.remove(&(*group, *member));
-        } else {
-            self.roles.insert((*group, *member), facts);
-        }
-        true
-    }
-
     /// Puts a member into a group; `false` (and no change) for an unknown group.
     pub(crate) fn add_member(&mut self, group: &GroupId, member: MemberId) -> bool {
         match self.members.get_mut(group) {
@@ -493,7 +266,6 @@ impl Groups {
         match self.members.get_mut(group) {
             Some(members) => {
                 members.remove(member);
-                self.roles.remove(&(*group, *member));
                 let now_empty = match self.memberships.get_mut(member) {
                     Some(groups) => {
                         groups.remove(group);
@@ -520,7 +292,6 @@ impl Groups {
             if let Some(members) = self.members.get_mut(group) {
                 members.remove(member);
             }
-            self.roles.remove(&(*group, *member));
         }
         groups
     }

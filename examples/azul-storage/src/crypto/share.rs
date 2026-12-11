@@ -4,23 +4,13 @@
 //! with a key derived from the share key. Whoever holds the share key (the link's fragment)
 //! reads these files and nothing else; the bucket holds the manifest as ciphertext.
 //!
-//! A manifest is written with the AZX header first. The ones written before it (magic `AZS1`)
-//! stay readable and are never written again.
-//!
 //! ```text
-//!   bytes  0  24  AZX header: kind File, format version 1, suite 3, key id = the share's id
-//!         24  24  nonce (random)
-//!         48   *  XChaCha20-Poly1305(the manifest's JSON), then its 16-byte tag
-//!   key = BLAKE3 derive_key(SHARE_MANIFEST_CONTEXT, share key)
-//!   aad = the 24 header bytes || "AZS1 manifest v1" || the share's id (16 bytes)
-//!
-//!   the legacy form (read only):
 //!   bytes  0   4  magic "AZS1"
 //!          4   1  version 1
 //!          5  24  nonce (random)
 //!         29   *  XChaCha20-Poly1305(the manifest's JSON), then its 16-byte tag
-//!   aad = "AZS1" || version || the share's id
-//!
+//!   key = BLAKE3 derive_key(SHARE_MANIFEST_CONTEXT, share key)
+//!   aad = "AZS1" || version || the share's id (the share key's id, 16 bytes)
 //!   JSON {"v":1,"created":<secs>,"expires":<secs>|null,"title":<text>|null,
 //!         "entries":[{"name":"<relative path>","object":"<32 hex>","stored_size":<n>,
 //!                     "size":<n>,"blake3":"<64 hex>","wrapped_key":"<176 hex>",
@@ -32,11 +22,9 @@
 //! ([`manifest_key`]). The share key travels in a link's fragment as 64 hex digits
 //! ([`share_key_text`]): browsers never send the fragment to a server.
 
-use azul_crypto::{
-    aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
-    header::{Header as AzxHeader, Kind as AzxKind, HEADER_BYTES as AZX_LEN},
-    registry::SUITE_STRONG_1024,
-    KeyId as AzxKeyId,
+use chacha20poly1305::{
+    aead::{Aead, Payload},
+    Key, KeyInit, XChaCha20Poly1305, XNonce,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -50,15 +38,8 @@ use super::{
 pub const SHARES_PREFIX: &str = ".azlin/shares/";
 pub const MAGIC: &[u8; 4] = b"AZS1";
 pub const VERSION: u8 = 1;
-/// Bytes before the sealed JSON of a legacy manifest.
+/// Bytes before the sealed JSON.
 pub const HEADER_LEN: usize = 4 + 1 + NONCE_LEN;
-/// Bytes before the sealed JSON of a manifest with the AZX header.
-pub const AXZ_HEADER_LEN: usize = AZX_LEN + NONCE_LEN;
-/// The format version in the AZX header.
-pub const AXZ_VERSION: u8 = 1;
-/// Between the header bytes and the share's id in the associated data of a manifest with the
-/// AZX header.
-const AXZ_AAD_LABEL: &[u8] = b"AZS1 manifest v1";
 /// BLAKE3 `derive_key` context of the key that seals a share's manifest.
 pub const SHARE_MANIFEST_CONTEXT: &str = "Azlin 2026-10-10 share key: manifest sealing";
 /// The largest manifest opened (a share of some ten thousand files).
@@ -154,47 +135,9 @@ fn manifest_aad(share: &KeyId) -> Vec<u8> {
     aad
 }
 
-/// The AZX header of a manifest of the share `share`.
-fn axz_header(share: &KeyId) -> [u8; AZX_LEN] {
-    AzxHeader::new(AzxKind::File, AXZ_VERSION, SUITE_STRONG_1024, AzxKeyId(share.0)).to_bytes()
-}
-
-/// The associated data of a manifest with the AZX header: the header, so no byte of it can
-/// change unseen, a label, and the share's id.
-fn axz_aad(header: &[u8], share: &KeyId) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(header.len() + AXZ_AAD_LABEL.len() + share.0.len());
-    aad.extend_from_slice(header);
-    aad.extend_from_slice(AXZ_AAD_LABEL);
-    aad.extend_from_slice(&share.0);
-    aad
-}
-
 impl ShareManifest {
-    /// The bytes of the manifest, sealed for `key`'s share: the AZX header, the nonce, the
-    /// sealed JSON.
+    /// The AZS1 bytes of the manifest, sealed for `key`'s share.
     pub fn seal(&self, key: &ShareKey) -> Result<Vec<u8>, CryptoError> {
-        let plain = self.json_bytes();
-        let mut nonce = [0u8; NONCE_LEN];
-        random_bytes(&mut nonce)?;
-        let sealing = key.derive(SHARE_MANIFEST_CONTEXT);
-        let header = axz_header(&key.id());
-        let sealed = aead_seal_with_nonce(
-            AeadAlg::XChaCha20Poly1305,
-            &sealing[..],
-            &nonce,
-            &axz_aad(&header, &key.id()),
-            &plain,
-        )
-        .map_err(|_| damaged("the cipher refused to seal the manifest"))?;
-        let mut out = Vec::with_capacity(AXZ_HEADER_LEN + sealed.len());
-        out.extend_from_slice(&header);
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&sealed);
-        Ok(out)
-    }
-
-    /// The JSON of the manifest, wiped when dropped.
-    fn json_bytes(&self) -> Zeroizing<Vec<u8>> {
         let json = ManifestJson {
             v: 1,
             created: self.created,
@@ -214,25 +157,19 @@ impl ShareManifest {
                 })
                 .collect(),
         };
-        Zeroizing::new(serde_json::to_vec(&json).unwrap_or_default())
-    }
-
-    /// The legacy bytes (magic `AZS1`): what the manifests written before the AZX header are.
-    /// Only the tests write them, to show that they stay readable.
-    #[cfg(test)]
-    pub(crate) fn seal_legacy(&self, key: &ShareKey) -> Result<Vec<u8>, CryptoError> {
-        let plain = self.json_bytes();
+        let plain = Zeroizing::new(serde_json::to_vec(&json).unwrap_or_default());
         let mut nonce = [0u8; NONCE_LEN];
         random_bytes(&mut nonce)?;
         let sealing = key.derive(SHARE_MANIFEST_CONTEXT);
-        let sealed = aead_seal_with_nonce(
-            AeadAlg::XChaCha20Poly1305,
-            &sealing[..],
-            &nonce,
-            &manifest_aad(&key.id()),
-            &plain,
-        )
-        .map_err(|_| damaged("the cipher refused to seal the manifest"))?;
+        let sealed = XChaCha20Poly1305::new(Key::from_slice(&sealing[..]))
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &plain,
+                    aad: &manifest_aad(&key.id()),
+                },
+            )
+            .map_err(|_| damaged("the cipher refused to seal the manifest"))?;
         let mut out = Vec::with_capacity(HEADER_LEN + sealed.len());
         out.extend_from_slice(MAGIC);
         out.push(VERSION);
@@ -241,19 +178,32 @@ impl ShareManifest {
         Ok(out)
     }
 
-    /// The manifest of `bytes` (with the AZX header, or the legacy AZS1 form), opened with the
-    /// share key. `WrongKey` for another share's key, `Damaged` for changed bytes,
-    /// `Unsupported` for another version or suite.
+    /// The manifest of AZS1 `bytes`, opened with the share key. `WrongKey` for another share's
+    /// key, `Damaged` for changed bytes, `Unsupported` for another version.
     pub fn open(bytes: &[u8], key: &ShareKey) -> Result<ShareManifest, CryptoError> {
+        if bytes.len() < HEADER_LEN + TAG_LEN || &bytes[..4] != MAGIC {
+            return Err(damaged("not a share manifest"));
+        }
+        if bytes[4] != VERSION {
+            return Err(CryptoError::Unsupported(format!(
+                "share manifest version {}",
+                bytes[4]
+            )));
+        }
         if bytes.len() > MAX_MANIFEST_LEN {
             return Err(damaged("a share manifest larger than any share"));
         }
         let sealing = key.derive(SHARE_MANIFEST_CONTEXT);
-        let plain = if bytes.starts_with(&azul_crypto::header::MAGIC) {
-            ShareManifest::open_axz(bytes, &key.id(), &sealing)?
-        } else {
-            ShareManifest::open_legacy(bytes, &key.id(), &sealing)?
-        };
+        let plain = XChaCha20Poly1305::new(Key::from_slice(&sealing[..]))
+            .decrypt(
+                XNonce::from_slice(&bytes[5..HEADER_LEN]),
+                Payload {
+                    msg: &bytes[HEADER_LEN..],
+                    aad: &manifest_aad(&key.id()),
+                },
+            )
+            .map(Zeroizing::new)
+            .map_err(|_| CryptoError::WrongKey)?;
         let json: ManifestJson =
             serde_json::from_slice(&plain).map_err(|_| damaged("a share manifest's contents"))?;
         if json.v != 1 {
@@ -288,63 +238,4 @@ impl ShareManifest {
             entries,
         })
     }
-
-    /// The JSON of a manifest with the AZX header. The header is checked first (kind, suite,
-    /// format version), then the share it names, then the seal.
-    fn open_axz(
-        bytes: &[u8],
-        share: &KeyId,
-        sealing: &[u8; KEY_LEN],
-    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-        if bytes.len() < AXZ_HEADER_LEN + TAG_LEN {
-            return Err(damaged("not a share manifest"));
-        }
-        let (header, rest) = bytes.split_at(AZX_LEN);
-        let parsed = AzxHeader::from_bytes(header)
-            .map_err(|e| damaged(format!("the header of a share manifest: {e}")))?;
-        parsed
-            .accepted(AzxKind::File, AXZ_VERSION, &[SUITE_STRONG_1024])
-            .map_err(|e| CryptoError::Unsupported(format!("share manifest: {e}")))?;
-        if parsed.key_id.0 != share.0 {
-            return Err(CryptoError::WrongKey);
-        }
-        let (nonce, sealed) = rest.split_at(NONCE_LEN);
-        aead_open_with_nonce(
-            AeadAlg::XChaCha20Poly1305,
-            sealing,
-            nonce,
-            &axz_aad(header, share),
-            sealed,
-        )
-        .map_err(|_| CryptoError::WrongKey)
-    }
-
-    /// The JSON of a legacy manifest (magic `AZS1`).
-    fn open_legacy(
-        bytes: &[u8],
-        share: &KeyId,
-        sealing: &[u8; KEY_LEN],
-    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-        if bytes.len() < HEADER_LEN + TAG_LEN || &bytes[..4] != MAGIC {
-            return Err(damaged("not a share manifest"));
-        }
-        if bytes[4] != VERSION {
-            return Err(CryptoError::Unsupported(format!(
-                "share manifest version {}",
-                bytes[4]
-            )));
-        }
-        aead_open_with_nonce(
-            AeadAlg::XChaCha20Poly1305,
-            sealing,
-            &bytes[5..HEADER_LEN],
-            &manifest_aad(share),
-            &bytes[HEADER_LEN..],
-        )
-        .map_err(|_| CryptoError::WrongKey)
-    }
 }
-
-#[cfg(test)]
-#[path = "share_axz_test.rs"]
-mod share_axz_test;

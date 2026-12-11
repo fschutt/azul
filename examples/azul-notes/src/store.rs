@@ -6,10 +6,7 @@
 //! thread's write-back. Nothing here knows azul; the tests run the jobs on
 //! a `LocalDrive` in a temporary folder.
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
 use azul_storage::{Drive, DriveError, ObjectInfo};
 
@@ -59,9 +56,6 @@ pub enum Job {
     },
     /// Writes one small text object (a notebook marker, the settings).
     PutText { key: String, text: String },
-    /// Moves every object under each `(from prefix, to prefix)` to the same place under the other
-    /// (a notebook renamed, or a notebook sent to the Trash): the pages, their images, the markers.
-    MoveTrees { moves: Vec<(String, String)> },
     /// The versions of a note, newest first.
     History { id: String },
     /// One version's text.
@@ -107,10 +101,6 @@ pub enum Outcome {
         id: String,
         result: Result<(), String>,
     },
-    /// What a [`Job::MoveTrees`] did: how many objects moved, or why not.
-    Moved {
-        result: Result<usize, String>,
-    },
     Done {
         what: String,
         result: Result<(), String>,
@@ -141,103 +131,7 @@ pub enum Outcome {
 /// Every object under `prefix`, all pages.
 pub use azul_storage::ops::list_all;
 
-/// The most bytes one note file may hold. A page is kilobytes and a long one a few megabytes; a
-/// bigger file is left unread and named, never read into memory.
-pub const MAX_NOTE_BYTES: u64 = 8 * 1024 * 1024;
-
-/// The most notes one load reads. The rest stays on the drive, untouched, and the diagnostic says
-/// how many were left out.
-pub const MAX_NOTES: usize = 20_000;
-
-/// The most problems a load names one by one; the others are counted in one more line.
-const MAX_PROBLEMS: usize = 3;
-
-/// `problems` as at most [`MAX_PROBLEMS`] lines and a count of the rest, so that a drive full of
-/// unreadable files cannot fill the status line.
-#[must_use]
-pub fn summarize_problems(mut problems: Vec<String>) -> Vec<String> {
-    if problems.len() > MAX_PROBLEMS {
-        let more = problems.len() - MAX_PROBLEMS;
-        problems.truncate(MAX_PROBLEMS);
-        problems.push(format!("and {more} more problems"));
-    }
-    problems
-}
-
-/// The notes a load reads, at most [`MAX_NOTES`], and the diagnostic when some were left out.
-fn capped(mut notes: Vec<&ObjectInfo>) -> (Vec<&ObjectInfo>, Option<String>) {
-    if notes.len() <= MAX_NOTES {
-        return (notes, None);
-    }
-    let left = notes.len() - MAX_NOTES;
-    notes.truncate(MAX_NOTES);
-    (notes, Some(format!("{left} notes past the first {MAX_NOTES} were not loaded")))
-}
-
-/// The moves a rename of the notebook `from` to `to` makes: its folder, and its twin in the Trash, so
-/// that a page that comes back from the Trash finds its notebook under the new name.
-#[must_use]
-pub fn rename_moves(from: &str, to: &str) -> Vec<(String, String)> {
-    let root = model::NOTES_ROOT;
-    let trash = model::TRASH;
-    vec![
-        (format!("{root}{from}/"), format!("{root}{to}/")),
-        (format!("{root}{trash}/{from}/"), format!("{root}{trash}/{to}/")),
-    ]
-}
-
-/// The move that sends the notebook `path` to its place in the Trash (`.trash/<path>`).
-#[must_use]
-pub fn trash_moves(path: &str) -> Vec<(String, String)> {
-    let root = model::NOTES_ROOT;
-    vec![(format!("{root}{path}/"), format!("{root}{}/{path}/", model::TRASH))]
-}
-
-/// Copies every object under each `from` prefix to the same place under its `to` prefix, then deletes
-/// the originals. A copy that fails undoes the copies made so far, so that no page is in two places.
-/// Returns how many objects moved.
-fn move_trees(drive: &dyn Drive, moves: &[(String, String)]) -> Result<usize, String> {
-    let mut made: Vec<String> = Vec::new();
-    let mut originals: Vec<String> = Vec::new();
-    for (from, to) in moves {
-        let objects = list_all(drive, from).map_err(|e| e.to_string())?;
-        for info in objects {
-            // a folder marker of a bucket is no object to copy; the folders follow their objects
-            let Some(rest) = info.key.strip_prefix(from.as_str()).filter(|_| !info.key.ends_with('/')) else {
-                continue;
-            };
-            let key = format!("{to}{rest}");
-            if let Err(e) = drive.copy(&info.key, &key) {
-                for done in &made {
-                    let _ = drive.delete(done);
-                }
-                return Err(format!("{}: {e}", info.name()));
-            }
-            made.push(key);
-            originals.push(info.key);
-        }
-    }
-    let mut first_error = None;
-    for key in &originals {
-        if let Err(e) = drive.delete(key) {
-            first_error.get_or_insert_with(|| format!("{key}: {e}"));
-        }
-    }
-    match first_error {
-        Some(e) => Err(e),
-        None => Ok(made.len()),
-    }
-}
-
 fn read_text(drive: &dyn Drive, info: &ObjectInfo) -> Result<FileText, String> {
-    if info.size > MAX_NOTE_BYTES {
-        return Err(format!(
-            "{}: {} MiB is too large, left unread (the limit is {} MiB)",
-            info.name(),
-            info.size / (1024 * 1024),
-            MAX_NOTE_BYTES / (1024 * 1024)
-        ));
-    }
     drive
         .get(&info.key)
         .map(|bytes| FileText {
@@ -287,7 +181,6 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         Job::Load => match list_all(drive, model::NOTES_ROOT) {
             Ok(objects) => {
                 let (notes, markers) = classify(&objects);
-                let (notes, left_out) = capped(notes);
                 let mut files = Vec::new();
                 let mut errors = Vec::new();
                 for info in notes {
@@ -296,11 +189,10 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                         Err(e) => errors.push(e),
                     }
                 }
-                errors.extend(left_out);
                 Outcome::Loaded {
                     files,
                     markers,
-                    errors: summarize_problems(errors),
+                    errors,
                 }
             }
             Err(e) => Outcome::Loaded {
@@ -312,13 +204,13 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         Job::Rescan { known } => match list_all(drive, model::NOTES_ROOT) {
             Ok(objects) => {
                 let (notes, markers) = classify(&objects);
-                let (notes, left_out) = capped(notes);
-                let known_at: HashMap<&str, u64> = known.iter().map(|(k, m)| (k.as_str(), *m)).collect();
-                let present: HashSet<&str> = notes.iter().map(|i| i.key.as_str()).collect();
                 let mut changed = Vec::new();
                 let mut errors = Vec::new();
                 for info in &notes {
-                    if known_at.get(info.key.as_str()).is_some_and(|m| Some(*m) == info.modified) {
+                    let same = known
+                        .iter()
+                        .any(|(k, m)| *k == info.key && Some(*m) == info.modified);
+                    if same {
                         continue;
                     }
                     match read_text(drive, info) {
@@ -326,11 +218,9 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                         Err(e) => errors.push(e),
                     }
                 }
-                errors.extend(left_out);
-                let errors = summarize_problems(errors);
                 let removed = known
                     .iter()
-                    .filter(|(k, _)| !present.contains(k.as_str()))
+                    .filter(|(k, _)| !notes.iter().any(|i| i.key == *k))
                     .map(|(k, _)| k.clone())
                     .collect();
                 Outcome::Rescanned {
@@ -380,9 +270,6 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             }
             Outcome::Deleted { id, result }
         }
-        Job::MoveTrees { moves } => Outcome::Moved {
-            result: move_trees(drive, &moves),
-        },
         Job::PutText { key, text } => Outcome::Done {
             result: drive.put(&key, text.as_bytes()).map_err(err),
             what: key,
@@ -478,7 +365,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                     Outcome::Loaded {
                         files,
                         markers,
-                        errors: summarize_problems(errors),
+                        errors,
                     }
                 }
                 other => other,
@@ -606,87 +493,6 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].key, "notes/Work/a.md");
         assert_eq!(markers, vec!["Archive".to_string()]);
-    }
-
-    #[test]
-    fn a_file_over_the_limit_is_left_unread_and_named_and_the_others_load() {
-        let temp = Temp::new();
-        let drive = LocalDrive::new(&temp.0);
-        let _ = run_job(&drive, save("a", "notes/Work/a.md", "small"));
-        let big = vec![b'x'; usize::try_from(MAX_NOTE_BYTES).expect("fits") + 1];
-        drive.put("notes/Work/big.md", &big).expect("a big file");
-        let Outcome::Loaded { files, errors, .. } = run_job(&drive, Job::Load) else {
-            panic!("a load answers Loaded");
-        };
-        assert_eq!(files.len(), 1, "only the small note is read");
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].starts_with("big.md: 8 MiB is too large"), "{errors:?}");
-        assert!(errors[0].ends_with("(the limit is 8 MiB)"), "{errors:?}");
-    }
-
-    #[test]
-    fn many_problems_are_three_lines_and_a_count() {
-        let few = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        assert_eq!(summarize_problems(few.clone()), few);
-        let many: Vec<String> = (0..10).map(|i| format!("p{i}")).collect();
-        let lines = summarize_problems(many);
-        assert_eq!(lines, vec!["p0", "p1", "p2", "and 7 more problems"]);
-    }
-
-    #[test]
-    fn a_load_reads_at_most_the_most_notes_and_says_how_many_it_left_out() {
-        let info = |n: usize| ObjectInfo {
-            key: format!("notes/Work/{n}.md"),
-            size: 10,
-            modified: Some(1),
-            etag: None,
-        };
-        let objects: Vec<ObjectInfo> = (0..MAX_NOTES + 5).map(info).collect();
-        let (kept, left_out) = capped(objects.iter().collect());
-        assert_eq!(kept.len(), MAX_NOTES);
-        assert_eq!(left_out.as_deref(), Some("5 notes past the first 20000 were not loaded"));
-        let (kept, left_out) = capped(objects.iter().take(MAX_NOTES).collect());
-        assert_eq!((kept.len(), left_out), (MAX_NOTES, None));
-    }
-
-    #[test]
-    fn a_renamed_notebook_moves_its_pages_images_markers_and_its_trash_twin() {
-        let temp = Temp::new();
-        let drive = LocalDrive::new(&temp.0);
-        let _ = run_job(&drive, save("a", "notes/Work/Offsite/a.md", "one"));
-        let _ = run_job(&drive, save("b", "notes/Work2/b.md", "two"));
-        let _ = run_job(&drive, save("c", "notes/.trash/Work/c.md", "three"));
-        drive.put("notes/Work/Offsite/a/assets/1-x.png", b"png").expect("an image");
-        drive.put("notes/Work/Ideas/.notebook", b"").expect("a marker");
-        let moved = run_job(&drive, Job::MoveTrees { moves: rename_moves("Work", "Job") });
-        assert_eq!(moved, Outcome::Moved { result: Ok(4) });
-        for key in [
-            "notes/Job/Offsite/a.md",
-            "notes/Job/Offsite/a/assets/1-x.png",
-            "notes/Job/Ideas/.notebook",
-            "notes/.trash/Job/c.md",
-            "notes/Work2/b.md",
-        ] {
-            assert!(drive.head(key).is_ok(), "{key} is there");
-        }
-        for key in ["notes/Work/Offsite/a.md", "notes/Work/Ideas/.notebook", "notes/.trash/Work/c.md"] {
-            assert!(drive.head(key).is_err(), "{key} is gone");
-        }
-    }
-
-    #[test]
-    fn a_notebook_sent_to_the_trash_lands_under_the_trash_and_a_sibling_stays() {
-        let temp = Temp::new();
-        let drive = LocalDrive::new(&temp.0);
-        let _ = run_job(&drive, save("a", "notes/Work/a.md", "one"));
-        let _ = run_job(&drive, save("b", "notes/Work/Offsite/b.md", "two"));
-        let _ = run_job(&drive, save("c", "notes/Workshop/c.md", "three"));
-        let moved = run_job(&drive, Job::MoveTrees { moves: trash_moves("Work") });
-        assert_eq!(moved, Outcome::Moved { result: Ok(2) });
-        assert!(drive.head("notes/.trash/Work/a.md").is_ok());
-        assert!(drive.head("notes/.trash/Work/Offsite/b.md").is_ok());
-        assert!(drive.head("notes/Work/a.md").is_err());
-        assert!(drive.head("notes/Workshop/c.md").is_ok(), "a notebook that starts with the same letters is not inside");
     }
 
     #[test]

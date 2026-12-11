@@ -196,7 +196,7 @@ impl ParsedFontTrait for FontRef {
         settings: &crate::settings::TextSettings,
     ) -> Result<Vec<Glyph>, LayoutError> {
         let parsed = crate::font_ref_to_parsed_font(self);
-        parsed.shape_text_for_font_ref_with(self, text, script, language, direction, style, *settings)
+        parsed.shape_text_for_font_ref_with(self, text, script, language, direction, style, settings)
     }
 
     fn get_hash(&self) -> u64 {
@@ -289,19 +289,6 @@ impl ParsedFontTrait for FontRef {
         } else {
             None
         }
-    }
-
-    fn has_italic_design(&self) -> Option<bool> {
-        let metrics = &crate::font_ref_to_parsed_font(self).pdf_font_metrics;
-        // OS/2 `fsSelection`: bit 0 is italic, bit 9 oblique. A face that sets any bit of it
-        // (regular, bold, italic ...) has said what it is. Only a face with no OS/2 table (0)
-        // says by the slope of its caret (hhea): upright is 0. The built-in mock faces set a
-        // slanted caret and the regular bit: they are upright.
-        Some(if metrics.fs_selection == 0 {
-            metrics.caret_slope_run != 0
-        } else {
-            metrics.fs_selection & 0b10_0000_0001 != 0
-        })
     }
 }
 
@@ -446,7 +433,7 @@ impl ParsedFont {
         language: crate::text3::script::Language,
         direction: BidiDirection,
         style: &StyleProperties,
-        settings: crate::settings::TextSettings,
+        settings: &crate::settings::TextSettings,
     ) -> Result<Vec<Glyph>, LayoutError> {
         shape_text_internal_with(self, text, script, language, direction, style, settings)
     }
@@ -1292,7 +1279,7 @@ fn shape_text_internal_with(
     style: &StyleProperties,
     // What the shaping runs under: the basis of the advances follows `hinting` and
     // `hint_light`.
-    settings: crate::settings::TextSettings,
+    settings: &crate::settings::TextSettings,
 ) -> Result<Vec<Glyph>, LayoutError> {
     let script_tag = to_opentype_script_tag(script);
     #[cfg(feature = "text_layout_hyphenation")]
@@ -1610,7 +1597,7 @@ pub fn shape_text_for_parsed_font_with(
     style: &StyleProperties,
     settings: &crate::settings::TextSettings,
 ) -> Result<Vec<Glyph>, LayoutError> {
-    shape_text_internal_with(parsed_font, text, script, language, direction, style, *settings)
+    shape_text_internal_with(parsed_font, text, script, language, direction, style, settings)
 }
 
 /// [`shape_text_internal_with`] under the default settings: what a caller without a font
@@ -1630,7 +1617,7 @@ fn shape_text_internal(
         language,
         direction,
         style,
-        crate::settings::TextSettings::default(),
+        &crate::settings::TextSettings::default(),
     )
 }
 

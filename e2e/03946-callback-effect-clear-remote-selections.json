@@ -1,0 +1,93 @@
+{
+  "_source_hash": "8b24ed7993ce5ccc",
+  "_source": "[callback/effect] call CallbackInfo::clear_remote_selections from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "clear_remote_selections_refreshes_frame_text_8b24ed79",
+  "description": "Call CallbackInfo::clear_remote_selections from a callback after a remote participant's selection is shown, and assert the resulting frame is refreshed: damage is non-empty and the pixels differ.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "<p id=\"t\">Hello remote selection</p>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#t { font-family: \"Azul Mock Mono\"; font-size: 24px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_selection_owner_color",
+      "owner": 7,
+      "color": "#ff0000"
+    },
+    {
+      "op": "set_remote_selections",
+      "owner": 7,
+      "selections": [
+        {
+          "node": "#t",
+          "start": {
+            "run": 0,
+            "byte": 0,
+            "affinity": "downstream"
+          },
+          "end": {
+            "run": 0,
+            "byte": 11,
+            "affinity": "downstream"
+          }
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "clear_remote_selections",
+      "owner": 7
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

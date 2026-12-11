@@ -37,10 +37,6 @@ const ROOTS: &[Root] = &[
         min_files: 80,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
-        min_files: 5,
-    },
-    Root {
         dir: "examples/azcloud-kit/src",
         min_files: 72,
     },
@@ -50,11 +46,7 @@ const ROOTS: &[Root] = &[
     },
     Root {
         dir: "examples/azul-appkit/src",
-        min_files: 20,
-    },
-    Root {
-        dir: "examples/azul-appkit-config/src",
-        min_files: 7,
+        min_files: 26,
     },
 ];
 
@@ -344,6 +336,28 @@ fn the_system_is_asked_in_one_place_and_a_probe_that_cannot_answer_is_never_endl
 #[test]
 fn the_rules_find_what_they_plant_and_leave_the_clean_code_alone() {
     azul_srcgate::self_test(&rules());
+}
+
+/// Prints every hit: `cargo test -p azul-srcgate --test platform_gate -- --ignored --nocapture
+/// print_hits`, to write the list above.
+#[test]
+#[ignore = "X-EDGE-C-1: prints the hits; the list above is written from it"]
+fn print_hits() {
+    let hits = azul_srcgate::hits(
+        &azul_srcgate::files(&azul_srcgate::workspace(), ROOTS, Orphans::Ignore)
+            .unwrap_or_else(|wrong| panic!("{wrong:#?}")),
+        &rules(),
+    );
+    let mut per_file: std::collections::BTreeMap<(&str, &str), usize> =
+        std::collections::BTreeMap::new();
+    for h in &hits {
+        *per_file
+            .entry((h.rel.as_str(), h.rule.as_str()))
+            .or_default() += 1;
+    }
+    for ((file, rule), n) in per_file {
+        println!("{n:>3} {rule} {file}");
+    }
 }
 
 /// Every allowance names a file that exists: a stale entry is a failure on its own.

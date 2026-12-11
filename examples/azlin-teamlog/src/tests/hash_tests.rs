@@ -577,9 +577,6 @@ fn cases() -> Vec<Case> {
         case("member.keys.pq", |s| {
             member_mut(s, 2).keys.as_mut().expect("keys").pq = Some(vec![1, 2, 3]);
         }),
-        case("member.keys.strong", |s| {
-            member_mut(s, 2).keys.as_mut().expect("keys").strong = Some(vec![1, 2, 3]);
-        }),
         case("member.keys none", |s| member_mut(s, 2).keys = None),
         case("member.invite", |s| {
             member_mut(s, 2).invite = Some(Invite {
@@ -629,9 +626,6 @@ fn cases() -> Vec<Case> {
         case("device.keys.kx", |s| device_mut(s, 8).keys.kx = [0xF3; 32]),
         case("device.keys.pq", |s| {
             device_mut(s, 8).keys.pq = Some(vec![9])
-        }),
-        case("device.keys.strong", |s| {
-            device_mut(s, 8).keys.strong = Some(vec![9])
         }),
         case("device.state hold_until", |s| {
             let until = match device_mut(s, 8).state {
@@ -913,7 +907,6 @@ fn fields_of_public_keys(value: &PublicKeys) {
         sign: _,
         kx: _,
         pq: _,
-        strong: _,
     } = value;
 }
 

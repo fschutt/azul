@@ -38,19 +38,6 @@ fn go(s: &mut AppState, backwards: bool) {
     let (Some(f), Some(ed)) = (s.find.as_mut(), s.open.get_mut(s.active).map(|d| &mut d.editor)) else {
         return;
     };
-    go_in(f, ed, backwards);
-}
-
-/// The next match of what the band's search line holds: its slide, its element selected. The line keeps its own state, so the find pane is
-/// not opened by it. `backwards` goes to the previous match. Returns the words that say what came of it when nothing was found.
-pub fn go_from_line(s: &mut AppState, backwards: bool) -> Option<String> {
-    let ed = s.open.get_mut(s.active).map(|d| &mut d.editor)?;
-    go_in(&mut s.search, ed, backwards);
-    s.search.last.is_none().then(|| s.search.status.clone())
-}
-
-/// [`go`] on the state `f` and the editor `ed`.
-fn go_in(f: &mut FindState, ed: &mut crate::editor::Editor, backwards: bool) {
     match find::find_next(&ed.deck, f.last, &f.text, f.how, backwards) {
         Some(place) => {
             ed.go_to(place.slide);
@@ -92,10 +79,6 @@ extern "C" fn on_find_event(mut data: RefAny, _info: CallbackInfo, event: Standa
         return Update::DoNothing;
     }
     if s.find.as_ref().is_some_and(|f| f.text.is_empty()) && kind != StandardDialogEventKind::Cancel {
-        return Update::DoNothing;
-    }
-    // the first slides of a file that is still opening are read-only: the pane finds, it does not replace (`crate::opening`)
-    if s.is_frozen() && matches!(kind, StandardDialogEventKind::Replace | StandardDialogEventKind::ReplaceAll) {
         return Update::DoNothing;
     }
     match kind {

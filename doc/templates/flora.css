@@ -90,51 +90,6 @@
     src: url('/ui/fonts/RedHatMono-VariableFont_wght.ttf') format('truetype-variations');
 }
 
-/* The type of the site: Calmet UI (Source Serif 4 under the SIL OFL, kerned for capital pairs by
-   scripts/site_style/autokern.py) in two styles. Calmet has no bold: every weight is 400. */
-@font-face {
-    font-family: 'Calmet';
-    font-style: normal;
-    font-weight: 400;
-    font-display: swap;
-    src: url('/ui/fonts/CalmetUI-Regular.ttf') format('truetype');
-}
-@font-face {
-    font-family: 'Calmet';
-    font-style: italic;
-    font-weight: 400;
-    font-display: swap;
-    src: url('/ui/fonts/CalmetUI-Italic.ttf') format('truetype');
-}
-
-/* The red initial of a long text: one font file per letter, a page loads the one it shows. */
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-A.ttf') format('truetype'); unicode-range: U+0020, U+0041; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-B.ttf') format('truetype'); unicode-range: U+0020, U+0042; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-C.ttf') format('truetype'); unicode-range: U+0020, U+0043; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-D.ttf') format('truetype'); unicode-range: U+0020, U+0044; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-E.ttf') format('truetype'); unicode-range: U+0020, U+0045; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-F.ttf') format('truetype'); unicode-range: U+0020, U+0046; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-G.ttf') format('truetype'); unicode-range: U+0020, U+0047; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-H.ttf') format('truetype'); unicode-range: U+0020, U+0048; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-I.ttf') format('truetype'); unicode-range: U+0020, U+0049; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-J.ttf') format('truetype'); unicode-range: U+0020, U+004A; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-K.ttf') format('truetype'); unicode-range: U+0020, U+004B; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-L.ttf') format('truetype'); unicode-range: U+0020, U+004C; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-M.ttf') format('truetype'); unicode-range: U+0020, U+004D; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-N.ttf') format('truetype'); unicode-range: U+0020, U+004E; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-O.ttf') format('truetype'); unicode-range: U+0020, U+004F; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-P.ttf') format('truetype'); unicode-range: U+0020, U+0050; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Q.ttf') format('truetype'); unicode-range: U+0020, U+0051; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-R.ttf') format('truetype'); unicode-range: U+0020, U+0052; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-S.ttf') format('truetype'); unicode-range: U+0020, U+0053; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-T.ttf') format('truetype'); unicode-range: U+0020, U+0054; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-U.ttf') format('truetype'); unicode-range: U+0020, U+0055; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-V.ttf') format('truetype'); unicode-range: U+0020, U+0056; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-W.ttf') format('truetype'); unicode-range: U+0020, U+0057; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-X.ttf') format('truetype'); unicode-range: U+0020, U+0058; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Y.ttf') format('truetype'); unicode-range: U+0020, U+0059; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Z.ttf') format('truetype'); unicode-range: U+0020, U+005A; }
-
 :root {
     color-scheme: light;
 
@@ -176,48 +131,6 @@
     --fl-qt:  #6E6349;
     --fl-qt2: #4F4633;
 
-    /* ---- the strip's buttons. A command wears a gold edge: top, right, bottom,
-            left, lit from above. A plain command on the strip has a leather face
-            that lets a little grain through. The apps' tab buttons use the same
-            numbers (GOLD_EDGE_*, LEATHER_* in layout/src/widgets/themes/flora.rs). ---- */
-    --fl-gold-t:  #DCC17C; --fl-gold-r:  #C2A55C; --fl-gold-b:  #A3873F; --fl-gold-l:  #C2A55C;
-    --fl-gold-ht: #E8CF8C; --fl-gold-hr: #CDB168; --fl-gold-hb: #AD9047; --fl-gold-hl: #CDB168;
-    --fl-lf-t:  rgba(250, 249, 245, 0.86); --fl-lf-b:  rgba(236, 234, 228, 0.86);
-    --fl-lf-ht: rgba(253, 252, 249, 0.90); --fl-lf-hb: rgba(242, 240, 235, 0.90);
-    --fl-lf-pt: rgba(226, 223, 215, 0.90); --fl-lf-pb: rgba(236, 234, 228, 0.90);
-
-    /* ---- a tab button's size, in the apps' numbers (PILL_*, TOUCH_* in
-            layout/src/widgets/tabs.rs). A tab is 22 tall, with 12 beside the label and 6
-            between tabs. A finger gets 32, 16 and 8. The radius is the house radius. ---- */
-    --fl-pill-h: 22px;  --fl-pill-side: 12px;  --fl-pill-gap: 6px;
-    --fl-pill-fs: 11.5px;  --fl-pill-track: 0.08em;  --fl-pill-fade: 0.18s;
-    --fl-touch-h: 32px;  --fl-touch-side: 16px;  --fl-touch-gap: 8px;
-    /* the shafts on the sunken tab, at rest and under the pointer. They stay faint, so the label keeps its contrast. */
-    --fl-tab-ray: 0.2;  --fl-tab-ray-hover: 0.28;
-    /* the tabs of the other products rest as paper with a hint of their color: a tint of the face and a thin
-       edge under the label, in percent of the color of the product. Under the pointer and while the flyover is open the hint
-       grows. The label stays the ink of the page. */
-    --fl-tab-tint: 9%;  --fl-tab-tint-hover: 18%;  --fl-tab-edge: 75%;  --fl-tab-edge-hover: 100%;
-
-    /* ---- THE SITE ACCENTS. Each product has a color set, picked by
-            <html data-accent="...">. The stone (accent, deep, glow) and the soft tint have
-            one value in both themes, as the blue always had. The band is the page the hero
-            sits on. It has a light and a dark value. The ink on it is --fl-band-ink. The
-            mapping onto --fl-acc and its friends is at the end of this file. Blue is the
-            default: --fl-acc and the others read the blue set. ---- */
-    --site-accent-blue: #2F4A85; --site-accent-blue-deep: #1E3260; --site-accent-blue-glow: #7A93C6; --site-accent-blue-soft: #E0E4EE;
-    --site-accent-green: #396A4E; --site-accent-green-deep: #264B35; --site-accent-green-glow: #86B198; --site-accent-green-soft: #E8EDEA;
-    --site-accent-pink: #923F66; --site-accent-pink-deep: #712D4D; --site-accent-pink-glow: #CB9AB1; --site-accent-pink-soft: #EFE6EA;
-    --site-accent-red: #7C2D37; --site-accent-red-deep: #581D25; --site-accent-red-glow: #C47882; --site-accent-red-soft: #F0E5E6;
-    --site-accent-violet: #573D7B; --site-accent-violet-deep: #3E2A5B; --site-accent-violet-glow: #A28FBD; --site-accent-violet-soft: #EAE8EE;
-    --site-accent-black: #2B2B2F; --site-accent-black-deep: #151517; --site-accent-black-glow: #A5A5AE; --site-accent-black-soft: #E7E7EA;
-    --site-accent-blue-band: #2B4477 0%, #1B2C4C 46%, #16233D 100%;
-    --site-accent-green-band: #30553F 0%, #1E3829 46%, #182B20 100%;
-    --site-accent-pink-band: #7C3657 0%, #5D2841 46%, #4E2237 100%;
-    --site-accent-red-band: #702933 0%, #43181E 46%, #341318 100%;
-    --site-accent-violet-band: #503870 0%, #332348 46%, #291D3A 100%;
-    --site-accent-black-band: #2A2A2E 0%, #1A1A1D 46%, #121214 100%;
-
     /* ---- scrollbar ---- */
     --fl-sbA: #D4D1C9;  --fl-sbB: #ADAAA1;
     --fl-sbC: #DEDBD3;  --fl-sbD: #B7B4AB;
@@ -238,11 +151,11 @@
               plum   #574A66 / #3E344B / #E5E1EA / #8E80A2
               clay   #7E4A42 / #5E332D / #EAE0DD / #B3837A
               slate  #4A5C6B / #354551 / #DEE3E7 / #8AA0B0            ---- */
-    --fl-acc:    var(--site-accent-blue);
-    --fl-deep:   var(--site-accent-blue-deep);
-    --fl-soft:   var(--site-accent-blue-soft);
-    --fl-glow:   var(--site-accent-blue-glow);
-    --fl-gla:    color-mix(in srgb, var(--fl-glow) 55%, transparent);
+    --fl-acc:    #2F4A85;
+    --fl-deep:   #1E3260;
+    --fl-soft:   #E0E4EE;
+    --fl-glow:   #7A93C6;
+    --fl-gla:    rgba(122, 147, 198, 0.55);
     --fl-on-acc: #F4F2EA;
 
     /* ---- leaf: only ever a border. Two radial passes clipped to the
@@ -251,7 +164,8 @@
     --fl-leaf-a: radial-gradient(at 100% 100%, #DFCB92 0%, #C6B279 8%, #8B8058 30%, #7A7052 40%, rgba(0, 0, 0, 0) 80%);
     --fl-leaf-b: radial-gradient(at 0 0, #FFFEF8 0%, #EFEBD3 8%, #BAB08B 25%, #55503D 62.5%, #55503D 100%);
     /* A rolled edge rather than a leafed corner: lit along the top, falling
-       away down the sides. It is the bezel of a stone on the band. */
+       away down the sides. This is the form that reads as ONE piece with a
+       horizontal metal rule, so tabs and rules can be cut from it together. */
     --fl-rolled: linear-gradient(180deg, #FFFDF3 0%, #E4DCB8 22%, #C6B279 52%, #8B8058 100%);
     --fl-rule-metal-bg: linear-gradient(90deg,
         rgba(122, 112, 82, 0.5) 0%,
@@ -262,16 +176,60 @@
         rgba(198, 178, 121, 0.95) 84%,
         rgba(122, 112, 82, 0.5) 100%);
 
+    /* ---- THE RIBBON -------------------------------------------------------
+            The rule that closes the strip and the three borders of the selected
+            tab are ONE piece of metal. These are the numbers that make the two
+            halves meet; nothing below is tuned by eye.
+
+              --fl-metal    the ribbon's gauge. It is the rule's height AND the
+                            tab's border-width - one number, used twice.
+              --fl-cove     the radius the ribbon turns through where it leaves
+                            the rule and climbs the tab, measured on its OUTER
+                            (strip-facing) side. --fl-cove-o is the same arc
+                            measured on the inner side, and is therefore also
+                            the size of every corner element.
+              --fl-runout   how far along the rule the strip's travelling
+                            specular is eased into the turn value before the
+                            turn, so the two never meet as a step.
+              --fl-metal-turn
+                            the value the ribbon HAS at the turn. Everything
+                            that arrives at the corner - the rule from the side,
+                            the tab's bead from above, the arc between them -
+                            arrives at this one colour. Its zero-alpha twin is
+                            spelled out rather than written `transparent`, so a
+                            renderer that interpolates straight (rather than
+                            premultiplied) RGBA cannot fringe the run-out.
+            ---------------------------------------------------------------- */
+    --fl-metal:  2px;
+    --fl-cove:   12px;
+    --fl-cove-o: calc(var(--fl-cove) + var(--fl-metal));
+    --fl-runout: 34px;
+    --fl-metal-turn:   #C6B279;
+    --fl-metal-turn-0: rgba(198, 178, 121, 0);
+    /* The bead the tab's three borders are cut from. Same roll as
+       --fl-rolled, but it arrives at --fl-metal-turn exactly at the cove's
+       tangent (--fl-cove-o above the foot) and holds it below, so the side
+       edge and the arc are the same value where they touch - at any tab
+       height, in either theme. */
+    --fl-rolled-tab: linear-gradient(180deg,
+        #FFFDF3 0%,
+        #E4DCB8 22%,
+        var(--fl-metal-turn) calc(100% - var(--fl-cove-o)),
+        var(--fl-metal-turn) 100%);
+
     /* ---- the stone: light entering at 30% 12%, upper left ---- */
     --fl-gem: radial-gradient(ellipse 130% 100% at 30% 12%, var(--fl-glow) 0%, var(--fl-acc) 48%, var(--fl-deep) 100%);
     --fl-gem-sunken: linear-gradient(175deg, var(--fl-deep) 0%, var(--fl-acc) 96%);
 
-    /* ---- the band: the page the hero sits on. It is darkest at the foot.
-            The figure printed over it is the house mark, tiled. It is a mask,
-            so its ink is a token like everything else. ---- */
-    --fl-band:       linear-gradient(180deg, var(--site-accent-blue-band));
+    /* ---- the band: the page the selected tab belongs to. It starts at the
+            colour the tab's foot ends on, so the two are continuous, and
+            darkens away from it. The figure printed over it is the house
+            mark, tiled - a mask, so its ink is a token like everything else.
+            ---- */
+    --fl-band:       linear-gradient(180deg, #2B4477 0%, #1B2C4C 46%, #16233D 100%);
     --fl-band-ink:   #ECEEF4;
     --fl-band-soft:  rgba(236, 238, 244, 0.74);
+    --fl-band-edge:  rgba(236, 238, 244, 0.16);
     --fl-band-fig:   rgba(198, 178, 121, 0.06);
     --fl-figure: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10.5832 10.5832'><g><g transform='rotate(270 2.6458 2.6458) matrix(0 .072784 -.072784 0 14.124 -5.7428)' fill='%23fff'> <path d='m109.77 173.53c-0.896 3.2059-6.8131 9.434-8.0516 10.303 1.9694 0.70774 8.0938-1.8637 9.64-2.9601-0.32514 2.9675 1.5339 12.903 3.8893 12.769 2.5788-0.72015 4.3088-10.93 4.1636-12.878 0.8414 1.2268 7.58 3.7138 9.0928 3.0693-1.9732-1.1212-6.6716-7.4871-7.8878-10.303m-1.3688-4.3097c0.57954-2.6037 0.10921-12.503 7.3182-18.743 3.9538-3.4232 8.0441-3.6951 12.075-2.8508 1.7598 0.37001 4.6761 3.3686 4.4986 7.5082-0.17996 4.2191-0.46042 6.0766-3.3693 9.3173-2.8965 3.2245-7.5775 4.1893-9.6785 4.1098 0.57582-2.4448 2.1643-4.9752 1.7101-6.4665-1.3788-4.2551-7.5539 3.9633-8.5207 7.1519m-11.757 0.036c-0.57336-2.6112-0.48772-11.851-7.6135-18.852-3.8744-3.8044-8.234-3.7175-12.38-2.8496-1.8019 0.37622-4.3435 3.3139-4.1623 7.4523 0.18491 4.2191 0.37974 5.7923 3.2862 9.0975 3.0839 3.5064 7.6694 4.9057 9.6401 4.3842-0.58822-2.4448-2.2177-4.974-1.7523-6.4665 1.4135-4.2551 7.7724 4.0453 8.7639 7.2338m-4.6004-0.0285h25.306v4.2747h-25.306zm12.555-47.499c-13.958 13.411-7.7935 25.824-3.5443 38.575 0.97417 2.9216 1.591 5.6718 1.3961 8.8628l4.3832 0.0347c5e-3 -3.1277 0.26555-6.2467 1.5363-9.1372 6.1554-13.993 9.9615-24.654-3.7639-38.312' fill='%23fff'/> </g></g><g transform='translate(5.2916 5.2916)'><g transform='rotate(270 2.6458 2.6458) matrix(0 .072784 -.072784 0 14.124 -5.7428)' fill='%23fff'> <path d='m109.77 173.53c-0.896 3.2059-6.8131 9.434-8.0516 10.303 1.9694 0.70774 8.0938-1.8637 9.64-2.9601-0.32514 2.9675 1.5339 12.903 3.8893 12.769 2.5788-0.72015 4.3088-10.93 4.1636-12.878 0.8414 1.2268 7.58 3.7138 9.0928 3.0693-1.9732-1.1212-6.6716-7.4871-7.8878-10.303m-1.3688-4.3097c0.57954-2.6037 0.10921-12.503 7.3182-18.743 3.9538-3.4232 8.0441-3.6951 12.075-2.8508 1.7598 0.37001 4.6761 3.3686 4.4986 7.5082-0.17996 4.2191-0.46042 6.0766-3.3693 9.3173-2.8965 3.2245-7.5775 4.1893-9.6785 4.1098 0.57582-2.4448 2.1643-4.9752 1.7101-6.4665-1.3788-4.2551-7.5539 3.9633-8.5207 7.1519m-11.757 0.036c-0.57336-2.6112-0.48772-11.851-7.6135-18.852-3.8744-3.8044-8.234-3.7175-12.38-2.8496-1.8019 0.37622-4.3435 3.3139-4.1623 7.4523 0.18491 4.2191 0.37974 5.7923 3.2862 9.0975 3.0839 3.5064 7.6694 4.9057 9.6401 4.3842-0.58822-2.4448-2.2177-4.974-1.7523-6.4665 1.4135-4.2551 7.7724 4.0453 8.7639 7.2338m-4.6004-0.0285h25.306v4.2747h-25.306zm12.555-47.499c-13.958 13.411-7.7935 25.824-3.5443 38.575 0.97417 2.9216 1.591 5.6718 1.3961 8.8628l4.3832 0.0347c5e-3 -3.1277 0.26555-6.2467 1.5363-9.1372 6.1554-13.993 9.9615-24.654-3.7639-38.312' fill='%23fff'/> </g></g></svg>");
 
@@ -311,7 +269,7 @@
        ====================================================================== */
     --fl-ease:      cubic-bezier(0.25, 0.46, 0.45, 0.94);
     --fl-ease-out:  cubic-bezier(0.22, 0.61, 0.36, 1);
-    --fl-dur-slow:  0.35s;
+    --fl-dur-slow:  1.2s;
     --fl-dur:       0.42s;
     --fl-dur-fast:  0.14s;
 
@@ -333,17 +291,18 @@
     --color-gold-dark: #776B49;
     --color-navy:      var(--fl-ink);
 
-    /* Three hands, three jobs: running text, display, chrome. Since the move to
-       Calmet all of them are one family; the tokens stay, so a page can still
-       say which job a text has. */
-    --font-serif:   'Calmet', Georgia, 'Times New Roman', serif;
-    --font-display: 'Calmet', Georgia, 'Times New Roman', serif;
-    --font-ui:      'Calmet', Georgia, 'Times New Roman', serif;
-    /* Every label set in capitals says --font-caps. */
-    --font-caps:    'Calmet', Georgia, 'Times New Roman', serif;
-    --font-sans:    'Calmet', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    /* the red of the initial of a long text, in Display P3 where the screen has it */
-    --fl-dropcap:   #A8121F;
+    /* Three hands, three jobs. Garamond is for RUNNING TEXT and nothing
+       else; chrome and headings belong to the Grenze family so the whole
+       site reads as one piece. */
+    --font-serif:   'EB Garamond', Georgia, 'Times New Roman', serif;
+    --font-display: 'Grenze Gotisch', 'Grenze', Georgia, serif;
+    --font-ui:      'Grenze', 'EB Garamond', Georgia, serif;
+    /* Every label set in capitals uses Garamond. Grenze is a fine text face
+       but its capitals do not hold at UI sizes - they read as decoration
+       rather than as a label. If a rule says all-small-caps, it says
+       --font-caps. */
+    --font-caps:    'EB Garamond', Georgia, 'Times New Roman', serif;
+    --font-sans:    'Grenze', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --font-mono:    'Red Hat Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -382,20 +341,6 @@
            ground it sits on stays neutral. */
         --fl-qt: #C4B58E;  --fl-qt2: #DED3B4;
 
-        /* the strip's buttons at night */
-        --fl-gold-t:  #CDB26C; --fl-gold-r:  #A88F50; --fl-gold-b:  #85703A; --fl-gold-l:  #A88F50;
-        --fl-gold-ht: #DCC27C; --fl-gold-hr: #B79D5C; --fl-gold-hb: #927B42; --fl-gold-hl: #B79D5C;
-        --fl-lf-t:  rgba(51, 51, 51, 0.86); --fl-lf-b:  rgba(41, 41, 41, 0.86);
-        --fl-lf-ht: rgba(58, 58, 58, 0.90); --fl-lf-hb: rgba(47, 47, 47, 0.90);
-        --fl-lf-pt: rgba(30, 30, 30, 0.90); --fl-lf-pb: rgba(38, 38, 38, 0.90);
-        /* the band of each site accent at night */
-        --site-accent-blue-band: #24395F 0%, #141F35 46%, #101827 100%;
-        --site-accent-green-band: #2B4A38 0%, #14241B 46%, #101914 100%;
-        --site-accent-pink-band: #703350 0%, #462032 46%, #3A1D2A 100%;
-        --site-accent-red-band: #582229 0%, #2C1115 46%, #200E10 100%;
-        --site-accent-violet-band: #41305A 0%, #241A32 46%, #1D1627 100%;
-        --site-accent-black-band: #232326 0%, #131315 46%, #0E0E10 100%;
-
         --fl-sbA: #3F3F3F; --fl-sbB: #333333;
         --fl-sbC: #4A4A4A; --fl-sbD: #3F3F3F;
 
@@ -420,7 +365,7 @@
         --fl-shadow-3: 0 6px 14px rgba(0, 0, 0, 0.55), 0 22px 48px rgba(0, 0, 0, 0.5);
         --fl-lip:  inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -2px 3px rgba(0, 0, 0, 0.4);
     --fl-recess: rgba(0, 0, 0, 0.75);
-    --fl-band: linear-gradient(180deg, var(--site-accent-blue-band));
+    --fl-band: linear-gradient(180deg, #24395F 0%, #141F35 46%, #101827 100%);
     --fl-band-fig: rgba(198, 178, 121, 0.055);
     --fl-bounce: rgba(255, 255, 255, 0.34);
         --fl-well: inset 0 1px 2px rgba(0, 0, 0, 0.45);
@@ -452,20 +397,6 @@
        ground it sits on stays neutral. */
     --fl-qt: #C4B58E;  --fl-qt2: #DED3B4;
 
-    /* the strip's buttons at night */
-    --fl-gold-t:  #CDB26C; --fl-gold-r:  #A88F50; --fl-gold-b:  #85703A; --fl-gold-l:  #A88F50;
-    --fl-gold-ht: #DCC27C; --fl-gold-hr: #B79D5C; --fl-gold-hb: #927B42; --fl-gold-hl: #B79D5C;
-    --fl-lf-t:  rgba(51, 51, 51, 0.86); --fl-lf-b:  rgba(41, 41, 41, 0.86);
-    --fl-lf-ht: rgba(58, 58, 58, 0.90); --fl-lf-hb: rgba(47, 47, 47, 0.90);
-    --fl-lf-pt: rgba(30, 30, 30, 0.90); --fl-lf-pb: rgba(38, 38, 38, 0.90);
-    /* the band of each site accent at night */
-    --site-accent-blue-band: #24395F 0%, #141F35 46%, #101827 100%;
-    --site-accent-green-band: #2B4A38 0%, #14241B 46%, #101914 100%;
-    --site-accent-pink-band: #703350 0%, #462032 46%, #3A1D2A 100%;
-    --site-accent-red-band: #582229 0%, #2C1115 46%, #200E10 100%;
-    --site-accent-violet-band: #41305A 0%, #241A32 46%, #1D1627 100%;
-    --site-accent-black-band: #232326 0%, #131315 46%, #0E0E10 100%;
-
     --fl-sbA: #3F3F3F; --fl-sbB: #333333;
     --fl-sbC: #4A4A4A; --fl-sbD: #3F3F3F;
 
@@ -490,7 +421,7 @@
     --fl-shadow-3: 0 6px 14px rgba(0, 0, 0, 0.55), 0 22px 48px rgba(0, 0, 0, 0.5);
     --fl-lip:  inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -2px 3px rgba(0, 0, 0, 0.4);
     --fl-recess: rgba(0, 0, 0, 0.75);
-    --fl-band: linear-gradient(180deg, var(--site-accent-blue-band));
+    --fl-band: linear-gradient(180deg, #24395F 0%, #141F35 46%, #101827 100%);
     --fl-band-fig: rgba(198, 178, 121, 0.055);
     --fl-bounce: rgba(255, 255, 255, 0.34);
     --fl-well: inset 0 1px 2px rgba(0, 0, 0, 0.45);
@@ -603,7 +534,7 @@ h3, h4, h5, h6 {
 
 /* Global h2 sizing - smaller than before */
 h2 {
-    font-size: 27.3px;
+    font-size: 42px;
 }
 
 /* Underline for tel and mailto links */
@@ -626,10 +557,6 @@ main {
     margin: 0 auto;
     padding: 0 24px;
 }
-
-/* A picture never leaves its box, and its height follows its width: the width and the height
-   in the markup give the ratio, so the box is there before the file arrives. */
-img { max-width: 100%; height: auto; }
 
 /* ==========================================================================
    NAVIGATION - a full-bleed strip across the top of the page.
@@ -693,6 +620,9 @@ img { max-width: 100%; height: auto; }
     min-height: 42px;
 }
 
+/* The strip is short, so the links carry it: they sit on the left where the
+   eye starts, and the socket anchors the right. */
+.navbar .nav-links { margin-right: auto; align-items: flex-end; }
 /* The lamp and the socket are not tabs - they stay centred on the strip, and
    they stay hard right even when the tabs are gone (below 900px the strip is
    just these two, and space-between would otherwise park them on the left). */
@@ -755,9 +685,8 @@ img { max-width: 100%; height: auto; }
     isolation: isolate;
     -webkit-tap-highlight-color: transparent;
     /* above .navbar::after (z-index 3): the rule passes BEHIND the socket,
-       it does not cut across it. Above the flyover (z-index 20) too: the socket
-       hangs over the flyover and stays whole. */
-    z-index: 30;
+       it does not cut across it */
+    z-index: 5;
 }
 
 .fl-orb:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 3px; border-radius: 50%; }
@@ -887,247 +816,264 @@ body.nav-open .fl-orb .fl-orb-well-shadow { opacity: 1.35; }
     gap: 14px;
 }
 
-/* ==========================================================================
-   THE TABS
-   A tab is a button of the house. The tab of the product the reader is in
-   is the stone of its product, sunken, and the light falls into it in
-   shafts: the same recipe as the selected tab of the apps. The size is the
-   apps' size (--fl-pill-*), and the gold edge is theirs too. The tabs of the
-   other products rest as paper, as the strip itself: the color of the
-   product shows as a faint tint and a thin edge under the label, and grows
-   a little under the pointer, on focus and while the flyover is open.
-
-   Under a tab opens its flyover: a leaf as wide as the page, attached to
-   the strip and laid over the content. It lists the groups and pages of
-   the product by name. Without script it opens on hover and on focus.
-   templates/site-nav.js takes over from there (html.has-nav-js).
-   ========================================================================== */
 .nav-links {
     display: flex;
-    align-items: center;
-    gap: var(--fl-pill-gap);
-    list-style: none;
+    gap: 8px;
 }
 
-/* The strip is short, so the tabs carry it: they sit on the left where the
-   eye starts, and the socket anchors the right. The 1px puts the row in the
-   middle of the strip. */
-.navbar .nav-links { align-self: flex-start; margin: 1px auto 0 0; }
-.nav-item { position: static; display: flex; align-items: center; }
-
-.fl-tab.btn {
-    height: var(--fl-pill-h);
-    /* the trailing tracking of the last letter is given back on the right */
-    padding: 0 calc(var(--fl-pill-side) - var(--fl-pill-track)) 0 var(--fl-pill-side);
-    font-size: var(--fl-pill-fs);
-    font-variant: normal;
-    text-transform: uppercase;
-    letter-spacing: var(--fl-pill-track);
-    line-height: calc(var(--fl-pill-h) - 2px);
-    white-space: nowrap;
-    transition: background var(--fl-pill-fade) var(--fl-ease),
-                border-color var(--fl-pill-fade) var(--fl-ease),
-                color var(--fl-pill-fade) var(--fl-ease),
-                box-shadow var(--fl-pill-fade) var(--fl-ease),
-                filter var(--fl-pill-fade) var(--fl-ease);
-}
-
-.fl-tab.btn[aria-current]:hover,
-.nav-item[data-open] > .fl-tab.btn[aria-current] {
-    border-color: var(--fl-gold-ht) var(--fl-gold-hr) var(--fl-gold-hb) var(--fl-gold-hl);
-    /* the stone's own hover brightens the face, and the label loses its contrast */
-    filter: none;
-}
-
-/* The tabs of the other products: paper, the face of the strip. The product shows as a tint of
-   the face and a thin edge under the label (--tab-hint is the color of the product, its light
-   edge at night). Paper has no shafts and no bloom. */
-.fl-tab.btn:not([aria-current]) {
-    --tab-face: color-mix(in srgb, var(--tab-hint) var(--fl-tab-tint), transparent);
-    color: var(--fl-ink);
-    background: linear-gradient(var(--tab-face), var(--tab-face)),
-                linear-gradient(var(--fl-rT), var(--fl-rB));
-    border-color: var(--fl-bd2);
-    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--tab-hint) var(--fl-tab-edge), transparent),
-                var(--fl-lip), var(--fl-shadow-1);
-    text-shadow: none;
-}
-.fl-tab.btn:not([aria-current])::before,
-.fl-tab.btn:not([aria-current])::after { content: none; }
-.fl-tab.btn:not([aria-current]):hover,
-.fl-tab.btn:not([aria-current]):focus-visible,
-.nav-item[data-open] > .fl-tab.btn:not([aria-current]) {
-    --tab-face: color-mix(in srgb, var(--tab-hint) var(--fl-tab-tint-hover), transparent);
-    color: var(--fl-ink);
-    background: linear-gradient(var(--tab-face), var(--tab-face)),
-                linear-gradient(var(--fl-hT), var(--fl-hB));
-    border-color: var(--fl-bd3);
-    box-shadow: inset 0 -3px 0 color-mix(in srgb, var(--tab-hint) var(--fl-tab-edge-hover), transparent),
-                var(--fl-lip), var(--fl-shadow-1);
-    filter: none;
-}
-
-/* The sunken tab: the face turns over, and the shafts of light fall into
-   the well from the upper left corner. The shafts and the bloom are kept
-   faint over the label, so that it reads on every color. */
-.fl-tab[aria-current] {
-    border-color: var(--fl-gold-t) var(--fl-gold-r) var(--fl-gold-b) var(--fl-gold-l);
-    background: linear-gradient(175deg, var(--tab-deep) 0%, var(--tab-acc) 96%);
-    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
-    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
-}
-
-.fl-tab[aria-current]::before {
-    content: "";
-    position: absolute;
-    inset: -12% -8%;
-    z-index: -1;
-    pointer-events: none;
-    background: linear-gradient(114deg,
-        rgba(255, 253, 244, 0)    4%,
-        rgba(255, 253, 244, 0.50) 9%,
-        rgba(255, 253, 244, 0.50) 17%,
-        rgba(255, 253, 244, 0)    22%,
-        rgba(255, 253, 244, 0)    33%,
-        rgba(255, 253, 244, 0.30) 37%,
-        rgba(255, 253, 244, 0.30) 42%,
-        rgba(255, 253, 244, 0)    47%,
-        rgba(255, 253, 244, 0)    57%,
-        rgba(255, 253, 244, 0.18) 60%,
-        rgba(255, 253, 244, 0.18) 63%,
-        rgba(255, 253, 244, 0)    67%);
-    clip-path: polygon(0% 0%, 48% 0%, 100% 100%, 0% 100%);
-    -webkit-mask-image: linear-gradient(146deg, #000 0%, rgba(0, 0, 0, 0.45) 42%, transparent 86%);
-            mask-image: linear-gradient(146deg, #000 0%, rgba(0, 0, 0, 0.45) 42%, transparent 86%);
-    filter: blur(3px);
-    opacity: var(--fl-tab-ray);
-    transform: translateX(0);
-    transition: opacity var(--fl-dur-ray) ease-in-out,
-                transform var(--fl-dur-drift) var(--fl-ease-out);
-}
-
-.fl-tab[aria-current]::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    opacity: 0.85;
-    background:
-        radial-gradient(ellipse 62% 170% at 4% -26%,
-            rgba(255, 253, 238, 0.14) 0%, rgba(255, 253, 238, 0) 62%),
-        linear-gradient(180deg, rgba(8, 6, 2, 0.48) 0%, rgba(8, 6, 2, 0) 42%),
-        linear-gradient(90deg,  rgba(8, 6, 2, 0.30) 0%, rgba(8, 6, 2, 0) 18%),
-        linear-gradient(0deg,   rgba(255, 253, 238, 0.06) 0%, rgba(255, 253, 238, 0) 14%);
-    transition: opacity var(--fl-dur-bloom) ease-in-out;
-}
-
-.fl-tab[aria-current]:hover::before {
-    opacity: var(--fl-tab-ray-hover);
-    transform: translateX(6px);
-}
-.fl-tab[aria-current]:hover::after { opacity: 1; }
-
-/* ---- THE FLYOVER ------------------------------------------------------
-   Closed it is hidden with `visibility`, not `display`, so that its box
-   stays measurable and its links leave the tab order. The delay on
-   `visibility` is the grace period before it closes. It hangs from the
-   strip, so there is no gap for the pointer to cross. */
-.fl-fly {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    z-index: 20;
-    background: var(--fl-sur);
-    background-image: var(--fl-grain);
-    border-bottom: 1px solid var(--fl-bd2);
-    box-shadow: var(--fl-shadow-3);
-    visibility: hidden;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.16s var(--fl-ease), visibility 0s linear 0.16s;
-}
-
-.nav-item[data-open] > .fl-fly,
-html:not(.has-nav-js) .nav-item:hover > .fl-fly,
-html:not(.has-nav-js) .nav-item:focus-within > .fl-fly {
-    visibility: visible;
-    opacity: 1;
-    pointer-events: auto;
-    transition-delay: 0s;
-}
-
-/* The orb opens the flyover of the current product too (the item marked data-orb). */
-html:not(.has-nav-js) .navbar:has(.fl-orb-home:hover) .nav-item[data-orb] > .fl-fly,
-html:not(.has-nav-js) .navbar:has(.fl-orb-home:focus-visible) .nav-item[data-orb] > .fl-fly {
-    visibility: visible;
-    opacity: 1;
-    pointer-events: auto;
-    transition-delay: 0s;
-}
-
-/* Without script the card opens after a short pause, so a pointer passing
-   over the strip does not flash it. */
-html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
-
-/* The names line up with the tabs, whatever the width of the page. The columns keep the
-   width of their names and float to the left, from the left edge of the tabs. The right
-   side stays clear of the socket. */
-.fl-fly-in {
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 18px 96px 16px 24px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: flex-start;
-    gap: 4px 48px;
-}
-.fl-fly-group { flex: 0 0 auto; }
-.fl-fly-group p {
-    margin: 0 0 2px;
-    padding: 0 10px;
-    font-family: var(--font-caps);
-    font-size: 11.5px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+/* Nav items are tabs: capitals in the UI hand, square-shouldered at the
+   bottom so they close on the strip's rule. Unselected tabs sit BEHIND the
+   rule (it crosses their foot); the selected one sits above it and breaks
+   it, which is what "selected" means in a tab bar. */
+.nav-links a {
+    position: relative;
+    z-index: 1;
     color: var(--fl-soft1);
-}
-.fl-fly ul { list-style: none; margin: 0; padding: 0; }
-
-.fl-fly a,
-.fl-fly a:visited {
-    display: block;
-    padding: 4px 10px;
-    border: 1px solid transparent;
-    border-radius: var(--fl-r);
     text-decoration: none;
-    font-family: var(--font-ui);
+    font-family: var(--font-caps);
     font-size: 17px;
     font-weight: 700;
-    line-height: 1.35;
-    color: var(--fl-ink);
-    transition: background var(--fl-dur) var(--fl-ease),
-                border-color var(--fl-dur) var(--fl-ease);
+    font-variant: all-small-caps;
+    letter-spacing: 0.07em;
+    transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+    cursor: pointer;
+    padding: 3px 12px 4px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 4px 4px 0 0;
 }
-.fl-fly a:hover,
-.fl-fly a:focus-visible {
+
+.nav-links a:hover {
+    color: var(--fl-ink);
     background: linear-gradient(var(--fl-hT), var(--fl-hB));
     border-color: var(--fl-bd);
 }
-/* The page the reader is on is underlined in the color of its product. */
-.fl-fly a[aria-current="page"],
-.fl-m-group a[aria-current="page"] {
-    text-decoration: underline;
-    text-decoration-color: var(--tab-line, var(--tab-acc, var(--fl-acc)));
-    text-decoration-thickness: 2px;
-    text-underline-offset: 5px;
+
+.nav-links a:active {
+    background: linear-gradient(var(--fl-pT), var(--fl-pB));
+    border-color: var(--fl-bd3);
+    box-shadow: inset 0 1px 3px rgba(48, 45, 38, 0.2);
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .fl-fly { transition: none; }
+/* The selected tab: a sunken stone in a metal surround, open at the foot so
+   the strip's rule runs straight into it. */
+.nav-links a.active {
+    z-index: 4;
+    color: var(--fl-on-acc);
+    /* the same metal as the rule, on three sides, cut to the same gauge */
+    border: var(--fl-metal) solid transparent;
+    border-bottom: none;
+    /* the metal edge eats into the corner, so the outer radius has to grow
+       to keep the same shoulder the unselected tabs show */
+    border-radius: 6px 6px 0 0;
+    /* The foot lands ON the rule's bottom edge - tab foot and rule bottom are
+       the same line, which is what lets the two read as one ribbon. The label
+       does not move, because padding-bottom + margin-bottom stays equal to
+       the unselected tab's padding-bottom (4px). */
+    margin-bottom: 0;
+    padding: 3px 12px 4px;
+    background:
+        var(--fl-gem-sunken) padding-box,
+        var(--fl-rolled-tab) border-box;
+    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+    /* the corner assembly lives outside the tab's box */
+    overflow: visible;
+}
+
+/* The depth rig normally bleeds past its host and relies on the host
+   clipping it. The selected tab cannot clip (its shoulders hang outside),
+   so the rig is pulled back inside instead. */
+.nav-links a.active::before { inset: 0; }
+
+/* ---- THE SHOULDERS ----------------------------------------------------
+   A tab does not meet its page at a right angle; it flares out and the
+   corner is coved. Each shoulder is one element carrying one radial
+   gradient with hard stops, measured from the corner the arc turns about:
+
+     r <  W        outside the tab   - the strip shows through
+     W <= r < W+2  the metal edge    - the same edge the tab and rule share
+     r >= W+2      the tab's own face, flaring to meet the rule
+
+   No mask, no SVG: position plus a three-stop radial. That is the whole
+   construction, and it ports as-is.
+   --------------------------------------------------------------------- */
+.navbar .nav-links a.active { overflow: visible; }
+
+/* The rig follows the tab's head instead of overdrawing its corners, and
+   the shafts are held back: on a 30px tab they fought the metal edge for
+   attention and lost the corner in the process. */
+.navbar .nav-links a.active::before,
+.navbar .nav-links a.active::after {
+    inset: 0;
+    border-radius: 4px 4px 0 0;
+}
+.navbar .nav-links a.active::before { opacity: 0.18; }
+.navbar .nav-links a.active:hover::before { opacity: 0.42; }
+
+/* ---- THE CORNER ASSEMBLY ----------------------------------------------
+   A tab does not meet its page at a right angle: the ribbon that closes the
+   strip turns through a cove and climbs the tab. Four facts, seven elements,
+   each one a rectangle carrying one gradient - no SVG, nothing a widget
+   toolkit cannot draw:
+
+     .fl-tab-flare-l/-r   the tab's FACE widening out into the cove. A square
+                          of side --fl-cove-o hung off the tab's outer edge,
+                          filled with the face's colour and cut back by a
+                          radial whose centre is the arc's centre: everything
+                          further from that centre than --fl-cove-o is face,
+                          everything nearer is left to the cove. It also
+                          covers the stub of the tab's own side border that
+                          hangs below the turn.
+
+     .fl-tab-cove-l/-r    the RIBBON turning. The same square, filled flat
+                          with --fl-metal-turn and masked to the ring
+                          --fl-cove .. --fl-cove-o about the same centre.
+                          Because the centre sits exactly --fl-cove out from
+                          the tab's edge and exactly --fl-cove-o up from its
+                          foot, the ring leaves the tab's side vertically
+                          (tangent to the border's outer face) and arrives at
+                          the rule horizontally (tangent to the rule's top).
+
+     .fl-tab-runout-l/-r  the RULE easing into the turn. A --fl-metal band
+                          lying exactly on the rule for --fl-runout outward
+                          from the cove, --fl-metal-turn at the cove end,
+                          transparent at the far end. The strip's rule is a
+                          specular that travels with page x and cannot be
+                          known here; this is what makes it arrive at the
+                          corner as the same value the corner is, wherever
+                          on the page the tab happens to sit.
+
+     .fl-tab-foot         the face bleeding down into the page, blurred, so
+                          the tab dissolves into the band instead of ending
+                          on a line. Held inside the metal (left/right 3px)
+                          and painted below the ribbon (z-index -2) so it can
+                          never fog it.
+
+   Paint order matters and is DOM order: flare, then cove, then run-out. The
+   corner elements sit at z-index -1, i.e. above the tab's own background and
+   border and below its label.
+   --------------------------------------------------------------------- */
+
+.fl-tab-flare,
+.fl-tab-cove {
+    position: absolute;
+    bottom: 0;
+    width:  var(--fl-cove-o);
+    height: var(--fl-cove-o);
+    z-index: -1;
+    pointer-events: none;
+}
+
+/* 1. the face, flaring. The fill is the sunken gem's last stretch (it only
+      ever covers the bottom --fl-cove-o of the tab) under the same edge
+      shadow the depth rig lays on the face, so flare and face are the same
+      colour where they touch, and the flare's foot is the band's own value
+      where IT touches. The right-hand cove is lit, not shadowed - the rig
+      darkens the left edge only - so it takes a much lighter wash. */
+.fl-tab-flare-l {
+    left: calc(-1 * var(--fl-cove-o));
+    right: auto;
+    background:
+        linear-gradient(90deg, rgba(8, 6, 2, 0.32) 0%, rgba(8, 6, 2, 0.24) 100%),
+        linear-gradient(180deg, var(--fl-deep) 0%, var(--fl-acc) 100%);
+    -webkit-mask-image: radial-gradient(circle var(--fl-cove-o) at 0 0,
+        transparent 0 calc(var(--fl-cove-o) - 0.35px),
+        #000 calc(var(--fl-cove-o) + 0.35px));
+            mask-image: radial-gradient(circle var(--fl-cove-o) at 0 0,
+        transparent 0 calc(var(--fl-cove-o) - 0.35px),
+        #000 calc(var(--fl-cove-o) + 0.35px));
+}
+
+.fl-tab-flare-r {
+    right: calc(-1 * var(--fl-cove-o));
+    left: auto;
+    background:
+        linear-gradient(270deg, rgba(8, 6, 2, 0.10) 0%, rgba(8, 6, 2, 0.02) 100%),
+        linear-gradient(180deg, var(--fl-deep) 0%, var(--fl-acc) 100%);
+    -webkit-mask-image: radial-gradient(circle var(--fl-cove-o) at 100% 0,
+        transparent 0 calc(var(--fl-cove-o) - 0.35px),
+        #000 calc(var(--fl-cove-o) + 0.35px));
+            mask-image: radial-gradient(circle var(--fl-cove-o) at 100% 0,
+        transparent 0 calc(var(--fl-cove-o) - 0.35px),
+        #000 calc(var(--fl-cove-o) + 0.35px));
+}
+
+/* 2. the ribbon turning. Flat --fl-metal-turn, masked to a ring of gauge
+      --fl-metal. The 0.35px feather on each mask edge is antialiasing, not
+      a blur: the ring's 50% points stay exactly on --fl-cove and
+      --fl-cove-o, so its gauge is still --fl-metal. */
+.fl-tab-cove {
+    background: var(--fl-metal-turn);
+}
+
+.fl-tab-cove-l {
+    left: calc(-1 * var(--fl-cove-o));
+    right: auto;
+    -webkit-mask-image: radial-gradient(circle var(--fl-cove-o) at 0 0,
+        transparent 0 calc(var(--fl-cove) - 0.35px),
+        #000 calc(var(--fl-cove) + 0.35px) calc(var(--fl-cove-o) - 0.35px),
+        transparent calc(var(--fl-cove-o) + 0.35px));
+            mask-image: radial-gradient(circle var(--fl-cove-o) at 0 0,
+        transparent 0 calc(var(--fl-cove) - 0.35px),
+        #000 calc(var(--fl-cove) + 0.35px) calc(var(--fl-cove-o) - 0.35px),
+        transparent calc(var(--fl-cove-o) + 0.35px));
+}
+
+.fl-tab-cove-r {
+    right: calc(-1 * var(--fl-cove-o));
+    left: auto;
+    -webkit-mask-image: radial-gradient(circle var(--fl-cove-o) at 100% 0,
+        transparent 0 calc(var(--fl-cove) - 0.35px),
+        #000 calc(var(--fl-cove) + 0.35px) calc(var(--fl-cove-o) - 0.35px),
+        transparent calc(var(--fl-cove-o) + 0.35px));
+            mask-image: radial-gradient(circle var(--fl-cove-o) at 100% 0,
+        transparent 0 calc(var(--fl-cove) - 0.35px),
+        #000 calc(var(--fl-cove) + 0.35px) calc(var(--fl-cove-o) - 0.35px),
+        transparent calc(var(--fl-cove-o) + 0.35px));
+}
+
+/* 3. the rule easing into the turn */
+.fl-tab-runout {
+    position: absolute;
+    bottom: 0;
+    height: var(--fl-metal);
+    width:  var(--fl-runout);
+    z-index: -1;
+    pointer-events: none;
+}
+
+.fl-tab-runout-l {
+    left: calc(-1 * (var(--fl-cove-o) + var(--fl-runout)));
+    right: auto;
+    background: linear-gradient(90deg,
+        var(--fl-metal-turn-0) 0%, var(--fl-metal-turn) 100%);
+}
+
+.fl-tab-runout-r {
+    right: calc(-1 * (var(--fl-cove-o) + var(--fl-runout)));
+    left: auto;
+    background: linear-gradient(270deg,
+        var(--fl-metal-turn-0) 0%, var(--fl-metal-turn) 100%);
+}
+
+/* 4. the foot. The tab's own colour, blurred, bleeding down into the page. */
+.fl-tab-foot {
+    position: absolute;
+    /* inside the metal edge: the bleed goes down into the page, never out
+       past the border, and never up onto the ribbon */
+    left: 3px;
+    right: 3px;
+    bottom: -3px;
+    height: 9px;
+    z-index: -2;
+    pointer-events: none;
+    opacity: 0.9;
+    filter: blur(3px);
+    background: linear-gradient(180deg,
+        var(--fl-acc) 0%,
+        var(--fl-acc) 45%,
+        rgba(43, 68, 119, 0) 100%);
 }
 
 
@@ -1230,32 +1176,13 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .hero .hero-subtitle { color: var(--fl-band-soft); }
 
-/* The terminal or the picture beside the title of a product page (/ci, /pages): the second column on
-   a desktop, under the words on a phone. */
-.hero .hero-terminal,
-.hero .hero-diagram { min-width: 0; order: 2; }
-.hero .hero-diagram { width: 100%; max-width: 460px; justify-self: end; }
-/* The hero picture of ShareDot Pages: text and lines in the ink of the band, so both themes follow. */
-.pages-hero-svg { display: block; width: 100%; height: auto; }
-.pages-hero-svg text { font-family: var(--font-sans); font-size: 14px; fill: var(--fl-band-ink); }
-.pages-hero-svg .pg-label { font-weight: 700; }
-.pages-hero-svg .pg-note { font-family: var(--font-serif); font-size: 13px; fill: var(--fl-band-soft); }
-.pages-hero-svg .pg-mono { font-family: var(--font-mono); font-size: 13px; }
-.pages-hero-svg .pg-gold { fill: #E8CF8C; }
-.pages-hero-svg .pg-arrow { fill: none; stroke: rgba(236, 238, 244, 0.72); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.pages-hero-svg .pg-dash { stroke: #DCC17C; stroke-dasharray: 4 3; }
-.pages-hero-svg .pg-chip { fill: rgba(0, 0, 0, 0.35); stroke: rgba(255, 255, 255, 0.25); }
-.pages-hero-svg .pg-ring { fill: rgba(196, 99, 143, 0.12); stroke: rgba(235, 185, 208, 0.55); stroke-width: 1.8; stroke-dasharray: 4 3; }
-.pages-hero-svg .pg-tri { fill: none; stroke: rgba(235, 185, 208, 0.55); stroke-width: 1.5; }
-.pages-hero-svg .pg-net { fill: rgba(220, 193, 124, 0.18); stroke: #C6B279; }
-
 .hero-content {
     max-width: 580px;
 }
 
 .hero h1 {
     font-family: var(--font-display);
-    font-size: 40.3px;
+    font-size: 62px;
     font-weight: 500;
     line-height: 1.06;
     letter-spacing: 0.01em;
@@ -1310,7 +1237,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .cta-buttons {
     display: flex;
-    align-items: center;
     gap: 16px;
     flex-wrap: wrap;
 }
@@ -1323,8 +1249,8 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
      .btn-hero-primary  metal-edged  - a metal border on paper, rare
      .btn-quiet         brass ink    - reads as a note, not a control
 
-   Transitions run on --fl-dur-slow (a third of a second): light moves across a stone,
-   it does not snap, and it does not draw the eye either. The depth rig (shafts, bloom, cast shadow) is applied
+   Transitions run on --fl-dur-slow on purpose: light moves across a stone,
+   it does not snap. The depth rig (shafts, bloom, cast shadow) is applied
    to .btn-primary further down, in one place with every other stone.
    ========================================================================== */
 .btn {
@@ -1357,9 +1283,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     text-shadow: 0 1px 1px rgba(0, 0, 0, 0.3);
 }
 
-/* `a:hover` is more specific than the ink of a button, and it turned the label
-   of a hovered link-button into dark brass on the stone. */
-.btn-primary:hover { color: var(--fl-on-acc); filter: brightness(1.05); }
+.btn-primary:hover { filter: brightness(1.06) drop-shadow(0 0 10px var(--fl-gla)); }
 .btn-primary:active { filter: brightness(0.94); }
 
 /* -- raised paper: the standard command -- */
@@ -1393,7 +1317,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 }
 
 .btn-hero-primary:hover {
-    filter: brightness(1.05);
+    filter: brightness(1.06) drop-shadow(0 0 10px rgba(255, 216, 96, 0.55));
     color: var(--fl-ink);
 }
 
@@ -1414,7 +1338,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .btn-primary.btn-hero-primary:hover {
     color: var(--fl-on-acc);
-    filter: brightness(1.05);
+    filter: brightness(1.06) drop-shadow(0 0 12px var(--fl-gla));
 }
 
 .btn-hero-secondary {
@@ -1547,7 +1471,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .text-section h2 {
     font-family: var(--font-display);
-    font-size: 24.7px;
+    font-size: 38px;
     font-weight: 600;
     letter-spacing: 0.015em;
     margin-bottom: 32px;
@@ -1647,7 +1571,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .features-section h2 {
     font-family: var(--font-display);
-    font-size: 31.2px;
+    font-size: 48px;
     font-weight: bold;
     letter-spacing: 0.015em;
     margin-bottom: 64px;
@@ -1698,10 +1622,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     transition: transform 0.3s ease, box-shadow 0.3s ease;
     cursor: pointer;
 }
-/* A card may be narrower than its content. Without this, the strip of screenshots of an app
-   card (one row, scrolling sideways) sets the width of the whole column on a phone. */
-.features-grid > .feature-card,
-.features-grid > .app-entry { min-width: 0; }
 
 .feature-card.has-gradient {
     background:
@@ -1792,7 +1712,7 @@ a.feature-media {
 }
 
 a.feature-media:hover {
-    filter: brightness(1.04) drop-shadow(0 0 6px var(--fl-gla));
+    filter: brightness(1.06) drop-shadow(0 0 10px var(--fl-gla));
 }
 
 .feature-media img {
@@ -1835,7 +1755,7 @@ a.feature-media:hover {
 
 .feature-card h3 {
     font-family: var(--font-ui);
-    font-size: 18.2px;
+    font-size: 28px;
     font-weight: 600;
     margin-bottom: 16px;
     letter-spacing: -0.01em;
@@ -1907,7 +1827,7 @@ a.feature-media:hover {
 
 .feature-categories-section h2 {
     font-family: var(--font-display);
-    font-size: 24.7px;
+    font-size: 38px;
     font-weight: 600;
     letter-spacing: 0.015em;
     margin-bottom: 56px;
@@ -1951,7 +1871,7 @@ a.feature-media:hover {
 
 .feature-category h3 {
     font-family: var(--font-ui);
-    font-size: 15.6px;
+    font-size: 24px;
     font-weight: 600;
     margin-bottom: 20px;
     letter-spacing: -0.01em;
@@ -2030,7 +1950,7 @@ a.feature-media:hover {
         max-width: 450px;
         position: absolute;
         transform-style: preserve-3d;
-        transition: translate 0.25s ease, box-shadow 0.25s ease;
+        transition: transform 0.4s ease, box-shadow 0.4s ease;
     }
     
     .testimonial-card:nth-child(1) {
@@ -2058,7 +1978,7 @@ a.feature-media:hover {
     }
     
     .testimonial-card:hover {
-        translate: 0 -3px;
+        transform: rotateY(0deg) rotateX(0deg) rotateZ(0deg) translateZ(40px);
         box-shadow: var(--fl-shadow-3);
         z-index: 100;
     }
@@ -2199,7 +2119,7 @@ a.feature-media:hover {
 
 .faq-section h2 {
     font-family: var(--font-display);
-    font-size: 31.2px;
+    font-size: 48px;
     font-weight: bold;
     letter-spacing: 0.015em;
     margin-bottom: 48px;
@@ -2316,7 +2236,7 @@ a.feature-media:hover {
 
 .cta-section h2 {
     font-family: var(--font-display);
-    font-size: 31.2px;
+    font-size: 48px;
     font-weight: bold;
     letter-spacing: 0.015em;
     margin-bottom: 20px;
@@ -2338,7 +2258,6 @@ a.feature-media:hover {
 
 .cta-section .cta-buttons {
     display: flex;
-    align-items: center;
     gap: 16px;
     justify-content: flex-start;
     flex-wrap: wrap;
@@ -2376,7 +2295,7 @@ a.feature-media:hover {
 
 .contact-section h2 {
     font-family: var(--font-display);
-    font-size: 24.7px;
+    font-size: 38px;
     font-weight: 600;
     letter-spacing: 0.015em;
     margin-bottom: 24px;
@@ -2473,6 +2392,11 @@ footer {
         gap: 12px;
     }
     
+    .nav-links {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+    
     .lang-switcher {
         border-left: none;
         padding-left: 0;
@@ -2496,7 +2420,7 @@ footer {
     }
     
     .hero h1 {
-        font-size: 27.3px;
+        font-size: 42px;
     }
     
     .hero-subtitle {
@@ -2515,7 +2439,7 @@ footer {
     }
     
     .feature-card h3 {
-        font-size: 14.3px;
+        font-size: 22px;
     }
     
     .categories-grid {
@@ -2557,7 +2481,7 @@ footer {
     .feature-categories-section h2,
     .testimonials-section h2,
     .contact-section h2 {
-        font-size: 19.5px;
+        font-size: 30px;
     }
     
     .google-reviews-stars {
@@ -2573,7 +2497,7 @@ footer {
 
 .blog-index-section h1 {
     font-family: var(--font-display);
-    font-size: 36.4px;
+    font-size: 56px;
     font-weight: 700;
     margin-bottom: 16px;
 }
@@ -2604,7 +2528,7 @@ footer {
 
 .blog-post-preview h3 {
     font-family: var(--font-ui);
-    font-size: 20.8px;
+    font-size: 32px;
     font-weight: 600;
     margin-bottom: 12px;
 }
@@ -2662,7 +2586,7 @@ footer {
 
 .blog-post-header h1 {
     font-family: var(--font-display);
-    font-size: 36.4px;
+    font-size: 56px;
     font-weight: 700;
     margin-bottom: 16px;
 }
@@ -2675,7 +2599,7 @@ footer {
 
 .blog-post-content h1 {
     font-family: var(--font-display);
-    font-size: 23.4px;
+    font-size: 36px;
     font-weight: 600;
     margin-top: 48px;
     margin-bottom: 24px;
@@ -2683,7 +2607,7 @@ footer {
 
 .blog-post-content h2 {
     font-family: var(--font-display);
-    font-size: 18.2px;
+    font-size: 28px;
     font-weight: 600;
     margin-top: 40px;
     margin-bottom: 20px;
@@ -2691,7 +2615,7 @@ footer {
 
 .blog-post-content h3 {
     font-family: var(--font-ui);
-    font-size: 14.3px;
+    font-size: 22px;
     font-weight: 600;
     margin-top: 32px;
     margin-bottom: 16px;
@@ -2736,7 +2660,7 @@ footer {
     }
     
     .hero h1 {
-        font-size: 36.4px;
+        font-size: 56px;
     }
     
     .features-grid.grid-2-1 {
@@ -2787,12 +2711,23 @@ footer {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 
-/* Shipped: a small stone, the same accent as a primary command. */
+/* Shipped: a small stone, the same accent as a primary command.
+   Not yet: metal on the border, paper inside - promised, not given. */
 .pill-live {
     border-color: var(--fl-deep);
     background: var(--fl-gem);
     color: var(--fl-on-acc);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.pill-soon {
+    border-color: transparent;
+    background:
+        linear-gradient(var(--fl-rT), var(--fl-rB)) padding-box,
+        var(--fl-leaf-a) border-box,
+        var(--fl-leaf-b) border-box;
+    color: var(--fl-qt);
+    box-shadow: none;
 }
 
 /* On an accent panel the pill has to survive a dark ground. */
@@ -2801,6 +2736,15 @@ footer {
     background: rgba(248, 243, 230, 0.12);
     color: var(--fl-on-acc);
     box-shadow: none;
+}
+
+.has-gradient .pill-soon {
+    border-color: transparent;
+    background:
+        rgba(20, 14, 4, 0.35) padding-box,
+        var(--fl-leaf-a) border-box,
+        var(--fl-leaf-b) border-box;
+    color: #E0D9BC;
 }
 
 /* On the band the badge is read against dark blue. */
@@ -2841,7 +2785,8 @@ a:hover {
 }
 /* Buttons / nav / pills define their own colours — restore them. */
 .btn, .btn:visited,
-.mobile-menu li a, .mobile-menu li a:visited,
+.nav-links a, .nav-links a:visited,
+.mobile-menu a, .mobile-menu a:visited,
 .skip-to-content, .skip-to-content:visited {
     color: inherit;
     text-decoration: none;
@@ -2854,7 +2799,9 @@ a:hover {
 .btn-primary.btn-hero-primary:visited { color: var(--fl-on-acc); }
 .btn-secondary, .btn-secondary:visited { color: var(--fl-ink); }
 .btn-hero-secondary, .btn-hero-secondary:visited { color: var(--fl-ink); }
-.mobile-menu li a, .mobile-menu li a:visited { color: var(--color-text); }
+.nav-links a, .nav-links a:visited { color: var(--fl-soft1); }
+.nav-links a.active, .nav-links a.active:visited { color: var(--fl-on-acc); }
+.mobile-menu a, .mobile-menu a:visited { color: var(--color-text); }
 .skip-to-content, .skip-to-content:visited { color: var(--fl-on-acc); }
 
 /* Links on accent-stone surfaces: pale brass + underline. */
@@ -2916,11 +2863,11 @@ a:hover {
    overflows + has a cramped line-height on phones). ===== */
 h2 { line-height: 1.12; }
 @media (max-width: 768px) {
-    h2 { font-size: 19.5px; line-height: 1.15; }
+    h2 { font-size: 30px; line-height: 1.15; }
     .section-intro { font-size: 1rem; }
 }
 @media (max-width: 600px) {
-    h2 { font-size: 16.25px; }
+    h2 { font-size: 25px; }
 }
 
 
@@ -2958,7 +2905,7 @@ body.nav-open .navbar { z-index: 1450; }
     top: 44px;
     right: 0;
     bottom: 0;
-    width: min(440px, 92vw);
+    width: min(320px, 86vw);
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     padding: 14px 12px calc(20px + env(safe-area-inset-bottom));
@@ -2967,67 +2914,41 @@ body.nav-open .navbar { z-index: 1450; }
     background: var(--fl-sur);
     box-shadow: -12px 0 42px rgba(0, 0, 0, 0.4);
     transform: translateX(100%);
-    /* closed, its links are out of the tab order and out of the reading order */
-    visibility: hidden;
-    transition: transform 0.32s var(--fl-ease-out), visibility 0s linear 0.32s;
+    transition: transform 0.32s var(--fl-ease-out);
 }
 
-body.nav-open .mobile-menu {
-    transform: translateX(0);
-    visibility: visible;
-    transition-delay: 0s;
-}
+body.nav-open .mobile-menu { transform: translateX(0); }
 
-/* The drawer lists what the flyovers list. A block for each product, all of them open.
-   A block has the button of the product, the tab of the strip (sunken for the current
-   product, raised for the others), then its groups, each with its name in small capitals,
-   then the pages of the group in natural case. Every level stands one step in from the one
-   above it: the button, the group names, the pages. One column. A page is a hit area 42px
-   high. */
-.fl-m {
-    padding: 10px 0 6px;
-    border-bottom: 1px solid var(--fl-sep);
-}
-.mobile-menu .fl-m-head.fl-tab {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    width: 100%;
-    height: 42px;
-    padding: 0 16px;
-    font-size: 13px;
-}
-.fl-m-group p {
-    margin: 10px 0 2px;
-    padding: 0 16px 0 28px;
+.mobile-menu a {
+    color: var(--color-text);
+    text-decoration: none;
     font-family: var(--font-caps);
-    font-size: 12px;
+    font-size: 18px;
     font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--fl-soft1);
-}
-.fl-m ul { list-style: none; margin: 0; padding: 0; }
-.mobile-menu li a {
-    display: flex;
-    align-items: center;
-    min-height: 42px;
-    padding: 4px 16px 4px 40px;
+    font-variant: all-small-caps;
+    letter-spacing: 0.07em;
+    padding: 7px 12px;
     border: 1px solid transparent;
     border-radius: var(--fl-r);
-    font-family: var(--font-ui);
-    font-size: 17px;
-    font-weight: 600;
-    line-height: 1.3;
-    overflow-wrap: anywhere;
     transition: background var(--fl-dur) var(--fl-ease),
                 border-color var(--fl-dur) var(--fl-ease);
 }
-.mobile-menu li a:hover,
-.mobile-menu li a:focus-visible {
+
+.mobile-menu a:hover,
+.mobile-menu a:focus {
     background: linear-gradient(var(--fl-hT), var(--fl-hB));
     border-color: var(--fl-bd);
     color: var(--fl-ink);
+}
+
+.mobile-menu a.active {
+    color: var(--fl-on-acc);
+    border-color: transparent;
+    background:
+        var(--fl-gem-sunken) padding-box,
+        var(--fl-leaf-a) border-box,
+        var(--fl-leaf-b) border-box;
+    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
 }
 
 body.nav-open { overflow: hidden; }
@@ -3396,6 +3317,7 @@ pre[class*="language-"] code {
    ========================================================================== */
 
 .btn-primary,
+.nav-links a.active,
 .lang-grid button.active,
 .pill-live,
 .feature-card.has-gradient,
@@ -3406,6 +3328,7 @@ pre[class*="language-"] code {
 }
 
 .btn-primary::before,
+.nav-links a.active::before,
 .lang-grid button.active::before,
 .pill-live::before,
 .feature-card.has-gradient::before,
@@ -3442,6 +3365,7 @@ pre[class*="language-"] code {
 }
 
 .btn-primary::after,
+.nav-links a.active::after,
 .lang-grid button.active::after,
 .pill-live::after,
 .feature-card.has-gradient::after,
@@ -3463,6 +3387,7 @@ pre[class*="language-"] code {
 }
 
 .btn-primary:hover::before,
+.nav-links a.active:hover::before,
 .lang-grid button.active:hover::before,
 .feature-card.has-gradient:hover::before,
 .feature-category.has-gradient:hover::before {
@@ -3471,6 +3396,7 @@ pre[class*="language-"] code {
 }
 
 .btn-primary:hover::after,
+.nav-links a.active:hover::after,
 .lang-grid button.active:hover::after,
 .feature-card.has-gradient:hover::after,
 .feature-category.has-gradient:hover::after {
@@ -3480,6 +3406,7 @@ pre[class*="language-"] code {
 /* A sunken stone is lit from below the near edge instead of above it: the
    light falls INTO the well, so the top edge darkens and the bottom lifts.
    That inversion is the whole difference between "pressed" and "raised". */
+.nav-links a.active::after,
 .lang-grid button.active::after {
     background:
         radial-gradient(ellipse 62% 170% at 4% -26%,
@@ -3490,21 +3417,60 @@ pre[class*="language-"] code {
 }
 
 /* ==========================================================================
-   PAPER FACES
-   Raised paper has no shafts and no sheen: the face keeps still, the edge
-   and the shadow take the hover (see the rules for .btn-secondary above).
-   These carry the box that the lamp, the picker buttons and the cards
-   need to clip and layer their own parts.
+   THE SHEEN
+   Raised faces have no shafts - they are paper, not stone - but they do
+   catch a band of light as the pointer crosses them. One keyframe, run
+   once per hover, so the highlight reads as a reflection rather than a
+   colour change. Same for the lamp and any icon-only control.
    ========================================================================== */
+
+@keyframes fl-sheen {
+    from { transform: translateX(-140%) skewX(-16deg); opacity: 0; }
+    18%  { opacity: 1; }
+    to   { transform: translateX(240%)  skewX(-16deg); opacity: 0; }
+}
 
 .btn-secondary,
 .btn-hero-secondary,
 .fl-lamp,
+.nav-links a:not(.active),
 .lang-grid button:not(.active),
 .docs-card {
     position: relative;
     overflow: hidden;
     isolation: isolate;
+}
+
+.btn-secondary::after,
+.btn-hero-secondary::after,
+.fl-lamp::after,
+.nav-links a:not(.active)::after,
+.lang-grid button:not(.active)::after,
+.docs-card::after {
+    content: "";
+    position: absolute;
+    top: -20%;
+    bottom: -20%;
+    left: 0;
+    width: 34%;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0;
+    background: linear-gradient(90deg,
+        rgba(255, 255, 250, 0) 0%,
+        rgba(255, 255, 250, 0.75) 50%,
+        rgba(255, 255, 250, 0) 100%);
+    filter: blur(2px);
+    transform: translateX(-140%) skewX(-16deg);
+}
+
+.btn-secondary:hover::after,
+.btn-hero-secondary:hover::after,
+.fl-lamp:hover::after,
+.nav-links a:not(.active):hover::after,
+.lang-grid button:not(.active):hover::after,
+.docs-card:hover::after {
+    animation: fl-sheen 0.85s var(--fl-ease) 1;
 }
 
 /* The lamp's icon turns with the light rather than swapping instantly. */
@@ -3513,7 +3479,7 @@ pre[class*="language-"] code {
                 opacity var(--fl-dur) ease;
 }
 .fl-lamp:hover svg {
-    transform: rotate(-10deg);
+    transform: rotate(-14deg) scale(1.06);
 }
 
 /* ==========================================================================
@@ -3634,6 +3600,7 @@ pre[class*="language-"] code {
 
 .btn,
 .fl-lamp,
+.nav-links a,
 .lang-grid button,
 .tab-bar select,
 .lang-tab-dropdown .dialect-select {
@@ -3646,6 +3613,7 @@ pre[class*="language-"] code {
 
 .btn:active,
 .fl-lamp:active,
+.nav-links a:active,
 .lang-grid button:active {
     transition-duration: var(--fl-dur-fast);
 }
@@ -3664,6 +3632,7 @@ pre[class*="language-"] code {
         scroll-behavior: auto !important;
     }
     .btn-primary:hover::before,
+    .nav-links a.active:hover::before,
     .lang-grid button.active:hover::before,
     .feature-card.has-gradient:hover::before,
     .feature-category.has-gradient:hover::before {
@@ -3691,26 +3660,30 @@ pre[class*="language-"] code {
    ========================================================================== */
 
 :root {
-    --fl-dur-ray:   0.6s;
-    --fl-dur-drift: 0.6s;
-    --fl-dur-bloom: 0.6s;
+    --fl-dur-ray:   1.8s;
+    --fl-dur-drift: 2.4s;
+    --fl-dur-bloom: 1.6s;
 }
 
 /* ---- SUNKEN: the shafts, at the specimen's pace ---- */
+.nav-links a.active::before,
 .lang-grid button.active::before {
     transition: opacity var(--fl-dur-ray) ease-in-out,
                 transform var(--fl-dur-drift) var(--fl-ease-out);
 }
 
+.nav-links a.active::after,
 .lang-grid button.active::after {
     transition: opacity var(--fl-dur-bloom) ease-in-out;
 }
 
+.nav-links a.active:hover::before,
 .lang-grid button.active:hover::before {
     opacity: 0.78;
     transform: translateX(6px);
 }
 
+.nav-links a.active:hover::after,
 .lang-grid button.active:hover::after { opacity: 1; }
 
 /* ---- RAISED: no shafts. A reflection instead. ---- */
@@ -3720,24 +3693,29 @@ pre[class*="language-"] code {
 .feature-category.has-gradient::before {
     /* the specular streak raked across the face, per the specimen */
     background: linear-gradient(115deg,
-        rgba(255, 248, 215, 0) 4%,
-        rgba(255, 248, 215, 0.34) 14%,
-        rgba(255, 248, 215, 0.10) 23%,
-        rgba(255, 248, 215, 0) 34%);
+        rgba(255, 248, 215, 0) 6%,
+        rgba(255, 248, 215, 0.20) 15%,
+        rgba(255, 248, 215, 0.06) 22%,
+        rgba(255, 248, 215, 0) 32%);
     clip-path: none;
     -webkit-mask-image: none;
             mask-image: none;
     filter: blur(1px);
-    opacity: 0.6;
+    opacity: 1;
     inset: 0;
     transform: none;
-    transition: opacity var(--fl-dur-slow) ease-out;
+    transition: opacity var(--fl-dur-slow) ease-in-out,
+                background var(--fl-dur-slow) var(--fl-ease);
 }
 
 .btn-primary:hover::before,
 .feature-card.has-gradient:hover::before,
 .feature-category.has-gradient:hover::before {
-    opacity: 1;
+    background: linear-gradient(115deg,
+        rgba(255, 248, 215, 0) 4%,
+        rgba(255, 248, 215, 0.34) 14%,
+        rgba(255, 248, 215, 0.10) 23%,
+        rgba(255, 248, 215, 0) 34%);
     transform: none;
 }
 
@@ -3746,7 +3724,8 @@ pre[class*="language-"] code {
 .btn-hero-primary,
 .feature-card.has-gradient,
 .feature-category.has-gradient,
-.hero-badge {
+.hero-badge,
+.pill-soon {
     /* `transform` has to stay on this list. Restating `transition` here
        replaces the whole property, and the base rule's transform timing went
        with it - which is why the cards jumped to their hover position
@@ -3783,572 +3762,5 @@ pre[class*="language-"] code {
    not light. */
 .fl-orb:active .fl-orb-stone,
 .btn:active,
+.nav-links a:active,
 .lang-grid button:active { transition-duration: var(--fl-dur-fast); }
-
-/* ==========================================================================
-   THE SITE ACCENTS
-   <html data-accent="green"> gives one page the colors of its product: the
-   stone of its buttons, the focus ring, the selection and the band of its
-   hero. The values are the --site-accent-* tokens near the top of this file.
-   A page with no attribute keeps the blue. The tokens derived from the stone
-   (--fl-gem and the rest) follow by themselves, because they are declared on
-   the same element.
-
-   [data-accent] on any other element only names a color for its subtree
-   (--tab-acc, --tab-deep): the face of a tab, a block of the drawer, a
-   feature of a product page.
-   ========================================================================== */
-:root[data-accent="green"] {
-    --fl-acc: var(--site-accent-green); --fl-deep: var(--site-accent-green-deep);
-    --fl-glow: var(--site-accent-green-glow); --fl-soft: var(--site-accent-green-soft);
-    --fl-band: linear-gradient(180deg, var(--site-accent-green-band));
-}
-:root[data-accent="pink"] {
-    --fl-acc: var(--site-accent-pink); --fl-deep: var(--site-accent-pink-deep);
-    --fl-glow: var(--site-accent-pink-glow); --fl-soft: var(--site-accent-pink-soft);
-    --fl-band: linear-gradient(180deg, var(--site-accent-pink-band));
-}
-:root[data-accent="red"] {
-    --fl-acc: var(--site-accent-red); --fl-deep: var(--site-accent-red-deep);
-    --fl-glow: var(--site-accent-red-glow); --fl-soft: var(--site-accent-red-soft);
-    --fl-band: linear-gradient(180deg, var(--site-accent-red-band));
-}
-:root[data-accent="violet"] {
-    --fl-acc: var(--site-accent-violet); --fl-deep: var(--site-accent-violet-deep);
-    --fl-glow: var(--site-accent-violet-glow); --fl-soft: var(--site-accent-violet-soft);
-    --fl-band: linear-gradient(180deg, var(--site-accent-violet-band));
-}
-/* Black is a very dark neutral. On a dark page it has a light edge: the gold edge of the buttons,
-   and a light line where a page is underlined (--tab-line). */
-:root[data-accent="black"] {
-    --fl-acc: var(--site-accent-black); --fl-deep: var(--site-accent-black-deep);
-    --fl-glow: var(--site-accent-black-glow); --fl-soft: var(--site-accent-black-soft);
-    --fl-band: linear-gradient(180deg, var(--site-accent-black-band));
-}
-[data-accent="blue"] { --tab-acc: var(--site-accent-blue); --tab-deep: var(--site-accent-blue-deep); --tab-glow: var(--site-accent-blue-glow); --tab-line: var(--site-accent-blue); }
-[data-accent="green"] { --tab-acc: var(--site-accent-green); --tab-deep: var(--site-accent-green-deep); --tab-glow: var(--site-accent-green-glow); --tab-line: var(--site-accent-green); }
-[data-accent="pink"] { --tab-acc: var(--site-accent-pink); --tab-deep: var(--site-accent-pink-deep); --tab-glow: var(--site-accent-pink-glow); --tab-line: var(--site-accent-pink); }
-[data-accent="red"] { --tab-acc: var(--site-accent-red); --tab-deep: var(--site-accent-red-deep); --tab-glow: var(--site-accent-red-glow); --tab-line: var(--site-accent-red); }
-[data-accent="violet"] { --tab-acc: var(--site-accent-violet); --tab-deep: var(--site-accent-violet-deep); --tab-glow: var(--site-accent-violet-glow); --tab-line: var(--site-accent-violet); }
-[data-accent="black"] { --tab-acc: var(--site-accent-black); --tab-deep: var(--site-accent-black-deep); --tab-glow: var(--site-accent-black-glow); --tab-line: var(--site-accent-black); }
-/* The hint of a product on the paper of the strip: its color by day, its light edge at night. */
-[data-accent] { --tab-hint: var(--tab-acc); }
-:root[data-theme="dark"] [data-accent] { --tab-hint: var(--tab-glow); }
-@media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) [data-accent] { --tab-hint: var(--tab-glow); }
-}
-:root[data-theme="dark"] [data-accent="black"] { --tab-line: var(--site-accent-black-glow); }
-@media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) [data-accent="black"] { --tab-line: var(--site-accent-black-glow); }
-}
-
-/* ==========================================================================
-   THE BETA BANNER
-   A slim bar in the color of the product, directly under the strip. It lies
-   over the empty top of the hero, so nothing moves when it closes. The
-   dismiss button needs script, so it shows only once site-nav.js has run.
-   ========================================================================== */
-.fl-beta {
-    position: absolute;
-    top: 42px;
-    left: 0;
-    right: 0;
-    z-index: 90;
-    background: var(--fl-acc);
-    color: var(--fl-on-acc);
-    border-top: 1px solid var(--fl-gold-t);
-    border-bottom: 1px solid var(--fl-deep);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
-    transition: opacity 0.2s var(--fl-ease), transform 0.2s var(--fl-ease-out);
-}
-/* The content starts at the left edge of the tabs: the words, the button after them, and the
-   close button at the right end, clear of the socket. */
-.fl-beta .fl-beta-in {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 10px;
-    min-height: 32px;
-    padding-right: 96px;
-}
-.fl-beta[hidden] { display: none; }
-.fl-beta.is-closing { opacity: 0; transform: translateY(-100%); }
-.fl-beta-in > span {
-    font-family: var(--font-caps);
-    font-size: 14px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    line-height: 1.2;
-}
-/* The sign-up button is a product button: the plain button on leather, at the size of a tab. It is
-   a link when script is off, and a button once script runs. */
-.fl-beta .fl-notify {
-    height: var(--fl-pill-h);
-    padding: 0 calc(var(--fl-pill-side) - var(--fl-pill-track)) 0 var(--fl-pill-side);
-    font-size: var(--fl-pill-fs);
-    font-variant: normal;
-    text-transform: uppercase;
-    letter-spacing: var(--fl-pill-track);
-    line-height: calc(var(--fl-pill-h) - 2px);
-    white-space: nowrap;
-    border-color: var(--fl-gold-t) var(--fl-gold-r) var(--fl-gold-b) var(--fl-gold-l);
-    background: linear-gradient(var(--fl-lf-t), var(--fl-lf-b));
-    text-shadow: none;
-}
-.fl-beta .fl-notify:hover {
-    border-color: var(--fl-gold-ht) var(--fl-gold-hr) var(--fl-gold-hb) var(--fl-gold-hl);
-    background: linear-gradient(var(--fl-lf-ht), var(--fl-lf-hb));
-}
-html:not(.has-nav-js) .fl-beta button.fl-notify { display: none; }
-.fl-beta-x {
-    margin-left: auto;
-    display: none;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: var(--fl-r);
-    background: transparent;
-    color: inherit;
-    font-size: 20px;
-    line-height: 1;
-    cursor: pointer;
-}
-.has-nav-js .fl-beta-x { display: inline-flex; }
-.fl-beta-x:hover { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.35); }
-.fl-beta-x:focus-visible { outline: 2px solid var(--fl-on-acc); outline-offset: 1px; }
-@media (prefers-reduced-motion: reduce) {
-    .fl-beta { transition: none; }
-    .fl-beta.is-closing { transform: none; }
-}
-body.nav-open .fl-beta { visibility: hidden; }
-/* The orb hangs over the right end of the strip. The bar keeps clear of it. */
-@media (max-width: 900px) {
-    .fl-beta .fl-beta-in { flex-wrap: wrap; row-gap: 2px; padding-right: 84px; }
-}
-@media (max-width: 520px) {
-    .fl-beta .fl-beta-in { padding-block: 3px; }
-    .fl-beta-in > span { flex: 0 0 100%; font-size: 12px; letter-spacing: 0.05em; }
-}
-
-/* ==========================================================================
-   THE FEATURES - the page of a product that is not shipped lists what it
-   will do, one block for each feature. The label of a feature comes off
-   when the feature ships.
-   ========================================================================== */
-.pf-section { padding: 56px 0 24px; }
-.pf-list {
-    list-style: none;
-    display: grid;
-    /* A column may shrink below its content: a wide picture or a long line of code must not
-       widen the page on a phone. */
-    grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
-    margin: 0;
-    padding: 0;
-}
-/* A block of words only is a narrow card. */
-.pf { max-width: 46em; }
-.pf {
-    padding: 14px 18px 16px;
-    background: var(--fl-sur);
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r2);
-    box-shadow: var(--fl-shadow-1);
-}
-.pf h2 { margin: 0 0 4px; font-size: 15.6px; }
-.pf p { margin: 0 0 10px; }
-.pf-status {
-    display: inline-block;
-    padding: 1px 10px;
-    font-family: var(--font-caps);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--fl-ink);
-    background: var(--fl-strip);
-    border: 1px solid var(--fl-gold-b);
-    border-radius: var(--fl-r);
-}
-/* A flag beside the heading of a block: the style of the status label. */
-.pf-flag {
-    display: inline-block;
-    margin-left: 10px;
-    padding: 1px 10px;
-    vertical-align: middle;
-    font-family: var(--font-caps);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--fl-ink);
-    background: var(--fl-strip);
-    border: 1px solid var(--fl-gold-b);
-    border-radius: var(--fl-r);
-}
-/* A compact list under the text of a block, one line for each item. */
-.pf-items { margin: 0 0 10px; padding-left: 1.2em; }
-.pf-items li { margin: 0 0 2px; }
-.pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
-.pf pre { margin: 0 0 10px; overflow-x: auto; }
-
-/* The diagrams of the product pages (docgen::diagram): flat boxes and arrows in the color of the
-   product. The picture is 360 units wide and takes the width of its column, so on a phone the
-   smallest text is about 13 pixels. */
-.dg-svg { display: block; width: 100%; max-width: 520px; height: auto; margin: 0 auto; }
-.dg-box { fill: var(--fl-sur); stroke: var(--tab-line, var(--fl-bd3)); stroke-width: 1.5; }
-.dg-arrow { fill: none; stroke: var(--tab-line, var(--fl-ink)); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.dg-label { fill: var(--fl-ink); font-size: 15px; font-weight: 700; }
-.dg-note, .dg-via { fill: var(--fl-ink2); font-size: 13px; }
-.dg-title { fill: var(--fl-ink); font-size: 14px; font-weight: 700; }
-
-/* A block with a picture or code is a section of its own: the example section of /ui, the words on
-   one side and the picture or the code on the other on a desktop, one below the other on a phone.
-   .feature-section, .ui-example-grid, .feature-intro, .feature-image and .feature-code are drawn by
-   ui-landing.css, which a page with such a block links. Only what the product pages add is here. */
-/* A picture without code takes the second column of the grid. Beside code it stands under the
-   words, as on /ui. Below 1025px the grid of ui-landing.css stacks the parts. */
-@media (min-width: 1025px) {
-    .pf-image-only.ui-example-grid {
-        grid-template-rows: auto;
-        grid-template-areas: "intro image";
-    }
-}
-
-/* ==========================================================================
-   THE APPS - the index of the demo list, the page of an app and the strip of
-   its screenshots. The strip is one row that scrolls sideways: the phone
-   first, then the desktop. It takes the focus, so the keyboard can scroll
-   it, and its images carry their size, so the page does not jump.
-   ========================================================================== */
-.app-section { padding: 56px 0 24px; }
-.app-section h2 { margin: 28px 0 10px; }
-.app-list { list-style: none; margin: 0; padding: 0; columns: 3 220px; column-gap: 28px; }
-.app-list li { break-inside: avoid; margin: 0 0 6px; }
-.app-dl { margin: 0 0 20px; padding-left: 1.2em; }
-.app-readme { max-width: 46em; }
-.shots {
-    display: flex;
-    gap: 12px;
-    margin: 0 0 14px;
-    padding: 4px 2px 12px;
-    overflow-x: auto;
-    scroll-snap-type: x mandatory;
-    overscroll-behavior-x: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--fl-sbB) var(--fl-track);
-    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
-            mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
-}
-.shots:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
-.shot {
-    flex: none;
-    height: 240px;
-    width: auto;
-    scroll-snap-align: start;
-    border-radius: var(--fl-r2);
-    box-shadow: var(--fl-shadow-1);
-}
-.app-card h3 { margin: 0 0 10px; }
-.app-links { display: flex; flex-wrap: wrap; gap: 8px 24px; }
-/* The app of the suite on the front page: its section is the example section of /ui
-   (ui-landing.css). Its right column is the toolbar with the list of the other platforms and the dark
-   panel with the download button. */
-.ws-title {
-    font-family: var(--font-caps);
-    font-size: 16px;
-    font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.06em;
-    color: var(--fl-soft1);
-}
-.ws-steps { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 22px 20px; border-bottom: 0; }
-.ws-steps .install-step { margin: 0; max-width: 100%; }
-.ws-steps .ws-file { color: var(--fl-code-fg); opacity: 0.75; }
-.install-step pre.out { opacity: 0.75; }
-.ws-steps a:not(.btn) { color: var(--fl-code-fg); text-decoration: underline; text-underline-offset: 3px; }
-.ws-steps a:not(.btn):hover { color: #FFFDF6; }
-.ws-steps .app-web { margin-left: 0; }
-/* The text of the apps comes from api.json: a column of readable width. */
-.app-copy { max-width: 46em; }
-.app-copy ul { padding-left: 1.2em; }
-.app-card-text { margin: 0 0 14px; }
-.app-card-text p { margin: 0; }
-.app-release-date { margin: -4px 0 8px; color: var(--fl-soft1); }
-/* ---- FEATURE SECTIONS of an app page ----------------------------------------------------
-   The features one under the other: a heading and text beside a large picture, the next
-   section mirrored. The markup comes from docgen::app_copy::sections_html. The text stands
-   first in the page, so a narrow screen shows the text and then the pictures. A phone picture
-   and a desktop picture of one section stand side by side at the same height: their widths
-   are in the ratio of the pictures, 412 x 843 and 1280 x 800. */
-.app-features { display: flex; flex-direction: column; gap: 64px; margin: 40px 0; }
-.app-feature {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
-    gap: 48px;
-    align-items: center;
-}
-.app-feature-text-right { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
-/* A section without a picture has no second column: its text stands alone. */
-.app-feature-plain { grid-template-columns: minmax(0, 46em); }
-.app-feature-text-right .app-feature-text { order: 2; }
-.app-feature-text { min-width: 0; }
-.app-feature-text h2 { margin: 0 0 12px; }
-.app-feature-text ul { padding-left: 1.2em; }
-.app-feature-text > :last-child { margin-bottom: 0; }
-.app-feature-cta { margin: 18px 0 0; }
-.app-feature-shots { min-width: 0; }
-.app-feature-shot {
-    display: block;
-    width: 100%;
-    height: auto;
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r2);
-    box-shadow: var(--fl-shadow-2);
-}
-.app-feature-shots:not(.app-feature-shots-pair) .app-feature-shot-mobile {
-    width: min(100%, 300px);
-    margin: 0 auto;
-}
-.app-feature-shots-pair { display: flex; align-items: flex-end; gap: 16px; }
-.app-feature-shots-pair .app-feature-shot { width: auto; min-width: 0; }
-.app-feature-shots-pair .app-feature-shot-mobile { flex: 489 1 0; }
-.app-feature-shots-pair .app-feature-shot-desktop { flex: 1600 1 0; }
-.app-feature-text-right .app-feature-shots-pair { flex-direction: row-reverse; }
-@media (max-width: 700px) {
-    .app-features { gap: 44px; }
-    .app-feature,
-    .app-feature-text-right { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-    .app-feature-text-right .app-feature-text { order: 0; }
-}
-/* The suite on the front page has the layout of an app page. */
-.suite-section .suite-title { margin: 0 0 12px; }
-/* The points of an app without sections: one sentence each, in a card. */
-.app-points { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin: 28px 0; }
-.app-point {
-    padding: 14px 18px;
-    background: var(--fl-sur);
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r2);
-}
-.app-point > :last-child { margin-bottom: 0; }
-.app-planned { margin: 28px 0 0; color: var(--color-text-light); }
-/* Room between the parts of an app page. */
-.app-section .shots { margin: 24px 0 28px; }
-.app-section .app-actions { margin: 4px 0 0; }
-.app-section .app-links { margin-top: 20px; }
-/* The buttons of an app stand below its card. */
-.app-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 14px 0 0; }
-/* The Web link of an app: an external link, the arrow is an icon. */
-.app-web {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-left: 12px;
-    font-weight: 600;
-    line-height: 1;
-    white-space: nowrap;
-}
-.app-web-icon { display: block; flex: none; }
-.app-actions .app-web,
-.cta-buttons .app-web { margin-left: 4px; align-self: center; }
-.app-list .app-web { margin-left: 8px; font-size: 0.9em; }
-
-/* ==========================================================================
-   DOWNLOAD TILES
-   A tile for a file to download: the platform, and the name of the file under it. The
-   release page and the pages of the apps use the same tiles, so the rules are here, in
-   the sheet every page has.
-   ========================================================================== */
-.docs-card-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 20px;
-    margin: 0 0 24px;
-}
-.docs-card {
-    display: block;
-    background: var(--fl-sur);
-    border: 1px solid var(--fl-bd);
-    border-radius: var(--fl-r);
-    padding: 20px 22px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), var(--fl-shadow-1);
-    text-decoration: none;
-    color: var(--color-text);
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-a.docs-card,
-a.docs-card:visited,
-a.docs-card:hover { color: var(--color-text); text-decoration: none; }
-a.docs-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--fl-bd3);
-    box-shadow: var(--fl-shadow-2);
-}
-.docs-card h4 {
-    font-family: var(--font-caps);
-    font-size: 11.7px;
-    font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.08em;
-    margin: 0 0 6px;
-}
-.docs-card p {
-    font-size: 14px;
-    line-height: 1.6;
-    color: var(--color-text-light);
-    margin: 0;
-}
-
-/* The line under the grid of downloads for a platform whose build fails: no tile, and the page says why. */
-.docs-card-missing {
-    margin: 14px 0 0;
-    font-size: 15px;
-    color: var(--color-text-light);
-}
-
-.docs-card .docs-card-file {
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    line-height: 1.5;
-    color: var(--color-text-light);
-    overflow-wrap: anywhere;
-    margin: 0;
-}
-
-
-/* ==========================================================================
-   THE TYPE OF THE SITE, THE BANDS, THE RED INITIAL
-   Calmet for everything (the tokens above). Capitals for the headings, in a
-   smaller size (the sizes of the heading rules were scaled by 0.65 when this
-   section came in: capitals are taller than the lower case the old sizes were
-   chosen for). Italic for the line under a title and for every description.
-   Calmet has no bold, so every weight is 400 and emphasis is set in small
-   capitals. These rules come last on purpose and win over the older ones.
-   ========================================================================== */
-* {
-    font-weight: 400 !important;
-    font-synthesis-weight: none;
-}
-strong, b {
-    font-variant-caps: small-caps;
-    letter-spacing: 0.03em;
-}
-h1, h2, h3, h4, h5, h6 {
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    line-height: 1.15;
-    text-wrap: balance;
-}
-/* the names of the API reference are identifiers: they keep their case */
-#api h3, #api h4 {
-    text-transform: none;
-    letter-spacing: 0.01em;
-}
-
-/* the line under a title, and the descriptions: tighter and italic */
-.hero-subtitle, .tagline, .section-subtitle, .docs-lede {
-    line-height: 1.3 !important;
-    font-style: italic;
-    word-spacing: 0.12em;
-}
-:is(.description, .app-feature-text, .app-card-text) :is(p, li) {
-    line-height: 1.36 !important;
-    font-style: italic;
-    word-spacing: 0.12em;
-}
-.faq-answer p { line-height: 1.4 !important; }
-
-/* The red of the initial of a long text. A deep red on the paper, a bright one on the night, and in Display P3
-   where the screen has it. */
-@media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --fl-dropcap: #FF4545; }
-}
-:root[data-theme="dark"] { --fl-dropcap: #FF4545; }
-@supports (color: color(display-p3 1 0 0)) {
-    :root { --fl-dropcap: color(display-p3 0.66 0.02 0.08); }
-    @media (prefers-color-scheme: dark) {
-        :root:not([data-theme="light"]) { --fl-dropcap: color(display-p3 1 0.22 0.22); }
-    }
-    :root[data-theme="dark"] { --fl-dropcap: color(display-p3 1 0.22 0.22); }
-}
-
-/* --------------------------------------------------------------------------
-   THE BANDS: stamped brocade.
-   Every product has an ornament of its own and every app of the suite a
-   medallion of its own (`tile_for` in docgen/product_page.rs names the tile
-   in the data-tile attribute of the page). The tile is drawn by
-   scripts/site_style/make_brocade.py: gold ink with a faint light on the
-   lower right rim and a faint shade on the upper left, pressed in very
-   slightly, so that the text on the band keeps its contrast. The grain is a
-   paper noise over the tile. The UI framework keeps the fleur-de-lis, stamped
-   the same way.
-   -------------------------------------------------------------------------- */
-html[data-tile="horns"] { --fl-tile: url("/ui/patterns/horns.svg"); }
-html[data-tile="flame"] { --fl-tile: url("/ui/patterns/flame.svg"); }
-html[data-tile="wreath"] { --fl-tile: url("/ui/patterns/wreath.svg"); }
-html[data-tile="vine"] { --fl-tile: url("/ui/patterns/vine.svg"); }
-html[data-tile="rauten"] { --fl-tile: url("/ui/patterns/rauten.svg"); --fl-tile-size: 16px 52px; }
-html[data-tile="app-builder"] { --fl-tile: url("/ui/patterns/app-builder.svg"); }
-html[data-tile="app-calculator"] { --fl-tile: url("/ui/patterns/app-calculator.svg"); }
-html[data-tile="app-calendar"] { --fl-tile: url("/ui/patterns/app-calendar.svg"); }
-html[data-tile="app-clock"] { --fl-tile: url("/ui/patterns/app-clock.svg"); }
-html[data-tile="app-code"] { --fl-tile: url("/ui/patterns/app-code.svg"); }
-html[data-tile="app-companion"] { --fl-tile: url("/ui/patterns/app-companion.svg"); }
-html[data-tile="app-contacts"] { --fl-tile: url("/ui/patterns/app-contacts.svg"); }
-html[data-tile="app-dashboard"] { --fl-tile: url("/ui/patterns/app-dashboard.svg"); }
-html[data-tile="app-docs"] { --fl-tile: url("/ui/patterns/app-docs.svg"); }
-html[data-tile="app-drive"] { --fl-tile: url("/ui/patterns/app-drive.svg"); }
-html[data-tile="app-erp"] { --fl-tile: url("/ui/patterns/app-erp.svg"); }
-html[data-tile="app-mail"] { --fl-tile: url("/ui/patterns/app-mail.svg"); }
-html[data-tile="app-maps"] { --fl-tile: url("/ui/patterns/app-maps.svg"); }
-html[data-tile="app-meet"] { --fl-tile: url("/ui/patterns/app-meet.svg"); }
-html[data-tile="app-monitor"] { --fl-tile: url("/ui/patterns/app-monitor.svg"); }
-html[data-tile="app-music"] { --fl-tile: url("/ui/patterns/app-music.svg"); }
-html[data-tile="app-news"] { --fl-tile: url("/ui/patterns/app-news.svg"); }
-html[data-tile="app-notes"] { --fl-tile: url("/ui/patterns/app-notes.svg"); }
-html[data-tile="app-paint"] { --fl-tile: url("/ui/patterns/app-paint.svg"); }
-html[data-tile="app-passwordmanager"] { --fl-tile: url("/ui/patterns/app-passwordmanager.svg"); }
-html[data-tile="app-pdf"] { --fl-tile: url("/ui/patterns/app-pdf.svg"); }
-html[data-tile="app-photo"] { --fl-tile: url("/ui/patterns/app-photo.svg"); }
-html[data-tile="app-player"] { --fl-tile: url("/ui/patterns/app-player.svg"); }
-html[data-tile="app-present"] { --fl-tile: url("/ui/patterns/app-present.svg"); }
-html[data-tile="app-reader"] { --fl-tile: url("/ui/patterns/app-reader.svg"); }
-html[data-tile="app-review"] { --fl-tile: url("/ui/patterns/app-review.svg"); }
-html[data-tile="app-setup"] { --fl-tile: url("/ui/patterns/app-setup.svg"); }
-html[data-tile="app-sheets"] { --fl-tile: url("/ui/patterns/app-sheets.svg"); }
-html[data-tile="app-shells"] { --fl-tile: url("/ui/patterns/app-shells.svg"); }
-html[data-tile="app-tasks"] { --fl-tile: url("/ui/patterns/app-tasks.svg"); }
-html[data-tile="app-term"] { --fl-tile: url("/ui/patterns/app-term.svg"); }
-html[data-tile="app-videocut"] { --fl-tile: url("/ui/patterns/app-videocut.svg"); }
-html[data-tile="app-widgets"] { --fl-tile: url("/ui/patterns/app-widgets.svg"); }
-html[data-tile="app-workspace"] { --fl-tile: url("/ui/patterns/app-workspace.svg"); }
-
-html[data-tile] .hero::before {
-    background-color: transparent;
-    -webkit-mask-image: none;
-            mask-image: none;
-    background-image: var(--fl-tile), url("/ui/patterns/grain.svg");
-    background-size: var(--fl-tile-size, 72px 72px), 140px 140px;
-    background-repeat: repeat, repeat;
-    opacity: 0.7;
-}
-/* The band of Pages is black and stays black. Its Rauten are the same black, a very little lighter: grey, not gold, and so
-   faint that the eye finds them at the second look (owner, 2026-12-10). */
-html[data-tile="rauten"] .hero::before {
-    filter: grayscale(1);
-    opacity: 0.22;
-}
-.ui-hero::before {
-    background-color: transparent;
-    -webkit-mask-image: none;
-            mask-image: none;
-    background-image: url("/ui/patterns/fleur.svg"), url("/ui/patterns/grain.svg");
-    background-size: 62px 62px, 140px 140px;
-    background-repeat: repeat, repeat;
-    opacity: 0.7;
-}

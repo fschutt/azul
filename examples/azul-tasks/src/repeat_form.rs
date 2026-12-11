@@ -115,7 +115,7 @@ pub fn only_the_number_changed(before: Option<&Repeat>, after: Option<&Repeat>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule::{preset_repeat, REPEATS};
+    use crate::detail::{preset_repeat, REPEATS};
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -124,10 +124,15 @@ mod tests {
     #[test]
     fn every_preset_comes_back_from_the_editor_as_itself() {
         let due = d(2026, 10, 14);
-        for (index, name) in REPEATS.iter().enumerate().take(REPEATS.len() - 1) {
+        for index in 0..REPEATS.len() - 1 {
             let preset = preset_repeat(index, due);
             let rule = rule_of(preset.as_ref(), due);
-            assert_eq!(repeat_of(&rule, preset.as_ref(), due), preset, "{name}");
+            assert_eq!(
+                repeat_of(&rule, preset.as_ref(), due),
+                preset,
+                "{}",
+                REPEATS[index]
+            );
         }
     }
 

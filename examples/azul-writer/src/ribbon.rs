@@ -52,8 +52,8 @@ impl RibbonCommand for Command {
     }
 }
 
-/// The paragraph styles of the Home tab's gallery (their names keys of the resources, the CSS of
-/// their sample), in their order.
+/// The paragraph styles of the gallery and of the sidebar's Styles section (their names keys of the
+/// resources, the CSS of their sample), in their order.
 pub static STYLES: [(&str, &str); 6] = [
     ("azwriter-style-normal", "font-size: 13px;"),
     ("azwriter-style-heading-1", "font-size: 17px; font-weight: bold;"),
@@ -483,23 +483,17 @@ fn view_tab(app: &RefAny, st: &AppState) -> RibbonTab {
     RibbonTab::create(s(TABS[5])).with_icon(TAB_ICONS[5]).with_group(views).with_group(zoom).with_group(help)
 }
 
-/// The ribbon for the app's state: File (the location), Home (the three rows of the band, and on a desktop the groups after them)
-/// and the four bands, the active tab the app's.
+/// The ribbon for the app's state: File (the location) and the five bands, the active tab the
+/// app's.
 #[must_use]
 pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip) -> Dom {
     let editor = st.doc().map(|d| &d.editor);
     let file = RibbonTab::create(s(TABS[0]))
         .with_icon(TAB_ICONS[0])
         .with_location(ui_location::location(app, st));
-    // A phone's Home is the band alone: the formatting is the rail's and the search bar's `/commands`.
-    let home = if strip.phone {
-        RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1])
-    } else {
-        home_tab(app, editor)
-    };
     let tabs = vec![
         file,
-        home.with_location(ui_location::band(app, st, strip.phone, strip.width)),
+        home_tab(app, editor),
         insert_tab(app),
         layout_tab(app),
         review_tab(app),

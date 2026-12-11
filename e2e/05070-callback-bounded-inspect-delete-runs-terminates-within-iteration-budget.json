@@ -44,16 +44,16 @@
       "target": "#editor"
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "inspect_delete"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "inspect_delete"
     },
     {
       "op": "assert_work_bounded",

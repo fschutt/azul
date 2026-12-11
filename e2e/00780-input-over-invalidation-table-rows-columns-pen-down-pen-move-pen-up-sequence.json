@@ -1,0 +1,135 @@
+{
+  "_source_hash": "fe966ce57d5fbde1",
+  "_source": "[input/over-invalidation] mount a table with 20 rows and 5 columns and deliver a pen_down / pen_move / pen_up sequence to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "pen_sequence_no_over_invalidation_table_20x5_fe966ce5",
+  "description": "Mount a 20x5 table, deliver pen_down/pen_move/pen_up, assert no paint damage, identical pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour a cell via set_node_css_override as a positive control that does produce damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<table id=\"tbl\">",
+        "<tr><td class=\"c\" id=\"target\">r0c0</td><td class=\"c\">r0c1</td><td class=\"c\">r0c2</td><td class=\"c\">r0c3</td><td class=\"c\">r0c4</td></tr>",
+        "<tr><td class=\"c\">r1c0</td><td class=\"c\">r1c1</td><td class=\"c\">r1c2</td><td class=\"c\">r1c3</td><td class=\"c\">r1c4</td></tr>",
+        "<tr><td class=\"c\">r2c0</td><td class=\"c\">r2c1</td><td class=\"c\">r2c2</td><td class=\"c\">r2c3</td><td class=\"c\">r2c4</td></tr>",
+        "<tr><td class=\"c\">r3c0</td><td class=\"c\">r3c1</td><td class=\"c\">r3c2</td><td class=\"c\">r3c3</td><td class=\"c\">r3c4</td></tr>",
+        "<tr><td class=\"c\">r4c0</td><td class=\"c\">r4c1</td><td class=\"c\">r4c2</td><td class=\"c\">r4c3</td><td class=\"c\">r4c4</td></tr>",
+        "<tr><td class=\"c\">r5c0</td><td class=\"c\">r5c1</td><td class=\"c\">r5c2</td><td class=\"c\">r5c3</td><td class=\"c\">r5c4</td></tr>",
+        "<tr><td class=\"c\">r6c0</td><td class=\"c\">r6c1</td><td class=\"c\">r6c2</td><td class=\"c\">r6c3</td><td class=\"c\">r6c4</td></tr>",
+        "<tr><td class=\"c\">r7c0</td><td class=\"c\">r7c1</td><td class=\"c\">r7c2</td><td class=\"c\">r7c3</td><td class=\"c\">r7c4</td></tr>",
+        "<tr><td class=\"c\">r8c0</td><td class=\"c\">r8c1</td><td class=\"c\">r8c2</td><td class=\"c\">r8c3</td><td class=\"c\">r8c4</td></tr>",
+        "<tr><td class=\"c\">r9c0</td><td class=\"c\">r9c1</td><td class=\"c\">r9c2</td><td class=\"c\">r9c3</td><td class=\"c\">r9c4</td></tr>",
+        "<tr><td class=\"c\">r10c0</td><td class=\"c\">r10c1</td><td class=\"c\">r10c2</td><td class=\"c\">r10c3</td><td class=\"c\">r10c4</td></tr>",
+        "<tr><td class=\"c\">r11c0</td><td class=\"c\">r11c1</td><td class=\"c\">r11c2</td><td class=\"c\">r11c3</td><td class=\"c\">r11c4</td></tr>",
+        "<tr><td class=\"c\">r12c0</td><td class=\"c\">r12c1</td><td class=\"c\">r12c2</td><td class=\"c\">r12c3</td><td class=\"c\">r12c4</td></tr>",
+        "<tr><td class=\"c\">r13c0</td><td class=\"c\">r13c1</td><td class=\"c\">r13c2</td><td class=\"c\">r13c3</td><td class=\"c\">r13c4</td></tr>",
+        "<tr><td class=\"c\">r14c0</td><td class=\"c\">r14c1</td><td class=\"c\">r14c2</td><td class=\"c\">r14c3</td><td class=\"c\">r14c4</td></tr>",
+        "<tr><td class=\"c\">r15c0</td><td class=\"c\">r15c1</td><td class=\"c\">r15c2</td><td class=\"c\">r15c3</td><td class=\"c\">r15c4</td></tr>",
+        "<tr><td class=\"c\">r16c0</td><td class=\"c\">r16c1</td><td class=\"c\">r16c2</td><td class=\"c\">r16c3</td><td class=\"c\">r16c4</td></tr>",
+        "<tr><td class=\"c\">r17c0</td><td class=\"c\">r17c1</td><td class=\"c\">r17c2</td><td class=\"c\">r17c3</td><td class=\"c\">r17c4</td></tr>",
+        "<tr><td class=\"c\">r18c0</td><td class=\"c\">r18c1</td><td class=\"c\">r18c2</td><td class=\"c\">r18c3</td><td class=\"c\">r18c4</td></tr>",
+        "<tr><td class=\"c\">r19c0</td><td class=\"c\">r19c1</td><td class=\"c\">r19c2</td><td class=\"c\">r19c3</td><td class=\"c\">r19c4</td></tr>",
+        "</table>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#tbl { font-family: \"Azul Mock Mono\"; font-size: 10px; }",
+        "td { width: 60px; height: 12px; background: #dddddd; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#target"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "pen_down",
+      "x": 100,
+      "y": 50,
+      "pressure": 0.5
+    },
+    {
+      "op": "pen_move",
+      "x": 120,
+      "y": 70,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_move",
+      "x": 140,
+      "y": 90,
+      "pressure": 0.6
+    },
+    {
+      "op": "pen_up",
+      "x": 140,
+      "y": 90
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "exact_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#target",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

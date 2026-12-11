@@ -2046,7 +2046,7 @@ mod autotest_generated {
         nodes[0].callbacks = vec![CoreCallbackData {
             event: EventFilter::Hover(HoverEventFilter::MouseDown),
             callback: CoreCallback {
-                cb: noop_cb as *const () as usize,
+                cb: noop_cb as usize,
                 ctx: OptionRefAny::None,
             },
             refany: fresh.clone(),

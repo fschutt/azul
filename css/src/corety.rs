@@ -519,7 +519,7 @@ impl AzString {
 
             let byte_slice = core::slice::from_raw_parts(ptr, len);
             let code_units: Vec<u16> = byte_slice
-                .as_chunks::<2>().0.iter()
+                .chunks_exact(2)
                 .map(|chunk| from_bytes([chunk[0], chunk[1]]))
                 .collect();
 
@@ -2450,28 +2450,6 @@ mod localizable_flag_tests {
     fn a_cloned_plain_string_stays_plain() {
         let plain = AzString::from("welcome-greeting");
         assert!(!plain.clone().is_localizable());
-    }
-}
-
-#[cfg(test)]
-mod static_slice_cow_tests {
-    use super::*;
-
-    #[test]
-    fn as_mut_on_a_const_slice_copies_first() {
-        let mut v = U8Vec::from_const_slice(b"abc");
-        v.as_mut()[0] = b'x';
-        assert_eq!(v.as_ref(), b"xbc");
-        assert_eq!(U8Vec::from_const_slice(b"abc").as_ref(), b"abc");
-    }
-
-    #[test]
-    fn pop_then_push_on_a_const_slice_does_not_write_static_memory() {
-        let mut v = U8Vec::from_const_slice(b"abc");
-        assert_eq!(v.pop(), Some(b'c'));
-        v.push(b'z');
-        assert_eq!(v.as_ref(), b"abz");
-        assert_eq!(U8Vec::from_const_slice(b"abc").as_ref(), b"abc");
     }
 }
 

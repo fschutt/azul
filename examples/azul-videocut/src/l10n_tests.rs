@@ -33,11 +33,11 @@ fn the_engine_gets_azvideocut_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azvideocut() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(t("azvideocut-export-now"), "Export now");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(t("azvideocut-export-now"), "Jetzt exportieren");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 
@@ -68,9 +68,9 @@ fn every_edit_name_of_azvideocut_has_its_words() {
             assert!(source.contains(&format!("\n{key} = ")), "{tag} lacks {key}");
         }
     }
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(named(app, "edit", "Ripple delete"), "Ripple delete");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(named(app, "edit", "Ripple delete"), "Löschen und Lücke schließen");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

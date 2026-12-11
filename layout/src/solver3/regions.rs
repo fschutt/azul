@@ -1009,7 +1009,8 @@ fn fragmentainer<T: ParsedFontTrait>(
     let border_box = border_box_of(tree, positions, node);
     let bp = tree
         .get(LayoutNodeId::new(node))
-        .map_or_default(|n| n.box_props.unpack());
+        .map(|n| n.box_props.unpack())
+        .unwrap_or_default();
     let edges = Edges::of(&bp);
     let content = LogicalRect::new(
         LogicalPosition::new(
@@ -1293,7 +1294,7 @@ impl FlowWalk<'_> {
     /// auto` fills what its margins leave, any other keeps its width.
     fn box_width(tree: &LayoutTree, node: usize, width: f32, inset: Inset) -> (f32, f32) {
         let hot = tree.get(LayoutNodeId::new(node));
-        let bp = hot.map_or_default(|n| n.box_props.unpack());
+        let bp = hot.map(|n| n.box_props.unpack()).unwrap_or_default();
         let auto = tree
             .warm(LayoutNodeId::new(node))
             .is_none_or(|w| w.computed_style.width.is_none());
@@ -1320,7 +1321,8 @@ impl FlowWalk<'_> {
     ) {
         let bp = tree
             .get(LayoutNodeId::new(node))
-            .map_or_default(|n| n.box_props.unpack());
+            .map(|n| n.box_props.unpack())
+            .unwrap_or_default();
         let dom = tree.get(LayoutNodeId::new(node)).and_then(|n| n.dom_node_id);
         // A box that asks not to break goes to the next region whole when it
         // fits a fresh one and not what is left of this one; its height is
@@ -1443,7 +1445,8 @@ impl FlowWalk<'_> {
     ) {
         let bp = tree
             .get(LayoutNodeId::new(node))
-            .map_or_default(|n| n.box_props.unpack());
+            .map(|n| n.box_props.unpack())
+            .unwrap_or_default();
         self.margins.add(bp.margin.top);
         self.flush_margins();
         let mut relaid_out = false;
@@ -1599,7 +1602,8 @@ impl FlowWalk<'_> {
     ) -> bool {
         let bp = tree
             .get(LayoutNodeId::new(node))
-            .map_or_default(|n| n.box_props.unpack());
+            .map(|n| n.box_props.unpack())
+            .unwrap_or_default();
         let edges = Edges::of(&bp);
         let first_width = self.text_width(tree, node, inset, &edges, self.region);
         let Some(paragraph) = fc::flow_paragraph(ctx, text_cache, tree, node, first_width) else {
@@ -2069,7 +2073,8 @@ fn place_box(
     super::pos_set(positions, node, to);
     let bp = tree
         .get(LayoutNodeId::new(node))
-        .map_or_default(|n| n.box_props.unpack());
+        .map(|n| n.box_props.unpack())
+        .unwrap_or_default();
     let content = LogicalPosition::new(
         to.x + bp.border.left + bp.padding.left,
         to.y + bp.border.top + bp.padding.top,

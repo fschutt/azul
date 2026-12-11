@@ -15,14 +15,11 @@ use std::{
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn},
     dialog::{FileDialog, FileOpenResult},
-    dom::{ClipboardContent, DomId, DomNodeId, FocusTarget, KeyModifiers, ScrollIntoViewOptions, VirtualKeyCode},
+    dom::{DomId, DomNodeId, FocusTarget, KeyModifiers, ScrollIntoViewOptions, VirtualKeyCode},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
-    str::String as AzString,
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
-    vec::StyledTextRunVec,
-    widgets::{CodeViewPosition, CodeViewView},
 };
 use azul_appkit::ui as kit;
 
@@ -30,23 +27,13 @@ use azul_appkit::l10n::{label, t_args, Arg};
 
 use crate::{
     actions::{self, Action},
-    app::{AppState, Doc, FolderSearch, FormatJob, GitState, IndexState, Palette, PaletteKind, PanelTab, PendingSave, Side, TaskState},
-    buffer::Pos,
-    compile::{self, Step, Tool, Walk},
-    filter::{self, Filter},
-    format, git,
+    app::{AppState, Doc, FolderSearch, GitState, IndexState, Palette, PaletteKind, PendingSave, Side, TaskState},
+    git,
     highlight::HighlightJob,
-    ids, keyfile,
-    keymap::{self, Lookup, Preset},
-    keyrow,
-    nav::NavCommand,
-    panes::{PaneCommand, Panes},
-    navigate, popup_ops, procrun, sample,
+    ids, sample,
     search::Found,
-    session::{Session, SESSION_KEY},
     storage::{self, DriveJob, DriveOutcome, SearchJob, INDEX_MAX_FILES},
     tasks,
-    textops::TextCommand,
     workspace::{doc_ident, key_of_path, recent_to_json, remember, Root, Tabs, Workspace},
 };
 
@@ -62,18 +49,6 @@ pub fn keys(keys: &str) -> String {
     let mac = cfg!(target_os = "macos");
     keys.split(' ')
         .map(|part| kit::shown_keys(part, mac))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// `keys` in words, for a sentence (`Cmd+K Cmd+O` on a Mac, `Ctrl+K Ctrl+O` elsewhere, in the
-/// window's language): the Mac's symbols of [`keys`] are for a row of their own, where they are
-/// icons.
-#[must_use]
-pub fn spoken_keys(keys: &str) -> String {
-    let mac = cfg!(target_os = "macos");
-    keys.split(' ')
-        .map(|part| kit::spoken_keys(part, mac))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -134,7 +109,6 @@ pub fn open_workspace(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
         return;
     }
     st.tabs = Tabs::default();
-    st.panes = None;
     st.palette = None;
     st.index.clear();
     st.index_state = IndexState::None;
@@ -145,11 +119,6 @@ pub fn open_workspace(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
     st.reveal = None;
     reset_search(st);
     st.workspace = Some(Workspace::new(root.clone()));
-    st.timing.begin_open();
-    st.back = crate::nav::Back::default();
-    st.complete = None;
-    navigate::open_index(st, info, app);
-    st.recent_files.clear();
     st.git = GitState::default();
     st.tasks = TaskState::default();
     let mut jobs = vec![DriveJob::List { folder: String::new() }, DriveJob::TaskFiles];
@@ -185,13 +154,7 @@ pub fn close_folder(st: &mut AppState) {
         return;
     }
     st.workspace = None;
-    st.code.clear();
-    st.back = crate::nav::Back::default();
-    st.complete = None;
-    st.places.clear();
-    st.recent_files.clear();
     st.tabs = Tabs::default();
-    st.panes = None;
     st.palette = None;
     st.index.clear();
     st.index_state = IndexState::None;
@@ -370,7 +333,6 @@ pub fn open_file_in(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ro
         reveal_active_tab(st, info);
         return;
     }
-    st.timing.begin_read(key);
     storage::spawn_drive_jobs(
         info,
         &root,
@@ -397,7 +359,6 @@ pub fn close_tab_at(st: &mut AppState, index: usize) {
         }
         Some(_) => {
             st.tabs.close(index);
-            st.prune_panes();
             st.refresh_find();
         }
         None => {}
@@ -407,30 +368,9 @@ pub fn close_tab_at(st: &mut AppState, index: usize) {
 /// Every file with changes written (through its root's drive, on a
 /// Thread; one thread per root).
 pub fn save(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
-    // The files with changes lose their tabs first (the setting; not Go, not a Makefile).
-    if st.untabify_on_save() {
-        for doc in st.tabs.docs.iter_mut().filter(|d| d.dirty) {
-            doc.untabify(keyrow::TAB_WIDTH);
-        }
-    }
-    // Then the formatter of their language runs (the setting): a file is written when it is done.
-    let formatted = std::mem::take(&mut st.format.done);
-    if st.format_on_save() {
-        let wanted: Vec<usize> = st
-            .tabs
-            .docs
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.dirty && !formatted.contains(&d.ident) && !st.saving.iter().any(|p| p.ident == d.ident))
-            .map(|(i, _)| i)
-            .collect();
-        for index in wanted {
-            let _started = start_format(st, info, app, index, true);
-        }
-    }
     let mut batches: Vec<(Root, Vec<DriveJob>)> = Vec::new();
     for doc in st.tabs.docs.iter().filter(|d| d.dirty) {
-        if st.saving.iter().any(|p| p.ident == doc.ident) || st.format.jobs.iter().any(|j| j.then_save && j.ident == doc.ident) {
+        if st.saving.iter().any(|p| p.ident == doc.ident) {
             continue;
         }
         let Some((bytes, depth)) = doc.file_bytes() else {
@@ -457,7 +397,6 @@ pub fn save(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
 /// Quick open (Mod+P): the palette over the workspace's files (walked the
 /// first time, on a Thread), its field focused.
 pub fn quick_open(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
-    st.note_front_file();
     let Some(root) = st.workspace.as_ref().map(|w| w.root.clone()) else {
         st.notice = t_args("azcode-quick-open-no-folder", &[("keys", Arg::from(keys("Mod+O")))]);
         return;
@@ -479,58 +418,6 @@ pub fn quick_open(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         );
     }
     focus_soon(info, ids::QUICK_OPEN.as_str());
-}
-
-/// Switch Buffer: the palette over the open files, the last used first, its field focused.
-pub fn switch_buffer(st: &mut AppState, info: &mut CallbackInfo) {
-    st.note_front_file();
-    st.palette = Some(Palette {
-        kind: PaletteKind::Buffers,
-        query: String::new(),
-    });
-    focus_soon(info, ids::QUICK_OPEN.as_str());
-}
-
-/// A command on the two editor panes. A phone has one pane.
-pub fn run_pane(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, command: PaneCommand) {
-    if st.compact {
-        st.notice = t_args("azcode-pane-not-on-phone", &[]);
-        return;
-    }
-    let Some(front) = st.tabs.active() else {
-        return;
-    };
-    let (ident, view) = (front.ident.clone(), front.view.clone());
-    match command {
-        PaneCommand::SplitRight => {
-            // A second pane with the file in front; with two panes already, the other one shows the file in front too.
-            st.panes = Some(Panes::split(&ident, &view));
-            focus_soon(info, ids::EDITOR.as_str());
-        }
-        PaneCommand::OtherWindow => other_window(st, info),
-        PaneCommand::OnlyThisWindow => st.panes = None,
-        PaneCommand::FindFileOtherWindow => {
-            other_window(st, info);
-            quick_open(st, info, app);
-        }
-        PaneCommand::SwitchBufferOtherWindow => {
-            other_window(st, info);
-            switch_buffer(st, info);
-        }
-    }
-}
-
-/// The focus moves to the other pane; with one pane only, a second one is made (with the file in front) and the focus is in it.
-fn other_window(st: &mut AppState, info: &mut CallbackInfo) {
-    if st.panes.is_none() {
-        let Some(front) = st.tabs.active() else {
-            return;
-        };
-        st.panes = Some(Panes::split(&front.ident, &front.view));
-    } else {
-        st.swap_panes();
-    }
-    focus_soon(info, ids::EDITOR.as_str());
 }
 
 /// Mod+F (the find bar) or Mod+H (find and replace), its field focused.
@@ -571,12 +458,12 @@ pub fn refresh_git(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     }
     st.git.loading = true;
-    st.timing.begin_git();
-    let folder = if st.git.scope.is_empty() { root.drive_root.clone() } else { root.drive_root.join(&st.git.scope) };
     storage::spawn_drive_jobs(
         info,
         &root,
-        vec![DriveJob::Status { folder }],
+        vec![DriveJob::Status {
+            folder: root.drive_root.clone(),
+        }],
         app.clone(),
         on_drive_done,
     );
@@ -618,15 +505,12 @@ pub fn search_folder(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     let cancel = Arc::new(AtomicBool::new(false));
     st.search.cancel = Some(cancel.clone());
     st.search.running = true;
-    st.search.cursor = None;
-    st.walk_search = true;
     let job = SearchJob {
         query: st.search.query.clone(),
         how: st.search.how,
         generation: st.search.generation,
         cancel,
     };
-    st.timing.begin_search();
     storage::spawn_search(info, &root, job, app.clone(), on_search_done);
 }
 
@@ -656,7 +540,6 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
     let primary = m.primary_down();
     let shift = m.shift;
     let action = match key {
-        K::O if primary && shift && has_file => Action::Nav(NavCommand::GoToSymbolInFile),
         K::O if primary => Action::OpenFolder,
         K::P if primary && shift => Action::CommandPalette,
         K::P if primary => Action::QuickOpen,
@@ -671,16 +554,6 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
         K::M if primary && shift => Action::ShowProblems,
         K::U if primary && shift => Action::ShowOutput,
         K::G if primary && has_file => Action::GoToLine,
-        K::F if shift && m.alt && has_file => Action::FormatFile,
-        K::F12 if shift => Action::Nav(NavCommand::FindUsages),
-        K::F12 => Action::Nav(NavCommand::GoToDefinition),
-        K::T if primary => Action::Nav(NavCommand::GoToSymbol),
-        K::Minus if m.ctrl && !shift => Action::Nav(NavCommand::NavigateBack),
-        K::Slash if m.alt && has_file => Action::Nav(NavCommand::CompleteWord),
-        K::Space if m.ctrl && !m.alt && !shift && has_file => Action::Nav(NavCommand::Complete),
-        K::F8 if shift => Action::PreviousError,
-        K::F8 => Action::NextError,
-        K::Backslash if primary && has_file => Action::Pane(PaneCommand::SplitRight),
         K::W if primary => Action::CloseEditor,
         K::J if primary => Action::ToggleTerminal,
         K::Grave if m.ctrl && shift => Action::NewTerminal,
@@ -696,7 +569,6 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
 pub fn chord_command(key: VirtualKeyCode, m: KeyModifiers) -> Option<Action> {
     match key {
         VirtualKeyCode::O if m.primary_down() => Some(Action::OpenFolder),
-        VirtualKeyCode::I if m.primary_down() => Some(Action::Nav(NavCommand::ShowHover)),
         VirtualKeyCode::F => Some(Action::CloseFolder),
         _ => None,
     }
@@ -715,35 +587,24 @@ pub fn handle_key(
     if modifier_alone(key) {
         return false;
     }
-    // An open list takes its keys (the arrows, Tab, Return, Escape) before anything else; a card goes at any key.
-    if popup_ops::on_key(st, info, key, m) {
+    if st.chord {
+        st.chord = false;
+        st.notice.clear();
+        match chord_command(key, m) {
+            Some(action) => actions::run(st, info, app, action),
+            None => st.notice = t_args("azcode-chord-unknown", &[("keys", Arg::from(keys("Mod+K")))]),
+        }
         return true;
     }
-    st.sync_keymap();
+    if key == VirtualKeyCode::K && m.primary_down() && !m.shift {
+        st.chord = true;
+        st.notice = t_args("azcode-chord-waiting", &[("keys", Arg::from(keys("Mod+K")))]);
+        return true;
+    }
     let has_file = st.tabs.active().is_some();
-    // The keymap's own keys first: the Emacs preset's, and the user's `keymap.json` over the standard ones.
-    if st.keymap.has_bindings() && keymap_key(st, info, app, key, m) {
+    if let Some(action) = command_of(key, m, has_file) {
+        actions::run(st, info, app, action);
         return true;
-    }
-    if st.keymap.preset() == Preset::Standard {
-        if st.chord {
-            st.chord = false;
-            st.notice.clear();
-            match chord_command(key, m) {
-                Some(action) => actions::run(st, info, app, action),
-                None => st.notice = t_args("azcode-chord-unknown", &[("keys", Arg::from(keys("Mod+K")))]),
-            }
-            return true;
-        }
-        if key == VirtualKeyCode::K && m.primary_down() && !m.shift {
-            st.chord = true;
-            st.notice = t_args("azcode-chord-waiting", &[("keys", Arg::from(keys("Mod+K")))]);
-            return true;
-        }
-        if let Some(action) = command_of(key, m, has_file) {
-            actions::run(st, info, app, action);
-            return true;
-        }
     }
     match key {
         VirtualKeyCode::F3 if !m.primary_down() => st.step_match(!m.shift),
@@ -763,687 +624,11 @@ pub fn handle_key(
                 st.goto = None;
                 focus_soon(info, ids::EDITOR.as_str());
             }
-            // Nothing to close: a mark set is let go of (the selection it made stays as the caret).
-            None => match st.tabs.active_mut() {
-                Some(doc) if doc.mark.is_some() => {
-                    doc.collapse_selection();
-                    st.notice.clear();
-                }
-                _ => return false,
-            },
+            None => return false,
         },
         _ => return false,
     }
     true
-}
-
-// ==== The keymap and the commands of the Emacs-style keys ====
-
-/// The file of the user's bindings, in the app's data folder.
-pub const KEYMAP_FILE: &str = "keymap.json";
-
-/// The most bytes of a kill or a copy the clipboard is given (a longer one is cut, and the notice says so).
-pub const CLIPBOARD_MAX: usize = 4 * 1024 * 1024;
-
-/// Whether the keys are the editor's now: nothing has the keyboard focus, or the editor has it (a text field,
-/// the terminal and the palette have their own keys).
-fn keys_are_the_editors(info: &mut CallbackInfo) -> bool {
-    if info.get_focused_node().into_option().is_none() {
-        return true;
-    }
-    let dom = DomId { inner: 0 };
-    let node = info.get_node_id_by_id_attribute(dom, ids::EDITOR.as_str());
-    node.into_raw() != 0 && info.has_focus(DomNodeId { dom, node })
-}
-
-/// A key of the keymap in force: its stroke, after the strokes pressed before it, is a command, the start of
-/// a longer chord, or nothing. `true` when the key was taken.
-fn keymap_key(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, key: VirtualKeyCode, m: KeyModifiers) -> bool {
-    // A kill that follows a kill adds to it; any other key ends the run of kills.
-    st.kill.was_chained = std::mem::take(&mut st.kill.chain);
-    if st.pending.is_empty() && !keys_are_the_editors(info) {
-        return false;
-    }
-    let mods = keymap::Mods {
-        ctrl: m.ctrl,
-        alt: m.alt,
-        shift: m.shift,
-        cmd: m.meta,
-    };
-    let stroke = keymap::stroke(&keymap::key_token(&format!("{key:?}")), mods);
-    match st.keymap.lookup(&st.pending, &stroke) {
-        Lookup::Command(id) => {
-            st.pending.clear();
-            st.notice.clear();
-            run_command(st, info, app, &id)
-        }
-        Lookup::Prefix => {
-            st.pending.push(stroke);
-            st.notice = t_args("azcode-keys-waiting", &[("keys", Arg::from(keys(&st.pending.join(" "))))]);
-            true
-        }
-        Lookup::Unbound => {
-            if st.pending.is_empty() {
-                return false;
-            }
-            st.pending.push(stroke);
-            st.notice = t_args("azcode-keys-unknown", &[("keys", Arg::from(keys(&st.pending.join(" "))))]);
-            st.pending.clear();
-            true
-        }
-    }
-}
-
-/// The command a keymap names by `id` run. `false` for a key the editor widget keeps (`view`); a name that
-/// is no command says so in the notice.
-fn run_command(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str) -> bool {
-    if id == keymap::VIEW {
-        return false;
-    }
-    match Action::from_name(id) {
-        Some(action) => {
-            println!("AZCODE_COMMAND {}", action.name());
-            actions::run(st, info, app, action);
-        }
-        None => st.notice = t_args("azcode-keys-no-command", &[("command", Arg::from(id))]),
-    }
-    true
-}
-
-/// `text` given to the clipboard (cut at [`CLIPBOARD_MAX`] bytes, which the notice says).
-pub(crate) fn to_clipboard(st: &mut AppState, info: &mut CallbackInfo, text: &str) {
-    let mut end = text.len().min(CLIPBOARD_MAX);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    if end < text.len() {
-        st.notice = t_args("azcode-clipboard-cut", &[("limit", Arg::from(CLIPBOARD_MAX / 1024 / 1024))]);
-    }
-    info.set_clipboard_content(ClipboardContent {
-        plain_text: AzString::from(&text[..end]),
-        styled_runs: StyledTextRunVec::create(),
-        html: OptionString::None,
-        files: azul::vec::StringVec::create(),
-        image: azul::option::OptionU8Vec::None,
-        link: azul::option::OptionString::None,
-        concealed: false,
-    });
-}
-
-/// A kill given to the clipboard: after a kill it adds to the last one (after it for a kill forward, before it
-/// for a kill back), as Emacs' kill ring does.
-fn kill_to_clipboard(st: &mut AppState, info: &mut CallbackInfo, killed: &str, backward: bool) {
-    let text = if st.kill.was_chained && !st.kill.text.is_empty() {
-        if backward {
-            format!("{killed}{}", st.kill.text)
-        } else {
-            format!("{}{killed}", st.kill.text)
-        }
-    } else {
-        killed.to_string()
-    };
-    st.kill.chain = true;
-    st.kill.text.clone_from(&text);
-    to_clipboard(st, info, &text);
-}
-
-/// A text command ([`TextCommand`]) run in the file in front.
-pub fn run_text(st: &mut AppState, info: &mut CallbackInfo, command: TextCommand) {
-    let fill = st.fill_column();
-    let Some(doc) = st.tabs.active_mut() else {
-        return;
-    };
-    let Some(done) = doc.run_text(command, keyrow::TAB_WIDTH, fill) else {
-        return;
-    };
-    if let Some(killed) = done.killed {
-        kill_to_clipboard(st, info, &killed, command == TextCommand::KillWordBack);
-    }
-    if !done.edits.is_empty() && st.find.open {
-        st.refresh_find();
-    }
-}
-
-/// The mark set at the caret.
-pub fn set_mark(st: &mut AppState) {
-    if let Some(doc) = st.tabs.active_mut() {
-        doc.set_mark();
-        st.notice = t_args("azcode-mark-set", &[]);
-    }
-}
-
-/// The caret and the mark swapped.
-pub fn exchange_mark(st: &mut AppState) {
-    if let Some(doc) = st.tabs.active_mut() {
-        if !doc.exchange_mark() {
-            st.notice = t_args("azcode-mark-none", &[]);
-        }
-    }
-}
-
-/// The selection copied to the clipboard (and let go of).
-pub fn copy_region(st: &mut AppState, info: &mut CallbackInfo) {
-    let Some(doc) = st.tabs.active_mut() else {
-        return;
-    };
-    let Some(text) = doc.selected_text() else {
-        return;
-    };
-    doc.collapse_selection();
-    to_clipboard(st, info, &text);
-}
-
-/// The selection cut to the clipboard.
-pub fn kill_region(st: &mut AppState, info: &mut CallbackInfo) {
-    let Some(doc) = st.tabs.active_mut() else {
-        return;
-    };
-    if let Some(text) = doc.kill_region() {
-        kill_to_clipboard(st, info, &text, false);
-        if st.find.open {
-            st.refresh_find();
-        }
-    }
-}
-
-/// The file in front read again from the disk: its tab is closed (its changes are dropped) and the file is
-/// opened, the caret on the line it was.
-pub fn revert_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
-    let index = st.tabs.active;
-    let Some(doc) = st.tabs.docs.get(index) else {
-        return;
-    };
-    let (root, key, ident, (_, head)) = (doc.root.clone(), doc.key.clone(), doc.ident.clone(), doc.selection());
-    st.tabs.close(index);
-    // The index goes back to the file on the disk (it was given the buffer that is dropped now).
-    navigate::file_saved(st, &root.folder().join(&key));
-    st.reveal = Some((
-        ident,
-        Found {
-            line: head.line,
-            start: head.column,
-            end: head.column,
-        },
-    ));
-    open_file_in(st, info, app, root, &key);
-}
-
-/// The path of the user's `keymap.json`.
-fn keymap_path(st: &AppState) -> Option<PathBuf> {
-    let mut kit_ref = st.kit.clone();
-    let k = kit_ref.downcast_ref::<kit::Kit>()?;
-    Some(azul_appkit::data::local_path(&k.data_root, &k.key(KEYMAP_FILE)))
-}
-
-/// The user's `keymap.json` read (no file: no bindings of his) and the keymap made again. A file that is too
-/// large or is not an object of chords and commands is said in the Problems; the bindings stay what they were.
-pub fn load_user_keys(st: &mut AppState) {
-    let Some(path) = keymap_path(st) else {
-        return;
-    };
-    if let Ok(meta) = std::fs::metadata(&path) {
-        let shown = Arg::from(path.display().to_string());
-        if meta.len() > keyfile::MAX_BYTES as u64 {
-            let limit = Arg::from(keyfile::MAX_BYTES / 1024);
-            st.fail(t_args("azcode-keymap-file-large", &[("path", shown), ("limit", limit)]), None);
-            return;
-        }
-        let read = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| keyfile::parse(&text));
-        match read {
-            Ok(bindings) => st.user_keys = bindings,
-            Err(why) => {
-                st.fail(t_args("azcode-keymap-file-bad", &[("path", shown), ("why", Arg::from(why))]), None);
-                return;
-            }
-        }
-    } else {
-        st.user_keys.clear();
-    }
-    let preset = st.keymap.preset();
-    st.remake_keymap(preset);
-}
-
-/// The user's `keymap.json` read again (the palette's Reload Keymap).
-pub fn reload_keymap(st: &mut AppState) {
-    load_user_keys(st);
-    st.notice = t_args("azcode-keymap-reloaded", &[("count", Arg::from(st.user_keys.len()))]);
-}
-
-/// The keys of `preset` in force, kept in the settings.
-pub fn use_keymap(st: &mut AppState, info: &mut CallbackInfo, preset: Preset) {
-    let kit_ref = st.kit.clone();
-    kit::set_value(&kit_ref, info, crate::app::KEYMAP_KEY, preset.id());
-    st.sync_keymap();
-    st.notice = t_args("azcode-keymap-now", &[("name", Arg::from(label(preset.label()).as_str().to_string()))]);
-}
-
-/// The user's `keymap.json` opened in the editor (an empty one is written first when there is none).
-pub fn open_keymap_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
-    let Some(path) = keymap_path(st) else {
-        return;
-    };
-    if !path.exists() {
-        if let Some(folder) = path.parent() {
-            let _made = std::fs::create_dir_all(folder);
-        }
-        if let Err(e) = std::fs::write(&path, keyfile::TEMPLATE) {
-            let shown = Arg::from(path.display().to_string());
-            st.fail(t_args("azcode-keymap-file-bad", &[("path", shown), ("why", Arg::from(e.to_string()))]), None);
-            return;
-        }
-    }
-    open_path(st, info, app, &path);
-}
-
-/// Whether the file with `ident` is the user's `keymap.json` (a save of it makes the keymap again).
-fn is_keymap_file(st: &AppState, ident: &str) -> bool {
-    keymap_path(st)
-        .and_then(|path| file_root(&path))
-        .is_some_and(|(root, key)| doc_ident(&root, &key) == ident)
-}
-
-// ==== The session ====
-
-/// The session of the last run opened again: its folder, then its files, each with its caret; the tab that was in
-/// front is in front again once its file is read. A folder or file that is gone is left out.
-pub fn restore_session(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, session: Session) {
-    if let Some(folder) = session.folder.as_deref().map(PathBuf::from).filter(|p| p.is_dir()) {
-        open_workspace(st, info, app, folder_root(&folder));
-        st.recent_files = session.recent.clone();
-    }
-    for (index, entry) in session.files.iter().enumerate() {
-        let path = PathBuf::from(&entry.path);
-        if !path.is_file() {
-            continue;
-        }
-        let target = st
-            .workspace
-            .as_ref()
-            .and_then(|w| key_of_path(&w.root, &path).map(|key| (w.root.clone(), key)))
-            .or_else(|| file_root(&path));
-        let Some((root, key)) = target else {
-            continue;
-        };
-        let ident = doc_ident(&root, &key);
-        if index == session.active {
-            st.restore.active = Some(ident.clone());
-        }
-        st.restore.positions.insert(ident, Pos::new(entry.line, entry.column));
-        open_file_in(st, info, app, root, &key);
-    }
-    // The second pane waits until the files are open.
-    if let Some((entry, right)) = session.other.as_ref().filter(|_| !st.compact) {
-        let path = PathBuf::from(&entry.path);
-        let target = st
-            .workspace
-            .as_ref()
-            .and_then(|w| key_of_path(&w.root, &path).map(|key| (w.root.clone(), key)))
-            .or_else(|| file_root(&path));
-        if let Some((root, key)) = target.filter(|_| path.is_file()) {
-            st.restore.other = Some((doc_ident(&root, &key), *right, Pos::new(entry.line, entry.column)));
-        }
-    }
-}
-
-/// How many ticks (a quarter second each) the window must show the same session before it is written.
-const SESSION_STEADY_TICKS: u32 = 4;
-
-/// Called every tick: the session written to the settings once it has changed and the user has stopped
-/// changing it (a caret that keeps moving writes nothing).
-pub fn keep_session(st: &mut AppState, info: &mut CallbackInfo) {
-    if !st.keeping.on {
-        return;
-    }
-    let now = st.session().to_json();
-    if now == st.keeping.saved {
-        st.keeping.stable = 0;
-        return;
-    }
-    if now != st.keeping.seen {
-        st.keeping.seen = now;
-        st.keeping.stable = 0;
-        return;
-    }
-    st.keeping.stable += 1;
-    if st.keeping.stable < SESSION_STEADY_TICKS {
-        return;
-    }
-    let kit_ref = st.kit.clone();
-    kit::set_value(&kit_ref, info, SESSION_KEY, &now);
-    st.keeping.saved = now;
-    st.keeping.stable = 0;
-}
-
-// ==== Format ====
-
-/// The most bytes of a file that are handed to a formatter (a larger file is saved as it is).
-const FORMAT_MAX_INPUT: usize = 8 * 1024 * 1024;
-
-/// The formatter of tab `index` started on its text: `false` when the file has none, is too large, is being
-/// formatted or written already. `then_save`: the file is written when the formatter is done.
-fn start_format(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize, then_save: bool) -> bool {
-    let Some(doc) = st.tabs.docs.get(index) else {
-        return false;
-    };
-    let path = doc.root.folder().join(&doc.key);
-    let Some(plan) = format::plan_for(&path) else {
-        return false;
-    };
-    if st.format.jobs.iter().any(|j| j.ident == doc.ident) {
-        return false;
-    }
-    let Some((text, depth)) = doc.with_text(|t| (t.buffer.text(), t.buffer.depth())) else {
-        return false;
-    };
-    if text.len() > FORMAT_MAX_INPUT {
-        let limit = Arg::from(FORMAT_MAX_INPUT / (1024 * 1024));
-        st.notice = t_args("azcode-format-too-large", &[("name", Arg::from(doc.name.as_str())), ("limit", limit)]);
-        return false;
-    }
-    st.format.next += 1;
-    let generation = st.format.next;
-    st.format.jobs.push(FormatJob { generation, ident: doc.ident.clone(), name: doc.name.clone(), depth, then_save });
-    let request = Filter {
-        program: plan.program,
-        args: plan.args,
-        folder: plan.folder,
-        path: st.compile.shell_path.clone(),
-        input: text.into_bytes(),
-        time: filter::TIME,
-        max_output: filter::MAX_OUTPUT,
-    };
-    procrun::spawn_filter(info, request, generation, app.clone(), on_format_chunk);
-    true
-}
-
-/// Format File: the formatter of the file in front, its answer put in the file as an edit (one undo step).
-pub fn format_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
-    let Some(doc) = st.tabs.active() else {
-        return;
-    };
-    let name = doc.name.clone();
-    if format::plan_for(&doc.root.folder().join(&doc.key)).is_none() {
-        st.notice = t_args("azcode-format-none", &[("name", Arg::from(name))]);
-        return;
-    }
-    let index = st.tabs.active;
-    let _started = start_format(st, info, app, index, false);
-}
-
-/// What a formatter wrote (or why it did not) came back.
-pub extern "C" fn on_format_chunk(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((generation, chunk)) = procrun::take_reply(&mut msg) else {
-        return Update::DoNothing;
-    };
-    let handle = app.clone();
-    let Some(mut guard) = app.downcast_mut::<AppState>() else {
-        return Update::DoNothing;
-    };
-    let st = &mut *guard;
-    match chunk {
-        procrun::Chunk::Path(path) => st.compile.shell_path = Some(path),
-        procrun::Chunk::Filtered { end, stdout, stderr } => finish_format(st, &mut info, &handle, generation, end, stdout, &stderr),
-        procrun::Chunk::Lines(_) | procrun::Chunk::Ended { .. } => {}
-    }
-    Update::RefreshDom
-}
-
-/// The first lines of what a formatter said on its standard error, in one line of words.
-fn said(stderr: &str) -> String {
-    let joined: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect();
-    let text = joined.join(" ");
-    match text.char_indices().nth(300) {
-        Some((cut, _)) => format!("{}...", &text[..cut]),
-        None => text,
-    }
-}
-
-/// A formatter ended: its text put in the file, or what went wrong said; a file that waited to be saved is
-/// saved (as it is when nothing could be done).
-fn finish_format(
-    st: &mut AppState,
-    info: &mut CallbackInfo,
-    app: &RefAny,
-    generation: u64,
-    end: filter::FilterEnd,
-    stdout: Vec<u8>,
-    stderr: &str,
-) {
-    let Some(at) = st.format.jobs.iter().position(|j| j.generation == generation) else {
-        return;
-    };
-    let job = st.format.jobs.remove(at);
-    let name = Arg::from(job.name.as_str());
-    let problem = match end {
-        filter::FilterEnd::Exited(Some(0)) => match String::from_utf8(stdout) {
-            Ok(text) => {
-                let index = st.tabs.docs.iter().position(|d| d.ident == job.ident);
-                match index.and_then(|i| st.tabs.docs.get_mut(i)) {
-                    Some(doc) if doc.with_text(|t| t.buffer.depth()) == Some(job.depth) => {
-                        if doc.replace_text(&text) {
-                            println!("AZCODE_FORMAT_DONE {}", job.name);
-                        }
-                        None
-                    }
-                    Some(_) => Some(t_args("azcode-format-stale", &[("name", name)])),
-                    None => None,
-                }
-            }
-            Err(_) => Some(t_args("azcode-format-not-text", &[("name", name)])),
-        },
-        filter::FilterEnd::Exited(_) => Some(t_args("azcode-format-failed", &[("name", name), ("message", Arg::from(said(stderr)))])),
-        filter::FilterEnd::NotStarted(why) => Some(t_args("azcode-format-missing", &[("why", Arg::from(why))])),
-        filter::FilterEnd::TimedOut => Some(t_args("azcode-format-timeout", &[("name", name)])),
-        filter::FilterEnd::TooLarge => Some(t_args("azcode-format-output-large", &[("name", name)])),
-    };
-    if let Some(message) = problem {
-        st.fail(message, Some(job.name.as_str()));
-    }
-    if job.then_save {
-        st.format.done.push(job.ident);
-        save(st, info, app);
-        start_pending_run(st, info, app);
-    }
-}
-
-// ==== The compile loop ====
-
-/// The folder a tool runs in for the file in front (else the workspace's folder): the nearest folder above it
-/// with the tool's marker file (`Cargo.toml`, `go.mod`).
-fn tool_folder(st: &AppState, tool: Tool) -> Result<PathBuf, String> {
-    let anchor = st
-        .tabs
-        .active()
-        .map(|d| d.root.folder().join(&d.key))
-        .or_else(|| st.workspace.as_ref().map(|w| w.root.folder()));
-    let Some(anchor) = anchor else {
-        return Err(t_args("azcode-compile-no-folder", &[]));
-    };
-    compile::project_root(&anchor, tool.marker()).ok_or_else(|| {
-        t_args(
-            "azcode-compile-no-project",
-            &[("marker", Arg::from(tool.marker())), ("where", Arg::from(anchor.display().to_string()))],
-        )
-    })
-}
-
-/// A tool run in the project of the file in front: the files with changes in that project are saved first (the
-/// run starts when the writes are done), then the process starts on a Thread and the Compile tab shows it.
-pub fn run_tool(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool) {
-    st.compile.args = None;
-    match tool_folder(st, tool) {
-        Ok(folder) => run_tool_in(st, info, app, tool, folder),
-        Err(why) => st.notice = why,
-    }
-}
-
-/// The process of `tool` started in `folder` (the Compile tab in front).
-fn start_run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool, folder: PathBuf) {
-    let (generation, cancel) = st.compile.begin(tool, folder.clone());
-    st.walk_search = false;
-    crate::terminal::show_tab(st, info, app, PanelTab::Compile);
-    let (program, own) = tool.argv();
-    let spec = procrun::Spec {
-        program: program.to_string(),
-        args: st.compile.args.clone().unwrap_or_else(|| own.iter().map(|a| (*a).to_string()).collect()),
-        folder,
-        path: st.compile.shell_path.clone(),
-    };
-    println!("AZCODE_COMPILE_START {}", tool.name());
-    st.diag.say(&t_args("azcode-compile-started", &[("command", Arg::from(st.compile.run.as_ref().map_or_else(|| tool.command_line(), |r| r.command.clone())))]));
-    procrun::spawn(info, spec, generation, cancel, app.clone(), on_compile_chunk);
-}
-
-/// `tool` run in `folder` with `args` in place of its own (the test at the caret): the same as [`run_tool`] otherwise.
-pub fn run_tool_args(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool, folder: PathBuf, args: Vec<String>) {
-    st.compile.args = Some(args);
-    run_tool_in(st, info, app, tool, folder);
-}
-
-/// The tool that waited for the files to be written, started when nothing is being written any more.
-fn start_pending_run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
-    if !st.is_saving() {
-        if let Some((tool, folder)) = st.compile.pending.take() {
-            start_run(st, info, app, tool, folder);
-        }
-    }
-}
-
-/// The last tool run again (in the folder it ran in).
-pub fn repeat_task(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
-    let Some((tool, folder)) = st.compile.last.clone() else {
-        st.notice = t_args("azcode-compile-nothing-to-repeat", &[]);
-        return;
-    };
-    run_tool_in(st, info, app, tool, folder);
-}
-
-/// `tool` run in `folder`: the files with changes in it are written first, the run starts when that is done.
-fn run_tool_in(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool, folder: PathBuf) {
-    let waits = st.tabs.docs.iter().any(|d| d.dirty && d.root.folder().join(&d.key).starts_with(&folder));
-    if waits {
-        st.compile.pending = Some((tool, folder));
-        save(st, info, app);
-        if !st.is_saving() {
-            if let Some((tool, folder)) = st.compile.pending.take() {
-                start_run(st, info, app, tool, folder);
-            }
-        }
-        return;
-    }
-    start_run(st, info, app, tool, folder);
-}
-
-/// A batch of a run's output, or its end (on the UI thread).
-pub extern "C" fn on_compile_chunk(mut app: RefAny, mut msg: RefAny, _info: CallbackInfo) -> Update {
-    let Some((generation, chunk)) = procrun::take_reply(&mut msg) else {
-        return Update::DoNothing;
-    };
-    let Some(mut guard) = app.downcast_mut::<AppState>() else {
-        return Update::DoNothing;
-    };
-    let st = &mut *guard;
-    match chunk {
-        procrun::Chunk::Path(path) => st.compile.shell_path = Some(path),
-        procrun::Chunk::Lines(lines) => {
-            let lines: Vec<(String, bool)> = lines.into_iter().map(|l| (l.text, l.stderr)).collect();
-            st.compile.take_lines(generation, &lines);
-        }
-        procrun::Chunk::Filtered { .. } => {}
-        procrun::Chunk::Ended { code, failure } => {
-            st.compile.take_end(generation, code, failure.as_deref());
-            if let Some(run) = st.compile.run.as_ref().filter(|r| r.generation == generation) {
-                println!(
-                    "AZCODE_COMPILE_END {} {} {} {}",
-                    run.tool.name(),
-                    code.map_or_else(|| "-".to_string(), |c| c.to_string()),
-                    run.results.errors(),
-                    run.results.warnings()
-                );
-                let summary = t_args(
-                    "azcode-compile-summary",
-                    &[
-                        ("command", Arg::from(run.command.as_str())),
-                        ("errors", Arg::from(run.results.errors())),
-                        ("warnings", Arg::from(run.results.warnings())),
-                    ],
-                );
-                st.diag.say(&summary);
-                let root = st.workspace.as_ref().map(|w| w.root.clone());
-                let found = compile::problems_of(run, &|path| root.as_ref().and_then(|r| key_of_path(r, path)));
-                st.diag.replace_run_problems(found);
-                st.refresh_marks();
-            }
-        }
-    }
-    Update::RefreshDom
-}
-
-/// A place opened in the editor: `path` with the caret at `line` and `column` (counted from 0). A file that is
-/// open comes to the front; another is read first.
-pub fn open_place(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, path: &Path, line: usize, column: usize) {
-    let target = st
-        .workspace
-        .as_ref()
-        .and_then(|w| key_of_path(&w.root, path).map(|key| (w.root.clone(), key)))
-        .or_else(|| file_root(path));
-    let Some((root, key)) = target else {
-        st.fail(t_args("azcode-not-a-file", &[("path", Arg::from(path.display().to_string()))]), None);
-        return;
-    };
-    let ident = doc_ident(&root, &key);
-    st.phone.drawer = false;
-    if let Some(i) = st.tabs.find(&ident) {
-        st.tabs.active = i;
-        st.tabs.docs[i].select(Found { line, start: column, end: column });
-        st.refresh_find();
-        reveal_active_tab(st, info);
-        focus_soon(info, ids::EDITOR.as_str());
-        return;
-    }
-    st.restore.positions.insert(ident, Pos::new(line, column));
-    open_file_in(st, info, app, root, &key);
-}
-
-/// F9, F10, F11: the first, the previous, the next place of the last list - the places of the last run, or the
-/// matches of the last search of the folder - opened in the editor.
-pub fn walk_places(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, walk: Walk) {
-    let (step, place) = if st.walk_search || st.compile.run.is_none() {
-        let mut places = st.search.places();
-        let step = places.walk(walk);
-        st.search.cursor = places.cursor();
-        let place = places.current().cloned().zip(st.workspace.as_ref().map(|w| w.root.folder()));
-        (step, place)
-    } else {
-        let Some(run) = st.compile.run.as_mut() else {
-            return;
-        };
-        let step = run.results.walk(walk);
-        let place = run.results.current().cloned().map(|item| (item, run.folder.clone()));
-        (step, place)
-    };
-    match (step, place) {
-        (Step::Empty, _) => st.notice = t_args("azcode-compile-no-places", &[]),
-        (Step::NoMore, _) => st.notice = t_args("azcode-compile-no-more", &[]),
-        (Step::At(_), Some((item, folder))) => {
-            let path = compile::resolve_place(&folder, &item.file);
-            open_place(st, info, app, &path, item.line, item.column);
-            st.notice = item.text;
-        }
-        (Step::At(_), None) => {}
-    }
-}
-
-/// A click on line `index` of the Compile tab's output: the place it names is opened.
-pub fn open_compile_line(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) {
-    let Some(run) = st.compile.run.as_ref() else {
-        return;
-    };
-    let Some(link) = run.lines.get(index).and_then(|l| l.link.clone()) else {
-        return;
-    };
-    let path = compile::resolve_place(&run.folder, &link.file);
-    open_place(st, info, app, &path, link.line.saturating_sub(1), link.column.saturating_sub(1));
 }
 
 /// What Escape (and the phone's BACK) closes next.
@@ -1616,11 +801,6 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     w.set_listing(&folder, folders, files);
                 }
                 println!("AZCODE_LISTED {} {n}", if folder.is_empty() { "/" } else { folder.as_str() });
-                if folder.is_empty() {
-                    if let Some(line) = st.timing.listed(n) {
-                        println!("{line}");
-                    }
-                }
                 // A phone's first look is code: the file the start named, once the root is listed (a sample that
                 // has just been written is listed again after it, so this waits for the answer with files in it).
                 if folder.is_empty() && n > 0 {
@@ -1635,9 +815,6 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     let grammar = st.grammar();
                     let mut doc = Doc::open(id, &root, &key, &bytes, &grammar);
                     println!("AZCODE_OPENED {key} {}", doc.line_count);
-                    if let Some(line) = st.timing.read(&key, bytes.len()) {
-                        println!("{line}");
-                    }
                     st.diag.say(&t_args("azcode-opened-file", &[("file", Arg::from(key.as_str()))]));
                     if let Some((ident, found)) = st.reveal.take() {
                         if ident == doc.ident {
@@ -1646,34 +823,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             st.reveal = Some((ident, found));
                         }
                     }
-                    // A file of the session opened again: its caret, and the tab that was in front stays in front.
-                    let restoring = match st.restore.positions.remove(&doc.ident) {
-                        Some(at) => {
-                            doc.select(Found { line: at.line, start: at.column, end: at.column });
-                            true
-                        }
-                        None => false,
-                    };
                     st.tabs.open(doc);
-                    st.refresh_marks();
-                    if restoring {
-                        if let Some(i) = st.restore.active.as_deref().and_then(|ident| st.tabs.find(ident)) {
-                            st.tabs.active = i;
-                        }
-                        if st.restore.positions.is_empty() {
-                            st.restore.active = None;
-                            if let Some((ident, right, at)) = st.restore.other.take() {
-                                if st.tabs.find(&ident).is_some() {
-                                    let mut view = CodeViewView::create();
-                                    view.set_cursor(CodeViewPosition::create(
-                                        u32::try_from(at.line).unwrap_or(u32::MAX),
-                                        u32::try_from(at.column).unwrap_or(u32::MAX),
-                                    ));
-                                    st.panes = Some(Panes { ident, view, other_right: right });
-                                }
-                            }
-                        }
-                    }
                     st.refresh_find();
                     focus_soon(&mut info, ids::EDITOR.as_str());
                     reveal_active_tab(st, &mut info);
@@ -1703,11 +853,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             doc.refresh();
                         }
                         wrote = true;
-                        if is_keymap_file(st, &ident) {
-                            reload_keymap(st);
-                        }
                         st.diag.say(&t_args("azcode-saved-file", &[("file", Arg::from(key.as_str()))]));
-                        navigate::file_saved(st, &root.folder().join(&key));
                         println!("AZCODE_SAVED {key}");
                     }
                     Err(e) => {
@@ -1748,21 +894,16 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 st.branch = branch;
             }
             DriveOutcome::Status { folder, status } => {
-                let asked = if st.git.scope.is_empty() { root.drive_root.clone() } else { root.drive_root.join(&st.git.scope) };
-                if !current || folder != asked {
+                if !current || folder != root.drive_root {
                     continue;
                 }
                 println!("{}", git_line(&status));
-                if let Some(line) = st.timing.git() {
-                    println!("{line}");
-                }
                 if let git::Status::Repository { branch, .. } = &status {
                     st.branch.clone_from(branch);
                 }
                 st.git = GitState {
                     status: Some(status),
                     loading: false,
-                    scope: std::mem::take(&mut st.git.scope),
                 };
             }
             DriveOutcome::TaskFiles { files } => {
@@ -1772,7 +913,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 let found = tasks::detect(&files);
                 println!("AZCODE_TASKS {}", found.len());
                 // A cap is told: a source with this many may have had more (a package.json of thousands of scripts).
-                for source in tasks::ALL {
+                for source in [tasks::Source::Cargo, tasks::Source::Npm, tasks::Source::Make] {
                     if found.iter().filter(|t| t.source == source).count() >= tasks::MAX_TASKS {
                         st.diag.say(&t_args(
                             "azcode-tasks-capped",
@@ -1794,8 +935,6 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
     if st.close_after_save && !st.is_saving() && !st.any_dirty() {
         info.close_window();
     }
-    // A tool that waited for the files to be written starts now.
-    start_pending_run(st, &mut info, &handle);
     Update::RefreshDom
 }
 
@@ -1831,9 +970,6 @@ pub extern "C" fn on_search_done(mut app: RefAny, mut msg: RefAny, _info: Callba
         ],
     ));
     println!("AZCODE_SEARCHED {} {}", st.search.hit_count(), st.search.results.len());
-    if let Some(line) = st.timing.searched(st.search.hit_count(), st.search.results.len(), st.search.searched) {
-        println!("{line}");
-    }
     Update::RefreshDom
 }
 
@@ -1856,8 +992,6 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
     if let Some(e) = reply.outcomes.iter().find_map(|o| o.error()) {
         st.fail(sample_failed(&e), None);
     }
-    // The sample's files are there now: the code index reads them.
-    navigate::open_index(st, &mut info, &handle);
     if let Some(root) = st.workspace.as_ref().map(|w| w.root.clone()) {
         // The tasks were asked for when the folder was still empty (the sample's Cargo.toml was not there yet).
         storage::spawn_drive_jobs(
@@ -1899,10 +1033,6 @@ pub extern "C" fn highlight_tick(mut app: RefAny, mut info: TimerCallbackInfo) -
     for (doc, job) in jobs {
         storage::spawn_highlight(&mut info.callback_info, doc, job, handle.clone(), on_highlight_done);
     }
-    if let Some(mut st) = app.downcast_mut::<AppState>() {
-        st.note_front_file();
-        keep_session(&mut st, &mut info.callback_info);
-    }
     TimerCallbackReturn::continue_unchanged()
 }
 
@@ -1935,7 +1065,6 @@ pub fn git_line(status: &git::Status) -> String {
         git::Status::Repository { branch, changes, more, .. } => {
             format!("AZCODE_GIT {} {} {more}", branch.as_deref().unwrap_or("-"), changes.len())
         }
-        git::Status::Repositories(repos) => format!("AZCODE_GIT repositories {}", repos.len()),
         git::Status::NoRepository => "AZCODE_GIT none".to_string(),
         git::Status::Unavailable(_) => "AZCODE_GIT unavailable".to_string(),
     }

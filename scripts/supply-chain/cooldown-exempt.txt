@@ -29,7 +29,6 @@ azul-layout
 azul-simplecss
 
 # First-party crates maintained by the same owner, consumed from crates.io.
-microdns
 printpdf
 rust-fontconfig
 agg-rust-azul
@@ -40,14 +39,6 @@ gilrs-azul
 gilrs-core-azul
 libudev-sys-azul
 gpu-video-azul
-turso-azul
-turso-core-azul
-turso-ext-azul
-turso-macros-azul
-turso-parser-azul
-turso-sdk-kit-azul
-turso-sync-engine-azul
-turso-sync-sdk-kit-azul
 
 # The iroh stack behind azul.iroh, published by n0-computer. Third-party, exempt by maintainer
 # decision so the transport can follow iroh releases as they ship.

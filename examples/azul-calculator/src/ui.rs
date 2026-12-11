@@ -652,20 +652,16 @@ pub fn start() {
         }
     };
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.clone());
-    // The About names the typefaces the app draws with (and the one it derived from DejaVu Sans).
-    crate::math_face::credit(&kit_ref);
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
-    // The characters Garamond lacks (the radical sign, pi, the erase key): drawn by a face of the app.
-    crate::math_face::register(&mut config);
+    crate::l10n::register(&mut config);
     crate::e2e_ops::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     if args.screen.as_deref() == Some("settings") {
         kit::open_settings(&kit_ref, None);
     }
@@ -1570,6 +1566,7 @@ fn settings_sections(s: &CalcApp, app: &RefAny) -> Vec<AppSection> {
 /// copy and paste handlers. The view comes from the window's size (or the
 /// View menu); the calculator follows it into its keypad mode here.
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let dark = matches!(info.get_mode(), DarkLightMode::Dark);
     let flora = info.get_theme().as_str().starts_with("flora");
@@ -2421,7 +2418,7 @@ mod tests {
 
     #[test]
     fn the_window_picks_its_calculator_by_its_size() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(view_for_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1), View::Micro, "the default is small");
         assert_eq!(view_for_size(MIN_SIZE.0, MIN_SIZE.1), View::Micro);
         assert_eq!(view_for_size(639.0, 900.0), View::Micro, "tall but narrow");
@@ -2433,7 +2430,7 @@ mod tests {
 
     #[test]
     fn the_view_menu_pins_a_view() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(Pin::by_key("auto"), Some(Pin::Auto));
         assert_eq!(Pin::Auto.view(), None);
         assert_eq!(Pin::by_key("scientific"), Some(Pin::Graphing), "the old screen name");
@@ -2450,7 +2447,7 @@ mod tests {
 
     #[test]
     fn a_long_expression_shows_its_end() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(tail("12 \u{d7} 3", 40), "12 \u{d7} 3");
         let long = "1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12";
         let shown = tail(long, 20);
@@ -2460,7 +2457,7 @@ mod tests {
 
     #[test]
     fn long_results_get_smaller() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(result_px("42", View::Micro), 38);
         assert!(result_px("1.4142135623730950488016887242097", View::Micro) < 20);
         assert!(result_px("Cannot divide by zero", View::Micro) >= 14);
@@ -2468,7 +2465,7 @@ mod tests {
 
     #[test]
     fn only_the_keypad_types_without_its_text() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(keypad_char(VirtualKeyCode::Numpad7), Some('7'));
         assert_eq!(keypad_char(VirtualKeyCode::NumpadMultiply), Some('*'));
         assert_eq!(keypad_char(VirtualKeyCode::NumpadComma), Some('.'), "the German keypad's comma");
@@ -2483,7 +2480,7 @@ mod tests {
 
     #[test]
     fn the_typeset_display_wraps_results_and_functions() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut c = Calculator::new();
         assert!(typeset(&c).is_none(), "nothing typed, nothing set");
         c.type_text("1/4=", 1);
@@ -2496,7 +2493,7 @@ mod tests {
 
     #[test]
     fn the_date_screen_explains_a_bad_date() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut d = DateState {
             kind: 0,
             from: "2025-08-01".into(),
@@ -2519,7 +2516,7 @@ mod tests {
 
     #[test]
     fn the_converter_computes_the_field_not_typed_into() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut c = ConvertState {
             category: 0,
             from: 3,

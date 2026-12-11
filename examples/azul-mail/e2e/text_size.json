@@ -35,21 +35,21 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 29,
+        "expected": 18,
         "tolerance": 0.6
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 29,
+        "expected": 18,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 29,
+        "expected": 18,
         "tolerance": 1
       },
       {

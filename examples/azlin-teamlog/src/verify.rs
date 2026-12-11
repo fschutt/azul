@@ -19,16 +19,15 @@
 //! was signed.
 
 use azlin_chain::ChainRefusal;
-use azlin_seams::{max_sig_len, mutant, ByteCount, DeviceId, SigAlg, SignatureVerifier};
+use azlin_seams::{mutant, ByteCount, DeviceId, SigAlg, SignatureVerifier};
 
 use crate::admit::{Invalid, Refusal};
 use crate::decode::{canonical_of, EntryDecoder};
-use crate::devices::PublicKeys;
 use crate::hash::entry_hash;
 use crate::ops::{Op, SEALED_MAX};
 use crate::proposal::{
     Proposal, RawEntry, Signer, TrustedKeys, VerifiedSigner, ASSERTIONS_MAX, COSIGS_MAX,
-    PREIMAGE_MAX,
+    PREIMAGE_MAX, SIG_MAX_LEN,
 };
 use crate::state::TeamState;
 
@@ -42,13 +41,10 @@ fn check_shape(e: &RawEntry) -> Result<(), Refusal> {
     if ByteCount::of_len(e.preimage.len()) > PREIMAGE_MAX {
         return Err(too_big("the preimage of an entry"));
     }
-    // The cap of a signature is the length of the longest signature set of a suite, from the
-    // registry: a signature of the strongest suite (4,765 bytes) must fit.
-    let sig_cap = max_sig_len();
-    if e.sig.len() > sig_cap {
+    if e.sig.len() > SIG_MAX_LEN {
         return Err(too_big("the signature of an entry"));
     }
-    if e.cosigs.len() > COSIGS_MAX || e.cosigs.iter().any(|(_, sig)| sig.len() > sig_cap) {
+    if e.cosigs.len() > COSIGS_MAX || e.cosigs.iter().any(|(_, sig)| sig.len() > SIG_MAX_LEN) {
         return Err(too_big("the cosignatures of an entry"));
     }
     if e.assertions.len() > ASSERTIONS_MAX {
@@ -91,14 +87,10 @@ fn bind(e: &RawEntry, decoder: &dyn EntryDecoder) -> Result<(), Refusal> {
     }
 }
 
-/// The keys that must verify the signature of a device that signs an entry: the keys the entry
-/// registers for a `genesis` and a `member_join` (the new device signs its own entry), and the keys of
+/// The public key that must verify the signature of a device that signs an entry: the key the entry
+/// registers for a `genesis` and a `member_join` (the new device signs its own entry), and the key of
 /// the device row for every other op.
-fn device_keys<'a>(
-    state: &'a TeamState,
-    op: &'a Op,
-    device: DeviceId,
-) -> Result<&'a PublicKeys, Refusal> {
+fn device_key(state: &TeamState, op: &Op, device: DeviceId) -> Result<[u8; 32], Refusal> {
     match op {
         Op::Genesis {
             device: new,
@@ -111,33 +103,21 @@ fn device_keys<'a>(
             ..
         } => {
             if *new == device {
-                Ok(device_keys)
+                Ok(device_keys.sign)
             } else {
                 Err(Refusal::SignerUnknown)
             }
         }
         _ => state
-            .device(&device)
-            .map(|found| &found.keys)
+            .device_key(device)
+            .copied()
             .ok_or(Refusal::SignerUnknown),
     }
 }
 
-/// Whether `sig` is the signature of `preimage` by the device with these keys. A key with a signing
-/// bundle of suite 3 signs with a signature set of suite 3 and with nothing else: its classic signature
-/// is refused, so a signature cannot be downgraded. A key without a bundle signs with Ed25519.
-fn device_signed(
-    v: &dyn SignatureVerifier,
-    keys: &PublicKeys,
-    preimage: &[u8],
-    sig: &[u8],
-) -> bool {
-    keys.signer_key().verify(v, preimage, sig).is_ok()
-}
-
 /// Checks the signatures of an entry against the state it will be admitted to and makes the
-/// `Proposal` that `admit` takes. `v` is the signature seam (`azlin_seams::Ed25519Verifier` and
-/// `SetVerifier` in production, `FakeScheme` in tests); `trusted` holds the payments keys; `decoder` decodes the signed
+/// `Proposal` that `admit` takes. `v` is the signature seam (`azlin_seams::Ed25519Verifier` in
+/// production, `FakeScheme` in tests); `trusted` holds the payments keys; `decoder` decodes the signed
 /// bytes (the glue's strict decoder in production, `FakeDecoder` in tests).
 ///
 /// The order of the checks: the account, the size of every part, the integrity of the copy (a copy that
@@ -171,14 +151,10 @@ pub fn verify_signatures(
     bind(e, decoder)?;
     let signer = match e.signer {
         Signer::Device(device) => {
-            let keys = device_keys(state, &e.op, device)?;
-            if !device_signed(v, keys, &e.preimage, &e.sig) {
-                return Err(Refusal::BadSignature);
-            }
-            VerifiedSigner::Device {
-                device,
-                key: keys.sign,
-            }
+            let key = device_key(state, &e.op, device)?;
+            v.verify(SigAlg::Ed25519, &key, &e.preimage, &e.sig)
+                .map_err(|_| Refusal::BadSignature)?;
+            VerifiedSigner::Device { device, key }
         }
         Signer::DelegateKey(key) => {
             v.verify(SigAlg::Ed25519, key.as_bytes(), &e.preimage, &e.sig)
@@ -201,11 +177,11 @@ pub fn verify_signatures(
         if cosigners.contains(device) {
             continue;
         }
-        let Some(found) = state.device(device) else {
+        let Some(key) = state.device_key(*device) else {
             continue;
         };
         let holds = mutant!("teamlog_cosig_hash_unchecked")
-            || device_signed(v, &found.keys, &e.preimage, sig);
+            || v.verify(SigAlg::Ed25519, key, &e.preimage, sig).is_ok();
         if holds {
             cosigners.push(*device);
         }

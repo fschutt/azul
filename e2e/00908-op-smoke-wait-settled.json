@@ -1,0 +1,60 @@
+{
+  "_source_hash": "2a3fecb8da41fc50",
+  "_source": "[op/smoke] drive the wait_settled debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "wait_settled_accepted_static_box_2a3fecb8",
+  "description": "Drive the wait_settled op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">hello</div>",
+        "  <div class=\"box\" id=\"b\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        ".box { width: 60px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#root"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 2
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_response",
+      "path": "type",
+      "type": "string"
+    }
+  ]
+}

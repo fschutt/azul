@@ -1,5 +1,0 @@
-<widget class="ColorInput">
-  <field name="color" value="#2f4a85"/>
-  <field name="accessibility_name"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

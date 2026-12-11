@@ -21,8 +21,7 @@ use crate::error::{fail, CloudResult};
 pub const API: &str = "https://api.cloudflare.com/client/v4";
 /// The mail Worker's name in its `wrangler.toml`.
 pub const DEFAULT_WORKER: &str = "azlin-mail-worker";
-/// The Worker's variable that holds an encrypted drive's drop public key: the hybrid key's record
-/// (JSON, it starts with `{`; [`crate::encryption::WorkerDropKey`]), or the 64 hex digits of an AZD1 key.
+/// The Worker's variable that holds an encrypted drive's drop public key.
 pub const DROP_KEY_VARIABLE: &str = "AZLIN_DROP_PUBLIC_KEY";
 
 /// A Cloudflare account reached with its owner's API token.

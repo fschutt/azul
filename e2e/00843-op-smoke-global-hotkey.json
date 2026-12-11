@@ -1,0 +1,87 @@
+{
+  "_source_hash": "93371f54d1728343",
+  "_source": "[op/smoke] drive the global_hotkey debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive",
+  "name": "global_hotkey_accepted_no_panic_mounted_dom_93371f54",
+  "description": "Drive the global_hotkey debug op against a mounted DOM, assert the op is accepted, no panic occurs, and the process stays alive.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div class=\"box\" id=\"a\">hotkey</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { display: flex; flex-direction: row; }",
+        ".box { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#a"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "global_hotkey_answer",
+      "accelerator": "Ctrl+Alt+K",
+      "answer": "active"
+    },
+    {
+      "op": "global_hotkey",
+      "accelerator": "Ctrl+Alt+K"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_stderr",
+      "not_contains": "panic"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#a"
+    },
+    {
+      "op": "assert_node_count",
+      "selector": ".box",
+      "expected": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "get_state"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    }
+  ]
+}

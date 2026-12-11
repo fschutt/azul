@@ -529,7 +529,6 @@ mod autotest_generated {
         let mut got = mgr.reading(SensorKind::Accelerometer).unwrap();
         got.x = -999.0;
         got.timestamp_ms = u64::MAX;
-        assert_eq!((got.x, got.timestamp_ms), (-999.0, u64::MAX), "the copy takes the write");
         assert_eq!(
             mgr.reading(SensorKind::Accelerometer),
             Some(base()),

@@ -24,12 +24,6 @@
 //! says the name (or the placeholder the app wrote with `with_placeholder`), typing replaces it, and Enter
 //! on an empty field gives the edit up.
 //!
-//! A (?) beside the name holds what is ABOUT the item and would be an info dump by default: an
-//! app that has such things (AzNotes: the page's info, its tags, its links) gives them as
-//! [`PreviewDetail`]s ([`LocationBar::with_detail`]), the same pieces the Preview's header has; each
-//! is one small named button after the name that opens its content as a short popover (on a phone
-//! too). With none given there is no button.
-//!
 //! The same block serves every app whose first tab names a place: a drive's folder, a mail
 //! account and its folder ("Outlook Privat / Inbox"), a calendar's year and month, a document's
 //! name. An app with nothing to edit leaves the pen out ([`LocationBar::with_editable`]).
@@ -47,7 +41,6 @@ use azul_core::{
         TabIndex,
     },
     refany::{OptionRefAny, RefAny},
-    transient::TransientAnchor,
     window::VirtualKeyCode,
 };
 use azul_css::{
@@ -58,7 +51,6 @@ use azul_css::{
 };
 
 use super::{
-    preview::{help_button, PreviewDetail, PreviewDetailVec, MAX_DETAILS},
     roving,
     sidebar_layout::{chrome_text_cap, FormFactor, TOUCH_PLATFORM},
     text_input::{
@@ -90,9 +82,6 @@ pub const LOCATION_PEN_CLASS: &str = "__azul-native-location-pen";
 pub const LOCATION_MORE_CLASS: &str = "__azul-native-location-more";
 /// The box round the text field while the name is edited.
 pub const LOCATION_EDIT_CLASS: &str = "__azul-native-location-edit";
-/// A (?) button beside the name: the item's page info, tags and links open from it as a short popover
-/// (the box that holds the button and its popover; the button is the same node the Preview's (?) is).
-pub const LOCATION_DETAIL_CLASS: &str = "__azul-native-location-detail";
 
 /// The most characters of the trail one line shows on a desktop, and on a phone: a trail longer
 /// than this folds its leading folders into "...". (A count of characters, not of pixels: the
@@ -217,10 +206,6 @@ pub struct LocationBar {
     pub on_event: OptionLocationOnEvent,
     /// The parent folders, outermost first.
     pub parents: LocationCrumbVec,
-    /// What sits behind the (?) buttons beside the name (held to the Preview's `MAX_DETAILS`): the
-    /// page's info, its tags, its links; each is one small button that opens its content as a short
-    /// popover, nothing is dumped by default. None: no button.
-    pub details: PreviewDetailVec,
     /// The current name, big and bold ("Fonts").
     pub name: AzString,
     /// The text of the field while `editing`; empty: the name (or an empty field, see `name_as_placeholder`).
@@ -261,7 +246,6 @@ impl LocationBar {
     pub const fn create(name: AzString) -> Self {
         Self {
             parents: LocationCrumbVec::from_const_slice(&[]),
-            details: PreviewDetailVec::from_const_slice(&[]),
             name,
             editable: true,
             editing: false,
@@ -300,32 +284,6 @@ impl LocationBar {
     #[must_use]
     pub fn with_parents(mut self, parents: LocationCrumbVec) -> Self {
         self.set_parents(parents);
-        self
-    }
-
-    /// Appends a (?) button beside the name: `detail`'s label names it, its content is the popover.
-    pub fn add_detail(&mut self, detail: PreviewDetail) {
-        let mut v = self.details.clone().into_library_owned_vec();
-        v.push(detail);
-        self.details = PreviewDetailVec::from_vec(v);
-    }
-
-    /// [`Self::add_detail`] for the builder chain.
-    #[must_use]
-    pub fn with_detail(mut self, detail: PreviewDetail) -> Self {
-        self.add_detail(detail);
-        self
-    }
-
-    /// Replaces the (?) buttons.
-    pub fn set_details(&mut self, details: PreviewDetailVec) {
-        self.details = details;
-    }
-
-    /// [`Self::set_details`] for the builder chain.
-    #[must_use]
-    pub fn with_details(mut self, details: PreviewDetailVec) -> Self {
-        self.set_details(details);
         self
     }
 
@@ -654,43 +612,14 @@ fn click(dom: Dom, data: RefAny) -> Dom {
     )
 }
 
-/// The size of the trail's text on a desktop and on a phone, px: the wireframe's 12 px at the phone's scale (20).
-const fn trail_px(phone: bool) -> u32 {
-    if phone {
-        20
-    } else {
-        13
-    }
-}
-
-/// The size of the big name of the folder on a desktop and on a phone, px: the wireframe's 25 px at the phone's
-/// scale (41, held to 40).
-const fn name_px(phone: bool) -> u32 {
-    if phone {
-        40
-    } else {
-        28
-    }
-}
-
-/// The size of the name in its field, px.
-const fn field_px(phone: bool) -> isize {
-    if phone {
-        36
-    } else {
-        24
-    }
-}
-
 /// One link of the trail.
 fn crumb(label: &str, tag: usize, kind: LocationEventKind, on_event: &OptionLocationOnEvent, phone: bool) -> Dom {
     let h = if phone { 32 } else { 20 };
-    let font = trail_px(phone);
     let node = styled(
         widget_p_with_text(AzString::from(label)),
         &format!(
             "margin: 0px; flex-shrink: 0; min-height: {h}px; display: flex; align-items: center; cursor: pointer; \
-             font-size: {font}px; color: system:link; white-space: nowrap; :hover {{ text-decoration: underline; }}"
+             font-size: 13px; color: system:link; white-space: nowrap; :hover {{ text-decoration: underline; }}"
         ),
     )
     .with_ids_and_classes(classes(&[LOCATION_CRUMB_CLASS]))
@@ -707,13 +636,10 @@ fn crumb(label: &str, tag: usize, kind: LocationEventKind, on_event: &OptionLoca
     )
 }
 
-fn separator(text: &str, phone: bool) -> Dom {
+fn separator(text: &str) -> Dom {
     styled(
         widget_p_with_text(AzString::from(text)),
-        &format!(
-            "margin: 0px; flex-shrink: 0; font-size: {}px; color: system:secondary-text; white-space: nowrap;",
-            trail_px(phone)
-        ),
+        "margin: 0px; flex-shrink: 0; font-size: 13px; color: system:secondary-text; white-space: nowrap;",
     )
     .with_ids_and_classes(classes(&[LOCATION_SEPARATOR_CLASS]))
 }
@@ -721,7 +647,6 @@ fn separator(text: &str, phone: bool) -> Dom {
 fn build(bar: LocationBar) -> Dom {
     let LocationBar {
         parents,
-        details,
         name,
         editable,
         editing,
@@ -736,9 +661,6 @@ fn build(bar: LocationBar) -> Dom {
         name_as_placeholder,
     } = bar;
     let phone = form.is_phone();
-    // a window of COMPACT HEIGHT (a phone held sideways: 865 x 411 dp keeps the desktop forms, its width is no phone's): one line
-    // [trail, name, pen] instead of the trail over the big name, so that the block leaves the page its height
-    let compact = crate::widgets::tabs::compact_height_build();
     let mut parents = parents.into_library_owned_vec();
     if parents.len() > MAX_CRUMBS {
         let extra = parents.len() - MAX_CRUMBS;
@@ -760,29 +682,17 @@ fn build(bar: LocationBar) -> Dom {
     if folded > 0 {
         // the "..." goes to the nearest folder it hides
         trail.push(crumb("...", parents[folded - 1].tag, LocationEventKind::CrumbClicked, &on_event, phone));
-        trail.push(separator(sep_text, phone));
+        trail.push(separator(sep_text));
     }
     for (i, p) in parents.iter().enumerate().skip(folded) {
         trail.push(crumb(p.label.as_str(), p.tag, LocationEventKind::CrumbClicked, &on_event, phone));
-        trail.push(separator(sep_text, phone));
+        trail.push(separator(sep_text));
         let _ = i;
     }
     let crumbs = styled(
         Dom::create_div().with_children(DomVec::from_vec(trail)),
-        &if compact {
-            // the trail gives way first: the name and the pen are what the line is for
-            format!(
-                "display: flex; flex-direction: row; align-items: center; gap: {}px; flex-shrink: 3; min-width: 0px; \
-                 overflow: hidden; white-space: nowrap;",
-                if phone { 10 } else { 6 }
-            )
-        } else {
-            format!(
-                "display: flex; flex-direction: row; align-items: center; gap: {}px; flex-shrink: 0; min-height: 20px; \
-                 overflow: hidden; white-space: nowrap;",
-                if phone { 10 } else { 6 }
-            )
-        },
+        "display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0; min-height: 20px; \
+         overflow: hidden; white-space: nowrap;",
     )
     .with_ids_and_classes(classes(&[LOCATION_CRUMBS_CLASS]));
 
@@ -799,13 +709,6 @@ fn build(bar: LocationBar) -> Dom {
         tag: 0,
         empty_cancels: name_as_placeholder,
     });
-    // the box of the pen and of the "..." button: a finger's size on a touch window, in rem on the compact line (it grows with the text size)
-    let touch_box = phone || TOUCH_PLATFORM;
-    let button_box = if compact {
-        String::from(if touch_box { "3rem" } else { "1.875rem" })
-    } else {
-        format!("{}px", if touch_box { 48 } else { 30 })
-    };
     let mut row: Vec<Dom> = Vec::with_capacity(2);
     if editing {
         let on_input: TextInputOnTextInputCallbackType = on_field_text;
@@ -823,7 +726,7 @@ fn build(bar: LocationBar) -> Dom {
         };
         let mut input = TextInput::create()
             .with_text(start)
-            .with_accessibility_name(AzString::tr("azul-locbar-location"))
+            .with_accessibility_name(AzString::from_const_str("Location"))
             .with_on_text_input(shared.clone(), on_input)
             .with_on_virtual_key_down(shared.clone(), on_key)
             .with_on_focus_lost(shared.clone(), on_blur);
@@ -836,7 +739,7 @@ fn build(bar: LocationBar) -> Dom {
         // the big bold name, as a field
         let mut label_style = input.resolved_label_style().into_library_owned_vec();
         label_style.push(CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-            if compact { 16 } else { field_px(phone) },
+            if phone { 22 } else { 24 },
         ))));
         label_style.push(decl::bold());
         let input = input.with_label_style(CssPropertyWithConditionsVec::from_vec(label_style));
@@ -864,8 +767,8 @@ fn build(bar: LocationBar) -> Dom {
                 widget_p_with_text(name),
                 &format!(
                     "margin: 0px; flex-shrink: 1; min-width: 0px; overflow: hidden; white-space: nowrap; \
-                     text-overflow: ellipsis; font-size: {}; font-weight: 700; line-height: 1.15;",
-                    if compact { String::from("1rem") } else { format!("{}px", name_px(phone)) }
+                     text-overflow: ellipsis; font-size: {}px; font-weight: 700; line-height: 1.15;",
+                    if phone { 26 } else { 28 }
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_NAME_CLASS])),
@@ -874,22 +777,19 @@ fn build(bar: LocationBar) -> Dom {
             let pen = styled(
                 Dom::create_div().with_child(styled(
                     Dom::create_icon(AzString::from_const_str("edit")),
-                    if phone {
-                        "font-size: 22px; width: 24px; text-align: center;"
-                    } else {
-                        "font-size: 18px; width: 20px; text-align: center;"
-                    },
+                    "font-size: 18px; width: 20px; text-align: center;",
                 )),
                 &format!(
                     "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
-                     box-sizing: border-box; width: {button_box}; height: {button_box}; border-radius: 6px; cursor: pointer; \
+                     box-sizing: border-box; width: {s}px; height: {s}px; border-radius: 6px; cursor: pointer; \
                      color: system:secondary-text; :hover {{ background: rgba(127, 127, 127, 0.18); }} \
                      :active {{ background: rgba(127, 127, 127, 0.28); }} \
-                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}"
+                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
+                    s = if phone || TOUCH_PLATFORM { 48 } else { 30 }
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_PEN_CLASS]))
-            .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-locbar-edit"), AccessibilityRole::PushButton))
+            .with_accessibility_info(AccessibilityInfo::named("Edit the location", AccessibilityRole::PushButton))
             .with_tab_index(TabIndex::Auto);
             row.push(click(pen, shared));
         }
@@ -898,62 +798,40 @@ fn build(bar: LocationBar) -> Dom {
             let button = styled(
                 Dom::create_div().with_child(styled(
                     Dom::create_icon(AzString::from_const_str("more_horiz")),
-                    if phone {
-                        "font-size: 26px; width: 28px; text-align: center;"
-                    } else {
-                        "font-size: 20px; width: 22px; text-align: center;"
-                    },
+                    "font-size: 20px; width: 22px; text-align: center;",
                 )),
                 &format!(
                     "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
-                     box-sizing: border-box; width: {button_box}; height: {button_box}; border-radius: 6px; cursor: pointer; \
+                     box-sizing: border-box; width: {s}px; height: {s}px; border-radius: 6px; cursor: pointer; \
                      color: system:secondary-text; :hover {{ background: rgba(127, 127, 127, 0.18); }} \
                      :active {{ background: rgba(127, 127, 127, 0.28); }} \
-                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}"
+                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
+                    s = if phone || TOUCH_PLATFORM { 48 } else { 30 }
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_MORE_CLASS]))
-            .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-locbar-more"), AccessibilityRole::PushButton))
+            .with_accessibility_info(AccessibilityInfo::named("More", AccessibilityRole::PushButton))
             .with_tab_index(TabIndex::Auto);
             row.push(click(button, more_data));
         }
     }
-    // the (?) buttons: one per detail, after the name, the pen and the "..."; the field takes the line while the name is edited
-    if !editing {
-        for detail in limited_details(details.into_library_owned_vec()) {
-            let PreviewDetail { content, label, icon } = detail;
-            row.push(
-                help_button(&label, icon.as_str(), content, TransientAnchor::Bottom, theme, phone)
-                    .with_ids_and_classes(classes(&[LOCATION_DETAIL_CLASS])),
-            );
-        }
-    }
     let name_row = styled(
         Dom::create_div().with_children(DomVec::from_vec(row)),
-        if compact {
-            "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 1; min-width: 0px;"
-        } else {
-            "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0px;"
-        },
+        "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0px;",
     )
     .with_ids_and_classes(classes(&[LOCATION_NAME_ROW_CLASS]));
 
-    let root_css = if compact {
-        format!(
-            "display: flex; flex-direction: row; align-items: center; gap: 0.5rem; box-sizing: border-box; \
-             width: 100%; height: 100%; padding: 0.25rem 1rem; overflow: hidden; {}",
-            chrome_text_cap()
-        )
-    } else {
-        format!(
+    let root = styled(
+        Dom::create_div().with_children(DomVec::from_vec(alloc::vec![crumbs, name_row])),
+        &format!(
             "display: flex; flex-direction: column; justify-content: center; gap: 2px; box-sizing: border-box; \
-             width: 100%; height: 100%; padding: 8px 16px; overflow: hidden; {}",
+             width: 100%; height: 100%; padding: 8px {}px; overflow: hidden; {}",
+            if phone { 12 } else { 16 },
             // the block stands in the tab band, a fixed 106 px: its text keeps to it whatever the text size is
             chrome_text_cap()
-        )
-    };
-    let root = styled(Dom::create_div().with_children(DomVec::from_vec(alloc::vec![crumbs, name_row])), &root_css)
-        .with_ids_and_classes(classes(&[LOCATION_CLASS]));
+        ),
+    )
+    .with_ids_and_classes(classes(&[LOCATION_CLASS]));
     with_dom_id(root, &dom_id)
 }
 
@@ -964,18 +842,6 @@ fn with_dom_id(dom: Dom, dom_id: &AzString) -> Dom {
     } else {
         dom.with_id(dom_id.clone())
     }
-}
-
-/// The most (?) buttons the block shows (with one diagnostic): the Preview's limit.
-fn limited_details(mut details: Vec<PreviewDetail>) -> Vec<PreviewDetail> {
-    if details.len() > MAX_DETAILS {
-        let extra = details.len() - MAX_DETAILS;
-        details.truncate(MAX_DETAILS);
-        azul_core::diagnostics::emit_once(0x10ca_7102, || {
-            format!("LocationBar: {extra} detail button(s) past the limit of {MAX_DETAILS} were dropped")
-        });
-    }
-    details
 }
 
 /// The text of a string for tests that read what a block says.

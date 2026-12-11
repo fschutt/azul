@@ -7,11 +7,15 @@ audience: external
 maturity: wip
 guide_order: 125
 topic_only: false
-short_desc: Screen reader integration and ARIA roles
+short_desc: Screen reader integration, ARIA roles and the user's display settings
 prerequisites: [dom]
 tracked_files:
   - core/src/a11y.rs
   - layout/src/managers/a11y.rs
+  - css/src/accessibility.rs
+  - css/src/accessibility_raw.rs
+  - css/src/presentation.rs
+  - layout/src/solver3/presentation.rs
 last_generated_rev: 7ecd570e4c0c3584e5107e770058c16cb59fa6e7
 generated_at: 2026-05-02T12:00:00Z
 default-search-keys:
@@ -257,6 +261,191 @@ native event:
 
 You don't write separate code paths for assistive tech. The same callback that
 handles a mouse click handles `AccessibilityAction::Default`.
+
+## The user's display settings
+
+Besides assistive technology, the system holds settings that change how an app
+should look: the text size, bold text, increased contrast, reduced motion,
+reduced transparency and a few more. Azul reads them when a window starts and
+again when they change, and answers the ones it can answer itself.
+
+Every option is a typed state, never a bare boolean: `Unknown` (this platform
+has no such option, or it did not answer), `Off` or `On`. A platform that cannot
+read an option says `Unknown`; the engine treats it as the default look. The
+text size is a number, the contrast a `ContrastPreference` (`NoPreference`,
+`More`, `Less`).
+
+### What the engine does for you
+
+| Setting | What happens without any code in the app |
+|---|---|
+| Text size | Every font size, absolute line height, letter and word spacing is multiplied by the user's scale, once. `em` and `rem` follow. A box sized in `px` keeps its size; a box sized by its text grows with it. |
+| Bold text | Every text takes the next heavier weight (400 becomes 700, a 700 stays). |
+| Reduced motion | Every declared `animation` (transitions, slides, flips, fades, enter and exit effects) reads as absent: the end state is reached at once. |
+| Increased contrast | Every text is read at 7:1 on the surface behind it, an opaque fill a text sits on is one an extreme ink reaches that on, borders and rings (a shadow without blur and offset: a focus halo) are seen at 4.5:1, and a gradient fill is one flat colour. A translucent fill, a soft shadow and a transparent colour stay as written. |
+| Reduced transparency | A frosted surface (a translucent fill with a `backdrop-filter`) is an opaque fill and paints no blur. A scrim or a tint, which are not frosted glass, stay as written. |
+
+The text scale is what the system calls it: Android's `fontScale` (and the
+non-linear scaling since Android 14), iOS's Dynamic Type category (`Large` is
+1.0, `accessibility-extra-extra-extra-large` is about 3.1), Windows' "Text size"
+slider (100 to 225 percent), GNOME's `text-scaling-factor`. macOS has no system
+text size an app can read. A scale outside 0.5 to 4.0 is capped, with a
+diagnostic.
+
+Chrome that must not grow with the text (a rail of icon glyphs, a status bar, a
+tab pill) caps the scale for its subtree with a custom property, which
+inherits:
+
+```css
+.rail { --azul-text-scale-max: 1.3; }
+```
+
+The text in `.rail` and below uses the smaller of the user's scale and 1.3. A cap
+below 1.0 reads as 1.0 (it limits growth only; text the user made smaller stays
+small).
+
+A view that lays its text on a grid of boxes of a fixed size (the rows of a code
+view, the cells of a terminal or of a spreadsheet) pins the scale the same way, with
+`--azul-text-scale-max: 1`: text twice as tall as its row would overlap the rows
+around it, and the caret, the selection and the pointer are computed on the grid.
+azul's `CodeView`, `TerminalView` and `CellGrid` do this. An app that wants its code
+or its cells larger for a user with a large text size gives the view the size itself
+(`with_font_size`, `with_line_height`, from `info.get_accessibility_preferences()`;
+a `CellGrid` takes it as its zoom, the app's own zoom times the text scale, so the
+rows, the columns and the glyphs grow together), as AzCode and AzSheets do.
+
+A subtree whose colours ARE the content (a hue strip, the series of a chart, a
+map, the frame of a photo) is left as written under increased contrast, with
+another custom property that inherits:
+
+```css
+.hue-strip { --azul-contrast-adjust: none; }
+```
+
+### Reading the settings in CSS
+
+```css
+@media (min-text-scale: 1.3) { .toolbar { flex-direction: column; } }
+@media (prefers-bold-text: bold) { .badge { letter-spacing: 0.02em; } }
+@media (prefers-contrast: more) { .card { border: 2px solid system:text; } }
+@media (forced-colors: active) { .chart { border: 1px solid system:text; } }
+@media (prefers-reduced-transparency: reduce) { .sheet { background: system:window-background; } }
+@media (differentiate-without-color: active) { .status { text-decoration: underline; } }
+```
+
+The features: `min-text-scale`, `max-text-scale`, `prefers-bold-text`,
+`prefers-contrast` (`more`, `less`, `no-preference`, `custom`), `forced-colors`,
+`prefers-reduced-motion`, `prefers-reduced-transparency`, `inverted-colors`,
+`differentiate-without-color`, `button-shapes`, `on-off-labels`,
+`screen-reader`, `prefers-cross-fade` and `keyboard-navigation`. An option the
+platform could not read counts as off in a media query, as in a browser that
+does not know the feature: a rule for the `active` side never fires on a guess.
+`prefers-contrast: custom` is the same as `forced-colors: active` (the user chose
+the palette).
+
+Every feature is written with its value (`prefers-reduced-motion: reduce`,
+`screen-reader: active`): the engine has no condition for a bare
+`(prefers-reduced-motion)`, and an `@media` block without a condition applies
+always, so the rule would hold on every setting.
+
+### Reading them in code, and hearing about a change
+
+`LayoutCallbackInfo::get_accessibility_preferences` (in `layout()`) and
+`CallbackInfo::get_accessibility_preferences` return the typed preferences the
+window lays out under. When the system changes one, the window is restyled
+(the retained DOM is re-solved; `layout()` runs again only if it declared that
+it reads the style) and a window listener hears it once:
+
+```rust,ignore
+dom.with_callback(
+    EventFilter::Window(WindowEventFilter::SystemStyleChanged),
+    data,
+    on_system_style_changed,
+)
+```
+
+An app that draws on its own (a canvas, a map, a chart) re-reads the
+preferences there.
+
+### Trying a setting without touching the system
+
+The same file of a scenario runs on a desktop, an emulator and a phone:
+
+```json
+{ "op": "set_system_accessibility", "text_scale": 1.3, "bold_text": true }
+{ "op": "set_system_accessibility", "text_scale": "accessibility-extra-extra-extra-large" }
+{ "op": "get_system_accessibility" }
+{ "op": "set_system_accessibility", "reset": true }
+```
+
+`text_scale` takes a factor, an iOS category (`large`, `ax5`, `accessibility-extra-extra-extra-large`
+and the `simctl` names) or `null`; the other keys are the option names (`bold_text`,
+`contrast`, `reduced_motion`, `reduced_transparency`, ...) with `true`, `false`,
+`"on"`, `"off"`, `"unknown"`. `reset: true` puts back what the platform says.
+The window's override is its own: it does not change the system. Like every step that changes
+the window it takes effect with the next frame: put a `wait_frame` after it before reading the
+setting back or looking at the page.
+
+The language is part of the same style, and has its own pair of steps:
+
+```json
+{ "op": "set_system_language", "locale": "de-DE" }
+{ "op": "get_system_language" }
+{ "op": "set_system_language" }
+```
+
+`set_system_language` says what language the system reports (a BCP 47 tag; `_` and any case are
+read as the platforms read them; a string that names no language is refused), the step without a
+`locale` puts back what the platform says. The window follows it as it follows the person changing
+the phone's language, without a restart (see "The language" below).
+
+For a whole process, the environment pins an option, whatever the platform
+reports: `AZ_A11Y_TEXT_SCALE=1.5`, `AZ_A11Y_BOLD_TEXT=1`, `AZ_A11Y_CONTRAST=more`,
+`AZ_A11Y_REDUCED_MOTION=on`, and so on (one variable per option, named after it).
+
+### The language
+
+The system's language is read at the start and again when it changes, and a running app follows it:
+the window's style carries it (`SystemStyle::language`), a change is the same `SystemStyleChanged`
+event as a text size, and the engine does the rest.
+
+* The text of the DOM that is a translation key (`String::tr`) is translated again in place.
+* `layout()` runs again when it read the locale (`LayoutCallbackInfo::get_locale`, `is_rtl`), or when
+  it declared nothing about the style it reads (the conservative default of an app written before
+  the declarations existed); a `layout()` that declared only what it does read is not run again for a
+  language it did not read.
+* The language the app chose (`CallbackInfo::set_locale`, the "Language" entry of its settings)
+  outranks the system's: while it stands, a change of the system's language changes nothing the
+  window shows. An empty locale follows the system again.
+
+The system's language may be changed under a running app on Android (Settings > System > Languages,
+and the app's own language since Android 13: the activity is not recreated, the configuration
+reaches the window at once and again in the once-a-second read) and, while the process stays, on
+the Simulator. iOS, macOS and Windows end or ask to restart an app for a change of the display
+language (the list of languages the process reads can change under it, and the window follows that
+too: on macOS the poll that already reads the appearance, on Windows the once-a-second read,
+`GetUserPreferredUILanguages`); on Linux the language of a session is its environment, a change applies at the
+next login. In every case the same file of a scenario can say it: `set_system_language`.
+
+### Where each setting comes from
+
+| Platform | Source | Change |
+|---|---|---|
+| Android | `Configuration.fontScale`, `fontWeightAdjustment`, `Settings.Global` / `Secure` / `System`, `AccessibilityManager`, `UiModeManager.getContrast`, `CaptioningManager` | configuration change, resume, and a read once a second |
+| iOS | `UIApplication.preferredContentSizeCategory`, the `UIAccessibility*` flag functions, `AXShowBordersEnabled`, `MADimFlashingLightsEnabled` | read four times a second in the display tick |
+| macOS | `NSWorkspace` display and accessibility flags | the workspace poll |
+| Windows | `SystemParametersInfo`, the registry (`TextScaleFactor`, transparency, pointer size, colour filters) | `WM_SETTINGCHANGE`, and a read once a second |
+| Linux | GNOME `org.gnome.desktop.interface` and `a11y` schemas (text scaling factor, high contrast, `reduced-motion`, `show-status-shapes`, cursor size, screen reader), the settings portal's `contrast` and `reduced-motion`, KDE `kdeglobals` (animation speed) | a thread of each window listens for the portal's, dconf's and KConfig's announcements and reads again; a read every two minutes catches the rest |
+
+The language, where it is read:
+
+| Platform | Source | Change |
+|---|---|---|
+| Android | `Configuration.getLocales()` (JNI; the NDK's language and country as the fallback) | configuration change, resume, and a read once a second |
+| iOS | `NSLocale.preferredLanguages` | read four times a second in the display tick, and when the app becomes active |
+| macOS | `NSLocale.autoupdatingCurrentLocale` | the 2 s poll of the appearance |
+| Windows | `GetUserPreferredUILanguages` (the display language, not the regional format), `GetUserDefaultLocaleName` as the fallback | a read once a second |
+| Linux | `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG` | at the start |
 
 ## Enabling the feature
 

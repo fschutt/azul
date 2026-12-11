@@ -24,7 +24,7 @@
 //! - [`shared_endpoint`]: a service's address from the shared config's
 //!   `endpoints` section (the meeting server, the tile server, S3), for an
 //!   app to weigh under its own switch and variable.
-//! - [`update`]: how an app and AzWorkspace talk about updates - the app's registration
+//! - [`update`]: how an app and AzInstallManager talk about updates - the app's registration
 //!   (`~/.azlin/apps/<key>/current.json`), the staged update, the "Update now" request, one
 //!   app's background check-and-stage under the machine's rollout cohort, and the update
 //!   engine's calls (azul's updater with the `azul` feature).
@@ -37,21 +37,6 @@
 //!   network); only the number may ever travel, never its parts.
 //! - [`files`]: file jobs (put / get / get-all / delete) on an azul-storage drive.
 //! - [`history`]: undo / redo of whole-state snapshots ([`UndoHistory`]).
-//! - [`job`]: background jobs of the document apps (open, calculate, save, export, import): a token with progress, a cancel flag and a
-//!   time budget, the board of running jobs, and the one line that says "Opening ..."; `job_ui` (feature `azul`) runs them on an azul
-//!   `Thread` and draws the line and its Cancel button in a status bar.
-//! - [`arrive`]: what every app asks of a file that arrives (dropped, picked, sent by the system): is it a kind
-//!   it means, is it there, small enough, text - and the words for a refusal (`kit-arrive-*`), plain data; and
-//!   `arrive::opened` (feature `azul`), the one reading of the engine's open request as files, texts and links.
-//! - `handover` (feature `azul`): a file handed to the system's share sheet (a phone's Export ends there) and what
-//!   became of it - shown, no sheet on this platform, or why it could not be shown.
-//! - [`follow`]: the top-edge rule of a list with a Preview (the selection and the Preview follow the row at
-//!   the list's top edge while it scrolls; a tap holds them until it scrolls on), plain data.
-//! - `flow` (feature `azul`): the FLOW editor the writing apps share (AzWriter, AzNotes): the page the
-//!   text flows on, the formatting quick access of the sidebar's rail and what a tap on it runs.
-//! - `form` (feature `azul`): whether a window is a phone's or a desktop's, how the sidebar starts, what a
-//!   choice does to a phone's drawer, the tab strip's offsets.
-//! - `list` (feature `azul`): the rows of an app's own scroll box that are in view.
 //! - [`insets`]: the room a phone's system keeps for itself (status bar, cutout, home indicator,
 //!   keyboard), as cleaned px for a layout.
 //! - [`migrate`]: the one-time move of an app's folder from the data folders
@@ -82,16 +67,6 @@
 //!   heading and what it does, two columns, sections, facts).
 //! - `docs_ui` (feature `azul`): the open documents as sidebar rows (sync pie, collaboration icon, the
 //!   "New or open" row) and the decoding of what the sidebar reports about them.
-//! - [`command_bar_rules`]: the rules of the one search and command bar (search by default, a leading `/` switches to commands,
-//!   ranking, Escape order, caps), plain data.
-//! - `command_bar` (feature `azul`): the bar itself, row 3 of every Home tab: the field, the popup of commands, the one shortcut
-//!   (Ctrl or Cmd and F) and `BarHost`, which an app implements for its state.
-//! - `command_line_rules`: what a search line's text asks for, a search or a `/command` the app registered
-//! - `edit_line` (feature `azul`): a line of text that reads like text and edits like a field: no box, a pencil beside it that takes the
-//!   keyboard, three sizes (the selection's address, a name, the thing a band is about)
-//! - `home_band` (feature `azul`): the three rows of the Home tab, the same in every document app: where am I, the thing, the search bar
-//! - [`notice_rules`]: how long a notice stands (three seconds and a little for each character, five to fifteen seconds), plain data; `notice`
-//!   (feature `azul`) is the one timer per window that empties it, for every app that implements `NoticeHost`
 //! - `flow` (feature `azul`): the FLOW editor the writing apps share (AzWriter, AzNotes): the page the
 //!   text flows on, the formatting quick access of the sidebar's rail and what a tap on it runs.
 //! - `shell` (feature `azul`): the window the document apps stand in, written once: the phone rule, the pads that keep the frame
@@ -107,60 +82,44 @@
 //!   Options dialog (the app's own categories, then General, Data, Shortcuts,
 //!   About; a header line, banded sections, OK / Cancel), the
 //!   window's title row, the window options (`NoTitle`, `--size`), the app
-//!   config (`--theme` / `--mode` over the settings file; with the `haiku-icons`
-//!   feature also Haiku's icons for the flora theme, from azul-icons-haiku), the
-//!   `--shot` screenshot timer, and [`files`] jobs on an azul `Thread`.
+//!   config (`--theme` / `--mode` over the settings file; Haiku's icons, the
+//!   flora theme's, from azul-icons-haiku), the `--shot`
+//!   screenshot timer, and [`files`] jobs on an azul `Thread`.
 //!
 //! Everything but `pieces` and `ui` is plain Rust and tested without a window:
 //! `cargo test -p azul-appkit`.
 
 pub mod about;
-// The shared config, in a crate of its own so that libazul can contain the storage engine
-// (see azul-appkit-config's description). The modules keep their paths here.
-pub use azul_appkit_config::{anchors, args, azlin_config, data, phrase};
-pub mod arrive;
+pub mod anchors;
+pub mod args;
+pub mod azlin_config;
 pub mod client_health;
-pub mod command_bar_rules;
-pub mod command_line_rules;
 pub mod css;
-#[cfg(feature = "app")]
 pub mod csv;
+pub mod data;
 pub mod docs;
-pub mod edit_line_rules;
-#[cfg(feature = "app")]
 pub mod files;
 pub mod find;
 pub mod flow_rules;
-pub mod follow;
 pub mod history;
-pub mod icons;
-pub mod job;
 pub mod insets;
-#[cfg(feature = "app")]
 pub mod l10n_check;
 pub mod migrate;
-pub mod notice_rules;
 pub mod oauth_clients;
 pub mod options;
+pub mod phrase;
 pub mod qr;
-pub mod rail_budget_rules;
 pub mod settings;
 pub mod shared_endpoint;
 pub mod shortcuts;
-pub mod size_class_rules;
-pub mod tool_groups;
 pub mod update;
 pub mod window_place;
-#[cfg(all(test, feature = "app"))]
+#[cfg(test)]
 mod l10n_tests;
-#[cfg(all(test, feature = "app"))]
+#[cfg(test)]
 mod danger_ink_tests;
-#[cfg(all(test, feature = "app"))]
-mod icon_names_test;
 #[cfg(all(test, feature = "azul"))]
 mod l10n_switch_tests;
-#[cfg(all(test, feature = "azul"))]
-mod l10n_short_date_tests;
 #[cfg(all(test, feature = "azul"))]
 mod title_insets_tests;
 #[cfg(all(test, feature = "azul"))]
@@ -169,57 +128,25 @@ mod clickable_tests;
 #[cfg(feature = "azul")]
 pub mod backstage;
 #[cfg(feature = "azul")]
-pub mod command_bar;
-#[cfg(feature = "azul")]
 pub mod docs_ui;
-#[cfg(feature = "azul")]
-pub mod edit_line;
 #[cfg(feature = "azul")]
 pub mod flow;
 #[cfg(feature = "azul")]
-pub mod form;
-#[cfg(feature = "azul")]
 pub mod frame;
 #[cfg(feature = "azul")]
-pub mod handover;
-#[cfg(feature = "azul")]
-pub mod home_band;
-#[cfg(feature = "azul")]
-pub mod ai_page;
-#[cfg(feature = "azul")]
-pub mod ai_remote;
-#[cfg(feature = "azul")]
-pub mod job_ui;
-#[cfg(feature = "azul")]
-pub mod list;
-#[cfg(feature = "azul")]
-pub mod notice;
-#[cfg(feature = "azul")]
 pub mod phone;
-#[cfg(feature = "azul")]
-pub mod scrub;
 #[cfg(feature = "look")]
 pub mod l10n;
 #[cfg(feature = "look")]
 pub mod look;
 #[cfg(feature = "look")]
-pub mod office;
-#[cfg(feature = "look")]
-pub mod office_password;
-#[cfg(feature = "azul")]
-pub mod office_password_ui;
-#[cfg(feature = "look")]
 pub mod pieces;
-#[cfg(feature = "azul")]
-pub mod rail_budget;
 #[cfg(feature = "azul")]
 pub mod ribbon;
 #[cfg(feature = "azul")]
 pub mod share;
 #[cfg(feature = "azul")]
 pub mod shell;
-#[cfg(feature = "azul")]
-pub mod size_class;
 #[cfg(feature = "look")]
 pub mod secret_clipboard;
 #[cfg(feature = "azul")]
@@ -228,7 +155,6 @@ pub mod ui;
 pub use about::AboutInfo;
 pub use args::{AppArgs, AppSpec, ModePref, Theme};
 pub use azlin_config::AzlinConfig;
-#[cfg(feature = "app")]
 pub use files::{FileJob, FileOutcome};
 pub use history::UndoHistory;
 pub use settings::AppSettings;

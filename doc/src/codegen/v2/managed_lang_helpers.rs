@@ -23,7 +23,7 @@
 //! the trivial `function(...) return C.fn(self, ...) end` form into
 //! per-language idiomatic wrappers that auto-cast host closures.
 
-use super::ir::{CodegenIR, FunctionArg, FunctionDef, FunctionKind, StructDef, TypeCategory};
+use super::ir::{CodegenIR, FunctionArg, FunctionDef, FunctionKind, TypeCategory};
 
 /// Return the subset of args that are callback typedef arguments.
 ///
@@ -129,98 +129,4 @@ pub fn has_delete_function(type_name: &str, ir: &CodegenIR) -> bool {
 pub fn is_refany_type(type_name: &str, ir: &CodegenIR) -> bool {
     ir.find_struct(type_name.trim())
         .is_some_and(|s| matches!(s.category, TypeCategory::RefAny))
-}
-
-// ============================================================================
-// The native-list constructor of a Vec class (`of`, `fromList`, `from_list`, ...).
-// ============================================================================
-
-/// What the items of a Vec class are, for its native-list constructor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VecItems {
-    /// A number of the C ABI, spelled like api.json spells it (`f32`, `u32`).
-    Prim(String),
-    /// An `AzString`: the language's own string.
-    Str,
-    /// A class with a wrapper in the binding: the wrapper of that api.json class.
-    Wrapper(String),
-    /// A plain struct the shared rule gives no wrapper (no `_delete`, no instance method): the
-    /// binding passes its raw value.
-    Raw(String),
-}
-
-/// A Vec class a language can build from a native list: it has a `copy_from_ptr` export (which
-/// clones the items) and items of a kind [`VecItems`] names.
-#[derive(Debug, Clone)]
-pub struct VecList<'a> {
-    /// The `copy_from_ptr` export of the Vec class.
-    pub copy: &'a FunctionDef,
-    pub items: VecItems,
-}
-
-/// The item type of a Vec class: its fields are `ptr`, `len`, `cap`, the destructor (and
-/// `flags`), and `ptr` points at the items.
-#[must_use]
-pub fn vec_item_type(s: &StructDef) -> Option<String> {
-    if !super::ir::is_vec_field_count(s.fields.iter().map(|f| f.name.as_str())) {
-        return None;
-    }
-    if s.fields[0].name != "ptr" || s.fields[1].name != "len" || s.fields[2].name != "cap" {
-        return None;
-    }
-    if s.fields[1].type_name.trim() != "usize" || s.fields[2].type_name.trim() != "usize" {
-        return None;
-    }
-    let raw = s.fields[0].type_name.trim();
-    let item = raw
-        .strip_prefix("*mut ")
-        .or_else(|| raw.strip_prefix("*const "))
-        .map_or(raw, str::trim);
-    if item.is_empty() {
-        None
-    } else {
-        Some(item.to_string())
-    }
-}
-
-/// How a language builds Vec class `s` from a native list, or `None` when it cannot.
-#[must_use]
-pub fn vec_list<'a>(s: &StructDef, ir: &'a CodegenIR) -> Option<VecList<'a>> {
-    let item = vec_item_type(s)?;
-    let copy = ir.functions.iter().find(|f| {
-        f.class_name == s.name
-            && f.method_name
-                .chars()
-                .filter(|c| *c != '_')
-                .collect::<String>()
-                .eq_ignore_ascii_case("copyfromptr")
-    })?;
-    let items = if matches!(
-        item.as_str(),
-        "u8" | "i8" | "bool" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "usize" | "isize" | "f32" | "f64"
-    ) {
-        VecItems::Prim(item)
-    } else if ir
-        .find_struct(&item)
-        .is_some_and(|e| matches!(e.category, TypeCategory::String))
-    {
-        VecItems::Str
-    } else if has_wrapper_class(&item, ir) {
-        VecItems::Wrapper(item)
-    } else if ir.find_struct(&item).is_some_and(|e| {
-        e.generic_params.is_empty()
-            && !matches!(
-                e.category,
-                TypeCategory::Recursive
-                    | TypeCategory::VecRef
-                    | TypeCategory::DestructorOrClone
-                    | TypeCategory::GenericTemplate
-                    | TypeCategory::RefAny
-            )
-    }) {
-        VecItems::Raw(item)
-    } else {
-        return None;
-    };
-    Some(VecList { copy, items })
 }

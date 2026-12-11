@@ -1,8 +1,0 @@
-<widget class="MessageBox">
-  <field name="kind" value="Question"/>
-  <field name="title" value="Install the update?"/>
-  <field name="text" value="Azul 2.5 is ready. The app restarts when the update finishes."/>
-  <field name="detail" value="Release notes are available on azul.rs."/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="steps" value="Download the update|Install it|Restart the app"/>
-</widget>

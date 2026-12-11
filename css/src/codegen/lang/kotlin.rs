@@ -13,12 +13,9 @@ use core::fmt::Write;
 
 use crate::codegen::{
     doc::{render, Doc},
-    ir::{snake_to_lower_camel, EnumShape, Expr, Ident, Item, Module, Prim},
+    ir::{snake_to_lower_camel, EnumShape, Ident, Item, Module, Prim},
     lang::{
-        dom::{
-            is_dom_item, one_line, optional_or_unit_limitation, registration_note,
-            wrapper_struct_limitation, WrapperDom, WrapperDomSyntax,
-        },
+        dom::{is_dom_item, one_line, registration_note, WrapperDom, WrapperDomSyntax},
         escape_quoted, expr_doc, item_comments, item_doc, java::native_class, unicode_utf16,
         variant_ctor_method, ConcatPart, ExprSyntax, MethodLayout,
     },
@@ -163,14 +160,6 @@ impl WrapperDomSyntax for KotlinDom {
     }
 
     fn factory(&self, class: &str, method: &str, args: Vec<Doc>, broken: bool) -> Doc {
-        if super::java::NO_WRAPPER_CLASSES.contains(&class) {
-            // a plain struct without a wrapper class: the raw function returns the value its methods take
-            return Doc::call(
-                format!("{}.Az{class}_{}", native_class(class), snake_to_lower_camel(method)),
-                args,
-                broken,
-            );
-        }
         Doc::call(format!("{class}.{}", snake_to_lower_camel(method)), args, broken)
     }
 
@@ -179,25 +168,6 @@ impl WrapperDomSyntax for KotlinDom {
             recv,
             Doc::call(format!(".{}", snake_to_lower_camel(method)), args, layout.args_tall),
         )
-    }
-
-    fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, _broken: bool) -> Doc {
-        match (shape, variant) {
-            (EnumShape::CLike, _) => Doc::text(format!("{ty}.{variant}.value")),
-            (_, "Some") => args.into_iter().next().unwrap_or_else(|| Doc::text("null")),
-            _ => Doc::text("null"),
-        }
-    }
-
-    fn list(&self, ty: &str, _elem: &str, items: Vec<Doc>, broken: bool) -> Doc {
-        if items.is_empty() {
-            return Doc::text(format!("{ty}.create()"));
-        }
-        Doc::call(format!("{ty}.of"), items, broken)
-    }
-
-    fn limitation(&self, e: &Expr) -> Option<String> {
-        optional_or_unit_limitation(e).or_else(|| wrapper_struct_limitation(e))
     }
 
     fn param(&self, name: &Ident) -> Doc {

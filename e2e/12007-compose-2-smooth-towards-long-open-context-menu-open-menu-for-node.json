@@ -2,7 +2,7 @@
   "_source_hash": "8779053d4c4a69d0",
   "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then long-press a node and open a context menu for it with open_menu_for_node, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "smooth_scroll_longpress_menu_pixel_identity_scroller_8779053d",
-  "description": "Start a smooth scroll_into_view towards an off-screen node, then long-press a node and open a context menu for it with open_menu_for_node, asserting at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then long-press a node and open a context menu for it with open_menu_for_node, asserting at each checkpoint that the damage-driven buffer is pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -158,6 +158,5 @@
       "vs": "menu_open",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

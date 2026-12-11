@@ -65,13 +65,6 @@ use crate::{
     with_app, MailApp,
 };
 
-#[path = "ui_compose_phone.rs"]
-mod phone;
-
-/// How far the desktop window's link and attachment rows keep from the left edge: the width of the
-/// Send button beside the header fields, px.
-const DESKTOP_ROW_INSET: u32 = 96;
-
 /// The settings.json value that remembers the From line typed without an account (the next
 /// message window starts with it).
 pub(crate) const SET_LOCAL_FROM: &str = "local_from";
@@ -121,11 +114,6 @@ pub(crate) struct Compose {
     /// The window's close came while the mail was being sent: the send's answer comes to this
     /// window, so the close waits for it (`closes_after_send`).
     pub(crate) close_after_send: bool,
-    /// A phone's window shows the Cc and Bcc rows (they show whenever one holds a recipient).
-    pub(crate) recipients_open: bool,
-    /// What a phone's two toolbars measured (`ui_compose_phone.rs`), so the tools that fit stay in them.
-    pub(crate) fit_top: azul_appkit::pieces::ToolbarFit,
-    pub(crate) fit_bottom: azul_appkit::pieces::ToolbarFit,
 }
 
 /// A file to attach, read when the mail is saved or sent (on the thread).
@@ -370,11 +358,6 @@ fn open_compose_from(
         (None, ComposeKind::Draft, Some(view)) => (compose::draft_fields(view), compose::draft_body(view)),
         _ => (StartFields::default(), RichTextDoc::create()),
     };
-    // The account's signature under a new message, a reply and a forward (a draft has its own already).
-    let body = match kind {
-        ComposeKind::Draft => body,
-        _ => compose::signed(body, &send::SendSettings::load(&s.root, &account_id).signature),
-    };
     let id = s.next_compose;
     s.next_compose += 1;
     let window_id = format!("azmail-compose-{id}");
@@ -405,9 +388,6 @@ fn open_compose_from(
         asking_close: false,
         close_after_save: false,
         close_after_send: false,
-        recipients_open: false,
-        fit_top: azul_appkit::pieces::ToolbarFit::default(),
-        fit_bottom: azul_appkit::pieces::ToolbarFit::default(),
     });
     let mut window = WindowCreateOptions::create(layout_compose);
     window.window_state.layout_callback.ctx = OptionRefAny::Some(RefAny::new(ComposeKey(id)));
@@ -526,41 +506,10 @@ fn compose_id_of(info: &LayoutCallbackInfo) -> Option<u64> {
     id
 }
 
-/// The desktop's message window: the title row over the ribbon (Basic Text, Include, Save), the
-/// header block with Send beside the fields, the text and the status line.
-fn desktop_column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
-    let mut document = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
-    if c.is_local() {
-        document.add_child(local_bar(c));
-    } else if azlin {
-        document.add_child(azlin_bar(c));
-    }
-    document.add_child(header_block(c, app));
-    if c.show_link {
-        document.add_child(link_bar(c, app, DESKTOP_ROW_INSET));
-    }
-    if !c.attachments.is_empty() {
-        document.add_child(attachments_row(c, app, DESKTOP_ROW_INSET));
-    }
-    document.add_child(editor_dom(c, app));
-    let shell = DocumentShell::create(document)
-        .office_shell()
-        .with_ribbon(compose_ribbon(c, app))
-        .with_status_bar(status_bar(c));
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(
-            Titlebar::create(compose::window_title(&c.subject))
-                .without_border_bottom()
-                .dom(),
-        )
-        .with_child(shell.dom())
-}
-
 /// A compose window's layout.
 pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let _mode = info.get_mode();
+    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     let Some(id) = compose_id_of(&info) else {
         return Dom::create_body();
@@ -573,16 +522,37 @@ pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackIn
         return Dom::create_body()
             .with_child(Dom::create_span_with_text(label("azmail-compose-closed")));
     };
-    let azlin = s
+    let mut document = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
+    if c.is_local() {
+        document.add_child(local_bar(c));
+    } else if s
         .accounts
         .iter()
-        .any(|a| a.id == c.account_id && a.is_azlin());
-    let mut column = if azul_appkit::form::phone_of(s.form) {
-        // on a phone that draws under its bars the tools stay clear of them and rise with the keyboard
-        azul_appkit::shell::clear_of_bars(phone::column(c, &app, azlin), &info)
-    } else {
-        desktop_column(c, &app, azlin)
-    };
+        .any(|a| a.id == c.account_id && a.is_azlin())
+    {
+        document.add_child(azlin_bar(c));
+    }
+    document.add_child(header_block(c, &app));
+    if c.show_link {
+        document.add_child(link_bar(c, &app));
+    }
+    if !c.attachments.is_empty() {
+        document.add_child(attachments_row(c, &app));
+    }
+    document.add_child(editor_dom(c, &app));
+    let shell = DocumentShell::create(document)
+        .office_shell()
+        .with_ribbon(compose_ribbon(c, &app))
+        .with_status_bar(status_bar(c));
+    let mut column = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
+        .with_child(
+            Titlebar::create(compose::window_title(&c.subject))
+                .without_border_bottom()
+                .dom(),
+        )
+        .with_child(shell.dom());
     if c.asking_close {
         column.add_child(save_changes_question(c, &app));
     }
@@ -628,10 +598,6 @@ enum ComposeAction {
     ToggleLink,
     InsertLink,
     RemoveAttachment(usize),
-    /// A phone's arrow: the window's close request, which asks "Save changes?" when it must.
-    Back,
-    /// A phone's Cc and Bcc rows open or close.
-    ToggleRecipients,
     /// The "Save changes?" bar: save the draft, then close.
     CloseSave,
     /// The "Save changes?" bar: close without saving.
@@ -904,12 +870,12 @@ fn header_block(c: &Compose, app: &RefAny) -> Dom {
 }
 
 /// Insert Link: the address, and the button that makes the selection (or the address) a link.
-fn link_bar(c: &Compose, app: &RefAny, inset: u32) -> Dom {
+fn link_bar(c: &Compose, app: &RefAny) -> Dom {
     Dom::create_div()
-        .with_css(format!(
+        .with_css(
             "display: flex; flex-direction: row; align-items: center; padding: 0px 14px 6px \
-             {inset}px; flex-shrink: 0;"
-        ))
+             96px; flex-shrink: 0;",
+        )
         .with_child(
             Dom::create_span_with_text(label("azmail-compose-link-address"))
                 .with_css("font-size: 13px; margin-right: 8px;"),
@@ -956,22 +922,12 @@ fn save_changes_question(c: &Compose, app: &RefAny) -> Dom {
         .dom()
 }
 
-/// A draft of an IMAP account that is the server's (its UID is the server's) was replaced or sent: the
-/// server's copy is deleted at the next Send/Receive. Nothing for Local Folders and for an Azlin drive.
-fn note_server_draft(job: &OutgoingJob, store: &MailStore, uid: u32) {
-    if job.azlin.is_none() && job.account_id != crate::account::LOCAL_ID && uid < send::LOCAL_UID_FLOOR {
-        if let Err(e) = crate::imap_actions::note_server_delete(store, uid) {
-            eprintln!("[azmail] the server's copy of the draft could not be noted for deletion: {e}");
-        }
-    }
-}
-
 /// The attached files, each with Remove.
-fn attachments_row(c: &Compose, app: &RefAny, inset: u32) -> Dom {
-    let mut row = Dom::create_div().with_css(format!(
+fn attachments_row(c: &Compose, app: &RefAny) -> Dom {
+    let mut row = Dom::create_div().with_css(
         "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 0px \
-         14px 6px {inset}px; flex-shrink: 0;"
-    ));
+         14px 6px 96px; flex-shrink: 0;",
+    );
     row.add_child(
         Dom::create_span_with_text(label("azmail-compose-attached"))
             .with_css("font-size: 13px; margin-right: 8px;"),
@@ -1345,15 +1301,6 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 }
                 Update::RefreshDom
             }
-            ComposeAction::Back => {
-                info.close_window();
-                Update::DoNothing
-            }
-            ComposeAction::ToggleRecipients => {
-                let c = &mut s.composes[at];
-                c.recipients_open = !c.recipients_open;
-                Update::RefreshDom
-            }
             ComposeAction::CloseCancel => {
                 s.composes[at].asking_close = false;
                 // Outlook's File > Exit stops at a Cancel: the main window stays.
@@ -1389,8 +1336,8 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 }
                 // Where it goes: the account's folders - or, written without an account, Local
                 // Folders (sent from this computer: no DKIM key, no sign-in).
-                let (store_root, dkim_key, relay_key, sign_in) = if s.composes[at].is_local() {
-                    (account::account_dir(&s.root, account::LOCAL_ID), None, None, None)
+                let (store_root, dkim_key, sign_in) = if s.composes[at].is_local() {
+                    (account::account_dir(&s.root, account::LOCAL_ID), None, None)
                 } else {
                     let Some(acct) = s
                         .accounts
@@ -1408,9 +1355,6 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                         // made in this run); without it a signing account's mail waits in the
                         // Outbox.
                         s.dkim_keys.get(&acct.id).cloned().flatten(),
-                        // The key of the account's relay service, when it sends through one (read
-                        // from the keyring at Send / Receive, or typed in this run).
-                        s.relay_keys.get(&acct.id).cloned().flatten(),
                         // The account's password or token, for an account that sends through
                         // its provider's server (submission); without it such mail waits in the
                         // Outbox.
@@ -1445,10 +1389,8 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                     draft_uid: c.draft_uid,
                     send,
                     dkim_key,
-                    relay_key,
                     sign_in,
                     azlin,
-                    tls_memory: s.tls_memory.clone(),
                 };
                 info.add_thread(
                     ThreadId::unique(),
@@ -1521,14 +1463,10 @@ struct OutgoingJob {
     send: bool,
     /// The DKIM private key for an account that signs (from `MailApp::dkim_keys`).
     dkim_key: Option<crate::account::Secret>,
-    /// The key of the account's relay service (from `MailApp::relay_keys`).
-    relay_key: Option<crate::account::Secret>,
     /// The sign-in secret for submission (from `MailApp::secrets`).
     sign_in: Option<crate::account::Secret>,
     /// An Azlin account's drive: a saved draft goes there too, a sent one leaves it.
     azlin: Option<crate::AzlinContext>,
-    /// The key exchange memory of the app's mail connections.
-    tls_memory: azmail_core::tls::TlsMemory,
 }
 
 /// What the thread did.
@@ -1613,10 +1551,6 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
         let bytes = compose::draft_bytes(&mail, now);
         return match compose::save_draft(&job.store_root, job.draft_uid, &bytes, now) {
             Ok(entry) => {
-                // An IMAP account's draft the server has: its copy goes at the next Send/Receive.
-                if let Some(uid) = job.draft_uid {
-                    note_server_draft(job, &store, uid);
-                }
                 let uploaded = job.azlin.as_ref().map(|context| {
                     let drive = context.open_drive()?;
                     crate::azlin_sync::upload_message(
@@ -1642,11 +1576,8 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     };
     let mut settings = send::SendSettings::load(&job.root, &job.account_id);
     settings.dkim_key = job.dkim_key.clone();
-    settings.relay_secret = job.relay_key.clone();
     settings.sign_in = job.sign_in.clone();
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
-    settings.tls_memory = job.tls_memory.clone();
-    settings.jmap = Some(crate::sources::jmap_link());
     // Without an account (Local Folders) it leaves from this computer: their `sending.json`,
     // else straight to the recipients' mail servers.
     let status = send::send_mail(&job.root, &job.account_id, &settings, &mail);
@@ -1656,7 +1587,6 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
         // Sent, or in the Outbox (Outlook moves it there): the draft it was is not a draft any
         // more - here, and in an Azlin account's drive.
         let _ = compose::delete_draft(&store, uid);
-        note_server_draft(job, &store, uid);
         if let (Some(context), Some(key)) = (job.azlin.as_ref(), replaced.as_deref()) {
             if let Ok(drive) = context.open_drive() {
                 use azul_storage::Drive;
@@ -1801,9 +1731,6 @@ mod tests {
             asking_close: false,
             close_after_save: false,
             close_after_send: false,
-            recipients_open: false,
-            fit_top: azul_appkit::pieces::ToolbarFit::default(),
-            fit_bottom: azul_appkit::pieces::ToolbarFit::default(),
         }
     }
 

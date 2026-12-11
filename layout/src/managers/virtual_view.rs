@@ -128,9 +128,6 @@ pub struct VirtualViewManager {
     /// for the box the view has now ([`Self::take_carried`]). Valid for one
     /// pass.
     carried: alloc::collections::BTreeSet<(DomId, NodeId)>,
-    /// Views whose answer was held to the size limit and said so
-    /// ([`Self::first_held_report`]): one diagnostic per view, not one per render.
-    held_reported: alloc::collections::BTreeSet<(DomId, NodeId)>,
 }
 
 /// Internal state for a single `VirtualView` instance
@@ -520,12 +517,6 @@ impl VirtualViewManager {
         ));
 
         Some(())
-    }
-
-    /// Whether this is the first time the answer of the view was held to the size limit
-    /// (`crate::managers::virtual_view_limits`): the one time the diagnostic is said.
-    pub fn first_held_report(&mut self, dom_id: DomId, node_id: NodeId) -> bool {
-        self.held_reported.insert((dom_id, node_id))
     }
 
     /// Where the materialized window sits in virtual space, if anything is

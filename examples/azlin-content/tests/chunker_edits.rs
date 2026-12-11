@@ -15,7 +15,6 @@ use std::collections::HashSet;
 
 use azl2_common::{k_chunk, scaled, stream, SplitMix64, MIB};
 use azlin_content::{Chunker, GearTable};
-use azul_crypto::hash::blake3_256;
 
 /// What an edit does.
 #[derive(Clone, Copy, Debug)]
@@ -47,7 +46,7 @@ fn chunk_hashes(chunker: &Chunker, data: &[u8]) -> Vec<[u8; 32]> {
     chunker
         .cut(data)
         .iter()
-        .map(|r| blake3_256(&data[r.clone()]))
+        .map(|r| *blake3::hash(&data[r.clone()]).as_bytes())
         .collect()
 }
 

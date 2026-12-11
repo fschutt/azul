@@ -128,7 +128,7 @@ pub enum Expr {
     Call {
         class: String,
         method: String,
-        args: Vec<Self>,
+        args: Vec<Expr>,
     },
     /// An enum variant. `args` is empty for a unit variant, one element for
     /// a tuple variant (api.json variants carry at most one payload).
@@ -136,19 +136,19 @@ pub enum Expr {
         ty: String,
         shape: EnumShape,
         variant: String,
-        args: Vec<Self>,
+        args: Vec<Expr>,
     },
     /// A struct literal, fields in declaration order (api.json order ==
     /// Rust order, checked by the generator).
     Struct {
         ty: String,
-        fields: Vec<(String, Self)>,
+        fields: Vec<(String, Expr)>,
     },
     /// An api.json `XxxVec` built from its items.
     Vec {
         ty: String,
         elem: String,
-        items: Vec<Self>,
+        items: Vec<Expr>,
     },
     /// A value the bindings cannot express; `what` explains it (printed as
     /// a comment). A `Vec` item that is `Unsupported` is dropped by printers.
@@ -158,10 +158,10 @@ pub enum Expr {
     /// the api.json `snake_case` name. A chain of them nests: the innermost
     /// `recv` is the constructor.
     Method {
-        recv: Box<Self>,
+        recv: Box<Expr>,
         class: String,
         method: String,
-        args: Vec<Self>,
+        args: Vec<Expr>,
     },
     /// The value of parameter `name` of the enclosing [`Item`] (declared in
     /// [`Item::params`]), as the api.json type the parameter declares
@@ -169,7 +169,7 @@ pub enum Expr {
     Param(Ident),
     /// An api.json `String` joined from its parts, each an [`Expr::Str`] or
     /// an [`Expr::Param`] (a template text like `"by {author}"`).
-    Concat(Vec<Self>),
+    Concat(Vec<Expr>),
     /// Calls another item in the same module by name with one argument per
     /// parameter (preserving component render boundaries). Each argument is
     /// passed as the language's native string (`Expr::Str`, `Expr::Param`, or
@@ -179,7 +179,7 @@ pub enum Expr {
         /// The callee's parameter names, one per argument (for languages
         /// with labeled / named arguments).
         params: Vec<Ident>,
-        args: Vec<Self>,
+        args: Vec<Expr>,
     },
 }
 
@@ -382,40 +382,6 @@ impl Expr {
                 }
             }
             Self::Int { .. } | Self::Float { .. } | Self::Bool(_) | Self::Str(_) | Self::Param(_) => {}
-        }
-    }
-
-    /// Visit every node for change, parents before children.
-    pub fn walk_mut(&mut self, f: &mut dyn FnMut(&mut Self)) {
-        f(self);
-        match self {
-            Self::Call { args, .. } | Self::Variant { args, .. } => {
-                for a in args {
-                    a.walk_mut(f);
-                }
-            }
-            Self::Struct { fields, .. } => {
-                for (_, e) in fields {
-                    e.walk_mut(f);
-                }
-            }
-            Self::Vec { items, .. } | Self::Concat(items) | Self::ItemCall { args: items, .. } => {
-                for e in items {
-                    e.walk_mut(f);
-                }
-            }
-            Self::Method { recv, args, .. } => {
-                recv.walk_mut(f);
-                for a in args {
-                    a.walk_mut(f);
-                }
-            }
-            Self::Int { .. }
-            | Self::Float { .. }
-            | Self::Bool(_)
-            | Self::Str(_)
-            | Self::Param(_)
-            | Self::Unsupported { .. } => {}
         }
     }
 

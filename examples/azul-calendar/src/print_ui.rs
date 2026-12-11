@@ -99,7 +99,10 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
         (Style::Monthly, on_style_monthly),
     ];
     let mut left = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; width: 100%; flex-shrink: 0;")
+        .with_css(
+            "display: flex; flex-direction: column; width: 280px; flex-shrink: 0; margin-right: \
+             24px; overflow-y: auto;",
+        )
         .with_child(Dom::create_span_with_text(label("azcalendar-print-style")).with_css(LABEL));
     for (style, cb) in styles {
         left.add_child(
@@ -119,7 +122,7 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
     left.add_child(
         Dom::create_span_with_text(settings.describe())
             .with_id(ids::PRINT_PAGES)
-            .with_css(format!("font-size: 0.75rem; margin-top: 10px; {SECONDARY}")),
+            .with_css(format!("font-size: 12px; margin-top: 10px; {SECONDARY}")),
     );
     left.add_child(
         Button::create(label("azcalendar-file-print"))
@@ -132,13 +135,13 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
     );
     left.add_child(
         Dom::create_span_with_text(label("azcalendar-print-what"))
-        .with_css(format!("font-size: 0.75rem; margin-top: 6px; {SECONDARY}")),
+        .with_css(format!("font-size: 12px; margin-top: 6px; {SECONDARY}")),
     );
     if !s.print_message.is_empty() {
         let css = if s.print_failed {
             ERROR.to_string()
         } else {
-            format!("font-size: 0.8125rem; margin-top: 12px; {SECONDARY}")
+            format!("font-size: 13px; margin-top: 12px; {SECONDARY}")
         };
         left.add_child(
             Dom::create_span_with_text(s.print_message.as_str())
@@ -153,10 +156,9 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
         )
         .with_child(chrome::page_title("azcalendar-file-print"))
         .with_child(
-            // the page is a dialog (a sheet on a phone): the options over the preview
             Dom::create_div()
                 .with_css(
-                    "display: flex; flex-direction: column; flex-grow: 1; min-height: 0; \
+                    "display: flex; flex-direction: row; flex-grow: 1; min-height: 0; \
                      margin-top: 8px;",
                 )
                 .with_child(left)
@@ -198,12 +200,11 @@ fn preview(s: &CalState) -> Dom {
     let p = &s.print_preview;
     let mut pane = Dom::create_div().with_id(ids::PRINT_PREVIEW).with_css(format!(
         "display: flex; flex-direction: column; align-items: center; flex-grow: 1; min-width: \
-         0; min-height: 280px; max-height: 420px; margin-top: 12px; overflow: auto; padding: \
-         16px; {PREVIEW_SURFACE}"
+         0; min-height: 0; overflow: auto; padding: 16px; {PREVIEW_SURFACE}"
     ));
     let caption = |text: String| {
         Dom::create_span_with_text(text).with_css(format!(
-            "font-size: 0.75rem; margin-top: 6px; margin-bottom: 14px; flex-shrink: 0; {SECONDARY}"
+            "font-size: 12px; margin-top: 6px; margin-bottom: 14px; flex-shrink: 0; {SECONDARY}"
         ))
     };
     if p.made.is_none() || (p.pending.is_some() && p.pages.is_empty()) {
@@ -226,12 +227,10 @@ fn preview(s: &CalState) -> Dom {
             Dom::create_image(page.image.clone())
                 .with_id(ids::print_sheet(index))
                 .with_accessibility_name(name.as_str())
-                // as wide as the page is shown at, and no wider than the pane (a phone's sheet is narrower):
-                // the page keeps its proportions either way
                 .with_css(format!(
-                    "width: 100%; max-width: {:.0}px; aspect-ratio: {:.0} / {:.0}; flex-shrink: 0; \
-                     background: #ffffff; border: 1px solid #9aa0a6; box-sizing: border-box;",
-                    page.width, page.width, page.height
+                    "width: {:.0}px; height: {:.0}px; flex-shrink: 0; background: #ffffff; \
+                     border: 1px solid #9aa0a6;",
+                    page.width, page.height
                 )),
         );
         pane.add_child(caption(name));
@@ -310,7 +309,7 @@ extern "C" fn preview_thread(
         return;
     };
     // The printout speaks the window's language (its words are said on this thread).
-    let _words = job.voice.adopt();
+    job.voice.adopt();
     let result = render(&job, fonts);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_preview_done,
@@ -510,28 +509,12 @@ extern "C" fn on_print(mut data: RefAny, info: CallbackInfo) -> Update {
     } else {
         let len = bytes.len();
         let name = settings.file_name();
-        // a phone has no save dialog (`save_bytes` answers false there): the printout is kept in
-        // the data tree's exports folder, which is where a share sheet takes it from
-        let kept = bytes.clone();
         if FileDialog::save_bytes(name.as_str(), "application/pdf", bytes) {
             println!("AZCAL_PRINTED {} {len}", settings.style.name());
             (
                 t_args(
                     "azcalendar-print-saved",
                     &[("name", Arg::from(name)), ("what", Arg::from(settings.describe()))],
-                ),
-                false,
-            )
-        } else if let Some(mut s) = data.downcast_mut::<CalState>() {
-            let key = crate::store::export_key(name.as_str());
-            let path = s.data_dir.join(&key);
-            s.data_writes.put(key.clone(), kept);
-            s.announce_on_landing(&key, format!("AZCAL_PRINTED {} {len}", settings.style.name()));
-            s.share_on_landing(&key, name.clone());
-            (
-                t_args(
-                    "azcalendar-print-kept",
-                    &[("path", Arg::from(path.display().to_string()))],
                 ),
                 false,
             )

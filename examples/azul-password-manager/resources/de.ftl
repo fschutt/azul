@@ -406,5 +406,3 @@ azpasswordmanager-device-unlock-off = Dieses Gerät entsperrt den Tresor nicht m
 azpasswordmanager-biometric-cancelled = Abgebrochen: Entsperre mit dem Master-Passwort.
 azpasswordmanager-biometric-failed = Die biometrische Prüfung ist fehlgeschlagen: Entsperre mit dem Master-Passwort.
 azpasswordmanager-saving-before-closing = Wird vor dem Schließen gespeichert…
-azpasswordmanager-vault-upgraded = Der Tresor ist jetzt eine verschlüsselte Datenbankdatei. Die frühere Datei bleibt daneben liegen, mit der Endung .bak, bis Sie sie löschen.
-azpasswordmanager-merged-copy = Änderungen eines anderen Geräts wurden in diesen Tresor übernommen.

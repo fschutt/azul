@@ -28,7 +28,6 @@ mod sounds;
 mod tab_looks;
 mod sidebar;
 mod materials;
-mod icon_grids;
 mod display_settings;
 mod video;
 mod words;
@@ -106,8 +105,6 @@ struct Showcase {
     sidebar: sidebar::SidebarDemo,
     /// The "Display settings" section's sample check box (see `display_settings.rs`).
     display: display_settings::DisplayDemo,
-    /// The "Icon grid" section's views and pictures (see `icon_grids.rs`).
-    icon_grids: icon_grids::IconGridDemo,
 }
 
 /// The drop-down's choices, as the keys of the page's messages (`Words::strs` says them).
@@ -574,10 +571,6 @@ const TOOLBAR_CAPTION_CSS: &str =
 /// it is what makes a mode switch - or a desktop flip while on System -
 /// re-run this `layout()`; an app whose `layout()` never reads it is only
 /// re-styled, its DOM kept.
-///
-/// The bar is chrome: its text grows with the system's text size up to 1.3
-/// times (`--azul-text-scale-max`), so the two segments stay on a phone's
-/// screen at the largest size.
 fn toolbar(data: &RefAny, w: &Words, mode_index: usize, theme: UiTheme, shown: DarkLightMode) -> Dom {
     // The note says which light / dark the window shows, pinned or following the system, in the page's language.
     let mode_note = w.say(match (mode_index, shown) {
@@ -601,7 +594,7 @@ fn toolbar(data: &RefAny, w: &Words, mode_index: usize, theme: UiTheme, shown: D
             "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
              column-gap: 24px; row-gap: 8px; flex-grow: 0; \
              flex-shrink: 0; padding: 8px 24px; border-bottom: 1px solid system:separator; \
-             background-color: system:window-background; --azul-text-scale-max: 1.3;",
+             background-color: system:window-background;",
         )
         .with_child(group(
             w.say("toolbar-mode").as_str(),
@@ -1020,13 +1013,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         )
     };
     let sidebar = sidebar::sidebar_section(&data, &s.sidebar, theme);
-    // the grid's cells are the app's: they follow the text size this `layout()` reads (the page is built again when it changes)
-    let icon_grids = icon_grids::icon_grid_section(
-        &data,
-        &s.icon_grids,
-        theme,
-        info.get_accessibility_preferences().text_scale.into_option().unwrap_or(1.0),
-    );
     // `get_mode` DECLARES that this DOM depends on the light / dark the
     // window shows (the "System (dark)" note): a mode switch re-runs this
     // `layout()` rather than only re-styling the page.
@@ -1249,7 +1235,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                 .with_child(tabs)
                 .with_child(tab_looks)
                 .with_child(sidebar)
-                .with_child(icon_grids)
                 .with_child(materials)
                 .with_child(display_settings)
                 .with_child(docking)
@@ -1640,7 +1625,6 @@ pub fn start() {
         materials: materials::MaterialsDemo::default(),
         sidebar: sidebar::SidebarDemo::default(),
         display: display_settings::DisplayDemo::default(),
-        icon_grids: icon_grids::IconGridDemo::create(),
     });
     // `None` follows the desktop - the default, spelled out: an app that
     // starts pinned passes `OptionDarkLightMode::Some(DarkLightMode::Dark)`.

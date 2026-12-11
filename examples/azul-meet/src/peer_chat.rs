@@ -17,9 +17,36 @@
 use super::*;
 use crate::chatroom::{ChatHave, ChatRecord, Changes};
 
-// Which connections a record goes to, and which room a connection carries: pure, shared with
-// AzChat (`azul-room-core`'s `routing.rs`).
-pub(crate) use azul_room_core::routing::{room_of_conn, targets_of};
+/// The connections a record of `room` goes to: the call's participants (`remotes`) when `room`
+/// is the call's, and the chat connections of `room` (`conns`: handle, room), but `except`.
+pub(crate) fn targets_of(
+    call_room: Option<&str>,
+    remotes: &[u64],
+    conns: &[(u64, &str)],
+    room: &str,
+    except: Option<u64>,
+) -> Vec<u64> {
+    let call: &[u64] = if call_room == Some(room) { remotes } else { &[] };
+    call.iter()
+        .copied()
+        .chain(conns.iter().filter(|(_, r)| *r == room).map(|(h, _)| *h))
+        .filter(|h| Some(*h) != except)
+        .collect()
+}
+
+/// The room whose chat connection `conn` carries: the call's for one of its participants, the
+/// room it was made for for a chat connection, `None` for any other.
+pub(crate) fn room_of_conn<'a>(
+    call_room: Option<&'a str>,
+    remotes: &[u64],
+    conns: &[(u64, &'a str)],
+    conn: u64,
+) -> Option<&'a str> {
+    if remotes.contains(&conn) {
+        return call_room;
+    }
+    conns.iter().find(|(h, _)| *h == conn).map(|(_, r)| *r)
+}
 
 /// The handles of `s`'s call participants and chat connections, for [`targets_of`].
 fn handles(s: &MeetState) -> (Option<String>, Vec<u64>, Vec<(u64, String)>) {

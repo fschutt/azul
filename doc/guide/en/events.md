@@ -144,6 +144,7 @@ WindowEventFilter::Resized           // window dimensions changed
 WindowEventFilter::Moved             // window position changed
 WindowEventFilter::CloseRequested    // user clicked the close button
 WindowEventFilter::ThemeChanged      // OS switched light/dark mode
+WindowEventFilter::SystemStyleChanged // the system's style changed: an accessibility setting (text size, contrast, motion), the accent, the fonts; the window is restyled already
 WindowEventFilter::DpiChanged        // window moved to monitor with different DPI
 WindowEventFilter::VirtualKeyDown    // any keypress in the window
 ```
@@ -161,7 +162,7 @@ ComponentEventFilter::NodeResized    // layout bounds of this node changed
 ComponentEventFilter::Updated        // a keyed node's content changed
 ```
 
-Reconciliation matches nodes across frames by stable key (`Dom::with_id("id")`) first, then by content hash. Keyed nodes track identity across reorders, so `Updated` only fires when keyed content actually changes.
+Reconciliation matches nodes across frames by stable key (`Dom::with_key(..)`) first, then by content hash. Keyed nodes track identity across reorders, so `Updated` only fires when keyed content actually changes.
 
 ### ApplicationEventFilter
 

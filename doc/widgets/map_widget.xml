@@ -1,9 +1,0 @@
-<widget class="MapWidget" stage="460x280" frame="true">
-  <field name="layer">
-    <widgets:map-tile-layer theme="Positron"/>
-  </field>
-  <field name="theme" value="Positron"/>
-  <field name="pitch" value="30"/>
-  <field name="bearing" value="15"/>
-  <sparse reason="The tiles come from a server, so the picture is the ground and the frame of the map."/>
-</widget>

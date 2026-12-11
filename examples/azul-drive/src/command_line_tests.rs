@@ -1,38 +1,50 @@
-//! The command bar's shell model (`command_line`) without a window: what `/sh` takes, where `cd` goes, how the shell runs a line and
-//! which programs need a whole terminal. The history of the lines run is the kit's (`azul_appkit::command_bar_rules`), with its tests.
+//! The command bar's model (`command_line`) without a window: what a typed line is, where `cd`
+//! goes, how the shell runs a line, which programs need a whole terminal, and the history.
 
 use std::path::{Path, PathBuf};
 
 use crate::command_line::{
-    invocation, needs_terminal, resolve_cd, shell_line, shell_quote, CdTarget, Platform, ShellLine,
+    classify, invocation, needs_terminal, resolve_cd, shell_quote, CdTarget, History, Line,
+    Platform,
 };
 
-fn run(line: &str) -> ShellLine {
-    ShellLine::Run(line.to_string())
+fn shell(line: &str) -> Line {
+    Line::Shell(line.to_string())
 }
 
-fn cd(target: &str) -> ShellLine {
-    ShellLine::ChangeFolder(target.to_string())
+fn action(name: &str, args: &str) -> Line {
+    Line::Action {
+        name: name.to_string(),
+        args: args.to_string(),
+    }
+}
+
+fn cd(target: &str) -> Line {
+    Line::ChangeFolder(target.to_string())
 }
 
 #[test]
-fn a_shell_line_is_a_command_for_the_shell_or_a_folder_change() {
-    assert_eq!(shell_line("  git status  "), run("git status"));
-    // A path to a program is a shell command.
-    assert_eq!(shell_line("/usr/bin/env ls"), run("/usr/bin/env ls"));
-    assert_eq!(shell_line("./build.sh"), run("./build.sh"));
-    assert_eq!(shell_line("cd .."), cd(".."));
-    assert_eq!(shell_line("cd"), cd("~"));
-    assert_eq!(shell_line("cd \"My Folder\""), cd("My Folder"));
-    assert_eq!(shell_line("cd 'My Folder'"), cd("My Folder"));
-    assert_eq!(shell_line("cd My\\ Folder"), cd("My Folder"));
+fn a_line_is_a_shell_command_a_micro_action_or_a_folder_change() {
+    assert_eq!(classify(""), Line::Empty);
+    assert_eq!(classify("   "), Line::Empty);
+    assert_eq!(classify("  git status  "), shell("git status"));
+    assert_eq!(classify("/help"), action("help", ""));
+    assert_eq!(classify("/switch feature/login "), action("switch", "feature/login"));
+    assert_eq!(classify("/"), action("", ""));
+    // A path to a program is a shell command, not an action.
+    assert_eq!(classify("/usr/bin/env ls"), shell("/usr/bin/env ls"));
+    assert_eq!(classify("/opt/tool"), shell("/opt/tool"));
+    assert_eq!(classify("./build.sh"), shell("./build.sh"));
+    assert_eq!(classify("cd .."), cd(".."));
+    assert_eq!(classify("cd"), cd("~"));
+    assert_eq!(classify("cd \"My Folder\""), cd("My Folder"));
+    assert_eq!(classify("cd 'My Folder'"), cd("My Folder"));
+    assert_eq!(classify("cd My\\ Folder"), cd("My Folder"));
     // More than a plain `cd`: the shell runs it (its `cd` stays in its own process).
-    assert_eq!(shell_line("cd src && make"), run("cd src && make"));
-    assert_eq!(shell_line("cd a b"), run("cd a b"));
-    assert_eq!(shell_line("cd $HOME"), run("cd $HOME"));
-    assert_eq!(shell_line("cdk deploy"), run("cdk deploy"));
-    // A question mark or a colon in a line is the shell's now that the bar searches by default.
-    assert_eq!(shell_line("echo a?b:c"), run("echo a?b:c"));
+    assert_eq!(classify("cd src && make"), shell("cd src && make"));
+    assert_eq!(classify("cd a b"), shell("cd a b"));
+    assert_eq!(classify("cd $HOME"), shell("cd $HOME"));
+    assert_eq!(classify("cdk deploy"), shell("cdk deploy"));
 }
 
 #[test]
@@ -119,6 +131,57 @@ fn full_screen_programs_are_named_before_they_run() {
     ] {
         assert_eq!(needs_terminal(line), None, "{line}");
     }
+}
+
+#[test]
+fn the_history_walks_back_and_forth_and_keeps_what_was_being_typed() {
+    let mut history = History::new(100);
+    for line in ["git status", "ls", "make"] {
+        history.push(line);
+    }
+    assert_eq!(history.up("git sw").as_deref(), Some("make"));
+    assert_eq!(history.up("make").as_deref(), Some("ls"));
+    assert_eq!(history.up("ls").as_deref(), Some("git status"));
+    assert_eq!(history.up("git status"), None, "nothing older");
+    assert_eq!(history.down().as_deref(), Some("ls"));
+    assert_eq!(history.down().as_deref(), Some("make"));
+    assert_eq!(history.down().as_deref(), Some("git sw"), "back to what was typed");
+    assert_eq!(history.down(), None);
+    // Running a line starts the walk anew from the newest.
+    history.push("cargo test");
+    assert_eq!(history.up("").as_deref(), Some("cargo test"));
+}
+
+#[test]
+fn a_repeated_line_is_kept_once_and_the_oldest_leave_past_the_limit() {
+    let mut history = History::new(3);
+    for line in ["a", "b", "b", "c", "d"] {
+        history.push(line);
+    }
+    assert_eq!(history.entries(), ["b", "c", "d"]);
+}
+
+#[test]
+fn a_blank_line_or_one_starting_with_a_space_is_not_kept() {
+    let mut history = History::new(10);
+    history.push("");
+    history.push("   ");
+    history.push(" export TOKEN=secret");
+    assert!(history.entries().is_empty());
+}
+
+#[test]
+fn the_history_round_trips_through_its_file_keeping_the_newest() {
+    let mut history = History::new(10);
+    for line in ["git status", "ls -la", "make"] {
+        history.push(line);
+    }
+    let text = history.to_text();
+    assert_eq!(text, "git status\nls -la\nmake\n");
+    let back = History::from_text(&text, 10);
+    assert_eq!(back.entries(), history.entries());
+    let trimmed = History::from_text("one\n\ntwo\nthree\n", 2);
+    assert_eq!(trimmed.entries(), ["two", "three"]);
 }
 
 /// A branch name in a switch's command line is one word for the shell, whatever it holds

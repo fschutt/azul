@@ -12,10 +12,8 @@
 use std::path::{Path, PathBuf};
 
 use azul::{
-    callbacks::{CallbackInfo, RefAny, ResumeCallbackType},
-    dialog::{ExportResult, FileDialog, OpenRequest, OpenedKind, ShareRequest, ShareStatus},
-    str::String as AzString,
-    vec::U8Vec,
+    callbacks::CallbackInfo,
+    dialog::{OpenRequest, OpenedKind, ShareRequest, ShareStatus},
 };
 
 use crate::{
@@ -43,46 +41,6 @@ pub fn share_out(info: &mut CallbackInfo, path: &str, title: &str) -> String {
     let shared = info.can_share().then(|| info.share(ShareRequest::file(path).with_title(title)));
     share_notice(path, shared.as_ref())
 }
-
-/// What the person's "Save a copy" came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CopyAnswer {
-    /// The copy was written where the person chose, under this name.
-    Saved(String),
-    /// The person did not cancel, and the copy was not written: why.
-    Failed(String),
-}
-
-/// Opens the system's "Save as" for a copy of `bytes` named `name` (`mime` is its type): the desktop's dialog, the phone's document picker.
-/// The person chooses the place; `on_result` is resumed with `data` and the answer, which [`copy_answer`] reads.
-pub fn save_copy(name: &str, mime: &str, bytes: Vec<u8>, data: RefAny, on_result: ResumeCallbackType) {
-    let _request = FileDialog::export_bytes(AzString::from(name), AzString::from(mime), U8Vec::from(bytes), data, on_result);
-}
-
-/// The answer of a "Save a copy" dialog; `None` when the person cancelled.
-#[must_use]
-pub fn copy_answer(result: RefAny) -> Option<CopyAnswer> {
-    let answer = ExportResult::downcast(result).into_option()?;
-    if let Some(name) = answer.saved_as.into_option() {
-        return Some(CopyAnswer::Saved(name.as_str().to_string()));
-    }
-    answer.error.into_option().map(|why| CopyAnswer::Failed(why.as_str().to_string()))
-}
-
-/// The sentence for an answer of a "Save a copy" dialog.
-#[must_use]
-pub fn copy_sentence(answer: &CopyAnswer) -> String {
-    match answer {
-        CopyAnswer::Saved(name) => l10n::t_args(COPY_SAVED_KEY, &[("name", Arg::from(name.as_str()))]),
-        CopyAnswer::Failed(why) => l10n::t_args(COPY_FAILED_KEY, &[("why", Arg::from(why.as_str()))]),
-    }
-}
-
-/// The kit's key of the sentence for a copy that was saved.
-pub const COPY_SAVED_KEY: &str = "kit-copy-saved";
-
-/// The kit's key of the sentence for a copy that was not saved.
-pub const COPY_FAILED_KEY: &str = "kit-copy-failed";
 
 /// The kit's key of the sentence for a file that was written but could not be shared.
 pub const SHARE_FAILED_KEY: &str = "kit-share-failed";

@@ -2,7 +2,7 @@
   "_source_hash": "cc077f0c18f2a8cc",
   "_source": "[scroll/smooth] perform a smooth animated scroll on a 40-row vertical list, assert the ScrollManager offset and the rendered content agree and no stale row is left behind at the old offset",
   "name": "smooth_scroll_offset_matches_render_list_40_rows_cc077f0c",
-  "description": "Perform a smooth animated scroll on a 40-row vertical list, then assert the scroll offset and the rendered content agree and no stale row is left at the old offset. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Perform a smooth animated scroll on a 40-row vertical list, then assert the scroll offset and the rendered content agree and no stale row is left at the old offset.",
   "setup": {
     "window_width": 400,
     "window_height": 300,

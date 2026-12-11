@@ -53,37 +53,6 @@ pub trait CodegenBackend {
     /// Print a lowered module (the snippet: imports + one function per item).
     fn emit_module(&self, module: &ir::Module) -> String;
 
-    /// The widget as a single-file program: the imports, the widget part between the markers
-    /// ([`lang::WIDGET_BEGIN`], [`lang::WIDGET_END`], in the comment style of the language), the rest
-    /// of the file. The page crops with [`lang::widget_part`]; the check of the snippets builds
-    /// the whole text.
-    ///
-    /// The markers are found as the lines `module` adds to the same program without items, so no
-    /// printer writes them: the shared rule in [`lang::mark_widget`].
-    fn emit_program(&self, module: &ir::Module) -> String {
-        let mut program = module.clone();
-        let mut frame = module.clone();
-        frame.items.clear();
-        let app = if program.app.is_none() {
-            program.items.first().map(|first| ir::AppSpec {
-                title: String::new(),
-                root: first.name.clone(),
-                is_body: false,
-            })
-        } else {
-            None
-        };
-        if let Some(app) = app {
-            program.app = Some(app.clone());
-            frame.app = Some(app);
-        }
-        lang::mark_widget(
-            lang::comment_style_of(self.lang()),
-            &self.emit_module(&program),
-            &self.emit_module(&frame),
-        )
-    }
-
     /// A buildable standalone project around `module` (build file + the
     /// snippet + a `main` that builds every item). Paths are root-relative.
     fn emit_project_files(&self, module: &ir::Module) -> Vec<GeneratedFile>;

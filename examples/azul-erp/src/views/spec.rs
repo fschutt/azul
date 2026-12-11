@@ -309,10 +309,9 @@ fn comparison(term: &str, value_of: &dyn Fn(&str) -> String) -> Option<bool> {
 /// Whether `field` shows with the form's `values`.
 #[must_use]
 pub fn visible(field: &FieldSpec, values: &BTreeMap<String, String>) -> bool {
-    field
-        .condition
-        .as_deref()
-        .is_none_or(|c| eval_condition(c, &|name| values.get(name).cloned().unwrap_or_default()))
+    field.condition.as_deref().map_or(true, |c| {
+        eval_condition(c, &|name| values.get(name).cloned().unwrap_or_default())
+    })
 }
 
 /// What is wrong with a form's `values`, field by field: `(field name,
@@ -400,7 +399,6 @@ mod tests {
 
     #[test]
     fn a_table_view_becomes_columns_with_titles_types_and_widths() {
-        let _words = crate::l10n::in_english();
         let file = ViewFile::assets();
         let cols = columns(file.view("assets_fixed_asset_list").unwrap(), &Labels::en());
         let fields: Vec<&str> = cols.iter().map(|c| c.field.as_str()).collect();
@@ -431,7 +429,6 @@ mod tests {
 
     #[test]
     fn a_form_view_becomes_typed_fields_with_the_columns_the_erp_left_out() {
-        let _words = crate::l10n::in_english();
         let file = ViewFile::assets();
         let form = fields(
             &file.view("assets_fixed_asset_form").unwrap().fields,
@@ -514,7 +511,6 @@ mod tests {
 
     #[test]
     fn hidden_fields_follow_their_condition() {
-        let _words = crate::l10n::in_english();
         let file = ViewFile::assets();
         let form = fields(
             &file.view("assets_fixed_asset_form").unwrap().fields,
@@ -536,7 +532,7 @@ mod tests {
 
     #[test]
     fn validation_names_each_wrong_field_in_words() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let file = ViewFile::assets();
         let form = fields(
             &file.view("assets_fixed_asset_form").unwrap().fields,
@@ -588,7 +584,6 @@ mod tests {
 
     #[test]
     fn the_detail_view_has_its_tabs_and_header_buttons() {
-        let _words = crate::l10n::in_english();
         let file = ViewFile::assets();
         let detail = file.view("assets_fixed_asset_detail").unwrap();
         let t = tabs(detail, &Labels::en());

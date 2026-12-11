@@ -45,29 +45,19 @@ fn the_engine_gets_azmails_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azmail() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(t("azmail-tab-home"), "Home");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(t("azmail-tab-home"), "Start");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// The status bar names a sent mail in the window's language.
 #[test]
 fn a_sent_mail_is_named_in_the_windows_language() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(crate::ui_compose::sent_notice("Garden"), "Sent: Garden");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(crate::ui_compose::sent_notice("Garden"), "Gesendet: Garden");
-    let _language = set_locale("en-US");
-}
-
-/// Row 1 of the Home band names the place of the open message in the window's language.
-#[test]
-fn the_place_of_the_open_message_is_named_in_the_windows_language() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(crate::ui_home::where_text(None, "Inbox", Some((3, 16))), "Inbox - 3 of 16");
-    let _language = set_locale("de-DE");
-    assert_eq!(crate::ui_home::where_text(None, "Posteingang", Some((3, 16))), "Posteingang - 3 von 16");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

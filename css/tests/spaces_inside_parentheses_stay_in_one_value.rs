@@ -100,10 +100,10 @@ fn a_border_color_shorthand_splits_between_functional_colours_not_inside_them() 
         .expect("two spaced functional colours are TWO border-color values");
     let red = parse_css_color("rgb(255, 0, 0)").unwrap();
     let blue = parse_css_color("rgba(0, 0, 255, 0.5)").unwrap();
-    assert_eq!(colors.top, Some(red));
-    assert_eq!(colors.bottom, Some(red));
-    assert_eq!(colors.left, Some(blue));
-    assert_eq!(colors.right, Some(blue));
+    assert_eq!(colors.top, red);
+    assert_eq!(colors.bottom, red);
+    assert_eq!(colors.left, blue);
+    assert_eq!(colors.right, blue);
 }
 
 #[test]

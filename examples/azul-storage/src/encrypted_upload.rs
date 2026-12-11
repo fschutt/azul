@@ -523,8 +523,7 @@ impl<D: Drive> EncryptedDrive<D> {
                 let mut hashed = HashCheck::new(file, &c.blake3);
                 let summary = {
                     let mut stoppable = crate::transfer::StopReader::new(&mut hashed, ctl);
-                    azl1::encrypt_stream_as_in(
-                        azl1::DRIVE_LAYOUT,
+                    azl1::encrypt_stream_as(
                         &mut stoppable,
                         &mut sink,
                         id,
@@ -541,8 +540,7 @@ impl<D: Drive> EncryptedDrive<D> {
             None => {
                 let mut file = file;
                 let mut stoppable = crate::transfer::StopReader::new(&mut file, ctl);
-                azl1::encrypt_stream_as_in(
-                    azl1::DRIVE_LAYOUT,
+                azl1::encrypt_stream_as(
                     &mut stoppable,
                     &mut sink,
                     id,

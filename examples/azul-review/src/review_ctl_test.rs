@@ -27,7 +27,7 @@ fn any() -> RefAny {
 }
 
 fn app() -> AppState {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     app_with_file()
 }
 
@@ -37,7 +37,6 @@ const STATES: [State; 4] = [State::Idle, State::Recording, State::Paused, State:
 
 #[test]
 fn a_window_that_was_not_started_shows_the_key_that_starts_and_nothing_that_stops_or_says_it_records() {
-    let _words = crate::l10n::in_english();
     let s = app();
     let dom = pill(&s, &any());
     let state = find(&dom, &ids::REVIEW_STATE).expect("the key that starts");
@@ -52,7 +51,6 @@ fn a_window_that_was_not_started_shows_the_key_that_starts_and_nothing_that_stop
 
 #[test]
 fn a_session_that_records_shows_its_length_a_dot_and_a_stop_key_each_with_a_name() {
-    let _words = crate::l10n::in_english();
     let mut s = app();
     s.voice.review = Session::recording_for_test(0);
     let dom = pill(&s, &any());
@@ -68,7 +66,6 @@ fn a_session_that_records_shows_its_length_a_dot_and_a_stop_key_each_with_a_name
 
 #[test]
 fn a_session_that_is_held_says_paused_and_still_has_stop() {
-    let _words = crate::l10n::in_english();
     let mut s = app();
     s.voice.review = Session::recording_for_test(0);
     s.voice.review.apply(Event::Pause, 5_000);
@@ -81,7 +78,6 @@ fn a_session_that_is_held_says_paused_and_still_has_stop() {
 
 #[test]
 fn an_ended_session_reads_like_none_and_a_new_one_needs_the_start_key() {
-    let _words = crate::l10n::in_english();
     let mut s = app();
     s.voice.review = Session::recording_for_test(0);
     s.voice.review.apply(Event::Stop, 1_000);
@@ -132,7 +128,6 @@ fn the_dot_is_red_whenever_audio_is_captured_and_only_then() {
 
 #[test]
 fn a_voice_clip_that_records_with_no_session_shows_the_dot_on_the_key_that_starts_one() {
-    let _words = crate::l10n::in_english();
     let mut s = app();
     s.recording = Some(crate::model::VoiceClip::default());
     let dom = pill(&s, &any());
@@ -145,7 +140,6 @@ fn a_voice_clip_that_records_with_no_session_shows_the_dot_on_the_key_that_start
 
 #[test]
 fn a_voice_clip_that_records_in_a_held_session_makes_the_dot_red_not_amber() {
-    let _words = crate::l10n::in_english();
     // the pill's nodes cannot be read for their colour: the rule is `dot_css` of `audio_captured`
     let mut s = app();
     s.voice.review = Session::recording_for_test(0);
@@ -160,7 +154,7 @@ fn a_voice_clip_that_records_in_a_held_session_makes_the_dot_red_not_amber() {
 
 #[test]
 fn every_state_has_its_words_and_its_name_with_the_shortcut_that_does_it() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let start = words(State::Idle, 0);
     assert_eq!(start.text, "Start review");
     assert!(start.name.contains(&shown(KEYS_TOGGLE)), "{}", start.name);
@@ -176,8 +170,8 @@ fn every_state_has_its_words_and_its_name_with_the_shortcut_that_does_it() {
 
 #[test]
 fn the_words_are_there_in_german_too_and_name_the_same_keys() {
-    let _words = crate::l10n::in_english();
-    let _language = azul_appkit::l10n::set_locale("de-DE");
+    crate::l10n::in_english();
+    azul_appkit::l10n::set_locale("de-DE");
     let start = words(State::Idle, 0);
     let recording = words(State::Recording, 42_000);
     let held = words(State::Paused, 42_000);
@@ -185,7 +179,7 @@ fn the_words_are_there_in_german_too_and_name_the_same_keys() {
     // the keys as the same language shows them: a PC's key names are translated (Strg+Umschalt+M), a Mac's symbols are not (the first version of
     // this compared with the English ones and failed on Linux only)
     let (toggle, pause) = (shown(KEYS_TOGGLE), shown(KEYS_PAUSE));
-    let _language = azul_appkit::l10n::set_locale("en-US");
+    azul_appkit::l10n::set_locale("en-US");
     assert_eq!(start.text, "Review starten");
     assert_eq!(recording.text, "Aufnahme 0:42");
     assert_eq!(held.text, "Pausiert 0:42");

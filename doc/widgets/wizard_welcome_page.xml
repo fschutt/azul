@@ -1,6 +1,0 @@
-<widget class="WizardWelcomePage" stage="480x0">
-  <field name="title" value="Welcome to the AzOffice Setup Wizard"/>
-  <field name="text" value="This wizard installs AzOffice on your computer. Click Next to continue."/>
-  <field name="logo" value="install_desktop"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

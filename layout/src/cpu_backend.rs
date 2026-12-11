@@ -753,14 +753,9 @@ impl CpuBackend {
         // were last painted at and its new bounds through the current offsets,
         // yielding viewport-space damage) and by the scroll-shift machinery
         // further down.
-        // At whole device pixels: the pixels of a scroll frame move by whole device pixels, and
-        // what is painted later has to stand where they stand (`snap_scroll_offset`).
-        let scroll_offsets = cpurender::snap_scroll_offsets(
-            &layout_window
-                .scroll_manager
-                .build_scroll_offset_map(dom_id, &result.scroll_id_to_node_id),
-            dpi_factor,
-        );
+        let scroll_offsets = layout_window
+            .scroll_manager
+            .build_scroll_offset_map(dom_id, &result.scroll_id_to_node_id);
 
         // The `VirtualView` child lists (the nested DOMs - e.g. the MapWidget's tile
         // grid): the GPU-value diff below reaches into them, the child-content damage
@@ -1526,7 +1521,8 @@ impl CpuBackend {
                     .layout_cache
                     .last_patch_move
                     .as_ref()
-                    .map_or_default(|m| (m.mover_rects_old.clone(), m.rider_rects_new.clone()));
+                    .map(|m| (m.mover_rects_old.clone(), m.rider_rects_new.clone()))
+                    .unwrap_or_default();
                 // The whole blit (per-mover memmove, LCD fringe strips, the
                 // fringe-touching-runs rule) lives in cpurender so the e2e
                 // twin executes the IDENTICAL path — it used to be inlined

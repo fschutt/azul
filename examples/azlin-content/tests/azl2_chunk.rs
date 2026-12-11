@@ -21,7 +21,6 @@ use azlin_content::{
     StoredOnly,
 };
 use azlin_keys::SpaceId;
-use azul_crypto::kdf::{blake3_derive_key, Blake3Keyed};
 use zeroize::Zeroizing;
 
 /// Opens `blob` as a member of the space of `k`.
@@ -60,14 +59,14 @@ fn c9_nonce_is_keyed_blake3_of_codec_and_stored_bytes() {
     let blob0 = seal_stored(&sp, &full, &id, Codec::Stored, &stored0).expect("seals");
     let blob1 = seal_stored(&sp, &full, &id, Codec::Zstd, &stored1).expect("seals");
 
-    // An independent recomputation: the key-derivation role of azul-crypto only.
-    let key = *blake3_derive_key("azlin chunk key v1", full.expose());
+    // An independent recomputation: blake3 calls only.
+    let key = blake3::derive_key("azlin chunk key v1", full.expose());
     let nonce_of = |codec: u8, stored: &[u8]| {
-        let mut hasher = Blake3Keyed::new(&key);
+        let mut hasher = blake3::Hasher::new_keyed(&key);
         hasher.update(&[codec]);
         hasher.update(stored);
-        let hash = hasher.finish();
-        hash[..24].to_vec()
+        let hash = hasher.finalize();
+        hash.as_bytes()[..24].to_vec()
     };
     let (nonce0, nonce1) = (nonce_of(0, &stored0), nonce_of(1, &stored1));
     assert_eq!(
@@ -209,8 +208,8 @@ fn c11_ids_differ_between_spaces_and_not_by_codec() {
     // Two K_chunk: different hashes, ids and keys.
     assert!(full_a != full_b);
     assert_ne!(id_a, id_b);
-    let key_a = *blake3_derive_key("azlin chunk key v1", full_a.expose());
-    let key_b = *blake3_derive_key("azlin chunk key v1", full_b.expose());
+    let key_a = blake3::derive_key("azlin chunk key v1", full_a.expose());
+    let key_b = blake3::derive_key("azlin chunk key v1", full_b.expose());
     assert_ne!(key_a, key_b);
 
     // Under one K_chunk the id and the key do not depend on the codec: the chunk the pipeline records
@@ -250,7 +249,7 @@ fn c11_ids_differ_between_spaces_and_not_by_codec() {
         "the id is not a prefix of the key"
     );
     assert_ne!(
-        *blake3_derive_key("azlin chunk id v1", full_a.expose()),
+        blake3::derive_key("azlin chunk id v1", full_a.expose()),
         key_a,
         "the two contexts give two different values"
     );

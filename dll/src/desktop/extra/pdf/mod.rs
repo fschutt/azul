@@ -169,7 +169,7 @@ impl Pdf {
             let lw = callback_info.get_layout_window();
             // Share-derived: parsed fonts/registry are shared handles, chain
             // caches copied — the window's resolution state, not a re-scan.
-            let mut font_manager = lw.font_manager.clone_shared_for_pages();
+            let mut font_manager = lw.font_manager.clone_shared();
             U8Vec::from_vec(engine::dom_to_bytes_with(
                 dom,
                 page_width_px,
@@ -210,7 +210,7 @@ impl Pdf {
         #[cfg(feature = "pdf")]
         {
             let mut font_manager = match font_cache.as_font_manager() {
-                Some(fm) => fm.clone_shared_for_pages(),
+                Some(fm) => fm.clone_shared(),
                 None => {
                     let fc_cache = azul_layout::font::loading::build_font_cache();
                     match azul_layout::font_traits::FontManager::new(fc_cache) {
@@ -301,7 +301,7 @@ impl Pdf {
         #[cfg(feature = "pdf")]
         {
             let mut font_manager = match font_cache.as_font_manager() {
-                Some(fm) => fm.clone_shared_for_pages(),
+                Some(fm) => fm.clone_shared(),
                 None => {
                     let fc_cache = azul_layout::font::loading::build_font_cache();
                     match azul_layout::font_traits::FontManager::new(fc_cache) {
@@ -376,7 +376,7 @@ impl Pdf {
         background: azul_css::props::basic::color::ColorU,
     ) -> azul_core::resources::OptionRawImage {
         let mut font_manager = match font_cache.as_font_manager() {
-            Some(fm) => fm.clone_shared_for_pages(),
+            Some(fm) => fm.clone_shared(),
             None => {
                 let fc_cache = azul_layout::font::loading::build_font_cache();
                 match azul_layout::font_traits::FontManager::new(fc_cache) {

@@ -1,9 +1,8 @@
 //! Cached battery, power-saver, and thermal state for background-work throttling.
 //!
 //! A background monitor thread (spawned on first query) polls the platform every [`POLL`], so
-//! [`BatteryState::query`] reads cached state without blocking. The first query of a process
-//! waits up to [`FIRST_READING_WAIT`] for the monitor's first reading; it returns
-//! [`BatteryState::UNKNOWN`] when none comes in that time, and on unsupported targets.
+//! [`BatteryState::query`] reads cached state without blocking. Returns [`BatteryState::UNKNOWN`]
+//! before the first reading completes or on unsupported targets.
 //!
 //! - macOS / iOS: IOKit (`IOPSCopyPowerSourcesInfo`) / `UIDevice` plus `NSProcessInfo` thermal
 //!   and Low Power Mode state.
@@ -15,8 +14,8 @@
 
 use std::{
     path::Path,
-    sync::{Condvar, Mutex, MutexGuard, Once, PoisonError},
-    time::{Duration, Instant},
+    sync::{Mutex, OnceLock, PoisonError},
+    time::Duration,
 };
 
 pub(super) mod readings;
@@ -26,10 +25,6 @@ pub use crate::desktop::extra::extra_settings::BATTERY_STATE_FILE_VAR;
 
 /// How often the monitor reads the platform.
 pub const POLL: Duration = Duration::from_secs(20);
-
-/// How long after the monitor starts a query waits for its first reading. A reading takes a few
-/// milliseconds; a device that does not answer in this time is reported as [`BatteryState::UNKNOWN`].
-pub const FIRST_READING_WAIT: Duration = Duration::from_millis(300);
 
 /// How hot the device runs, as the system judges it (its own thresholds, not degrees).
 #[repr(C)]
@@ -99,9 +94,7 @@ impl BatteryState {
             return headless_reading();
         }
         start_monitor();
-        #[cfg(target_os = "ios")]
-        apple::read_on_main_thread(MONITOR.last_seen().is_some());
-        MONITOR.latest()
+        last_seen().unwrap_or(BatteryState::UNKNOWN)
     }
 
     /// `BatteryState::HEADLESS`.
@@ -193,86 +186,8 @@ pub(super) fn reading_of_file(path: Option<&Path>) -> BatteryState {
     })
 }
 
-/// What the monitor thread saw, and the queries that wait for its first reading.
-///
-/// A query is a function without a receiver and the iOS main queue hands its reading over without
-/// a context, so the process has exactly one of these ([`MONITOR`]). The tests build their own.
-struct Monitor {
-    shared: Mutex<Shared>,
-    /// Signalled when the first reading arrives.
-    first_reading: Condvar,
-    /// Starts the monitor thread once.
-    started: Once,
-}
-
-/// What the monitor and its queries share.
-#[derive(Clone, Copy)]
-struct Shared {
-    /// What the monitor saw last; `None` before its first reading.
-    last: Option<BatteryState>,
-    /// Until when a query without a reading waits for the first one; `None` where no monitor runs.
-    wait_until: Option<Instant>,
-}
-
-/// The process's monitor.
-static MONITOR: Monitor = Monitor::new();
-
-impl Monitor {
-    /// A monitor that has seen nothing and expects nothing.
-    const fn new() -> Monitor {
-        Monitor {
-            shared: Mutex::new(Shared {
-                last: None,
-                wait_until: None,
-            }),
-            first_reading: Condvar::new(),
-            started: Once::new(),
-        }
-    }
-
-    /// The shared state; a thread that panicked while holding it leaves a state that is still whole.
-    fn shared(&self) -> MutexGuard<'_, Shared> {
-        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The monitor's new reading: what the next query answers. Wakes the queries that wait for the first.
-    fn seen(&self, state: BatteryState) {
-        self.shared().last = Some(state);
-        self.first_reading.notify_all();
-    }
-
-    /// What the monitor saw last; `None` before its first reading.
-    #[cfg(target_os = "ios")]
-    fn last_seen(&self) -> Option<BatteryState> {
-        self.shared().last
-    }
-
-    /// A monitor starts now: a query without a reading waits `wait` for the first one.
-    fn expect_first_reading_within(&self, wait: Duration) {
-        self.shared().wait_until = Instant::now().checked_add(wait);
-    }
-
-    /// No monitor runs: no query waits for a reading.
-    fn expect_no_reading(&self) {
-        self.shared().wait_until = None;
-        self.first_reading.notify_all();
-    }
-
-    /// The battery as last seen. While the monitor's first reading is still expected, it waits for it, no longer
-    /// than until the deadline [`Self::expect_first_reading_within`] set. [`BatteryState::UNKNOWN`] without a reading.
-    fn latest(&self) -> BatteryState {
-        let shared = self.shared();
-        let Some(deadline) = shared.wait_until.filter(|_| shared.last.is_none()) else {
-            return shared.last.unwrap_or(BatteryState::UNKNOWN);
-        };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let (shared, _) = self
-            .first_reading
-            .wait_timeout_while(shared, remaining, |shared| shared.last.is_none())
-            .unwrap_or_else(PoisonError::into_inner);
-        shared.last.unwrap_or(BatteryState::UNKNOWN)
-    }
-}
+/// What the monitor saw last; `None` before its first reading.
+static LAST_SEEN: Mutex<Option<BatteryState>> = Mutex::new(None);
 
 /// The monitor's new reading: what the next query answers.
 #[cfg_attr(
@@ -286,7 +201,12 @@ impl Monitor {
     allow(dead_code)
 )]
 fn seen(state: BatteryState) {
-    MONITOR.seen(state);
+    *LAST_SEEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
+}
+
+/// What the monitor saw last; `None` before its first reading.
+fn last_seen() -> Option<BatteryState> {
+    *LAST_SEEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether this target supports platform battery readings (unsupported targets return `Unknown` without a monitor thread).
@@ -300,11 +220,11 @@ const HAS_PLATFORM_READING: bool = cfg!(any(
 
 /// Starts the monitor thread once: a platform reading now, then every [`POLL`].
 fn start_monitor() {
+    static STARTED: OnceLock<()> = OnceLock::new();
     if !HAS_PLATFORM_READING {
         return;
     }
-    MONITOR.started.call_once(|| {
-        MONITOR.expect_first_reading_within(FIRST_READING_WAIT);
+    STARTED.get_or_init(|| {
         let spawned = std::thread::Builder::new()
             .name(String::from("azul-battery-monitor"))
             .spawn(|| loop {
@@ -312,7 +232,6 @@ fn start_monitor() {
                 std::thread::sleep(POLL);
             });
         if let Err(e) = spawned {
-            MONITOR.expect_no_reading();
             crate::plog_warn!("[battery] no monitor thread ({e}): no battery readings");
         }
     });
@@ -349,5 +268,126 @@ mod platform {
 }
 
 #[cfg(test)]
-#[path = "mod_test.rs"]
-mod tests;
+mod tests {
+    use super::{reading_of_file, BatteryState, ThermalState};
+
+    const LAPTOP: BatteryState = BatteryState {
+        present: true,
+        charging: false,
+        level_percent: 23,
+        low_power_mode: false,
+        thermal: ThermalState::Nominal,
+    };
+
+    #[test]
+    fn a_battery_runs_low_only_off_its_charger_under_the_level() {
+        assert!(LAPTOP.runs_low(30));
+        assert!(!LAPTOP.runs_low(23), "23 is not under 23");
+        assert!(
+            !BatteryState {
+                charging: true,
+                ..LAPTOP
+            }
+            .runs_low(30),
+            "on its charger"
+        );
+        assert!(
+            !BatteryState {
+                level_percent: BatteryState::LEVEL_UNKNOWN,
+                ..LAPTOP
+            }
+            .runs_low(100),
+            "a level it does not know"
+        );
+        assert!(!BatteryState::HEADLESS.runs_low(100), "no battery");
+        assert!(!BatteryState::UNKNOWN.runs_low(100));
+    }
+
+    #[test]
+    fn a_headless_runs_battery_is_written_in_words() {
+        assert_eq!(BatteryState::from_words(""), BatteryState::HEADLESS);
+        assert_eq!(BatteryState::from_words("battery 23 discharging"), LAPTOP);
+        assert_eq!(
+            BatteryState::from_words("Battery, 23%,\nDISCHARGING low-power\n"),
+            BatteryState {
+                low_power_mode: true,
+                ..LAPTOP
+            }
+        );
+        assert_eq!(
+            BatteryState::from_words("charging 80 serious"),
+            BatteryState {
+                charging: true,
+                level_percent: 80,
+                thermal: ThermalState::Serious,
+                ..LAPTOP
+            }
+        );
+        assert_eq!(
+            BatteryState::from_words("battery"),
+            BatteryState {
+                level_percent: BatteryState::LEVEL_UNKNOWN,
+                ..LAPTOP
+            },
+            "a battery of an unknown level"
+        );
+        assert_eq!(
+            BatteryState::from_words("critical"),
+            BatteryState {
+                thermal: ThermalState::Critical,
+                ..BatteryState::HEADLESS
+            },
+            "a hot desktop"
+        );
+        assert_eq!(
+            BatteryState::from_words("23 no-battery"),
+            BatteryState::HEADLESS,
+            "no battery has no level"
+        );
+        assert_eq!(
+            BatteryState::from_words("battery 140 fair"),
+            BatteryState {
+                level_percent: BatteryState::LEVEL_UNKNOWN,
+                thermal: ThermalState::Fair,
+                ..LAPTOP
+            },
+            "a level over 100 is left out"
+        );
+        assert_eq!(
+            BatteryState::from_words("solar"),
+            BatteryState::HEADLESS,
+            "a word it does not know is left out"
+        );
+    }
+
+    #[test]
+    fn a_test_switches_a_headless_runs_battery_through_its_file() {
+        let path =
+            std::env::temp_dir().join(format!("azul-battery-test-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(reading_of_file(None), BatteryState::HEADLESS);
+        assert_eq!(
+            reading_of_file(Some(&path)),
+            BatteryState::HEADLESS,
+            "no file yet"
+        );
+        std::fs::write(&path, "battery 23 discharging\n").unwrap();
+        assert_eq!(reading_of_file(Some(&path)), LAPTOP);
+        std::fs::write(&path, "charging 90").unwrap();
+        let charging = reading_of_file(Some(&path));
+        assert!(
+            charging.charging && charging.level_percent == 90,
+            "read again at every query: {charging:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_reading_keeps_its_ffi_layout() {
+        assert_eq!(core::mem::size_of::<ThermalState>(), 4);
+        assert_eq!(core::mem::size_of::<BatteryState>(), 8);
+        assert_eq!(core::mem::align_of::<BatteryState>(), 4);
+        assert_eq!(core::mem::offset_of!(BatteryState, level_percent), 2);
+        assert_eq!(core::mem::offset_of!(BatteryState, thermal), 4);
+    }
+}

@@ -1,5 +1,0 @@
-<widget class="Avatar">
-  <field name="initials" value="MK"/>
-  <field name="size" value="Large"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

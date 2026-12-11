@@ -10,7 +10,7 @@ use crate::{
 };
 
 fn panel() -> Panel {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut p = Panel::new("/work/azul");
     let _start = p.wb.index_loaded(None, false, "Board 1", 1_000);
     p
@@ -101,7 +101,6 @@ fn done(outcome: BoardOutcome) -> Plan {
 
 #[test]
 fn a_new_board_opens_at_once_and_the_plan_goes_to_the_host_and_the_list_closes() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     p.switcher.open = true;
     let plan = done(p.board_action(BoardAction::New));
@@ -112,7 +111,6 @@ fn a_new_board_opens_at_once_and_the_plan_goes_to_the_host_and_the_list_closes()
 
 #[test]
 fn a_switch_while_the_open_board_is_not_kept_waits_for_the_save_and_is_asked_again_after_it() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     done(p.board_action(BoardAction::New));
     change(&mut p);
@@ -131,7 +129,6 @@ fn a_switch_while_the_open_board_is_not_kept_waits_for_the_save_and_is_asked_aga
 
 #[test]
 fn deleting_a_board_is_told_with_undo_which_brings_it_back_and_the_bar_goes_when_its_time_is_up() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     done(p.board_action(BoardAction::New));
     let plan = done(p.board_action(BoardAction::Delete("b2".to_string())));
@@ -156,7 +153,6 @@ fn deleting_a_board_is_told_with_undo_which_brings_it_back_and_the_bar_goes_when
 
 #[test]
 fn a_refusal_is_said_in_the_hint_and_changes_nothing() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     assert_eq!(p.board_action(BoardAction::Rename("b1".to_string(), "  ".to_string())), BoardOutcome::Told);
     assert!(p.hint.as_deref().is_some_and(|h| h.contains("needs a name")), "{:?}", p.hint);
@@ -167,7 +163,6 @@ fn a_refusal_is_said_in_the_hint_and_changes_nothing() {
 
 #[test]
 fn a_board_is_renamed_duplicated_and_moved_and_a_rename_leaves_the_list_open() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     p.switcher.open = true;
     p.switcher.renaming = Some("b1".to_string());
@@ -191,7 +186,6 @@ fn a_board_is_renamed_duplicated_and_moved_and_a_rename_leaves_the_list_open() {
 
 #[test]
 fn the_header_is_the_open_boards_name_as_a_button_and_a_button_for_a_new_board() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     done(p.board_action(BoardAction::New));
     let header = header_dom(&p, &host());
@@ -203,7 +197,6 @@ fn the_header_is_the_open_boards_name_as_a_button_and_a_button_for_a_new_board()
 
 #[test]
 fn the_list_has_a_row_for_each_board_with_what_can_be_done_to_it_and_the_open_one_can_be_duplicated() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     done(p.board_action(BoardAction::New));
     done(p.board_action(BoardAction::New));
@@ -229,7 +222,6 @@ fn the_list_has_a_row_for_each_board_with_what_can_be_done_to_it_and_the_open_on
 
 #[test]
 fn a_board_being_renamed_has_a_field_that_takes_the_keyboard_in_place_of_its_name() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     p.switcher.renaming = Some("b1".to_string());
     let list = popover_dom(&p, &host());
@@ -241,7 +233,7 @@ fn a_board_being_renamed_has_a_field_that_takes_the_keyboard_in_place_of_its_nam
 
 #[test]
 fn the_bar_that_tells_a_deletion_has_its_words_and_an_undo() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let toast = Toast { text: "Whiteboard \"Ideas\" deleted".to_string(), undo: Some("b2".to_string()), until_ms: 9_000 };
     let bar = toast_dom(&toast, &host());
     assert!(texts(&bar).iter().any(|t| t.contains("Ideas")));
@@ -253,7 +245,7 @@ fn the_bar_that_tells_a_deletion_has_its_words_and_an_undo() {
 
 #[test]
 fn the_header_is_as_high_as_the_owner_takes_off_a_drop_and_the_panel_puts_the_board_under_it() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let h = host();
     let dom = h.run(|p| crate::whiteboard_ui::panel_dom(p, &h)).expect("a panel");
     let children = dom.children.as_slice();
@@ -287,7 +279,6 @@ fn loaded_board(name: &str) -> crate::whiteboard_store::Loaded {
 
 #[test]
 fn the_list_ends_with_export_and_import() {
-    let _words = crate::l10n::in_english();
     let p = panel();
     let list = popover_dom(&p, &host());
     assert!(with_id(&list, "__azreview_whiteboard-board-export").is_some());
@@ -299,7 +290,6 @@ fn the_list_ends_with_export_and_import() {
 
 #[test]
 fn export_asks_first_where_the_pictures_go_and_then_hands_the_host_the_board_to_write() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     p.switcher.open = true;
     assert_eq!(done(p.board_action(BoardAction::OpenExport)), Plan::default(), "nothing for the host yet");
@@ -326,7 +316,6 @@ fn export_asks_first_where_the_pictures_go_and_then_hands_the_host_the_board_to_
 
 #[test]
 fn the_sheet_names_the_author_the_file_will_carry_and_says_when_it_names_none() {
-    let _words = crate::l10n::in_english();
     use crate::whiteboard_git::RepoFacts;
     let mut p = panel();
     let h = host();
@@ -347,7 +336,6 @@ fn the_sheet_names_the_author_the_file_will_carry_and_says_when_it_names_none() 
 
 #[test]
 fn import_asks_the_host_for_a_file_and_the_file_becomes_a_board_once_the_open_one_is_kept() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     assert!(done(p.board_action(BoardAction::Import)).import, "the host asks for a file");
     // The file was read while the open board has a change that is not kept: it waits for the save.
@@ -372,7 +360,6 @@ fn import_asks_the_host_for_a_file_and_the_file_becomes_a_board_once_the_open_on
 
 #[test]
 fn a_file_that_cannot_be_taken_is_told_and_what_could_not_be_done_is_a_sentence() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     for _ in 1..crate::whiteboard_boards::MAX_BOARDS {
         done(p.import_loaded(loaded_board("x")));
@@ -387,7 +374,6 @@ fn a_file_that_cannot_be_taken_is_told_and_what_could_not_be_done_is_a_sentence(
 
 #[test]
 fn escape_closes_the_sheet_before_it_closes_anything_else() {
-    let _words = crate::l10n::in_english();
     use crate::whiteboard_ui::{on_key, Key};
     let mut p = panel();
     p.switcher.export = Some(ExportPictures::Embedded);
@@ -398,7 +384,7 @@ fn escape_closes_the_sheet_before_it_closes_anything_else() {
 
 #[test]
 fn the_panel_puts_the_sheet_over_the_board_only_while_it_is_open() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let h = host();
     let plain = h.run(|p| crate::whiteboard_ui::panel_dom(p, &h)).expect("a panel");
     assert_eq!(plain.children.as_slice().len(), 2);

@@ -103,18 +103,11 @@ impl PendingWrites {
     pub fn failed(&self) -> usize {
         self.failed
     }
-
-    /// Batches of writes spawned and not answered yet: what a status line says "saving" by and what a
-    /// scenario waits on instead of a fixed time.
-    #[must_use]
-    pub fn in_flight(&self) -> usize {
-        self.in_flight
-    }
 }
 
 /// Every key under `prefix`, at any depth, in key order (all pages: azul-storage's
-/// `ops::list_all`). The error is boxed: a `DriveError` is large, the service's answer sits in it.
-pub fn list_all(drive: &dyn Drive, prefix: &str) -> Result<Vec<String>, Box<DriveError>> {
+/// `ops::list_all`).
+pub fn list_all(drive: &dyn Drive, prefix: &str) -> Result<Vec<String>, DriveError> {
     let mut keys: Vec<String> = azul_storage::ops::list_all(drive, prefix)?
         .into_iter()
         .map(|o| o.key)
@@ -352,21 +345,6 @@ mod tests {
         assert_eq!(writes.close_requested(), MainClose::Wait);
         assert_eq!(writes.answered(&[landed("a")]), None, "one batch still on its way");
         assert_eq!(writes.answered(&[landed("b")]), Some(MainClose::Close));
-    }
-
-    #[test]
-    fn the_batches_on_their_way_are_counted_until_each_is_answered() {
-        let mut writes = PendingWrites::default();
-        assert_eq!(writes.in_flight(), 0);
-        writes.started();
-        writes.started();
-        assert_eq!(writes.in_flight(), 2);
-        writes.answered(&[landed("a")]);
-        assert_eq!(writes.in_flight(), 1);
-        writes.answered(&[landed("b")]);
-        assert_eq!(writes.in_flight(), 0);
-        writes.answered(&[landed("c")]);
-        assert_eq!(writes.in_flight(), 0, "an answer nobody waited for does not go below zero");
     }
 
     #[test]

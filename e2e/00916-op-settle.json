@@ -54,6 +54,13 @@
       "op": "wait_frame"
     },
     {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
       "op": "assert_idle_stable",
       "vs": "before",
       "max_frames": 5

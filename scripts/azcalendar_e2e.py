@@ -1,17 +1,6 @@
 #!/usr/bin/env python3
 """AzCalendar on the Office scaffold, headless, through its debug server.
 
-NOTE (2026-12-02, the app-frame refactor): this script was written for the Office scaffold (the
-FILE backstage, the ribbon's Month / Schedule View buttons found by their text, `#shell-backstage`,
-`#shell-ribbon`, the To-Do bar) and has NOT been moved to the new window, so none of its stages is
-claimed to pass on it. The window is azul's app frame now: the views, the sheets, File's pages
-(dialogs, opened by the op `azcal_page`), the Preview, the phone layout and the editor are covered by
-the scenario files examples/azul-calendar/e2e/*.json (run by scripts/ci/wp_a_frame.sh and, on a
-phone, by scripts/ci/e2e_job.sh). What this script still has to offer is the data path (the
-`import`, `editor`, `close`, `repeat`, `occurrence`, `print` stages: .ics in, event files out, PDF
-saved); they need their entry points rewritten (ops `azcal_view`, `azcal_page` instead of clicks on
-FILE and the ribbon) before they run again.
-
 Starts AzCalendar (AZ_BACKEND=headless, AZ_DEBUG=<port>) with an empty data folder (AZCAL_DATA) on
 the Week view, and walks its main flows. Every op is addressed to its window by `window_id`: the
 main window is `azcalendar`, the event editor `azcalendar-editor`. The app's DOM ids carry its

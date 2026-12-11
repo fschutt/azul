@@ -5,7 +5,7 @@
 use std::{cell::Cell, collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 use azul::{
-    callbacks::{CallbackInfo, RefAny, Update},
+    callbacks::RefAny,
     image::ImageRef,
     option::OptionString,
     vec::MonitorVec,
@@ -13,17 +13,14 @@ use azul::{
 };
 use azul_appkit::{
     docs::{self, DocRow, DocSync},
-    job::Board,
-    l10n::{t, t_args, Arg},
+    l10n::{t_args, Arg},
 };
 use azul_storage::{Drive, LocalDrive};
 
 use crate::{
     args::Args,
     editor::Editor,
-    limits,
-    opening::{Opening, Pictures},
-    pane,
+    limits, pane,
     model::{
         Align, AnimationEffect, Background, Blank, ChartKind, Color, Deck, ImageFit, LayoutKind, ShapeKind,
         ShowState, SlideSize, TransitionKind, ZOrder,
@@ -293,15 +290,13 @@ pub enum Export {
     Pdf,
     /// A copy of the deck as a `.show` file, which another AzShow opens.
     Deck,
-    /// The deck as a PowerPoint file.
-    Pptx,
 }
 
 /// The layout a new slide gets from the ribbon's New Slide, from its key and from the rail's "+": one
 /// place, so the three agree.
 pub const NEW_SLIDE_LAYOUT: LayoutKind = LayoutKind::TitleAndContent;
 
-/// The ribbon's tabs (keys of the resources): File shows the location of the deck, Home the three rows, the rest are bands.
+/// The ribbon's tabs (keys of the resources): File shows the location of the deck, the rest are bands.
 pub static TABS: [&str; 5] = [
     "azshow-tab-file",
     "azshow-tab-home",
@@ -317,8 +312,8 @@ pub const FORMAT_TAB: &str = "azshow-tab-format";
 /// last.
 pub static TAB_ICONS: [&str; 6] = ["folder", "home", "add_circle", "palette", "slideshow", "format_shapes"];
 
-/// The tab the window starts on: Home, the three rows of the band.
-pub const START_TAB: usize = 1;
+/// The tab the window starts on: File, the location of the deck.
+pub const START_TAB: usize = 0;
 
 /// One open deck: its editing session and what the app keeps of it beside the deck itself.
 pub struct OpenDeck {
@@ -339,9 +334,6 @@ pub struct OpenDeck {
     pub view: View,
     /// The window's zoom when the deck was last left.
     pub zoom: Option<f32>,
-    /// The number of the opening (`crate::opening`) whose whole file has not replaced this deck yet: the deck is the first slides of a
-    /// PowerPoint file that is still being read. Such a deck is read-only, is not written, and counts as unchanged.
-    pub opening: Option<u64>,
 }
 
 impl OpenDeck {
@@ -357,15 +349,7 @@ impl OpenDeck {
             written,
             view: View::Normal,
             zoom: None,
-            opening: None,
         }
-    }
-
-    /// Whether the deck is the first slides of a file that is still opening: nothing may change it until the whole file replaces it
-    /// (what is edited now would be lost at that moment, and what is written now would be a part of the file).
-    #[must_use]
-    pub const fn is_loading(&self) -> bool {
-        self.opening.is_some()
     }
 
     /// Where the deck's save stands, as its pie in the sidebar says it.
@@ -378,7 +362,7 @@ impl OpenDeck {
     /// changes has): opening another deck replaces it rather than leaving an empty one behind.
     #[must_use]
     pub fn is_pristine(&self) -> bool {
-        !self.written && !self.editor.dirty && !self.saving && !self.save_failed && !self.is_loading()
+        !self.written && !self.editor.dirty && !self.saving && !self.save_failed
     }
 }
 
@@ -406,8 +390,6 @@ pub struct AppState {
     pub thumbs: bool,
     /// The state of the sidebar: the rail (a phone starts there), expanded (a desktop starts so).
     pub sidebar: SidebarState,
-    /// How many quick buttons the phone's rail left out the last time (said once per change).
-    pub rail_note: azul_appkit::rail_budget_rules::RailNote,
     /// The form (phone or not) the sidebar's state and the thumbnails were last decided for (`shell::follow_form_factor`).
     pub form_seen: Option<bool>,
     /// Whether the last layout was a phone's (an event handler asks what the layout decided).
@@ -416,10 +398,6 @@ pub struct AppState {
     pub sheet_deck: Option<usize>,
     /// The name of the deck is a text field in the location now.
     pub renaming: bool,
-    /// What the band's search line holds and where its last find was (the find pane has its own, `find`).
-    pub search: crate::find::FindState,
-    /// The state of the band's search and command bar.
-    pub bar: azul_appkit::command_bar::BarState,
     /// What the field holds.
     pub rename_text: String,
     /// The snap guides of the drag in flight, handed back to the adorner.
@@ -464,42 +442,6 @@ pub struct AppState {
     pub close_after_save: bool,
     /// Where the presenter view opens (remembered in settings.json).
     pub presenter_monitor: PresenterMonitor,
-    /// The jobs of the files that are opening: the status bar says "Opening ..." with the progress of the one in front, and Cancel stops it.
-    pub board: Board,
-    /// The PowerPoint files that are opening, each with its jobs and the first slides its deck shows meanwhile.
-    pub opening: Vec<Opening>,
-    /// The number the next opening takes.
-    pub next_opening: u64,
-    /// The pictures of decks that are not decoded yet, decoded a few at a time (`crate::opening`).
-    pub pictures: Vec<Pictures>,
-    /// The question "What is the password of this file?", while the dialog is open (`azul_appkit::office_password_ui`).
-    pub password_ask: Option<azul_appkit::office_password::PasswordAsk>,
-}
-
-/// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
-impl azul_appkit::notice::NoticeHost for AppState {
-    fn notice(&self) -> &str {
-        &self.message
-    }
-
-    fn clear_notice(&mut self) {
-        self.message.clear();
-    }
-}
-
-impl azul_appkit::office_password_ui::PasswordHost for AppState {
-    fn password_ask(&mut self) -> &mut Option<azul_appkit::office_password::PasswordAsk> {
-        &mut self.password_ask
-    }
-
-    fn open_with(&mut self, info: &mut CallbackInfo, app: &RefAny, answer: azul_appkit::office_password::Answer) -> Update {
-        crate::opening::reopen(self, info, app, answer)
-    }
-
-    fn cancelled(&mut self, _name: &str) -> Update {
-        self.message = t(azul_appkit::job::Stop::Cancelled.key());
-        Update::RefreshDom
-    }
 }
 
 impl AppState {
@@ -518,13 +460,10 @@ impl AppState {
             notes_size: 0.0,
             thumbs: true,
             sidebar: SidebarState::Rail,
-            rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
             form_seen: None,
             phone: false,
             sheet_deck: None,
             renaming: false,
-            search: crate::find::FindState::default(),
-            bar: azul_appkit::command_bar::BarState::default(),
             rename_text: String::new(),
             guides: Vec::new(),
             marquee: None,
@@ -546,18 +485,7 @@ impl AppState {
             asking_close: false,
             close_after_save: false,
             presenter_monitor: PresenterMonitor::Automatic,
-            board: Board::default(),
-            opening: Vec::new(),
-            next_opening: 0,
-            pictures: Vec::new(),
-            password_ask: None,
         }
-    }
-
-    /// Whether the shown deck is the first slides of a file that is still opening: it is read-only (`crate::opening`).
-    #[must_use]
-    pub fn is_frozen(&self) -> bool {
-        self.deck().is_some_and(OpenDeck::is_loading)
     }
 
     /// The deck the main view shows (`None`: nothing is open).
@@ -767,8 +695,6 @@ pub enum Command {
     Save,
     ExportPdf,
     ExportImages,
-    /// Asks where to put a PowerPoint copy of the shown deck (the system's save dialog).
-    SaveCopyPptx,
     /// Closes the shown deck (written first when it has changes).
     CloseDeck,
     // ---- the open decks ----
@@ -778,8 +704,6 @@ pub enum Command {
     CloseDeckAt(usize),
     /// Switches collaboration on or off for open deck `index` (UI only).
     Collab(usize, bool),
-    /// Switches collaboration for the shown deck: on when it is off, off when it is on (the command `/collaboration`; UI only).
-    ToggleCollab,
     /// Exports open deck `index`; it is shown first.
     ExportOf(usize, Export),
     /// Asks for a `.show` file to open as a new deck.
@@ -872,8 +796,6 @@ pub enum Command {
     ClosePane,
     /// Shows or hides the slide thumbnails.
     ToggleThumbs,
-    /// Says which slide is on the canvas and how many there are, in the status line (`/slide count`).
-    SlideCount,
     RibbonTab(usize),
     /// Slide Show > Monitors: where the presenter view opens.
     PresenterMonitor(PresenterMonitor),

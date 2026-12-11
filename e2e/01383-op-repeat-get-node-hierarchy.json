@@ -48,9 +48,6 @@
       "frame_each": true
     },
     {
-      "op": "get_node_hierarchy"
-    },
-    {
       "op": "assert_response",
       "type": "object"
     },

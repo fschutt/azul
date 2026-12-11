@@ -1,0 +1,72 @@
+{
+  "_source_hash": "9ec2d041056c0463",
+  "_source": "[callback/effect] call CallbackInfo::set_remote_selections from a click callback and assert the resulting frame actually refreshes: damage is non-empty and the pixels differ",
+  "name": "set_remote_selections_refreshes_frame_contenteditable_9ec2d041",
+  "description": "Click a contenteditable to focus it, call CallbackInfo::set_remote_selections for a remote owner, and assert the resulting frame has damage and pixels that differ from before.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"editor\" contenteditable=\"true\">hello remote world</div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 40px; font-family: \"Azul Mock Mono\"; font-size: 20px; background: white; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_remote_selections",
+      "owner": 1,
+      "selections": [
+        {
+          "start": 0,
+          "end": 5
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    }
+  ]
+}

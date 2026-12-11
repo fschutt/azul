@@ -1588,7 +1588,7 @@ pub(crate) fn phone_build() -> bool {
 /// on a simulated phone) and a window shorter than [`crate::tab_fold::COMPACT_HEIGHT_MAX`] (480 dp, Material's compact height): a
 /// phone held sideways. The SECOND axis of the phone's rule, next to [`phone_build`]'s width: a landscape phone (865 x 411 dp)
 /// keeps the desktop forms (it is wider than tall: a preview on the right), but the vertical chrome of those forms takes most of
-/// its height, so a widget draws its compact form (a location bar's one line: the trail, the folder's name and the pen) and the window's
+/// its height, so a widget draws its compact form (a location bar's crumbs row without the big directory name) and the window's
 /// tab content starts folded ([`crate::tab_fold`]: the engine folds it, a ribbon shows the chevron that unfolds it). Asked
 /// through the recorded size queries, so a rotation across the height builds the DOM again.
 pub(crate) fn compact_height_build() -> bool {
@@ -1654,17 +1654,20 @@ pub(crate) fn resolve_icon_pills(
 ) -> Option<IconPills> {
     use crate::widgets::tab_strip as strip;
 
-    if !icon_pills_wanted(labels, names, icons) {
+    let count = names.len();
+    if labels == TabLabels::Text || count == 0 || count > strip::MAX_STRIP_PILLS {
         return None;
     }
-    let count = names.len();
     let named = |i: usize| icons.get(i).copied().filter(|icon| !icon.is_empty());
+    if labels == TabLabels::Auto && (0..count).any(|i| named(i).is_none()) {
+        return None;
+    }
     let icons: Vec<String> = (0..count)
         .map(|i| named(i).unwrap_or(FALLBACK_TAB_ICON).to_string())
         .collect();
     #[allow(clippy::cast_precision_loss)] // a few px
     let (gap, lead) = (TOUCH_GAP as f32, TOUCH_LEAD as f32);
-    let mut lanes = band.map_or_default(strip::StatusBarBand::lane_spans);
+    let mut lanes = band.map(strip::StatusBarBand::lane_spans).unwrap_or_default();
     // the room the window's chevron takes at the first lane's left end (a plain row has its own lead)
     if reserved_left.is_finite() && reserved_left > 0.0 {
         if let Some(first) = lanes.first_mut() {
@@ -1689,30 +1692,6 @@ pub(crate) fn resolve_icon_pills(
         side: layout.pill_width,
         positions: layout.fits.then_some(layout.positions),
     })
-}
-
-/// Whether the pills of a touch strip are icons: what [`resolve_icon_pills`] answers before it
-/// stands them in lanes. The row of an icon strip is taller than a row of text pills
-/// ([`touch_row`]), so the strip asks first.
-pub(crate) fn icon_pills_wanted(labels: TabLabels, names: &[&str], icons: &[&str]) -> bool {
-    let count = names.len();
-    if labels == TabLabels::Text || count == 0 || count > crate::widgets::tab_strip::MAX_STRIP_PILLS {
-        return false;
-    }
-    let named = |i: usize| icons.get(i).copied().filter(|icon| !icon.is_empty());
-    labels != TabLabels::Auto || (0..count).all(|i| named(i).is_some())
-}
-
-/// The height of a row of touch pills, px: [`crate::widgets::tab_strip::PHONE_ROW`] where the pills
-/// are icon squares (the wireframe's band at the phone's scale), [`crate::widgets::tab_strip::TOUCH_ROW`]
-/// where they are text.
-#[must_use]
-pub(crate) const fn touch_row(icons: bool) -> f32 {
-    if icons {
-        crate::widgets::tab_strip::PHONE_ROW
-    } else {
-        crate::widgets::tab_strip::TOUCH_ROW
-    }
 }
 
 /// Header bar for a tab widget, containing the clickable tab labels.
@@ -2320,7 +2299,7 @@ impl StripScrollData {
     ) -> Self {
         #[allow(clippy::cast_precision_loss)] // a few px
         let (lead_px, gap_px) = (TOUCH_LEAD as f32, TOUCH_GAP as f32);
-        let lanes = band.map_or_default(crate::widgets::tab_strip::StatusBarBand::lane_spans);
+        let lanes = band.map(crate::widgets::tab_strip::StatusBarBand::lane_spans).unwrap_or_default();
         let width = band.map_or(0.0, |b| b.width);
         Self {
             lead: lanes.first().map_or(0.0, |lane| lane.0) + lead_px,
@@ -2670,10 +2649,9 @@ impl TabHeader {
         let band = self.status_bar.into_option().filter(tab_strip::StatusBarBand::is_in_band);
         #[allow(clippy::cast_precision_loss)] // a few px
         let gap_px = TOUCH_GAP as f32;
-        let names: Vec<&str> = self.tabs.as_ref().iter().map(AzString::as_str).collect();
-        let icon_names: Vec<&str> = self.icons.as_ref().iter().map(AzString::as_str).collect();
-        let base_row = touch_row(icon_pills_wanted(self.labels, &names, &icon_names));
-        let row = band.as_ref().map_or(base_row, |b| b.height.max(base_row));
+        let row = band
+            .as_ref()
+            .map_or(tab_strip::TOUCH_ROW, |b| b.height.max(tab_strip::TOUCH_ROW));
         // The window's one chevron, at the left end of the first lane: the pills start after it.
         #[allow(clippy::cast_precision_loss)] // 2px
         let chevron = if self.content_toggle {
@@ -2692,6 +2670,8 @@ impl TabHeader {
 
         // One icon per pill, every pill the same square (a phone's rule, where every tab names an
         // icon: `TabLabels`).
+        let names: Vec<&str> = self.tabs.as_ref().iter().map(AzString::as_str).collect();
+        let icon_names: Vec<&str> = self.icons.as_ref().iter().map(AzString::as_str).collect();
         let chevron_px = if chevron.is_some() { crate::widgets::tab_content_toggle::CONTENT_TOGGLE_PX } else { 0.0 };
         let icon_pills = resolve_icon_pills(self.labels, &names, &icon_names, band.as_ref(), chevron_px);
         // Lane by lane (the pills fit: nothing scrolls) or in the plain row.
@@ -3059,12 +3039,11 @@ pub(crate) fn touch_header(
 
 /// A hint chip: a full-width row at the bottom (`Next`) or at the top (`Previous`) of the panel
 /// with one rounded label in it, not shown until a pull shows it. The label is the arrow of the
-/// finger's way (an icon of the icon font, [`crate::widgets::tab_flip::FlipDirection::icon`]: the
-/// characters U+2191 and U+2193 are in no face an app bundles) and the tab's name in a paragraph:
-/// no word of a language sits in it (the English "Next: " and "Previous: " it had were in every
-/// window), and the name stays the app's `AzString`, so one that is a translation key is
-/// translated like the label of the pill. A paragraph, not a `div` that holds nothing but a text:
-/// the engine's own lint (`div-as-text`) said so on every phone run.
+/// finger's way ([`crate::widgets::tab_flip::FlipDirection::arrow`]) and the tab's name, each in
+/// a paragraph of its own: no word of a language sits in it (the English "Next: " and
+/// "Previous: " it had were in every window), and the name stays the app's `AzString`, so one that
+/// is a translation key is translated like the label of the pill. A paragraph, not a `div` that
+/// holds nothing but a text: the engine's own lint (`div-as-text`) said so on every phone run.
 fn flip_chip(
     classes: &'static [IdOrClass],
     direction: crate::widgets::tab_flip::FlipDirection,
@@ -3090,9 +3069,8 @@ fn flip_chip(
                      color: system:accent-text; font-size: 12px; box-sizing: border-box;",
                 )
                 .with_child(
-                    Dom::create_icon(AzString::from_const_str(direction.icon()))
-                        .with_class(AzString::from_const_str(FLIP_ARROW_CLASS))
-                        .with_css("font-size: 14px; flex-shrink: 0;"),
+                    crate::widgets::widget_p_with_text(direction.arrow())
+                        .with_class(AzString::from_const_str(FLIP_ARROW_CLASS)),
                 )
                 .with_child(
                     crate::widgets::widget_p_with_text(name)
@@ -3229,7 +3207,7 @@ extern "C" fn on_flip_touch_move(mut data: RefAny, mut info: CallbackInfo) -> Up
             return Update::DoNothing;
         };
         gesture.moved(x, y, t, &|i| {
-            names.get(i).map_or_default(|name| name.as_str().to_string())
+            names.get(i).map(|name| name.as_str().to_string()).unwrap_or_default()
         })
     };
     apply_flip_outcome(&mut data, &mut info, panel, outcome)
@@ -3752,36 +3730,19 @@ pub const ICON_PILL_CLASS: &str = "__azul-native-tabs-icon-pill";
 /// The class of the icon inside an icon pill: what a test finds its box by.
 pub const ICON_PILL_GLYPH_CLASS: &str = "__azul-native-tabs-icon-pill-glyph";
 
-/// The size of an icon pill's icon, in px: the wireframe's 15 px glyph in its 30 px pill at the
-/// phone's scale (`PHONE_SCALE`).
-const ICON_PILL_GLYPH: isize = 24;
+/// The size of an icon pill's icon, in px: the glyph of a 32 px pill.
+const ICON_PILL_GLYPH: isize = 20;
 
-/// The CSS of the icon inside an icon pill: its size, a line as high as the icon is wide, and nothing that grows.
-#[must_use]
-pub(crate) fn icon_pill_glyph_css() -> String {
-    format!("font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;")
-}
-
-/// The body of an icon pill: the `<p>` a label would stand in, holding `glyph` (the tab's icon) instead of its text. The
-/// pill's accessible name, set by the caller, is still the tab's label.
-///
-/// The `<p>` is a box that centres its glyph and takes none of the pill's line height.
-/// The pill's own line (`side - 2` px) is made for a label.
-/// An icon in that line stands on the baseline of the label's font, about 6 px above the pill's middle.
-#[must_use]
-pub(crate) fn icon_pill_body_of(glyph: Dom) -> Dom {
-    crate::widgets::widget_p_chrome()
-        .with_css("display: flex; align-items: center; justify-content: center; line-height: 1;")
-        .with_child(glyph)
-}
-
-/// [`icon_pill_body_of`] the icon `icon`.
+/// The body of an icon pill: the `<p>` a label would stand in, holding the tab's icon instead of
+/// its text (the pill's accessible name, set by the caller, is still the tab's label).
 #[must_use]
 pub(crate) fn icon_pill_body(icon: &str) -> Dom {
-    icon_pill_body_of(
+    crate::widgets::widget_p_chrome().with_child(
         Dom::create_icon(AzString::from(icon))
             .with_class(AzString::from_const_str(ICON_PILL_GLYPH_CLASS))
-            .with_css(&icon_pill_glyph_css()),
+            .with_css(&format!(
+                "font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;"
+            )),
     )
 }
 

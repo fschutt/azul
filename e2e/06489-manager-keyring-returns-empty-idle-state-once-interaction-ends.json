@@ -1,0 +1,89 @@
+{
+  "_source_hash": "5dd089a109e87691",
+  "_source": "[manager/keyring] exercise the keyring manager by storing and reading a keyring secret from a callback, then assert it returns to an empty/idle state once the interaction ends",
+  "name": "keyring_store_get_delete_returns_idle_static_div_5dd089a1",
+  "description": "Store and read a keyring secret from callbacks, delete it, and assert the keyring result no longer holds the secret and every state machine is idle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"box\">keyring</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#box { width: 100px; height: 40px; background: blue; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "keyring_store",
+      "key": "e2e-api-token",
+      "secret": "s3cret-value"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "keyring_get",
+      "key": "e2e-api-token"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_keyring_result"
+    },
+    {
+      "op": "assert_response",
+      "contains": "s3cret-value"
+    },
+    {
+      "op": "keyring_delete",
+      "key": "e2e-api-token"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "keyring_get",
+      "key": "e2e-api-token"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_keyring_result"
+    },
+    {
+      "op": "assert_response",
+      "not_contains": "s3cret-value"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

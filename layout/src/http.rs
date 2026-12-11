@@ -251,18 +251,7 @@ pub struct HttpClientConfig {
     /// Disable TLS certificate verification for every request of this client
     /// (default: false). Same warning as on `HttpRequestConfig`.
     pub disable_tls_cert_verification: bool,
-    /// How many hosts the client remembers the TLS key exchange group of (default: 1024, at most 65536; `0` remembers none).
-    ///
-    /// - The client offers the post-quantum hybrid groups first. A host that knows only another group costs one extra round trip on the first connection; the client remembers the group the handshake ended with and starts the next connection with it.
-    /// - The memory is kept only after a handshake succeeded, and each entry for 24 hours, after which the strongest group is offered again. When it is full, the host set longest ago is forgotten and a diagnostic says so once.
-    pub tls_memory_hosts: u32,
 }
-
-/// The default of [`HttpClientConfig::tls_memory_hosts`].
-pub const DEFAULT_TLS_MEMORY_HOSTS: u32 = 1024;
-
-/// The largest [`HttpClientConfig::tls_memory_hosts`] taken; a larger setting is capped to it.
-pub const MAX_TLS_MEMORY_HOSTS: u32 = 65_536;
 
 impl Default for HttpClientConfig {
     fn default() -> Self {
@@ -272,7 +261,6 @@ impl Default for HttpClientConfig {
             max_idle_connections_per_host: 8,
             dns_cache_secs: 0,
             disable_tls_cert_verification: false,
-            tls_memory_hosts: DEFAULT_TLS_MEMORY_HOSTS,
         }
     }
 }
@@ -330,21 +318,6 @@ impl HttpClientConfig {
     #[must_use]
     pub const fn with_dns_cache_secs(mut self, secs: u32) -> Self {
         self.dns_cache_secs = secs;
-        self
-    }
-
-    /// Remember the TLS key exchange group of up to `hosts` hosts (0 = none, at most 65536)
-    ///
-    /// # Arguments
-    ///
-    /// * `hosts` - Hosts value as `u32` (for example `0` or `1024`).
-    ///
-    /// # Returns
-    ///
-    /// Updated `HttpClientConfig` with `tls memory hosts` configured, allowing chained builder calls.
-    #[must_use]
-    pub const fn with_tls_memory_hosts(mut self, hosts: u32) -> Self {
-        self.tls_memory_hosts = hosts;
         self
     }
 
@@ -1396,11 +1369,6 @@ impl HttpReachableResult {
 
 /// Simple HTTP GET request
 ///
-/// This request has no [`HttpClient`], so it makes a new agent. The agent has no memory of the
-/// TLS key exchange group of a host: a host that does not know the first group of the provider
-/// costs one extra round trip every time. Make an [`HttpClient`] and pass it in an
-/// [`HttpRequestConfig`] for many requests to one host.
-///
 /// # Arguments
 /// * `url` - The URL to request
 ///
@@ -1469,7 +1437,7 @@ pub const DNS_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// How long a client's cached DNS answer is still served once its name stops resolving
 /// (serve-stale, [`HttpClientConfig::dns_cache_secs`]): seven days.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
-pub const DNS_STALE_FOR: std::time::Duration = std::time::Duration::from_hours(168);
+pub const DNS_STALE_FOR: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// After a lookup failed, how long a client with a DNS cache answers the name from what it has
 /// (the stale answer, else the failure) without asking again: while DNS is down every request
@@ -1525,9 +1493,7 @@ fn agent_config_trusting(
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     let mut tls_builder = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
-            rustls_rustcrypto::provider_hybrid(),
-        ));
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider()));
 
     if disable_tls_cert_verification {
         tls_builder = tls_builder.disable_verification(true);
@@ -1572,8 +1538,7 @@ fn no_root_certs() -> ureq::tls::RootCerts {
 
 /// A rustls client configuration trusting `roots`, with the pure-Rust crypto provider every
 /// TLS client of azul uses: for a client that takes a whole rustls configuration (the crash
-/// report's STARTTLS). The provider offers the post-quantum hybrid key exchange groups first and
-/// falls back to a classical group with a server that has none.
+/// report's STARTTLS).
 ///
 /// # Errors
 ///
@@ -1585,7 +1550,7 @@ pub fn rustls_client_config(
     let mut store = rustls::RootCertStore::empty();
     let _ = store.add_parsable_certificates(roots.certificates()?);
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls_rustcrypto::provider_hybrid(),
+        rustls_rustcrypto::provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|e| e.to_string())?
@@ -1610,7 +1575,7 @@ fn client_agent(
         .max_idle_connections(config.max_idle_connections as usize)
         .max_idle_connections_per_host(config.max_idle_connections_per_host as usize)
         .build();
-    let connector = crate::http_retry::connector_remembering(config.tls_memory_hosts);
+    let connector = crate::http_retry::connector();
     if config.dns_cache_secs == 0 {
         ureq::Agent::with_parts(
             agent_config,
@@ -1776,7 +1741,7 @@ impl<R> CachingResolver<R> {
 
     /// Whether the lookup of `key` failed less than [`DNS_FAILURE_HOLD`] ago.
     fn failed_recently(&self, key: &str) -> bool {
-        self.failed.lock().is_ok_and(|failed| {
+        self.failed.lock().ok().is_some_and(|failed| {
             failed
                 .get(key)
                 .is_some_and(|at| at.elapsed() < DNS_FAILURE_HOLD)
@@ -4155,11 +4120,3 @@ mod proxy_tests;
 #[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
 #[path = "http_cookies_test.rs"]
 mod cookies_tests;
-
-#[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
-#[path = "http_tls_groups_test.rs"]
-mod tls_groups_tests;
-
-#[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
-#[path = "http_tls_hrr_test.rs"]
-mod tls_hrr_tests;

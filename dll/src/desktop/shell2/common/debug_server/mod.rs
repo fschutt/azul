@@ -21,10 +21,6 @@ mod platform;
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
 pub use platform::*;
 
-// Who may talk to the HTTP server: the host, the origin and the key of a request.
-#[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
-pub mod guard;
-
 // The no-server, no-engine build keeps the stubs.
 #[cfg(not(any(feature = "debug-server", feature = "e2e-scripting")))]
 mod stub;

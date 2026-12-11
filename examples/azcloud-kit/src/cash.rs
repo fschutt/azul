@@ -21,10 +21,6 @@
 //!   drive up a key of their own; with the id it takes no other key for the drive, whatever the
 //!   bucket holds.
 //!
-//!   A claim key of suite 3 (every new checkout makes one) is a 32-byte seed. Its code has the
-//!   same layout under the versions `AZQ1` and `AZQ2`, so a seed is never read as an X25519
-//!   secret. The codes of before (`AZK1`, `AZK2`) still read, as X25519 keys.
-//!
 //!   Whoever reads the claim code learns the checkout id and can open its sealed sign-up while
 //!   the token server keeps it (30 days after the payment): the drive's id, its bucket, its
 //!   temporary S3 credentials, its first drive token, its period tokens' issue key and its claim
@@ -35,8 +31,8 @@
 use std::fmt;
 
 use azlin_contract::Cents;
-use azul_crypto::compat::sha256;
 use azul_storage::base32;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::{claim::ClaimKey, pending::PendingCheckout};
@@ -47,11 +43,6 @@ pub const ACTIVATION_PREFIX: &str = "AZC1-";
 pub const CLAIM_CODE_PREFIX: &str = "AZK1-";
 /// What a claim code that names its drive key's id starts with.
 pub const KEYED_CLAIM_CODE_PREFIX: &str = "AZK2-";
-/// What the claim code of a suite 3 claim key starts with. The code holds the key's seed, where
-/// an AZK1 code holds an X25519 secret.
-pub const STRONG_CLAIM_CODE_PREFIX: &str = "AZQ1-";
-/// What the claim code of a suite 3 claim key that names its drive key's id starts with.
-pub const STRONG_KEYED_CLAIM_CODE_PREFIX: &str = "AZQ2-";
 /// The bytes of the drive key id an AZK2 claim code names (azul-storage's `crypto::KEY_ID_LEN`).
 pub const KEY_ID_LEN: usize = 16;
 #[cfg(feature = "encryption")]
@@ -203,25 +194,14 @@ impl ActivationCode {
 }
 
 /// The check value of a claim code's bytes under its version's `prefix`: the version is part
-/// of what it covers, so a code relabelled as the other version never reads. A typo check of four
-/// bytes, no secret and no authentication.
+/// of what it covers, so a code relabelled as the other version never reads.
 fn claim_check(prefix: &str, payload: &[u8]) -> [u8; CHECK_LEN] {
-    let version = prefix.trim_end_matches('-').as_bytes();
-    let mut covered = Zeroizing::new(Vec::with_capacity(version.len() + payload.len()));
-    covered.extend_from_slice(version);
-    covered.extend_from_slice(payload);
-    let digest = sha256(&covered);
+    let mut hash = Sha256::new();
+    hash.update(prefix.trim_end_matches('-').as_bytes());
+    hash.update(payload);
+    let digest = hash.finalize();
     [digest[0], digest[1], digest[2], digest[3]]
 }
-
-/// The forms of a claim code, tried in this order: the prefix, the bytes of the drive key id it
-/// names, and whether it holds a suite 3 seed.
-static CLAIM_CODE_FORMS: [(&str, usize, bool); 4] = [
-    (KEYED_CLAIM_CODE_PREFIX, KEY_ID_LEN, false),
-    (CLAIM_CODE_PREFIX, 0, false),
-    (STRONG_KEYED_CLAIM_CODE_PREFIX, KEY_ID_LEN, true),
-    (STRONG_CLAIM_CODE_PREFIX, 0, true),
-];
 
 /// What another computer needs to pick up a cash checkout's drive: the checkout id and its
 /// claim key, and for a new drive the id of the drive's key. `Debug` shows no secret.
@@ -289,18 +269,12 @@ impl ClaimCode {
         payload.push(u8::try_from(id.len()).unwrap_or(u8::MAX));
         payload.extend_from_slice(id);
         payload.extend_from_slice(&self.claim.secret_bytes()[..]);
-        let strong = self.claim.is_strong();
-        let prefix = match (&self.key_id, strong) {
-            (Some(key_id), _) => {
+        let prefix = match &self.key_id {
+            Some(key_id) => {
                 payload.extend_from_slice(key_id);
-                if strong {
-                    STRONG_KEYED_CLAIM_CODE_PREFIX
-                } else {
-                    KEYED_CLAIM_CODE_PREFIX
-                }
+                KEYED_CLAIM_CODE_PREFIX
             }
-            (None, true) => STRONG_CLAIM_CODE_PREFIX,
-            (None, false) => CLAIM_CODE_PREFIX,
+            None => CLAIM_CODE_PREFIX,
         };
         let check = claim_check(prefix, &payload);
         payload.extend_from_slice(&check);
@@ -308,22 +282,18 @@ impl ClaimCode {
     }
 
     /// Reads a claim code as typed or scanned (any case; blanks and dashes do not matter): an
-    /// AZK2 or AZQ2 code with the drive key id it names, an AZK1 or AZQ1 code without one.
+    /// AZK2 code with the drive key id it names, an AZK1 code without one.
     ///
     /// # Errors
     ///
-    /// [`CashError::Malformed`] for anything but a whole `AZK1`, `AZK2`, `AZQ1` or `AZQ2` code
-    /// whose check value holds (a mistyped one is refused, never read as another checkout).
+    /// [`CashError::Malformed`] for anything but a whole `AZK1` or `AZK2` code whose check
+    /// value holds (a mistyped one is refused, never read as another checkout).
     pub fn parse(text: &str) -> Result<ClaimCode, CashError> {
         const WHAT: &str = "a claim code (AZK1-... or AZK2-...)";
-        let (prefix, key_len, strong, bytes) = CLAIM_CODE_FORMS
-            .iter()
-            .find_map(|&(prefix, key_len, strong)| {
-                code_bytes(text, prefix, WHAT)
-                    .ok()
-                    .map(|bytes| (prefix, key_len, strong, bytes))
-            })
-            .ok_or(CashError::Malformed(WHAT))?;
+        let (prefix, key_len, bytes) = match code_bytes(text, KEYED_CLAIM_CODE_PREFIX, WHAT) {
+            Ok(bytes) => (KEYED_CLAIM_CODE_PREFIX, KEY_ID_LEN, bytes),
+            Err(_) => (CLAIM_CODE_PREFIX, 0, code_bytes(text, CLAIM_CODE_PREFIX, WHAT)?),
+        };
         let bytes = Zeroizing::new(bytes);
         let Some((&id_len, rest)) = bytes.split_first() else {
             return Err(CashError::Malformed(WHAT));
@@ -354,11 +324,7 @@ impl ClaimCode {
         });
         Ok(ClaimCode {
             checkout_id: checkout_id.to_string(),
-            claim: if strong {
-                ClaimKey::from_strong_seed(*secret)
-            } else {
-                ClaimKey::from_secret_bytes(*secret)
-            },
+            claim: ClaimKey::from_secret_bytes(*secret),
             key_id,
         })
     }

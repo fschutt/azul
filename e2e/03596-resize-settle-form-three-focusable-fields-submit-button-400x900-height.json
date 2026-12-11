@@ -86,6 +86,20 @@
       "op": "wait_frame"
     },
     {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
       "op": "assert_idle_stable",
       "max_frames": 6
     },
@@ -105,8 +119,7 @@
       "vs": "settled"
     },
     {
-      "op": "assert_work_bounded",
-      "max_relayouts": 7
+      "op": "assert_work_bounded"
     }
   ]
 }

@@ -113,9 +113,11 @@ extern "C" fn render_results(mut data: RefAny, info: VirtualViewCallbackInfo) ->
     #[allow(clippy::cast_precision_loss)]
     let total = (rows.len() as f32 * row_h).max(1.0);
     let (first, end) = window_of_rows(rows.len(), info.scroll_offset.y, height, row_h);
-    // The rows are a DOM of their own; the engine hands them the cap of the text size their host is under (the phone's, `chrome_scale_css`).
+    // STOPGAP (ledger O15): the rows are a DOM of their own and a cap does not cross a VirtualView's border, so the phone's cap of the chrome's text
+    // size is declared on this root as well (see explorer.rs); when the engine carries a host's cap into the DOM it hosts (WP-D's item), delete it.
+    let cap = if st.compact { crate::phone_model::chrome_scale_css() } else { String::new() };
     let mut root = Dom::create_div().with_css(format!(
-        "display: flex; flex-direction: column; width: {width}px;"
+        "display: flex; flex-direction: column; width: {width}px; {cap}"
     ));
     for (i, row) in rows[first..end].iter().enumerate() {
         root.add_child(row_dom(&handle, st, first + i, *row, row_h));

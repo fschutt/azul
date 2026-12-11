@@ -59,16 +59,6 @@ impl AppSettings {
         }
     }
 
-    /// These settings for the windows of a running app: the text settings of a screen
-    /// ([`azul_layout::settings::TextSettings::for_screen`]: the optical sizes of a variable face
-    /// are quantized unless `AZ_OPTICAL_SIZE_STEPS=0`). What [`Self::from_lookup`] returns is for
-    /// a host that is not a screen (a test, a tool, a PDF writer): the exact optical size.
-    #[must_use]
-    pub fn for_screens(mut self, env: &dyn EnvSource) -> Self {
-        self.layout.text = self.layout.text.for_screen(env);
-        self
-    }
-
     /// Installs `azul-css` and `azul-core` environment settings globally (first install wins).
     ///
     /// Called by `App::create` before the first log record, or first thing in child test processes.

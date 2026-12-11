@@ -43,7 +43,7 @@ fn tiers() -> Tiers {
 /// R1: a single prepaid month is no "a month" subscription: the button says what is paid.
 #[test]
 fn the_buy_button_says_the_months_paid_at_once() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     dialog.country = String::from("DE");
     dialog.choose_buy();
@@ -59,7 +59,7 @@ fn the_buy_button_says_the_months_paid_at_once() {
 /// bigger.
 #[test]
 fn renew_orders_the_drives_next_months_and_another_tier_is_a_change() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut dialog = AddDialog::renewing(
         2,
         RenewFor {
@@ -97,7 +97,7 @@ fn renew_orders_the_drives_next_months_and_another_tier_is_a_change() {
 /// AD-02: the reminder says what ends, when, and what to do.
 #[test]
 fn the_reminders_say_what_ends_and_when() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let at = Rfc3339::parse("2026-11-21T00:00:00Z").unwrap().unix() as u64;
     let said = |kind, days| reminder_text("Photos", &Reminder { kind, at, days_before: days });
     let end = said(DeadlineKind::PeriodEnd, 30);
@@ -153,7 +153,7 @@ fn change(effective: &str, month: Option<u64>) -> ScheduledChange {
 /// the drive (the durable medium); another tier's is none.
 #[test]
 fn a_price_change_of_the_drives_tier_is_a_notice_with_its_document() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let changes = vec![change("2026-12-01T00:00:00Z", Some(129))];
     let notices = price_notices(&changes, "100GB", Some(7));
     assert_eq!(notices.len(), 1);
@@ -183,7 +183,6 @@ fn a_waitlisted_tier_is_said_once_when_it_is_sold_again() {
 /// Q2: the full drive's warning names the bigger tier only when one is sold.
 #[test]
 fn the_full_drive_warning_offers_only_what_exists() {
-    let _words = crate::l10n::in_english();
     let usage = azcloud_kit::usage::Usage {
         used: 100_000_000_000,
         quota: 100_000_000_000,
@@ -347,7 +346,7 @@ fn x_delta_integrity3_20_the_renewal_toast_follows_the_period_the_looks_saw() {
         renewals::{bought_text, month_due_at_once, PeriodFacts, RenewalSeen, Takes},
     };
 
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let now = 1_791_450_000_u64;
     let week = azcloud_kit::period::REDEEM_AHEAD_SECS;
     let in_grace = Seen {
@@ -476,7 +475,7 @@ fn x_delta_integrity3_20_the_renewal_toast_follows_the_period_the_looks_saw() {
     }
 
     // and in German
-    let _language = azul_appkit::l10n::set_locale("de-DE");
+    azul_appkit::l10n::set_locale("de-DE");
     let archives = HashMap::from([(
         String::from("d_1"),
         Seen {
@@ -490,5 +489,5 @@ fn x_delta_integrity3_20_the_renewal_toast_follows_the_period_the_looks_saw() {
     assert!(german.contains("nächsten Blick"), "{german}");
     let (_, _, german) = said(&no_archives, &no_renewals, Some("azl_1"), false);
     assert!(german.contains("eine Woche vor dem Ende"), "{german}");
-    let _language = azul_appkit::l10n::set_locale("en-US");
+    azul_appkit::l10n::set_locale("en-US");
 }

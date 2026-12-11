@@ -5,14 +5,8 @@
 //! times is stored as it is (a quit or a kill is one try and no verdict, X-DELTA-AZDRIVE-KEYS-44).
 
 use azlin_compress::{transform, Kind, Options, TransformId};
-use azul_crypto::hash::blake3_256;
 
 const BASELINE: &[u8] = include_bytes!("fixtures/baseline.jpg");
-
-/// The name of a marker is the BLAKE3 of the content as lowercase hex.
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 fn folder(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("azlin-poison-{name}-{}", std::process::id()));
@@ -42,7 +36,7 @@ fn x_ar5b_5_a_file_whose_analysis_did_not_come_back_is_not_analysed_again() {
 
     // The marker of analyses that ended the program (three tries on record): the file is stored
     // as it is.
-    let marker = dir.join(format!("{}.analysing", hex(&blake3_256(BASELINE))));
+    let marker = dir.join(format!("{}.analysing", blake3::hash(BASELINE).to_hex()));
     std::fs::write(&marker, b"analysing 3\n").unwrap();
     match transform::forward(BASELINE, Kind::Jpeg, &options) {
         transform::Forward::NotApplied(why) => {
@@ -98,7 +92,7 @@ fn x_ar5b_5_without_a_folder_there_is_no_marker_and_the_analysis_runs() {
 
 /// The marker the decode of `stream` leaves while it runs.
 fn decoding_marker(dir: &std::path::Path, stream: &[u8]) -> std::path::PathBuf {
-    dir.join(format!("{}.decoding", hex(&blake3_256(stream))))
+    dir.join(format!("{}.decoding", blake3::hash(stream).to_hex()))
 }
 
 /// X-DELTA-AZDRIVE-KEYS-15: Lepton's decoder and the preflate rebuild run over bytes any member of

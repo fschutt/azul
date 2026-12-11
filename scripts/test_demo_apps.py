@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -30,9 +29,7 @@ import demo_icon  # noqa: E402
 import demo_publish  # noqa: E402
 import demo_status_now  # noqa: E402
 sys.path.insert(0, str(HERE / "ci"))
-import azbuilder_proof  # noqa: E402
 import png_compare  # noqa: E402
-import release_upload  # noqa: E402
 import smoke_verdict  # noqa: E402
 import ui_find  # noqa: E402
 
@@ -77,10 +74,6 @@ GOLDEN_AZWIDGETS = (
     "AzWidgets\tios-sim\tAzWidgets-ios-sim.app.zip\tAzWidgets-ios-sim.app.zip\n"
 )
 GOLDEN_AZCOMPANION = (
-    "AzCompanion\tlinux\tAzCompanion-linux\tAzCompanion-linux.tar.gz\n"
-    "AzCompanion\tmacos-arm64\tAzCompanion-macos\tAzCompanion-macos.tar.gz\n"
-    "AzCompanion\tmacos-intel\tAzCompanion-macos-intel\tAzCompanion-macos-intel.tar.gz\n"
-    "AzCompanion\twindows\tAzCompanion-windows.exe\tAzCompanion-windows.exe.tar.gz\n"
     "AzCompanion\tandroid-arm64\tAzCompanion-android-arm64.apk\tAzCompanion-android-arm64.apk\n"
     "AzCompanion\tandroid-x86_64\tAzCompanion-android-x86_64.apk\tAzCompanion-android-x86_64.apk\n"
     "AzCompanion\tios-device\tAzCompanion-ios-device.app.zip\tAzCompanion-ios-device.app.zip\n"
@@ -171,12 +164,7 @@ class NamesTest(unittest.TestCase):
                     seen[n] = a["package"]
 
     def test_a_phone_app_builds_both_files_of_each_phone_platform(self):
-        # the companion ships on desktop as well since 2026-12-08 (the owner: "desktop + mobile always"), so its phone files are the
-        # phone part of its columns; the desktop columns come first
-        columns = demo_apps.columns_of(self.app["AzCompanion"])
-        self.assertEqual(columns, ["linux", "macos-arm64", "macos-intel", "windows",
-                                   "android-arm64", "android-x86_64", "ios-device", "ios-sim"])
-        self.assertEqual([c for c in columns if c not in demo_apps.DESKTOP],
+        self.assertEqual(demo_apps.columns_of(self.app["AzCompanion"]),
                          ["android-arm64", "android-x86_64", "ios-device", "ios-sim"])
         self.assertEqual(demo_apps.columns_of(self.app["AzBuilder"]), ["linux", "macos-arm64", "macos-intel", "windows"])
 
@@ -216,11 +204,10 @@ class PlanTest(unittest.TestCase):
             for e in self.plan[k]:
                 self.assertEqual("iroh" in e["features"].split(","), e["variant"] == "mobile-iroh", e["id"])
         wanting = [a["package"] for a in self.m["app"] if a.get("mobile_lib") == "mobile-iroh"]
-        self.assertEqual(wanting, ["AzMeet", "AzChat", "AzCompanion"])
+        self.assertEqual(wanting, ["AzMeet", "AzCompanion"])
 
     def test_one_library_per_desktop_leg_and_the_windows_one_is_azul_lib(self):
-        # (AzBuilder's own archive with the debug server is a second library of each leg: DesktopDebugLibTest)
-        legs = [e["leg"] for k in ("libs_linux", "libs_macos", "libs_windows") for e in self.plan[k] if e["variant"] == "desktop"]
+        legs = [e["leg"] for k in ("libs_linux", "libs_macos", "libs_windows") for e in self.plan[k]]
         self.assertEqual(sorted(legs), sorted(demo_apps.DESKTOP))
         files = {e["leg"]: e["lib_file"] for k in ("apps_linux", "apps_macos", "apps_windows") for e in self.plan[k]}
         self.assertEqual(files["windows"], "azul.lib")
@@ -303,7 +290,7 @@ class E2eVariantTest(unittest.TestCase):
             self.assertTrue(e["artifact"].startswith("demoe2e-"), e["artifact"])   # a name the shipped-files patterns never match
             self.assertTrue(e["results_artifact"].startswith("demoresults-"))
         # the apps that use iroh build against the iroh twin, the others against the plain QA library
-        self.assertEqual(sorted(entries[("android-x86_64", "mobile-e2e-iroh")]["apps"].split()), ["AzChat", "AzCompanion", "AzMeet", "AzSelfTest"])
+        self.assertEqual(sorted(entries[("android-x86_64", "mobile-e2e-iroh")]["apps"].split()), ["AzCompanion", "AzMeet", "AzSelfTest"])
         self.assertNotIn("AzMeet", entries[("android-x86_64", "mobile-e2e")]["apps"].split())
         # two uploads of one artifact name fail a run: every artifact of every entry has a name of its own
         names = [e["artifact"] for e in entries.values()] + [e["results_artifact"] for e in entries.values()]
@@ -387,24 +374,18 @@ class E2eVariantTest(unittest.TestCase):
         self.assertEqual(sorted(a["package"] for a in self.m["app"] if a.get("e2e")),
                          ["AzCalculator",
                           "AzCalendar",
-                          "AzChat",
                           "AzClock",
                           "AzCode",
                           "AzCompanion",
-                          "AzContacts",
                           "AzDrive",
-                          "AzERP",
                           "AzMail",
                           "AzMaps",
                           "AzMeet",
-                          "AzNotes",
                           "AzPaint",
                           "AzReader",
                           "AzSheets",
                           "AzShow",
-                          "AzTasks",
                           "AzWidgets",
-                          "AzWorkspace",
                           "AzWriter"])
         self.assertTrue(self.m["lib"]["mobile-e2e-iroh"]["artifact_only"])
         self.assertEqual([e for e in demo_apps.check(self.m) if "e2e" in e], [])
@@ -533,7 +514,7 @@ class DesktopE2eTest(unittest.TestCase):
         before = demo_apps.plan(self.m)
         after = demo_apps.plan(self.m, e2e=True)
         for key in ("libs_linux", "libs_macos", "libs_windows", "apps_linux", "apps_macos", "apps_windows"):
-            self.assertEqual([e for e in after[key] if e["variant"] in ("", "desktop", "desktop-debug")], before[key], key)
+            self.assertEqual([e for e in after[key] if e["variant"] in ("", "desktop")], before[key], key)
 
     def test_the_features_command_prints_the_features_of_the_qa_lib_of_each_leg(self):
         for leg in ("linux", "macos-arm64"):
@@ -662,193 +643,6 @@ def qa_only_manifest(directory, package="AzPaint"):
     path = pathlib.Path(directory) / "demo_apps.toml"
     path.write_text(head + found + block + sep + tail, encoding="utf-8")
     return demo_apps.load(path)
-
-
-class DesktopDebugLibTest(unittest.TestCase):
-    """AzBuilder alone links a static archive with the engine's debug server ([lib.desktop-debug], `desktop_lib`): one standalone executable
-    whose editor is the page that server serves. Every other app, the shared libazul and the DLL stay without it."""
-
-    def setUp(self):
-        self.m = demo_apps.load()
-        self.app = {a["package"]: a for a in self.m["app"]}
-        self.lib = self.m["lib"]["desktop-debug"]
-
-    def test_the_library_is_shipped_for_every_desktop_leg_and_names_its_one_app(self):
-        self.assertEqual(self.lib["features"], "dist,debug-server")
-        self.assertFalse(self.lib.get("artifact_only"), "a QA library never ships; this one ships inside AzBuilder")
-        self.assertEqual(sorted(self.lib["targets"]), sorted(demo_apps.DESKTOP))
-        self.assertEqual(self.lib["only_for"], ["AzBuilder"])
-        self.assertEqual(demo_apps.DEBUG_SERVER_APPS, ("AzBuilder",))
-
-    def test_only_azbuilder_links_a_library_with_the_debug_server(self):
-        for package, a in self.app.items():
-            lib = self.m["lib"][a["desktop_lib"]]
-            self.assertEqual(demo_apps.has_debug_server(lib), package == "AzBuilder", package)
-        self.assertEqual(self.app["AzBuilder"]["desktop_lib"], "desktop-debug")
-        self.assertEqual([p for p, a in self.app.items() if a["desktop_lib"] != "desktop"], ["AzBuilder"])
-
-    def test_the_shared_libraries_stay_shut(self):
-        for name, lib in self.m["lib"].items():
-            if demo_apps.has_debug_server(lib):
-                # the QA variants (artifact only) and the one private to AzBuilder; the shipped `desktop` and every phone library are not
-                self.assertTrue(lib.get("artifact_only") or name == "desktop-debug", name)
-        self.assertEqual(self.m["lib"]["desktop"]["features"], "dist")
-        self.assertFalse(demo_apps.has_debug_server(self.m["lib"]["desktop"]))
-
-    def test_the_manifest_says_azbuilder_needs_nothing_and_drops_the_question(self):
-        self.assertEqual(self.app["AzBuilder"]["needs"], [])
-        text = (demo_apps.ROOT / "scripts" / "demo_apps.toml").read_text(encoding="utf-8")
-        self.assertNotIn("QUESTION FOR THE OWNER", text)
-
-    def test_azbuilder_has_a_group_of_its_own_per_leg_that_links_the_debug_library(self):
-        plan = demo_apps.plan(self.m)
-        for key in ("apps_linux", "apps_macos", "apps_windows"):
-            for e in plan[key]:
-                apps = e["apps"].split()
-                debug = e["lib_artifact"].endswith("-desktop-debug")
-                self.assertEqual(debug, "AzBuilder" in apps, (e["leg"], apps))
-                if debug:
-                    self.assertEqual(apps, ["AzBuilder"], "nothing else links the library with the debug server")
-                    self.assertEqual(e["lib_artifact"], f"demolib-{e['leg']}-desktop-debug")
-                    self.assertEqual(e["variant"], "", "a shipped build, not a QA one")
-        builds = [(e["leg"], e["lib_artifact"]) for key in ("libs_linux", "libs_macos", "libs_windows") for e in plan[key]
-                  if e["variant"] == "desktop-debug" for e in [dict(e, lib_artifact=e["artifact"])]]
-        self.assertEqual(sorted(leg for leg, _ in builds), sorted(demo_apps.DESKTOP))
-
-    def test_the_library_is_built_when_azbuilder_is_part_of_the_run_and_not_otherwise(self):
-        def variants(only):
-            plan = demo_apps.plan(self.m, only=only)
-            return sorted({e["variant"] for k in ("libs_linux", "libs_macos", "libs_windows", "libs_android", "libs_ios") for e in plan[k]})
-        self.assertEqual(variants(["AzBuilder"]), ["desktop-debug"], "the run of AzBuilder builds its archive and nothing else")
-        self.assertEqual(variants(["AzReview"]), ["desktop"], "no other app asks for the debug server")
-        self.assertEqual(variants(["AzBuilder", "AzReview"]), ["desktop", "desktop-debug"])
-        self.assertIn("desktop-debug", variants(None))
-
-    def test_the_selection_of_a_run_names_apps_that_exist(self):
-        with self.assertRaises(ValueError):
-            demo_apps.plan(self.m, only=["AzNoSuchApp"])
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(demo_apps.main(["plan", "--only", "AzBuilder"]), 0)
-        self.assertIn("only=AzBuilder", out.getvalue())
-        self.assertIn('libs_android={"include":[]}', out.getvalue())
-
-    def test_another_app_that_names_the_library_is_refused(self):
-        m = copy.deepcopy(self.m)
-        next(a for a in m["app"] if a["package"] == "AzWidgets")["desktop_lib"] = "desktop-debug"
-        errors = demo_apps.check(m)
-        self.assertTrue(any("AzWidgets" in e and "debug server" in e for e in errors), errors)
-
-    def test_a_shipped_library_with_the_debug_server_must_name_its_apps(self):
-        m = copy.deepcopy(self.m)
-        del m["lib"]["desktop-debug"]["only_for"]
-        self.assertTrue(any("only_for" in e for e in demo_apps.check(m)), demo_apps.check(m))
-        m = copy.deepcopy(self.m)
-        m["lib"]["desktop-debug"]["only_for"] = ["AzBuilder", "AzWidgets"]
-        self.assertTrue(any("AzWidgets" in e and "only_for" in e for e in demo_apps.check(m)))
-
-    def test_the_default_library_cannot_get_the_debug_server(self):
-        m = copy.deepcopy(self.m)
-        m["lib"]["desktop"]["features"] = "dist,debug-server"
-        errors = demo_apps.check(m)
-        self.assertTrue(any("desktop" in e and "debug" in e for e in errors), errors)
-
-    def test_azbuilder_on_a_library_without_the_server_is_refused(self):
-        m = copy.deepcopy(self.m)
-        next(a for a in m["app"] if a["package"] == "AzBuilder")["desktop_lib"] = "desktop"
-        self.assertTrue(any("AzBuilder" in e and "debug server" in e for e in demo_apps.check(m)))
-
-    def test_a_build_against_the_wrong_library_fails_whatever_the_matrix_said(self):
-        shared = {"features": "dist", "kind": "desktop"}
-        debug = {"features": "dist,debug-server", "kind": "desktop"}
-        builder, widgets = self.app["AzBuilder"], self.app["AzWidgets"]
-        self.assertEqual(demo_build.lib_mismatch(builder, "", self.m, debug), "")
-        self.assertEqual(demo_build.lib_mismatch(widgets, "", self.m, shared), "")
-        self.assertIn("AzBuilder links the library desktop-debug", demo_build.lib_mismatch(builder, "", self.m, shared))
-        self.assertIn("AzWidgets links the library desktop ", demo_build.lib_mismatch(widgets, "", self.m, debug))
-        self.assertEqual(demo_build.lib_mismatch(builder, "", self.m, None), "", "a library built by hand has no info file")
-
-    def test_the_desktop_lib_command_says_which_library_an_app_links(self):
-        for package, want in (("AzBuilder", "desktop-debug"), ("AzWidgets", "desktop")):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(demo_apps.main(["desktop-lib", package]), 0)
-            self.assertEqual(out.getvalue().strip(), want)
-
-    def test_the_status_table_of_a_selected_run_lists_the_selected_apps_only(self):
-        data, md = demo_apps.status([], only=["AzBuilder"])
-        self.assertEqual([r["app"] for r in data["apps"]], ["AzBuilder"])
-        self.assertEqual(sorted(data["apps"][0]["cells"]), sorted(demo_apps.columns_of(self.app["AzBuilder"])))
-        self.assertNotIn("AzWidgets", md)
-
-
-class EditorProofTest(unittest.TestCase):
-    """The editor proof (scripts/ci/azbuilder_proof.py, demos.yml `editor_proof`): the downloaded AzBuilder started with nothing set."""
-
-    def test_the_plan_proves_the_editor_of_the_apps_with_the_debug_server_and_of_no_other(self):
-        plan = demo_apps.plan(demo_apps.load())
-        self.assertEqual([e["app"] for e in plan["proof_linux"]], ["AzBuilder"])
-        entry = plan["proof_linux"][0]
-        self.assertEqual(entry["staged"], "AzBuilder-linux")
-        group = next(e for e in plan["apps_linux"] if e["artifact"] == entry["artifact"])
-        self.assertEqual(group["apps"], "AzBuilder", "the proof downloads the artifact of the group that links the debug library")
-        self.assertEqual(demo_apps.plan(demo_apps.load(), only=["AzReview"])["proof_linux"], [])
-
-    def test_the_workflow_runs_the_proof_after_the_linux_apps_and_the_table_waits_for_it(self):
-        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
-        body = text[text.index("\n  editor_proof:"):text.index("\n  apps_macos:")]
-        self.assertIn("needs: [plan, apps_linux]", body)
-        self.assertIn("scripts/ci/azbuilder_proof.py", body)
-        self.assertIn("name: demoproof-${{ matrix.app }}-linux", body)
-        self.assertRegex(text, r"(?m)^    needs: \[plan,[^\]]*\beditor_proof\b[^\]]*\]\n    if: \$\{\{ !cancelled\(\) \}\}")
-
-    def test_the_address_line_is_found_with_its_port_and_key(self):
-        line = "AzBuilder editor: http://127.0.0.1:41873/?key=0123456789abcdef0123456789abcdef\n"
-        found = azbuilder_proof.ADDRESS.search("noise\n" + line)
-        self.assertEqual((found.group(2), found.group(3)), ("41873", "0123456789abcdef0123456789abcdef"))
-        self.assertIsNone(azbuilder_proof.ADDRESS.search("AzBuilder editor: http://localhost:8765/\n"))
-        self.assertIsNone(azbuilder_proof.ADDRESS.search("AzBuilder editor: http://127.0.0.1:41873/?key=short\n"))
-
-    def test_the_cookie_the_browser_sends_back_is_the_one_of_this_port(self):
-        key = "0123456789abcdef0123456789abcdef"
-        self.assertEqual(azbuilder_proof.cookie_of({"set-cookie": f"azul_key_41873={key}; Path=/; HttpOnly"}, 41873, key), f"azul_key_41873={key}")
-        self.assertEqual(azbuilder_proof.cookie_of({"set-cookie": f"azul_key_41874={key}; Path=/"}, 41873, key), "")
-        self.assertEqual(azbuilder_proof.cookie_of({}, 41873, key), "")
-
-    def test_a_proof_downloaded_flat_is_found_by_the_names_in_the_file(self):
-        # the first demos run (47869303632): one artifact matched `demoproof-*`, the action put its files straight into demo-proof/ and the
-        # table showed no verdict, because the reader took the app and the column from the name of the directory
-        with tempfile.TemporaryDirectory() as tmp:
-            (pathlib.Path(tmp) / "demo-proof").mkdir()
-            (pathlib.Path(tmp) / "demo-proof" / "proof.json").write_text(json.dumps({
-                "pass": True, "skipped": [], "package": "AzBuilder", "leg": "linux", "checks": [{"name": "a", "ok": True, "detail": ""}]}), encoding="utf-8")
-            self.assertEqual(demo_apps.read_proofs([tmp]), {("AzBuilder", "linux"): {"pass": True, "checks": 1, "skipped": 0, "failed": []}})
-        with tempfile.TemporaryDirectory() as tmp:    # no names in the file and no directory of the artifact: nobody to give the verdict to
-            (pathlib.Path(tmp) / "proof.json").write_text(json.dumps({"pass": True, "checks": []}), encoding="utf-8")
-            self.assertEqual(demo_apps.read_proofs([tmp]), {})
-
-    def test_the_workflow_names_the_app_and_the_column_to_the_proof(self):
-        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
-        body = text[text.index("\n  editor_proof:"):text.index("\n  apps_macos:")]
-        self.assertIn('--package "$DEMO_APP" --leg linux', body)
-        self.assertIn("DEMO_APP: ${{ matrix.app }}", body)
-
-    def test_a_proof_that_failed_says_which_check_in_the_status_table(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = pathlib.Path(tmp) / "demoproof-AzBuilder-linux"
-            folder.mkdir()
-            (folder / "proof.json").write_text(json.dumps({"pass": False, "skipped": [], "checks": [
-                {"name": "start: it prints the address", "ok": True, "detail": ""},
-                {"name": "guard: no key, refused", "ok": False, "detail": "200"}]}), encoding="utf-8")
-            proofs = demo_apps.read_proofs([tmp])
-            self.assertEqual(proofs[("AzBuilder", "linux")]["failed"], ["guard: no key, refused"])
-            result = pathlib.Path(tmp) / "r"
-            result.mkdir()
-            (result / "AzBuilder.linux.result.json").write_text(json.dumps({
-                "app": "AzBuilder", "column": "linux", "status": "built", "artifact": "AzBuilder-linux", "size": 5, "seconds": 1}), encoding="utf-8")
-            data, md = demo_apps.status([tmp], only=["AzBuilder"])
-            self.assertIn("EDITOR PROOF FAILED: guard: no key, refused", md)
-            self.assertIn("EDITOR PROOF FAILED", data["apps"][0]["cells"]["linux"]["proof"])
 
 
 class QaOnlyAppTest(unittest.TestCase):
@@ -1635,45 +1429,6 @@ class IrohLibraryTest(unittest.TestCase):
         self.assertIn("WLAN", ios["strings"]["de"]["NSLocalNetworkUsageDescription"])
 
 
-class WorkspacePhoneBuildTest(unittest.TestCase):
-    """AzWorkspace is built for the phones as the other apps are: the lean phone library, the shipped build and the QA build, and the
-    Android entry the activity needs (without it the APK opens to nothing)."""
-
-    def setUp(self):
-        self.m = demo_apps.load()
-        self.app = next(a for a in self.m["app"] if a["package"] == "AzWorkspace")
-
-    def test_the_manifest_lists_both_phones_and_the_lean_library(self):
-        self.assertEqual(sorted(x for x in self.app["platforms"] if x in demo_apps.MOBILE), ["android", "ios"])
-        self.assertEqual(self.app["mobile_lib"], "mobile")
-        self.assertEqual(self.app["e2e_lib"], "mobile-e2e")      # its QA build links the debug-server twin of the phone library
-        self.assertEqual(demo_apps.check(self.m), [])
-
-    def test_the_plan_builds_it_on_every_phone_column_and_its_qa_build_too(self):
-        plan = demo_apps.plan(self.m, e2e=True)
-        for key in ("apps_android", "apps_ios"):
-            legs = {e["leg"] for e in plan[key] if "AzWorkspace" in e["apps"].split() and e["variant"] == ""}
-            self.assertEqual(legs, {"android-arm64", "android-x86_64"} if key == "apps_android" else {"ios-device", "ios-sim"}, key)
-        qa = {e["leg"] for e in plan["apps_android"] + plan["apps_ios"] if "AzWorkspace" in e["apps"].split() and e["variant"] == "mobile-e2e"}
-        self.assertTrue(qa, "the QA build of a phone")
-
-    def test_the_android_entry_is_there_and_an_app_without_it_fails_the_check(self):
-        self.assertEqual(demo_apps.android_entry_missing(self.app), "")
-        broken = dict(self.app, dir="examples/azul-monitor")           # a desktop app: no ctor function and no dependency
-        why = demo_apps.android_entry_missing(broken)
-        self.assertIn("#[ctor::ctor]", why)
-        self.assertIn("`ctor` dependency", why)
-        m = demo_apps.load()
-        next(a for a in m["app"] if a["package"] == "AzMonitor")["platforms"].append("android")
-        errors = [e for e in demo_apps.check(m) if "AzMonitor" in e and "Android entry" in e]
-        self.assertEqual(len(errors), 1, errors)
-
-    def test_every_app_that_lists_android_has_the_entry(self):
-        for a in self.m["app"]:
-            if "android" in a["platforms"]:
-                self.assertEqual(demo_apps.android_entry_missing(a), "", a["package"])
-
-
 class LibraryDeltaTest(unittest.TestCase):
     """What the iroh libraries add to the plain ones (ring and tokio) is a table of the status: the size and the build seconds of the
     library job, against the closest smaller library of the same target."""
@@ -1719,22 +1474,6 @@ class LibraryDeltaTest(unittest.TestCase):
         data, md = demo_apps.status([], m=demo_apps.load())
         self.assertEqual(data["summary"]["lib_deltas"], [])
         self.assertNotIn("What a library adds", md)
-
-    def test_the_host_target_of_three_systems_is_three_pairs_not_one_mixed_one(self):
-        # the first demos run with AzBuilder's library (47869303632): Linux, arm64 macOS and Windows all say target "host", and each
-        # library with the debug server was set against the first plain one it met (-133 MB, +164 MB)
-        def lib(os_, features, size, seconds):
-            return {"kind": "desktop", "target": "host", "host_os": os_, "features": features, "size": size, "seconds": seconds}
-        libs = [lib("linux", "dist", 304_000_000, 924), lib("linux", "dist,debug-server", 320_000_000, 838),
-                lib("darwin", "dist", 162_000_000, 1379), lib("darwin", "dist,debug-server", 170_000_000, 1666),
-                lib("windows", "dist", 327_000_000, 1468), lib("windows", "dist,debug-server", 446_000_000, 1402)]
-        got = {d["target"]: (d["size"], d["seconds"]) for d in demo_apps.lib_deltas(libs)}
-        self.assertEqual(got, {"host, linux": (16_000_000, -86), "host, darwin": (8_000_000, 287), "host, windows": (119_000_000, -66)})
-
-    def test_a_host_library_without_its_system_keeps_the_old_label(self):
-        self.assertEqual(demo_apps.lib_label({"kind": "desktop", "target": "host"}), "host")
-        self.assertEqual(demo_apps.lib_label({"kind": "desktop"}), "host")
-        self.assertEqual(demo_apps.lib_label({"kind": "desktop", "target": "x86_64-apple-darwin"}), "x86_64-apple-darwin")
 
 
 class PublishListTest(unittest.TestCase):
@@ -2141,44 +1880,31 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         builds = {e["variant"]: sorted(e["apps"].split()) for e in plan["apps_android"] if e["leg"] == "android-x86_64"}
         self.assertEqual(builds[""], ["AzCalculator",
                                       "AzCalendar",
-                                      "AzChat",
                                       "AzClock",
                                       "AzCode",
                                       "AzCompanion",
-                                      "AzContacts",
-                                      "AzDrive",
-                                      "AzERP",
                                       "AzMail",
                                       "AzMaps",
                                       "AzMeet",
-                                      "AzNotes",
                                       "AzPaint",
                                       "AzReader",
                                       "AzSheets",
                                       "AzShow",
-                                      "AzTasks",
                                       "AzWidgets",
-                                      "AzWorkspace",
                                       "AzWriter"])
         self.assertEqual(builds["mobile-e2e"], ["AzCalculator",
                                                 "AzCalendar",
                                                 "AzClock",
                                                 "AzCode",
-                                                "AzContacts",
-                                                "AzDrive",
-                                                "AzERP",
                                                 "AzMail",
                                                 "AzMaps",
-                                                "AzNotes",
                                                 "AzPaint",
                                                 "AzReader",
                                                 "AzSheets",
                                                 "AzShow",
-                                                "AzTasks",
                                                 "AzWidgets",
-                                                "AzWorkspace",
                                                 "AzWriter"])
-        self.assertEqual(builds["mobile-e2e-iroh"], ["AzChat", "AzCompanion", "AzMeet", "AzSelfTest"])   # AzSelfTest: QA only, and its LAN row uses iroh
+        self.assertEqual(builds["mobile-e2e-iroh"], ["AzCompanion", "AzMeet", "AzSelfTest"])   # AzSelfTest: QA only, and its LAN row uses iroh
         self.assertIn("plan --e2e", self.text)
         for name in ("mobile-e2e", "mobile-iroh"):
             self.assertNotIn(name, "\n".join(l for l in self.text.splitlines() if not l.lstrip().startswith("#")))
@@ -2643,7 +2369,7 @@ class IconLettersTest(unittest.TestCase):
     """The launcher icon says which app it is: the first letters of its name on a rounded square (no art of anybody's)."""
 
     def test_the_letters_are_the_first_two_after_the_family_prefix_or_the_humps_of_a_long_name(self):
-        expect = {"AzWidgets": "WI", "AzMaps": "MA", "AzBuilder": "BU", "AzPdf": "PD", "AzERP": "ER", "AzWorkspace": "WO",
+        expect = {"AzWidgets": "WI", "AzMaps": "MA", "AzBuilder": "BU", "AzPdf": "PD", "AzERP": "ER", "AzInstallManager": "IM",
                   "AzPasswordManager": "PM", "AzVideoCut": "VC", "AzCompanion": "RC", "AzReview Companion": "RC",
                   "Notes": "NO", "AzX": "X"}
         for name, letters in expect.items():
@@ -3000,633 +2726,6 @@ class VerdictTest(unittest.TestCase):
         text = demo_apps.boot_text({"pass": False, "reason": "the home screen is still showing (99.8% of the pixels are the same)"})
         self.assertTrue(text.startswith("BOOT FAILED: the home screen"))
         self.assertEqual(demo_apps.boot_text({"pass": True}), "boots")
-
-
-class PhoneLibLayoutTest(unittest.TestCase):
-    """Run 48049451745 (rust.yml demos_only="AzWorkspace AzContacts AzTasks AzNotes", 2026-12-08): the libraries of the phone targets were
-    built and uploaded, and every phone cell of the three phone apps failed with "no libazul in demolib-<target>-mobile". The phone jobs
-    download `demolib-<column>-*` with one pattern, and actions/download-artifact extracts into a folder of the artifact's name only when the
-    pattern matches SEVERAL artifacts; with exactly one match (a run of the apps of one library variant) it extracts straight into the path.
-    The Status table then listed the cells as unexplained and exited non-zero, so the publish job did not run."""
-
-    def setUp(self):
-        self.m = demo_apps.load()
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = pathlib.Path(self._tmp.name)
-
-    def lib(self, where, kind, features, target, info=True):
-        """A library as the lib job uploads it: the file and libazul.info.json, in `where`."""
-        where.mkdir(parents=True, exist_ok=True)
-        name = "libazul.so" if kind == "android" else "libazul.a"
-        (where / name).write_bytes(b"the library")
-        if info:
-            (where / "libazul.info.json").write_text(json.dumps({"kind": kind, "target": target, "features": features, "file": name}))
-        return where / name
-
-    def test_a_selection_of_one_variant_has_one_library_artifact_per_phone_job(self):
-        # this is the shape that put the library in the path itself: a pattern with ONE match
-        plan = demo_apps.plan(self.m, only=["AzMonitor", "AzContacts", "AzTasks", "AzNotes"])
-        entries = plan["apps_android"] + plan["apps_ios"]
-        self.assertEqual(sorted(e["leg"] for e in entries), ["android-arm64", "android-x86_64", "ios-device", "ios-sim"])
-        for e in entries:
-            self.assertEqual(e["lib_artifacts"], f"demolib-{e['leg']}-mobile", e)
-            self.assertEqual(sorted(e["apps"].split()), ["AzContacts", "AzNotes", "AzTasks"], "AzMonitor has no phone build")
-
-    def test_the_library_is_found_in_the_folder_of_its_artifact_and_in_the_path_itself(self):
-        features = demo_apps.phone_lib_features(self.m, "mobile", "android-arm64")
-        self.assertEqual(features, self.m["lib"]["mobile"]["features"] + ",android-activity")
-        for layout, where in (("several matches", "demo-libs/demolib-android-arm64-mobile"), ("one match", "demo-libs")):
-            root = self.root / layout.replace(" ", "-")
-            want = self.lib(root / where, "android", features, "aarch64-linux-android")
-            got = demo_build.lib_file(root / "demo-libs", "demolib-android-arm64-mobile", "android", features, "aarch64-linux-android")
-            self.assertEqual(got, want, layout)
-
-    def test_an_ios_archive_is_found_in_the_path_itself_too(self):
-        features = demo_apps.phone_lib_features(self.m, "mobile", "ios-sim")
-        self.assertNotIn("android-activity", features)
-        want = self.lib(self.root / "demo-libs", "ios", features, "aarch64-apple-ios-sim")
-        self.assertEqual(demo_build.lib_file(self.root / "demo-libs", "demolib-ios-sim-mobile", "ios", features, "aarch64-apple-ios-sim"), want)
-
-    def test_nothing_in_the_path_is_no_library(self):
-        (self.root / "demo-libs").mkdir()
-        self.assertIsNone(demo_build.lib_file(self.root / "demo-libs", "demolib-android-arm64-mobile", "android"))
-        self.assertIsNone(demo_build.lib_file(self.root / "no-such-folder", "demolib-android-arm64-mobile", "android"))
-
-    def test_the_one_library_that_arrived_is_not_taken_for_another_variant_or_another_target(self):
-        mobile = demo_apps.phone_lib_features(self.m, "mobile", "android-arm64")
-        iroh = demo_apps.phone_lib_features(self.m, "mobile-iroh", "android-arm64")
-        self.assertNotEqual(mobile, iroh)
-        self.lib(self.root / "demo-libs", "android", mobile, "aarch64-linux-android")
-        libs = self.root / "demo-libs"
-        # an app of mobile-iroh (AzMeet) must not link the lean library because it is the only one there
-        self.assertIsNone(demo_build.lib_file(libs, "demolib-android-arm64-mobile-iroh", "android", iroh, "aarch64-linux-android"))
-        # nor the arm64 library for the x86_64 job
-        self.assertIsNone(demo_build.lib_file(libs, "demolib-android-x86_64-mobile", "android", mobile, "x86_64-linux-android"))
-        self.assertIsNotNone(demo_build.lib_file(libs, "demolib-android-arm64-mobile", "android", mobile, "aarch64-linux-android"))
-
-    def test_a_library_put_there_by_hand_has_no_info_and_no_check(self):
-        want = self.lib(self.root / "demo-libs", "android", "", "", info=False)
-        self.assertEqual(demo_build.lib_file(self.root / "demo-libs", "demolib-android-arm64-mobile", "android", "any,features", "any-target"), want)
-
-    def test_every_phone_library_of_the_plan_says_the_features_the_helper_computes(self):
-        plan = demo_apps.plan(self.m, e2e=True)
-        seen = 0
-        for key in ("libs_android", "libs_ios"):
-            for e in plan[key]:
-                self.assertEqual(e["features"], demo_apps.phone_lib_features(self.m, e["variant"], e["leg"]), e["id"])
-                seen += 1
-        self.assertGreaterEqual(seen, 8)
-
-    def phone_build(self, kind, target, libs, apps):
-        """demo_build.main for the phone targets with the build script replaced by one that fails: what is looked at is the library the
-        driver hands the script (or the failure it records instead), not a real build. -> (results, the environments of the calls)"""
-        calls = []
-
-        def fake(cmd, **kw):
-            calls.append(dict(kw.get("env") or {}))
-            return subprocess.CompletedProcess(cmd, 1)
-
-        argv = [kind, "--target", target, "--libs", str(libs), "--apps", apps, "--out", str(self.root / "out"), "--results", str(self.root / "res")]
-        with mock.patch.object(demo_build.subprocess, "run", fake), contextlib.redirect_stdout(io.StringIO()):
-            demo_build.main(argv)
-        results = {p.name.split(".")[0]: json.loads(p.read_text()) for p in sorted((self.root / "res").glob("*.result.json"))}
-        return results, calls
-
-    def test_the_phone_build_hands_the_library_of_a_one_variant_run_to_the_script(self):
-        libs = self.root / "demo-libs"
-        features = demo_apps.phone_lib_features(self.m, "mobile", "android-arm64")
-        want = self.lib(libs, "android", features, "aarch64-linux-android")
-        results, calls = self.phone_build("android", "aarch64-linux-android", libs, "AzContacts AzNotes AzTasks")
-        self.assertEqual(sorted(results), ["AzContacts", "AzNotes", "AzTasks"])
-        for package, r in results.items():
-            self.assertNotIn("no libazul", r["first_error"], package)      # it reached the build script, which the stand-in fails
-            self.assertIn("failed", r["reason"], package)
-        self.assertEqual([c["AZ_ANDROID_LINK_LIB"] for c in calls], [str(want)] * 3)
-
-    def test_the_phone_build_still_says_a_library_did_not_arrive_when_none_did(self):
-        libs = self.root / "demo-libs"
-        libs.mkdir()
-        results, calls = self.phone_build("ios", "aarch64-apple-ios-sim", libs, "AzContacts")
-        self.assertEqual(calls, [])
-        self.assertEqual(results["AzContacts"]["status"], "failed")
-        self.assertEqual(results["AzContacts"]["first_error"], "no libazul in demolib-ios-sim-mobile")
-
-    def test_the_phone_build_does_not_link_the_library_of_another_variant(self):
-        libs = self.root / "demo-libs"
-        self.lib(libs, "android", demo_apps.phone_lib_features(self.m, "mobile", "android-x86_64"), "x86_64-linux-android")
-        results, calls = self.phone_build("android", "x86_64-linux-android", libs, "AzMeet")      # AzMeet links mobile-iroh
-        self.assertEqual(calls, [])
-        self.assertEqual(results["AzMeet"]["first_error"], "no libazul in demolib-android-x86_64-mobile-iroh")
-
-    def test_the_workflow_says_where_the_two_layouts_come_from(self):
-        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
-        self.assertEqual(text.count("scripts/demo_build.py lib_file reads both"), 2, "one note at each phone job's download of the libraries")
-        self.assertEqual(text.count("pattern: demolib-${{ matrix.leg }}-*"), 2)
-
-
-class NoPhoneFileTest(unittest.TestCase):
-    """A run whose selection has no app on a platform, or whose builds made no file for it, has nothing to start there: no cell of the
-    table can fail for it and the boot test is skipped, not red."""
-
-    def jobs(self):
-        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
-        body = text[text.index("\njobs:\n"):]
-        parts = re.split(r"(?m)^  ([A-Za-z_][\w-]*):[ \t]*$", body)
-        return {parts[i]: parts[i + 1] for i in range(1, len(parts) - 1, 2)}
-
-    def test_the_boot_tests_ask_whether_the_run_holds_the_file_and_skip_every_step_that_needs_it(self):
-        for name, artifact in (("smoke_android", "demoapps-android-x86_64"), ("smoke_ios", "demoapps-ios-sim")):
-            body = self.jobs()[name]
-            self.assertIn("id: files", body, name)
-            self.assertIn(f"ARTIFACT: {artifact}", body, name)
-            self.assertIn('bash scripts/ci/artifact_exists.sh "$ARTIFACT"', body, name)
-            self.assertIn("actions: read", body, name)           # the list of the run's artifacts needs it
-            steps = re.split(r"(?m)^      - ", body)[1:]
-            asking = next(i for i, st in enumerate(steps) if "id: files" in st)
-            for i, st in enumerate(steps):
-                if i <= asking or "uses: actions/upload-artifact" in st and "if: ${{ always() &&" in st:
-                    continue
-                self.assertIn("steps.files.outputs.have == 'true'", st, f"{name}: a step that needs the file runs without it:\n{st}")
-            uploads = [st for st in steps if "uses: actions/upload-artifact" in st]
-            self.assertEqual(len(uploads), 1, name)
-            self.assertIn("always() && steps.files.outputs.have == 'true'", uploads[0], name)
-
-    def test_the_boot_tests_stay_informing_and_run_after_the_phone_jobs_only(self):
-        for name, apps in (("smoke_android", "apps_android"), ("smoke_ios", "apps_ios")):
-            body = self.jobs()[name]
-            self.assertIn("continue-on-error: true", body, name)
-            self.assertIn(f"needs.{apps}.result != 'skipped'", body, name)
-
-    def ask(self, count_output, ok=True):
-        """artifact_exists.sh with a stand-in for `gh` that prints `count_output`. -> (the lines written to GITHUB_OUTPUT, stdout)"""
-        with tempfile.TemporaryDirectory() as d:
-            bin_dir = pathlib.Path(d) / "bin"
-            bin_dir.mkdir()
-            gh = bin_dir / "gh"
-            gh.write_text("#!/bin/sh\n" + (f"echo '{count_output}'\n" if ok else "echo 'HTTP 502' >&2\nexit 1\n"))
-            gh.chmod(0o755)
-            out = pathlib.Path(d) / "out"
-            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(out), GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1")
-            done = subprocess.run(["bash", str(HERE / "ci" / "artifact_exists.sh"), "demoapps-ios-sim"], env=env, capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            return out.read_text().split(), done.stdout
-
-    def test_the_script_says_have_false_only_when_the_run_has_no_such_artifact(self):
-        lines, said = self.ask("0")
-        self.assertEqual(lines, ["have=false"])
-        self.assertIn("::notice::", said)
-        self.assertEqual(self.ask("1")[0], ["have=true"])
-        self.assertEqual(self.ask("2")[0], ["have=true"])
-
-    def test_the_script_never_hides_a_failure_it_cannot_judge(self):
-        self.assertEqual(self.ask("", ok=False)[0], ["have=true"])          # the API failed: go on, the download then says what is wrong
-        self.assertEqual(self.ask("null")[0], ["have=true"])
-
-    def test_a_selection_without_phone_apps_has_no_phone_cell_and_no_unexplained_failure(self):
-        m = demo_apps.load()
-        jobs = [{"name": "Demo apps / Boot test (Android emulator)", "status": "completed", "conclusion": "failure"},
-                {"name": "Demo apps / Boot test (iOS Simulator)", "status": "completed", "conclusion": "failure"},
-                {"name": "Demo apps / Apps (android-arm64)", "status": "completed", "conclusion": "skipped"},
-                {"name": "Demo apps / Apps (ios-sim)", "status": "completed", "conclusion": "skipped"}]
-        with tempfile.TemporaryDirectory() as d:
-            data, md = demo_apps.status([pathlib.Path(d)], m=m, jobs=jobs, only=["AzMonitor"])
-        row = data["apps"][0]
-        self.assertEqual([r["app"] for r in data["apps"]], ["AzMonitor"])
-        self.assertEqual(sorted(row["cells"]), ["linux", "macos-arm64", "macos-intel", "windows"])
-        for column in ("android-arm64", "android-x86_64", "ios-device", "ios-sim"):
-            self.assertNotIn(column, md)
-        self.assertNotIn("FAILED", md)
-        self.assertEqual(data["summary"]["boot_failures"], [])
-        # the four desktop cells have no result in this test: they, and only they, are what the table is unhappy about
-        self.assertTrue(all(x.startswith("AzMonitor/") and x.split("/")[1] in row["cells"] for x in data["summary"]["unexplained_failures"]))
-
-    def test_a_phone_cell_exists_only_for_an_app_that_has_the_platform(self):
-        m = demo_apps.load()
-        with tempfile.TemporaryDirectory() as d:
-            root = pathlib.Path(d)
-            for column in demo_apps.columns_of(next(a for a in m["app"] if a["package"] == "AzContacts")):
-                (root / f"AzContacts.{column}.result.json").write_text(json.dumps({
-                    "app": "AzContacts", "column": column, "status": "failed", "reason": "x", "first_error": "no libazul in demolib-" + column}))
-            data, md = demo_apps.status([root], m=m, only=["AzMonitor", "AzContacts"])
-        by_app = {r["app"]: r for r in data["apps"]}
-        self.assertEqual(sorted(by_app["AzMonitor"]["cells"]), ["linux", "macos-arm64", "macos-intel", "windows"])
-        self.assertEqual(by_app["AzContacts"]["cells"]["android-arm64"]["status"], "failed")
-        self.assertIn("AzContacts/android-arm64", data["summary"]["unexplained_failures"])
-        self.assertFalse(any(x.startswith("AzMonitor/") and x.split("/")[1] in demo_apps.MOBILE_TARGETS for x in data["summary"]["unexplained_failures"]))
-        self.assertTrue(data["summary"]["unexplained_failures"], "a failed phone cell of an app that has the platform is still reported")
-
-
-class FakeRelease:
-    """The calls of release_upload.Gh on a release kept in memory, with the rules of GitHub that matter here: a name exists once (an upload of
-    a name that is there fails, as `gh release upload` does without --clobber, and so does a rename onto it), a deleted asset is gone, and
-    `log` says in which order things happened."""
-
-    def __init__(self):
-        self.items = {}
-        self.next_id = 1
-        self.log = []
-        self.fail_upload = []        # a callable(name) -> bool: this upload fails
-        self.fail_rename = 0
-        self.truncate = set()        # names that arrive with half their bytes
-
-    def add(self, name, content, state="uploaded", digest=True):
-        import hashlib
-        a = {"id": self.next_id, "name": name, "size": len(content), "state": state, "content": content,
-             "digest": ("sha256:" + hashlib.sha256(content).hexdigest()) if digest else None}
-        self.items[self.next_id] = a
-        self.next_id += 1
-        return a
-
-    def names(self):
-        return sorted(a["name"] for a in self.items.values())
-
-    def content(self, name):
-        return next(a["content"] for a in self.items.values() if a["name"] == name)
-
-    def release_id(self, tag):
-        return 7
-
-    def assets(self, release_id):
-        return [{k: v for k, v in a.items() if k != "content"} for a in self.items.values()]
-
-    def upload(self, tag, paths):
-        for p in paths:
-            name = pathlib.Path(p).name
-            self.log.append(("upload", name))
-            if any(f(name) for f in self.fail_upload):
-                self.add(name, b"x", state="starter")       # what an interrupted upload leaves behind
-                raise RuntimeError("gh release upload failed: connection reset")
-            if name in self.names():
-                raise RuntimeError(f"gh release upload failed: asset under the same name already exists: {name}")
-            data = pathlib.Path(p).read_bytes()
-            self.add(name, data[: len(data) // 2] if name in self.truncate else data)
-
-    def delete(self, asset_id):
-        self.log.append(("delete", self.items[asset_id]["name"]))
-        del self.items[asset_id]
-
-    def rename(self, asset_id, name):
-        self.log.append(("rename", self.items[asset_id]["name"], name))
-        if self.fail_rename > 0:
-            self.fail_rename -= 1
-            raise RuntimeError("gh api failed: 502")
-        if name in self.names():
-            raise RuntimeError("gh api failed: 422 already_exists")
-        self.items[asset_id]["name"] = name
-
-
-class ReleaseUploadTest(unittest.TestCase):
-    """The publish job put 206 assets on the release with `gh release upload --clobber`: delete, then upload, per file. A link is a 404 for
-    the length of each upload, a failed upload leaves the asset gone, and an interrupted one leaves an asset in the state "starter" that holds
-    the name. scripts/ci/release_upload.py uploads under a staging name, swaps the names after and can be run again."""
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = pathlib.Path(self._tmp.name)
-        self.dir = self.root / "release-assets"
-        self.dir.mkdir()
-        self.rel = FakeRelease()
-
-    def files(self, **contents):
-        for name, data in contents.items():
-            (self.dir / name.replace("__", ".")).write_bytes(data)
-        return {p.name: p for p in sorted(self.dir.iterdir())}
-
-    def publish(self, files, **kw):
-        return release_upload.publish(self.rel, "0.2.0", files, self.root / "staging", pause=lambda s: None, log=lambda *a: None, **kw)
-
-    def test_a_new_asset_is_uploaded_under_a_staging_name_and_renamed(self):
-        files = self.files(AzNew__apk=b"new apk")
-        done = self.publish(files)
-        self.assertEqual(done, {"replaced": [], "new": ["AzNew.apk"], "unchanged": []})
-        self.assertEqual(self.rel.names(), ["AzNew.apk"])
-        self.assertEqual(self.rel.log, [("upload", "AzNew.apk.upload"), ("rename", "AzNew.apk.upload", "AzNew.apk")])
-
-    def test_an_old_asset_is_deleted_only_after_every_replacement_is_on_the_release(self):
-        old_a, old_b = self.rel.add("A.apk", b"old a"), self.rel.add("B.apk", b"old b")
-        files = self.files(A__apk=b"new a", B__apk=b"new b")
-        done = self.publish(files)
-        self.assertEqual(done["replaced"], ["A.apk", "B.apk"])
-        self.assertEqual((self.rel.content("A.apk"), self.rel.content("B.apk")), (b"new a", b"new b"))
-        self.assertEqual(self.rel.names(), ["A.apk", "B.apk"])
-        last_upload = max(i for i, c in enumerate(self.rel.log) if c[0] == "upload")
-        first_swap = min(i for i, c in enumerate(self.rel.log) if c[0] in ("delete", "rename"))
-        self.assertGreater(first_swap, last_upload, "the first old asset went before the last new one was uploaded")
-        # one asset at a time: delete then rename, never two deletes in a row
-        swaps = [c[0] for c in self.rel.log[first_swap:]]
-        self.assertEqual(swaps, ["delete", "rename", "delete", "rename"])
-
-    def test_a_file_that_cannot_be_uploaded_leaves_every_old_asset_as_it_was(self):
-        self.rel.add("A.apk", b"old a")
-        self.rel.add("B.apk", b"old b")
-        self.rel.fail_upload.append(lambda name: name.startswith("B.apk"))
-        files = self.files(A__apk=b"new a", B__apk=b"new b")
-        with self.assertRaises(RuntimeError) as caught:
-            self.publish(files)
-        self.assertIn("B.apk", str(caught.exception))
-        self.assertIn("no asset of the release was changed", str(caught.exception))
-        self.assertEqual((self.rel.content("A.apk"), self.rel.content("B.apk")), (b"old a", b"old b"))
-        self.assertFalse([c for c in self.rel.log if c[0] == "rename" or (c[0] == "delete" and c[1] in ("A.apk", "B.apk"))])
-
-    def test_a_batch_that_fails_once_is_tried_again_and_the_half_uploaded_asset_is_deleted_first(self):
-        fails = [1]
-        self.rel.fail_upload.append(lambda name: fails.pop() if fails and name == "A.apk.upload" else False)
-        files = self.files(A__apk=b"new a")
-        done = self.publish(files)
-        self.assertEqual(done["new"], ["A.apk"])
-        self.assertEqual(self.rel.names(), ["A.apk"])
-        self.assertIn(("delete", "A.apk.upload"), self.rel.log, "the asset in the state starter was deleted before the second try")
-
-    def test_a_run_that_dies_in_the_swap_is_finished_by_running_it_again(self):
-        self.rel.add("A.apk", b"old a")
-        self.rel.fail_rename = 99                 # the first run: the rename never works
-        files = self.files(A__apk=b"new a")
-        with self.assertRaises(RuntimeError):
-            self.publish(files)
-        self.assertEqual(self.rel.names(), ["A.apk.upload"], "the old asset was deleted and the staged one is the only one left")
-        self.rel.fail_rename = 0
-        self.rel.log.clear()
-        done = self.publish(files)               # the second run finds the staged asset, its size is right: renamed, nothing uploaded again
-        self.assertEqual(self.rel.names(), ["A.apk"])
-        self.assertEqual(self.rel.content("A.apk"), b"new a")
-        self.assertEqual(done["new"], ["A.apk"])
-        self.assertNotIn("upload", [c[0] for c in self.rel.log])
-
-    def test_an_asset_that_is_the_file_already_is_not_uploaded_again(self):
-        self.rel.add("A.apk", b"same")
-        files = self.files(A__apk=b"same", B__apk=b"other")
-        done = self.publish(files)
-        self.assertEqual(done["unchanged"], ["A.apk"])
-        self.assertEqual(done["new"], ["B.apk"])
-        self.assertEqual([c for c in self.rel.log if c[0] == "upload"], [("upload", "B.apk.upload")])
-
-    def test_an_asset_without_a_digest_is_not_trusted(self):
-        self.rel.add("A.apk", b"same", digest=False)
-        done = self.publish(self.files(A__apk=b"same"))
-        self.assertEqual((done["unchanged"], done["replaced"]), ([], ["A.apk"]))
-
-    def test_an_interrupted_upload_that_holds_the_name_is_deleted(self):
-        self.rel.add("A.apk", b"x", state="starter")
-        done = self.publish(self.files(A__apk=b"new a"))
-        self.assertEqual(self.rel.names(), ["A.apk"])
-        self.assertEqual(self.rel.content("A.apk"), b"new a")
-        self.assertEqual(done["new"], ["A.apk"])
-
-    def test_a_file_that_arrives_damaged_is_found_before_anything_is_swapped(self):
-        self.rel.add("A.apk", b"old a")
-        self.rel.truncate.add("A.apk.upload")
-        files = self.files(A__apk=b"new a, a longer text")
-        with self.assertRaises(RuntimeError):
-            self.publish(files, retries=2)
-        self.assertEqual(self.rel.content("A.apk"), b"old a")
-
-    def test_other_assets_of_the_release_are_never_touched(self):
-        self.rel.add("libazul.so", b"engine")
-        self.rel.add("AzOldName-linux.tar.gz", b"stale")
-        self.publish(self.files(A__apk=b"new a"))
-        self.assertEqual(self.rel.names(), sorted(["AzOldName-linux.tar.gz", "A.apk", "libazul.so"]))
-        self.assertEqual(self.rel.content("libazul.so"), b"engine")
-
-    def test_the_command_skips_the_listing_and_the_staging_links_are_not_uploaded_as_files(self):
-        (self.dir / "release-assets.json").write_text("[]")
-        (self.dir / "A.apk").write_bytes(b"a")
-        fake = self.rel
-        fake.add("release-assets.json", b"must stay")
-        code = release_upload.main(["--repo", "o/r", "--tag", "0.2.0", "--dir", str(self.dir), "--skip", "release-assets.json",
-                                    "--staging", str(self.root / "stage")], gh=fake)
-        self.assertEqual(code, 0)
-        self.assertEqual(fake.content("release-assets.json"), b"must stay")
-        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["A.apk", "release-assets.json"], "the staging links are not in the directory")
-
-    def test_a_directory_without_files_is_an_error(self):
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertEqual(release_upload.main(["--repo", "o/r", "--tag", "0.2.0", "--dir", str(self.dir)], gh=self.rel), 1)
-        self.assertIn("no file", err.getvalue())
-
-    def test_a_failure_is_the_exit_status_of_the_command(self):
-        self.rel.fail_upload.append(lambda name: True)
-        (self.dir / "A.apk").write_bytes(b"a")
-        err = io.StringIO()
-        with mock.patch.object(release_upload.time, "sleep", lambda s: None), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(release_upload.main(["--repo", "o/r", "--tag", "0.2.0", "--dir", str(self.dir), "--staging", str(self.root / "s")],
-                                                 gh=self.rel), 1)
-        self.assertIn("could not be uploaded", err.getvalue())
-
-    def test_both_publish_workflows_use_it_and_none_clobbers(self):
-        for name in ("demos.yml", "demos-publish.yml"):
-            text = (demo_apps.ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-            code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-            self.assertIn("python3 scripts/ci/release_upload.py", code, name)
-            self.assertIn('--skip release-assets.json', code, name)
-            self.assertNotIn("gh release upload", code, name)
-            self.assertNotIn("--clobber", code, name)
-            self.assertIn("--consume", code, name)
-
-    def test_the_command_line_of_gh_for_the_real_calls(self):
-        calls = []
-
-        def fake_run(cmd, **kw):
-            calls.append(cmd)
-            out = {"api": '{"id": 1, "name": "A", "size": 1, "state": "uploaded"}\n'}.get(cmd[1], "")
-            return subprocess.CompletedProcess(cmd, 0, stdout=out if "--paginate" in cmd else "7\n", stderr="")
-
-        gh = release_upload.Gh("o/r")
-        with mock.patch.object(release_upload.subprocess, "run", fake_run):
-            self.assertEqual(gh.release_id("0.2.0"), 7)
-            self.assertEqual(gh.assets(7)[0]["name"], "A")
-            gh.upload("0.2.0", [pathlib.Path("x.upload")])
-            gh.delete(5)
-            gh.rename(5, "x")
-        self.assertEqual(calls[0][:3], ["gh", "api", "repos/o/r/releases/tags/0.2.0"])
-        self.assertIn("--paginate", calls[1])
-        self.assertEqual(calls[2], ["gh", "release", "upload", "0.2.0", "x.upload", "--repo", "o/r"])
-        self.assertEqual(calls[3], ["gh", "api", "-X", "DELETE", "repos/o/r/releases/assets/5"])
-        self.assertEqual(calls[4], ["gh", "api", "-X", "PATCH", "repos/o/r/releases/assets/5", "-f", "name=x"])
-        with mock.patch.object(release_upload.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 403")):
-            with self.assertRaises(RuntimeError) as caught:
-                gh.delete(5)
-        self.assertIn("HTTP 403", str(caught.exception))
-
-
-class AssembleLimitsTest(unittest.TestCase):
-    """What the publish job holds on its disk and in the release, for the apps of the manifest: their files and two small ones."""
-
-    def run_dir(self, root, names, size=64):
-        d = root / "demo-all"
-        d.mkdir()
-        for n in names:
-            (d / n).write_bytes(b"binary of " + n.encode() + b"." * size)
-        return d
-
-    def test_a_full_publication_has_the_files_of_the_manifest_and_two_more_and_fits_the_limit_of_a_release(self):
-        m = demo_apps.load()
-        names = {demo_apps.release_name(a, c) for a in m["app"] for c in demo_apps.columns_of(a)}
-        self.assertEqual(len(names), sum(len(demo_apps.columns_of(a)) for a in m["app"]))
-        uploaded = len(names) + 2                      # companion.json and demo-status.json; release-assets.json is not uploaded
-        # GitHub: 1000 assets per release. The release holds the packages and bindings of the other jobs too (342 assets on 2026-12-09)
-        self.assertLess(uploaded + 342, 1000)
-        self.assertGreater(1000 - (uploaded + 342), 300, "room left in the release: the apps of the manifest may grow, the room may not run out")
-
-    def test_consume_leaves_no_input_behind_and_makes_the_same_assets(self):
-        m = demo_apps.load()
-        names = ["AzWidgets-linux", "AzWidgets-macos", "AzWidgets-android-arm64.apk", "AzCompanion-ios-device.app.zip", "AzCompanion-linux"]
-        with tempfile.TemporaryDirectory() as d:
-            root = pathlib.Path(d)
-            (root / "a").mkdir()
-            (root / "b").mkdir()
-            plain_in = self.run_dir(root / "a", names)
-            eaten_in = self.run_dir(root / "b", names)
-            plain = demo_publish.assemble(plain_in, root / "out-plain", "0.2.0", "abc")
-            self.assertTrue(all((plain_in / n).exists() for n in names), "without --consume the input stays")
-            eaten = demo_publish.assemble(eaten_in, root / "out-eaten", "0.2.0", "abc", consume=True)
-            self.assertEqual([n for n in names if (eaten_in / n).exists()], [], "with --consume no input is left")
-            self.assertEqual([(x["name"], x["sha256"], x["size"]) for x in plain], [(x["name"], x["sha256"], x["size"]) for x in eaten])
-            self.assertEqual(sorted(p.name for p in (root / "out-plain").iterdir()), sorted(p.name for p in (root / "out-eaten").iterdir()))
-            self.assertEqual(json.loads((root / "out-plain" / "companion.json").read_text())["files"],
-                             json.loads((root / "out-eaten" / "companion.json").read_text())["files"])
-
-    def test_the_same_binary_is_the_same_asset_every_time(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = pathlib.Path(d)
-            a = demo_publish.assemble(self.run_dir(root, ["AzWidgets-linux"]), root / "one", "0.2.0", "abc")
-            demo_publish.assemble(root / "demo-all", root / "two", "0.2.0", "abc")
-            sha256 = demo_publish.sha256_of(root / "one" / "AzWidgets-linux.tar.gz")
-            self.assertEqual(sha256, demo_publish.sha256_of(root / "two" / "AzWidgets-linux.tar.gz"))
-            self.assertEqual(a[0]["sha256"], sha256)
-
-    def test_companion_json_lists_the_phone_files_of_the_companion_and_not_its_desktop_builds(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = pathlib.Path(d)
-            names = ["AzCompanion-linux", "AzCompanion-macos", "AzCompanion-windows.exe", "AzCompanion-android-arm64.apk", "AzCompanion-ios-sim.app.zip"]
-            demo_publish.assemble(self.run_dir(root, names), root / "out", "0.2.0", "abc")
-            c = json.loads((root / "out" / "companion.json").read_text())
-            self.assertEqual([f["name"] for f in c["files"]], ["AzCompanion-android-arm64.apk", "AzCompanion-ios-sim.app.zip"])
-            listing = json.loads((root / "out" / "release-assets.json").read_text())
-            self.assertIn("AzCompanion-linux.tar.gz", [x["name"] for x in listing])      # the desktop builds are assets, not companion.json lines
-        with tempfile.TemporaryDirectory() as d:
-            root = pathlib.Path(d)
-            demo_publish.assemble(self.run_dir(root, ["AzCompanion-linux"]), root / "out", "0.2.0", "abc")
-            self.assertFalse((root / "out" / "companion.json").exists(), "a run with desktop builds of the companion only has no phone manifest")
-
-
-class RemoteWorkflowCacheTest(unittest.TestCase):
-    """.github/workflows/remote.yml: a build cache newer than the checkout must not make cargo run old code (run 48328708688: the
-    checkout was commit B, the log listed the test of commit A, cargo printed no Compiling line)."""
-
-    TOUCH = "Make the sources newer than the restored build"
-
-    @staticmethod
-    def steps():
-        """{step name: the text of the step} of the one job, in file order."""
-        text = (demo_apps.ROOT / ".github" / "workflows" / "remote.yml").read_text(encoding="utf-8")
-        body = text.split("\n    steps:\n", 1)[1]
-        out = {}
-        for chunk in re.split(r"(?m)^      - name: ", body)[1:]:
-            name, _, rest = chunk.partition("\n")
-            out[name.strip()] = rest
-        return out
-
-    def test_the_touch_step_is_after_the_restore_and_before_everything_that_builds(self):
-        names = list(self.steps())
-        touch = names.index(self.TOUCH)
-        self.assertGreater(touch, names.index("Rust build cache"))
-        # the generator of the bindings is a workspace crate of the same cache: it must not run stale either
-        self.assertLess(touch, names.index("Generate the bindings"))
-        self.assertLess(touch, names.index("Run the command"))
-
-    def test_the_touch_step_runs_with_bash_on_every_runner(self):
-        step = self.steps()[self.TOUCH]
-        self.assertIn("shell: bash", step)
-        self.assertNotIn("\n        if:", step, "the step is for every runner and every command")
-
-    def command(self):
-        step = self.steps()[self.TOUCH]
-        block = step.split("run: |\n", 1)[1]
-        lines = [ln[10:] for ln in block.splitlines() if ln.startswith("          ")]
-        return "\n".join(lines)
-
-    def test_it_touches_the_checkout_and_leaves_the_cache_and_git_alone(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            now = int(time.time())
-            files = {
-                "css/src/lib.rs": now - 120,            # the checkout, two minutes ago
-                "dll/src/a file with spaces.rs": now - 120,
-                "Cargo.lock": now - 120,
-                "target/debug/.fingerprint/x/dep-lib-x": now - 5,        # the cache: newer than the checkout, older than now
-                ".git/HEAD": now - 120,
-            }
-            for rel, mtime in files.items():
-                path = root / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("x")
-                os.utime(path, (mtime, mtime))
-            done = subprocess.run(["bash", "-c", self.command()], cwd=root, capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            stat = lambda rel: int((root / rel).stat().st_mtime)
-            cache = stat("target/debug/.fingerprint/x/dep-lib-x")
-            for rel in ("css/src/lib.rs", "dll/src/a file with spaces.rs", "Cargo.lock"):
-                self.assertGreater(stat(rel), cache, f"{rel} is older than the restored build: cargo would take its crate as fresh")
-            self.assertEqual(cache, now - 5, "the restored build keeps its time")
-            self.assertEqual(stat(".git/HEAD"), now - 120, "git's own files are not touched")
-
-    def test_the_command_of_a_run_needs_no_touch_prefix(self):
-        text = (demo_apps.ROOT / "scripts" / "remote.sh").read_text(encoding="utf-8")
-        self.assertIn("needs no `find ... -exec touch` prefix", text)
-
-
-class WorkflowPipeExitCodeTest(unittest.TestCase):
-    """A `| tee` in a workflow step hides the exit code of the command on its left unless the step runs with pipefail: GitHub's default
-    bash on Linux is `bash -e`, only an explicit `shell: bash` (or `set -o pipefail`) adds it. The coverage analysis step stayed green
-    when analyze_coverage.py failed."""
-
-    @staticmethod
-    def steps_with_tee():
-        """[(workflow file, line number, the text of the step up to the tee line)] for every `| tee` that is not a deliberate `|| true`."""
-        found = []
-        for path in sorted((demo_apps.ROOT / ".github" / "workflows").glob("*.yml")):
-            lines = path.read_text(encoding="utf-8").split("\n")
-            for number, line in enumerate(lines):
-                if not re.search(r"\|\s*tee\b", line) or line.lstrip().startswith("#") or "|| true" in line:
-                    continue
-                start = number
-                while start > 0 and not re.match(r"\s*- (name|uses|run):", lines[start]):
-                    start -= 1
-                found.append((path.name, number + 1, "\n".join(lines[start:number + 1])))
-        return found
-
-    def test_the_scan_finds_the_tee_steps_of_the_workflows(self):
-        found = self.steps_with_tee()
-        self.assertGreater(len(found), 50, "the scan sees the tee pipes of rust.yml")
-        self.assertIn("remote.yml", {name for name, _, _ in found})
-
-    def test_every_tee_step_runs_with_pipefail(self):
-        bad = [f"{name}:{number}" for name, number, block in self.steps_with_tee()
-               if "pipefail" not in block and not re.search(r"shell:\s*bash", block)]
-        self.assertEqual(bad, [], "a failing command on the left of `| tee` stays green here: add `set -o pipefail` to the step")
-
-    def test_the_coverage_analysis_step_sets_pipefail_before_the_pipe(self):
-        text = (demo_apps.ROOT / ".github" / "workflows" / "rust.yml").read_text(encoding="utf-8")
-        step = text.split("- name: Run coverage analysis\n", 1)[1].split("\n      - name:", 1)[0]
-        self.assertIn("set -o pipefail", step)
-        self.assertLess(step.index("set -o pipefail"), step.index("python3 scripts/analyze_coverage.py"))
-
-    def test_the_scan_catches_a_step_without_pipefail(self):
-        """The check itself: the old coverage step (no shell, no pipefail) is reported, the fixed one is not."""
-        old = "      - name: Run coverage analysis\n        run: python3 scripts/analyze_coverage.py coverage.txt | tee coverage_analysis.txt"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            (root / ".github" / "workflows").mkdir(parents=True)
-            (root / ".github" / "workflows" / "a.yml").write_text("steps:\n" + old + "\n", encoding="utf-8")
-            (root / ".github" / "workflows" / "b.yml").write_text(
-                "steps:\n      - name: x\n        run: |\n          set -o pipefail\n          python3 a.py | tee b.txt\n", encoding="utf-8")
-            with mock.patch.object(demo_apps, "ROOT", root):
-                found = {name: block for name, _, block in self.steps_with_tee()}
-        self.assertNotIn("pipefail", found["a.yml"])
-        self.assertIn("pipefail", found["b.yml"])
 
 
 if __name__ == "__main__":

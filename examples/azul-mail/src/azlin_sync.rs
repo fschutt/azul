@@ -465,7 +465,7 @@ fn year_month_of(entry: &IndexEntry) -> (i32, u32) {
 }
 
 /// `flags` with `flag` (`\Seen`) set or cleared.
-pub(crate) fn set_flag(flags: &mut Vec<String>, flag: &str, on: bool) {
+fn set_flag(flags: &mut Vec<String>, flag: &str, on: bool) {
     flags.retain(|f| !f.eq_ignore_ascii_case(flag));
     if on {
         flags.push(flag.to_string());
@@ -536,7 +536,7 @@ fn drive_reading(remote: &[RemoteFolder]) -> Option<u64> {
 /// fetched, or one an earlier pass moved) has nothing to move: its line is in the record. A stop
 /// anywhere leaves every line in the folder's index or in a record, every file where it was or in
 /// the holding folder.
-pub(crate) fn hold(
+fn hold(
     store: &MailStore,
     folder: &str,
     leaving: &[IndexEntry],
@@ -1754,12 +1754,10 @@ mod tests {
     /// through the drive's encryption.
     #[test]
     fn a_default_build_of_azmail_writes_mail_through_the_encryption() {
-        const {
-            assert!(
-                cfg!(feature = "encryption"),
-                "AzMail's default features take `encryption`"
-            );
-        }
+        assert!(
+            cfg!(feature = "encryption"),
+            "AzMail's default features take `encryption`"
+        );
     }
 
     /// 2026-09-30T08:42:00Z
@@ -2307,7 +2305,7 @@ mod tests {
 
     #[test]
     fn a_refused_key_is_a_sign_in_problem_and_no_answer_a_connection_one() {
-        let refused = DriveError::service(azul_storage::ServiceError {
+        let refused = DriveError::Service(azul_storage::ServiceError {
             status: 403,
             code: String::from("ExpiredToken"),
             ..azul_storage::ServiceError::default()
@@ -2333,7 +2331,7 @@ mod tests {
             until: Some(until),
             closed: false,
         };
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let why = sending_refused(Some(&ban), until - 10 * 3_600).expect("sending stops");
         let why = azul_appkit::l10n::t_text(&why);
         assert!(
@@ -2768,7 +2766,7 @@ mod tests {
             ),
             (0, 0, 0, 1)
         );
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
@@ -3017,7 +3015,7 @@ mod tests {
             1,
             "the restore is taken"
         );
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
@@ -3080,7 +3078,7 @@ mod tests {
             "{:?}",
             report.restore_unknown
         );
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "one sentence: {said:?}");
         assert!(
@@ -3124,7 +3122,7 @@ mod tests {
     fn x_delta_keys4_1_mail_waiting_for_its_drop_key_is_one_sentence_of_the_report_in_both_languages(
     ) {
         use crate::mail_drive::DropsWait;
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert!(
             drive_sentences(&SyncReport::default()).is_empty(),
             "nothing waits, nothing is said"
@@ -3156,14 +3154,14 @@ mod tests {
                 drops_waiting: Some(wait),
                 ..SyncReport::default()
             };
-            let _words = crate::l10n::in_english();
+            crate::l10n::in_english();
             let said = drive_sentences(&report);
             assert_eq!(said.len(), 1, "one sentence: {said:?}");
             assert!(
                 said[0].starts_with(en_start) && said[0].contains(english),
                 "{wait:?}: {said:?}"
             );
-            let _language = azul_appkit::l10n::set_locale("de-DE");
+            azul_appkit::l10n::set_locale("de-DE");
             let said = drive_sentences(&report);
             assert_eq!(said.len(), 1, "one sentence: {said:?}");
             assert!(
@@ -3172,7 +3170,7 @@ mod tests {
             );
         }
         // The newest computer is not told it lacks the key, and a damaged file is no wait.
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let unfinished = drive_sentences(&SyncReport {
             drops_waiting: Some(DropsWait::KeyChangeUnfinished),
             ..SyncReport::default()
@@ -3189,7 +3187,7 @@ mod tests {
             damaged[0].contains("damaged") && !damaged[0].contains("waits"),
             "{damaged:?}"
         );
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
     }
 
     /// The answer is the epoch this copy already took: the drive stands where it was left, so an
@@ -3364,7 +3362,7 @@ mod tests {
             (record[0].subject.as_str(), record[0].remote.as_str()),
             ("One", one.as_str())
         );
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         let display = &report
@@ -3682,7 +3680,7 @@ mod tests {
             held_keys(&f)
         );
         // The sentence, once, in both languages: the lines stay, why, and what happens next.
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
@@ -3692,9 +3690,9 @@ mod tests {
                 && said[0].ends_with("and it is kept on this computer for 90 days."),
             "{said:?}"
         );
-        let _language = azul_appkit::l10n::set_locale("de-DE");
+        azul_appkit::l10n::set_locale("de-DE");
         let said = drive_sentences(&report);
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
             said[0].contains("blieb in ihrem Ordner") && said[0].contains("90 Tage"),
@@ -4381,7 +4379,7 @@ mod tests {
         let report = run(&f);
         assert_eq!(report.removed(), 1);
         assert_eq!(report.fetched(), 0);
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("1 message of "), "{said:?}");
@@ -4395,7 +4393,6 @@ mod tests {
     /// new mail under a new UID when it went.
     #[test]
     fn x_delta_apps4_4_a_message_marked_deleted_elsewhere_stays_hidden_and_is_not_held() {
-        let _words = crate::l10n::in_english();
         let f = fixture();
         let one = deliver(&f, "Inbox", &mail(1, "One"), SEP_30);
         deliver(&f, "Inbox", &mail(2, "Two"), SEP_30 + 60);
@@ -4475,7 +4472,7 @@ mod tests {
             .find(|f| f.removed > 0)
             .unwrap()
             .display;
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
@@ -4484,9 +4481,9 @@ mod tests {
             )) && said[0].contains("for 90 days, in removed/inbox/."),
             "{said:?}"
         );
-        let _language = azul_appkit::l10n::set_locale("de-DE");
+        azul_appkit::l10n::set_locale("de-DE");
         let said = drive_sentences(&report);
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
             said[0].contains(&format!(
@@ -4525,7 +4522,7 @@ mod tests {
         let report = run_at(&f, SEP_30 + 100 * DAY);
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         let why = report.sweep_failed.clone().expect("the sweep failed");
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
@@ -4534,9 +4531,9 @@ mod tests {
                 && said[0].ends_with("it stays on this computer."),
             "{said:?}"
         );
-        let _language = azul_appkit::l10n::set_locale("de-DE");
+        azul_appkit::l10n::set_locale("de-DE");
         let said = drive_sentences(&report);
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert!(said[0].contains("ließen sich nicht aufräumen"), "{said:?}");
         assert!(!held_keys(&f).is_empty(), "nothing was deleted");
     }

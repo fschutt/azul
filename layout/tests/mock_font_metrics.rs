@@ -56,11 +56,18 @@ fn empty_cache() -> Solver3LayoutCache {
 }
 
 /// Lay out `html` and return the used size of the node at `node_index`.
-fn layout_and_measure(html: &str, node_index: usize) -> LogicalSize {
+fn layout_and_measure(html: &str, node_index: usize, with_registry: bool) -> LogicalSize {
     let styled_dom = Dom::from_xml_string(html);
 
     let fc_cache = build_font_cache();
     let mut font_manager = FontManager::new(fc_cache).expect("font manager");
+    if with_registry {
+        // The PRODUCTION configuration: a live registry means chain
+        // resolution takes `resolve_font_chains_fast`.
+        let registry = azul_layout::FcFontRegistry::new();
+        registry.spawn_scout_and_builders();
+        font_manager = font_manager.with_registry(registry);
+    }
 
     let mut layout_cache = empty_cache();
     let mut text_cache = TextLayoutCache::new();
@@ -130,8 +137,8 @@ const TEXT_NODE: usize = 3;
 /// exactly ascent+descent = 0.8+0.2 em = 20 px tall. No tolerance.
 #[test]
 fn mock_mono_five_chars_is_exactly_50px() {
-    let size = layout_and_measure(MOCK_HTML, TEXT_NODE);
-    println!("used_size = {size:?}");
+    let size = layout_and_measure(MOCK_HTML, TEXT_NODE, false);
+    println!("legacy-resolver used_size = {size:?}");
     assert!(
         (size.width - 50.0).abs() < 0.01,
         "'HELLO' in Azul Mock Mono @20px must be exactly 50px, got {}",
@@ -144,13 +151,27 @@ fn mock_mono_five_chars_is_exactly_50px() {
     );
 }
 
+/// Same, but with a live `FcFontRegistry` — the production path. Before the
+/// fix, `resolve_font_chains_fast` never saw in-memory fonts, so this
+/// silently rendered in a system fallback and the width was NOT 50px.
+#[test]
+fn mock_mono_exact_width_on_fast_resolver_path() {
+    let size = layout_and_measure(MOCK_HTML, TEXT_NODE, true);
+    println!("fast-resolver used_size = {size:?}");
+    assert!(
+        (size.width - 50.0).abs() < 0.01,
+        "fast resolver must find the in-memory family: expected 50px, got {}",
+        size.width
+    );
+}
+
 /// The wide mock advances 1 em: the same 5 characters are exactly 100 px.
 /// Two families, two different widths — proof the family actually selects
 /// the font instead of collapsing onto a shared fallback.
 #[test]
 fn mock_wide_five_chars_is_exactly_100px() {
     let html = MOCK_HTML.replace(r#"id="t""#, r#"id="w""#);
-    let size = layout_and_measure(&html, TEXT_NODE);
+    let size = layout_and_measure(&html, TEXT_NODE, true);
     println!("wide used_size = {size:?}");
     assert!(
         (size.width - 100.0).abs() < 0.01,
@@ -183,9 +204,9 @@ fn mock_mono_line_breaking_is_exact() {
 </html>
 "#;
     // 0 root, 1 body, 2 #one, 3 text, 4 #two, 5 text, 6 #wide, 7 text
-    let one = layout_and_measure(html, 2);
-    let two = layout_and_measure(html, 4);
-    let wide = layout_and_measure(html, 6);
+    let one = layout_and_measure(html, 2, true);
+    let two = layout_and_measure(html, 4, true);
+    let wide = layout_and_measure(html, 6, true);
     println!("one={one:?} two={two:?} wide={wide:?}");
     assert!(
         (one.height - 20.0).abs() < 0.01,

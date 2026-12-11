@@ -20,11 +20,12 @@ display_list_stats = []
 
 [dependencies]
 app_units = "0.7.3"
-azul-core = { version = "0.0.22", path = "../../core" }
+azul-core = { version = "0.0.21", path = "../../core" }
 bitflags = { version = "2", default-features = false, features = ["serde"] }
 byteorder = "1.2.1"
 euclid = { version = "0.22.6", default-features = false, features = ["serde"] }
 serde = { version = "1.0", default-features = false, features = ["rc", "derive", "alloc"] }
 serde_derive = "1.0"
+serde_bytes = "0.11"
 time = "0.3"
 crossbeam-channel = "0.5"

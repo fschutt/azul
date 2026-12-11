@@ -1,0 +1,108 @@
+{
+  "_source_hash": "d4e89b137ab5e19b",
+  "_source": "[op/repeat] drive the add_timer debug op against a mounted DOM, issue the op 50 times in a row and assert no counter grows without bound and the frame still settles",
+  "name": "add_timer_repeat_bounded_settles_text_label_d4e89b13",
+  "description": "Drive the add_timer debug op 50 times in a row against a mounted DOM, then assert no resource counter or timer registry grows without bound and the frame still settles once the timer is removed.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"label\">tick</div>"
+      ],
+      "css": [
+        "#label { font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_resources",
+      "as": "baseline"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 7,
+      "interval_ms": 100,
+      "node_id": 3,
+      "text": "tock",
+      "repeat": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_timer_ids"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#label",
+      "expected": "tock"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 20,
+      "max_dom_regens": 20
+    },
+    {
+      "op": "assert_resource_counts",
+      "vs": "baseline",
+      "parsed_fonts": "eq",
+      "font_chain_cache": "eq",
+      "font_hash_to_families": "eq",
+      "fonts": "eq"
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 7
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_timer_ids"
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "len": 0
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

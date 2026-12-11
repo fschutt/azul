@@ -43,7 +43,7 @@
     },
     {
       "op": "assert_response",
-      "path": "result.offset",
+      "path": "result.byte",
       "equals": 9
     },
     {
@@ -65,7 +65,7 @@
     },
     {
       "op": "assert_response",
-      "path": "result.offset",
+      "path": "result.byte",
       "equals": 9
     },
     {

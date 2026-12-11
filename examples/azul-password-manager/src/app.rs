@@ -3,11 +3,9 @@
 //! The settings are values of azul-appkit's settings file (`keys/settings.json`): the idle
 //! minutes before the vault locks, the seconds before a copied secret is cleared, and per vault
 //! how THIS device unlocks it without the password (`device_unlock.<vault-id>`: `biometric` - the
-//! device key is in the OS keyring behind the OS biometric prompt; `prompt` - in the keyring, read
+//! vault key is in the OS keyring behind the OS biometric prompt; `prompt` - in the keyring, read
 //! after azul's biometric prompt (a keychain that cannot bind an item to biometry); `keyring` - in
-//! the keyring, no prompt (no biometrics on this system)). What the keyring holds is a DEVICE KEY, not
-//! the vault's key: the vault file has a slot for this device that the key opens
-//! (`azpasswordcore::container`), and `device_slot.<vault-id>` says which slot is this device's.
+//! the keyring, no prompt (no biometrics on this system)).
 
 use std::path::PathBuf;
 
@@ -45,7 +43,7 @@ pub const SCREENS: [&str; 9] = [
 pub const SPEC: AppSpec = AppSpec {
     name: "AzPasswordManager",
     binary: "AzPasswordManager",
-    summary: "a password manager: one encrypted SQLite vault file, one-time codes, a generator",
+    summary: "a password manager: encrypted vault files, one-time codes, a generator",
     screens: &SCREENS,
     files_help: "a CSV or Bitwarden JSON export to import (after unlocking)",
 };
@@ -53,10 +51,9 @@ pub const SPEC: AppSpec = AppSpec {
 pub const ABOUT: AboutInfo = AboutInfo {
     name: "AzPasswordManager",
     version: env!("CARGO_PKG_VERSION"),
-    summary: "Your passwords, cards, notes, identities, SSH keys and one-time codes in one \
-              encrypted vault file that holds a SQLite database (Argon2id and XChaCha20-Poly1305), \
-              unlocked with a master password or, on this device, with biometrics. It makes no network \
-              request. Part of the Azlin apps, built with azul.",
+    summary: "Your passwords, cards, notes, identities, SSH keys and one-time codes in an \
+              encrypted vault file (Argon2id and XChaCha20-Poly1305), unlocked with a master \
+              password or, on this device, with biometrics. Part of the Azlin apps, built with azul.",
     license: "MIT",
     app_folder: store::APP_FOLDER,
 };
@@ -140,22 +137,6 @@ impl DeviceUnlock {
 #[must_use]
 pub fn device_unlock_key(vault_id: &str) -> String {
     format!("device_unlock.{vault_id}")
-}
-
-/// The settings key of the slot THIS device has in a vault file (the slot its device key opens), so
-/// that turning the device unlock off removes this device's slot and no other.
-#[must_use]
-pub fn device_slot_key(vault_id: &str) -> String {
-    format!("device_slot.{vault_id}")
-}
-
-/// A device unlock being turned on: the slot is in the file and the key goes to the keyring. Holds
-/// the device key until the keyring has it: never printed.
-pub struct PendingDevice {
-    pub vault_id: String,
-    pub slot_id: String,
-    pub secret: Zeroizing<String>,
-    pub mode: DeviceUnlock,
 }
 
 /// AzPasswordManager's own settings (the theme and the mode are the kit's).
@@ -340,8 +321,6 @@ pub struct KeysApp {
     /// The close guard asks "save the item?".
     pub asking_close: bool,
     pub keyring_waiting: Option<KeyringOp>,
-    /// The device unlock being turned on (`None` = none).
-    pub pending_device: Option<PendingDevice>,
     /// The vault (id, file key) waiting for azul's biometric prompt.
     pub biometric_for: Option<(String, String)>,
     pub timer_started: bool,
@@ -433,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_new_vault_needs_a_name_and_a_confirmed_password_of_eight_characters() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut form = CreateForm::default();
         assert!(!form.problem().is_empty());
         form.name = "Personal".to_string();
@@ -448,7 +427,7 @@ mod tests {
 
     #[test]
     fn choices_read_as_words() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         assert_eq!(minutes_label(0), "Never");
         assert_eq!(minutes_label(5), "5 minutes");
         assert_eq!(seconds_label(30), "30 seconds");

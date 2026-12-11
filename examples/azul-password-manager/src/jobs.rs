@@ -41,12 +41,8 @@ use azul_appkit::{
 };
 use azul_storage::LocalDrive;
 
-use azpasswordcore::file::FileState;
-
-use crate::app::{
-    device_slot_key, device_unlock_key, now, DeviceUnlock, KeyringOp, KeysApp, PendingDevice,
-    Screen,
-};
+use crate::app::{device_unlock_key, now, DeviceUnlock, KeyringOp, KeysApp, Screen};
+use crate::crypto::SecretKey;
 use crate::lock::AutoLock;
 use crate::sample::{sample_vault, SAMPLE_PASSWORD};
 use crate::session::{OpenVault, Reading, Session};
@@ -148,9 +144,7 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
             }
             s.vaults.push(VaultFile {
                 key: opened.key.clone(),
-                id: opened.vault.id.clone(),
-                name: opened.vault.name.clone(),
-                legacy: false,
+                envelope: opened.envelope.clone(),
             });
             s.vaults
                 .sort_by_cached_key(|v| azul_pim::search::fold(v.name()));
@@ -166,37 +160,12 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
                 opened.vault.id,
                 opened.vault.items.len()
             );
-            if let Some(listed) = s.vaults.iter_mut().find(|v| v.id == opened.vault.id) {
-                // An upgraded vault is the new file now.
-                listed.key = opened.key.clone();
-                listed.legacy = false;
-            }
-            let (upgraded, reenroll, merged_copies) =
-                (opened.upgraded, opened.reenroll, opened.merged_copies);
-            let id = opened.vault.id.clone();
             open_session(s, info, app, opened);
-            if upgraded {
-                println!("AZPASSWORDMANAGER_UPGRADED {id}");
-                s.notice = t("azpasswordmanager-vault-upgraded");
-            } else if merged_copies > 0 {
-                s.notice = t("azpasswordmanager-merged-copy");
-            }
-            // The earlier build kept the vault key itself in the keychain: it gets a device key now.
-            if reenroll {
-                if let Some(mode) = s.device_unlock(&id) {
-                    begin_device_unlock(s, info, app, mode);
-                }
-            }
         }
-        Done::Saved { key, state, merged } => {
+        Done::Saved { key, envelope } => {
             s.saving = false;
             println!("AZPASSWORDMANAGER_SAVED {key}");
-            replace_state(s, &key, state);
-            if let Some(vault) = merged {
-                adopt_merged(s, vault);
-                s.notice = t("azpasswordmanager-merged-copy");
-                println!("AZPASSWORDMANAGER_MERGED");
-            }
+            replace_envelope(s, &key, envelope);
             if s.save_again {
                 s.save_again = false;
                 if let Some(session) = s.session.as_mut() {
@@ -206,10 +175,10 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
             }
             after_save(s, info);
         }
-        Done::PasswordChanged { key, state } => {
+        Done::PasswordChanged { key, envelope } => {
             s.busy = None;
             s.saving = false;
-            replace_state(s, &key, state);
+            replace_envelope(s, &key, envelope);
             s.change = Default::default();
             s.change.message = t("azpasswordmanager-password-changed");
             println!("AZPASSWORDMANAGER_PASSWORD_CHANGED");
@@ -222,31 +191,6 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
                 save(s, info, app);
             }
             after_save(s, info);
-        }
-        Done::DeviceEnabled {
-            key,
-            state,
-            slot_id,
-            secret,
-        } => {
-            replace_state(s, &key, state);
-            finish_file_write(s, info, app);
-            let vault_id = s
-                .pending_device
-                .as_ref()
-                .map(|p| p.vault_id.clone())
-                .or_else(|| s.session.as_ref().map(|x| x.open.vault.id.clone()))
-                .unwrap_or_default();
-            kit::set_value(&s.kit, info, &device_slot_key(&vault_id), &slot_id);
-            if let Some(p) = s.pending_device.as_mut() {
-                p.slot_id = slot_id;
-                p.secret = secret;
-            }
-            store_pending_device(s, info);
-        }
-        Done::DeviceDisabled { key, state } => {
-            replace_state(s, &key, state);
-            finish_file_write(s, info, app);
         }
         Done::Put { key } => {
             let path = azul_appkit::data::local_path(&s.data_root, &key);
@@ -274,10 +218,6 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
                     kit::set_value(&s.kit, info, &device_unlock_key(&id), "");
                 }
                 s.unlock.message = t("azpasswordmanager-key-stale");
-            } else if f.what == "device" {
-                s.pending_device = None;
-                s.notice = t_args("azpasswordmanager-device-unlock-not-on", &why);
-                finish_file_write(s, info, app);
             } else if f.what == "save" || f.what == "change the password" {
                 s.saving = false;
                 s.notice = t_args("azpasswordmanager-not-saved", &why);
@@ -305,42 +245,14 @@ pub fn setting(s: &KeysApp, key: &str) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
 
-/// A write of the vault file that is not a save (a device slot) is over: the save that waited for it
-/// runs now. Only one write of the file is on the way at a time, so none overwrites another.
-fn finish_file_write(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny) {
-    s.saving = false;
-    if s.save_again {
-        s.save_again = false;
-        if let Some(session) = s.session.as_mut() {
-            session.dirty = true;
-        }
-        save(s, info, app);
+/// The vault file's header after a save or a new master password.
+fn replace_envelope(s: &mut KeysApp, key: &str, envelope: crate::crypto::Envelope) {
+    if let Some(v) = s.vaults.iter_mut().find(|v| v.key == key) {
+        v.envelope = envelope.clone();
     }
-    after_save(s, info);
-}
-
-/// What this device knows of the vault file after a save, a new master password or a device change.
-fn replace_state(s: &mut KeysApp, key: &str, state: FileState) {
     if let Some(session) = s.session.as_mut().filter(|session| session.open.key == key) {
-        session.open.file = state;
+        session.open.envelope = envelope;
     }
-}
-
-/// The vault a save merged with a file that changed on disk replaces the window's vault. An edit
-/// made while the save ran is kept: the two are merged once more, the newer edit of an item wins.
-fn adopt_merged(s: &mut KeysApp, merged: crate::vault::Vault) {
-    let Some(session) = s.session.as_mut() else {
-        return;
-    };
-    let kept = if session.dirty || s.save_again {
-        let local = std::mem::take(&mut session.open.vault);
-        crate::session::merge_after_save(local, &session.sent, merged, now())
-    } else {
-        session.open.vault.wipe();
-        merged
-    };
-    session.open.vault = kept;
-    session.keep_selection_in_view();
 }
 
 /// The vault is open: the session, the vault screen, the idle lock; the `--screen` and the
@@ -349,7 +261,8 @@ fn open_session(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, opened: 
     let id = opened.vault.id.clone();
     let mut session = Session::new(OpenVault {
         key: opened.key,
-        file: opened.file,
+        envelope: opened.envelope,
+        vault_key: opened.vault_key,
         vault: opened.vault,
     });
     zeroize::Zeroize::zeroize(&mut *s.unlock.password);
@@ -359,10 +272,10 @@ fn open_session(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, opened: 
     kit::set_value(&s.kit, info, "last_vault", &id);
     match std::mem::take(&mut s.start_screen).as_str() {
         "edit" => {
-            session.reading = Reading::Edit(Box::new(crate::session::Form::new_item(
+            session.reading = Reading::Edit(crate::session::Form::new_item(
                 crate::vault::Kind::Login,
                 now(),
-            )))
+            ))
         }
         "generator" => session.reading = Reading::Generator,
         "audit" => session.reading = Reading::Audit(crate::audit::Filter::All),
@@ -390,12 +303,13 @@ pub fn save(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny) {
         return;
     }
     session.dirty = false;
-    session.sent = session.open.vault.items.iter().map(|i| i.id.clone()).collect();
     s.saving = true;
     let work = Work::Save {
         key: session.open.key.clone(),
-        state: session.open.file.clone(),
-        vault: session.open.vault.clone(),
+        envelope: session.open.envelope.clone(),
+        vault_key: session.open.vault_key.clone(),
+        name: session.open.vault.name.clone(),
+        json: session.open.vault.to_json(),
     };
     spawn(info, app, &s.data_root, work);
 }
@@ -601,10 +515,9 @@ enum KeyringCall {
     Delete(String),
 }
 
-/// Lets this device unlock the open vault without its password: a slot for this device goes into
-/// the vault file and its device key into the OS keyring, behind the OS biometric prompt where
-/// there is one. The data key never leaves the file.
-pub fn enable_device_unlock(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny) {
+/// Lets this device unlock the open vault without its password: its vault key goes to the OS
+/// keyring, behind the OS biometric prompt where there is one.
+pub fn enable_device_unlock(s: &mut KeysApp, info: &mut CallbackInfo) {
     let mode = if device_check().is_some() {
         // The OS (or the secure hardware) releases the key only after the user's check.
         DeviceUnlock::Biometric
@@ -616,42 +529,10 @@ pub fn enable_device_unlock(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefA
     } else {
         DeviceUnlock::Keyring
     };
-    begin_device_unlock(s, info, app, mode);
+    store_device_key(s, info, mode);
 }
 
-/// The first step of a device unlock: the slot goes into the file (on the vault thread); its
-/// answer, [`Done::DeviceEnabled`], hands the device key to the keyring.
-fn begin_device_unlock(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, mode: DeviceUnlock) {
-    // One write of the vault file at a time: a save that is on the way finishes first.
-    if s.saving {
-        s.notice = t("azpasswordmanager-keyring-busy");
-        return;
-    }
-    let Some(session) = s.session.as_ref() else {
-        return;
-    };
-    let vault_id = session.open.vault.id.clone();
-    let work = Work::EnableDevice {
-        key: session.open.key.clone(),
-        state: session.open.file.clone(),
-        label: device_label(),
-    };
-    s.pending_device = Some(PendingDevice {
-        vault_id,
-        slot_id: String::new(),
-        secret: Zeroizing::new(String::new()),
-        mode,
-    });
-    s.saving = true;
-    spawn(info, app, &s.data_root, work);
-}
-
-/// What the slot of this device is called in the file: the system's name, nothing personal.
-fn device_label() -> String {
-    std::env::consts::OS.to_string()
-}
-
-/// The protection the device key goes under on this device, when the platform can hold it behind
+/// The protection the vault key goes under on this device, when the platform can hold it behind
 /// the user's check (`Keyring::support`): the biometric where there is one, else the biometric
 /// or passcode (Windows Hello takes either); `None` where it cannot.
 fn device_check() -> Option<KeyringProtection> {
@@ -665,25 +546,19 @@ fn device_check() -> Option<KeyringProtection> {
         })
 }
 
-/// The second step: the device key (held in `pending_device`) goes into the keyring.
-fn store_pending_device(s: &mut KeysApp, info: &mut CallbackInfo) {
-    let Some(pending) = s.pending_device.as_ref() else {
+fn store_device_key(s: &mut KeysApp, info: &mut CallbackInfo, mode: DeviceUnlock) {
+    let Some(session) = s.session.as_ref() else {
         return;
     };
-    let (vault_id, mode, secret) = (
-        pending.vault_id.clone(),
-        pending.mode,
-        pending.secret.clone(),
-    );
+    let vault_id = session.open.vault.id.clone();
+    let secret = session.open.vault_key.to_base64();
     let protection = if mode == DeviceUnlock::Biometric {
         device_check().unwrap_or(KeyringProtection::UserPresence)
     } else {
         KeyringProtection::DeviceUnlocked
     };
     let call = KeyringCall::Store(store::keyring_name(&vault_id), secret, protection);
-    if !keyring(s, info, KeyringOp::Store { vault_id, mode }, call) {
-        s.pending_device = None;
-    }
+    keyring(s, info, KeyringOp::Store { vault_id, mode }, call);
 }
 
 /// This device stops unlocking the open vault: its key leaves the keyring.
@@ -768,7 +643,6 @@ pub extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackInfo) ->
     match op {
         KeyringOp::Store { vault_id, mode } => match &result {
             KeyringResult::Stored => {
-                s.pending_device = None;
                 kit::set_value(
                     &s.kit,
                     &mut info,
@@ -786,45 +660,30 @@ pub extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackInfo) ->
             KeyringResult::Error | KeyringResult::Unavailable | KeyringResult::NotEnrolled
                 if mode == DeviceUnlock::Biometric =>
             {
-                if let Some(p) = s.pending_device.as_mut() {
-                    p.mode = DeviceUnlock::Prompt;
-                }
-                store_pending_device(s, &mut info);
+                store_device_key(s, &mut info, DeviceUnlock::Prompt);
             }
             other => {
                 s.notice = t_args(
                     "azpasswordmanager-device-unlock-not-on",
                     &[("why", Arg::from(keyring_problem(other)))],
                 );
-                // The key is not in the keyring: the slot that was made for it leaves the file.
-                if let (Some(p), Some(session)) = (s.pending_device.take(), s.session.as_ref()) {
-                    if !p.slot_id.is_empty() && !s.saving {
-                        let work = Work::DisableDevice {
-                            key: session.open.key.clone(),
-                            state: session.open.file.clone(),
-                            slot_id: p.slot_id,
-                        };
-                        s.saving = true;
-                        spawn(&mut info, &app, &s.data_root, work);
-                    }
-                }
             }
         },
         KeyringOp::Get { vault_id, key } => {
             s.busy = None;
             match &result {
-                KeyringResult::Retrieved(secret) => {
-                    s.busy = Some(t("azpasswordmanager-unlocking"));
-                    // A device key, or the vault key the earlier build kept: the vault thread
-                    // tells them apart.
-                    let secret = Zeroizing::new(secret.as_str().to_string());
-                    spawn(
-                        &mut info,
-                        &app,
-                        &s.data_root,
-                        Work::UnlockWithDevice { key, secret },
-                    );
-                }
+                KeyringResult::Retrieved(secret) => match SecretKey::from_base64(secret.as_str()) {
+                    Some(vault_key) => {
+                        s.busy = Some(t("azpasswordmanager-unlocking"));
+                        spawn(
+                            &mut info,
+                            &app,
+                            &s.data_root,
+                            Work::UnlockWithKey { key, vault_key },
+                        );
+                    }
+                    None => s.unlock.message = t("azpasswordmanager-keyring-not-a-key"),
+                },
                 // Gone, or invalidated (the enrolled biometrics changed since it was stored): this
                 // device unlocks no more; the password does, and the user can turn it on again.
                 KeyringResult::NotFound | KeyringResult::Invalidated => {
@@ -841,22 +700,6 @@ pub extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackInfo) ->
         }
         KeyringOp::Delete { vault_id } => {
             kit::set_value(&s.kit, &mut info, &device_unlock_key(&vault_id), "");
-            // This device's slot leaves the file as well (the setting remembers which it is).
-            // A save on the way leaves the slot where it is: a slot nobody holds a key for opens
-            // nothing, and the next switch off removes it.
-            if let (Some(slot_id), Some(session)) = (
-                setting(s, &device_slot_key(&vault_id)).filter(|_| !s.saving),
-                s.session.as_ref(),
-            ) {
-                let work = Work::DisableDevice {
-                    key: session.open.key.clone(),
-                    state: session.open.file.clone(),
-                    slot_id,
-                };
-                s.saving = true;
-                spawn(&mut info, &app, &s.data_root, work);
-                kit::set_value(&s.kit, &mut info, &device_slot_key(&vault_id), "");
-            }
             s.notice = t("azpasswordmanager-device-unlock-off");
             println!("AZPASSWORDMANAGER_DEVICE_UNLOCK {vault_id} off");
         }

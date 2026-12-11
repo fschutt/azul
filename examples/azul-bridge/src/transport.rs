@@ -21,7 +21,7 @@ use std::{
 use azul_storage::{transport::DNS_FAILED, HttpCall, HttpReply, Method, Transport};
 use ureq::unversioned::{
     resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
-    transport::NextTimeout,
+    transport::{DefaultConnector, NextTimeout},
 };
 
 /// A request (and its answer's body) may take this long.
@@ -32,9 +32,6 @@ pub const MAX_BODY: u64 = 5 * 1024 * 1024 * 1024;
 pub const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
 /// The most fallback addresses of one host (what ureq's resolver answers at most).
 const MAX_ADDRESSES: usize = 16;
-/// How many hosts a transport remembers the key exchange group of: the nodes and the token servers
-/// of one drive are a handful.
-pub const TLS_MEMORY_HOSTS: usize = 64;
 
 /// Host (lowercase, no brackets) -> its fallback addresses, each with the port it names.
 type Fallback = Arc<Mutex<BTreeMap<String, Vec<(IpAddr, Option<u16>)>>>>;
@@ -185,7 +182,7 @@ impl UreqTransport {
     pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqTransport {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
+            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
             .root_certs(roots)
             .build();
         let config = ureq::Agent::config_builder()
@@ -196,12 +193,9 @@ impl UreqTransport {
             .timeout_resolve(Some(DNS_LOOKUP_TIMEOUT))
             .build();
         let fallback = Fallback::default();
-        // The connector keeps one TLS configuration and the group each host took, so a host
-        // without the first hybrid group costs its retry once (every request sets timeouts, and
-        // ureq builds a configuration for each such request).
         let agent = ureq::Agent::with_parts(
             config,
-            rustls_rustcrypto::ureq_connector::connector(TLS_MEMORY_HOSTS),
+            DefaultConnector::default(),
             FallbackResolver {
                 inner: DefaultResolver::default(),
                 fallback: fallback.clone(),
@@ -521,40 +515,5 @@ mod tests {
         assert!(seen.recv().expect("seen").is_err(), "b is distrusted");
         let only_b = UreqTransport::trusting(&[b.cert_pem.clone()]).expect("b");
         assert_eq!(only_b.send(&call).expect("trusted").status, 200);
-    }
-
-    /// Every request of the bridge sets its own timeouts, which makes ureq build a TLS
-    /// configuration for it. A host that knows `X25519MLKEM768` only is sent a `HelloRetryRequest`
-    /// by the first request; the next ones start with the group the host took.
-    #[test]
-    fn a_second_request_starts_with_the_group_the_first_one_ended_with() {
-        use azul_core::tls_testing::{serve_tls_group_only, TestCa};
-        const X25519_MLKEM768: u16 = 0x11EC;
-        let ca = TestCa::new("azul test root memory");
-        let (port, _seen, group, retried) =
-            serve_tls_group_only(ca.server_for_loopback(), X25519_MLKEM768);
-        let call = HttpCall {
-            method: Method::Get,
-            url: format!("https://127.0.0.1:{port}/bucket"),
-            headers: Vec::new(),
-            body: Vec::new(),
-            content_type: String::new(),
-            limits: azul_storage::CallLimits::json(),
-        };
-        let transport = UreqTransport::trusting(&[ca.cert_pem.clone()]).expect("the root");
-        for round in 0..3 {
-            assert_eq!(transport.send(&call).expect("the host answers").status, 200);
-            assert_eq!(group.recv().expect("group"), X25519_MLKEM768, "round {round}");
-            assert_eq!(retried.recv().expect("retry"), round == 0, "round {round}");
-        }
-        // A copy of the transport shares the agent, so the memory.
-        assert_eq!(transport.clone().send(&call).expect("answers").status, 200);
-        assert_eq!(group.recv().expect("group"), X25519_MLKEM768);
-        assert!(!retried.recv().expect("retry"), "the copy remembers too");
-        // Another transport has an agent of its own: it knows nothing of the host.
-        let other = UreqTransport::trusting(&[ca.cert_pem.clone()]).expect("the root");
-        assert_eq!(other.send(&call).expect("answers").status, 200);
-        assert_eq!(group.recv().expect("group"), X25519_MLKEM768);
-        assert!(retried.recv().expect("retry"), "a new transport starts without the memory");
     }
 }

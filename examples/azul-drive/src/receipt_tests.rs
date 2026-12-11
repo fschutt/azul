@@ -61,7 +61,7 @@ fn value<'a>(rows: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
 /// language. Before this the `receipt` field was read nowhere.
 #[test]
 fn ent27_b06_the_receipt_lists_what_the_token_server_booked() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let rows = lines(&record(), "Photos");
     assert_eq!(value(&rows, "azdrive-receipt-checkout"), Some("ck_1"));
     assert_eq!(value(&rows, "azdrive-receipt-drive"), Some("Photos (d_1)"));
@@ -103,7 +103,7 @@ fn ent27_b06_the_receipt_lists_what_the_token_server_booked() {
     );
     assert!(!texts.iter().any(|t| t.contains("no sale")), "{texts:?}");
 
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     let rows = lines(&record(), "Photos");
     assert_eq!(value(&rows, "azdrive-receipt-amount"), Some("9,90 EUR"));
     assert_eq!(
@@ -113,13 +113,13 @@ fn ent27_b06_the_receipt_lists_what_the_token_server_booked() {
     let texts = texts_of(&receipt_dom(&record(), "Photos"));
     assert!(texts.iter().any(|t| t == "Zahlungsbeleg"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "Bestellung:"), "{texts:?}");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// A sale paid in another currency also says the euro amount and the rate it was booked at.
 #[test]
 fn ent27_b06_a_sale_in_another_currency_says_its_euro_amount_and_rate() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut zloty = record();
     zloty.receipt = Some(
         serde_json::from_str(
@@ -152,7 +152,7 @@ fn ent27_b06_a_sale_in_another_currency_says_its_euro_amount_and_rate() {
 /// states no amount, no VAT and no country of its own making.
 #[test]
 fn ent27_b06_a_record_without_a_booked_sale_states_no_amount() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut bare = record();
     bare.receipt = None;
     let rows = lines(&bare, "Photos");
@@ -278,7 +278,7 @@ fn x_delta_azdrive_money_17_a_computer_that_paid_nothing_shows_an_empty_list_and
 /// has no place for the list, and the file is cut off.
 #[test]
 fn x_delta_azdrive_money_17_a_list_that_cannot_be_read_is_said_never_shown_as_nothing_paid() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let (records, error) = shown(Err(CloudError::failed("no place to keep it")));
     assert!(records.is_empty());
     assert_eq!(error.keys(), vec!["azdrive-receipts-unreadable"]);
@@ -305,7 +305,7 @@ fn x_delta_azdrive_money_17_a_list_that_cannot_be_read_is_said_never_shown_as_no
 /// tier, the months and the amount the token server booked.
 #[test]
 fn x_delta_azdrive_money_17_a_row_names_its_drive_by_name_while_listed_and_by_id_once_gone() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let listed = row_text(&record(), "Photos");
     assert!(
         listed.starts_with("2026-11-05: Photos, 100GB, "),
@@ -317,19 +317,19 @@ fn x_delta_azdrive_money_17_a_row_names_its_drive_by_name_while_listed_and_by_id
     let gone = row_text(&record(), "d_1");
     assert!(gone.starts_with("2026-11-05: d_1, 100GB, "), "{gone}");
 
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     let german = row_text(&record(), "Fotos");
     assert!(german.starts_with("2026-11-05: Fotos, 100GB, "), "{german}");
     assert!(german.contains("12 Monate"), "{german}");
     assert!(german.ends_with("9,90 EUR"), "{german}");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// The page of a receipt for a drive that is gone names the drive by its id once, not as
 /// `d_1 (d_1)`; a drive that is still listed is its name and its id.
 #[test]
 fn x_delta_azdrive_money_17_the_page_of_a_removed_drive_shows_its_id_once() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(
         value(&lines(&record(), ""), "azdrive-receipt-drive"),
         Some("d_1")

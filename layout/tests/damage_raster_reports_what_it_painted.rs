@@ -65,7 +65,7 @@ fn paint(requested: &[LogicalRect]) -> (usize, usize, Vec<LogicalRect>) {
             .unwrap();
 
     const MARK: [u8; 4] = [1, 2, 3, 4];
-    for px in pixmap.data_mut().as_chunks_mut::<4>().0 {
+    for px in pixmap.data_mut().chunks_exact_mut(4) {
         px.copy_from_slice(&MARK);
     }
 
@@ -85,8 +85,8 @@ fn paint(requested: &[LogicalRect]) -> (usize, usize, Vec<LogicalRect>) {
     let w = pixmap.width();
     let mut written_outside_reported = 0usize;
     let mut written_outside_requested = 0usize;
-    for (i, px) in pixmap.data().as_chunks::<4>().0.iter().enumerate() {
-        if *px == MARK {
+    for (i, px) in pixmap.data().chunks_exact(4).enumerate() {
+        if px == MARK {
             continue;
         }
         let (x, y) = (i as u32 % w, i as u32 / w);
@@ -162,7 +162,7 @@ fn a_shape_across_two_damage_rects_is_painted_as_in_one_pass() {
         cpurender::render_with_font_manager(&dl, &rr, &lw.font_manager, opts, &mut glyph_cache)
             .unwrap();
     let mut parts = full.clone_pixmap();
-    for px in parts.data_mut().as_chunks_mut::<4>().0 {
+    for px in parts.data_mut().chunks_exact_mut(4) {
         px.copy_from_slice(&[1, 2, 3, 4]);
     }
     let state = cpurender::CpuRenderState::new(Default::default());
@@ -180,8 +180,8 @@ fn a_shape_across_two_damage_rects_is_painted_as_in_one_pass() {
     let w = full.width();
     let differ: Vec<(u32, u32)> = full
         .data()
-        .as_chunks::<4>().0.iter()
-        .zip(parts.data().as_chunks::<4>().0.iter())
+        .chunks_exact(4)
+        .zip(parts.data().chunks_exact(4))
         .enumerate()
         .filter(|(_, (a, b))| a[..3] != b[..3])
         .map(|(i, _)| (i as u32 % w, i as u32 / w))

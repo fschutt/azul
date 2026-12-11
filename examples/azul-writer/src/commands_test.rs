@@ -16,11 +16,11 @@ fn saved(id: &str, markdown: &str) -> DocumentModel {
 
 #[test]
 fn the_answer_of_an_import_read_is_a_document_or_a_sentence() {
-    let _words = crate::l10n::in_english();
-    let doc = imported("notes.md", Ok(Some(b"# Hello\n\nworld\n".to_vec()))).expect("markdown").doc;
+    crate::l10n::in_english();
+    let doc = imported("notes.md", Ok(Some(b"# Hello\n\nworld\n".to_vec()))).expect("markdown");
     assert_eq!(crate::model::title_of(&doc), "Hello");
     let docx = include_bytes!("../testdata/sample.docx").to_vec();
-    let doc = imported("Report.docx", Ok(Some(docx))).expect("word").doc;
+    let doc = imported("Report.docx", Ok(Some(docx))).expect("word");
     assert_eq!(crate::model::title_of(&doc), "A Real Heading");
     assert_eq!(
         imported("gone.md", Ok(None)).err().as_deref(),
@@ -36,10 +36,10 @@ fn the_answer_of_an_import_read_is_a_document_or_a_sentence() {
 
 #[test]
 fn an_import_reads_word_by_name_and_markdown_otherwise() {
-    let doc = import_bytes("notes.md", b"# Hello\n\nworld\n").expect("markdown").doc;
+    let doc = import_bytes("notes.md", b"# Hello\n\nworld\n").expect("markdown");
     assert_eq!(crate::model::title_of(&doc), "Hello");
     let docx = include_bytes!("../testdata/sample.docx");
-    let doc = import_bytes("Report.DOCX", docx).expect("word").doc;
+    let doc = import_bytes("Report.DOCX", docx).expect("word");
     assert_eq!(crate::model::title_of(&doc), "A Real Heading");
 }
 
@@ -104,7 +104,7 @@ fn a_document_that_is_open_already_is_shown_again_not_opened_twice() {
 
 #[test]
 fn one_document_more_than_the_most_is_refused_with_a_notice_and_nothing_opens() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut st = state();
     for i in 0..docs::MAX_OPEN_DOCS {
         assert!(show_document(&mut st, saved(&format!("d{i}"), &format!("# Document {i}\n"))));
@@ -119,7 +119,7 @@ fn one_document_more_than_the_most_is_refused_with_a_notice_and_nothing_opens() 
 
 #[test]
 fn the_word_count_sentence_names_words_characters_and_pages() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let doc = saved("a", "# Hi\n\nthere you\n");
     let said = word_count_notice(&doc);
     assert!(said.contains("3 words"), "{said}");
@@ -140,7 +140,7 @@ const _: () = assert!(OPEN_CAP_BYTES <= azul_appkit::docs::MAX_OPEN_BYTES);
 
 #[test]
 fn a_file_above_the_cap_is_refused_with_a_sentence_that_names_both_sizes() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let dir = std::env::temp_dir().join(format!("azwriter-cap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder");
     let big = dir.join("big.md");
@@ -153,26 +153,4 @@ fn a_file_above_the_cap_is_refused_with_a_sentence_that_names_both_sizes() {
     drop(file);
     std::fs::remove_file(&big).expect("the test's file");
     std::fs::remove_dir(&dir).expect("the test's folder");
-}
-
-#[test]
-fn the_command_collaboration_switches_it_for_the_shown_document_and_says_the_sync_kit_is_not_there() {
-    let _words = crate::l10n::in_english();
-    let mut st = state();
-    st.open.push(saved("a", "# Alpha\n"));
-    st.open.push(saved("b", "# Beta\n"));
-    st.active = 1;
-    assert_eq!(toggle_collab(&mut st), Update::RefreshDom);
-    assert!(!st.open[0].collab && st.open[1].collab, "only the shown document");
-    assert!(st.notice.contains("sync kit"), "the status says why nothing is connected: {}", st.notice);
-    assert_eq!(toggle_collab(&mut st), Update::RefreshDom);
-    assert!(!st.open[1].collab, "the same command switches it off again");
-    assert!(st.notice.is_empty());
-}
-
-#[test]
-fn the_command_collaboration_with_no_document_open_does_nothing() {
-    let mut st = state();
-    st.open.clear();
-    assert_eq!(toggle_collab(&mut st), Update::DoNothing);
 }

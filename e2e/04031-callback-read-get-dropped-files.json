@@ -44,16 +44,16 @@
       "op": "get_dropped_files"
     },
     {
-      "op": "assert_response",
-      "path": "method",
-      "equals": "get_dropped_files"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "method",
+      "equals": "get_dropped_files"
     },
     {
       "op": "assert_damage",

@@ -1,0 +1,145 @@
+{
+  "_source_hash": "54e8e678c207dde3",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then click into a text node to give it focus and select the whole paragraph with ctrl+a, then copy the selection to the clipboard, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "tab_switch_select_all_copy_stays_incremental_tabbed_paragraph_54e8e678",
+  "description": "Switch a tab so a whole subtree is replaced, click into a paragraph, select all with ctrl+a, copy with ctrl+c, and assert every repaint along the way was an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div class=\"tab\" id=\"tab-a\"></div>",
+        "  <div class=\"tab\" id=\"tab-b\"></div>",
+        "</div>",
+        "<div id=\"panelA\" class=\"shown\"><div class=\"boxa\" id=\"boxa\"></div></div>",
+        "<div id=\"panelB\" class=\"hidden\"><div class=\"boxb\" id=\"boxb\"><p id=\"para\">Alpha beta gamma delta epsilon zeta eta theta</p></div></div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#tabs { display: flex; flex-direction: row; height: 20px; }",
+        "  .tab { width: 40px; height: 20px; background: gray; }",
+        ".hidden { display: none; }",
+        ".shown { display: block; }",
+        ".boxa { width: 200px; height: 100px; background: red; }",
+        ".boxb { width: 200px; height: 100px; background: blue; }",
+        "#para { font-family: \"Azul Mock Mono\"; font-size: 14px; color: white; width: 180px; margin: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelA",
+      "classes": [
+        "hidden"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "shown"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after_tab"
+    },
+    {
+      "op": "click",
+      "selector": "#para"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "key_down",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "a",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "after_tab",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

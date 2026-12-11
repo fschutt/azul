@@ -15,7 +15,7 @@ use crate::{
 const REV: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn panel() -> Panel {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let mut p = Panel::new("/work/azul");
     let _start = p.wb.index_loaded(None, false, "Board 1", 1_000);
     p.wb.set_repo(Some(RepoFacts { rev: Some(REV.to_string()), branch: Some("main".to_string()), ..RepoFacts::default() }));
@@ -113,7 +113,6 @@ fn snapshot(p: &mut Panel, why: &str) {
 
 #[test]
 fn the_header_has_a_button_for_a_snapshot_and_one_for_the_history_with_how_many_there_are() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     let header = crate::whiteboard_boards_ui::header_dom(&p, &host());
     assert!(with_id(&header, "__azreview_whiteboard-snapshot").is_some());
@@ -127,7 +126,6 @@ fn the_header_has_a_button_for_a_snapshot_and_one_for_the_history_with_how_many_
 
 #[test]
 fn a_snapshot_is_asked_for_in_a_sheet_and_taken_with_its_reason_and_tags_and_then_kept() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     add(&mut p, 0.0);
     assert_eq!(p.history_action(HistoryAction::OpenSheet), HistoryOutcome::Refresh);
@@ -148,7 +146,6 @@ fn a_snapshot_is_asked_for_in_a_sheet_and_taken_with_its_reason_and_tags_and_the
 
 #[test]
 fn the_sheet_says_what_the_code_is_at_and_what_changed_since_the_last_snapshot() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     add(&mut p, 0.0);
     p.history_action(HistoryAction::OpenSheet);
@@ -180,7 +177,6 @@ fn the_sheet_says_what_the_code_is_at_and_what_changed_since_the_last_snapshot()
 
 #[test]
 fn a_snapshot_that_cannot_be_taken_is_told_and_the_sheet_stays_with_what_was_typed() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     // A picture still being drawn.
     let source = Source { rev: String::new(), sha256: String::new(), file: "a.rs".to_string(), page: 0, first_line: 1, last_line: 2, shape: Vec::new(), file_hash: 1, range_hash: 2, lines: Vec::new() };
@@ -197,7 +193,6 @@ fn a_snapshot_that_cannot_be_taken_is_told_and_the_sheet_stays_with_what_was_typ
 
 #[test]
 fn the_list_has_a_row_for_each_snapshot_newest_first_with_its_reason_or_the_lack_of_one() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     add(&mut p, 0.0);
     snapshot(&mut p, "First reason.\nMore of it.");
@@ -224,7 +219,6 @@ fn the_list_has_a_row_for_each_snapshot_newest_first_with_its_reason_or_the_lack
 
 #[test]
 fn a_snapshot_that_does_not_check_says_so_in_the_list_and_in_the_banner() {
-    let _words = crate::l10n::in_english();
     use crate::{
         whiteboard_azboard::{seal, Meta},
         whiteboard_history::{Code, History, Snapshot, Summary},
@@ -263,7 +257,6 @@ fn a_snapshot_that_does_not_check_says_so_in_the_list_and_in_the_banner() {
 
 #[test]
 fn a_snapshot_is_looked_at_with_its_reason_in_a_banner_and_the_board_is_left_as_it_is() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     add(&mut p, 0.0);
     snapshot(&mut p, "Why the first box is there.");
@@ -292,7 +285,6 @@ fn a_snapshot_is_looked_at_with_its_reason_in_a_banner_and_the_board_is_left_as_
 
 #[test]
 fn what_a_snapshot_took_off_is_a_ghost_on_the_board_while_it_is_set_against_its_parent() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     let a = add(&mut p, 0.0);
     let b = add(&mut p, 300.0);
@@ -309,7 +301,6 @@ fn what_a_snapshot_took_off_is_a_ghost_on_the_board_while_it_is_set_against_its_
 
 #[test]
 fn restore_asks_why_with_the_reason_ready_and_makes_the_old_state_a_new_snapshot() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     add(&mut p, 0.0);
     snapshot(&mut p, "just one");
@@ -330,7 +321,6 @@ fn restore_asks_why_with_the_reason_ready_and_makes_the_old_state_a_new_snapshot
 
 #[test]
 fn what_the_dictation_heard_is_added_to_the_reason_while_the_sheet_is_open() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     assert!(!p.dictated("nobody asked"), "no sheet, nothing to add to");
     p.history_action(HistoryAction::OpenSheet);
@@ -341,7 +331,6 @@ fn what_the_dictation_heard_is_added_to_the_reason_while_the_sheet_is_open() {
 
 #[test]
 fn escape_closes_the_sheet_then_the_list_and_the_two_never_stay_open_together() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     p.history_action(HistoryAction::Toggle);
     p.history_action(HistoryAction::OpenSheet);
@@ -391,7 +380,6 @@ impl crate::whiteboard_jump::FileView for Shifted {
 
 #[test]
 fn the_code_that_moved_on_is_asked_about_once_for_each_revision_and_never_with_something_else_open() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     add(&mut p, 0.0);
     assert_eq!(p.head_question(), None, "no snapshot to have moved from");
@@ -422,7 +410,6 @@ fn the_code_that_moved_on_is_asked_about_once_for_each_revision_and_never_with_s
 
 #[test]
 fn what_was_done_since_the_last_snapshot_starts_the_reason_when_the_code_moved() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     p.history_ui.material = vec!["Conversation \"rename the solver\": done".to_string(), "Patch fix-cache.patch applied".to_string()];
     add(&mut p, 0.0);
@@ -440,7 +427,6 @@ fn what_was_done_since_the_last_snapshot_starts_the_reason_when_the_code_moved()
 
 #[test]
 fn what_was_done_since_is_cut_to_forty_lines_of_two_hundred_characters_and_says_how_many_are_left_out() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     p.history_ui.material = (1..=100).map(|i| format!("{i}: {}\nsecond line\u{7}", "x".repeat(300))).collect();
     add(&mut p, 0.0);
@@ -469,7 +455,6 @@ fn panel_with_question() -> Panel {
 
 #[test]
 fn a_cutout_whose_code_moved_wears_a_flag_that_says_so_and_the_sheet_lists_what_was_found() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     let id = add(&mut p, 0.0);
     assert!(flag_dom(&p, id).is_none(), "nothing is flagged until the code was looked for");
@@ -497,7 +482,6 @@ fn a_cutout_whose_code_moved_wears_a_flag_that_says_so_and_the_sheet_lists_what_
 
 #[test]
 fn the_sheet_and_the_snapshot_look_for_the_code_when_the_host_has_files_and_not_when_it_has_none() {
-    let _words = crate::l10n::in_english();
     let mut p = panel();
     let id = add(&mut p, 0.0);
     // With the files: opening the sheet looks.

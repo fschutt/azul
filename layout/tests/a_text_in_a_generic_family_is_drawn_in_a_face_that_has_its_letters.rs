@@ -76,7 +76,7 @@ fn a_text_image_in_sans_serif_is_drawn_in_the_face_that_has_its_letters() {
     let fc = mono_and_arabic();
     let mono = set_in(&fc, "Hi", MONO);
     assert!(
-        mono.2.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+        mono.2.chunks_exact(4).any(|px| px[3] > 0),
         "harness: the mono face inks the text"
     );
     assert_eq!(
@@ -107,7 +107,7 @@ fn an_svg_text_in_sans_serif_is_drawn_in_the_face_that_has_its_letters() {
     let fc = mono_and_arabic();
     let mono = svg_text_in(&fc, MONO);
     assert!(
-        mono.2.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+        mono.2.chunks_exact(4).any(|px| px[3] > 0),
         "the SVG text inks the image"
     );
     assert_eq!(

@@ -100,7 +100,7 @@ fn s1_03_two_thousand_sequences_of_jumps_never_make_a_stamp_run_backwards_or_pas
     let mut stamps = 0u64;
     let mut capped = 0u64;
     for seed in 0..2_000u64 {
-        let mut rng = Rng::new(0x0057_A4B3 + seed);
+        let mut rng = Rng::new(0x57A_4B3 + seed);
         let mut clocks = SimClock::new(3);
         let mut stamper = Stamper::new();
         let mut previous: Option<Stamp> = None;

@@ -1,6 +1,0 @@
-<widget class="WizardLicensePage" stage="480x300">
-  <field name="text" value="Permission is hereby granted, free of charge, to use this software for any purpose. The software is provided as is, without warranty of any kind."/>
-  <field name="intro" value="Please read the following license agreement."/>
-  <field name="accepted" value="true"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

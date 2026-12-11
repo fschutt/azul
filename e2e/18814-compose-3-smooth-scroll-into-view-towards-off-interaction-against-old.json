@@ -2,7 +2,7 @@
   "_source_hash": "27472fc13ddfcd6d",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then start a smooth scroll_into_view towards an off-screen node, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "tab_switch_smooth_scroll_into_view_stays_incremental_panes_27472fc1",
-  "description": "Switch a tab so a whole subtree is replaced, start a smooth scroll_into_view to an off-screen node, then repeat both against the subtree that replaced the old one, asserting every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Switch a tab so a whole subtree is replaced, start a smooth scroll_into_view to an off-screen node, then repeat both against the subtree that replaced the old one, asserting every repaint is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -228,6 +228,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

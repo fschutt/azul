@@ -1,0 +1,126 @@
+{
+  "_source_hash": "59027b68c48a4833",
+  "_source": "[input/over-invalidation] mount a 10x10 grid of coloured boxes and focus its contenteditable node with focus_node, then deliver a text_input of a 200 character paragraph to it — nothing this widget renders can change as a result — and assert the engine does not over-invalidate: the accumulated paint damage stays kind \"none\", the frame is pixel-identical to the snapshot taken before the event, and the event costs at most one event-processing pass, zero DOM regenerations and ZERO layout passes; then, in the same timeline, change the node's background-color via set_node_css_override as a POSITIVE CONTROL and assert THAT does produce damage and does change pixels, so the absence above is a real result and not a dead engine",
+  "name": "text_input_no_overinvalidate_contenteditable_grid_59027b68",
+  "description": "Mount a 10x10 grid plus an invisible-text contenteditable, focus it and type a 200-char paragraph that changes nothing visible: no damage, same pixels, at most one event pass, zero DOM regens and zero layout passes; then recolour the node via set_node_css_override as a positive control that does damage and change pixels.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"grid\">",
+        "    <div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c5\"></div><div class=\"b c6\"></div><div class=\"b c7\"></div><div class=\"b c8\"></div><div class=\"b c9\"></div>",
+        "    <div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c5\"></div><div class=\"b c6\"></div><div class=\"b c7\"></div><div class=\"b c8\"></div><div class=\"b c9\"></div><div class=\"b c0\"></div>",
+        "    <div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c5\"></div><div class=\"b c6\"></div><div class=\"b c7\"></div><div class=\"b c8\"></div><div class=\"b c9\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div>",
+        "    <div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c5\"></div><div class=\"b c6\"></div><div class=\"b c7\"></div><div class=\"b c8\"></div><div class=\"b c9\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div>",
+        "    <div class=\"b c4\"></div><div class=\"b c5\"></div><div class=\"b c6\"></div><div class=\"b c7\"></div><div class=\"b c8\"></div><div class=\"b c9\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div>",
+        "    <div class=\"b c5\"></div><div class=\"b c6\"></div><div class=\"b c7\"></div><div class=\"b c8\"></div><div class=\"b c9\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div>",
+        "    <div class=\"b c6\"></div><div class=\"b c7\"></div><div class=\"b c8\"></div><div class=\"b c9\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c5\"></div>",
+        "    <div class=\"b c7\"></div><div class=\"b c8\"></div><div class=\"b c9\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c5\"></div><div class=\"b c6\"></div>",
+        "    <div class=\"b c8\"></div><div class=\"b c9\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c5\"></div><div class=\"b c6\"></div><div class=\"b c7\"></div>",
+        "    <div class=\"b c9\"></div><div class=\"b c0\"></div><div class=\"b c1\"></div><div class=\"b c2\"></div><div class=\"b c3\"></div><div class=\"b c4\"></div><div class=\"b c5\"></div><div class=\"b c6\"></div><div class=\"b c7\"></div><div class=\"b c8\"></div>",
+        "  </div>",
+        "  <div id=\"editor\" contenteditable=\"true\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#grid { display: flex; flex-direction: row; flex-wrap: wrap; width: 200px; height: 200px; }",
+        ".b { width: 20px; height: 20px; flex-shrink: 0; }",
+        ".c0 { background: #e6194b; }",
+        ".c1 { background: #3cb44b; }",
+        ".c2 { background: #ffe119; }",
+        ".c3 { background: #4363d8; }",
+        ".c4 { background: #f58231; }",
+        ".c5 { background: #911eb4; }",
+        ".c6 { background: #46f0f0; }",
+        ".c7 { background: #f032e6; }",
+        ".c8 { background: #bcf60c; }",
+        ".c9 { background: #008080; }",
+        "#editor { width: 200px; height: 30px; background: blue; color: transparent; overflow: hidden; white-space: nowrap; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "focus_node",
+      "selector": "#editor"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "text_input",
+      "text": "abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi "
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none"
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "before"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 1,
+      "max_dom_regens": 0,
+      "exact_layout_passes": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "ctl_before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "background-color",
+      "value": "red"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "ctl_before",
+      "min_damage_rects": 1
+    }
+  ]
+}

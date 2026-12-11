@@ -1,13 +1,11 @@
 # W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
-# Test-support library. Test-side token building uses the same helpers as azlin-idtoken. No primitive crate is named here.
-# RS256, ES256 and Ed25519 come from `azul_crypto::compat` (class D: the token formats of the identity providers fix them).
-# The ES256 helper is added there by the lane of azlin-idtoken.
+# Test-support library. Test-side token building uses the same primitives as azlin-idtoken (jsonwebtoken only if approval A3 is ever given).
 
 [package]
 name = "azlin-escalate-e34"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.91"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = "Azlin escalate E3 and E4: the ID-token negatives and the restore announcements"
@@ -19,6 +17,11 @@ azlin-idtoken = { path = "../azlin-idtoken" }
 azlin-escrow = { path = "../azlin-escrow" }
 azlin-chain = { path = "../azlin-chain" }
 azlin-sync = { path = "../azlin-sync" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
 serde_json = "1"
 base64 = "0.22"
+rsa = "0.9.10"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+ed25519-dalek = "2.2.0"
+# DEP-2 (D-W1SCAF -5): RS256 verification with `rsa` needs `AssociatedOid` on the digest, which sha2 has behind `oid`.
+# sha2 0.10.9 is the one rsa 0.9.10 already uses: a lock edge, no new package.
+sha2 = { version = "0.10", features = ["oid"] }

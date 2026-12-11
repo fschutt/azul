@@ -586,7 +586,6 @@ fn emit_wrapper(
     // even when `static_funcs` is empty.
     let layout_factory_info = layout_callback_factory_info(s, ir);
     let needs_companion = !static_funcs.is_empty()
-        || vec_elem_type.is_some()
         || layout_factory_info.is_some()
         || is_app_class
         || window_options_info.is_some();
@@ -604,9 +603,6 @@ fn emit_wrapper(
         }
         for func in static_funcs {
             emit_static_factory(builder, &class_name, &ffi_name, func, ir);
-        }
-        if let Some(elem) = vec_elem_type.as_deref() {
-            emit_kt_vec_of(builder, s, elem, ir);
         }
         builder.dedent();
         builder.line("}");
@@ -1937,140 +1933,6 @@ fn emit_kt_to_string_if_supported(builder: &mut CodeBuilder, s: &StructDef, ir: 
     builder.dedent();
     builder.line("}");
     builder.blank();
-}
-
-/// `of(vararg items)`: a Vec built from native items, in the companion. The items are copied
-/// into one native buffer and `copyFromPtr` clones them, so the caller keeps its own items.
-///
-/// Items are `kotlin.String`s, the Kotlin number of a primitive, or a wrapper class. A Vec
-/// without a `copyFromPtr` export has no `of`.
-fn emit_kt_vec_of(builder: &mut CodeBuilder, s: &StructDef, elem: &str, ir: &CodegenIR) {
-    let Some(copy) = ir.functions.iter().find(|f| {
-        f.class_name == s.name
-            && f.method_name
-                .chars()
-                .filter(|c| *c != '_')
-                .collect::<String>()
-                .eq_ignore_ascii_case("copyfromptr")
-    }) else {
-        return;
-    };
-    let class = kotlin_class_name(&s.name, ir);
-    let call = format!("{}.{}", native_class_for_class(&s.name, ir), copy.c_name);
-    let is_string = ir
-        .find_struct(elem)
-        .is_some_and(|e| matches!(e.category, TypeCategory::String));
-    let prim = match elem.trim() {
-        "u8" | "i8" | "bool" => Some(("Byte", 1)),
-        "u16" | "i16" => Some(("Short", 2)),
-        "u32" | "i32" => Some(("Int", 4)),
-        "u64" | "i64" | "usize" | "isize" => Some(("Long", 8)),
-        "f32" => Some(("Float", 4)),
-        "f64" => Some(("Double", 8)),
-        _ => None,
-    };
-    if let Some((ty, size)) = prim {
-        builder.line(&format!(
-            "/// A `{}` of the items (one copy into native memory, then `copyFromPtr`).",
-            s.name
-        ));
-        builder.line(&format!("@JvmStatic fun of(vararg items: {ty}): {class} {{"));
-        builder.indent();
-        builder.line(&format!("val __buf = Memory(maxOf(1L, items.size.toLong() * {size}))"));
-        builder.line("__buf.write(0, items, 0, items.size)");
-        builder.line(&format!("val raw = {call}(__buf, items.size.toLong())"));
-        builder.line(&format!("return {class}(raw.pointer)"));
-        builder.dedent();
-        builder.line("}");
-        builder.blank();
-    } else if is_string {
-        builder.line(&format!(
-            "/// A `{}` of the strings (copied into native memory, then `copyFromPtr` clones them).",
-            s.name
-        ));
-        builder.line(&format!("@JvmStatic fun of(vararg items: kotlin.String): {class} {{"));
-        builder.indent();
-        builder.line("val __n = items.size");
-        builder.line("val __sz = Structure.newInstance(AzString::class.java).size()");
-        builder.line("val __buf = Memory(maxOf(1L, __n.toLong() * __sz))");
-        builder.line("val __made = ArrayList<AzString.ByValue>()");
-        builder.line("try {");
-        builder.indent();
-        builder.line("for (__s in items) {");
-        builder.indent();
-        builder.line("val __bytes = __s.toByteArray(Charsets.UTF_8)");
-        builder.line("val __mem = Memory(maxOf(1, __bytes.size).toLong())");
-        builder.line("__mem.write(0, __bytes, 0, __bytes.size)");
-        builder.line("val __az: AzString.ByValue = AzulNativeStr.AzString_fromUtf8(__mem, __bytes.size.toLong())");
-        builder.line("__az.write()");
-        builder.line("__buf.write(__made.size.toLong() * __sz, __az.pointer.getByteArray(0, __sz), 0, __sz)");
-        builder.line("__made.add(__az)");
-        builder.dedent();
-        builder.line("}");
-        builder.line(&format!("val raw = {call}(__buf, __n.toLong())"));
-        builder.line(&format!("return {class}(raw.pointer)"));
-        builder.dedent();
-        builder.line("} finally {");
-        builder.indent();
-        builder.line("for (__m in __made) AzulNativeStr.AzString_delete(__m.pointer)");
-        builder.dedent();
-        builder.line("}");
-        builder.dedent();
-        builder.line("}");
-        builder.blank();
-    } else if super::super::managed_lang_helpers::vec_list(s, ir)
-        .is_some_and(|l| matches!(l.items, super::super::managed_lang_helpers::VecItems::Raw(_)))
-        && !ir.find_struct(elem).is_some_and(|e| has_only_static_api(e, ir))
-    {
-        // a plain struct without any class: the raw JNA value
-        let elem_ffi = ffi_type_name(elem);
-        builder.line(&format!(
-            "/// A `{}` of clones of the items (the caller keeps its own).",
-            s.name
-        ));
-        builder.line(&format!("@JvmStatic fun of(vararg items: {elem_ffi}.ByValue): {class} {{"));
-        builder.indent();
-        builder.line("val __n = items.size");
-        builder.line(&format!("val __sz = Structure.newInstance({elem_ffi}::class.java).size()"));
-        builder.line("val __buf = Memory(maxOf(1L, __n.toLong() * __sz))");
-        builder.line("for (__i in 0 until __n) {");
-        builder.indent();
-        builder.line("items[__i].write()");
-        builder.line("__buf.write(__i.toLong() * __sz, items[__i].pointer.getByteArray(0, __sz), 0, __sz)");
-        builder.dedent();
-        builder.line("}");
-        builder.line(&format!("val raw = {call}(__buf, __n.toLong())"));
-        builder.line(&format!("return {class}(raw.pointer)"));
-        builder.dedent();
-        builder.line("}");
-        builder.blank();
-    } else if has_wrapper_class(elem, ir)
-        || ir.find_struct(elem).is_some_and(|e| has_only_static_api(e, ir))
-    {
-        // a class with instance methods, or one that only hosts the builders of a plain struct
-        let item = kotlin_class_name(elem, ir);
-        let elem_ffi = ffi_type_name(elem);
-        builder.line(&format!(
-            "/// A `{}` of clones of the items (the caller keeps its own).",
-            s.name
-        ));
-        builder.line(&format!("@JvmStatic fun of(vararg items: {item}): {class} {{"));
-        builder.indent();
-        builder.line("val __n = items.size");
-        builder.line(&format!("val __sz = Structure.newInstance({elem_ffi}::class.java).size()"));
-        builder.line("val __buf = Memory(maxOf(1L, __n.toLong() * __sz))");
-        builder.line("for (__i in 0 until __n) {");
-        builder.indent();
-        builder.line("check(items[__i].__isOpen()) { \"closed\" }");
-        builder.line("__buf.write(__i.toLong() * __sz, items[__i].ptr.getByteArray(0, __sz), 0, __sz)");
-        builder.dedent();
-        builder.line("}");
-        builder.line(&format!("val raw = {call}(__buf, __n.toLong())"));
-        builder.line(&format!("return {class}(raw.pointer)"));
-        builder.dedent();
-        builder.line("}");
-        builder.blank();
-    }
 }
 
 /// Primitive-element Vec sibling of `emit_kt_vec_iterator`: bulk-copy

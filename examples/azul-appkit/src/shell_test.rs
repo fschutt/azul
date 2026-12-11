@@ -1,7 +1,7 @@
 //! The shell's rules that need no window: where the sidebar starts, what the frame keeps clear of, where the status band's lanes stand
 //! once the frame is padded, and that a desktop build leaves the system's bars to the engine.
 
-use azul::{option::OptionSystemBar, widgets::SidebarState, window::SystemBar};
+use azul::widgets::SidebarState;
 
 use super::*;
 
@@ -24,12 +24,6 @@ fn band() -> StatusBarBand {
 fn a_phone_starts_with_the_drawer_shut_and_a_desktop_with_the_sidebar_open() {
     assert_eq!(initial_sidebar(true), SidebarState::Rail);
     assert_eq!(initial_sidebar(false), SidebarState::Expanded);
-}
-
-#[test]
-fn a_writing_apps_band_starts_folded_on_a_phone_and_never_on_a_desktop() {
-    assert!(folds_at_start(true));
-    assert!(!folds_at_start(false));
 }
 
 #[test]
@@ -125,55 +119,4 @@ fn a_phone_that_starts_a_phone_starts_with_the_drawer_shut() {
     assert!(follow_form_factor(&mut seen, &mut sidebar, true));
     assert_eq!(sidebar, SidebarState::Rail);
     assert_eq!(seen, Some(true));
-}
-
-/// The display features of a window whose status bar is `visible` or not.
-fn with_status_bar(visible: bool) -> DisplayFeatures {
-    let mut features = DisplayFeatures::default();
-    features.bars.status = OptionSystemBar::Some(SystemBar { rect: lane(0.0, 412.0), visible });
-    features
-}
-
-#[test]
-fn a_window_with_no_bars_leaves_them_to_the_engine() {
-    assert!(!draws_under(false, &DisplayFeatures::default()), "a desktop window has none");
-}
-
-#[test]
-fn a_simulated_phone_that_shows_its_status_bar_leaves_the_bars_to_the_engine() {
-    assert!(!draws_under(false, &with_status_bar(true)));
-}
-
-#[test]
-fn a_simulated_phone_that_hides_its_status_bar_draws_under_the_bars() {
-    assert!(draws_under(false, &with_status_bar(false)));
-}
-
-#[test]
-fn a_phone_build_draws_under_the_bars_whatever_the_features_say() {
-    assert!(draws_under(true, &DisplayFeatures::default()));
-    assert!(draws_under(true, &with_status_bar(true)));
-}
-
-#[test]
-fn the_flags_of_a_phone_hide_the_status_bar_and_draw_under_it_and_a_desktop_has_the_defaults() {
-    let mut flags = WindowFlags::default();
-    phone_flags(&mut flags, true);
-    assert!(flags.extend_into_safe_area);
-    assert_eq!(flags.system_bars.status, SystemBarMode::HiddenTransient);
-    assert!(flags.system_bars.draw_into_cutout);
-    phone_flags(&mut flags, false);
-    assert_eq!(flags, WindowFlags::default(), "off is what the window started as");
-}
-
-#[test]
-fn a_window_that_starts_on_a_simulated_phone_is_a_phones_and_any_other_is_left_as_it_is() {
-    let plain = for_the_phone(WindowCreateOptions::default());
-    assert_eq!(plain.window_state.flags.extend_into_safe_area, draws_under_the_bars());
-    let mut on_a_phone = WindowCreateOptions::default();
-    on_a_phone.window_state.flags.display_preset = DisplayPreset::Pixel8;
-    let on_a_phone = for_the_phone(on_a_phone);
-    assert!(on_a_phone.window_state.flags.extend_into_safe_area);
-    assert_eq!(on_a_phone.window_state.flags.system_bars.status, SystemBarMode::HiddenTransient);
-    assert_eq!(on_a_phone.window_state.flags.display_preset, DisplayPreset::Pixel8, "the preset is the window's own");
 }

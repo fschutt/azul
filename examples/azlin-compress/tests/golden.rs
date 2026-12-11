@@ -5,13 +5,19 @@
 //! The vectors cover every codec byte (0, 1, 2, 4), every transform (0, 1, 2), every transform
 //! record (literal, Lepton, deflate, PNG IDAT, a Lepton record inside a deflate record) and both
 //! member-only codecs. Never edit or delete a vector; a new format version adds new ones.
+//!
+//! `AZC_WRITE_GOLDEN=1 cargo test -p azlin-compress --test golden -- --ignored` writes the
+//! vectors that are missing (it never overwrites one) and prints the BLAKE3 lines for the table.
+
+mod common;
 
 use std::path::PathBuf;
 
 use azlin_compress::{
-    container::read_header, decode, decode_member, Options, TransformId, MEMBER_CONTAINER,
+    container::read_header, decode, decode_member, encode, encode_member, segment::Choice, Budget,
+    Kind, Limits, Options, TransformId, MEMBER_CONTAINER,
 };
-use azul_crypto::hash::blake3_256;
+use common::Rng;
 
 /// One vector: its name, the BLAKE3 of its original, the transform its container names, and the
 /// codec bytes its segments use (for a member: the record's codec byte).
@@ -80,7 +86,7 @@ fn every_format_1_container_still_decodes_to_its_original() {
     for v in V1 {
         let original = read(&format!("{}.orig", v.name));
         let bytes = read(&format!("{}.azc1", v.name));
-        assert_eq!(hex(&blake3_256(&original)), v.original_blake3, "{}: the original changed", v.name);
+        assert_eq!(hex(blake3::hash(&original).as_bytes()), v.original_blake3, "{}: the original changed", v.name);
         let header = read_header(&mut &bytes[..]).unwrap();
         assert_eq!(header.transform, v.transform, "{}", v.name);
         let mut codecs = segment_codecs(&bytes);
@@ -104,7 +110,7 @@ fn every_format_1_member_record_still_decodes_to_its_original() {
     for v in V1_MEMBERS {
         let original = read(&format!("{}.orig", v.name));
         let record = read(&format!("{}.member", v.name));
-        assert_eq!(hex(&blake3_256(&original)), v.original_blake3, "{}: the original changed", v.name);
+        assert_eq!(hex(blake3::hash(&original).as_bytes()), v.original_blake3, "{}: the original changed", v.name);
         assert_eq!(&record[..1], v.codecs, "{}", v.name);
         let decoded = decode_member(record[0], &record[1..], original.len(), &Options::default())
             .unwrap_or_else(|e| panic!("{}: {e}", v.name));
@@ -126,4 +132,108 @@ fn every_file_in_the_golden_folder_is_a_listed_vector() {
         .collect();
     found.sort();
     assert_eq!(found, listed);
+}
+
+/// The originals, made from fixed seeds and the committed fixtures.
+fn originals() -> Vec<(&'static str, Vec<u8>)> {
+    let mut rng = Rng::new(900);
+    let mut zstd_input = Vec::new();
+    for i in 0..3000u32 {
+        zstd_input.extend_from_slice(&(i % 97 * 13).to_le_bytes());
+        zstd_input.push(rng.below(4) as u8);
+    }
+    let docx_body = String::from_utf8(common::far_repeats(&mut rng, 34 * 1024, 2)).unwrap();
+    let docx_document = format!("<?xml version=\"1.0\"?><w:document><w:body>{docx_body}</w:body></w:document>");
+    let pdf_content = common::zlib(&common::far_repeats(&mut rng, 34 * 1024, 2), 6);
+    let embedded: &[u8] = include_bytes!("fixtures/embedded.jpg");
+    vec![
+        ("v1-stored", rng.bytes(3000)),
+        ("v1-zstd", zstd_input),
+        ("v1-brotli", common::text(&mut rng, 6000)),
+        ("v1-dictionary", br#"{"name": "settings", "version": "1.0.0", "private": true, "dependencies": {"left-pad": "^1.3.0"}, "scripts": {"test": "node test.js"}}"#.to_vec()),
+        ("v1-jpeg", include_bytes!("fixtures/baseline.jpg").to_vec()),
+        ("v1-gzip", common::gzip(&common::far_repeats(&mut rng, 34 * 1024, 2), 6)),
+        ("v1-png", common::png(&mut rng, 128, 100, 90, 8192)),
+        (
+            "v1-docx",
+            common::deflated_zip(
+                &[
+                    ("[Content_Types].xml", b"<?xml version=\"1.0\"?><Types/>"),
+                    ("word/document.xml", docx_document.as_bytes()),
+                    ("word/media/image1.jpeg", embedded),
+                ],
+                6,
+            ),
+        ),
+        (
+            "v1-pdf",
+            common::pdf(
+                &[
+                    ("/Filter /FlateDecode", &pdf_content),
+                    ("/Type /XObject /Subtype /Image /Width 560 /Height 420 /Filter /DCTDecode", embedded),
+                ],
+                40,
+            ),
+        ),
+        ("v1-member-dictionary", br#"{"id": 7, "name": "user7", "active": true, "score": 412, "tags": ["a", "b"]}"#.to_vec()),
+        ("v1-member-jpeg", include_bytes!("fixtures/progressive.jpg").to_vec()),
+    ]
+}
+
+/// How each vector is encoded: one thread, no time limit, small segments for the codec ones so
+/// that a short last segment occurs.
+fn writer_options(name: &str) -> Options {
+    let mut options = Options {
+        threads: 1,
+        limits: Limits {
+            codec_time: Budget::UNLIMITED,
+            transform_time: Budget::UNLIMITED,
+            ..Limits::default()
+        },
+        ..Options::idle()
+    };
+    match name {
+        "v1-zstd" => {
+            options.segment_size = 4096;
+            options.max_brotli_quality = 0;
+        }
+        "v1-brotli" => {
+            options.segment_size = 4096;
+            options.dictionaries = false;
+        }
+        _ => {}
+    }
+    options
+}
+
+#[test]
+#[ignore = "X-EDGE-C-2: writes the golden vectors that are missing; run once per new format version"]
+fn write_missing_golden_vectors() {
+    if std::env::var_os("AZC_WRITE_GOLDEN").is_none() {
+        return;
+    }
+    std::fs::create_dir_all(dir()).unwrap();
+    for (name, original) in originals() {
+        let member = name.contains("member");
+        let out = dir().join(format!("{name}.{}", if member { "member" } else { "azc1" }));
+        if !out.exists() {
+            let options = writer_options(name);
+            let bytes = if member {
+                let m = encode_member(&original, &options).unwrap();
+                [&[m.codec][..], &m.data[..]].concat()
+            } else {
+                let encoded = encode(&original, &options).unwrap();
+                if name == "v1-brotli" {
+                    assert!(matches!(encoded.report.codec.first_choice, Some(Choice::Brotli(_))), "{:?}", encoded.report);
+                }
+                if name == "v1-dictionary" {
+                    assert_eq!(encoded.report.kind, Kind::Json);
+                }
+                encoded.bytes.to_vec()
+            };
+            std::fs::write(&out, bytes).unwrap();
+            std::fs::write(dir().join(format!("{name}.orig")), &original).unwrap();
+        }
+        println!("{name} {}", hex(blake3::hash(&original).as_bytes()));
+    }
 }

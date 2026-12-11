@@ -1,0 +1,86 @@
+{
+  "_source_hash": "0d74a1a4513f606b",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then change the DPI, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "scroll_into_view_smooth_then_dpi_change_reaches_fixpoint_scroller_0d74a1a4",
+  "description": "In one timeline, start a smooth scroll_into_view towards an off-screen node, then change the DPI, and assert the scroll_started, scroll_animating and damage_full stages are entered in that order and everything settles to a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <div class=\"item\" id=\"first\"></div>",
+        "  <div class=\"item\" id=\"second\"></div>",
+        "  <div class=\"item\" id=\"third\"></div>",
+        "  <div class=\"item\" id=\"fourth\"></div>",
+        "  <div class=\"item\" id=\"fifth\"></div>",
+        "  <div class=\"item\" id=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { background: white; margin: 0; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #dddddd; }",
+        ".item { width: 260px; height: 120px; background: blue; margin-bottom: 10px; flex-shrink: 0; }",
+        "#target { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "dpi_changed",
+      "dpi": 144
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating",
+        "damage_full"
+      ],
+      "fixpoint": true
+    }
+  ]
+}

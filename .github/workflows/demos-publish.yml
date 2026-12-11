@@ -5,9 +5,9 @@
 #
 # The run is the one whose status table was read (the `demo-status` artifact of rust.yml's run_mode=demos): what is published is exactly
 # the files that run built and tested, under the names scripts/demo_apps.toml gives them (the release page links those names), plus
-# companion.json when AzCompanion's files are there and demo-status.json, the status of the run. An app that did not build has no
-# file and so no asset: the release page then drops its link (scripts/prune_dead_release_links.py). The QA builds (demoe2e-* artifacts:
-# the debug server) are never read here.
+# companion.json when AzCompanion's four files are there and demo-status.json, which lets the website deploy say WHY a link of the page
+# is not available. An app that did not build has no file and so no asset: the page then reads "not available" for it
+# (scripts/prune_dead_release_links.py). The QA builds (demoe2e-* artifacts: the debug server) are never read here.
 #
 # Nothing here signs: the iOS device apps are unsigned on purpose (AzReview signs them for the phone they are installed on) and the APKs
 # carry the fixed public debug key of scripts/android/debug.keystore. companion.json is unsigned too (scripts/demo_publish.py says so).
@@ -94,7 +94,7 @@ jobs:
           version="$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import demo_apps; print(demo_apps.azul_version())')"
           [ -n "$version" ] || { echo "::error::AZUL_VERSION of rust.yml is empty"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          python3 scripts/demo_publish.py assemble --in demo-all --out release-assets --version "$version" --sha "$GIT_SHA" --consume
+          python3 scripts/demo_publish.py assemble --in demo-all --out release-assets --version "$version" --sha "$GIT_SHA"
           cp demo-status/demo-status.json release-assets/demo-status.json
           python3 scripts/demo_publish.py list --out release-assets | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload them to the release
@@ -103,12 +103,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          df -h . | tail -1
           gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --title "Azul $VERSION" \
             --notes "Azul $VERSION release. Binaries attached; docs and small assets at https://azul.rs/ui/release/$VERSION/."
-          # staged under a name of their own and swapped after (never `gh release upload --clobber`: scripts/ci/release_upload.py)
-          python3 scripts/ci/release_upload.py --repo "$GITHUB_REPOSITORY" --tag "$VERSION" --dir release-assets --skip release-assets.json \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          cd release-assets
+          files=()
+          for f in *; do
+            [ "$f" = release-assets.json ] || files+=("$f")
+          done
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::nothing to upload"; exit 1; }
+          gh release upload "$VERSION" "${files[@]}" --clobber
+          echo "uploaded ${#files[@]} assets to $VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: demo-release-assets

@@ -2,7 +2,7 @@
   "_source_hash": "29d14e1996023340",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then hover a sibling node while the drag is live, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "tab_switch_select_drag_hover_incremental_patches_29d14e19",
-  "description": "Switch a tab so the panel subtree is replaced, press and drag to start a text selection, then hover a sibling while the drag is live, asserting each repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Switch a tab so the panel subtree is replaced, press and drag to start a text selection, then hover a sibling while the drag is live, asserting each repaint is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -155,6 +155,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

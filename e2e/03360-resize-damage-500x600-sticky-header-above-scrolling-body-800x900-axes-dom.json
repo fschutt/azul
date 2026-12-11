@@ -2,7 +2,7 @@
   "_source_hash": "81c85d72fc0b72c9",
   "_source": "[resize/damage] window starts at 500x600 with a sticky header above a scrolling body and is resized to 800x900 (grow both axes) via a window resize event, assert the resize is HONOURED — at least one layout pass and at least one DOM regeneration are spent — and that the repaint it schedules is a bounded patch rather than a whole-window redraw: only the newly exposed region needs painting, and repainting an unchanged interior is the over-invalidation this line exists to catch",
   "name": "resize_grow_bounded_patch_sticky_header_scroll_body_81c85d72",
-  "description": "Window starts at 500x600 with a sticky header above a scrolling body, is resized to 800x900 (grow both axes); the resize spends at least one layout pass and one DOM regeneration, and the repaint is a bounded patch rather than a whole-window redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Window starts at 500x600 with a sticky header above a scrolling body, is resized to 800x900 (grow both axes); the resize spends at least one layout pass and one DOM regeneration, and the repaint is a bounded patch rather than a whole-window redraw.",
   "setup": {
     "window_width": 500,
     "window_height": 600,
@@ -62,7 +62,7 @@
     {
       "op": "assert_work_bounded",
       "min_layout_passes": 1,
-      "exact_dom_regens": 0
+      "min_dom_regens": 1
     },
     {
       "op": "assert_damage_incremental",
@@ -73,6 +73,5 @@
       "kind": "rects",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

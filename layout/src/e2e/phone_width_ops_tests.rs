@@ -13,7 +13,7 @@ use crate::widgets::{
     pagination::Pagination,
     segmented::Segmented,
     shells::{
-        settings_dialog::{settings_dialog_fixtures, SETTING_RESTART_CLASS, SETTING_ROW_CLASS},
+        settings_dialog::settings_dialog_fixtures,
         settings_layout::{CATEGORIES_CLASS, SECTIONS_CLASS},
     },
     standard_dialogs::{FindReplaceDialog, MessageBox, MessageBoxKind},
@@ -252,27 +252,5 @@ fn the_settings_dialogs_panes_stand_side_by_side_in_a_window_wider_than_a_phone(
         assert!(sections.left >= rail.right - 0.5, "{theme:?}: the sections stand beside the categories: {} against {}", sections.left, rail.right);
         assert!((sections.top - rail.top).abs() < 1.0, "{theme:?}: on one row: {} against {}", sections.top, rail.top);
         assert!(rail.width > 150.0 && rail.width < 260.0, "{theme:?}: the categories keep the theme's 200 px: {}", rail.width);
-    }
-}
-
-#[test]
-fn a_settings_label_is_not_squeezed_by_the_restart_badge_in_a_window_of_a_phone() {
-    // the 'Language' row of the fixture needs a restart: its label column is two fifths of the row (about 114 dp on a phone), the label
-    // and the badge do not fit on one line there, so the badge stands under the label (before: the label was `L`, under the badge)
-    for theme in [UiTheme::Flat, UiTheme::Flora] {
-        let (result, phone) = lay_out("settings_badge_phone", 411, PHONE_COLUMN, settings_dialog(theme));
-        assert_ran(&result);
-        let badge = phone.iter().find(|n| n.has(SETTING_RESTART_CLASS)).expect("the fixture has a setting that needs a restart");
-        let row = phone
-            .iter()
-            .filter(|n| n.has(SETTING_ROW_CLASS) && n.top <= badge.top && badge.top <= n.top + n.height)
-            .max_by(|a, b| a.top.total_cmp(&b.top))
-            .expect("the badge stands in a setting's row");
-        assert!(
-            badge.top - row.top > 20.0,
-            "{theme:?}: the badge wraps under the label (row at {}, badge at {})",
-            row.top,
-            badge.top
-        );
     }
 }

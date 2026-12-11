@@ -22,17 +22,15 @@ pub(crate) fn sources() -> Vec<(String, String)> {
 }
 
 /// Gives the engine AzReview's resources (where the app config is built).
-/// The guard returned says the words of the start; `start()` holds it.
-#[must_use]
-pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
-    l10n::register(config, &RESOURCES)
+pub(crate) fn register(config: &mut AppConfig) {
+    l10n::register(config, &RESOURCES);
 }
 
-/// The words of AzReview in English on this thread until the guard drops (a test of words the window says).
+/// The words of AzReview in English on this thread (a test of words the window says).
 #[cfg(test)]
-#[must_use]
-pub(crate) fn in_english() -> l10n::FluentWordsGuard {
-    l10n::keep(&sources())
+pub(crate) fn in_english() {
+    l10n::keep(&sources());
+    l10n::set_locale("en-US");
 }
 
 /// AzReview's word for a thing it names in English (an ink meaning, a nib; the session file

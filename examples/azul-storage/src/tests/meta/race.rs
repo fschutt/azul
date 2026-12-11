@@ -122,9 +122,9 @@ impl Drive for Busy {
     ) -> Result<Option<String>, DriveError> {
         let busy = self
             .busy
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
         if busy.is_ok() {
-            return Err(DriveError::service(ServiceError {
+            return Err(DriveError::Service(ServiceError {
                 status: 409,
                 code: "ConditionalRequestConflict".to_string(),
                 message: "A conflicting conditional operation is in progress".to_string(),

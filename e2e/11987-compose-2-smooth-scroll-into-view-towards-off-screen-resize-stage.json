@@ -1,0 +1,101 @@
+{
+  "_source_hash": "c6f0a6bd05a79e24",
+  "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "scroll_into_view_smooth_then_resize_composition_fixpoint_c6f0a6bd",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then resize the window, and assert the stages scroll_started, scroll_animating and damage_full are entered in that order and everything reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "<div class=\"spacer\" id=\"top\"></div>",
+        "<div class=\"spacer\" id=\"mid\"></div>",
+        "<div id=\"far\"></div>",
+        "<div class=\"spacer\" id=\"bottom\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".spacer { width: 280px; height: 600px; background: blue; flex-shrink: 0; }",
+        "#far { width: 280px; height: 60px; background: red; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#far",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "scroll_started",
+        "scroll_animating",
+        "damage_full"
+      ]
+    }
+  ]
+}

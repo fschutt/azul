@@ -1,9 +1,0 @@
-<widget class="Card">
-  <field name="content">
-    <h3>Quarterly report</h3>
-    <p>12 pages, last edited today.</p>
-    <widgets:button label="Open" button_type="Primary"/>
-  </field>
-  <field name="flex_grow"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

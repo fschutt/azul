@@ -1,7 +1,7 @@
 //! AzWriter: a Word-style document editor on the public azul API.
 //!
 //! The window is azul's `AppFrame` (`WindowDecorations::NoTitle`): a full-height SIDEBAR that lists
-//! the open documents (a row is marked only for news: an unsaved document's sync pie, a shared one's people glyph; UI only) and, collapsed to
+//! the open documents (each with its sync pie and its collaboration icon, UI only) and, collapsed to
 //! the 18 px rail, carries the formatting quick access at the bottom where the thumb is; the tab
 //! RIBBON whose tabs are the title bar (File shows the location of the document, then Home, Insert,
 //! Layout, Review, View); the text, which FLOWS like a mobile Markdown editor (the page layout is a
@@ -16,7 +16,7 @@
 //! data tree, `writer/<uuid>.md`, exports in `writer/exports/`, written
 //! through azul-storage from a `Thread` (azul-appkit's file jobs); args,
 //! settings, About and the shortcuts are azul-appkit's, and so is the update banner
-//! ("A new version of AzWriter is available"; AzWorkspace installs it).
+//! ("A new version of AzWriter is available"; AzInstallManager installs it).
 //!
 //! On stdout, for scripts (`scripts/azwriter_e2e.py`): `AZWRITER_READY`,
 //! `AZWRITER_LISTED <n>`, `AZWRITER_OPENED <id>`, `AZWRITER_SAVED <id>`,
@@ -26,24 +26,18 @@ pub mod app;
 mod backstage;
 pub mod commands;
 pub mod docx;
-pub mod exporting;
 pub mod ids;
-pub mod jobs;
 pub mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod model;
 pub mod nav;
-pub mod office;
-pub mod opening;
 pub mod pages;
 pub mod paginate;
-mod place;
 mod ribbon;
 pub mod storage;
 mod ui_frame;
 mod ui_location;
-mod ui_search;
 mod ui_sheet;
 mod ui_sidebar;
 
@@ -89,7 +83,7 @@ pub const SPEC: AppSpec = AppSpec {
     binary: "AzWriter",
     summary: "documents that flow like a Markdown editor or sit on A4 pages, kept as Markdown files",
     screens: &SCREENS,
-    files_help: "Markdown (.md), Word (.docx) or OpenDocument (.odt) files to import as new documents",
+    files_help: "Markdown (.md) or Word (.docx) files to import as new documents",
 };
 
 pub const ABOUT: AboutInfo = AboutInfo {
@@ -103,13 +97,12 @@ pub const ABOUT: AboutInfo = AboutInfo {
     app_folder: storage::APP_FOLDER,
 };
 
-pub static SHORTCUTS: [Shortcut; 16] = [
+pub const SHORTCUTS: [Shortcut; 15] = [
     Shortcut::new("azwriter-shortcut-document", "Mod+N", "azwriter-new-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+O", "azwriter-open-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+S", "azwriter-save"),
     Shortcut::new("azwriter-shortcut-document", "Mod+W", "azwriter-close-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+P", "azwriter-export-pdf"),
-    Shortcut::new("azwriter-shortcut-document", "Mod+F", "azwriter-shortcut-search"),
     Shortcut::new("azwriter-group-editing", "Mod+Z", "azwriter-undo"),
     Shortcut::new("azwriter-group-editing", "Mod+Shift+Z / Mod+Y", "azwriter-redo"),
     Shortcut::new("azwriter-group-editing", "Mod+B / Mod+I / Mod+U", "azwriter-shortcut-bold"),
@@ -123,6 +116,25 @@ pub static SHORTCUTS: [Shortcut; 16] = [
 ];
 
 // ==== Start ====
+
+/// Reads a file named on the command line as a document to import (at
+/// start, before the window - not from a callback), through the kit's one
+/// way to read a file outside the data tree.
+fn import_at_start(path: &std::path::Path) -> Option<azul::widgets::RichTextDoc> {
+    // the same cap as every file that comes in from outside (`commands::open_external`)
+    if let Some(sentence) = azul_appkit::share::open_refusal_at(path, commands::OPEN_CAP_BYTES) {
+        eprintln!("[azwriter] {sentence}");
+        return None;
+    }
+    let read = azul_appkit::files::read_outside(path).map(Some);
+    match commands::imported(&path.display().to_string(), read) {
+        Ok(doc) => Some(doc),
+        Err(e) => {
+            eprintln!("[azwriter] {e}");
+            None
+        }
+    }
+}
 
 pub fn start() {
     let args = match AppArgs::from_env(&SPEC) {
@@ -143,18 +155,20 @@ pub fn start() {
     // appkit's words and AzWriter's before any is said; the language chosen (Settings,
     // `--language`) says them from here.
     let mut config = kit::app_config(&kit_ref);
-    let _words = crate::l10n::register(&mut config);
-    // AzWorkspace keeps AzWriter current: the registration, the periodic check, the banner.
+    crate::l10n::register(&mut config);
+    // AzInstallManager keeps AzWriter current: the registration, the periodic check, the banner.
     azul_appkit::update::app::start(&kit_ref, &mut config, "azwriter");
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
-        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
+    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
+        azul_appkit::l10n::set_locale(language.tag());
+    }
     let mut st = AppState::new(kit_ref.clone(), data_root, args.sample);
     st.open.push(DocumentModel::untitled(model::new_document_id()));
-    // A file named on the command line opens like a file the person picked, once the window is up: it is never read before the window.
-    st.start_file = args.files.first().cloned();
+    if let Some(doc) = args.files.first().and_then(|p| import_at_start(p)) {
+        commands::show_document(&mut st, DocumentModel::from_doc(model::new_document_id(), doc, String::new()));
+        st.save_on_start = true;
+    }
     match args.screen.as_deref() {
         Some("open") => {
             st.screen = Screen::Backstage;
@@ -167,18 +181,14 @@ pub fn start() {
         Some("settings") => kit::open_settings(&kit_ref, None),
         _ => {}
     }
-    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band. A writing app's phone window starts with
-    // the band folded, so that the page has the whole window.
-    let window = azul_appkit::shell::start_folded(
-        azul_appkit::shell::for_the_phone(kit::window_options(
-            &kit_ref,
-            layout,
-            (1280.0, 800.0),
-            (720.0, 480.0),
-            on_window_created,
-        )),
-        azul_appkit::form::touch_platform(),
-    );
+    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band.
+    let window = azul_appkit::shell::for_the_phone(kit::window_options(
+        &kit_ref,
+        layout,
+        (1280.0, 800.0),
+        (720.0, 480.0),
+        on_window_created,
+    ));
     App::create(RefAny::new(st), config).run(window);
 }
 
@@ -208,7 +218,7 @@ fn about_modal(app: &RefAny, st: &AppState) -> Dom {
         )))
         .with_copyright(AzString::from("Copyright 2026 the azul contributors"))
         .with_credit(AzString::from("azul"), AzString::from("MIT"))
-        .with_credit(AzString::from("office_oxide"), AzString::from("MIT OR Apache-2.0"))
+        .with_credit(AzString::from("docx-parser"), AzString::from("MIT"))
         .with_on_event(app.clone(), on_about)
         .dom()
         .with_id(ids::ABOUT);
@@ -221,6 +231,7 @@ fn about_modal(app: &RefAny, st: &AppState) -> Dom {
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The layout's language says the words (a switch of it too).
+    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode and the theme makes a switch of either rebuild the window.
     let _mode = info.get_mode();
     let _theme = info.get_theme();
@@ -236,20 +247,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two.
         let st = &mut *st;
         azul_appkit::shell::follow_form_factor(&mut st.form_seen, &mut st.sidebar, phone);
-        // The view the person chose last time on this device (flow or pages), once, at the first layout: only a window that holds a
-        // sheet takes it, a phone starts in the flow whatever was kept.
-        if !st.view_applied {
-            st.view_applied = true;
-            if pages::holds_a_sheet(info.get_window_width(), st.zoom_percent / 100.0) {
-                let mut kit_ref = st.kit.clone();
-                let kept = kit_ref
-                    .downcast_ref::<kit::Kit>()
-                    .and_then(|k| pages::view_named(k.settings.get(pages::VIEW_KEY)));
-                if let Some(view) = kept {
-                    st.view = view;
-                }
-            }
-        }
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
@@ -283,10 +280,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let mut children: Vec<Dom> = azul_appkit::update::app::banner(&st.kit).into_iter().collect();
     children.push(guarded);
     children.push(about_modal(&app, st));
-    // A protected file asks for its password in a dialog over the window (`opening::ask_for_password`).
-    if let Some(ask) = &st.password_ask {
-        children.push(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
-    }
     let mut root =
         Dom::create_div().with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;");
     for child in children {
@@ -308,15 +301,14 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let st = &mut *guard;
     kit::on_window_created(&st.kit, &mut info);
     commands::list_documents(st, &mut info, &app);
-    if let Some(path) = st.start_file.take() {
-        commands::open_external(st, &mut info, &app, &path);
+    if st.save_on_start {
+        st.save_on_start = false;
+        commands::save(st, &mut info, &app, storage::tag::SAVE);
     }
     // The pagination keeps up with the document (one at a time).
     let timer = Timer::create(app.clone(), pagination_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(400)));
     info.add_timer(TimerId::unique(), timer);
-    // What the app said stays for the time its length asks, then the timer takes it away.
-    azul_appkit::notice::watch::<AppState>(&app, &mut info);
     // The app's life: the open document is written when the app leaves the foreground.
     info.set_lifecycle_handler(app.clone(), on_lifecycle);
     // What the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked.
@@ -372,33 +364,25 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
 extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
-        st.quiet_ticks = st.quiet_ticks.saturating_add(1);
-        paginate::ensure_when_due(&mut st, &mut info.callback_info, &app);
+        paginate::ensure(&mut st, &mut info.callback_info, &app);
     }
     TimerCallbackReturn::continue_unchanged()
 }
 
-/// Makes the sample documents of `--sample`, once, when the data folder has no document and the open one is the untouched blank one.
-/// The first is shown and the others stand beside it in the sidebar.
+/// The sample document of `--sample`: made once, when the data folder has
+/// no document and the open one is the untouched blank one.
 fn make_sample(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     if !st.sample || st.sample_done || !st.docs.is_empty() || st.is_dirty() {
         return;
     }
     st.sample_done = true;
-    for (index, markdown) in storage::SAMPLES.iter().copied().enumerate() {
-        let doc = DocumentModel::from_doc(
-            model::new_document_id(),
-            azul::widgets::RichTextDoc::create_from_markdown(markdown),
-            String::new(),
-        );
-        if index == 0 {
-            commands::show_document(st, doc);
-        } else if st.can_open_more() {
-            st.open.push(doc);
-        }
-    }
-    st.active = 0;
-    commands::save_all(st, info, app, storage::tag::SAVE);
+    let doc = DocumentModel::from_doc(
+        model::new_document_id(),
+        azul::widgets::RichTextDoc::create_from_markdown(storage::SAMPLE),
+        String::new(),
+    );
+    commands::show_document(st, doc);
+    commands::save(st, info, app, storage::tag::SAVE);
 }
 
 /// The answers of the file jobs (`storage::tag`).

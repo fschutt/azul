@@ -189,24 +189,21 @@ pub fn wav_samples(bytes: &[u8]) -> Result<WavSamples, &'static str> {
             let samples: Vec<f32> = match (tag, bits) {
                 (1, 8) => body.iter().map(|b| (f32::from(*b) - 128.0) / 128.0).collect(),
                 (1, 16) => body
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| f32::from(i16::from_le_bytes(*c)) / 32_768.0)
+                    .chunks_exact(2)
+                    .map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32_768.0)
                     .collect(),
                 (1, 24) => body
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
+                    .chunks_exact(3)
                     .map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_608.0)
                     .collect(),
                 (1, 32) => body
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| i32::from_le_bytes(*c) as f32 / 2_147_483_648.0)
+                    .chunks_exact(4)
+                    .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / 2_147_483_648.0)
                     .collect(),
-                (3, 32) => body.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect(),
+                (3, 32) => body
+                    .chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect(),
                 _ => return Err("azdrive-preview-wav-compressed"),
             };
             return Ok(WavSamples {

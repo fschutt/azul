@@ -4,11 +4,10 @@
 //!
 //! ```text
 //! File | Home | Share | View                  (at This PC: File | Computer | View)
-//! File:  the band (`ui_location::band`): the location - the parents of the open place as links
-//!        over the folder's name, big and bold, with the pen - and the more button for what
-//!        File held (New tab, New window, Open terminal here, Delete history, Keyboard
-//!        shortcuts, Options, About, Close: `ui_more`), the four buttons New folder, Copy,
-//!        Paste and Delete, and under them the bar of the window (search, /commands)
+//! File:  the location - the parents of the open place as links over the folder's name, big
+//!        and bold, with the pen (`ui_location`) - and the more button for what File held
+//!        (New tab, New window, Open terminal here, Delete history, Keyboard shortcuts,
+//!        Options, About, Close: `ui_more`)
 //! Home:  Navigate  [Back][Forward][Up][Refresh]
 //!        Clipboard [Copy][Paste] Cut / Copy path / Paste shortcut
 //!        Organize  [Move to v][Copy to v][Delete|v][Rename] Undo
@@ -848,13 +847,13 @@ pub(crate) fn strip_offsets(strip: &Strip) -> TabsInTitlebar {
 
 /// The ribbon for the open place; the tab strip is the window's title bar.
 pub(crate) fn ribbon(s: &DriveState, app: &RefAny, strip: &Strip) -> Dom {
-    let searching = s.search_in_leaf();
+    let searching = s.search_open || s.find.is_some();
     let tabs: Vec<RibbonTab> = tabs_of(&s.place, searching)
         .iter()
         .map(|tab| {
             let built = match tab {
                 RibbonTabKind::File => RibbonTab::create(label(tab.key()))
-                    .with_location(ui_location::band(s, app)),
+                    .with_location(ui_location::location(s, app)),
                 RibbonTabKind::Home => home_tab(s, app),
                 RibbonTabKind::Share => share_tab(s, app),
                 RibbonTabKind::View => view_tab(s, app),
@@ -900,7 +899,7 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
     let Some(mut s) = data.downcast_mut::<DriveState>() else {
         return Update::DoNothing;
     };
-    let searching = s.search_in_leaf();
+    let searching = s.search_open || s.find.is_some();
     let Some(tab) = tabs_of(&s.place, searching).get(index).copied() else {
         return Update::DoNothing;
     };

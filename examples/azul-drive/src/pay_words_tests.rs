@@ -93,7 +93,7 @@ fn notices() -> Vec<Notice> {
 
 #[test]
 fn buy_storage_says_its_prices_and_payments_in_the_windows_language() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let tier = tier();
     assert_eq!(pay_words::quota(&tier), "1.5 TB");
     assert_eq!(
@@ -115,7 +115,7 @@ fn buy_storage_says_its_prices_and_payments_in_the_windows_language() {
     for notice in notices() {
         assert_eq!(pay_words::notice(&notice), notice.text(), "{notice:?}");
     }
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(pay_words::quota(&tier), "1,5 TB");
     assert_eq!(
         pay_words::tier_price(&tier, true).as_deref(),
@@ -143,7 +143,7 @@ fn buy_storage_says_its_prices_and_payments_in_the_windows_language() {
             "{notice:?}: {said}"
         );
     }
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// Every method the app knows has its pill words in English and in German (built from the wire
@@ -197,7 +197,7 @@ fn choice_of(method: Method, extra: serde_json::Value) -> azul_pay::Choice {
 
 #[test]
 fn a_pill_says_where_the_payer_finishes_before_it_is_picked() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let none = serde_json::json!({});
     for (method, hint) in [
         (Method::Blik, Some("Code from your banking app")),
@@ -215,18 +215,18 @@ fn a_pill_says_where_the_payer_finishes_before_it_is_picked() {
             "{method:?}"
         );
     }
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(
         pay_words::pill_hint(&choice_of(Method::Blik, none)).as_deref(),
         Some("Code aus der Banking-App")
     );
     assert_eq!(pay_words::method(Method::BankTransfer), "Überweisung");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 #[test]
 fn a_pills_note_says_what_the_method_tells_about_the_payer() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let said = |choice: &azul_pay::Choice| pay_words::pill_note(choice).join(" ");
     let files = "Your files stay encrypted and are not linked to the payment.";
     let card = choice_of(Method::Card, serde_json::json!({"needs_identity": ["name"]}));
@@ -264,15 +264,15 @@ fn a_pills_note_says_what_the_method_tells_about_the_payer() {
     assert!(!said(&blik).contains(files), "BLIK tells nothing the server names");
     let p24 = choice_of(Method::P24, serde_json::json!({}));
     assert!(said(&p24).contains("opens in your browser"), "{}", said(&p24));
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     let german = said(&card);
     assert!(german.contains("Kartennetz") && german.contains("verschlüsselt"), "{german}");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 #[test]
 fn prices_in_the_buyers_currency_keep_its_decimals() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let yen = Tier {
         currency: currency("JPY"),
         price_month: Some(cents(160, "JPY")),
@@ -289,9 +289,9 @@ fn prices_in_the_buyers_currency_keep_its_decimals() {
         }),
     };
     assert_eq!(pay_words::price(&zloty), "PLN 4.49, incl. 23 % VAT (PLN 0.84)");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(pay_words::price(&zloty), "4,49 PLN, inkl. 23 % MwSt. (0,84 PLN)");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }
 
 /// X-DELTA-AZDRIVE-MONEY-9 (and X-AR5b-18): the formatter writes the decimals of the contract's ONE
@@ -300,7 +300,7 @@ fn prices_in_the_buyers_currency_keep_its_decimals() {
 /// rest. Before, "XOF 50.00" stood for a charge of 5000 whole units.
 #[test]
 fn x_delta_azdrive_money_9_every_currency_is_written_with_its_own_decimals() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let none = [
         "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND",
         "VUV", "XAF", "XOF", "XPF",
@@ -341,7 +341,7 @@ fn x_delta_azdrive_money_9_every_currency_is_written_with_its_own_decimals() {
 /// the yen, three for the Kuwaiti dinar - in the language's marks, not two decimals for all.
 #[test]
 fn x_ar5b_18_money_is_written_with_the_currencys_own_decimals() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(pay_words::show(&cents(99, "EUR")), "EUR 0.99");
     assert_eq!(pay_words::show(&cents(160, "JPY")), "JPY 160");
     assert_eq!(pay_words::show(&cents(1_234, "KWD")), "KWD 1.234");
@@ -350,8 +350,8 @@ fn x_ar5b_18_money_is_written_with_the_currencys_own_decimals() {
     let mut plain = price();
     plain.vat = None;
     assert_eq!(pay_words::price(&plain), "EUR 49.90");
-    let _language = set_locale("de-DE");
+    set_locale("de-DE");
     assert_eq!(pay_words::show(&cents(123_456, "EUR")), "1.234,56 EUR");
     assert_eq!(pay_words::show(&cents(160, "JPY")), "160 JPY");
-    let _language = set_locale("en-US");
+    set_locale("en-US");
 }

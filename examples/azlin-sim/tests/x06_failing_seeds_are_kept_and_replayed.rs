@@ -4,15 +4,14 @@
 //! whose defect disappears is reported "looks fixed".
 
 use azlin_sim::{
-    replay_store, small_world, Defect, Expect, InvariantId, MemSeeds, Scenario, SeedFile, SeedStore,
+    replay_store, Config, Defect, Expect, InvariantId, MemSeeds, Scenario, SeedFile, SeedStore,
     SeedVerdict, Stage, Steps, Verdict,
 };
 
 #[test]
 fn x06_a_planted_failure_is_written_once_and_replayed() {
-    // A faulty double that a hostile entry exposes: the seed file records the shrunk steps. The world
-    // has two chains, so that an entry of the other chain exists to be shown to the wrong one.
-    let config = small_world();
+    // A faulty double that a hostile entry exposes: the seed file records the shrunk steps.
+    let config = Config::standard(0, Stage::S1).with_steps(1);
     let scenario = Scenario::new(0, config.clone())
         .expect("a valid configuration")
         .with_defect(Defect::DeviceAdmitsUnchecked);

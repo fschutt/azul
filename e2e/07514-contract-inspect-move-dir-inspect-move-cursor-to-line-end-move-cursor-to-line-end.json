@@ -2,7 +2,7 @@
   "_source_hash": "db2278287d414e3c",
   "_source": "[contract/inspect-move] mount a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5\\u05dd\" (4 letters, 8 bytes), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 4} and wait_frame, then call inspect_move_cursor_to_line_end on #ed and keep its result, then call move_cursor_to_line_end {\"target\": \"#ed\", \"extend_selection\": false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the cursor inspect_move_cursor_to_line_end predicted (same byte, same affinity); a grapheme cluster is never split, so the byte is never inside a multi-byte cluster",
   "name": "move_cursor_to_line_end_matches_inspect_rtl_contenteditable_db227828",
-  "description": "In an RTL contenteditable holding Hebrew text, move_cursor_to_line_end lands the caret exactly where inspect_move_cursor_to_line_end predicted, on a grapheme boundary. [known failure, E113: in right-to-left text the arrow keys move in the logical direction and Home and End go to the visual edge; a browser moves by the visual direction for the arrows and by the paragraph direction for Home and End]",
+  "description": "In an RTL contenteditable holding Hebrew text, move_cursor_to_line_end lands the caret exactly where inspect_move_cursor_to_line_end predicted, on a grapheme boundary.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -63,6 +63,5 @@
       "path": "result.byte",
       "equals": 8
     }
-  ],
-  "expect": "fail"
+  ]
 }

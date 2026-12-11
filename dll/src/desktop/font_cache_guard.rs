@@ -361,15 +361,10 @@ struct FontsFound {
     first: Option<String>,
 }
 
-/// Returns `(size, mtime_secs)` for `path`: one metadata call (a `stat`), and where that is refused (iOS: the sandbox can refuse a
-/// path-based `stat` of a file it lets an app open) an open and an `fstat` on the descriptor. The open, the `fstat` and the close
-/// cost two to four times what the `stat` costs for each of the hundreds of font files of a start (iOS Simulator: 28-42 us against
-/// 10-22 us a file).
+/// Returns `(size, mtime_secs)` for `path` via `File::open` + `metadata()`, matching sandbox access on iOS where path-based `stat` can fail.
 #[must_use]
 pub fn stat_of(path: &str) -> Option<(u64, u64)> {
-    let meta = std::fs::metadata(path)
-        .or_else(|_| File::open(path).and_then(|file| file.metadata()))
-        .ok()?;
+    let meta = File::open(path).and_then(|file| file.metadata()).ok()?;
     let mtime = meta
         .modified()
         .ok()

@@ -1,6 +1,0 @@
-<widget class="Chip" stage="120x0">
-  <field name="label" value="Design"/>
-  <field name="chip_kind" value="Primary"/>
-  <field name="removable" value="true"/>
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-</widget>

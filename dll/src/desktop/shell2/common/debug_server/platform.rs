@@ -6,15 +6,7 @@
 //! - [`register_debug_timer`] accepts `&mut dyn PlatformWindow`, which is defined only in this crate.
 
 use alloc::{string::String, vec::Vec};
-#[cfg(feature = "debug-server")]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-
-use super::guard::{Access, Guard};
-
-/// The most connections the server serves at once; past it a client is told so (503).
-#[cfg(feature = "debug-server")]
-const MAX_CONNECTIONS: usize = 64;
 
 use azul_layout::e2e::{
     create_debug_timer, debug_server_port, handle_event_request, is_debug_enabled, log,
@@ -39,72 +31,21 @@ pub fn start_debug_server(port: u16) -> (Arc<DebugServerHandle>, spmc::Receiver<
 
 /// Variant of [`start_debug_server`] exposing `GET /startup` as JSON
 /// ([`crate::desktop::startup_timeline::StartupTimeline::to_json`]) when `AZ_STARTUP=1`.
-/// A port that cannot be bound ends the process, as it always did for `AZ_DEBUG`.
 #[cfg(feature = "std")]
 #[cfg(feature = "debug-server")]
 pub fn start_debug_server_with_startup(
     port: u16,
     startup: Arc<crate::desktop::startup_timeline::StartupTimeline>,
 ) -> (Arc<DebugServerHandle>, spmc::Receiver<DebugRequest>) {
-    match start_debug_server_checked(port, false, startup) {
-        Ok(started) => started,
-        Err(why) => {
-            eprintln!("{why}");
-            std::process::exit(1);
-        }
-    }
-}
-
-/// The key of one run: 16 random bytes of the system as 32 hex digits; `None` when the system gives none
-/// (a server that was asked for a key does not start without one).
-#[cfg(feature = "std")]
-#[cfg(feature = "debug-server")]
-fn fresh_key() -> Option<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes).ok()?;
-    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-/// [`start_debug_server_with_startup`] that says why it could not start instead of ending the process.
-///
-/// `port` 0 asks the system for a free one, and `require_key` makes the server answer only requests
-/// that carry a key made for this run ([`Guard`]); the port and the key are those of the
-/// returned handle (`debug_server_address` is the address with both).
-///
-/// # Errors
-///
-/// The port cannot be bound, or the system gave no random bytes for the key.
-#[cfg(feature = "std")]
-#[cfg(feature = "debug-server")]
-pub fn start_debug_server_checked(
-    port: u16,
-    require_key: bool,
-    startup: Arc<crate::desktop::startup_timeline::StartupTimeline>,
-) -> Result<(Arc<DebugServerHandle>, spmc::Receiver<DebugRequest>), String> {
     // HTTP-only: registering the served port has no meaning for a script run.
     use std::{
+        io::{Read, Write},
         net::{TcpListener, TcpStream},
         thread,
         time::Duration,
     };
 
     use azul_layout::e2e::init_debug_server_statics;
-
-    let key = if require_key {
-        Some(fresh_key().ok_or_else(|| {
-            "Debug server not started: the system gave no random bytes for its key".to_string()
-        })?)
-    } else {
-        None
-    };
-
-    // Bind first: a port of 0 is only known once the system has chosen it.
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("Debug server failed to bind to port {port}: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("Debug server cannot read the port it bound: {e}"))?
-        .port();
 
     // Initialize the server-side statics that live in `azul_layout::e2e`
     // (start time, log queue, port, enabled flag).
@@ -115,9 +56,15 @@ pub fn start_debug_server_checked(
     let request_tx = Arc::new(Mutex::new(request_tx));
     let request_tx_for_thread = request_tx.clone();
     let startup_for_thread = startup;
-    let guard = Guard::new(port, key.clone());
-    // The connections being served (the server's own count, read and moved by its threads only).
-    let open_connections = Arc::new(AtomicUsize::new(0));
+
+    // Try to bind - exit if port is taken
+    let listener = match TcpListener::bind(format!("127.0.0.1:{}", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Debug server failed to bind to port {}: {}", port, e);
+            std::process::exit(1);
+        }
+    };
 
     // Set a short timeout for accept() so we can check for shutdown
     listener.set_nonblocking(false).ok();
@@ -167,38 +114,7 @@ pub fn start_debug_server_checked(
                         stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
                         // Increase write timeout to 30s for large screenshot transfers
                         stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
-                        // Every connection is read on a thread of its own. A browser keeps a spare
-                        // connection open with no request in it, and read on this thread it held up
-                        // every other request for the whole read timeout (5 s).
-                        if open_connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
-                            // Capped, with the reason (a client that opens this many is not a browser).
-                            let why = "Too many open connections to the debug server: close some and ask again.";
-                            let _ = std::io::Write::write_all(
-                                &mut stream,
-                                format!(
-                                    "HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{why}",
-                                    why.len()
-                                )
-                                .as_bytes(),
-                            );
-                            continue;
-                        }
-                        open_connections.fetch_add(1, Ordering::SeqCst);
-                        let (tx, startup, guard, open) = (
-                            request_tx_for_thread.clone(),
-                            startup_for_thread.clone(),
-                            guard.clone(),
-                            open_connections.clone(),
-                        );
-                        let spawned = thread::Builder::new()
-                            .name("azul-debug-connection".to_string())
-                            .spawn(move || {
-                                handle_http_connection(&mut stream, &tx, &startup, &guard);
-                                open.fetch_sub(1, Ordering::SeqCst);
-                            });
-                        if spawned.is_err() {
-                            open_connections.fetch_sub(1, Ordering::SeqCst);
-                        }
+                        handle_http_connection(&mut stream, &request_tx_for_thread, &startup_for_thread);
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         // No connection pending, sleep a bit
@@ -211,7 +127,7 @@ pub fn start_debug_server_checked(
                 }
             }
         })
-        .map_err(|e| format!("Debug server cannot start its thread: {e}"))?;
+        .expect("Failed to spawn debug server thread");
 
     // Wait for server to be ready
     let _ = ready_rx.recv_timeout(Duration::from_secs(5));
@@ -219,7 +135,7 @@ pub fn start_debug_server_checked(
     // Verify server is actually accepting connections
     for _ in 0..10 {
         if TcpStream::connect_timeout(
-            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            &format!("127.0.0.1:{}", port).parse().unwrap(),
             Duration::from_millis(100),
         )
         .is_ok()
@@ -240,30 +156,10 @@ pub fn start_debug_server_checked(
         shutdown_tx,
         thread_handle: Mutex::new(Some(thread_handle)),
         port,
-        key: key.unwrap_or_default(),
         request_tx,
     });
     set_debug_server(handle.clone());
-    Ok((handle, request_rx))
-}
-
-/// The address of the debug server this process runs, `http://127.0.0.1:<port>/`, with `?key=<key>`
-/// when it was started with a key; `None` when none runs (a handle without a port is the in-process
-/// channel of a scripted run).
-#[cfg(feature = "std")]
-#[must_use]
-pub fn debug_server_address() -> azul_css::OptionString {
-    match azul_layout::e2e::get_debug_server() {
-        Some(handle) if handle.port != 0 => {
-            let address = if handle.key.is_empty() {
-                format!("http://127.0.0.1:{}/", handle.port)
-            } else {
-                format!("http://127.0.0.1:{}/?key={}", handle.port, handle.key)
-            };
-            azul_css::OptionString::Some(azul_css::AzString::from(address))
-        }
-        _ => azul_css::OptionString::None,
-    }
+    (handle, request_rx)
 }
 
 // HTTP Server
@@ -356,7 +252,6 @@ fn handle_http_connection(
     stream: &mut std::net::TcpStream,
     request_tx: &Arc<Mutex<spmc::Sender<DebugRequest>>>,
     startup: &crate::desktop::startup_timeline::StartupTimeline,
-    guard: &Guard,
 ) {
     let Some(raw) = read_http_request(stream) else {
         return;
@@ -378,31 +273,6 @@ fn handle_http_connection(
 
     let method = parts[0];
     let path = parts[1];
-
-    // Who may ask: this computer's own names, its own pages, and with a key only whoever holds it.
-    match guard.judge(method, path, &request) {
-        Access::Open => {}
-        Access::Enter { to } => {
-            // The key came in the address: the cookie keeps it, the address bar does not.
-            let header = format!(
-                "HTTP/1.0 302 Found\r\nLocation: {to}\r\nSet-Cookie: {}\r\nCache-Control: \
-                 no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                guard.set_cookie().unwrap_or_default()
-            );
-            serve_response(stream, &header, b"");
-            return;
-        }
-        Access::Refuse(why) => {
-            let header = format!(
-                "HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain; \
-                 charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: \
-                 {}\r\nConnection: close\r\n\r\n",
-                why.len()
-            );
-            serve_response(stream, &header, why.as_bytes());
-            return;
-        }
-    }
 
     // Route: GET /startup -> startup timeline (AZ_STARTUP=1) as JSON
     if method == "GET" && path == "/startup" {

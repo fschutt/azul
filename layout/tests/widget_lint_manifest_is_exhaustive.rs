@@ -115,39 +115,23 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
 ];
 
-/// Every `pub mod x;` / `mod x;` declared in `widgets/mod.rs`, except the modules of tests
-/// (`#[cfg(test)]`).
+/// Every `pub mod x;` / `mod x;` declared in `widgets/mod.rs`.
 ///
 /// Inline modules (`mod label_convention {`) are excluded by requiring the
 /// trailing semicolon, which is what keeps the test harness itself out of the
 /// widget list.
 fn declared_widget_modules() -> Vec<&'static str> {
-    // A module under `#[cfg(test)]` is a test of widgets, not a widget: the attributes above a
-    // declaration are read, and a `cfg(test)` among them leaves the module out.
-    let mut test_only = false;
-    let mut modules = Vec::new();
-    for line in WIDGETS_MOD_SRC.lines() {
-        let line = line.trim();
-        if line.starts_with("#[") {
-            test_only |= line == "#[cfg(test)]";
-            continue;
-        }
-        if line.starts_with("//") {
-            continue;
-        }
-        let declared = line
-            .strip_prefix("pub mod ")
-            .or_else(|| line.strip_prefix("mod "))
-            .and_then(|rest| rest.strip_suffix(';'))
-            .filter(|name| !name.is_empty());
-        if let Some(name) = declared {
-            if !test_only {
-                modules.push(name);
-            }
-        }
-        test_only = false;
-    }
-    modules
+    WIDGETS_MOD_SRC
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let rest = line
+                .strip_prefix("pub mod ")
+                .or_else(|| line.strip_prefix("mod "))?;
+            rest.strip_suffix(';')
+        })
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 /// The body of `every_widget_dom()`, from its signature to its closing brace.

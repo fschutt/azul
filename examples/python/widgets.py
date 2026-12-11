@@ -78,7 +78,7 @@ def home_tab():
             .with_group(editing))
 
 def ribbon(data):
-    return (Ribbon.create([home_tab()])
+    return (Ribbon.create(RibbonTabVec.from_item(home_tab()))
             .with_app_button(RibbonAppButton.create("FILE"))
             .with_active_tab(data.active_tab)
             .dom())

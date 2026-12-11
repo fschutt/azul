@@ -1,0 +1,268 @@
+03c657e57c167a07	16362	step 13: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+95f94b4d686ce255	13210	step 5: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+757794d6f1d7b94b	09868	output is not valid JSON: EOF while parsing a string at line 1 column 546
+d41d74baa52ebff5	16368	step 13: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+bf920e210ecb07a5	16369	step 15: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+011a42a04f582867	16370	step 13: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+2d90e9694c49daf7	16371	step 6: `mouse_move` is not read by the engine: field 'x' or 'y': "1e39" is not a float: write a number, "NaN", "inf" or "-inf"
+c20f98364872874c	16307	step 12: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+74443ceb4f94f29a	16309	step 18: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+8c8afd4cf66b2467	16310	step 13: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+d4ec808468f27898	16311	step 12: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+00a6c084c96aa94e	16312	step 9: `mouse_move` is not read by the engine: field 'x' or 'y': "1e39" is not a float: write a number, "NaN", "inf" or "-inf"
+d41d74baa52ebff5	16321	step 15: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+bf920e210ecb07a5	16322	step 15: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+011a42a04f582867	16323	step 15: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+2d90e9694c49daf7	16324	step 5: `mouse_move` is not read by the engine: field 'x' or 'y': "1e39" is not a float: write a number, "NaN", "inf" or "-inf"
+ad9a376f0af18389	16326	step 14: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+629ad083c1e80c32	16327	step 8: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+d77a2b0920a469b2	16329	step 9: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+7231d3210a2427e4	13169	step 5: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+151cc69829ec2d95	16333	step 5: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+48aec1e34d919789	16334	step 8: `mouse_move` is not read by the engine: field 'x' or 'y': "1e39" is not a float: write a number, "NaN", "inf" or "-inf"
+71bc28dd0f6ad568	16335	step 14: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+d30824a2ce895d38	16337	step 10: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+f235d411123aa57a	16338	step 8: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+5c31f63b1679097c	16341	step 44: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+b36e216c9978b51c	16342	step 1: mount: virtual_views[0] ('#list'): rows is 0, which is not a whole number from 1 to 10000000
+74ee2b46847e41e9	16343	step 27: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+1e0f9dd508c8ed5f	16344	step 9: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+ab9b96a453d87ad3	16346	step 9: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+2e6c0827758e83af	16348	step 22: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+16629286bddac10b	13198	step 6: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+ef7e036f9c941965	16350	step 71: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+53c4838952316fe6	16351	step 11: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+35f062904cd00c32	16352	step 14: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+abae8746a13b8a6f	16353	step 29: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+1fa87b6e65f85a2a	16354	step 65: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+955ae217bc6a459f	13210	step 8: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+46955201ca0842c6	16355	step 12: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+85cc1c990a5efd50	16356	step 6: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+cb95aaf9c0c60dc5	16357	step 21: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+6f7a598cfa8b7a47	00174	output is not valid JSON: trailing characters at line 3 column 1
+fcf2dfdbf5ee566e	16358	step 67: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+bd3f1cf866bde769	13219	step 5: `mouse_move` is not read by the engine: field 'x' or 'y': "1e30" is not a float: write a number, "NaN", "inf" or "-inf"
+886ce3e89bb9c51d	16360	step 12: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+b7d92add7ec6c957	16361	step 12: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+416f57d02fe210fa	13225	step 4: `set_node_classes` addresses a node, but the `mount` at step 2 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+98dd9370599b93c0	13227	step 4: `insert_text` addresses a node, but the `mount` at step 3 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+e5cc68f79de10349	13228	step 4: `insert_text` addresses a node, but the `mount` at step 2 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+46127fcbe8365b10	16364	step 19: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+816ddfaf7fe4bfff	13234	step 3: `set_selection` addresses a node, but the `mount` at step 2 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+7925093bd9ea5887	00197	output is not valid JSON: trailing characters at line 3 column 1
+a2399301f8f525eb	13240	step 4: `insert_text` addresses a node, but the `mount` at step 2 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+3b6a4df6fb716bfc	16374	step 3: `add_timer` is not read by the engine: field 'node_id': invalid type: string "#label", expected u64
+381ef2282426b063	00212	the test contains no assert_* step
+c8277952724b1149	13241	output is not valid JSON: EOF while parsing an object at line 1 column 388
+dcc6424ee95f3a5d	13243	step 3: `insert_text` addresses a node, but the `mount` at step 2 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+4e111acd050aa981	22737	step 9: `may_refuse` is for an op handed a hostile value, not for `assert_node_count`
+4c9f72edbdd7edd4	22739	step 8: `may_refuse` is for an op handed a hostile value, not for `assert_node_count`
+89826f89f4ee2efb	13509	output is not valid JSON: EOF while parsing a list at line 1 column 743
+21b8419d9b93554d	13513	step 4: `focus_node` addresses a node, but the `mount` at step 2 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+e2244bb79273fbd1	13516	step 3: `insert_text` addresses a node, but the `mount` at step 2 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+28df10e9b3500d20	13522	step 3: `insert_text` addresses a node, but the `mount` at step 2 has not been applied yet: a `mount` takes effect at the next frame, so a `wait_frame` has to come between it and the first step that addresses its nodes (before that the document does not exist and the op fails with "Node N not found")
+9a696f2baa766e05	22761	step 12: `get_node_rect` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+e8c73b236106d8a5	13528	output is not valid JSON: EOF while parsing an object at line 1 column 406
+ab634ab8b8796c88	13533	output is not valid JSON: EOF while parsing an object at line 1 column 366
+be0f961c3af60384	00290	output is not valid JSON: trailing characters at line 3 column 1
+97a0ae6e5450ebad	13565	output is not valid JSON: EOF while parsing an object at line 1 column 394
+2d12501438e8709e	07353	step 5: `add_timer` node_id 3 is `<div id="label">`, an element, but `add_timer` addresses the TEXT node inside it (the text inside it is node 4). A numeric id counts every node of the mounted document (`<html>` is 0, `<body>` is 1, each newline or indent between two tags is a whitespace text node of its own), so the number you counted is rarely the box you mean. Use the id of the node it means. Elements: 2 `<div id="frame">`, 3 `<div id="label">`
+105097dd4c4d6a94	13583	output is not valid JSON: EOF while parsing an object at line 1 column 374
+ff5159b0aa1f96e4	07368	step 4: `add_timer` node_id 3 is `<div id="hover" class="box">`, an element, but `add_timer` addresses the TEXT node inside it (the text inside it is node 4). A numeric id counts every node of the mounted document (`<html>` is 0, `<body>` is 1, each newline or indent between two tags is a whitespace text node of its own), so the number you counted is rarely the box you mean. Use the id of the node it means. Elements: 2 `<div id="root">`, 3 `<div id="hover" class="box">`, 5 `<div id="label">`
+504ab7ec2dc9921f	02962	output is not valid JSON: expected `,` or `]` at line 1 column 3412
+1ee3dab7759637c2	13584	output is not valid JSON: EOF while parsing an object at line 1 column 415
+4382cb3e4d9973c6	07385	step 15: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+4f8dcd3ae333a6a6	13619	output is not valid JSON: EOF while parsing an object at line 1 column 430
+c517ba6e64bfd88d	13622	output is not valid JSON: EOF while parsing an object at line 1 column 378
+45fafaa59276d2fc	13630	output is not valid JSON: EOF while parsing a list at line 1 column 866
+5c51952d4c187f89	13660	output is not valid JSON: EOF while parsing an object at line 1 column 387
+7274a5dbdb7177a8	13674	output is not valid JSON: EOF while parsing an object at line 1 column 363
+082159151f260cb2	13684	output is not valid JSON: EOF while parsing an object at line 1 column 422
+facc3bb198c98ab6	13704	output is not valid JSON: EOF while parsing an object at line 1 column 364
+ee68b5f4c83d6da6	13705	output is not valid JSON: EOF while parsing an object at line 1 column 359
+0e616a9944fbc2ef	13723	output is not valid JSON: EOF while parsing an object at line 1 column 390
+f4a2f944ee936edd	13727	output is not valid JSON: EOF while parsing an object at line 1 column 432
+ee5e5ac416c37c21	04274	step 0: mount: XML parse error: ParserError(InvalidAttribute(XmlTextError { stream_error: InvalidChar(InvalidCharError { expected: 62, got: 61, pos: XmlTextPos { row: 10, col: 30 } }), pos: XmlTextPos { row: 10, col: 21 } }))
+551664245ad84e2e	04276	step 0: mount: XML parse error: ParserError(InvalidAttribute(XmlTextError { stream_error: InvalidChar(InvalidCharError { expected: 62, got: 61, pos: XmlTextPos { row: 9, col: 81 } }), pos: XmlTextPos { row: 9, col: 72 } }))
+b88d419b148ff687	04279	step 0: mount: XML parse error: ParserError(InvalidAttribute(XmlTextError { stream_error: InvalidChar(InvalidCharError { expected: 62, got: 61, pos: XmlTextPos { row: 10, col: 30 } }), pos: XmlTextPos { row: 10, col: 21 } }))
+4a567caff26418b3	04281	step 0: mount: XML parse error: ParserError(InvalidAttribute(XmlTextError { stream_error: InvalidChar(InvalidCharError { expected: 62, got: 61, pos: XmlTextPos { row: 10, col: 30 } }), pos: XmlTextPos { row: 10, col: 21 } }))
+b044ae9041d4399e	13729	output is not valid JSON: EOF while parsing an object at line 1 column 402
+44df235ecfef25da	13732	output is not valid JSON: EOF while parsing a list at line 1 column 683
+ea77982d2bddb53c	13737	output is not valid JSON: EOF while parsing an object at line 1 column 402
+d2594057e0fcc7bf	13747	output is not valid JSON: EOF while parsing an object at line 1 column 350
+863b2fbb25cab04c	04343	step 5: op `set_system_accessibility` is missing required param `options`
+600d772566ec5449	13778	output is not valid JSON: EOF while parsing an object at line 1 column 330
+1c1c9ea5dc8e96cb	04385	step 8: op `share` is denied for generated behavior tests — needs a file on disk to hand over; the in-crate runner only records it - hand-written scenarios use it with `assert_shared`
+eaf619636f2985ce	04402	step 8: op `take_native_screenshot_base64` is denied for generated behavior tests — needs a native window; always fails headlessly
+9bc3ec838f18c8cb	04403	step 3: op `take_native_screenshot_base64` is denied for generated behavior tests — needs a native window; always fails headlessly
+532fde2baddbd444	04404	step 8: op `take_native_screenshot_bytes` is denied for generated behavior tests — needs a native window; always fails headlessly
+5fdb695f4217c567	04405	step 3: op `take_native_screenshot_bytes` is denied for generated behavior tests — needs a native window; always fails headlessly
+4652e7a59dbc95d9	07657	step 0: mount: XML parse error: ParserError(InvalidAttribute(XmlTextError { stream_error: InvalidChar(InvalidCharError { expected: 62, got: 61, pos: XmlTextPos { row: 8, col: 155 } }), pos: XmlTextPos { row: 8, col: 146 } }))
+cef7b44bda4b8a5c	07658	step 0: mount: XML parse error: ParserError(InvalidAttribute(XmlTextError { stream_error: InvalidChar(InvalidCharError { expected: 62, got: 61, pos: XmlTextPos { row: 8, col: 155 } }), pos: XmlTextPos { row: 8, col: 146 } }))
+5587f9db0f9aa563	07659	step 0: mount: XML parse error: ParserError(InvalidAttribute(XmlTextError { stream_error: InvalidChar(InvalidCharError { expected: 62, got: 61, pos: XmlTextPos { row: 8, col: 155 } }), pos: XmlTextPos { row: 8, col: 146 } }))
+0d34057a6896081e	13805	output is not valid JSON: EOF while parsing an object at line 1 column 378
+32d95ad7b961ac9c	13814	output is not valid JSON: EOF while parsing an object at line 1 column 361
+a9b1f77730ca419d	13819	output is not valid JSON: EOF while parsing an object at line 1 column 327
+59fef07de7890126	07685	output is not valid JSON: EOF while parsing a list at line 1 column 724
+6eac6ded2fd87de8	07692	output is not valid JSON: EOF while parsing a list at line 1 column 719
+1666be870c820dc7	13842	output is not valid JSON: EOF while parsing an object at line 1 column 435
+349c65ddb58fce90	07694	output is not valid JSON: EOF while parsing a list at line 1 column 696
+ad78eb3c9d2bc674	13847	output is not valid JSON: EOF while parsing an object at line 1 column 323
+28074a8bbb64ec82	07702	output is not valid JSON: EOF while parsing a list at line 1 column 735
+e83353bc6dd65dd5	07704	output is not valid JSON: EOF while parsing a list at line 1 column 713
+1be5f46125c58e3c	13860	output is not valid JSON: EOF while parsing an object at line 1 column 400
+ee968793d9b98bcf	07712	output is not valid JSON: EOF while parsing a list at line 1 column 724
+aca34b898168a725	13863	output is not valid JSON: EOF while parsing an object at line 1 column 413
+890ebf952b9be976	07718	output is not valid JSON: EOF while parsing a list at line 1 column 763
+601970ad18a43f9a	07723	output is not valid JSON: EOF while parsing a list at line 1 column 750
+1b14010c27c7dae3	13893	output is not valid JSON: EOF while parsing an object at line 1 column 357
+c4d4ba1d5a117de1	07730	output is not valid JSON: EOF while parsing a list at line 1 column 747
+dac29e02ec43ad95	07751	output is not valid JSON: EOF while parsing a list at line 1 column 719
+57b4ba35625ea4b5	13929	output is not valid JSON: EOF while parsing an object at line 1 column 343
+5fe72ed7fdb30f62	00749	step 13: unknown op `assert_changed_placeholder_removed_marker` (not in full.rs)
+529c616ea2e8b219	07756	Claude API request failed: timeout: global
+dda923af5d974f3e	13934	Claude API request failed: timeout: global
+07ae8e123decea2d	07757	Claude API request failed: io: Network is unreachable (os error 51)
+3e7e465bd5e12e25	10602	output is not valid JSON: EOF while parsing a string at line 1 column 605
+264d87a621e1ca17	09342	output is not valid JSON: EOF while parsing a string at line 1 column 609
+4b575453a5cf8d97	10603	output is not valid JSON: EOF while parsing a list at line 1 column 815
+1b9745498abdab09	09343	output is not valid JSON: EOF while parsing a list at line 1 column 865
+43b21bc9acce2e2d	00784	step 12: unknown op `assert_changed_placeholder_removed_marker` (not in full.rs)
+0d701269d94cd72a	10610	output is not valid JSON: EOF while parsing a string at line 1 column 555
+ebbe86998e7413b3	17439	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+81d305a8288dce38	10611	output is not valid JSON: EOF while parsing a list at line 1 column 788
+954e7821baddaf3d	09364	output is not valid JSON: EOF while parsing a string at line 1 column 559
+055e8194354c8171	00834	step 4: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+846aeaa9da25ee1f	09365	output is not valid JSON: EOF while parsing a list at line 1 column 791
+2e343a3100c3a889	10618	output is not valid JSON: EOF while parsing a string at line 1 column 618
+029437fbc9d30ba3	10619	output is not valid JSON: EOF while parsing a list at line 1 column 809
+12223046599ffac6	09380	output is not valid JSON: EOF while parsing a string at line 1 column 597
+a88aac3ef9d2b03a	00889	step 9: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+a1481d6f1ad6522c	09381	output is not valid JSON: EOF while parsing a list at line 1 column 912
+133ed2a1f83cd592	10626	output is not valid JSON: EOF while parsing a string at line 1 column 524
+6221f66003d2f303	20410	step 4: op `take_native_screenshot_bytes` is denied for generated behavior tests — needs a native window; always fails headlessly
+09fc0debdc26a691	20411	step 4: op `take_native_screenshot_base64` is denied for generated behavior tests — needs a native window; always fails headlessly
+12f5c3541b0cccd6	20413	step 3: op `share` is denied for generated behavior tests — needs a file on disk to hand over; the in-crate runner only records it - hand-written scenarios use it with `assert_shared`
+0a1f8280d149ee00	10627	output is not valid JSON: EOF while parsing a list at line 1 column 836
+a59ccab1242b567c	17489	step 3: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+866e796910d9a0d3	09396	output is not valid JSON: EOF while parsing a string at line 1 column 510
+6ff9ce5590c1ef31	10634	output is not valid JSON: EOF while parsing a string at line 1 column 632
+32b64e657e84d291	00951	step 6: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+33f7f61afb6f7cbd	09397	output is not valid JSON: EOF while parsing a list at line 1 column 762
+cfa662c73f6227ba	00961	step 6: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+67c2ef002f98f75c	00963	step 6: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+713ccaf125f53b3b	10635	output is not valid JSON: EOF while parsing a list at line 1 column 793
+9a83c8b310fed706	00995	step 7: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+1d8912efabba53ad	00997	step 7: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+e0b6bedb09a5e925	09412	output is not valid JSON: EOF while parsing a string at line 1 column 551
+4eef8ea48551951e	10650	output is not valid JSON: EOF while parsing a string at line 1 column 523
+16d0acf3599d97f7	09413	output is not valid JSON: EOF while parsing a list at line 1 column 797
+acbb6dd6d8a7fbb4	10651	output is not valid JSON: EOF while parsing a list at line 1 column 829
+fa8117e7a3aa5a8f	10664	output is not valid JSON: EOF while parsing a string at line 1 column 541
+cecc14149ce55937	09428	output is not valid JSON: EOF while parsing a string at line 1 column 570
+47f475a9cae791b1	10665	output is not valid JSON: EOF while parsing a list at line 1 column 766
+637851579a9ccb99	09429	output is not valid JSON: EOF while parsing a list at line 1 column 770
+9338c6ff7449a47a	18762	step 5: `set_node_classes` is not read by the engine: field 'classes': invalid type: string "panel hidden", expected a sequence
+84ccd68f8a380507	01089	step 14: `set_node_css_override` addresses a node, but nothing is mounted: start the scenario with a `mount` and a `wait_frame`
+f97efa9a2ebbea94	10672	output is not valid JSON: EOF while parsing a string at line 1 column 581
+7c7179646a0a3514	09436	output is not valid JSON: EOF while parsing a string at line 1 column 556
+4c33220988fc4a11	17575	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+f6d7ced3851953da	10673	output is not valid JSON: EOF while parsing a list at line 1 column 756
+f9e65f764cd1607a	09437	output is not valid JSON: EOF while parsing a list at line 1 column 775
+2d5bee47171f8f85	17588	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+49a8150936d7ac82	09444	output is not valid JSON: EOF while parsing a string at line 1 column 591
+111dd33f96fb2c4f	15070	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+315ac1ca76cdaa97	10681	output is not valid JSON: EOF while parsing a list at line 1 column 868
+8a4697ff16250e50	09445	output is not valid JSON: EOF while parsing a list at line 1 column 776
+69bb030a1ef8c798	10688	output is not valid JSON: EOF while parsing a string at line 1 column 600
+2a172f03170839c3	09452	output is not valid JSON: EOF while parsing a string at line 1 column 575
+d2721e2b7f94ece6	10689	output is not valid JSON: EOF while parsing a list at line 1 column 810
+de4664e2bb7c0ffd	09453	output is not valid JSON: EOF while parsing a list at line 1 column 738
+4b765ce70dacfa52	01206	step 8: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+e73ce6ac7d202438	01210	step 6: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+c84b25ffbfec5038	17637	step 14: mount: virtual_views[0] ('#list'): rows is 0, which is not a whole number from 1 to 10000000
+ac42b2eb6f5dc7fa	09460	output is not valid JSON: EOF while parsing a string at line 1 column 549
+6d7da49719459800	17639	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+8275ae551171c776	10704	output is not valid JSON: EOF while parsing a string at line 1 column 513
+4ed5beb482a6c322	17642	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+852d4984f0df155f	17643	step 6: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+d3275ae589a02998	09461	output is not valid JSON: EOF while parsing a list at line 1 column 763
+bb0ad56230be70ac	10705	output is not valid JSON: EOF while parsing a list at line 1 column 780
+f27eee3c9cdec770	09468	output is not valid JSON: EOF while parsing a string at line 1 column 564
+0e961241290807ac	10712	output is not valid JSON: EOF while parsing a string at line 1 column 606
+e865a7721ec4fbc9	20558	step 3: op `take_native_screenshot_bytes` is denied for generated behavior tests — needs a native window; always fails headlessly
+b095a13a9966da1e	09469	output is not valid JSON: EOF while parsing a list at line 1 column 795
+03e68e824c399cfb	20559	step 3: op `take_native_screenshot_base64` is denied for generated behavior tests — needs a native window; always fails headlessly
+92e1fda9aa1056f2	10713	output is not valid JSON: EOF while parsing a list at line 1 column 760
+c33852801898c4de	20561	step 3: op `share` is denied for generated behavior tests — needs a file on disk to hand over; the in-crate runner only records it - hand-written scenarios use it with `assert_shared`
+8617e03f8c05e768	10720	output is not valid JSON: EOF while parsing a string at line 1 column 528
+64557854593791c9	17675	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+56d7b01bd637eb1b	17676	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+7ae63c732876c753	09484	output is not valid JSON: EOF while parsing a string at line 1 column 586
+63087d5dcbf00755	01296	step 5: op `set_system_accessibility` is missing required param `options`
+ed658ab65e8913a4	01297	step 5: op `set_system_accessibility` is missing required param `options`
+e20d59d4f0772b64	01298	step 7: op `set_system_accessibility` is missing required param `options`
+6dcfa752c0fb7645	01299	output is not valid JSON: trailing characters at line 3 column 1
+a919e93b1e8fef36	10721	output is not valid JSON: EOF while parsing a list at line 1 column 790
+20815a03a0e99c1d	09485	output is not valid JSON: EOF while parsing a list at line 1 column 769
+bb89d5ade9d05bbe	10728	output is not valid JSON: EOF while parsing a string at line 1 column 606
+c0eb91a43a5dc0fe	17707	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+2d5888e2526c19ea	17708	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+616d721b88f129e6	09492	output is not valid JSON: EOF while parsing a string at line 1 column 570
+bcdaaf726e0fb594	10729	output is not valid JSON: EOF while parsing a list at line 1 column 779
+8f54ecea02be676c	09493	output is not valid JSON: EOF while parsing a list at line 1 column 794
+8c1e11a4c37cf34e	10736	output is not valid JSON: EOF while parsing a string at line 1 column 623
+37b3f699ee4503d8	09500	output is not valid JSON: EOF while parsing a string at line 1 column 609
+d9607f4961da28a4	01368	step 7: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+60f1972d843743e5	01375	step 8: `may_refuse` is for an op handed a hostile value, not for `assert_response`
+14d51e276d62cb64	10737	output is not valid JSON: EOF while parsing a list at line 1 column 820
+93aa7eebe7f22946	09501	output is not valid JSON: EOF while parsing a list at line 1 column 820
+72426dbb02c69438	17751	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+d1078a7de74af1dc	17753	step 0: mount: virtual_views[0] ('#list'): rows is 0, which is not a whole number from 1 to 10000000
+a66b79c78841b470	17757	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+4956b0a2cfe0417e	10744	output is not valid JSON: EOF while parsing a string at line 1 column 582
+1457e021ba9e66e1	09508	output is not valid JSON: EOF while parsing a string at line 1 column 547
+021dad259ea67394	10745	output is not valid JSON: EOF while parsing a list at line 1 column 800
+dadcb867c8b2b61b	09509	output is not valid JSON: EOF while parsing a list at line 1 column 808
+131f9b4c8d625fea	10752	output is not valid JSON: EOF while parsing a string at line 1 column 582
+38ac75f719cfb05b	01438	step 6: op `set_system_accessibility` is missing required param `options`
+370236620b2448a9	17790	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+8ff027981c9bff7b	17791	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+e2cfe488cf90bb64	15253	step 0: mount: virtual_views[0] ('#list'): rows is 0, which is not a whole number from 1 to 10000000
+ef4aef2b62d0afe3	09516	output is not valid JSON: EOF while parsing a string at line 1 column 580
+3ecf6515f7f0ec26	15255	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+1b355fb2f6f30688	10753	output is not valid JSON: EOF while parsing a list at line 1 column 773
+77c30354853656bd	09517	output is not valid JSON: EOF while parsing a list at line 1 column 725
+1878ef5b695c0aea	09524	output is not valid JSON: EOF while parsing a string at line 1 column 505
+b5579401e16880f2	10768	output is not valid JSON: EOF while parsing a string at line 1 column 595
+61defbb13c143cf8	09525	output is not valid JSON: EOF while parsing a list at line 1 column 780
+8c0f631b2cda18f0	10769	output is not valid JSON: EOF while parsing a list at line 1 column 808
+3babe5c7697647f3	17833	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+98381ff43f0c4087	17834	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+7eeafef8fea83702	10776	output is not valid JSON: EOF while parsing a string at line 1 column 523
+9aeaec1a483966f4	15291	step 0: mount: virtual_views[0] ('#inner'): rows is 0, which is not a whole number from 1 to 10000000
+27df92ea7e0127a0	10777	output is not valid JSON: EOF while parsing a list at line 1 column 894
+8c3ed572f1e29382	09540	output is not valid JSON: EOF while parsing a string at line 1 column 656
+81e89219eabbe1d8	17848	step 3: `add_timer` is not read by the engine: field 'node_id': invalid type: string "#ticker", expected u64
+afefa49a6dae6300	09541	output is not valid JSON: EOF while parsing a list at line 1 column 810
+1f8541c3b30e97dd	15307	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+12d56276d1647aec	15310	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+f68d2ec57b4904d9	10784	output is not valid JSON: EOF while parsing a string at line 1 column 531
+1d952bdc08259e28	15318	step 0: mount: virtual_views[0] ('#list'): rows is 0, which is not a whole number from 1 to 10000000
+b72a8ce996785655	09548	output is not valid JSON: EOF while parsing a string at line 1 column 667
+4ef515cbf9287904	01518	step 7: op `set_system_accessibility` is missing required param `options`
+f18c428e8b30ea13	10785	output is not valid JSON: EOF while parsing a list at line 1 column 843
+220581c3e5e8de83	17875	step 0: mount: virtual_views[0] ('#list'): rows is 0, which is not a whole number from 1 to 10000000
+991fda430e7c9dfc	12357	output is not valid JSON: trailing comma at line 1 column 1160
+d785fa9a2c35417f	17877	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+1222d61a20da6557	09549	output is not valid JSON: EOF while parsing a list at line 1 column 770
+b32c8198165ea2ad	20706	step 3: op `take_native_screenshot_bytes` is denied for generated behavior tests — needs a native window; always fails headlessly
+0d9574a1a462f63f	20707	step 3: op `take_native_screenshot_base64` is denied for generated behavior tests — needs a native window; always fails headlessly
+e24c3338642a6688	20709	step 3: op `share` is denied for generated behavior tests — needs a file on disk to hand over; the in-crate runner only records it - hand-written scenarios use it with `assert_shared`
+d3051e5ec2e2e070	09556	output is not valid JSON: EOF while parsing a string at line 1 column 608
+e25ff1c99e88eb38	10800	output is not valid JSON: EOF while parsing a string at line 1 column 656
+f2cd65d8136aefc6	15344	step 0: mount: virtual_views[0] ('#list'): rows is 0, which is not a whole number from 1 to 10000000
+ae3a5d7376b5d6a8	15351	step 0: mount: virtual_views[0] ('#list'): rows is 0, which is not a whole number from 1 to 10000000
+17f762b48d421ac7	15352	step 0: mount: virtual_views[0] ('.list'): rows is 0, which is not a whole number from 1 to 10000000
+d5f05aebbb8b7086	10801	output is not valid JSON: EOF while parsing a list at line 1 column 802
+d41b114d4eb70f9e	09557	output is not valid JSON: EOF while parsing a list at line 1 column 762

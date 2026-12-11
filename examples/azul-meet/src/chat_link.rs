@@ -147,7 +147,7 @@ pub(crate) fn next_jobs(s: &mut MeetState) -> Vec<HttpJob> {
     }
     let due = link
         .announced_at
-        .is_none_or(|at| link.ticks.wrapping_sub(at) >= every)
+        .map_or(true, |at| link.ticks.wrapping_sub(at) >= every)
         || link.announced_ticket != ticket;
     if due {
         // Only a member's device signs an announcement the others accept.
@@ -173,7 +173,7 @@ pub(crate) fn announce_job(
     ts: u64,
     session: u32,
 ) -> HttpJob {
-    let sig = me.sign_peer(room, node, ticket);
+    let sig = me.sign(&crypto::peer_input(room, node, ticket));
     let body = serde_json::json!({
         "node_id": node,
         "ticket": ticket,

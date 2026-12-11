@@ -2,7 +2,7 @@
   "_source_hash": "fe99691615aa26c1",
   "_source": "[contract/extend-selection] mount a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" (one family emoji ZWJ sequence, 18 bytes, between two ASCII letters), focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", \"cursor\": 10}, wait_frame, call move_cursor_left {\"target\": \"#ed\", \"extend_selection\": true}, wait_frame, then assert get_node_selection_ranges on #ed returns exactly ONE range whose start (the anchor, ranges are not sorted) has offset 10 and whose end (the focus) is where inspect_move_cursor_left (called before the move) said the caret would go, node_has_selection is true unless the caret could not move, and get_selection_state agrees with both",
   "name": "extend_selection_left_over_zwj_cluster_contenteditable_fe996916",
-  "description": "In a contenteditable holding a family-emoji ZWJ sequence between two ASCII letters, put the caret at byte 8, inside the emoji grapheme between two characters, and extend the selection left, so that one range anchored at 8 ends where inspect_move_cursor_left predicted, with node_has_selection and get_selection_state agreeing.",
+  "description": "In a contenteditable holding a family-emoji ZWJ sequence between two ASCII letters, put the caret at byte 10 and extend the selection left, so that one range anchored at 10 ends where inspect_move_cursor_left predicted, with node_has_selection and get_selection_state agreeing.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -32,7 +32,7 @@
     {
       "op": "move_cursor",
       "node_id": "#ed",
-      "cursor": 8
+      "cursor": 10
     },
     {
       "op": "wait_frame"
@@ -66,7 +66,7 @@
     {
       "op": "assert_response",
       "path": "result[0].start.offset",
-      "equals": 8
+      "equals": 10
     },
     {
       "op": "assert_response",

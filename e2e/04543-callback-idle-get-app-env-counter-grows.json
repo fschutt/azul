@@ -54,9 +54,6 @@
       "frame_each": true
     },
     {
-      "op": "get_app_env"
-    },
-    {
       "op": "assert_response",
       "path": "method",
       "equals": "get_app_env"

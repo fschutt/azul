@@ -88,23 +88,6 @@ pub fn display_keys_with(keys: &str, mac: bool, name: &dyn Fn(&str) -> String) -
     out
 }
 
-/// The keys as words, for a sentence, a tooltip and the name a screen reader reads: every key
-/// said by `name` (the window's language), joined by `+` (`Cmd+Shift+S` on a Mac, `Ctrl+Shift+S`
-/// elsewhere). The Mac's symbols are no words: a screen reader reads them badly, and no face an
-/// app bundles draws them.
-#[must_use]
-pub fn spoken_keys_with(keys: &str, mac: bool, name: &dyn Fn(&str) -> String) -> String {
-    keys.split('+')
-        .map(|part| match (part, mac) {
-            ("Mod", true) => name("Cmd"),
-            ("Mod", false) => name("Ctrl"),
-            ("Alt", true) => name("Option"),
-            _ => name(part),
-        })
-        .collect::<Vec<_>>()
-        .join("+")
-}
-
 /// The keys as the user reads them on this platform: on macOS the modifiers' symbols in
 /// Apple's order before the key (`\u{21e7}\u{2318}S`), elsewhere the names joined by `+`
 /// (`Mod` is `Ctrl`).
@@ -223,7 +206,3 @@ mod tests {
         assert!(KIT_SHORTCUTS.iter().any(|s| s.keys == "Escape"));
     }
 }
-
-#[cfg(test)]
-#[path = "shortcuts_spoken_test.rs"]
-mod shortcuts_spoken_test;

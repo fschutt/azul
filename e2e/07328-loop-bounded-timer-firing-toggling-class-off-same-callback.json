@@ -1,0 +1,131 @@
+{
+  "_source_hash": "41adf9c3385aa8a0",
+  "_source": "[loop/bounded] trigger a timer firing that responds by toggling a class on and off in the same callback, assert the engine reaches a fixpoint: relayout_iterations stays under the cap, hit_depth_cap is false, and the window reaches FrameDamage::None instead of redrawing forever",
+  "name": "timer_class_toggle_reaches_fixpoint_flat_box_41adf9c3",
+  "description": "A repeating timer fires while a class is toggled on and off on the same node; the engine must stay under the relayout cap, never hit the depth cap, and settle to no damage instead of redrawing forever.",
+  "pending": "no op toggles a class from inside a timer callback: the timer op only rewrites a text node, so the class toggle is driven as separate steps right after the timer fires",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"box\" class=\"a\"><span id=\"label\">x</span></div>"
+      ],
+      "css": [
+        "#box { width: 200px; height: 100px; background: blue; font-family: \"Azul Mock Mono\"; font-size: 20px; }",
+        ".a { background: blue; }",
+        ".b { background: red; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 1,
+      "interval_ms": 50,
+      "node_id": 4,
+      "text": "tick"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#box",
+      "classes": [
+        "b"
+      ]
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#box",
+      "classes": [
+        "a"
+      ]
+    },
+    {
+      "op": "tick_ms",
+      "ms": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "after"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "after"
+    },
+    {
+      "op": "assert_damage",
+      "kind": "none",
+      "frame": "last"
+    },
+    {
+      "op": "assert_work_bounded",
+      "max_relayouts": 4
+    }
+  ]
+}

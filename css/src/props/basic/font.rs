@@ -1108,9 +1108,10 @@ fn parse_oblique_angle(text: &str) -> Option<FloatValue> {
         parse_plain_number(number)? * 360.0 / 400.0
     } else if let Some(number) = text.strip_suffix("rad") {
         parse_plain_number(number)?.to_degrees()
-    } else {
-        let number = text.strip_suffix("turn")?;
+    } else if let Some(number) = text.strip_suffix("turn") {
         parse_plain_number(number)? * 360.0
+    } else {
+        return None;
     };
     // The range is checked on the stored thousandths, so a boundary written in
     // another unit (`100grad`) is not lost to float noise.

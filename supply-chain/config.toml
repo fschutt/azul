@@ -289,11 +289,6 @@ criteria = "safe-to-deploy"
 version = "2.0.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.atoi_simd]]
-version = "0.18.1"
-criteria = "safe-to-deploy"
-notes = "Integer parsing with SIMD, used by office_oxide (AzWriter's Word reader). Not read in full (2026-12-05): 3,500 lines, 44 unsafe lines for the vector loads; no build script, no filesystem, network, process or env use."
-
 [[exemptions.atomic-polyfill]]
 version = "1.0.3"
 criteria = "safe-to-deploy"
@@ -491,11 +486,6 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.calamine]]
-version = "0.38.0"
-criteria = "safe-to-deploy"
-notes = "Reads old .xls, .xlsb and OpenDocument .ods spreadsheets for AzSheets (through azul-office-core, `open_workbook_auto_from_rs` on bytes, default features off). Not read in full (2026-12-07): 21,600 lines; no unsafe, no build script; the filesystem use is its path-taking open (`open_workbook_auto`, `File::open`), which azul never calls; no network, process or env use. Measured instead on 46 xlsb, 481 xls and 28 ods files from public test collections (ledger_wp_c, office file I/O): about a dozen of them make it panic, hang or allocate gigabytes, all hostile cases from its own test suite. Its changelog lists fixes for those in 0.39.0 and 0.40.0; the bump waits for the 14-day cooldown and a new run over the files."
-
 [[exemptions.calendrical_calculations]]
 version = "0.2.4"
 criteria = "safe-to-deploy"
@@ -627,11 +617,6 @@ criteria = "safe-to-deploy"
 [[exemptions.cocoa-foundation]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.codepage]]
-version = "0.1.3"
-criteria = "safe-to-deploy"
-notes = "Windows code page tables, used by calamine for old .xls text. Not read in full (2026-12-07): 260 lines; no unsafe, no build script, no filesystem, network, process or env use."
 
 [[exemptions.colorchoice]]
 version = "1.0.5"
@@ -794,11 +779,6 @@ criteria = "safe-to-deploy"
 version = "0.7.6"
 criteria = "safe-to-deploy"
 
-[[exemptions.crypto-bigint]]
-version = "0.7.12"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
-
 [[exemptions.crypto-common]]
 version = "0.1.7"
 criteria = "safe-to-deploy"
@@ -839,11 +819,6 @@ criteria = "safe-to-deploy"
 version = "0.4.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.ctutils]]
-version = "0.4.9"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
-
 [[exemptions.cursor-icon]]
 version = "1.2.0"
 criteria = "safe-to-deploy"
@@ -855,11 +830,6 @@ criteria = "safe-to-deploy"
 [[exemptions.curve25519-dalek]]
 version = "5.0.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.curve25519-dalek]]
-version = "5.1.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.curve25519-dalek-derive]]
 version = "0.1.1"
@@ -913,11 +883,6 @@ criteria = "safe-to-deploy"
 version = "0.2.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.debug_unsafe]]
-version = "0.1.4"
-criteria = "safe-to-deploy"
-notes = "Unchecked slice and option access in release builds, checked in debug builds; used by atoi_simd. Read in full (2026-12-05): 81 lines, 4 unsafe, no build script, no I/O."
-
 [[exemptions.default-boxed]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
@@ -948,19 +913,9 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.delegate]]
-version = "0.13.5"
-criteria = "safe-to-deploy"
-notes = "a proc-macro crate of russh; not read"
-
 [[exemptions.der]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.der]]
-version = "0.8.3"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.derivative]]
 version = "2.2.0"
@@ -973,11 +928,6 @@ criteria = "safe-to-deploy"
 [[exemptions.derive_more-impl]]
 version = "2.1.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.des]]
-version = "0.9.0"
-criteria = "safe-to-deploy"
-notes = "DES for old SSH keys, pulled by ssh-key; not used by the shipped build (no passphrase keys); not read"
 
 [[exemptions.diatomic-waker]]
 version = "0.2.3"
@@ -1022,11 +972,6 @@ criteria = "safe-to-deploy"
 [[exemptions.downcast-rs]]
 version = "2.0.2"
 criteria = "safe-to-deploy"
-
-[[exemptions.ecb]]
-version = "0.1.2"
-criteria = "safe-to-deploy"
-notes = "ECB block mode of the RustCrypto cipher traits, used by office-crypto (the old Office encryption). 0.2.1 stays for the other users. Not read in full (2026-12-07): 380 lines; `forbid(unsafe_code)`, no build script, no filesystem, network, process or env use."
 
 [[exemptions.ecb]]
 version = "0.2.1"
@@ -1079,11 +1024,6 @@ criteria = "safe-to-deploy"
 [[exemptions.enum-assoc]]
 version = "1.4.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.enum_dispatch]]
-version = "0.3.13"
-criteria = "safe-to-deploy"
-notes = "a proc-macro crate of russh; not read"
 
 [[exemptions.enumflags2]]
 version = "0.7.12"
@@ -1162,11 +1102,6 @@ criteria = "safe-to-deploy"
 version = "0.16.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.fast-float2]]
-version = "0.2.4"
-criteria = "safe-to-deploy"
-notes = "Float parsing, used by office_oxide. Not read in full (2026-12-05): 2,250 lines, 34 unsafe lines for pointer reads of the digits; no build script, no filesystem, network, process or env use."
-
 [[exemptions.fastbloom]]
 version = "0.14.1"
 criteria = "safe-to-deploy"
@@ -1230,11 +1165,6 @@ criteria = "safe-to-deploy"
 [[exemptions.four-cc]]
 version = "0.4.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.frodo-kem]]
-version = "0.1.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.fs4]]
 version = "0.13.1"
@@ -1687,11 +1617,6 @@ criteria = "safe-to-deploy"
 version = "0.5.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.hex-literal]]
-version = "1.1.0"
-criteria = "safe-to-deploy"
-notes = "hex constants, pulled by russh; not read"
-
 [[exemptions.hex-slice]]
 version = "0.1.4"
 criteria = "safe-to-deploy"
@@ -1735,6 +1660,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.httparse]]
 version = "1.10.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.hybrid-array]]
+version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.hybrid-array]]
@@ -2089,15 +2018,9 @@ criteria = "safe-to-deploy"
 version = "0.1.6"
 criteria = "safe-to-deploy"
 
-[[exemptions.keccak]]
-version = "0.2.2"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
-
 [[exemptions.kem]]
-version = "0.3.0"
+version = "0.3.0-pre.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto trait crate under ml-kem 0.3.4 (the stable line); not read"
 
 [[exemptions.lazy-regex]]
 version = "3.6.1"
@@ -2295,11 +2218,6 @@ criteria = "safe-to-deploy"
 version = "0.1.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.microdns]]
-version = "0.2.1"
-criteria = "safe-to-deploy"
-notes = "The owner's own crate, published 2026-12-09 (SRV decoding). Its changelog and the SRV code were read here; the rest is not audited by this entry."
-
 [[exemptions.micromail]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
@@ -2344,24 +2262,13 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.ml-dsa]]
-version = "0.1.2"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
-
 [[exemptions.ml-kem]]
-version = "0.3.4"
+version = "0.2.3"
 criteria = "safe-to-deploy"
-notes = "ML-KEM of azul-crypto, of the TLS fork and of russh; 40 days old (past the 14-day floor); not read"
 
 [[exemptions.mmapio]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.module-lattice]]
-version = "0.2.4"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.moxcms]]
 version = "0.8.1"
@@ -2717,16 +2624,6 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.office-crypto]]
-version = "0.4.0"
-criteria = "safe-to-deploy"
-notes = "Decrypts Office files that have a password (Agile and Standard encryption, the RC4 of old .doc and .ppt) for AzWriter, AzSheets and AzShow, through azul-office-core on bytes (`decrypt_from_bytes`). Not read in full (2026-12-07): 2,500 lines; 5 unsafe lines, all `align_to` of the password's UTF-16 bytes; no build script; the filesystem use is its path-taking `from_file`, which azul never calls; no network, process or env use. Measured on 59 hostile compound files from the POI test collection: one makes its OLE directory reader panic (range end index out of bounds in `OleDirentry`); azul reads the compound file with office_oxide first, and a panic of a shipped build is an abort, so this one is to be fixed upstream."
-
-[[exemptions.office_oxide]]
-version = "0.1.17"
-criteria = "safe-to-deploy"
-notes = "Word reader of AzWriter (through azul-office-core, `from_reader_with` on bytes, no features turned on). Not read in full (2026-12-05): 120,000 lines; no build script; 128 of the 132 unsafe lines are its C interface (ffi.rs), which azul never calls; the filesystem use is in its path-taking open and save, which azul never calls; no network or process use. Measured instead on 335 real and 59 hostile files (ledger_wp_c section 38.2): no panic, 135 MB for the largest file."
-
 [[exemptions.once_cell]]
 version = "1.21.4"
 criteria = "safe-to-deploy"
@@ -2919,21 +2816,6 @@ criteria = "safe-to-deploy"
 version = "1.1.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.packed_struct]]
-version = "0.10.1"
-criteria = "safe-to-deploy"
-notes = "Bit-exact structs, used by office-crypto for the record layouts of the Office encryption headers. Not read in full (2026-12-07): 2,300 lines; no unsafe; its build.rs writes one generated source file (bit and byte types) into OUT_DIR and reads only OUT_DIR and its own features (build-script-policy.toml); no filesystem outside OUT_DIR, no network, process or env use at run time."
-
-[[exemptions.packed_struct_codegen]]
-version = "0.10.1"
-criteria = "safe-to-deploy"
-notes = "The derive macro of packed_struct. Not read in full (2026-12-07): 1,850 lines; no unsafe, no build script; a proc macro (build-script-policy.toml); no filesystem, network, process or env use."
-
-[[exemptions.pageant]]
-version = "0.2.5"
-criteria = "safe-to-deploy"
-notes = "the Windows agent protocol of russh; only built on Windows; not read"
-
 [[exemptions.papaya]]
 version = "0.2.5"
 criteria = "safe-to-deploy"
@@ -3029,11 +2911,6 @@ criteria = "safe-to-deploy"
 [[exemptions.pkcs1]]
 version = "0.8.0-rc.4"
 criteria = "safe-to-deploy"
-
-[[exemptions.pkcs1]]
-version = "0.8.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.pkcs5]]
 version = "0.7.1"
@@ -3133,9 +3010,9 @@ version = "0.14.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.printpdf]]
-version = "0.13.1"
+version = "0.13.0"
 criteria = "safe-to-deploy"
-notes = "The owner's own crate as published on crates.io. Not read."
+notes = "The owner's own crate as published on crates.io (azul vendored the same source as third_party/printpdf for the 0.0.21 release until it was published). Not read."
 
 [[exemptions.proc-macro-crate]]
 version = "3.5.0"
@@ -3219,11 +3096,6 @@ version = "2.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.quick-xml]]
-version = "0.38.4"
-criteria = "safe-to-deploy"
-notes = "XML reader of office-crypto (the encryption descriptor of an Agile-encrypted file). 0.41.0 and 0.42.0 stay for the other users. Not read in full (2026-12-07): 31,500 lines; `forbid(unsafe_code)`, no build script, the only filesystem use is Reader::from_file, which azul never calls; no network, process or env use."
-
-[[exemptions.quick-xml]]
 version = "0.41.0"
 criteria = "safe-to-deploy"
 
@@ -3256,11 +3128,6 @@ criteria = "safe-to-deploy"
 version = "0.10.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.rand_chacha]]
-version = "0.10.0"
-criteria = "safe-to-deploy"
-notes = "pulled by sntrup-kem (russh's post-quantum key exchange); the 0.3.1 and 0.9.0 lines are audited by imports; the diff was not read"
-
 [[exemptions.rand_core]]
 version = "0.10.1"
 criteria = "safe-to-deploy"
@@ -3284,11 +3151,6 @@ criteria = "safe-to-deploy"
 [[exemptions.rayon]]
 version = "1.12.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.rc4]]
-version = "0.1.0"
-criteria = "safe-to-deploy"
-notes = "The RC4 stream cipher, used by office-crypto for old .doc, .xls and .ppt files with a password. Not read in full (2026-12-07): 187 lines; `forbid(unsafe_code)`, no build script, no filesystem, network, process or env use."
 
 [[exemptions.rclip-bookmark]]
 version = "0.1.0"
@@ -3466,11 +3328,6 @@ criteria = "safe-to-deploy"
 version = "0.10.0-rc.18"
 criteria = "safe-to-deploy"
 
-[[exemptions.rsa]]
-version = "0.10.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
-
 [[exemptions.rstar]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
@@ -3499,23 +3356,8 @@ criteria = "safe-to-deploy"
 version = "0.0.6"
 criteria = "safe-to-run"
 
-[[exemptions.russh]]
-version = "0.66.1"
-criteria = "safe-to-deploy"
-notes = "pure-Rust SSH client for the phones (azul-workspace-core, feature russh, off by default). Not read. Published 2026-12-05, so the publish-age cooldown refuses it until 2026-12-19 on a branch that adds it."
-
-[[exemptions.russh-cryptovec]]
-version = "0.66.0"
-criteria = "safe-to-deploy"
-notes = "memory that zeroes itself, of russh; not read. Published 2026-12-04."
-
-[[exemptions.russh-util]]
-version = "0.66.0"
-criteria = "safe-to-deploy"
-notes = "runtime helpers of russh; not read. Published 2026-12-04."
-
 [[exemptions.rust-fontconfig]]
-version = "5.3.0"
+version = "5.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rust-ini]]
@@ -3577,7 +3419,7 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-rustcrypto-azul]]
-version = "0.1.5"
+version = "0.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-webpki]]
@@ -3682,7 +3524,7 @@ version = "1.0.229"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_json]]
-version = "1.0.157"
+version = "1.0.151"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_repr]]
@@ -3724,21 +3566,6 @@ criteria = "safe-to-deploy"
 [[exemptions.sha3]]
 version = "0.10.9"
 criteria = "safe-to-deploy"
-
-[[exemptions.sha3]]
-version = "0.11.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
-
-[[exemptions.sha3]]
-version = "0.12.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under ml-kem 0.3.4 and russh kex-mlkem; not read"
-
-[[exemptions.shake]]
-version = "0.1.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.shuttle]]
 version = "0.8.1"
@@ -3788,11 +3615,6 @@ criteria = "safe-to-deploy"
 version = "0.4.12"
 criteria = "safe-to-deploy"
 
-[[exemptions.slh-dsa]]
-version = "0.2.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
-
 [[exemptions.slotmap]]
 version = "1.1.1"
 criteria = "safe-to-deploy"
@@ -3802,14 +3624,14 @@ version = "0.1.24"
 criteria = "safe-to-deploy"
 notes = "small-string type that acto (swarm-discovery) names its actors with; not read."
 
-[[exemptions.sntrup-kem]]
-version = "0.1.0-rc.0"
-criteria = "safe-to-deploy"
-notes = "Streamlined NTRU Prime 761 for russh's sntrup761x25519-sha512 key exchange (the first post-quantum exchange of the phone client). A release candidate; not read."
-
 [[exemptions.socket2]]
 version = "0.6.5"
 criteria = "safe-to-deploy"
+
+[[exemptions.socks]]
+version = "0.3.4"
+criteria = "safe-to-deploy"
+notes = "SOCKS4 and SOCKS5 client over std::net (sfackler), what ureq's socks-proxy feature uses for a SOCKS proxy (azul-layout's http); no build script, no process, file or environment access; its five unsafe blocks (writev and readv, one ptr::copy) are in the UDP-associate path, which ureq does not call; read for those, not audited line by line."
 
 [[exemptions.softaes]]
 version = "0.1.5"
@@ -3839,19 +3661,9 @@ criteria = "safe-to-deploy"
 version = "0.8.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.spki]]
-version = "0.8.1"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
-
 [[exemptions.spmc]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.sponge-cursor]]
-version = "0.1.0"
-criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.sqlx]]
 version = "0.8.6"
@@ -3880,21 +3692,6 @@ criteria = "safe-to-deploy"
 [[exemptions.sqlx-sqlite]]
 version = "0.8.6"
 criteria = "safe-to-deploy"
-
-[[exemptions.ssh-cipher]]
-version = "0.4.0-rc.0"
-criteria = "safe-to-deploy"
-notes = "ciphers of the ssh-key line russh uses; a release candidate published 2026-12-03; not read"
-
-[[exemptions.ssh-encoding]]
-version = "0.4.0-rc.2"
-criteria = "safe-to-deploy"
-notes = "the SSH wire encoding of the ssh-key line russh uses; a release candidate published 2026-12-04; not read"
-
-[[exemptions.ssh-key]]
-version = "0.7.0-rc.13"
-criteria = "safe-to-deploy"
-notes = "SSH keys (RustCrypto) for russh: the host key and the Ed25519 key of the phone client; a release candidate published 2026-12-04; not read"
 
 [[exemptions.stable_deref_trait]]
 version = "1.2.1"
@@ -4237,35 +4034,31 @@ version = "0.24.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-azul]]
-version = "0.7.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso-core-azul]]
-version = "0.7.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso-ext-azul]]
-version = "0.7.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso-macros-azul]]
-version = "0.7.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso-parser-azul]]
-version = "0.7.4"
+version = "0.7.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-sdk-kit-azul]]
-version = "0.7.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso-sync-engine-azul]]
-version = "0.7.4"
+version = "0.7.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-sync-sdk-kit-azul]]
-version = "0.7.4"
+version = "0.7.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso_core]]
+version = "0.7.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso_ext]]
+version = "0.7.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso_macros]]
+version = "0.7.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso_parser]]
+version = "0.7.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso_sdk_kit_macros]]
@@ -4291,11 +4084,6 @@ criteria = "safe-to-deploy"
 [[exemptions.typed-path]]
 version = "0.12.3"
 criteria = "safe-to-deploy"
-
-[[exemptions.typed-path]]
-version = "0.13.0"
-criteria = "safe-to-deploy"
-notes = "Path types for any platform, a dependency of zip 9.1; 0.12.3 stays for zip 8.6. Not read in full (2026-12-05): 20,200 lines, the same 36 unsafe lines as 0.12.3; no build script, no I/O."
 
 [[exemptions.typeid]]
 version = "1.0.3"
@@ -4378,11 +4166,11 @@ version = "0.0.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq]]
-version = "3.5.2"
+version = "3.4.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq-proto]]
-version = "0.7.1"
+version = "0.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.url]]
@@ -4866,9 +4654,9 @@ version = "8.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zip]]
-version = "9.1.3"
+version = "9.0.5"
 criteria = "safe-to-deploy"
-notes = "The package container of azul-doc, IronCalc and azul-office-core (deflate only); the zip 9 line drops zstd 0.13 (RUSTSEC-2026-0391). Not read in full (2026-12-05): 22,000 lines, 2,800 more than 9.0.5, mostly extraction and stream-reader work; no build script, the unsafe count goes from 27 to 41; the filesystem use is in extraction and the path-taking writers, which azul never calls (it reads and writes bytes)."
+notes = "azul-doc's release zips (deflate only); the zip 9 line drops zstd 0.13 (RUSTSEC-2026-0391). Not read in full (2026-10-28): 13,700 changed lines from 8.6.0, mostly extraction hardening (symlinks, permissions, duplicate names) and ZIP64 fixes; no build script, the unsafe count goes from 35 to 28, the new std::fs use is in extraction, which azul never calls."
 
 [[exemptions.zlib-rs]]
 version = "0.6.7"

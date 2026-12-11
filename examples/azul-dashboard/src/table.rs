@@ -344,7 +344,6 @@ mod tests {
 
     #[test]
     fn the_table_has_the_data_sets_25_columns_with_their_kinds() {
-        let _words = crate::l10n::in_english();
         let cols = columns();
         assert_eq!(cols.len(), 25);
         assert_eq!(cols[data::c::SALES].sort_kind, DataTableSortKind::Number);
@@ -363,7 +362,7 @@ mod tests {
 
     #[test]
     fn the_sort_reads_as_its_columns_and_arrows() {
-        let _words = crate::l10n::in_english();
+        crate::l10n::in_english();
         let mut v = DataTableView::create();
         assert_eq!(sort_text(&v), "Unsorted");
         v.click_sort(data::c::SALES as u32, false);

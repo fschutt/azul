@@ -1048,7 +1048,8 @@ pub fn text_input(mut ti: TextInput) -> Dom {
         .inner
         .placeholder
         .as_ref()
-        .map_or_default(|s| s.as_str().to_string());
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_default();
 
     // Resolved before `ti.text_input_state` is moved out below, and through the
     // widget's own resolver rather than a second copy of its default — the point
@@ -1705,7 +1706,8 @@ pub fn text_area(mut ta: crate::widgets::text_area::TextArea) -> Dom {
         .inner
         .placeholder
         .as_ref()
-        .map_or_default(|s| s.as_str().to_string());
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_default();
 
     let state_ref = RefAny::new(ta.text_area_state);
 
@@ -5065,10 +5067,10 @@ pub(crate) fn address_bar_look() -> crate::widgets::address_bar::AddressBarLook 
         search: vec![C::simple(CssProperty::const_width(LayoutWidth::const_px(220)))],
         search_field: Vec::new(),
         search_icon: None,
-        // A small key cap: the soft ink, a round hairline. No face of its own: the key symbol is
-        // an icon of the icon font, and the letter beside it is set in the face of the bar.
+        // A small key cap: the system face, the soft ink, a round hairline.
         search_hint: {
             let mut v = vec![
+                C::simple(CssProperty::const_font_family(SYSTEM_UI_FAMILY)),
                 C::simple(CssProperty::const_font_size(StyleFontSize::px(10.5))),
                 C::simple(CssProperty::const_line_height(StyleLineHeight::Length(
                     PixelValue::const_px(15),
@@ -5744,9 +5746,6 @@ pub(crate) fn summary_list_look() -> crate::widgets::summary_list::SummaryListLo
     let mut date = vec![decl::font_size(12)];
     date.extend(decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1));
     date.extend(decl::margin(0, 0, 2, 8));
-    // The unread dot: round, in the theme's accent.
-    let mut unread_dot = decl::radius(4).to_vec();
-    unread_dot.extend(decl::themed_fill(LIGHT_ACC, DARK_ACC));
     let mut attachment = vec![decl::font_size(14)];
     attachment.extend(decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1));
 
@@ -5769,7 +5768,6 @@ pub(crate) fn summary_list_look() -> crate::widgets::summary_list::SummaryListLo
         preview,
         date,
         attachment,
-        unread_dot,
         flag: decl::margin(0, 0, 0, 4).to_vec(),
         marker: None,
     }
@@ -7305,14 +7303,6 @@ const CODE_VIEW_INKS: [(ColorU, ColorU); crate::widgets::code_view::CODE_TOKEN_K
     (ColorU::new(205, 49, 49, 255), ColorU::new(244, 71, 71, 255)),
 ];
 
-/// The ink of the gutter marks (day, night): hint, note, warning, error (VS Code's problem colours).
-static CODE_VIEW_MARKS: [(ColorU, ColorU); 4] = [
-    (ColorU::new(107, 107, 107, 255), ColorU::new(133, 133, 133, 255)),
-    (ColorU::new(26, 133, 255, 255), ColorU::new(55, 148, 255, 255)),
-    (ColorU::new(191, 136, 3, 255), ColorU::new(204, 167, 0, 255)),
-    (ColorU::new(205, 49, 49, 255), ColorU::new(244, 71, 71, 255)),
-];
-
 /// Flat's code-view look.
 #[must_use]
 pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
@@ -7328,9 +7318,6 @@ pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
     let mut thumb = decl::themed_fill(LIGHT_SOFT2, DARK_SOFT2).to_vec();
     thumb.extend(decl::radius(4));
 
-    let mut bracket = decl::themed_fill(LIGHT_SOFT2, DARK_SOFT2).to_vec();
-    bracket.extend(decl::radius(2));
-
     crate::widgets::code_view::CodeViewLook {
         view,
         gutter,
@@ -7338,8 +7325,6 @@ pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
         current_line: decl::themed_fill(LIGHT_SUR, DARK_SUR).to_vec(),
         selection: decl::themed_fill(TILE_SELECTED_LIGHT, TILE_SELECTED_DARK).to_vec(),
         caret: decl::themed_fill(LIGHT_INK, DARK_INK).to_vec(),
-        bracket,
-        marks: CODE_VIEW_MARKS.map(|(day, night)| decl::themed_fill(day, night).to_vec()),
         track: decl::themed_fill(LIGHT_SUR, DARK_SUR).to_vec(),
         thumb,
         tokens: CODE_VIEW_INKS

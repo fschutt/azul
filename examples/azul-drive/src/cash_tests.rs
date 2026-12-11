@@ -104,7 +104,7 @@ fn cash_by_post_is_a_pill_of_buy_storage_when_the_token_server_offers_it() {
 
 #[test]
 fn the_buyers_copy_says_what_was_bought_the_amount_and_the_checkout_and_holds_the_claim_code() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let paper = copy_paper(&letter(), &claim_code(), "2026-10-10");
     let text = all_text(&paper);
     for said in [
@@ -127,7 +127,7 @@ fn the_buyers_copy_says_what_was_bought_the_amount_and_the_checkout_and_holds_th
 
 #[test]
 fn the_slip_names_the_address_the_amount_in_words_and_digits_and_the_activation_code_only() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let paper = slip_paper(&letter(), "2026-10-10");
     assert_eq!(
         paper.address,
@@ -159,7 +159,6 @@ fn the_slip_names_the_address_the_amount_in_words_and_digits_and_the_activation_
 
 #[test]
 fn a_letter_is_made_from_the_answer_and_again_from_the_keyrings_list() {
-    let _words = crate::l10n::in_english();
     let letter = letter();
     assert_eq!(letter.amount_text(), "EUR 11.88");
     assert_eq!(letter.amount_words(), "eleven euros and eighty-eight cents");
@@ -176,7 +175,7 @@ fn a_letter_is_made_from_the_answer_and_again_from_the_keyrings_list() {
 
 #[test]
 fn the_waiting_line_says_postal_cash_takes_a_while_and_azdrive_looks_daily() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     assert_eq!(
         azul_appkit::l10n::t(WAITING_TEXT),
         "Waiting for your letter: postal cash takes a while, AzDrive checks once a day."
@@ -187,7 +186,7 @@ fn the_waiting_line_says_postal_cash_takes_a_while_and_azdrive_looks_daily() {
 
 #[test]
 fn a_claim_code_picks_up_the_cash_checkout_as_typed_and_a_typo_is_refused() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let code = claim_code();
     let kept = picked_up(&code.to_lowercase().replace('-', " "), TOKEN, "Photos").unwrap();
     assert_eq!(kept.checkout_id, CHECKOUT);
@@ -222,7 +221,7 @@ fn a_claim_code_picks_up_the_cash_checkout_as_typed_and_a_typo_is_refused() {
 
 #[test]
 fn a_new_drives_cash_order_makes_its_drive_key_and_the_buyers_copy_names_its_id() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let claim = ClaimKey::from_base64(SECRET).unwrap();
     let mut kept = PendingCheckout::new(CHECKOUT, &claim, "100GB", TOKEN, "Photos");
     keep_order(&mut kept, &slip(), "100GB", 12).unwrap();

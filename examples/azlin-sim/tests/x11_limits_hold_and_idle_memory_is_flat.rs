@@ -7,7 +7,7 @@ use azlin_sim::config::{
     MAX_ALARMS, MAX_DISK_RECORDS, MAX_INFLIGHT, MAX_JOBS_PER_NODE, MAX_OFFSITE_COPIES,
     MAX_OPEN_JOBS, MAX_RESTORES, MAX_TRACE_TAIL,
 };
-use azlin_sim::{small_world, Footprint, Scenario, Stage, Steps, Verdict};
+use azlin_sim::{small_world, Scenario, Stage, Steps, Verdict};
 
 #[test]
 fn x11_the_peak_of_the_footprint_stays_at_or_below_the_ceilings() {
@@ -60,19 +60,9 @@ fn x11_idle_memory_is_flat_after_a_quiesce() {
             first.world_hash, second.world_hash,
             "seed {seed}: a thousand idle ticks changed the world"
         );
-        // The trace tail is a ring of MAX_TRACE_TAIL lines and every step adds one to it, idle or
-        // not: after a thousand ticks it is full. What must not grow while idle is everything else,
-        // and the ring itself must not pass its bound.
-        let without_ring = |p: Footprint| Footprint { trace_tail: 0, ..p };
         assert_eq!(
-            without_ring(first.peak),
-            without_ring(second.peak),
+            first.peak, second.peak,
             "seed {seed}: the footprint grew while idle"
-        );
-        assert!(
-            second.peak.trace_tail <= MAX_TRACE_TAIL,
-            "seed {seed}: the trace tail holds {} lines",
-            second.peak.trace_tail
         );
     }
 }

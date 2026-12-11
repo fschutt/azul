@@ -108,10 +108,6 @@ impl azul_core::host_invoker::HostCtxCarrier for TimerCallbackInfo {
     fn install_host_ctx(&mut self, ctx: &OptionRefAny) {
         self.callback_info.install_host_ctx(ctx);
     }
-
-    fn words(&self) -> Option<azul_core::host_invoker::CallbackWords> {
-        azul_core::host_invoker::HostCtxCarrier::words(&self.callback_info)
-    }
 }
 
 impl PartialEq for TimerCallback {

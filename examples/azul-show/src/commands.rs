@@ -30,18 +30,12 @@ use crate::{
         TransitionFrom, View,
     },
     limits,
-    model::{showcase_deck, Deck, FontScheme, LayoutKind, ShowMove, ShowState},
+    model::{sample_deck, Deck, FontScheme, LayoutKind, ShowMove, ShowState},
     quick,
     render::{self, RenderOptions},
     storage::Job,
     text, themes,
 };
-
-/// The name of the file at `path` without its folder, for a sentence the person reads: the whole path when it has no name (`/`, `..`).
-#[must_use]
-pub(crate) fn file_name_of(path: &std::path::Path) -> String {
-    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
-}
 
 /// A button / menu item: runs its [`CommandData`].
 pub extern "C" fn on_command(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -59,25 +53,6 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     apply(&handle, &mut guard, cmd, info)
-}
-
-/// Collaboration of open deck `index` switched on or off (UI only: switching it on says the sync kit is not there yet).
-fn set_collab(s: &mut AppState, index: usize, on: bool) -> Update {
-    let Some(d) = s.open.get_mut(index) else {
-        return Update::DoNothing;
-    };
-    d.collab = on;
-    s.message = if on { t(docs::COLLAB_NOTE_KEY) } else { String::new() };
-    Update::RefreshDom
-}
-
-/// Collaboration of the shown deck switched: on when it is off, off when it is on (the command `/collaboration`).
-fn toggle_collab(s: &mut AppState) -> Update {
-    let index = s.active;
-    match s.open.get(index) {
-        Some(d) => set_collab(s, index, !d.collab),
-        None => Update::DoNothing,
-    }
 }
 
 /// A fresh deck id (the deck's folder under `show/`): random, so no launch
@@ -155,8 +130,7 @@ pub fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, job: Job) 
 /// from here: what is edited while the write is on its way marks it changed again, and the answer
 /// (`on_storage_done`) says whether the write worked.
 pub fn save_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) {
-    // the first slides of a file that is still opening are a part of the file: they are not written (`crate::opening`)
-    let Some(d) = s.open.get_mut(index).filter(|d| !d.is_loading()) else {
+    let Some(d) = s.open.get_mut(index) else {
         return;
     };
     let deck = d.editor.deck.clone();
@@ -230,13 +204,6 @@ fn close_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usiz
     if index >= s.open.len() {
         return Update::DoNothing;
     }
-    // the first slides of a file that is still opening: closing the deck cancels the opening
-    if s.open[index].is_loading() {
-        let id = s.open[index].editor.deck.id.clone();
-        if crate::opening::cancel_deck(s, &id) {
-            return Update::RefreshDom;
-        }
-    }
     if index == s.active {
         sync_editing(s, info);
     }
@@ -267,13 +234,7 @@ pub fn open_external(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, pa
         s.message = t_args("kit-doc-too-many", &[("count", Arg::from(limits::MAX_OPEN_DECKS))]);
         return;
     }
-    // a PowerPoint file opens in two jobs, its first slides at once and the whole file behind them (`crate::opening`)
-    if crate::storage::is_pptx(path) {
-        crate::opening::begin(s, info, app, path);
-        return;
-    }
-    // the notice names the file, not the folder it lies in
-    s.message = t_args("azshow-importing", &[("name", Arg::from(file_name_of(path)))]);
+    s.message = t_args("azshow-importing", &[("path", Arg::from(path.display().to_string()))]);
     spawn(
         info,
         app,
@@ -646,7 +607,7 @@ fn picture_filter() -> OptionFileTypeList {
 fn show_filter() -> OptionFileTypeList {
     use azul::file::FileTypeList;
     OptionFileTypeList::Some(FileTypeList {
-        document_types: ["*.show", "*.pptx", "*.pptm", "*.ppsx", "*.ppsm", "*.potx", "*.potm", "*.ppt", "*.pps", "*.pot", "*.odp", "*.otp"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
+        document_types: vec![AzString::from("*.show")].into(),
         document_descriptor: AzString::from(t("azshow-show-files")),
     })
 }
@@ -680,55 +641,6 @@ pub fn export_deck(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> U
     let deck = Box::new(ed.deck.clone());
     s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
     spawn(info, app, s, Job::ExportDeck { name, deck });
-    Update::RefreshDom
-}
-
-/// File > Export: the shown deck as `<title>.pptx` in `show/exports/`, a file PowerPoint opens: the shapes, their text and places, the
-/// notes, the pictures (read from the deck's folder by the storage thread).
-pub fn export_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
-    sync_editing(s, info);
-    let Some(ed) = s.editor() else {
-        return Update::DoNothing;
-    };
-    let name = export_name(&ed.deck.title, "pptx");
-    let deck = Box::new(ed.deck.clone());
-    s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
-    spawn(info, app, s, Job::ExportPptx { name, deck });
-    Update::RefreshDom
-}
-
-/// The MIME type of a PowerPoint file.
-const PPTX_MIME: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-
-/// The person answered the "Save a copy" dialog (a cancel says nothing).
-extern "C" fn on_copy_saved(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let Some(answer) = azul_appkit::share::copy_answer(result) else {
-        return Update::DoNothing;
-    };
-    let Some(mut s) = data.downcast_mut::<AppState>() else {
-        return Update::DoNothing;
-    };
-    s.message = azul_appkit::share::copy_sentence(&answer);
-    Update::RefreshDom
-}
-
-/// File > Export > "Save a PowerPoint file...": the deck as a file where the person chooses. The pictures are read from the deck's
-/// folder here (a few megabytes at most: `limits::MAX_FILE_PICTURE_BYTES`), so the dialog gets the whole file at once.
-pub fn save_copy_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
-    sync_editing(s, info);
-    let Some(ed) = s.editor() else {
-        return Update::DoNothing;
-    };
-    let name = export_name(&ed.deck.title, "pptx");
-    let deck = ed.deck.clone();
-    // the person is told before the dialog: a deck that changed is written again, and what the app does not show is not in the new file
-    if crate::storage::rewritten_from_deck(&*s.drive, &deck) == Some(true) {
-        s.message = t("azshow-pptx-rewritten");
-    }
-    match crate::storage::pptx_file(&*s.drive, &deck) {
-        Ok(bytes) => azul_appkit::share::save_copy(&name, PPTX_MIME, bytes, app.clone(), on_copy_saved),
-        Err(why) => s.message = t_args("azshow-pptx-failed", &[("why", Arg::from(why))]),
-    }
     Update::RefreshDom
 }
 
@@ -799,7 +711,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::OpenSample => {
             save_if_dirty(s, info, app);
-            let deck = showcase_deck(&new_deck_id());
+            let deck = sample_deck(&new_deck_id(), themes::theme(1, 0, 0));
             if open_deck(s, deck, HashMap::new(), false) {
                 s.message = t("azshow-sample-opened");
             }
@@ -835,21 +747,22 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::SwitchDeck(index) => return switch_to(s, info, app, *index),
         C::CloseDeckAt(index) => return close_at(s, info, app, *index),
-        C::Collab(index, on) => return set_collab(s, *index, *on),
-        C::ToggleCollab => return toggle_collab(s),
+        C::Collab(index, on) => {
+            let Some(d) = s.open.get_mut(*index) else {
+                return Update::DoNothing;
+            };
+            d.collab = *on;
+            s.message = if *on { t(docs::COLLAB_NOTE_KEY) } else { String::new() };
+            return Update::RefreshDom;
+        }
         C::ExportOf(index, kind) => {
             // the deck of the row is shown first: the export lays out the deck on screen
             if matches!(switch_to(s, info, app, *index), Update::DoNothing) {
                 return Update::DoNothing;
             }
-            if s.is_frozen() {
-                s.message = t("azshow-read-only-opening");
-                return Update::RefreshDom;
-            }
             return match kind {
                 Export::Pdf => export_pdf(s, app, info),
                 Export::Deck => export_deck(s, app, info),
-                Export::Pptx => export_pptx(s, app, info),
             };
         }
         C::RibbonTab(i) => {
@@ -869,10 +782,6 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             println!("AZSHOW_PRESENTER_MONITOR {}", choice.to_setting());
             return Update::RefreshDom;
         }
-        C::Find(_) if s.is_frozen() => {
-            s.message = t("azshow-read-only-opening");
-            return Update::RefreshDom;
-        }
         C::Find(replace) => {
             // The pane keeps what was searched for; Mod+H adds the replace
             // field to an open Find.
@@ -883,11 +792,6 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::ToggleNotes => {
             s.notes_open = !s.notes_open;
-            // A phone's pane opens at 40 % of the window height the first time. The default peek shows a line or two of the notes.
-            // A size the person dragged the pane to is kept.
-            if s.notes_open && s.phone && s.notes_size <= 0.0 {
-                s.notes_size = (info.get_current_window_state().size.dimensions.height * 0.4).round();
-            }
             return Update::RefreshDom;
         }
         C::ClosePane => {
@@ -897,10 +801,6 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::ToggleThumbs => {
             s.thumbs = !s.thumbs;
-            return Update::RefreshDom;
-        }
-        C::SlideCount => {
-            s.message = crate::ui_location::where_text(s);
             return Update::RefreshDom;
         }
         C::NextTheme => {
@@ -923,11 +823,6 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
     }
     // Typing first, so every command sees the text as it is on screen.
     sync_editing(s, info);
-    // the first slides of a file that is still opening are read-only (`crate::opening`)
-    if s.is_frozen() && crate::opening::edits_the_deck(&cmd) {
-        s.message = t("azshow-read-only-opening");
-        return Update::RefreshDom;
-    }
 
     match cmd {
         C::Save => {
@@ -940,7 +835,6 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             return Update::RefreshDom;
         }
         C::ExportPdf => return export_pdf(s, app, info),
-        C::SaveCopyPptx => return save_copy_pptx(s, app, info),
         C::ExportImages => return export_image(s, app, info),
         C::CloseDeck => {
             let index = s.active;

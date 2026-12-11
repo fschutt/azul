@@ -51,7 +51,7 @@ fn the_dragged_size_is_kept_for_its_dock_and_capped() {
 /// the file is behind the banner's (?); a file of unknown size says it without the number.
 #[test]
 fn a_cut_text_says_that_only_its_start_is_shown() {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     let banner = cut_banner(Some(300 * 1024));
     assert_eq!(banner.tone, Tone::Info);
     assert_eq!(banner.text, "azdrive-preview-cut-banner");

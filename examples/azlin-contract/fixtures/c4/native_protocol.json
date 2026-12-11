@@ -53,7 +53,6 @@
         ["0x0402", "team_log_get", "0x04 team", "2"],
         ["0x0403", "entitlement_put", "0x04 team", "3"],
         ["0x0404", "audit_config", "0x04 team", "4"],
-        ["0x0405", "is_member", "0x04 team", "5"],
         ["0x0501", "verify", "0x05 durability", "1"],
         ["0x0502", "lock_set", "0x05 durability", "2"],
         ["0x0503", "lock_get", "0x05 durability", "3"],

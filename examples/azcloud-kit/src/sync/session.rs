@@ -37,7 +37,6 @@ use std::{
     time::Duration,
 };
 
-use azul_crypto::hash::blake3_256;
 use azul_storage::{
     docs::{merge_values, Doc, DocError, DocRead, Document},
     lock::LockDir,
@@ -57,7 +56,6 @@ use super::{
 };
 use crate::{
     error::{fail, CloudError, CloudResult, Context},
-    period::hex,
     state::write_json,
     store::RemoteStore,
     user_errors::{Code, UserError},
@@ -245,7 +243,7 @@ impl SyncSetup {
     /// drive, drive folder and folder here.
     #[must_use]
     pub fn state_dir(&self, root: &Path) -> PathBuf {
-        let id = hex(&blake3_256(
+        let id = blake3::hash(
             format!(
                 "{}\n{}\n{}",
                 self.drive_id,
@@ -253,11 +251,12 @@ impl SyncSetup {
                 self.folder.display()
             )
             .as_bytes(),
-        ));
+        )
+        .to_hex();
         root.join(format!(
             "{}-{}",
             state_dir_name(&self.drive_id),
-            &id[..STATE_HASH_LEN]
+            &id.as_str()[..STATE_HASH_LEN]
         ))
     }
 
@@ -1133,32 +1132,6 @@ impl SyncSession {
     ///
     /// When another pass is running, or the run fails (the states keep why, and whether the drive
     /// is read-only).
-    /// What a pass would do now: the same plan with nothing moved and nothing changed on either
-    /// side (the engine's dry run). The report's `planned` lists the files, its counts say how
-    /// much would travel. A pass that runs at the same time makes this one wait.
-    ///
-    /// # Errors
-    ///
-    /// What the plan failed with, as a pass does.
-    pub fn estimate(&self, cancel: &AtomicBool) -> CloudResult<SyncReport> {
-        let _single_flight = self.pass_lock("try again when it is over")?;
-        let states = self.states();
-        let root = self.root();
-        let mut opts = self.options()?;
-        opts.dry_run = true;
-        opts.consents.clone_from(&states.consents);
-        opts.own_devices.clone_from(&self.own_devices);
-        let hooks = RunHooks {
-            hold_conflicts: true,
-            hold_mass_delete: true,
-            cancel: Some(cancel),
-            transfer_limit: self.transfer_limit,
-            backup: self.setup.backup,
-            ..RunHooks::default()
-        };
-        sync_to(self.target(), &root, &self.index_path(), &opts, &hooks)
-    }
-
     pub fn pass(
         &self,
         cancel: &AtomicBool,

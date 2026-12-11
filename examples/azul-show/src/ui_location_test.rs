@@ -1,4 +1,4 @@
-//! The File tab's band: the deck's title and the search line; where the person is is said on demand.
+//! The File tab's location: the deck's title, "Presentations" over it.
 
 use std::{collections::HashMap, path::PathBuf};
 
@@ -21,7 +21,7 @@ fn texts(dom: &Dom, out: &mut Vec<String>) {
 }
 
 fn state() -> AppState {
-    let _words = crate::l10n::in_english();
+    crate::l10n::in_english();
     AppState::new(Args::default(), PathBuf::from("data"))
 }
 
@@ -31,13 +31,11 @@ fn open(st: &mut AppState, id: &str, title: &str) {
 
 #[test]
 fn with_nothing_open_the_location_is_the_apps_own_name() {
-    let _words = crate::l10n::in_english();
     assert_eq!(place(&state()), "AzShow");
 }
 
 #[test]
 fn the_location_is_the_title_of_the_shown_deck() {
-    let _words = crate::l10n::in_english();
     let mut st = state();
     open(&mut st, "a", "release.show");
     open(&mut st, "b", "pitch.show");
@@ -46,38 +44,34 @@ fn the_location_is_the_title_of_the_shown_deck() {
 }
 
 #[test]
-fn the_band_names_the_deck_and_has_no_line_of_where_the_person_is_but_the_count_is_there_on_demand() {
-    let _words = crate::l10n::in_english();
+fn the_block_shows_the_title_big_and_presentations_as_its_parent() {
     let mut st = state();
     open(&mut st, "a", "Quarterly plan");
-    assert_eq!(where_text(&st), "Slide 1 of 1", "what /slide count says");
-    let dom = band(&RefAny::new(()), &st, true, 400.0);
+    let dom = location(&RefAny::new(()), &st);
     let mut all = Vec::new();
     texts(&dom, &mut all);
-    assert!(!all.iter().any(|t| t == "Slide 1 of 1"), "no small line over the title: {all:?}");
+    assert!(all.iter().any(|t| t == "Quarterly plan"), "{all:?}");
+    assert!(all.iter().any(|t| t == "Presentations"), "{all:?}");
 }
 
 #[test]
-fn with_nothing_open_the_band_says_there_is_no_presentation() {
-    let _words = crate::l10n::in_english();
-    let st = state();
-    assert_eq!(where_text(&st), "NO PRESENTATION");
-    assert_eq!(place(&st), "AzShow");
-}
-
-#[test]
-fn a_deck_at_the_slide_cap_has_the_new_slide_button_of_the_band_idle_and_says_why() {
-    let _words = crate::l10n::in_english();
+fn a_rename_in_progress_shows_the_field_with_what_was_typed_so_far() {
     let mut st = state();
-    assert_eq!(new_slide_reason(&st), None, "no deck: the button has nothing to add to");
-    open(&mut st, "a", "Alpha");
-    assert_eq!(new_slide_reason(&st), None, "a slide can be added");
-    let first = st.open[0].editor.deck.slides[0].clone();
-    while st.open[0].editor.deck.slides.len() < limits::MAX_SLIDES - 1 {
-        st.open[0].editor.deck.slides.push(first.clone());
-    }
-    assert_eq!(new_slide_reason(&st), None, "one more still fits");
-    st.open[0].editor.deck.slides.push(first);
-    assert_eq!(new_slide_reason(&st), Some("azshow-new-slide-full"), "the cap is reached");
-    assert_ne!(t("azshow-new-slide-full"), "azshow-new-slide-full", "the reason has its words");
+    open(&mut st, "a", "Quarterly plan");
+    st.renaming = true;
+    st.rename_text = "Quarterly pla".to_string();
+    let dom = location(&RefAny::new(()), &st);
+    let mut all = Vec::new();
+    texts(&dom, &mut all);
+    assert!(all.iter().all(|t| t != "Quarterly plan") || all.iter().any(|t| t == "Quarterly pla"), "{all:?}");
+}
+
+#[test]
+fn with_nothing_open_there_is_no_pen_and_no_rename_to_show() {
+    let mut st = state();
+    st.renaming = true;
+    let dom = location(&RefAny::new(()), &st);
+    let mut all = Vec::new();
+    texts(&dom, &mut all);
+    assert!(all.iter().any(|t| t == "AzShow"), "{all:?}");
 }

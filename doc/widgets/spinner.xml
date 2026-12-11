@@ -1,6 +1,0 @@
-<widget class="Spinner">
-  <omit name="theme" reason="The style toggle of the page sets the theme."/>
-  <field name="indicator"/>
-  <field name="color"/>
-  <field name="track_color"/>
-</widget>

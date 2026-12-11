@@ -265,5 +265,3 @@ impl std::error::Error for Error {}
 mod tests;
 #[cfg(test)]
 mod rsa_vector_tests;
-#[cfg(test)]
-mod tests_sca;

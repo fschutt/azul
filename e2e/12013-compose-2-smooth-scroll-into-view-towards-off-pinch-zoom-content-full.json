@@ -2,7 +2,7 @@
   "_source_hash": "52a1938d28eab624",
   "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then pinch-zoom the content, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
   "name": "scroll_into_view_then_pinch_damage_pixel_identity_list_52a1938d",
-  "description": "Start a smooth scroll_into_view towards an off-screen node, then pinch-zoom the content, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Start a smooth scroll_into_view towards an off-screen node, then pinch-zoom the content, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
   "setup": {
     "window_width": 400,
     "window_height": 300,

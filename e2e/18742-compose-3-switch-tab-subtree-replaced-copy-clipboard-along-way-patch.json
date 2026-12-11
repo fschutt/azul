@@ -1,0 +1,170 @@
+{
+  "_source_hash": "544fb696f930e395",
+  "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then press and drag to start a text selection, then copy the selection to the clipboard, and assert every repaint along the way is an incremental patch and never a full redraw",
+  "name": "compose_tab_switch_select_copy_incremental_tabs_panel_544fb696",
+  "description": "Switch a tab so a whole subtree is replaced, press and drag to start a text selection, copy the selection, and assert every repaint along the way is an incremental patch and never a full redraw.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\">",
+        "<div class=\"tab\" id=\"tab1\"></div>",
+        "<div class=\"tab\" id=\"tab2\"></div>",
+        "</div>",
+        "<div class=\"panel\" id=\"panelA\">Alpha text</div>",
+        "<div class=\"panel hidden\" id=\"panelB\">Beta selectable</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 100px; height: 30px; background: gray; }",
+        "#tab2 { background: darkgray; }",
+        ".panel { width: 200px; height: 100px; background: lightgreen; font-family: \"Azul Mock Mono\"; font-size: 16px; color: black; }",
+        "#panelA { background: lightblue; }",
+        ".hidden { display: none; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panelA"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_switch"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panelA"
+    },
+    {
+      "op": "set_node_classes",
+      "selector": "#panelB",
+      "classes": [
+        "panel"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_switch",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before_select"
+    },
+    {
+      "op": "mouse_move",
+      "x": 5,
+      "y": 38
+    },
+    {
+      "op": "mouse_down",
+      "x": 5,
+      "y": 38,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 60,
+      "y": 38
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 38
+    },
+    {
+      "op": "mouse_up",
+      "x": 100,
+      "y": 38,
+      "button": "left"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before_select",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage",
+      "kind": "rects",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "key_down",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "key_up",
+      "key": "c",
+      "modifiers": {
+        "primary": true
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    }
+  ]
+}

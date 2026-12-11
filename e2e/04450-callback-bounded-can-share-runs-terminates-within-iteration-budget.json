@@ -35,16 +35,16 @@
       "op": "can_share"
     },
     {
-      "op": "assert_response",
-      "path": "result",
-      "type": "bool"
-    },
-    {
       "op": "wait_frame"
     },
     {
       "op": "wait",
       "ms": 100
+    },
+    {
+      "op": "assert_response",
+      "path": "result",
+      "type": "bool"
     },
     {
       "op": "assert_work_bounded",

@@ -25,7 +25,6 @@ use crate::{
     account::{self, AuthKind, Secret},
     auth::{self, AuthMethod, ServerCaps},
     send::TlsPolicy,
-    tls::TlsMemory,
 };
 
 /// How the connection to the outgoing server is protected.
@@ -100,24 +99,8 @@ pub fn submission_security(
 /// (envelope sender `from`): each recipient's outcome from the server's answers, or why
 /// nothing was handed over. Blocking: call it from an azul `Thread`. The secret never appears
 /// in a result.
-///
-/// The connection starts without any memory of the groups the server took before: use
-/// [`submit_remembering`] where the account keeps a [`TlsMemory`].
 pub fn submit(
     target: &SubmitTarget,
-    from: &str,
-    recipients: &[String],
-    message: &[u8],
-) -> Result<Vec<RecipientOutcome>, SubmitFailure> {
-    submit_remembering(target, &TlsMemory::new(), from, recipients, message)
-}
-
-/// [`submit`] with the TLS parameters of the server taken from `memory`, so that the key exchange
-/// group the server took in the last send is offered first in this one (a server that does not
-/// know the first hybrid group costs a round trip otherwise).
-pub fn submit_remembering(
-    target: &SubmitTarget,
-    memory: &TlsMemory,
     from: &str,
     recipients: &[String],
     message: &[u8],
@@ -127,7 +110,7 @@ pub fn submit_remembering(
     let tls = match target.security {
         SubmitSecurity::Plain => None,
         SubmitSecurity::ImplicitTls | SubmitSecurity::StartTls => {
-            Some(tls_parameters(target, memory).map_err(SubmitFailure::Waits)?)
+            Some(tls_parameters(target).map_err(SubmitFailure::Waits)?)
         }
     };
     let implicit = match target.security {
@@ -180,46 +163,33 @@ fn install_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // Another part of the process may have installed one first: that one is used.
-        let _ = rustls_rustcrypto::provider_hybrid().install_default();
+        let _ = rustls_rustcrypto::provider().install_default();
     });
 }
 
 /// TLS for the target: its trusted roots (the Mozilla roots without them), plus the extra
-/// certificate the settings name. The parameters come from `memory` when it made them for the
-/// same roots before.
-fn tls_parameters(target: &SubmitTarget, memory: &TlsMemory) -> Result<TlsParameters, String> {
+/// certificate the settings name.
+fn tls_parameters(target: &SubmitTarget) -> Result<TlsParameters, String> {
     install_crypto_provider();
-    let extra_ca = match &target.extra_ca_file {
-        Some(path) => Some(
-            std::fs::read(path)
-                .map_err(|e| format!("the certificate file {}: {e}", path.display()))?,
-        ),
-        None => None,
-    };
-    memory.submission_parameters(
-        &target.host,
-        target.trusted_roots.as_deref(),
-        extra_ca.as_deref(),
-        || {
-            let mut builder = TlsParameters::builder(target.host.clone());
-            if let Some(pems) = &target.trusted_roots {
-                builder = builder.certificate_store(CertificateStore::None);
-                for cert in crate::tls::certificates(pems)? {
-                    let cert = Certificate::from_der(cert.to_vec())
-                        .map_err(|e| format!("TLS for {}: {e}", target.host))?;
-                    builder = builder.add_root_certificate(cert);
-                }
-            }
-            if let (Some(path), Some(pem)) = (&target.extra_ca_file, &extra_ca) {
-                let certificate = Certificate::from_pem(pem)
-                    .map_err(|e| format!("the certificate file {}: {e}", path.display()))?;
-                builder = builder.add_root_certificate(certificate);
-            }
-            builder
-                .build_rustls()
-                .map_err(|e| format!("TLS for {}: {e}", target.host))
-        },
-    )
+    let mut builder = TlsParameters::builder(target.host.clone());
+    if let Some(pems) = &target.trusted_roots {
+        builder = builder.certificate_store(CertificateStore::None);
+        for cert in crate::tls::certificates(pems)? {
+            let cert = Certificate::from_der(cert.to_vec())
+                .map_err(|e| format!("TLS for {}: {e}", target.host))?;
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    if let Some(path) = &target.extra_ca_file {
+        let pem = std::fs::read(path)
+            .map_err(|e| format!("the certificate file {}: {e}", path.display()))?;
+        let certificate = Certificate::from_pem(&pem)
+            .map_err(|e| format!("the certificate file {}: {e}", path.display()))?;
+        builder = builder.add_root_certificate(certificate);
+    }
+    builder
+        .build_rustls()
+        .map_err(|e| format!("TLS for {}: {e}", target.host))
 }
 
 /// Signs in with the one mechanism `auth::choose_submission` picks from the EHLO's AUTH line.
@@ -759,10 +729,6 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "submit_tls_memory_test.rs"]
-mod submit_tls_memory_test;
 
 /// Signed-in submission trusts the roots the host handed in, over STARTTLS and over implicit
 /// TLS alike: a server under any other root is refused at the handshake, before the secret
