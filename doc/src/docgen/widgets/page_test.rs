@@ -90,7 +90,11 @@ fn section(title: &str, filters: Vec<Filter>) -> Section {
 fn the_page_has_one_theme_dropdown_and_one_language_picker_and_both_are_in_the_sidebar() {
     let page_html = the_page(&[]);
     let html = main_of(&page_html);
-    assert_eq!(html.matches("<select").count(), 1, "one dropdown on the page");
+    assert_eq!(
+        html.matches("<select").count(),
+        1,
+        "one dropdown on the page"
+    );
     assert_eq!(html.matches("id=\"wg-theme\"").count(), 1);
     assert!(html.contains("<option value=\"flora\" selected>Flora</option>"));
     assert!(html.contains("<option value=\"flat\">Flat</option>"));
@@ -102,16 +106,27 @@ fn the_page_has_one_theme_dropdown_and_one_language_picker_and_both_are_in_the_s
     let side = html.find("<aside class=\"wg-side\"").expect("the sidebar");
     let theme = html.find("<select").expect("the dropdown");
     let picker = html.find("class=\"lang-grid\"").expect("the picker");
-    let nav = html.find("<nav class=\"wg-nav\"").expect("the list of groups");
+    let nav = html
+        .find("<nav class=\"wg-nav\"")
+        .expect("the list of groups");
     let sections = html.find("class=\"wg-sections\"").expect("the sections");
     assert!(
         side < theme && theme < picker && picker < nav && nav < sections,
         "the sidebar holds the theme, then the language, then the groups"
     );
     // No card repeats a selector.
-    let cards_end = html.find("<script type=\"application/json\"").expect("the languages");
+    let cards_end = html
+        .find("<script type=\"application/json\"")
+        .expect("the languages");
     let cards = &html[sections..cards_end];
-    for needle in ["<select", "lang-grid", "tab-bar", "data-lang", "wg-tabs", "wg-toolbar"] {
+    for needle in [
+        "<select",
+        "lang-grid",
+        "tab-bar",
+        "data-lang",
+        "wg-tabs",
+        "wg-toolbar",
+    ] {
         assert!(!cards.contains(needle), "the cards hold `{needle}`");
     }
 }
@@ -140,17 +155,32 @@ fn the_language_buttons_are_the_ones_of_the_ui_page_and_the_formats_are_no_langu
 fn the_selected_language_takes_its_border_from_the_shared_rules_not_from_the_page() {
     // The gold border of the selected language is one rule of flora.css.
     let rule = rule_of(FLORA, ".lang-grid button.active {");
-    assert!(rule.contains("var(--fl-leaf-a) border-box"), "the gold leaf: {rule}");
+    assert!(
+        rule.contains("var(--fl-leaf-a) border-box"),
+        "the gold leaf: {rule}"
+    );
     // The page loads that sheet, and has no rule for the picker of its own.
     assert!(the_page(&[]).contains("href='/flora.css'"));
     for css in [WIDGETS_CSS] {
-        for needle in [".lang-grid", ".tab-bar", ".wg-tabs", ".wg-toolbar", ".wg-style"] {
-            assert!(!css.contains(needle), "docs-widgets.css has a rule for `{needle}`");
+        for needle in [
+            ".lang-grid",
+            ".tab-bar",
+            ".wg-tabs",
+            ".wg-toolbar",
+            ".wg-style",
+        ] {
+            assert!(
+                !css.contains(needle),
+                "docs-widgets.css has a rule for `{needle}`"
+            );
         }
     }
     // The script does not build a bar of languages in a card.
     for needle in ["lang-grid", "wg-tabs", "role', 'tab'"] {
-        assert!(!WIDGETS_JS.contains(needle), "docs-widgets.js builds `{needle}`");
+        assert!(
+            !WIDGETS_JS.contains(needle),
+            "docs-widgets.js builds `{needle}`"
+        );
     }
 }
 
@@ -160,25 +190,49 @@ fn the_wiring_up_section_is_a_bullet_list_of_code_spans_with_no_table() {
         section(
             "Where it fires",
             vec![
-                filter("EventFilter", "Hover", "Fires while the `mouse` is over the element."),
-                filter("EventFilter", "Focus", "Fires while the element is focused."),
-                filter("EventFilter", "Window", "Fires while the `mouse` is over the element."),
+                filter(
+                    "EventFilter",
+                    "Hover",
+                    "Fires while the `mouse` is over the element.",
+                ),
+                filter(
+                    "EventFilter",
+                    "Focus",
+                    "Fires while the element is focused.",
+                ),
+                filter(
+                    "EventFilter",
+                    "Window",
+                    "Fires while the `mouse` is over the element.",
+                ),
             ],
         ),
         section(
             "Media",
-            vec![filter("ExternalEventFilter", "Play", "Media playback started.")],
+            vec![filter(
+                "ExternalEventFilter",
+                "Play",
+                "Media playback started.",
+            )],
         ),
     ];
     let page_html = the_page(&events);
     let html = main_of(&page_html);
-    assert!(!html.contains("<table") && !html.contains("<tr>"), "no table markup");
+    assert!(
+        !html.contains("<table") && !html.contains("<tr>"),
+        "no table markup"
+    );
     assert!(html.contains("<ul class=\"wg-events\">"));
-    let hover = "<li><a href=\"/ui/api/0.2.0#st.EventFilter\"><code>EventFilter::Hover</code></a>, \
+    let hover =
+        "<li><a href=\"/ui/api/0.2.0#st.EventFilter\"><code>EventFilter::Hover</code></a>, \
                  <a href=\"/ui/api/0.2.0#st.EventFilter\"><code>::Window</code></a>: \
                  Fires while the <code>mouse</code> is over the element.</li>";
-    assert!(html.contains(hover), "the shared description is one bullet:\n{html}");
-    let focus = "<li><a href=\"/ui/api/0.2.0#st.EventFilter\"><code>EventFilter::Focus</code></a>: \
+    assert!(
+        html.contains(hover),
+        "the shared description is one bullet:\n{html}"
+    );
+    let focus =
+        "<li><a href=\"/ui/api/0.2.0#st.EventFilter\"><code>EventFilter::Focus</code></a>: \
                  Fires while the element is focused.</li>";
     assert!(html.contains(focus));
     // The order of the table: the bullet of the first filter stays first.
@@ -188,7 +242,12 @@ fn the_wiring_up_section_is_a_bullet_list_of_code_spans_with_no_table() {
     let css = WIDGETS_CSS;
     assert!(rule_of(css, ".wg-events code {").contains("overflow-wrap: anywhere"));
     assert!(rule_of(css, ".wg-events li {").contains("overflow-wrap: anywhere"));
-    for needle in ["wg-ev-name", "wg-ev-scopes", "min-width: 11em", "min-width: 12em"] {
+    for needle in [
+        "wg-ev-name",
+        "wg-ev-scopes",
+        "min-width: 11em",
+        "min-width: 12em",
+    ] {
         assert!(!css.contains(needle), "the old columns are gone: {needle}");
     }
     assert!(html.contains("href=\"#g-wiring-up-media\""));
@@ -202,14 +261,19 @@ fn a_group_without_events_has_no_heading_and_no_group_means_no_wiring_up_section
     };
     let page_html = the_page(&[
         empty.clone(),
-        section("Click", vec![filter("HoverEventFilter", "Click", "A click.")]),
+        section(
+            "Click",
+            vec![filter("HoverEventFilter", "Click", "A click.")],
+        ),
     ]);
     let html = main_of(&page_html);
-    assert!(!html.contains("Nothing here"), "an empty group has no heading and no link");
+    assert!(
+        !html.contains("Nothing here"),
+        "an empty group has no heading and no link"
+    );
     assert!(html.contains("id=\"g-wiring-up-click\""));
     let page_html = the_page(&[empty]);
     let html = main_of(&page_html);
     assert!(!html.contains("Wiring up"), "no events, no section");
     assert!(!html.contains("<ul class=\"wg-events\">"));
 }
-

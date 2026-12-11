@@ -59,7 +59,10 @@ fn every_event_of_api_json_is_in_exactly_one_group() {
         .any(|f| f.variant == "MouseOver"));
     // `MouseDown` is a hover, a focus and a window event: three filters, each with its own
     // description, so each in a bullet of its own.
-    let mouse_down: Vec<&&Filter> = filters.iter().filter(|f| f.variant == "MouseDown").collect();
+    let mouse_down: Vec<&&Filter> = filters
+        .iter()
+        .filter(|f| f.variant == "MouseDown")
+        .collect();
     assert!(mouse_down.len() >= 3);
     assert!(mouse_down.iter().any(|f| f.class == "HoverEventFilter"));
     assert!(mouse_down.iter().all(|f| !f.doc.is_empty()));
@@ -78,8 +81,18 @@ fn every_filter_of_a_group_is_in_exactly_one_bullet_and_no_bullet_is_empty() {
         for b in &s.bullets {
             assert!(!b.filters.is_empty(), "an empty bullet in {}", s.title);
             for f in &b.filters {
-                assert_eq!(f.doc, b.doc, "{}::{} is under a description that is not its own", f.class, f.variant);
-                assert!(seen.insert((&f.class, &f.variant)), "{}::{} twice in {}", f.class, f.variant, s.title);
+                assert_eq!(
+                    f.doc, b.doc,
+                    "{}::{} is under a description that is not its own",
+                    f.class, f.variant
+                );
+                assert!(
+                    seen.insert((&f.class, &f.variant)),
+                    "{}::{} twice in {}",
+                    f.class,
+                    f.variant,
+                    s.title
+                );
             }
         }
     }
@@ -114,7 +127,11 @@ fn filters_with_one_description_are_one_bullet_in_the_order_of_the_first() {
 
 #[test]
 fn a_filter_with_its_own_description_is_one_bullet_with_its_full_name() {
-    let out = bullets(vec![filter("HoverEventFilter", "MouseOver", "Mouse moved over the element.")]);
+    let out = bullets(vec![filter(
+        "HoverEventFilter",
+        "MouseOver",
+        "Mouse moved over the element.",
+    )]);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].filters.len(), 1);
     assert_eq!(names_of(&out[0]), vec!["HoverEventFilter::MouseOver"]);

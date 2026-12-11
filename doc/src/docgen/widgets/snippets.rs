@@ -132,6 +132,7 @@ struct Frame {
 /// The frame of every shipped language, as the printers write it. A printer that writes the
 /// frame outside the widget part (the banner and the imports of most languages sit before the
 /// begin marker) needs no entry for those lines.
+#[rustfmt::skip]
 static FRAMES: &[Frame] = &[
     Frame { lang: "c", lead: &["#include"], through: None, trail: &[] },
     Frame { lang: "cpp", lead: &["#include", "#pragma"], through: None, trail: &[] },
@@ -202,13 +203,17 @@ pub fn page_text(lang: &str, part: &str) -> String {
             top += 1;
         } else if lang == "go" && line.trim() == "import (" {
             // a block of imports ends with a line of its own
-            top += lines[top..].iter().position(|l| l.trim() == ")").map_or(1, |n| n + 1);
+            top += lines[top..]
+                .iter()
+                .position(|l| l.trim() == ")")
+                .map_or(1, |n| n + 1);
         } else {
             break;
         }
     }
     let mut bottom = lines.len();
-    while bottom > top && (lines[bottom - 1].trim().is_empty() || starts(lines[bottom - 1], trail)) {
+    while bottom > top && (lines[bottom - 1].trim().is_empty() || starts(lines[bottom - 1], trail))
+    {
         bottom -= 1;
     }
     let lines = &lines[top..bottom];
