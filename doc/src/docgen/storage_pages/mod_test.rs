@@ -44,16 +44,19 @@ fn installation() -> Installation {
     installation
 }
 
-/// The section of a use case starts with its title as the label. This is where the first one starts.
+/// The article of a use case starts with its title as the label. This is where the first one starts.
 fn first_use_case_at(html: &str) -> usize {
     let title = &sync_sdk::embedded().unwrap().cases[0].title;
-    html.find(&format!("<section class=\"feature-section\" aria-label=\"{}\"", esc(title)))
+    html.find(&format!("<article class=\"sdk-use-case\" aria-label=\"{}\"", esc(title)))
         .unwrap()
 }
 
-/// The use cases part of a page: from the section of the first use case to the last section.
+/// The one section that holds the grid of all use cases.
 fn use_cases_part(html: &str) -> &str {
-    &html[first_use_case_at(html)..html.rfind("</section>").unwrap()]
+    let start = html
+        .find("<section class=\"pf-section sdk-use-cases\" aria-label=\"Use cases\">")
+        .unwrap();
+    &html[start..start + html[start..].find("</section>").unwrap()]
 }
 
 #[test]
@@ -127,7 +130,7 @@ fn the_first_block_of_the_page_is_the_use_case_with_the_real_example_and_shows_i
     assert_eq!(snippets.cases[0].id, real.id, "the data lists the use case with the real example first");
     let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
     let part = use_cases_part(&html);
-    let end = part.find("</section>").unwrap();
+    let end = part.find("</article>").unwrap();
     let (first, rest) = part.split_at(end);
     assert!(first.contains(&format!("id=\"example-code-{}\"", real.id)), "{first}");
     assert!(!first.contains("<pre></pre>"), "the page does not open on an empty panel: {first}");
@@ -138,23 +141,31 @@ fn the_first_block_of_the_page_is_the_use_case_with_the_real_example_and_shows_i
 }
 
 #[test]
-fn every_use_case_is_the_words_and_a_code_box_in_one_pair() {
-    // A block is a pair: the title and the sentence beside the code box. Every use case has a
-    // program, so no block is words alone.
+fn every_use_case_is_the_words_and_a_code_box_in_one_cell_of_the_two_column_grid() {
+    // Two complete examples share a desktop row; the title and sentence stay above their own code.
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
     let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
+    let part = use_cases_part(&html);
     let real = sdk::real_examples();
     assert_eq!(real.len(), snippets.cases.len(), "a program for every use case");
+    assert_eq!(part.matches("class=\"sdk-use-case-grid\"").count(), 1, "one grid, not one section per example");
+    assert_eq!(part.matches("<article class=\"sdk-use-case\"").count(), snippets.cases.len());
+    assert!(CSS.contains("grid-template-columns: repeat(2, minmax(0, 1fr));"), "two examples per desktop row");
+    let narrow = CSS.split("@media (max-width: 900px)").nth(1).expect("the narrow-screen rule");
+    assert!(narrow.contains("grid-template-columns: minmax(0, 1fr);"), "one example per narrow row");
+    let mut previous = 0;
     for case in &snippets.cases {
-        let start = html
-            .find(&format!("<section class=\"feature-section\" aria-label=\"{}\"", esc(&case.title)))
-            .unwrap_or_else(|| panic!("{}: no section", case.id));
-        let section = &html[start..start + html[start..].find("</section>").unwrap()];
-        assert!(section.contains(&esc(&case.text)), "{}", case.id);
+        let start = part[previous..]
+            .find(&format!("<article class=\"sdk-use-case\" aria-label=\"{}\"", esc(&case.title)))
+            .map(|at| previous + at)
+            .unwrap_or_else(|| panic!("{}: no article, or articles out of order", case.id));
+        let article = &part[start..start + part[start..].find("</article>").unwrap()];
+        assert!(article.contains(&esc(&case.text)), "{}", case.id);
         assert!(real.iter().any(|e| e.id == case.id), "{}: no example", case.id);
-        assert!(section.contains("ui-example-grid") && section.contains("feature-code"), "{}", case.id);
-        assert!(section.contains("<pre>"), "{}: no code box", case.id);
+        assert!(article.contains("feature-code"), "{}", case.id);
+        assert!(article.contains("<pre>"), "{}: no code box", case.id);
+        previous = start + article.len();
     }
 }
 
@@ -256,7 +267,7 @@ fn the_page_of_the_sdk_has_the_title_the_sentences_and_the_documentation_button_
 }
 
 #[test]
-fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_first_block_under_the_hero_two_big_sizes_and_the_link_and_tape_only_in_the_note() {
+fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_hero_two_big_sizes_and_the_link_and_tape_only_in_the_note() {
     let installation = installation();
     let map = SiteMap::embedded();
     let pages = extend(Vec::new(), &map, &installation).unwrap();
@@ -266,20 +277,18 @@ fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_first_block_under_the
     let storage_html = &pages.iter().find(|(p, _)| p == "storage").unwrap().1;
     let storage_head = &storage_html[..storage_html.find("</head>").expect("storage head")];
     assert!(storage_head.contains("<link rel=\"stylesheet\" href=\"/storage-pages.css\">"), "{storage_head}");
+    assert!(storage_html.contains("<!-- HERO_PICTURE storage -->"), "the storage hero is unchanged");
 
     let from = html.find("<section class=\"hero\"").expect("the hero");
     let hero = &html[from..from + html[from..].find("</section>").unwrap()];
-    // the band has the picture of the product, and the plans are the first block under it
-    assert!(!hero.contains("sdk-price-box"), "the pricing box is not in the band: {hero}");
-    assert!(hero.contains("<!-- HERO_PICTURE sdk -->"), "{hero}");
-    let band_end = from + hero.len();
-    let block_from = html.find("<section class=\"pf-hero-media\">").expect("the first block under the band");
-    assert!(band_end < block_from, "the block comes after the band");
-    assert!(block_from < first_use_case_at(html), "and before the blocks of the page");
-    let block = &html[block_from..block_from + html[block_from..].find("</section>").unwrap()];
-    let box_at = block.find("class=\"sdk-price-box\"").expect("pricing box in the block");
+    // The plans are the media in the right column of the band, not a block below it.
+    let box_at = hero.find("class=\"sdk-price-box\"").expect("pricing box in the band");
+    assert!(hero.find("hero-content").unwrap() < box_at, "the pricing follows the hero copy: {hero}");
+    assert!(!html.contains("<!-- HERO_PICTURE sdk -->"), "the SDK has no product picture marker");
+    assert!(!html.contains("<section class=\"pf-hero-media\">"), "no old media block below the band");
+    assert_eq!(html.matches("class=\"sdk-price-box\"").count(), 1, "the pricing box occurs once");
 
-    let price_box = &block[box_at..];
+    let price_box = &hero[box_at..];
     assert!(price_box.contains("storage.azlin.io"), "{price_box}");
     // The ladder of the storage server, by the month only: eight plans, each size once.
     let ladder = [

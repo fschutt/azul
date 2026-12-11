@@ -95,19 +95,37 @@ pub fn check_languages(installation: &Installation) -> Result<(), String> {
     }
 }
 
-/// The use cases as features of the product page. A block has no label: the beta bar at the top of
-/// the page says that the product is not shipped. A block without a real example has no code box.
-pub fn sdk_features(snippets: &Snippets, examples: &[Example], tabs: &str) -> Vec<Feature> {
-    sdk::blocks(snippets, examples, tabs)
-        .into_iter()
-        .map(|b| Feature {
-            name: b.name,
-            text: b.text,
-            image: None,
-            code: b.code,
-            ..Feature::default()
-        })
-        .collect()
+/// The use cases in one grid, two examples beside each other on a desktop and one per row on a
+/// narrow screen. The code column is the same component as on `/ui`: its language buttons and the
+/// id of its panel are what the shared language picker updates. A block without a real example has
+/// no code box.
+pub fn sdk_use_cases_html(snippets: &Snippets, examples: &[Example], tabs: &str) -> String {
+    let blocks = sdk::blocks(snippets, examples, tabs);
+    if blocks.is_empty() {
+        return String::new();
+    }
+    let mut cells = String::new();
+    for block in blocks {
+        cells.push_str(&format!(
+            "<article class=\"sdk-use-case\" aria-label=\"{label}\">\n\
+             <div class=\"feature-intro\">\n\
+             <h2 class=\"feature-title\">{name}</h2>\n\
+             <div class=\"description\">\n<p>{text}</p>\n</div>\n\
+             </div>\n",
+            label = esc(&block.name),
+            name = esc(&block.name),
+            text = esc(&block.text),
+        ));
+        if let Some(code) = block.code {
+            cells.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));
+        }
+        cells.push_str("</article>\n");
+    }
+    format!(
+        "<section class=\"pf-section sdk-use-cases\" aria-label=\"Use cases\">\n\
+         <div class=\"container\">\n<div class=\"sdk-use-case-grid\">\n{cells}</div>\n\
+         </div>\n</section>\n"
+    )
 }
 
 /// The page of the Sync SDK: the blocks that say what it is (`features`, from
@@ -198,17 +216,15 @@ pub fn sdk_page_full(
         })
         .unwrap_or_default();
     let main = format!(
-        "{hero}{prices}{about}{blocks}{picker}\n{script}\n{prism}\n{closing}",
+        "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n{closing}",
         hero = product_page::top_html_with_media(
             product_page::heading_of(&product.name, headline),
             intro,
             &docs_button,
             "",
-            &product_page::hero_picture_slot(&product.id),
+            &sdk_pricing_box_html(),
         ),
-        // the price box is the first block under the band, where the picture of the product took its place
-        prices = product_page::hero_media_block_html(&sdk_pricing_box_html()),
-        blocks = product_page::feature_sections_html(&sdk_features(snippets, examples, &tabs), "Use cases"),
+        blocks = sdk_use_cases_html(snippets, examples, &tabs),
         picker = super::get_language_picker_script(),
         script = example_block::script_html(
             &example_block::examples_json(&data),

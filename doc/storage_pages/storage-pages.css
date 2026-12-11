@@ -1,5 +1,5 @@
-/* The Storage Server and Sync SDK pages: the pricing card under the title, the sample
-   output of a command, and the word on a button whose file is not published yet. The buttons are
+/* The Storage Server and Sync SDK pages: the pricing card in the title band, the SDK examples,
+   the sample output of a command, and the word on a button whose file is not published yet. The buttons are
    the house's own (.btn). The blocks, the pictures and the command columns are the product page's
    own. The picture in the top band is the hero picture of flora.css. Colors come from the tokens of
    flora.css, so both themes follow. */
@@ -26,6 +26,12 @@
 }
 
 /* ---- Sync SDK hero: the plans and prices of storage.azlin.io ---- */
+.hero .sdk-price-box {
+    order: 2;
+    justify-self: end;
+    margin: 0;
+}
+
 .sdk-price-box {
     min-width: 0;
     width: 100%;
@@ -121,9 +127,58 @@
     color: var(--fl-soft1);
 }
 
+/* Two complete use cases per row. Each article keeps its title and description above the shared
+   language tabs and code panel; the grid rows follow the source order of the use cases. */
+.sdk-use-case-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 40px 48px;
+    align-items: start;
+}
+
+.sdk-use-case {
+    min-width: 0;
+}
+
+.sdk-use-case h2.feature-title {
+    margin-bottom: 20px;
+    font-family: var(--font-display);
+    font-size: var(--fl-h2);
+    font-weight: 500;
+    line-height: 1.12;
+    letter-spacing: 0.015em;
+    color: var(--color-text);
+}
+
+.sdk-use-case .description {
+    margin-bottom: 24px;
+    font-family: var(--font-serif);
+    font-size: var(--fl-text);
+    font-weight: 400;
+    line-height: 1.68;
+    color: var(--color-text-light);
+}
+
+.sdk-use-case .description p {
+    margin-bottom: 0;
+}
+
+@media (max-width: 900px) {
+    .sdk-use-case-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 40px;
+    }
+}
 
 @media (max-width: 980px) and (min-width: 769px) {
     .sdk-price-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 768px) {
+    .hero .sdk-price-box {
+        justify-self: center;
+        margin: 0 auto;
+    }
 }
 
 @media (max-width: 480px) {
