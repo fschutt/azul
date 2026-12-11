@@ -21,12 +21,16 @@ fn page(product: &str) -> String {
 }
 
 #[test]
-fn the_file_of_the_repository_has_one_short_line_for_each_product_but_the_ui_framework_which_has_the_buttons_only() {
+fn the_file_of_the_repository_has_one_short_line_for_each_product_but_the_ui_framework_and_pages_which_have_the_buttons_only() {
     assert_eq!(validate(CONTENT), Vec::<String>::new());
     for product in CTA_PRODUCTS {
         assert!(line_of(product).is_some(), "{product} has no entry");
         if product == "ui" {
             assert_eq!(title_of(product), None, "the owner took the line of the UI Framework away");
+            continue;
+        }
+        if product == "pages" {
+            assert_eq!(title_of(product), None, "the owner took the line of Pages away");
             continue;
         }
         let title = title_of(product).unwrap_or_else(|| panic!("{product} has no closing line"));
