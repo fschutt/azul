@@ -253,10 +253,7 @@ pub(crate) fn generate_language_tabs_html(installation: &crate::api::Installatio
             if lang_config.dialect_of.is_some() {
                 return None; // handled by the parent dialect group
             }
-            Some(format!(
-                r#"<button data-lang="{}" onclick="selectLanguage('{}')">{}</button>"#,
-                lang, lang, lang_config.display_name
-            ))
+            Some(language_button_html(lang, &lang_config.display_name))
         } else {
             None
         }
@@ -269,6 +266,13 @@ pub(crate) fn generate_language_tabs_html(installation: &crate::api::Installatio
         .join("\n        ")
 }
 
+/// One button of the language picker: the shared markup of every page that picks a language.
+pub(crate) fn language_button_html(lang: &str, display_name: &str) -> String {
+    format!(
+        r#"<button data-lang="{lang}" onclick="selectLanguage('{lang}')">{display_name}</button>"#
+    )
+}
+
 /// Shared language picker widget (`.tab-bar` + `.lang-grid`, styled in `flora.css`)
 /// reused across both `ui.html` and the API reference pages.
 pub(crate) fn render_language_picker_widget(
@@ -277,6 +281,12 @@ pub(crate) fn render_language_picker_widget(
     trailing_html: &str,
 ) -> String {
     let tabs = generate_language_tabs_html(installation);
+    language_picker_html(&tabs, extra_class, trailing_html)
+}
+
+/// The frame of the shared language picker around the buttons `tabs` (the buttons of
+/// [`generate_language_tabs_html`], or of [`language_button_html`]).
+pub(crate) fn language_picker_html(tabs: &str, extra_class: &str, trailing_html: &str) -> String {
     format!(
         "<div class=\"tab-bar{extra_class}\">\n  <div class=\"lang-grid\">\n    \
          {tabs}\n  </div>{trailing_html}\n</div>"
