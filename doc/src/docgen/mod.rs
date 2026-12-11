@@ -1705,3 +1705,13 @@ mod nav_once_test;
 #[cfg(test)]
 #[path = "site_style_test.rs"]
 mod site_style_test;
+
+/// The italic of the site: its O, and the room before the ligatures of the letter f.
+#[cfg(test)]
+#[path = "calmet_italic_test.rs"]
+mod calmet_italic_test;
+
+/// One heading scale on /ui, the product pages and the front page.
+#[cfg(test)]
+#[path = "heading_scale_test.rs"]
+mod heading_scale_test;
