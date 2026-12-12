@@ -224,10 +224,68 @@ pub fn create_kit(
     app_categories: &[&str],
     args: AppArgs,
 ) -> RefAny {
-    let os_dir = os_data_dir();
+    create_kit_in(
+        spec,
+        about,
+        app_shortcuts,
+        app_categories,
+        args,
+        &KitWorld::this_computer(),
+    )
+}
+
+/// What [`create_kit`] reads of the computer around it: the OS's data folder (where an older build kept its
+/// data), the data root's variable, the user's home folder and the shared config's variable. The start reads them
+/// once ([`KitWorld::this_computer`]) and hands them in; a state made for a test or a picture hands in
+/// [`KitWorld::sandbox`], and the kit reads nothing of the user's computer.
+#[derive(Clone, Debug, Default)]
+pub struct KitWorld {
+    /// The OS's data folder; `None`: no data of an older build is moved in.
+    pub os_data_dir: Option<PathBuf>,
+    /// The value of the data root's variable ([`data::DATA_VAR`]).
+    pub data_var: Option<String>,
+    /// The user's home folder, where the shared config is looked for; `None`: no shared config.
+    pub home: Option<PathBuf>,
+    /// The value of the shared config's variable ([`azlin_config::CONFIG_VAR`]).
+    pub config_var: Option<String>,
+}
+
+impl KitWorld {
+    /// This computer: the OS's data folder, the home folder and the two variables.
+    #[must_use]
+    pub fn this_computer() -> Self {
+        Self {
+            os_data_dir: os_data_dir(),
+            data_var: std::env::var(data::DATA_VAR).ok(),
+            home: FilePath::get_home_dir()
+                .into_option()
+                .map(|dir| PathBuf::from(dir.inner.as_str())),
+            config_var: std::env::var(azlin_config::CONFIG_VAR).ok(),
+        }
+    }
+
+    /// No computer: the kit has the data root it is given (`AppArgs::data_dir`), no data of an older build and no shared
+    /// config.
+    #[must_use]
+    pub fn sandbox() -> Self {
+        Self::default()
+    }
+}
+
+/// [`create_kit`] over `world` instead of this computer.
+#[must_use]
+pub fn create_kit_in(
+    spec: AppSpec,
+    about: AboutInfo,
+    app_shortcuts: &[Shortcut],
+    app_categories: &[&str],
+    args: AppArgs,
+    world: &KitWorld,
+) -> RefAny {
+    let os_dir = world.os_data_dir.clone();
     let data_root = data::data_root(
         args.data_dir.as_deref(),
-        std::env::var(data::DATA_VAR).ok().as_deref(),
+        world.data_var.as_deref(),
         os_dir.clone(),
     );
     // One data root for every app: this app's folder from the data folder an
@@ -265,18 +323,13 @@ pub fn create_kit(
     };
     // The shared config: the look the user chose in any Azlin app is this
     // one's too, over the app's own file (`crate::azlin_config`).
-    let home = FilePath::get_home_dir()
-        .into_option()
-        .map(|dir| PathBuf::from(dir.inner.as_str()));
+    let home = world.home.clone();
     // A `--shot` run is a regression fixture: it renders the app's own
     // defaults, never the look this user chose for their apps.
     let config_path = if args.shot.is_some() {
         None
     } else {
-        azlin_config::config_path(
-            std::env::var(azlin_config::CONFIG_VAR).ok().as_deref(),
-            home.as_deref(),
-        )
+        azlin_config::config_path(world.config_var.as_deref(), home.as_deref())
     };
     let mut settings = settings;
     let mut trust = Ok(azlin_config::TrustPems::default());
