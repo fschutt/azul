@@ -13,8 +13,9 @@ description = """
 """
 publish = false
 
-# Its own workspace and lockfile, like the measurement crate beside it: candle and its crates are about fifty crates that the
-# repository's workspace (and its supply-chain gate) does not carry. It is built on a runner (scripts/remote.sh), never here.
+# Its own workspace and lockfile: candle and its crates stay out of the repository's workspace. The lock is tracked, the library is built
+# with `--locked` (scripts/ci/localai_runtime.sh), and every supply-chain gate reads it like the root lock (the 14-day floor, cargo-vet with
+# the store in ./supply-chain, the build-script policy, the justifications). It is built on a runner (scripts/remote.sh), never here.
 [workspace]
 
 [lib]

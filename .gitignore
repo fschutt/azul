@@ -58,12 +58,16 @@ APIKEY.txt
 # ...except cargo-vet's import lock. The blanket *.lock rule above silently
 # excluded it, `git add supply-chain/` skipped it without a word, and CI failed
 # with "Couldn't acquire the store" — which reads like an audit problem and is
-# not. It pins the exact imported audit revisions and MUST be committed.
-!supply-chain/imports.lock
+# not. It pins the exact imported audit revisions and MUST be committed. Every store has one: the root store and the store of a
+# crate with a workspace of its own (examples/azul-localai-candle/supply-chain).
+!**/supply-chain/imports.lock
 # Track the root workspace lockfile: reproducible CI builds + a stable
 # Swatinem/rust-cache key. Nested/vendored locks stay ignored via *.lock above;
 # the excluded experiment keeps its own ignore rule lower in this file.
 !/Cargo.lock
+# The runtime library of the on-device AI (examples/azul-localai-candle) ships in the demo apps and has a workspace and a lock of its own.
+# The lock is tracked so that it is built --locked and read by every supply-chain gate (lockfile_guard.py reads each tracked Cargo.lock).
+!/examples/azul-localai-candle/Cargo.lock
 commits.txt
 out-italic.txt
 scripts/gemini_perf_prompt*.md
