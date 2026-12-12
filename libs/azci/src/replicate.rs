@@ -13,7 +13,7 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -22,6 +22,7 @@ use azlin_secrets::{Programs, Transport};
 use serde_json::{json, Map, Value};
 
 use crate::{
+    encoding::{self, Encoding, Tee},
     location::{self, Folder, Location},
     tools::{self, Database, Tool},
 };
@@ -33,6 +34,8 @@ const LARGEST_CHUNK: u64 = 8 << 20;
 /// A tool of more chunks (of 512 KB) than this is refused.
 const MOST_CHUNKS: u64 = 8192;
 const WRONG_DIGEST: &str = "what arrived does not have its digest, so it was not added";
+/// What is said when the stored stream cannot be turned into the bytes of the digest.
+const NOT_WHOLE: &str = "what arrived is not a whole stream of its encoding";
 
 /// The tables every tool store has, as libs/azci-tools/upload.py makes them.
 static SCHEMA: [&str; 2] = [
@@ -40,6 +43,7 @@ static SCHEMA: [&str; 2] = [
      name TEXT NOT NULL, version TEXT NOT NULL, target TEXT NOT NULL DEFAULT 'wasm32-wasix', \
      digest TEXT NOT NULL, size INTEGER NOT NULL, chunks INTEGER NOT NULL, file TEXT NOT NULL, \
      source TEXT NOT NULL, smoke TEXT NOT NULL, uploaded_at TEXT DEFAULT (datetime('now')), \
+     encoding TEXT NOT NULL DEFAULT 'identity', stored_size INTEGER, \
      PRIMARY KEY (name, version, target))",
     "CREATE TABLE IF NOT EXISTS chunks (\
      digest TEXT NOT NULL, seq INTEGER NOT NULL, data BLOB NOT NULL, \
@@ -63,8 +67,9 @@ pub trait ToolSource {
     /// Every tool, with all the columns the source has.
     fn tools(&self) -> Result<Vec<Row>, String>;
     fn tables(&self) -> Result<Vec<Table>, String>;
-    /// Chunk `number` of the blob with this digest, in hex.
-    fn chunk(&self, digest: &str, number: u64) -> Result<String, String>;
+    /// Chunk `number` of the blob with this digest, in hex. The chunks are those of the stored
+    /// stream, which `stored` describes.
+    fn chunk(&self, digest: &str, stored: &Stored, number: u64) -> Result<String, String>;
 }
 
 /// Where tools can be copied to.
@@ -73,9 +78,9 @@ pub trait ToolSink {
     fn prepare(&self) -> Result<(), String>;
     /// What it says about the tool with this name, version and target, if it has it.
     fn listed(&self, tool: &Row) -> Result<Option<Row>, String>;
-    /// Gets the bytes of a tool and checks their digest as they are kept here. The
-    /// result is the number of chunks that had to be fetched.
-    fn take(&self, from: &dyn ToolSource, digest: &str, chunks: u64) -> Result<u64, String>;
+    /// Gets the bytes of a tool and checks their digest (that of the plain bytes, after the
+    /// stream is decoded). The result is the number of chunks that had to be fetched.
+    fn take(&self, from: &dyn ToolSource, digest: &str, stored: &Stored) -> Result<u64, String>;
     /// Lists a tool, or replaces what is said about it. Only once its bytes are here.
     fn list(&self, tool: &Row) -> Result<(), String>;
     fn add_table(&self, table: &Table) -> Result<(), String>;
@@ -84,6 +89,73 @@ pub trait ToolSink {
 pub trait ToolStore: ToolSource + ToolSink {}
 
 impl<T: ToolSource + ToolSink> ToolStore for T {}
+
+/// How the bytes of a tool are kept in a store, from its row: the column `encoding` (a row
+/// without one is `identity`), the length of the stored stream (`stored_size`, else `size`)
+/// and its number of chunks. The digest of the row is that of the plain bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub encoding: Encoding,
+    pub size: u64,
+    pub chunks: u64,
+}
+
+impl Stored {
+    /// A row that says what cannot be used is refused with the reason.
+    pub fn of(row: &Row) -> Result<Stored, String> {
+        let encoding = match row.get("encoding") {
+            None | Some(Value::Null) => Encoding::Identity,
+            Some(Value::String(word)) => Encoding::parse(word)?,
+            Some(_) => return Err("the encoding of the row is not a word".to_string()),
+        };
+        let number = |column: &str| row.get(column).and_then(Value::as_u64);
+        let chunks = number("chunks")
+            .filter(|n| (1..=MOST_CHUNKS).contains(n))
+            .ok_or("not a usable number of chunks")?;
+        let size = number("stored_size")
+            .or_else(|| number("size"))
+            .filter(|n| (1..=encoding::LARGEST_PLAIN).contains(n))
+            .ok_or("not a usable size of the stored bytes")?;
+        Ok(Stored { encoding, size, chunks })
+    }
+
+    /// The key of the chunks in a database.
+    fn key(&self, digest: &str) -> String {
+        self.encoding.chunk_key(digest)
+    }
+}
+
+/// The chunks of a blob, one after the other, as a stream of bytes.
+struct Chunks<'a> {
+    next: u64,
+    count: u64,
+    get: &'a dyn Fn(u64) -> Result<Vec<u8>, String>,
+    data: Vec<u8>,
+    at: usize,
+}
+
+impl<'a> Chunks<'a> {
+    fn new(count: u64, get: &'a dyn Fn(u64) -> Result<Vec<u8>, String>) -> Chunks<'a> {
+        Chunks { next: 0, count, get, data: Vec::new(), at: 0 }
+    }
+}
+
+impl Read for Chunks<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.at == self.data.len() {
+            if self.next == self.count {
+                return Ok(0);
+            }
+            self.data = (self.get)(self.next).map_err(io::Error::other)?;
+            self.next += 1;
+            self.at = 0;
+        }
+        let n = buf.len().min(self.data.len() - self.at);
+        buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
 
 /// A tool store in a database.
 pub struct Sql<'a> {
@@ -170,7 +242,7 @@ fn hex(data: &[u8]) -> String {
 }
 
 /// The SHA-384 of what `feed` writes, computed by the system's program.
-fn sha384(feed: impl FnOnce(&mut dyn Write) -> Result<(), String>) -> Result<String, String> {
+pub(crate) fn sha384(feed: impl FnOnce(&mut dyn Write) -> Result<(), String>) -> Result<String, String> {
     let mut command = if cfg!(target_os = "macos") {
         let mut shasum = Command::new("shasum");
         shasum.args(["-a", "384"]);
@@ -199,6 +271,32 @@ pub fn sha384_of(file: &Path) -> Result<String, String> {
         let mut file = fs::File::open(file).map_err(failed)?;
         std::io::copy(&mut file, input).map_err(failed)?;
         Ok(())
+    })
+}
+
+/// The sha384 of the plain bytes that the stored stream in `file` decodes to.
+fn plain_digest(file: &Path, encoding: Encoding) -> Result<String, String> {
+    if encoding == Encoding::Identity {
+        return sha384_of(file);
+    }
+    sha384(|input| {
+        let stream = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        encoding::decode_into(encoding, io::BufReader::new(stream), input)
+            .map(|_| ())
+            .map_err(|why| format!("{NOT_WHOLE} ({why}), so it was not added"))
+    })
+}
+
+/// Decodes the stored stream in `file` into the file `plain`, and gives the sha384 of what
+/// it wrote.
+fn decode_file(file: &Path, encoding: Encoding, plain: &Path) -> Result<String, String> {
+    sha384(|input| {
+        let stream = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let out = fs::File::create(plain).map_err(|e| format!("{}: {e}", plain.display()))?;
+        let mut both = Tee(io::BufWriter::new(out), input);
+        encoding::decode_into(encoding, io::BufReader::new(stream), &mut both)
+            .map_err(|why| format!("{NOT_WHOLE} ({why}), so it was not added"))?;
+        both.flush().map_err(|e| format!("{}: {e}", plain.display()))
     })
 }
 
@@ -311,6 +409,37 @@ impl Sql<'_> {
         ))?;
         Ok(())
     }
+
+    /// Puts the chunks of the stored stream that are not in `here` into the table. How many.
+    fn fetch(
+        &self,
+        from: &dyn ToolSource,
+        digest: &str,
+        stored: &Stored,
+        here: &HashSet<u64>,
+    ) -> Result<u64, String> {
+        let key = stored.key(digest);
+        let missing: Vec<u64> = (0..stored.chunks).filter(|n| !here.contains(n)).collect();
+        for number in &missing {
+            self.put_chunk(&key, *number, &from.chunk(digest, stored, *number)?)?;
+        }
+        Ok(missing.len() as u64)
+    }
+
+    /// Whether the chunks in the table decode to the plain bytes of the digest.
+    fn check(&self, digest: &str, stored: &Stored) -> Result<(), String> {
+        let get = |number: u64| bytes(&self.chunk(digest, stored, number)?);
+        let arrived = sha384(|input| {
+            encoding::decode_into(stored.encoding, Chunks::new(stored.chunks, &get), input)
+                .map(|_| ())
+                .map_err(|why| format!("{NOT_WHOLE} ({why}), so it was not added"))
+        })?;
+        if arrived == digest {
+            Ok(())
+        } else {
+            Err(WRONG_DIGEST.to_string())
+        }
+    }
 }
 
 impl ToolSource for Sql<'_> {
@@ -345,10 +474,10 @@ impl ToolSource for Sql<'_> {
             .collect()
     }
 
-    fn chunk(&self, digest: &str, number: u64) -> Result<String, String> {
+    fn chunk(&self, digest: &str, stored: &Stored, number: u64) -> Result<String, String> {
         let sql = format!(
             "SELECT hex(data) FROM chunks WHERE digest = {} AND seq = {number}",
-            quoted(digest)
+            quoted(&stored.key(digest))
         );
         self.query(&sql)?
             .into_iter()
@@ -371,23 +500,27 @@ impl ToolSink for Sql<'_> {
         Ok(self.rows("tools")?.into_iter().find(|row| same_tool(row, tool)))
     }
 
-    fn take(&self, from: &dyn ToolSource, digest: &str, chunks: u64) -> Result<u64, String> {
-        let here = self.chunks_here(digest)?;
-        let missing: Vec<u64> = (0..chunks).filter(|n| !here.contains(n)).collect();
-        for number in &missing {
-            self.put_chunk(digest, *number, &from.chunk(digest, *number)?)?;
+    fn take(&self, from: &dyn ToolSource, digest: &str, stored: &Stored) -> Result<u64, String> {
+        let key = stored.key(digest);
+        let delete = format!("DELETE FROM chunks WHERE digest = {}", quoted(&key));
+        let here = self.chunks_here(&key)?;
+        // a copy that fails here stays as far as it came: it goes on where it was
+        let fetched = self.fetch(from, digest, stored, &here)?;
+        let Err(why) = self.check(digest, stored) else {
+            return Ok(fetched);
+        };
+        self.query(&delete)?;
+        if here.is_empty() {
+            return Err(why);
         }
-        let arrived = sha384(|input| {
-            (0..chunks).try_for_each(|number| -> Result<(), String> {
-                let data = bytes(&self.chunk(digest, number)?)?;
-                input.write_all(&data).map_err(|e| format!("computing a digest: {e}"))
-            })
+        // what was here may be a cut off copy, or a copy of the same bytes in another form:
+        // once more from the start
+        let all = self.fetch(from, digest, stored, &HashSet::new())?;
+        self.check(digest, stored).map_err(|why| {
+            let _ = self.query(&delete);
+            why
         })?;
-        if arrived != digest {
-            self.query(&format!("DELETE FROM chunks WHERE digest = {}", quoted(digest)))?;
-            return Err(WRONG_DIGEST.to_string());
-        }
-        Ok(missing.len() as u64)
+        Ok(all)
     }
 
     fn list(&self, tool: &Row) -> Result<(), String> {
@@ -430,6 +563,9 @@ pub struct Shelf {
     scratch: PathBuf,
     /// `index.json`, once read.
     index: RefCell<Option<Value>>,
+    /// Plain files: what is taken is decoded into its blob (the files a node runs from).
+    /// Else the blob is the stored stream, as in a store.
+    decoding: bool,
 }
 
 fn blob_name(digest: &str) -> Result<String, String> {
@@ -446,7 +582,41 @@ fn objects(list: &Value) -> Vec<Row> {
 
 impl Shelf {
     pub fn new(folder: Folder, scratch: PathBuf) -> Shelf {
-        Shelf { folder, scratch, index: RefCell::new(None) }
+        Shelf { folder, scratch, index: RefCell::new(None), decoding: false }
+    }
+
+    /// The same folder, kept as plain files.
+    pub fn plain(mut self) -> Shelf {
+        self.decoding = true;
+        self
+    }
+
+    /// Whether `file` is the blob of the digest, as this folder keeps it.
+    fn holds(&self, file: &Path, encoding: Encoding, digest: &str) -> bool {
+        let found = if self.decoding { sha384_of(file) } else { plain_digest(file, encoding) };
+        found.is_ok_and(|found| found == digest)
+    }
+
+    /// Checks the stored stream in `part`. The file to keep: `part` itself, or for plain files
+    /// of an encoded stream the decoded copy next to it (`part` is gone then).
+    fn keep(&self, part: &Path, encoding: Encoding, digest: &str) -> Result<PathBuf, String> {
+        if self.decoding && encoding != Encoding::Identity {
+            let plain = part.with_extension("plain");
+            let found = decode_file(part, encoding, &plain);
+            let _ = fs::remove_file(part);
+            let found = found.inspect_err(|_| {
+                let _ = fs::remove_file(&plain);
+            })?;
+            if found != digest {
+                let _ = fs::remove_file(&plain);
+                return Err(WRONG_DIGEST.to_string());
+            }
+            return Ok(plain);
+        }
+        if plain_digest(part, encoding)? != digest {
+            return Err(WRONG_DIGEST.to_string());
+        }
+        Ok(part.to_path_buf())
     }
 
     fn read_index(&self) -> Result<Option<Value>, String> {
@@ -488,15 +658,9 @@ impl ToolSource for Shelf {
         Ok(tables_in(&self.index()?))
     }
 
-    fn chunk(&self, digest: &str, number: u64) -> Result<String, String> {
+    fn chunk(&self, digest: &str, stored: &Stored, number: u64) -> Result<String, String> {
         let name = blob_name(digest)?;
-        let chunks = self
-            .tools()?
-            .iter()
-            .find(|tool| field(tool, "digest") == digest)
-            .and_then(|tool| tool.get("chunks").and_then(Value::as_u64))
-            .filter(|n| *n > 0)
-            .ok_or_else(|| format!("the folder does not list {digest}"))?;
+        let chunks = stored.chunks;
         let blob = self
             .folder
             .get_once(&name, &self.scratch)?
@@ -527,29 +691,28 @@ impl ToolSink for Shelf {
         Ok(self.tools()?.into_iter().find(|row| same_tool(row, tool)))
     }
 
-    fn take(&self, from: &dyn ToolSource, digest: &str, chunks: u64) -> Result<u64, String> {
+    fn take(&self, from: &dyn ToolSource, digest: &str, stored: &Stored) -> Result<u64, String> {
         let name = blob_name(digest)?;
         // a copy that was cut off may have left it there
         if let Some(there) = self.folder.get_once(&name, &self.scratch)? {
-            if sha384_of(&there)? == digest {
+            if self.holds(&there, stored.encoding, digest) {
                 return Ok(0);
             }
         }
         let part = self.scratch.join(format!("{}.part", name.replace('/', "-")));
         let failed = |e: std::io::Error| format!("{}: {e}", part.display());
         let mut file = fs::File::create(&part).map_err(failed)?;
-        for number in 0..chunks {
-            file.write_all(&bytes(&from.chunk(digest, number)?)?)
+        for number in 0..stored.chunks {
+            file.write_all(&bytes(&from.chunk(digest, stored, number)?)?)
                 .map_err(failed)?;
         }
         drop(file);
-        if sha384_of(&part)? != digest {
+        let kept = self.keep(&part, stored.encoding, digest).inspect_err(|_| {
             let _ = fs::remove_file(&part);
-            return Err(WRONG_DIGEST.to_string());
-        }
-        self.folder.put(&name, &part)?;
-        let _ = fs::remove_file(&part);
-        Ok(chunks)
+        })?;
+        self.folder.put(&name, &kept)?;
+        let _ = fs::remove_file(&kept);
+        Ok(stored.chunks)
     }
 
     fn list(&self, tool: &Row) -> Result<(), String> {
@@ -623,27 +786,15 @@ impl ToolSource for Web {
         Ok(tables_in(&self.index()?))
     }
 
-    fn chunk(&self, digest: &str, number: u64) -> Result<String, String> {
+    fn chunk(&self, digest: &str, stored: &Stored, number: u64) -> Result<String, String> {
         let url = format!("{}/{}", self.url, blob_name(digest)?);
-        let tool = self
-            .tools()?
-            .into_iter()
-            .find(|tool| field(tool, "digest") == digest)
-            .ok_or_else(|| format!("the store does not list {digest}"))?;
-        let count = |column: &str| {
-            tool.get(column)
-                .and_then(Value::as_u64)
-                .filter(|n| *n > 0)
-                .ok_or_else(|| format!("the store gives no {column} for {digest}"))
-        };
-        let size = count("size")?;
-        // the same pieces as a folder's
-        let piece = size.div_ceil(count("chunks")?);
+        // the same pieces as a folder's, of the stored stream
+        let piece = stored.size.div_ceil(stored.chunks);
         if piece > LARGEST_CHUNK {
             return Err(format!("a chunk of {digest} is too large"));
         }
         let mut at = number.saturating_mul(piece);
-        let end = at.saturating_add(piece).min(size);
+        let end = at.saturating_add(piece).min(stored.size);
         let mut data = Vec::new();
         while at < end {
             let last = at.saturating_add(location::LARGEST_PART).min(end) - 1;
@@ -667,7 +818,7 @@ impl ToolSink for Web {
         self.read_only()
     }
 
-    fn take(&self, _: &dyn ToolSource, _: &str, _: u64) -> Result<u64, String> {
+    fn take(&self, _: &dyn ToolSource, _: &str, _: &Stored) -> Result<u64, String> {
         self.read_only()
     }
 
@@ -729,13 +880,11 @@ fn copy_tool(
         field(tool, "target")
     );
     let digest = checked(field(tool, "digest")).map_err(|why| format!("{label}: {why}"))?;
-    let chunks = tool
-        .get("chunks")
-        .and_then(Value::as_u64)
-        .filter(|n| (1..=MOST_CHUNKS).contains(n))
-        .ok_or_else(|| format!("{label}: not a usable number of chunks"))?;
+    let stored = Stored::of(tool).map_err(|why| format!("{label}: {why}"))?;
     let there = to.listed(tool)?;
-    if let Some(there) = there.filter(|row| field(row, "digest") == digest) {
+    // the same bytes in another form are not the same blob here
+    let same = |row: &Row| field(row, "digest") == digest && Stored::of(row) == Ok(stored);
+    if let Some(there) = there.filter(same) {
         // what the source says about the tool may be newer
         if tool.iter().any(|(column, value)| there.get(column) != Some(value)) {
             to.list(tool)?;
@@ -744,10 +893,11 @@ fn copy_tool(
         return Ok(());
     }
     let fetched = to
-        .take(from, digest, chunks)
+        .take(from, digest, &stored)
         .map_err(|why| format!("{label}: {why}"))?;
     // listed last: a tool that is listed is complete
     to.list(tool)?;
+    let chunks = stored.chunks;
     if fetched < chunks {
         let had = chunks - fetched;
         say(format!("copied {label}, {had} of {chunks} chunks were there already"));
@@ -774,7 +924,52 @@ pub fn replicate(
     for tool in all.iter().filter(|tool| wanted(tool)) {
         copy_tool(from, to, tool, say)?;
     }
-    from.tables()?.iter().try_for_each(|table| to.add_table(table))
+    for table in from.tables()? {
+        if table.name == ARTIFACTS {
+            // an artifact is for one machine and one Wasmer: it is not carried along with a
+            // tool, only with a whole store
+            if names.is_empty() {
+                copy_artifacts(from, to, &table, say)?;
+                to.add_table(&table)?;
+            }
+        } else {
+            to.add_table(&table)?;
+        }
+    }
+    Ok(())
+}
+
+/// The table of the precompiled modules, as upload.py makes it.
+const ARTIFACTS: &str = "artifacts";
+
+/// The blobs of the artifacts that a table lists. The table is added after them: an artifact
+/// that is listed is complete.
+fn copy_artifacts(
+    from: &dyn ToolStore,
+    to: &dyn ToolStore,
+    table: &Table,
+    say: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    let there: Vec<Row> = to
+        .tables()?
+        .into_iter()
+        .filter(|t| t.name == ARTIFACTS)
+        .flat_map(|t| t.rows)
+        .collect();
+    for row in &table.rows {
+        let module: String = field(row, "module").chars().skip(7).take(12).collect();
+        let label = format!("artifact {module} {} ({})", field(row, "compiler"), field(row, "target"));
+        let digest = checked(field(row, "digest")).map_err(|why| format!("{label}: {why}"))?;
+        let stored = Stored::of(row).map_err(|why| format!("{label}: {why}"))?;
+        let same = |old: &Row| field(old, "digest") == digest && Stored::of(old) == Ok(stored);
+        if there.iter().any(same) {
+            say(format!("have {label}"));
+            continue;
+        }
+        to.take(from, digest, &stored).map_err(|why| format!("{label}: {why}"))?;
+        say(format!("copied {label}"));
+    }
+    Ok(())
 }
 
 fn variable(name: &str) -> Option<String> {
@@ -901,12 +1096,8 @@ fn order(version: &str) -> Vec<u64> {
 fn lay_out(from: &dyn ToolSource, row: &Row, shelf: &Shelf) -> Result<Brought, String> {
     let name = field(row, "name");
     let digest = checked(field(row, "digest")).map_err(|why| format!("{name}: {why}"))?;
-    let chunks = row
-        .get("chunks")
-        .and_then(Value::as_u64)
-        .filter(|n| (1..=MOST_CHUNKS).contains(n))
-        .ok_or_else(|| format!("{name}: not a usable number of chunks"))?;
-    shelf.take(from, digest, chunks)?;
+    let stored = Stored::of(row).map_err(|why| format!("{name}: {why}"))?;
+    shelf.take(from, digest, &stored)?;
     Ok(Brought {
         tool: tools::tool_of(&Value::Object(row.clone())),
         digest: digest.to_string(),
@@ -915,7 +1106,8 @@ fn lay_out(from: &dyn ToolSource, row: &Row, shelf: &Shelf) -> Result<Brought, S
 }
 
 fn shelf_in(setup: &Setup, folder: &Path) -> Result<Shelf, String> {
-    let shelf = Shelf::new(Folder::Disk(folder.to_path_buf()), setup.scratch.join("bring"));
+    // a node runs from plain files
+    let shelf = Shelf::new(Folder::Disk(folder.to_path_buf()), setup.scratch.join("bring")).plain();
     shelf.prepare()?;
     Ok(shelf)
 }

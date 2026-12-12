@@ -10,6 +10,7 @@ mod cache;
 mod cache_cmd;
 mod catalogue;
 mod check;
+mod encoding;
 mod expr;
 mod export;
 mod follow;
@@ -271,7 +272,9 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      into one of your own. S: a database file (name.db),
                                      a folder, drive:<folder> on your Azlin Drive, the
                                      address of a libsql server, an https:// address (to
-                                     read from), `local` or `master`
+                                     read from), `local` or `master`. A tool kept packed
+                                     (encoding azc1 or zstd) is checked after it is
+                                     unpacked and is copied as it is kept.
   With a store of your own (AZCI_TOOLS=<one of these>) azci uses that one and no other.
 
   azci bench machine [--engine E]    what this machine is (processor, cores, memory, kernel, Wasmer,

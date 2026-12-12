@@ -335,3 +335,408 @@ fn only_the_build_for_the_target_asked_for_is_fetched() {
     assert_eq!(cached[0].target, "other-target");
     assert!(bring("2").is_none());
 }
+
+fn row(value: Value) -> Row {
+    value.as_object().unwrap().clone()
+}
+
+#[test]
+fn a_row_says_how_its_bytes_are_kept() {
+    let plain = Stored { encoding: Encoding::Identity, size: 11, chunks: 2 };
+    assert_eq!(Stored::of(&row(json!({"size": 11, "chunks": 2}))), Ok(plain));
+    // a store from before the columns, and one whose columns were added to old rows
+    let nulls = json!({"size": 11, "chunks": 2, "encoding": null, "stored_size": null});
+    assert_eq!(Stored::of(&row(nulls)), Ok(plain));
+    let packed = json!({"size": 100, "stored_size": 40, "chunks": 1, "encoding": "zstd"});
+    assert_eq!(
+        Stored::of(&row(packed)),
+        Ok(Stored { encoding: Encoding::Zstd, size: 40, chunks: 1 })
+    );
+    let unusable = [
+        json!({"size": 11, "chunks": 0}),
+        json!({"size": 0, "chunks": 1}),
+        json!({"size": 11, "chunks": 9000}),
+        json!({"chunks": 1}),
+        json!({"size": 11, "chunks": 1, "encoding": "lz4"}),
+        json!({"size": 11, "chunks": 1, "encoding": 5}),
+        json!({"size": 5u64 << 30, "chunks": 1}),
+    ];
+    for bad in unusable {
+        assert!(Stored::of(&row(bad.clone())).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn chunks_read_as_one_stream_and_a_missing_one_stops_it() {
+    let get = |n: u64| match n {
+        0 => Ok(b"he".to_vec()),
+        1 => Ok(Vec::new()),
+        2 => Ok(b"llo".to_vec()),
+        _ => Err("chunk 3 is missing".to_string()),
+    };
+    let mut all = Vec::new();
+    Chunks::new(3, &get).read_to_end(&mut all).unwrap();
+    assert_eq!(all, b"hello");
+    let mut some = Vec::new();
+    let why = Chunks::new(4, &get).read_to_end(&mut some).unwrap_err();
+    assert!(why.to_string().contains("chunk 3 is missing"), "{why}");
+    assert_eq!(some, b"hello");
+}
+
+/// A tool of a folder store, in the form it is kept in.
+#[derive(Clone, Copy)]
+struct Item {
+    name: &'static str,
+    seed: u32,
+    encoding: Encoding,
+}
+
+fn payload(seed: u32) -> Vec<u8> {
+    (0..20_000u32)
+        .flat_map(|n| format!("fn f{}() -> {}\n", (n + seed) % 401, seed).into_bytes())
+        .collect()
+}
+
+fn stored_form(plain: &[u8], encoding: Encoding) -> Vec<u8> {
+    match encoding {
+        Encoding::Identity => plain.to_vec(),
+        Encoding::Zstd => zstd::encode_all(plain, 3).unwrap(),
+        Encoding::Azc1 => {
+            let options = azlin_compress::Options {
+                segment_size: 1 << 16,
+                transforms: false,
+                ..azlin_compress::Options::default()
+            };
+            azlin_compress::encode(plain, &options).unwrap().bytes.to_vec()
+        }
+    }
+}
+
+fn three() -> Vec<Item> {
+    vec![
+        Item { name: "plain", seed: 1, encoding: Encoding::Identity },
+        Item { name: "squeezed", seed: 2, encoding: Encoding::Zstd },
+        Item { name: "boxed", seed: 3, encoding: Encoding::Azc1 },
+    ]
+}
+
+fn root_of(store: &Location) -> PathBuf {
+    match store {
+        Location::Folder(Folder::Disk(root)) => root.clone(),
+        _ => panic!("not a folder on disk"),
+    }
+}
+
+fn blob_of(root: &Path, digest: &str) -> PathBuf {
+    root.join("blobs").join(digest.replace(':', "-"))
+}
+
+/// A folder store of `items`, as the Worker serves one: the blobs hold the stored streams and
+/// are named by the digest of the plain bytes. A row of identity has no column for it, as a
+/// store from before had none. The digest of each.
+fn store_of(folder: &Path, items: &[Item]) -> (Location, Vec<String>) {
+    let root = folder.join("store");
+    fs::create_dir_all(root.join("blobs")).unwrap();
+    let (mut rows, mut digests) = (Vec::new(), Vec::new());
+    for item in items {
+        let plain = payload(item.seed);
+        let source = folder.join(format!("{}.src", item.name));
+        fs::write(&source, &plain).unwrap();
+        let digest = sha384_of(&source).unwrap();
+        let stored = stored_form(&plain, item.encoding);
+        fs::write(blob_of(&root, &digest), &stored).unwrap();
+        let mut tool = json!({
+            "name": item.name, "version": "1", "target": "wasm32-wasix", "digest": digest,
+            "size": plain.len(), "chunks": 3, "file": format!("{}.wasm", item.name),
+            "source": "build", "smoke": ""
+        });
+        if item.encoding != Encoding::Identity {
+            tool["encoding"] = json!(item.encoding.name());
+            tool["stored_size"] = json!(stored.len());
+        }
+        rows.push(tool);
+        digests.push(digest);
+    }
+    let index = json!({"format": 1, "tools": rows, "tables": {}});
+    fs::write(root.join("index.json"), index.to_string()).unwrap();
+    (Location::Folder(Folder::Disk(root)), digests)
+}
+
+fn change_index(store: &Location, change: impl FnOnce(&mut Value)) {
+    let file = root_of(store).join("index.json");
+    let mut index: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    change(&mut index);
+    fs::write(file, index.to_string()).unwrap();
+}
+
+#[test]
+fn packed_tools_are_copied_as_they_are_kept_and_checked_after_unpacking() {
+    let folder = folder("packed");
+    let (master, digests) = store_of(&folder, &three());
+    let root = root_of(&master);
+    let mine = database(folder.join("mine.db"));
+    let said = copy(&master, &mine, &[]).unwrap();
+    assert_eq!(
+        said,
+        [
+            "copied plain 1 (wasm32-wasix)",
+            "copied squeezed 1 (wasm32-wasix)",
+            "copied boxed 1 (wasm32-wasix)"
+        ]
+    );
+    // the chunks are the stored bytes, and their key says in which form
+    let mut keys = vec![
+        digests[0].clone(),
+        format!("zstd:{}", digests[1]),
+        format!("azc1:{}", digests[2]),
+    ];
+    keys.sort();
+    let db = folder.join("mine.db");
+    assert_eq!(sql(&db, &["SELECT DISTINCT digest FROM chunks ORDER BY digest"]), keys);
+    let size = |i: usize| fs::metadata(blob_of(&root, &digests[i])).unwrap().len();
+    assert_eq!(
+        sql(&db, &["SELECT name || ' ' || encoding || ' ' || ifnull(stored_size, 'none') FROM tools ORDER BY name"]),
+        [
+            format!("boxed azc1 {}", size(2)),
+            "plain identity none".to_string(),
+            format!("squeezed zstd {}", size(1))
+        ]
+    );
+    // and nothing is fetched twice
+    let again = copy(&master, &mine, &[]).unwrap();
+    assert!(again.iter().all(|line| line.starts_with("have ")), "{again:?}");
+    // back into a folder: the same blobs, byte for byte, and the columns that say how
+    let shelf = Location::Folder(Folder::Disk(folder.join("shelf")));
+    assert_eq!(copy(&mine, &shelf, &[]).unwrap().len(), 3);
+    for digest in &digests {
+        let (there, here) = (blob_of(&root, digest), blob_of(&folder.join("shelf"), digest));
+        assert_eq!(fs::read(there).unwrap(), fs::read(here).unwrap());
+    }
+    let index: Value = serde_json::from_slice(&fs::read(folder.join("shelf/index.json")).unwrap()).unwrap();
+    let mut encodings: Vec<&str> = index["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["encoding"].as_str().unwrap_or("none"))
+        .collect();
+    encodings.sort();
+    assert_eq!(encodings, ["azc1", "identity", "zstd"]);
+    // and from there into a database again
+    let third = database(folder.join("third.db"));
+    assert_eq!(copy(&shelf, &third, &[]).unwrap().len(), 3);
+    assert_eq!(sql(&folder.join("third.db"), &["SELECT DISTINCT digest FROM chunks ORDER BY digest"]), keys);
+}
+
+#[test]
+fn a_node_keeps_plain_files_whatever_a_store_keeps() {
+    let folder = folder("plainfiles");
+    let (master, digests) = store_of(&folder, &three());
+    let setup = Setup {
+        own: Some(master),
+        cache: folder.join("cache/tools.db"),
+        master: None,
+        scratch: folder.join("scratch"),
+    };
+    let files = folder.join("files");
+    let names: Vec<String> = ["plain", "squeezed", "boxed"].iter().map(|n| n.to_string()).collect();
+    for _ in 0..2 {
+        let brought = bring(&setup, &Programs, &names, &files, &mut |_| {}).unwrap();
+        assert_eq!(brought.len(), 3);
+        for (i, seed) in [1, 2, 3].into_iter().enumerate() {
+            assert_eq!(fs::read(blob_of(&files, &digests[i])).unwrap(), payload(seed), "{}", names[i]);
+        }
+    }
+    let mut left: Vec<String> = fs::read_dir(files.join("blobs"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    let mut expected: Vec<String> = digests.iter().map(|d| d.replace(':', "-")).collect();
+    expected.sort();
+    assert_eq!(left, expected);
+}
+
+#[test]
+fn a_web_store_of_packed_tools_is_read_by_the_stored_size() {
+    let folder = folder("webpacked");
+    let (master, digests) = store_of(&folder, &three());
+    let web = Location::parse(&stand_in(root_of(&master)), None);
+    let mine = database(folder.join("mine.db"));
+    assert_eq!(copy(&web, &mine, &[]).unwrap().len(), 3);
+    let from_folder = database(folder.join("direct.db"));
+    copy(&master, &from_folder, &[]).unwrap();
+    let all = "SELECT digest || ' ' || seq || ' ' || hex(data) FROM chunks ORDER BY digest, seq";
+    assert_eq!(sql(&folder.join("mine.db"), &[all]), sql(&folder.join("direct.db"), &[all]));
+    assert_eq!(sql(&folder.join("mine.db"), &["SELECT count(DISTINCT digest) FROM chunks"]), ["3"]);
+    assert_eq!(digests.len(), 3);
+}
+
+/// A store of one tool that `spoil` has damaged, copied into a new database and a new
+/// folder. The reason it is refused. Nothing of it is listed or kept.
+fn refused(case: &str, encoding: Encoding, spoil: impl FnOnce(&Path, &mut Value)) -> String {
+    let folder = folder(case);
+    let (master, _) = store_of(&folder, &[Item { name: "tool", seed: 7, encoding }]);
+    let root = root_of(&master);
+    change_index(&master, |index| spoil(&root, &mut index["tools"][0]));
+    let mine = database(folder.join("mine.db"));
+    let why = copy(&master, &mine, &[]).unwrap_err();
+    assert!(tools_in(&mine).is_empty(), "{case}: a tool was listed");
+    assert!(sql(&folder.join("mine.db"), &["SELECT seq FROM chunks"]).is_empty(), "{case}: chunks were kept");
+    let shelf = Location::Folder(Folder::Disk(folder.join("shelf")));
+    assert!(copy(&master, &shelf, &[]).is_err(), "{case}");
+    assert!(tools_in(&shelf).is_empty(), "{case}");
+    why
+}
+
+fn blob_in(root: &Path, tool: &Value) -> PathBuf {
+    blob_of(root, tool["digest"].as_str().unwrap())
+}
+
+#[test]
+fn bytes_that_are_not_the_plain_bytes_of_the_digest_are_refused() {
+    let flip = |root: &Path, tool: &mut Value| {
+        let file = blob_in(root, tool);
+        let mut bytes = fs::read(&file).unwrap();
+        let at = bytes.len() / 2;
+        bytes[at] ^= 0xFF;
+        fs::write(file, bytes).unwrap();
+    };
+    let why = refused("flip-identity", Encoding::Identity, flip);
+    assert!(why.contains("does not have its digest"), "{why}");
+    for (case, encoding) in [("flip-zstd", Encoding::Zstd), ("flip-azc1", Encoding::Azc1)] {
+        let why = refused(case, encoding, flip);
+        assert!(why.contains("so it was not added"), "{case}: {why}");
+    }
+}
+
+#[test]
+fn a_blob_that_was_cut_off_is_refused() {
+    let cut = |root: &Path, tool: &mut Value| {
+        let file = blob_in(root, tool);
+        let bytes = fs::read(&file).unwrap();
+        fs::write(file, &bytes[..bytes.len() / 2]).unwrap();
+    };
+    let why = refused("cut-zstd", Encoding::Zstd, cut);
+    assert!(why.contains("not a whole stream of its encoding") && why.contains("zstd"), "{why}");
+    let why = refused("cut-azc1", Encoding::Azc1, cut);
+    assert!(why.contains("not a whole stream of its encoding") && why.contains("azc1"), "{why}");
+    let why = refused("cut-identity", Encoding::Identity, cut);
+    assert!(why.contains("does not have its digest"), "{why}");
+}
+
+#[test]
+fn bytes_after_the_end_of_a_stream_are_refused() {
+    let more = |root: &Path, tool: &mut Value| {
+        let file = blob_in(root, tool);
+        let mut bytes = fs::read(&file).unwrap();
+        bytes.extend_from_slice(b"and then some more bytes");
+        fs::write(file, bytes).unwrap();
+    };
+    for (case, encoding) in [("more-zstd", Encoding::Zstd), ("more-azc1", Encoding::Azc1)] {
+        let why = refused(case, encoding, more);
+        assert!(why.contains("not a whole stream of its encoding"), "{case}: {why}");
+    }
+}
+
+#[test]
+fn a_row_that_names_the_wrong_encoding_or_an_unknown_one_is_refused() {
+    let says = |word: &'static str| move |_: &Path, tool: &mut Value| tool["encoding"] = json!(word);
+    let why = refused("says-lz4", Encoding::Zstd, says("lz4"));
+    assert!(why.contains("lz4") && why.contains("tool 1"), "{why}");
+    // packed, and the row says it is not
+    let why = refused("says-identity", Encoding::Zstd, says("identity"));
+    assert!(why.contains("does not have its digest"), "{why}");
+    // not packed, and the row says it is
+    let why = refused("says-zstd", Encoding::Identity, says("zstd"));
+    assert!(why.contains("zstd"), "{why}");
+    let why = refused("says-azc1", Encoding::Identity, says("azc1"));
+    assert!(why.contains("azc1"), "{why}");
+}
+
+#[test]
+fn a_row_with_no_usable_size_or_chunks_is_refused() {
+    let why = refused("no-chunks", Encoding::Zstd, |_, tool| tool["chunks"] = json!(0));
+    assert!(why.contains("not a usable number of chunks"), "{why}");
+    let why = refused("no-size", Encoding::Zstd, |_, tool| {
+        tool["stored_size"] = json!(0);
+        tool["size"] = json!(0);
+    });
+    assert!(why.contains("not a usable size"), "{why}");
+}
+
+#[test]
+fn a_tool_that_is_packed_after_it_was_copied_is_copied_again_in_its_new_form() {
+    let folder = folder("repack");
+    let item = Item { name: "tool", seed: 4, encoding: Encoding::Identity };
+    let (master, digests) = store_of(&folder.join("first"), &[item]);
+    let mine = database(folder.join("mine.db"));
+    let shelf = Location::Folder(Folder::Disk(folder.join("shelf")));
+    for store in [&mine, &shelf] {
+        assert_eq!(copy(&master, store, &[]).unwrap(), ["copied tool 1 (wasm32-wasix)"]);
+    }
+    // the same bytes, packed now: the same digest, another stream
+    let packed = Item { encoding: Encoding::Zstd, ..item };
+    let (second, again) = store_of(&folder.join("second"), &[packed]);
+    assert_eq!(digests, again);
+    for store in [&mine, &shelf] {
+        assert_eq!(copy(&second, store, &[]).unwrap(), ["copied tool 1 (wasm32-wasix)"]);
+        assert_eq!(copy(&second, store, &[]).unwrap(), ["have tool 1 (wasm32-wasix)"]);
+    }
+    let keys = sql(&folder.join("mine.db"), &["SELECT DISTINCT digest FROM chunks"]);
+    assert!(keys.contains(&format!("zstd:{}", digests[0])), "{keys:?}");
+    let kept = fs::read(blob_of(&folder.join("shelf"), &digests[0])).unwrap();
+    assert_eq!(kept, fs::read(blob_of(&root_of(&second), &digests[0])).unwrap());
+}
+
+/// One artifact in the table of a folder store, its blob packed with zstd. The digest.
+fn add_artifact(store: &Location, seed: u32) -> String {
+    let root = root_of(store);
+    let plain = payload(seed);
+    let source = root.join("artifact.src");
+    fs::write(&source, &plain).unwrap();
+    let digest = sha384_of(&source).unwrap();
+    let stored = stored_form(&plain, Encoding::Zstd);
+    fs::write(blob_of(&root, &digest), &stored).unwrap();
+    let artifact = json!({
+        "module": format!("sha384:{}", "ab".repeat(48)), "engine": "wasmer-7.6.0",
+        "patch_set": format!("sha384:{}", "cd".repeat(48)), "compiler": "llvm", "settings": "o3",
+        "target": "x86_64-linux", "cpu": "x86-64-v3", "digest": digest, "size": plain.len(),
+        "stored_size": stored.len(), "encoding": "zstd", "chunks": 2
+    });
+    change_index(store, |index| {
+        index["tables"]["artifacts"] = json!({"schema": null, "rows": [artifact]});
+    });
+    digest
+}
+
+#[test]
+fn a_whole_store_carries_its_artifacts_and_a_copy_by_name_does_not() {
+    let folder = folder("artifacts");
+    let (master, _) = store_of(&folder, &three());
+    let digest = add_artifact(&master, 9);
+    let label = "artifact abababababab llvm (x86_64-linux)";
+    // by name: the tools, not the artifacts
+    let named = database(folder.join("named.db"));
+    copy(&master, &named, &["plain"]).unwrap();
+    let tables = "SELECT count(*) FROM sqlite_master WHERE name = 'artifacts'";
+    assert_eq!(sql(&folder.join("named.db"), &[tables]), ["0"]);
+    // the whole store: the table, and the blob of each artifact, in the form it is kept in
+    let mine = database(folder.join("mine.db"));
+    let said = copy(&master, &mine, &[]).unwrap();
+    assert!(said.contains(&format!("copied {label}")), "{said:?}");
+    let db = folder.join("mine.db");
+    assert_eq!(sql(&db, &["SELECT count(*) FROM artifacts"]), ["1"]);
+    assert_eq!(sql(&db, &["SELECT encoding || ' ' || compiler FROM artifacts"]), ["zstd llvm"]);
+    let key = format!("zstd:{digest}");
+    assert_eq!(sql(&db, &[&format!("SELECT count(*) FROM chunks WHERE digest = '{key}'")]), ["2"]);
+    // nothing is fetched twice
+    let again = copy(&master, &mine, &[]).unwrap();
+    assert!(again.contains(&format!("have {label}")), "{again:?}");
+    // a folder holds the blob too
+    let shelf = Location::Folder(Folder::Disk(folder.join("shelf")));
+    copy(&mine, &shelf, &[]).unwrap();
+    assert_eq!(
+        fs::read(blob_of(&folder.join("shelf"), &digest)).unwrap(),
+        fs::read(blob_of(&root_of(&master), &digest)).unwrap()
+    );
+}
