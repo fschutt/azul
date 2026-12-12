@@ -166,8 +166,8 @@
     }
   },
   {
-    "name": "azdrive_the_quick_access_search_button_opens_the_search_in_the_command_line",
-    "description": "The first button of the rail's quick-access strip puts a ? in the command line and gives it the keyboard: what is typed next searches the folder and everything below it.",
+    "name": "azdrive_the_quick_access_search_button_gives_the_bar_the_keyboard_and_a_word_lists_its_results_in_a_popover",
+    "description": "The first button of the rail's quick-access strip gives the command line the keyboard. A word typed next is in the bar and searches the folder and everything below it. The best results are listed in a popover under the bar, and the folder stays in the leaf. One Escape puts the popover away with the text. A second Escape gives the keyboard back.",
     "only_on": [
       "linux",
       "windows",
@@ -226,29 +226,35 @@
         "text": "notes"
       },
       {
-        "op": "wait_frame"
+        "op": "wait_settled"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
+        "op": "wait",
+        "ms": 400
       },
       {
         "op": "wait_settled"
       },
       {
-        "op": "wait_frame"
+        "op": "list_popups"
       },
       {
-        "op": "wait_frame"
+        "op": "assert_response",
+        "path": "popup_count",
+        "equals": 1
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azbar_input",
+        "expected": "notes"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azdrive_find_bar"
       },
       {
         "op": "find_node_by_text",
-        "text": "found",
+        "text": "Archive",
         "dom_id": 0
       },
       {
@@ -257,7 +263,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The rail's search button opened the command line with a ? in it: notes typed there searches the folder and below"
+        "text": "SHOT The rail's search button gave the bar the keyboard: notes typed there lists the results in a popover under the bar, and the folder stays"
       },
       {
         "op": "take_screenshot"
@@ -271,16 +277,20 @@
         "key": "Escape"
       },
       {
-        "op": "wait_frame"
+        "op": "wait_settled"
       },
       {
-        "op": "wait_frame"
+        "op": "list_popups"
       },
       {
-        "op": "wait_frame"
+        "op": "assert_response",
+        "path": "popup_count",
+        "equals": 0
       },
       {
-        "op": "wait_frame"
+        "op": "assert_text",
+        "selector": "#__azbar_input",
+        "expected": ""
       },
       {
         "op": "key_down",
