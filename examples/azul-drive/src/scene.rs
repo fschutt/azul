@@ -832,18 +832,21 @@ impl DriveScene {
 
         if let Some(SceneDialog::AddDrive { service, name, values }) = &self.dialog {
             too_many("form values", values.len(), MAX_SCENE_ITEMS)?;
-            let mut dialog = AddDialog::new(1);
-            if !dialog.open_service(service) {
-                return Err(format!("the data source \"{service}\" is not one this build can open"));
-            }
             let spec = azul_storage::catalog::service(service)
-                .ok_or_else(|| format!("the data source \"{service}\" is not in the catalog"))?;
+                .filter(|spec| spec.available())
+                .ok_or_else(|| format!("the data source \"{service}\" is not one this build can open"))?;
             for key in values.keys() {
                 if spec.field(key).is_none() {
                     return Err(format!("the data source \"{service}\" has no field \"{key}\""));
                 }
             }
+            // The form of the source at its defaults, as `AddDialog::open_service` makes it, with the name the scene gives (that
+            // function says the source's default name in the window's language, and a scene has no words: it must not ask).
+            let mut dialog = AddDialog::new(1);
+            dialog.service = Some(spec.id);
+            dialog.values = spec.defaults();
             dialog.name = name.clone();
+            dialog.page = AddPage::Form;
             for (key, value) in values {
                 dialog.set_value(key, value);
             }
