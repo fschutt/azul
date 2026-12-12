@@ -3,8 +3,9 @@
 #   scripts/remote.sh run <branch> ubuntu-24.04 'PR_SHA=<full sha of the head> MODE=lint bash libs/azci-tools/experiments/wasmer-pr-exec-cache.sh' --lineage azci-exp
 #   scripts/remote.sh run <branch> ubuntu-24.04 'PR_SHA=<full sha of the head> MODE=numbers bash libs/azci-tools/experiments/wasmer-pr-exec-cache.sh' --lineage azci-exp
 # MODE=lint     checks out the exact sha (the ref line of the log), lists its files against 5684dea (v7.6.0), then runs
-#               cargo fmt --all -- --check, clippy with -D warnings and the flags of `make lint-packages` on virtual-fs and wasmer-wasix with all targets
-#               (the new tests included), and the tests: all of virtual-fs, and the bin_factory tests of wasmer-wasix.
+#               cargo fmt --all -- --check, clippy with `-D clippy::all` and the RUSTFLAGS of `make lint-packages` (that is what the lint of Wasmer runs) on
+#               virtual-fs and wasmer-wasix with all targets (the new tests included), and the tests: all of virtual-fs, and the bin_factory tests of
+#               wasmer-wasix. Then the warnings that plain clippy prints for the three files of the commit (`-D warnings` also stops on code that is not ours).
 # MODE=numbers  builds the stock tag v7.6.0 and the sha with one command (cargo build --release ... --features cranelift,singlepass --bin wasmer), then
 #               A  the case exec-cache of the regress suite (a spawn of a 60 MB child), five runs for each, in turns
 #               B  the real rustc.wasm of the store (spawn-time.c): the first spawn of a process, the later ones, five processes for each, in turns,
@@ -38,7 +39,8 @@ echo "=================== the head under test"
 git clone -q --depth 2 --no-checkout "$FORK" "$T/pr-src" 2>&1 | tail -n 2
 git -C "$T/pr-src" fetch -q --depth 2 origin "$PR_SHA" 2>&1 | tail -n 2
 git -C "$T/pr-src" checkout -q "$PR_SHA" 2>&1 | tail -n 2
-git -C "$T/pr-src" submodule -q update --init --depth 1 lib/napi 2>&1 | tail -n 1
+# the tests of virtual-fs and wasmer-wasix read files of the submodule wasmer-test-files (the CI of Wasmer checks out all submodules)
+git -C "$T/pr-src" submodule -q update --init --depth 1 lib/napi wasmer-test-files 2>&1 | tail -n 2
 HEAD_SHA="$(git -C "$T/pr-src" rev-parse HEAD)"
 echo "RESULT | ref | head $HEAD_SHA | parent $(git -C "$T/pr-src" rev-parse HEAD^) | asked for $PR_SHA | $([ "$HEAD_SHA" = "$PR_SHA" ] && echo same || echo DIFFERENT)"
 [ "$(git -C "$T/pr-src" rev-parse --short=7 HEAD^)" = 5684dea ] && echo "the parent is 5684dea, the tag v7.6.0" || echo "RESULT | ref | the parent is NOT 5684dea"
@@ -63,11 +65,15 @@ if [ "$MODE" = lint ]; then
   cargo fmt --all -- --check > "$T/log/fmt.log" 2>&1; code=$?
   echo "RESULT | fmt | exit $code"; [ $code -eq 0 ] || show "$T/log/fmt.log"
   rustfmt --edition 2024 --check lib/virtual-fs/src/host_fs.rs lib/virtual-fs/src/lib.rs lib/wasix/src/bin_factory/mod.rs > "$T/log/fmt2.log" 2>&1; echo "RESULT | rustfmt of the three files | exit $?"
-  echo "=================== (2) clippy -p virtual-fs -p wasmer-wasix --all-targets -D warnings (the RUSTFLAGS of make lint-packages)"
+  echo "=================== (2) clippy -p virtual-fs -p wasmer-wasix --all-targets -D clippy::all (the RUSTFLAGS of make lint-packages)"
   FLAGS="-D dead-code -D nonstandard-style -D unused-imports -D unused-mut -D unused-variables -D unused-unsafe -D unreachable-patterns -D bad-style -D improper-ctypes -D unused-allocation -D unused-comparisons -D while-true -D unconditional-recursion -D bare-trait-objects -D function_item_references -D clippy::uninlined_format_args"
   t0=$SECONDS
-  RUSTFLAGS="$FLAGS" cargo clippy -p virtual-fs -p wasmer-wasix --all-targets --locked -- -D clippy::all -D warnings > "$T/log/clippy.log" 2>&1; code=$?
+  RUSTFLAGS="$FLAGS" cargo clippy -p virtual-fs -p wasmer-wasix --all-targets --locked -- -D clippy::all > "$T/log/clippy.log" 2>&1; code=$?
   echo "RESULT | clippy | exit $code after $((SECONDS - t0)) s"; [ $code -eq 0 ] || show "$T/log/clippy.log"
+  cargo clippy -p virtual-fs -p wasmer-wasix --all-targets --locked --message-format short > "$T/log/clippy-plain.log" 2>&1
+  echo "--- warnings of plain clippy in the files of the commit (host_fs.rs, virtual-fs lib.rs, bin_factory/mod.rs); the lines of the old code are the deprecated filetime calls"
+  grep -a -E '^lib/(virtual-fs/src/(host_fs|lib)|wasix/src/bin_factory/mod)\.rs' "$T/log/clippy-plain.log" | cut -c1-200 | head -n 30
+  echo "RESULT | plain clippy warnings in the three files | $(grep -a -c -E '^lib/(virtual-fs/src/(host_fs|lib)|wasix/src/bin_factory/mod)\.rs.*warning' "$T/log/clippy-plain.log")"
   echo "=================== (3) tests"
   t0=$SECONDS
   cargo test -p virtual-fs --locked > "$T/log/test-vfs.log" 2>&1; code=$?
