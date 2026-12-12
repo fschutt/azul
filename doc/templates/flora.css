@@ -558,22 +558,9 @@ html {
     outline-offset: 2px;
 }
 
-a:focus-visible,
-button:focus-visible {
-    outline: 2px solid var(--focus-color);
-    outline-offset: 2px;
-}
-
 section:focus-visible {
     outline: 3px solid var(--focus-color);
     outline-offset: -3px;
-}
-
-.feature-card:focus-visible,
-.testimonial-card:focus-visible,
-.faq-item:focus-visible {
-    outline: 2px solid var(--focus-color);
-    outline-offset: 2px;
 }
 
 body {
@@ -1141,11 +1128,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
         color: var(--fl-ink);
         text-decoration-color: var(--tab-hint, var(--fl-acc));
     }
-}
-.fl-fly a:focus-visible,
-.mobile-menu li a:focus-visible {
-    outline: 2px solid var(--focus-color);
-    outline-offset: 2px;
 }
 .fl-fly a[aria-current="page"],
 .mobile-menu li a[aria-current="page"] {
@@ -4155,7 +4137,6 @@ body.nav-open .fl-beta { visibility: hidden; }
     -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
             mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
 }
-.shots:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
 .shot {
     flex: none;
     height: 240px;

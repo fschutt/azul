@@ -686,9 +686,12 @@ fn the_pointer_the_keyboard_and_a_finger_underline_an_entry_in_the_color_of_the_
     let hover = css_block(FLORA, "@media (hover: hover) {\n    .fl-fly a:hover");
     assert!(hover.contains(".mobile-menu li a:hover"), "{hover}");
     assert!(hover.contains("text-decoration-color: var(--tab-hint"), "{hover}");
-    // the keyboard sees a ring as well as the line
-    let ring = css_rule(FLORA, ".fl-fly a:focus-visible,\n.mobile-menu li a:focus-visible");
+    // the keyboard sees a ring as well as the line: the ring of every element, and no rule of the menu takes it away
+    let ring = css_rule(FLORA, "*:focus-visible");
     assert!(ring.contains("outline: 2px solid var(--focus-color)"), "{ring}");
+    for rule in [rest, lit] {
+        assert!(!rule.contains("outline"), "{rule}");
+    }
 }
 
 #[test]
