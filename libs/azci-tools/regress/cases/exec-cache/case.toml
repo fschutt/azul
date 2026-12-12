@@ -1,0 +1,27 @@
+id = "exec-cache"
+title = "a spawn of a file that was spawned before does not read and hash it again (a 60 MB module: median under 30 ms); a file changed under the same path in four ways runs the bytes that are on disk"
+guards = ["exec-cache", "wasmer-exec-cache"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+command = 'python3 -I "{case}/run.py"'
+timeout = 900
+
+[pass]
+exit = 0
+stdout_has = ["exec-cache: all steps ran the bytes on disk"]
+stdout_not = ["WRONG"]
+
+[[pass.measure]]
+name = "spawn_ms"
+max = 30
+
+[stock]
+result = "unknown"
+seen = "not yet run"
