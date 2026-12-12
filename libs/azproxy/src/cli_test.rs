@@ -529,8 +529,8 @@ fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_st
     assert!(out.contains("applied page seq 1: site a.example.org taken away") && out.contains("2 applied, 0 refused") && out.contains("systemctl restart azproxy"), "{out}");
     assert!(store.site_names().is_empty());
     let (code, out, _) = go(&env, &format!("apply {} {root_flag}", file.display()));
-    assert_eq!(code, 2, "{out}");
-    assert!(out.contains("record-replayed") && out.contains("0 applied, 2 refused"), "{out}");
+    assert_eq!(code, 0, "a bundle that was applied is no error when it comes again: {out}");
+    assert!(out.contains("record-replayed") && out.contains("0 applied, 2 already applied, 0 refused"), "{out}");
     // The settings of the record are the ones a run takes, and a flag of the person at the server wins over them.
     let parsed = args::parse(help::find("serve").unwrap(), &words(&root_flag)).unwrap();
     let (config, _) = resolve(&parsed).unwrap();
@@ -716,4 +716,82 @@ fn a_wrong_site_or_set_command_is_a_usage_failure_with_one_line() {
         assert_eq!(code, 64, "{line}: {err}");
         assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
     }
+}
+
+#[test]
+fn control_link_sets_and_takes_away_the_link_of_a_proxy_and_status_says_so() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    let root_flag = format!("--root {}", root.display());
+    assert_eq!(go(&env, &format!("keygen {root_flag}")).0, 0);
+    let link = "https://sim.test/l/abcdefghijkl";
+    let (code, out, err) = go(&env, &format!("control-link {link} {root_flag}"));
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains(&format!("takes records from the bundle at {link}")), "{out}");
+    let status = go(&env, &format!("status {root_flag}")).1;
+    assert!(status.contains(&format!("control       follows {link}, and has no owner key")), "{status}");
+    let (code, out, _) = go(&env, &format!("control-link --remove {root_flag}"));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("follows no control link now"), "{out}");
+    assert!(go(&env, &format!("control-link --remove {root_flag}")).1.contains("followed no control link"));
+    assert!(go(&env, &format!("status {root_flag}")).1.contains("no owner key and no link"));
+    for line in [
+        "control-link".to_string(),
+        format!("control-link {link}"),
+        format!("control-link {link} --remove {root_flag}"),
+        format!("control-link {link} {root_flag} --proxy y"),
+        format!("control-link notalink {root_flag}"),
+        format!("control-link {link}#pk={} {root_flag}", "ab".repeat(32)),
+    ] {
+        let (code, out, err) = go(&env, &line);
+        assert_eq!(code, 64, "{line}: {err}");
+        assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
+    }
+    assert!(read_link_of(&root).is_none(), "a link that was refused is not kept");
+}
+
+fn read_link_of(root: &std::path::Path) -> Option<crate::link::PublicLink> {
+    crate::pull::read_link(&Store::new(root.to_path_buf())).unwrap()
+}
+
+#[test]
+fn a_file_that_is_there_gets_the_new_records_added_and_the_proxy_takes_the_file_as_a_bundle_from_the_link() {
+    use crate::{
+        link_sim::LinkSim,
+        pull::{set_link, Puller},
+    };
+
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (_, store, root_flag) = proxy_that_trusts_this_computer(&dir, &env);
+    store.ensure_site("a.example.org").unwrap();
+    store.ensure_site("b.example.org").unwrap();
+    let file = dir.path().join("records.txt");
+    let (code, out, _) = go(&env, &format!("site remove a.example.org {root_flag} --out {}", file.display()));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("(1 in the file now)"), "{out}");
+    let (code, out, _) = go(&env, &format!("set poll-seconds=30 {root_flag} --out {}", file.display()));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("(2 in the file now)"), "{out}");
+    let (code, out, _) = go(&env, &format!("site remove b.example.org {root_flag} --out {}", file.display()));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("(3 in the file now)"), "{out}");
+    assert_eq!(store.site_names(), ["a.example.org", "b.example.org"], "--out sends nothing");
+    // The proxy follows a link that serves the file.
+    let sim = LinkSim::new();
+    sim.put("abcdefghijkl", std::fs::read_to_string(&file).unwrap().as_bytes());
+    set_link(&store, "https://sim.test/l/abcdefghijkl").unwrap();
+    let limits = Limits::default();
+    let looked = Puller { store: &store, limits: &limits, transport: &*sim }.look(env.now).unwrap();
+    assert!(looked.pull.note.contains("3 applied, 0 refused") && looked.restart, "{:?}", looked.pull);
+    assert!(store.site_names().is_empty());
+    let status = go(&env, &format!("status {root_flag}")).1;
+    assert!(status.contains("control       follows https://sim.test/l/abcdefghijkl: ok, looked 0 s ago: a bundle of"), "{status}");
+    // Another file name is another bundle, and a file that is no bundle is never written over.
+    let other = dir.path().join("other.txt");
+    std::fs::write(&other, "hello\n").unwrap();
+    let (code, _, err) = go(&env, &format!("site remove a.example.org {root_flag} --out {}", other.display()));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("no bundle of records") && std::fs::read_to_string(&other).unwrap() == "hello\n", "{err}");
 }

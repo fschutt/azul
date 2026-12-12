@@ -130,6 +130,17 @@ impl Limits {
         self.check()
     }
 
+    /// The seconds to wait after `failures` looks in a row that could not reach the place: `poll-seconds`, then twice that,
+    /// doubling up to `backoff-seconds`; `poll-seconds` again after the first look that works.
+    #[must_use]
+    pub fn wait_seconds(&self, failures: u32) -> u64 {
+        if failures == 0 {
+            return self.poll_seconds;
+        }
+        let longest = self.backoff_seconds.max(self.poll_seconds);
+        self.poll_seconds.saturating_mul(1u64 << (failures - 1).min(20)).min(longest)
+    }
+
     /// The memory one site may hold, in bytes: the total divided by the most sites there can be, so that the shares
     /// of all sites together are never more than the total, whatever number of sites there are.
     #[must_use]

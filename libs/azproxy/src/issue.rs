@@ -83,6 +83,33 @@ pub fn issue(keys: &SigningKeys, proxy: &str, issued_file: &Path, bodies: Vec<Bo
     Ok(records::bundle_text(&entries))
 }
 
+/// The bundle `added` after the records of the bundle `existing`, which a file holds already: a link that serves the file then
+/// carries what a proxy that was offline missed. When there are more records than a bundle takes (or more bytes), the oldest
+/// go. Gives the text and how many records it holds.
+///
+/// # Errors
+///
+/// A refusal (2) when `existing` is no bundle, or holds a record that is not for the proxy `proxy` (a file of records is
+/// for one proxy).
+pub fn merge(existing: &str, added: &str, proxy: &str) -> Result<(String, usize), Failure> {
+    let refuse = |code: &'static str, why: String| Failure::new(exit::REFUSED, code, why);
+    let mut entries = records::parse_bundle(existing).map_err(|refusal| refuse("out-not-a-bundle", format!("the file is there and is no bundle of records ({refusal}): give another name, or move it away")))?;
+    for entry in &entries {
+        match Record::from_line(&entry.line) {
+            Ok(record) if record.proxy == proxy => {}
+            _ => return Err(refuse("out-other-proxy", "the file holds a record that is not for this proxy (a file of records is for one proxy): give another name, or move it away".to_string())),
+        }
+    }
+    entries.extend(records::parse_bundle(added).map_err(|refusal| refuse("out-not-a-bundle", refusal.to_string()))?);
+    while entries.len() > MAX_RECORDS || records::bundle_text(&entries).len() > records::MAX_BUNDLE_BYTES {
+        if entries.len() <= 1 {
+            return Err(refuse("out-too-big", format!("one record is over the {} bytes of a bundle", records::MAX_BUNDLE_BYTES)));
+        }
+        entries.remove(0);
+    }
+    Ok((records::bundle_text(&entries), entries.len()))
+}
+
 /// What the proxy said about a bundle that was sent to it.
 #[cfg(feature = "install")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

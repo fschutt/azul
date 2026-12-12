@@ -266,6 +266,7 @@ cp "$base/records.txt" /srv/azproxy-smoke/records.txt
 chmod 644 /srv/azproxy-smoke/records.txt
 sudo -n -u azproxy /usr/local/bin/azproxy apply /srv/azproxy-smoke/records.txt --root /var/lib/azproxy 2>&1 | tee "$base/apply.log"
 has '1 applied, 0 refused' "$base/apply.log"
-if sudo -n -u azproxy /usr/local/bin/azproxy apply /srv/azproxy-smoke/records.txt --root /var/lib/azproxy > "$base/apply2.log" 2>&1; then echo "FAIL: a bundle was applied twice"; exit 1; fi
+sudo -n -u azproxy /usr/local/bin/azproxy apply /srv/azproxy-smoke/records.txt --root /var/lib/azproxy 2>&1 | tee "$base/apply2.log"
+has '0 applied, 1 already applied, 0 refused' "$base/apply2.log"
 has 'record-replayed' "$base/apply2.log"
 echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a pushed file, served a second site, and took a signed settings record and a signed removal on $(id -un)@127.0.0.1"

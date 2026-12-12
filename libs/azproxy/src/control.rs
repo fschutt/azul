@@ -39,7 +39,7 @@ pub const MAX_SEEN: usize = 4096;
 /// The most bytes of the files of this folder that are read.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
-fn dir(store: &Store) -> PathBuf {
+pub(crate) fn dir(store: &Store) -> PathBuf {
     store.root().join("control")
 }
 
@@ -53,6 +53,12 @@ fn seen_file(store: &Store) -> PathBuf {
 
 fn limits_file(store: &Store) -> PathBuf {
     dir(store).join("limits.txt")
+}
+
+/// Whether the proxy has an owner key to take records from.
+#[must_use]
+pub fn has_owner(store: &Store) -> bool {
+    owner_file(store).is_file()
 }
 
 /// What `trust` did.
@@ -187,8 +193,11 @@ pub struct Report {
     pub lines: Vec<String>,
     /// The records that were applied.
     pub applied: usize,
-    /// The records that were refused.
+    /// The records that were refused, the `replayed` ones included.
     pub refused: usize,
+    /// Of the refused records, the ones whose counter is not above the one applied: the same record again, or an older one.
+    /// A bundle that is made again with the records of before holds such records, and they are not an error.
+    pub replayed: usize,
     /// The settings changed: they are read when the proxy starts again.
     pub restart: bool,
 }
@@ -227,6 +236,7 @@ pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
             }
             Err(refusal) => {
                 report.refused += 1;
+                report.replayed += usize::from(refusal.code == "record-replayed");
                 report.lines.push(format!("refused: {refusal}"));
             }
         }

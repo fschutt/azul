@@ -148,6 +148,44 @@ fn a_proxy_takes_what_the_owner_issued_once_and_the_next_bundle_after_it() {
     assert_eq!(limits.poll_seconds, 30);
 }
 
+#[test]
+fn records_added_to_a_file_follow_the_ones_in_it_and_the_oldest_go_when_it_is_full() {
+    let dir = TempDir::new("azproxy-issue");
+    let (owner, secret) = keys();
+    let file = dir.path().join("issued.txt");
+    let one = issue(&secret, PROXY, &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    let two = issue(&secret, PROXY, &file, vec![removal("b.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    let (text, count) = merge(&one, &two, PROXY).unwrap();
+    assert_eq!(count, 2);
+    let hosts: Vec<String> = opened(&owner, &text, 1_800_000_000).into_iter().map(|record| record.counter()).collect();
+    assert_eq!(hosts, ["page:a.example.org", "page:b.example.org"], "the new record is after the old one");
+    // A bundle is at most 64 records and 256 KiB: the oldest go, and the newest stay.
+    let mut text = one;
+    let mut last = String::new();
+    for number in 0..30 {
+        last = format!("h{number}.example.org");
+        let next = issue(&secret, PROXY, &file, vec![removal(&last)], 1_800_000_000, &mut OsRng).unwrap();
+        text = merge(&text, &next, PROXY).unwrap().0;
+    }
+    let held = opened(&owner, &text, 1_800_000_000);
+    assert!(held.len() < 31 && held.len() <= MAX_RECORDS && text.len() <= records::MAX_BUNDLE_BYTES, "{} records, {} bytes", held.len(), text.len());
+    assert_eq!(held.last().unwrap().counter(), format!("page:{last}"), "the newest is kept");
+    assert_ne!(held[0].counter(), "page:a.example.org", "the oldest went");
+}
+
+#[test]
+fn a_file_that_is_no_bundle_or_is_for_another_proxy_is_not_added_to() {
+    let dir = TempDir::new("azproxy-issue");
+    let (_, secret) = keys();
+    let file = dir.path().join("issued.txt");
+    let new = issue(&secret, PROXY, &file, vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    let failure = merge("hello\n", &new, PROXY).unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (2, "out-not-a-bundle"));
+    let other = issue(&secret, "ffeeddccbbaa99887766554433221100", &dir.path().join("other.txt"), vec![removal("a.example.org")], 1_800_000_000, &mut OsRng).unwrap();
+    let failure = merge(&other, &new, PROXY).unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (2, "out-other-proxy"));
+}
+
 #[cfg(feature = "install")]
 mod remote {
     use azul_crypto::rng::testing::SeqRng;
@@ -182,7 +220,7 @@ mod remote {
         let bundle = "azproxy-records 1\n{\"v\":1}\nsig 00ff\n";
         let script = apply_script(bundle, "/var/lib/azproxy", false, &mut SeqRng::new(&[0x11; 16])).unwrap();
         assert!(script.contains("AS='runuser -u azproxy --'") && script.contains("AS='sudo -n -u azproxy'"), "{script}");
-        assert!(script.contains("AZPROXY_END_1111111111111111\nazproxy-records 1\n{\"v\":1}\nsig 00ff\nAZPROXY_END_1111111111111111\n"), "{script}");
+        assert!(script.contains("'AZPROXY_END_1111111111111111'\nazproxy-records 1\n{\"v\":1}\nsig 00ff\nAZPROXY_END_1111111111111111\n"), "{script}");
         assert!(script.contains("<<'AZPROXY_END_1111111111111111'"), "the end word is quoted, so nothing in the bundle is expanded: {script}");
         assert!(script.contains("apply \"$ROOT/control/incoming.txt\" --root \"$ROOT\" </dev/null"), "{script}");
         assert!(script.contains("trap 'rm -rf \"$TMP\"' EXIT") && script.contains("rm -f \"$ROOT/control/incoming.txt\""), "{script}");

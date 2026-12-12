@@ -168,7 +168,7 @@ time it was issued.
   `--replace` is given.
 * `azproxy apply FILE` (on the server) checks each record: the signature, the proxy, the counter and the date (at most a
   day ahead). A record that fails a check changes nothing, takes no counter, and the others go on. Exit status 0 when
-  every record was applied, 2 when one was refused.
+  every record was applied or was applied before, 2 when one was refused.
 * A `page` record with state `removed` moves the folder of the site to `sites/.removed/HOST-TIME`. Nothing is deleted.
   The proxy stops serving the site within a second. A site that is not there is taken away already.
 * A `proxy` record writes the settings of `limits.txt`. They are read when the proxy starts again: over the built-in
@@ -203,7 +203,30 @@ The owner makes the records on the computer that installed the proxy.
 * The counter of a record is the time now, or one above the last one issued for the same counter, whichever is more. The
   last ones are in `issued/FINGERPRINT.txt` in the folder of azproxy, written before the bundle leaves.
 
-Not built yet: the pull of a control link, sealing a record to the key of the proxy, the record kind `keys`, the page states `live` and `paused`, a key
+### The pull of a control link
+
+The owner publishes a bundle at a public link, the same kind of link a page has. The proxy follows it:
+
+* `azproxy control-link LINK (--proxy NAME | --root DIR)` ties the proxy to the link (`--remove` unties it). The link has no
+  `#pk`: records are taken from the owner key the proxy was given.
+* The proxy asks the link every `poll-seconds` with the ETag of the last bundle (an answer 304 costs one small request),
+  with the same fetch code as the page link, and hands a new bundle to `apply`. The wait doubles up to `backoff-seconds`
+  while the link cannot be reached. The bundle is at most 256 KiB; a bundle that is bigger is refused with its size.
+* A record that was applied before is no error: a bundle that is made again holds the records of before. `apply` says
+  "already applied" for them and its exit status stays 0.
+* `--out FILE` of `site remove` and `set` adds the new records to the file that is there (the oldest go when the file
+  is full), so that a proxy that was offline takes what it missed. A file of records is for one proxy.
+* New settings are read when the proxy starts. A bundle that changes them ends the running proxy with status 75, and
+  the service manager starts it again (the unit has `Restart=on-failure` and waits 5 seconds). A proxy that was started
+  without a service manager has to be started again by hand.
+* `azproxy status` has a line `control` with the link and how the last look went. A bundle that was refused as a whole is
+  not asked for again until it changes, except when the proxy has no owner key yet: the key that comes later must take it.
+
+What is rough: the records at a public link are not sealed (the settings in them can be read by anyone with the link); a
+record dated more than a day ahead of the clock of the proxy is refused and the bundle is not asked for again until it
+changes; there is no signed status that goes back to the owner.
+
+Not built yet: sealing a record to the key of the proxy, the record kind `keys`, the page states `live` and `paused`, a key
 export for the control key (the backup of the owner key has the same gap), and a check that the proxy is healthy after
 the restart.
 

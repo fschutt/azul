@@ -74,6 +74,12 @@ static SITE_REMOVE_FLAGS: [Flag; 4] = [
     Flag { name: "yes", value: None, help: "do not ask; needed when there is no terminal to ask on" },
 ];
 
+static CONTROL_LINK_FLAGS: [Flag; 3] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; it is told over ssh" },
+    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer (run as the user the proxy runs as)" },
+    Flag { name: "remove", value: None, help: "the proxy follows no control link from now on" },
+];
+
 static SET_FLAGS: [Flag; 4] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" },
     Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" },
@@ -115,7 +121,7 @@ static PROBE_FLAGS: [Flag; 3] = [
 
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 22] = [
+pub static COMMANDS: [Command; 23] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -165,7 +171,7 @@ pub static COMMANDS: [Command; 22] = [
         name: "apply",
         summary: "apply a bundle of signed records from the owner (run on the server)",
         usage: "apply FILE [--config FILE] [--root DIR]",
-        details: "FILE is a bundle of records (azproxy-records 1), each with the signature of the owner's control key. Every record is checked: the signature, that it is made for this proxy, that its counter is above the last one applied, and that its date is not more than a day ahead. A record that fails a check changes nothing and the others go on. A page record with state removed moves the folder of the site to sites/.removed/ (nothing is deleted). A proxy record writes the settings that are read when the proxy starts again, over the settings file and under --limit. Exit status: 0 when every record was applied, 2 when one was refused.",
+        details: "FILE is a bundle of records (azproxy-records 1), each with the signature of the owner's control key. Every record is checked: the signature, that it is made for this proxy, that its counter is above the last one applied, and that its date is not more than a day ahead. A record that fails a check changes nothing and the others go on. A page record with state removed moves the folder of the site to sites/.removed/ (nothing is deleted). A proxy record writes the settings that are read when the proxy starts again, over the settings file and under --limit. Exit status: 0 when every record was applied or was applied before, 2 when one was refused.",
         flags: &APPLY_FLAGS,
         positionals: 1,
         examples: &["sudo -u azproxy azproxy apply /tmp/records.txt"],
@@ -196,6 +202,15 @@ pub static COMMANDS: [Command; 22] = [
         flags: &SET_FLAGS,
         positionals: 64,
         examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages"],
+    },
+    Command {
+        name: "control-link",
+        summary: "tie a proxy to the public link where the owner publishes records",
+        usage: "control-link (LINK | --remove) (--proxy NAME | --root DIR)",
+        details: "The owner publishes a bundle of signed records at a public link, the same kind of link a page has: https://drive.azlin.io/l/abcdefghijkl. The proxy asks it every poll-seconds with the tag of the last bundle it took (the answer 304 costs one small request), checks every record, and applies the ones that are new. The link needs no #pk: the key a record is taken from is the owner key the proxy was given (azproxy trust, or install). Anyone who can write at the link can only offer records that the control key of the owner must have signed.\n\nA record that was applied before is no error: a bundle that is made again holds the records of before. New settings are read when the proxy starts. A bundle that changes them ends the running proxy with status 75, and the service manager starts it again (5 seconds). A link that is gone or does not answer changes nothing that was applied. azproxy status says how the last look went.\n\nThe bundle is a file of at most 256 KiB. Make it with --out of azproxy site remove and azproxy set: a file that is there already gets the new records added (the oldest go when it is full), so that a proxy that was offline takes what it missed. The records at a public link are not sealed: the settings in them can be read by anyone who has the link.",
+        flags: &CONTROL_LINK_FLAGS,
+        positionals: 1,
+        examples: &["azproxy control-link https://drive.azlin.io/l/abcdefghijkl --proxy pages"],
     },
     Command {
         name: "connect",

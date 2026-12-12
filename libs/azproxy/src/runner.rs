@@ -98,11 +98,7 @@ impl Runner<'_> {
     /// The seconds to wait after `failures` looks in a row that could not reach the place.
     #[must_use]
     pub fn wait_seconds(&self, failures: u32) -> u64 {
-        if failures == 0 {
-            return self.limits.poll_seconds;
-        }
-        let longest = self.limits.backoff_seconds.max(self.limits.poll_seconds);
-        self.limits.poll_seconds.saturating_mul(1u64 << (failures - 1).min(20)).min(longest)
+        self.limits.wait_seconds(failures)
     }
 
     fn current_name(&self) -> Option<std::ffi::OsString> {

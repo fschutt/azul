@@ -24,7 +24,10 @@ use std::{
 };
 
 use azdrive_cli::{
-    tools::{exit::Failure, perm},
+    tools::{
+        exit::{self, Failure},
+        perm,
+    },
     upload::Opener,
 };
 use azul_storage::Transport;
@@ -34,6 +37,7 @@ use crate::{
     config::Config,
     limits::Limits,
     migrate,
+    pull::Puller,
     runner::Runner,
     server::{Clock, Mode, Server, Shared, Stop},
     site::Site,
@@ -239,7 +243,19 @@ pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log
 pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
     let mut started = start(store, config, limits, clock, log)?;
     let (tx, rx) = mpsc::channel::<String>();
+    let restart = Arc::new(AtomicBool::new(false));
+    let control_stop = Arc::new(AtomicBool::new(false));
+    let mut restarting = false;
     thread::scope(|scope| {
+        // The pull of the control link: one thread for the proxy, whatever the number of sites.
+        scope.spawn({
+            let (flag, restart, tx) = (Arc::clone(&control_stop), Arc::clone(&restart), tx.clone());
+            move || {
+                Puller { store, limits, transport }.run(clock, &flag, &restart, &mut |line| {
+                    let _ = tx.send(format!("control: {line}"));
+                });
+            }
+        });
         let mut flags: BTreeMap<String, Arc<AtomicBool>> = BTreeMap::new();
         let mut pending: Vec<Arc<SiteRun>> = started.fleet.runs.values().cloned().collect();
         let mut ticks = 0u32;
@@ -261,6 +277,10 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             if stop.load(Ordering::SeqCst) {
                 break;
             }
+            if restart.load(Ordering::SeqCst) {
+                restarting = true;
+                break;
+            }
             thread::sleep(Duration::from_millis(100));
             ticks = ticks.wrapping_add(1);
             if ticks % 10 == 0 {
@@ -276,11 +296,15 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         for flag in flags.values() {
             flag.store(true, Ordering::SeqCst);
         }
+        control_stop.store(true, Ordering::SeqCst);
     });
     while let Ok(line) = rx.try_recv() {
         log(&line);
     }
     started.stop();
+    if restarting {
+        return Err(Failure::new(exit::TRY_LATER, "restart", "the settings of a signed record are to be read: the proxy ends so that the service manager starts it again"));
+    }
     Ok(())
 }
 
