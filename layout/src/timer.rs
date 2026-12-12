@@ -39,7 +39,7 @@ const DEFAULT_TIMER_TICK_MS: u64 = 10;
 ///
 /// # Returns
 ///
-/// `TimerCallbackReturn` indicating whether to keep firing or stop the timer (for example `TimerCallbackReturn::continue_and_update()` or `TimerCallbackReturn::terminate_unchanged()`).
+/// `TimerCallbackReturn` indicating whether to keep firing or stop the timer (for example `TimerCallbackReturn::continue_and_refresh_dom()` or `TimerCallbackReturn::terminate_unchanged()`).
 pub type TimerCallbackType = extern "C" fn(
     /* timer internal refany */ RefAny,
     TimerCallbackInfo,

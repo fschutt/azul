@@ -182,7 +182,7 @@ impl azul_core::host_invoker::HostOut for CloseGuardDocumentState {
 ///
 /// # Returns
 ///
-/// `CloseGuardDocumentState` telling the guard whether unsaved changes remain (`CloseGuardDocumentState::Clean` or `Dirty`).
+/// `CloseGuardDocumentState` telling the guard whether unsaved changes remain (`CloseGuardDocumentState::Saved` or `Unsaved`).
 pub type CloseGuardDirtyCheckCallbackType =
     extern "C" fn(RefAny, CallbackInfo) -> CloseGuardDocumentState;
 impl_widget_callback!(

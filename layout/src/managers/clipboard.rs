@@ -11,13 +11,13 @@
 //! 1. **Paste Flow**: System clipboard → `ClipboardManager` → User Callback → `TextInputManager`
 //!
 //!    - When Ctrl+V is pressed, `event_v2` reads system clipboard and calls `set_paste_content()`
-//!    - User's `On::Paste` callback can inspect content via `get_clipboard_content()`
+//!    - User's `FocusEventFilter::Paste` callback can inspect content via `get_clipboard_content()`
 //!    - User can modify/block paste by not calling the default paste action
 //!    - After callback, content is cleared for next operation
 //!
 //! 2. **Copy Flow**: Selection → User Callback → `ClipboardManager` → System clipboard
 //!
-//!    - When Ctrl+C is pressed, user's `On::Copy` callback fires
+//!    - When Ctrl+C is pressed, user's `FocusEventFilter::Copy` callback fires
 //!    - Callback can inspect selected content and override via `set_copy_content()`
 //!    - `event_v2` calls `get_copy_content()` to get final content (override or default)
 //!    - Content is written to system clipboard via platform sync

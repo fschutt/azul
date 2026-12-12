@@ -432,7 +432,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Checks whether system-wide hotkeys (`CallbackInfo::register_global_hotkey`) are supported on this platform.
+    /// Checks whether system-wide hotkeys (registered with `AppConfig::add_global_hotkey`) are supported on this platform.
     /// Individual key combinations can still be rejected at registration if already claimed by another application.
     ///
     /// # Returns

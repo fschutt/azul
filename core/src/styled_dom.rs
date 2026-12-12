@@ -3696,7 +3696,7 @@ impl StyledDom {
     /// consult at higher priority than the static CSS cascade - making this
     /// the fast path for animating a handful of properties per frame.
     ///
-    /// Passing `CssProperty::Initial` for a property removes any override for
+    /// Passing a property whose value is `Initial` removes any override for
     /// that type, restoring the cascaded value. Returns the set of
     /// `ChangedCssProperty` entries the caller can feed into the incremental
     /// restyle pipeline.
