@@ -1366,14 +1366,16 @@ first sample of the first job) and 49018318004 (commit 9746a4a192, the same Rust
 
 ### 23.3 The program that makes the digest
 
-All sha384 checks of tools (the store, the node, the copy over ssh, the Wasmer package) go through one function, `replicate::sha384`. It runs
-`sha384sum`, or `shasum -a 384` on macOS. A missing program is an error ("computing a digest: No such file or directory"), the tool is not taken, and
-nothing is accepted without a check. So it is a risk of availability, not of safety. Where it is missing: busybox and Alpine without the
-`coreutils` package have `sha256sum` and `sha512sum` but no `sha384sum`; Windows has neither program. Debian and Ubuntu servers have it.
-The fallback costs about 20 lines in that one function: azlin-crypto is a dependency of the crate already, and `azul_crypto::hash::Hasher` hashes a
-stream with `update` and `finalize` (the role `HashRole::Content` is sha384 today), so the function would read the file in blocks and need no program.
-The Wasmer download is checked by `sha256sum` or `shasum -a 256` (`runtime.rs`), a separate place with the same two programs.
-This is not changed here.
+All sha384 checks of tools (the store, the node, the copy over ssh, `azci tool pack`) go through one function, `replicate::sha384`. It hashes in the
+process, with the content role of azlin-crypto (SHA-384 today), and runs no program. So a node of a minimal image needs none: busybox and Alpine without
+the `coreutils` package have no `sha384sum`, and Windows has neither `sha384sum` nor `shasum`. The stores name the algorithm in the digest (`sha384:`),
+so a test fails if the content role moves to another algorithm, and the function refuses to make a digest then. The tests give the digests of the
+standard ("abc", the empty input, a million "a" in pieces that fall inside, on and across the blocks) and hash a stream as it is unpacked.
+
+Two checks still run a program. The Wasmer download (`runtime.rs`) and the apt indexes (`apt_index.rs`) are checked against SHA-256 digests that others
+publish, with `sha256sum` or `shasum -a 256`. The crypto crate has no role for SHA-256: it has `compat::sha256` over a whole buffer only, for protocols
+that fix it. Busybox has `sha256sum`. Windows has no pinned Wasmer. So a missing program stops these two checks with an error, and nothing is accepted
+without a check.
 
 ### 23.4 The first job of a node that has only a store folder
 

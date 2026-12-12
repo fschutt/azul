@@ -963,3 +963,64 @@ fn a_web_store_that_cannot_be_written_does_not_say_where_it_is() {
     assert!(web.names_an_address());
     assert!(!master.names_an_address());
 }
+
+/// SHA-384 of "abc", of nothing and of a million "a", as the standard gives them.
+const ABC: &str = "sha384:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7";
+const EMPTY: &str = "sha384:38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b";
+const MILLION_A: &str = "sha384:9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985";
+
+fn digest_in_pieces(data: &[u8], piece: usize) -> String {
+    sha384(|sink| {
+        for part in data.chunks(piece) {
+            sink.write_all(part).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+    .unwrap()
+}
+
+#[test]
+fn sha384_gives_the_digests_of_the_standard_in_pieces_of_any_size() {
+    assert_eq!(digest_in_pieces(b"abc", 1), ABC);
+    assert_eq!(digest_in_pieces(b"", 1), EMPTY);
+    assert_eq!(digest_in_pieces(b"hello world", 5), DIGEST);
+    // the pieces fall inside, on and across the blocks of 128 bytes
+    let million = vec![b'a'; 1_000_000];
+    for piece in [1, 127, 128, 129, 4093, 1_000_000] {
+        assert_eq!(digest_in_pieces(&million, piece), MILLION_A, "pieces of {piece}");
+    }
+}
+
+#[test]
+fn the_digest_of_a_file_is_that_of_its_bytes_and_a_missing_file_is_an_error() {
+    let folder = folder("digest-file");
+    let plain = payload(5);
+    fs::write(folder.join("plain"), &plain).unwrap();
+    assert_eq!(sha384_of(&folder.join("plain")).unwrap(), digest_in_pieces(&plain, 8192));
+    let why = sha384_of(&folder.join("not-there")).unwrap_err();
+    assert!(why.contains("not-there"), "{why}");
+}
+
+#[test]
+fn a_stream_is_hashed_as_it_is_unpacked_and_one_that_is_cut_off_has_no_digest() {
+    let folder = folder("digest-stream");
+    let plain = payload(9);
+    let want = digest_in_pieces(&plain, 1000);
+    for (n, encoding) in [Encoding::Identity, Encoding::Zstd, Encoding::Azc1].into_iter().enumerate() {
+        let file = folder.join(format!("stored-{n}"));
+        fs::write(&file, stored_form(&plain, encoding)).unwrap();
+        assert_eq!(plain_digest(&file, encoding).unwrap(), want, "encoding {n}");
+    }
+    let packed = stored_form(&plain, Encoding::Zstd);
+    fs::write(folder.join("cut"), &packed[..packed.len() / 2]).unwrap();
+    let why = plain_digest(&folder.join("cut"), Encoding::Zstd).unwrap_err();
+    assert!(why.contains(NOT_WHOLE), "{why}");
+}
+
+#[test]
+fn the_content_role_is_the_sha384_that_the_stores_name() {
+    assert_eq!(HashRole::Content.alg(), HashAlg::Sha384);
+    let digest = digest_in_pieces(b"x", 1);
+    assert_eq!(digest.len(), "sha384:".len() + 96);
+    assert!(checked(&digest).is_ok());
+}

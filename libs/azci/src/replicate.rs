@@ -15,10 +15,10 @@ use std::{
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 use azlin_secrets::{Programs, Transport};
+use azul_crypto::hash::{HashAlg, HashRole, Hasher};
 use serde_json::{json, Map, Value};
 
 use crate::{
@@ -242,28 +242,31 @@ fn hex(data: &[u8]) -> String {
     text
 }
 
-/// The SHA-384 of what `feed` writes, computed by the system's program.
+/// What `feed` writes, as the hash of the content role takes it in.
+struct Sink(Hasher);
+
+impl Write for Sink {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.update(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The SHA-384 of what `feed` writes, as `sha384:<hex>`. It is made here, with the hash of the content role, and by
+/// no program: a node of a minimal image has none. The stores name the algorithm in the digest, so a content role that
+/// moves to another algorithm stops here and makes no digest that no store has.
 pub(crate) fn sha384(feed: impl FnOnce(&mut dyn Write) -> Result<(), String>) -> Result<String, String> {
-    let mut command = if cfg!(target_os = "macos") {
-        let mut shasum = Command::new("shasum");
-        shasum.args(["-a", "384"]);
-        shasum
-    } else {
-        Command::new("sha384sum")
-    };
-    let failed = |e: std::io::Error| format!("computing a digest: {e}");
-    let mut hasher = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(failed)?;
-    let mut input = hasher.stdin.take().ok_or("the digest program takes no input")?;
-    let fed = feed(&mut input);
-    drop(input);
-    let out = hasher.wait_with_output().map_err(failed)?;
-    fed?;
-    let printed = String::from_utf8_lossy(&out.stdout);
-    Ok(format!("sha384:{}", printed.split_whitespace().next().unwrap_or("")))
+    let role = HashRole::Content.alg();
+    if role != HashAlg::Sha384 {
+        return Err(format!("the content role makes {} digests and the stores name sha384", role.name()));
+    }
+    let mut sink = Sink(Hasher::for_role(HashRole::Content));
+    feed(&mut sink)?;
+    Ok(format!("sha384:{}", azul_crypto::vectors::encode_hex(&sink.0.finalize().bytes)))
 }
 
 pub fn sha384_of(file: &Path) -> Result<String, String> {
