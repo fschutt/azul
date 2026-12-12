@@ -201,7 +201,7 @@ mod race {
         assert!(down.is_empty(), "a look could not do its work: {:?}", down.first());
         assert!(passes.len() > 3, "the follower looked {} times", passes.len());
         // Whoever was last, the newest version is the live one, and it is whole: every file is there and reads back.
-        runner().step(9_999);
+        let _ = runner().step(9_999);
         let live = setup.live().expect("a version is live");
         assert_eq!(live.version, rounds);
         assert_eq!(shared.get().expect("the follower took it").version, rounds);
