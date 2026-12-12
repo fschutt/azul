@@ -45,13 +45,32 @@ for c in $CASES; do
     tail -n 1 "$T/verdicts.txt" | cut -c1-300
   done
 done
+# FAILS-ON-BOTH: the patched engine fails a case and the stock engine fails it too (STILL-NEEDED or FAIL). REGRESSION says the patch broke something that
+# stock does; that is not what happened here, and STILL-NEEDED would claim the patch fixes the case. Both lines get the word FAILS-ON-BOTH.
+python3 -I - "$T/verdicts.txt" <<'PYX'
+import sys
+path = sys.argv[1]
+lines = open(path, errors="replace").read().splitlines()
+words = {}
+for l in lines:
+    f = [x.strip() for x in l.split("|")]
+    if f[0] == "VERDICT" and len(f) > 3:
+        words[(f[1], f[2])] = f[3]
+out = []
+for l in lines:
+    f = [x.strip() for x in l.split("|")]
+    if f[0] == "VERDICT" and len(f) > 3 and words.get((f[1], "patched")) == "REGRESSION" and words.get((f[1], "stock")) in ("STILL-NEEDED", "FAIL") and f[2] in ("patched", "stock"):
+        l = l.replace(f"| {f[3]} |", "| FAILS-ON-BOTH |", 1)
+    out.append(l)
+open(path, "w").write("\n".join(out) + ("\n" if out else ""))
+PYX
 echo "=================== verdicts"
 cut -c1-300 "$T/verdicts.txt"
 echo "=================== the output of the cases that did not pass"
 grep -a -B1 -A28 -E 'last lines of the output' "$T/run.log" | head -n 400 | cut -c1-240
-# the exit code: 1 when a case is REGRESSION, FAIL or INVALID in any role (known-gap, STILL-NEEDED, SKIP, ok and NEWS are not errors)
-if grep -a -q -E '^(VERDICT \| [^|]+ \| [^|]+ \| (REGRESSION|FAIL)\b|INVALID)' "$T/verdicts.txt"; then
-  echo "RESULT | regress | at least one case is REGRESSION, FAIL or INVALID"; exit 1
+# the exit code: 1 when a case is REGRESSION, FAIL, FAILS-ON-BOTH or INVALID in any role (known-gap, STILL-NEEDED, SKIP, ok and NEWS are not errors)
+if grep -a -q -E '^(VERDICT \| [^|]+ \| [^|]+ \| (REGRESSION|FAIL|FAILS-ON-BOTH)( |$)|INVALID)' "$T/verdicts.txt"; then
+  echo "RESULT | regress | at least one case is REGRESSION, FAIL, FAILS-ON-BOTH or INVALID"; exit 1
 fi
-echo "RESULT | regress | no case is REGRESSION, FAIL or INVALID"
+echo "RESULT | regress | no case is REGRESSION, FAIL, FAILS-ON-BOTH or INVALID"
 exit 0

@@ -11,6 +11,7 @@
 #   known-gap     known_gap is set and the case fails, as known
 #   SKIP          the needs are not met; the detail says what is missing. Never silent.
 #   FAIL          a stock engine fails a case that is not about an engine patch
+#   FAILS-ON-BOTH the patched engine fails and the stock engine fails too (regress-run.sh relabels both lines; REGRESSION means stock passes and patched fails)
 
 id = "example"                      # the name of the folder
 title = "one line: what must hold"

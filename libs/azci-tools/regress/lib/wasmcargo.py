@@ -45,7 +45,18 @@ def wrun(module, args, net=False, env=(), timeout=900, compiler="--cranelift", e
 
 
 def cargo(args, **kw):
-    return wrun(CARGO / "bin" / "cargo.wasm", [*FLAGS, *args], **kw)
+    """Every --config pair of args goes in front of the subcommand with the FLAGS. Cargo reads --config as an option that holds for every subcommand,
+    and when it stands both before and after the subcommand only the ones after it count: a --config of the caller would then drop the host.rustflags
+    of FLAGS, and the build scripts would be built for wasm32-wasip1-threads, which has no std in the package (E0463, run 49018135578)."""
+    config, rest, i = [], [], 0
+    while i < len(args):
+        if args[i] == "--config" and i + 1 < len(args):
+            config += args[i:i + 2]
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    return wrun(CARGO / "bin" / "cargo.wasm", [*FLAGS, *config, *rest], **kw)
 
 
 def build(extra=(), **kw):
