@@ -145,6 +145,19 @@ pub(crate) struct Run {
     pub interrupted: bool,
 }
 
+/// A program that ended with `exit` and left `output` on its screen (lines end in `\n`): what a saved scene shows again. No program runs.
+#[must_use]
+pub(crate) fn recorded_run(line: &str, cwd: PathBuf, output: &str, exit: Option<i32>) -> Run {
+    let screen = output.replace("\r\n", "\n").replace('\n', "\r\n");
+    Run {
+        line: line.to_string(),
+        cwd,
+        session: Session::replay(screen.as_bytes(), GridSize::new(120, 10), SCROLLBACK),
+        state: RunState::Ended(exit),
+        interrupted: false,
+    }
+}
+
 /// A sentence over the line, and whether "Open in Terminal" goes with it.
 pub(crate) struct Notice {
     pub text: Text,
@@ -483,7 +496,7 @@ pub(crate) fn end_run(s: &mut DriveState) {
 }
 
 /// The text of a session's screen, line by line (what stays of a program that was ended).
-fn screen_text(session: &Session) -> String {
+pub(crate) fn screen_text(session: &Session) -> String {
     let term = session.term.lock();
     let screen = azul_termkit::vt::screen(&*term, false);
     drop(term);

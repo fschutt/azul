@@ -1,0 +1,39 @@
+{
+ "kind": "azdrive",
+ "version": 1,
+ "state": {
+  "form": "desktop",
+  "dialogs": "inline",
+  "window": {
+   "width": 1280,
+   "height": 800
+  },
+  "volumes": [
+   {
+    "drive": "home",
+    "total": 494384795648,
+    "free": 212070686720
+   },
+   {
+    "drive": "azlin",
+    "total": 494384795648,
+    "free": 212070686720
+   }
+  ],
+  "place": {
+   "kind": "this_pc"
+  },
+  "dialog": {
+   "kind": "add_drive",
+   "service": "s3",
+   "name": "Family photos",
+   "values": {
+    "endpoint": "https://s3.example.com",
+    "region": "eu-central-1",
+    "bucket": "family-photos",
+    "access_key_id": "AKIAEXAMPLE0000",
+    "secret_access_key": "example-secret-key"
+   }
+  }
+ }
+}

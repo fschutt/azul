@@ -1,0 +1,103 @@
+{
+ "kind": "azdrive",
+ "version": 1,
+ "state": {
+  "form": "desktop",
+  "window": {
+   "width": 1280,
+   "height": 800
+  },
+  "volumes": [
+   {
+    "drive": "home",
+    "total": 494384795648,
+    "free": 212070686720
+   },
+   {
+    "drive": "azlin",
+    "total": 494384795648,
+    "free": 212070686720
+   }
+  ],
+  "place": {
+   "kind": "folder",
+   "drive": "home",
+   "prefix": ""
+  },
+  "entries": [
+   {
+    "name": "Garden",
+    "folder": true,
+    "modified": 1796753100
+   },
+   {
+    "name": "Trips",
+    "folder": true,
+    "modified": 1795711500
+   },
+   {
+    "name": "budget-2026.csv",
+    "size": 80,
+    "modified": 1796895000
+   },
+   {
+    "name": "garden-notes.txt",
+    "size": 106,
+    "modified": 1796210400
+   },
+   {
+    "name": "harvest.png",
+    "size": 1543,
+    "modified": 1795711500
+   },
+   {
+    "name": "lake-house.png",
+    "size": 1618,
+    "modified": 1794687000
+   },
+   {
+    "name": "meeting-notes.txt",
+    "size": 123,
+    "modified": 1796753100
+   },
+   {
+    "name": "morning-walk.png",
+    "size": 1588,
+    "modified": 1793693700
+   },
+   {
+    "name": "README.txt",
+    "size": 74,
+    "modified": 1792590000
+   },
+   {
+    "name": "reading-list.txt",
+    "size": 80,
+    "modified": 1795711500
+   },
+   {
+    "name": "recipes.md",
+    "size": 144,
+    "modified": 1796210400
+   }
+  ],
+  "selection": [
+   "lake-house.png"
+  ],
+  "view": {
+   "layout": "details",
+   "sidebar": "expanded",
+   "preview_pane": true
+  },
+  "preview": {
+   "key": "lake-house.png",
+   "content": {
+    "kind": "image",
+    "width": 640,
+    "height": 427,
+    "from": "#4f81bd",
+    "to": "#9bbb59"
+   }
+  }
+ }
+}
