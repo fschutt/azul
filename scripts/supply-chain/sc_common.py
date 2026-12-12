@@ -486,14 +486,21 @@ def tracked_locks(root: Path = ROOT) -> list[Path]:
 
 def merge_metadata(docs: list[dict]) -> dict:
     """Several `cargo metadata` documents (one per workspace) as one: the packages and the resolve nodes of all.
-    A registry crate has the same id in every workspace, so the dependency walks see one graph."""
+    A registry crate has the same id in every workspace, so the dependency walks see one graph. A crate that two
+    workspaces build with other features has the dependencies of both."""
     packages: dict[str, dict] = {}
     nodes: dict[str, dict] = {}
     for doc in docs:
         for pkg in doc.get("packages", []):
             packages.setdefault(pkg["id"], pkg)
         for node in (doc.get("resolve") or {}).get("nodes", []):
-            nodes.setdefault(node["id"], node)
+            have = nodes.setdefault(node["id"], {**node, "deps": []})
+            known = {(d["pkg"], tuple(sorted(str(k.get("kind")) for k in d.get("dep_kinds", [])))) for d in have["deps"]}
+            for dep in node.get("deps", []):
+                key = (dep["pkg"], tuple(sorted(str(k.get("kind")) for k in dep.get("dep_kinds", []))))
+                if key not in known:
+                    known.add(key)
+                    have["deps"].append(dep)
     return {"packages": list(packages.values()), "resolve": {"nodes": list(nodes.values())}}
 
 

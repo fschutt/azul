@@ -534,6 +534,13 @@ class MetadataOfSeveralWorkspaces(unittest.TestCase):
         self.assertEqual(sc.build_dependency_closure(merged), {"cc", "pulp", "autocfg"})
         self.assertEqual(sc.build_dependency_closure(a), {"cc"})
 
+    def test_a_crate_that_one_workspace_builds_with_a_build_dependency_keeps_it(self):
+        a = self.doc(["rt 1", "pulp 1", "autocfg 1"], [("rt 1", "pulp 1", None)])
+        b = self.doc(["rt 1", "pulp 1", "autocfg 1"], [("rt 1", "pulp 1", "build"), ("pulp 1", "autocfg 1", None)])
+        self.assertEqual(sc.build_dependency_closure(sc.merge_metadata([a, b])), {"pulp", "autocfg"})
+        self.assertEqual(sc.build_dependency_closure(sc.merge_metadata([b, a])), {"pulp", "autocfg"})
+        self.assertEqual(sc.build_dependency_closure(a), set())
+
     def test_a_crate_both_workspaces_hold_is_one_package(self):
         a = self.doc(["serde 1"], [])
         self.assertEqual(len(sc.merge_metadata([a, a])["packages"]), 1)
