@@ -63,6 +63,13 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.8.4:1c1ba70c19aed36470ee2c2a4f21637737e6afe73f363349349b444c99d0467c", "0.9.4:b3782a7be66fa29da34f65189e4257b2df1b827f9218b42aede0e4ed2cfdb05e"]
 
+[crate."ahash"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "version_check probe of rustc for the specialize and hash_one cfgs; reads the target arch and features to set the AES hasher cfgs"
+reviewed = ["0.8.15:4c51a55492476ea7761ce4b4cf030d2cbf34b80db6a42235323fb64370e1f0be"]
+
 [crate."aho-corasick"]  # build-dependency
 allow = true
 risk = "low"
@@ -173,7 +180,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.22.1:0e7a298ec20e330e7116817be73d15d6bc08cb81e7c1c24b20f5e350961a828f", "0.23.1:e75fd75f5a4f7f00088fda4bb1cd642c6610e3f101121cd2c5f8c1b7e93bf77b"]
+reviewed = ["0.13.1:19c461973d35d050cdee5739630420fe4cacc02dc339d2b4d8d99fd2b1d26c6d", "0.22.1:0e7a298ec20e330e7116817be73d15d6bc08cb81e7c1c24b20f5e350961a828f", "0.23.1:e75fd75f5a4f7f00088fda4bb1cd642c6610e3f101121cd2c5f8c1b7e93bf77b"]
 
 [crate."base64ct"]  # build-dependency
 allow = true
@@ -586,7 +593,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc-macro forwarding derive input to darling_core; pure syn/quote expansion"
-reviewed = ["0.23.0:5f76b2f053a8d1d12afccc5e0618eee499af848295ad935aaadf1ce27442a55a", "0.24.1:5f76b2f053a8d1d12afccc5e0618eee499af848295ad935aaadf1ce27442a55a"]
+reviewed = ["0.20.11:5f76b2f053a8d1d12afccc5e0618eee499af848295ad935aaadf1ce27442a55a", "0.23.0:5f76b2f053a8d1d12afccc5e0618eee499af848295ad935aaadf1ce27442a55a", "0.24.1:5f76b2f053a8d1d12afccc5e0618eee499af848295ad935aaadf1ce27442a55a"]
 
 [crate."data-encoding-macro-internal"]  # proc-macro
 allow = true
@@ -651,6 +658,13 @@ review = "audited"
 reason = "derive macro for Clone/Debug/Default/Hash/Eq/Ord with per-field options; pure syn/quote codegen"
 reviewed = ["2.2.0:614a5969250e364456e6135d9a8196e4f89cecaf2cff2631d3616121c9dec45a"]
 
+[crate."derive_builder_macro"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc-macro derive that hands its input to derive_builder_core; pure syn/quote expansion, no file, process or environment access"
+reviewed = ["0.20.2:eb8cefc782f4a461dad9400796ce5448261e22284a97aff759179fb7fa54c474"]
+
 [crate."derive_more-impl"]  # proc-macro
 allow = true
 risk = "low"
@@ -686,6 +700,13 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["1.0.5:6de579e4e8cacb0aa767c5a5349ae629a26d13fe3b036e21ca8c44ad32760090"]
 
+[crate."dyn-stack-macros"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "function-like proc-macro that rewrites the statements of an alloc block into token trees; no syn, no file, process or environment access"
+reviewed = ["0.1.3:3e516c152b152de02593002060c86f52b222857e9f25039b37c06fd42f725c81"]
+
 [crate."either"]  # build-dependency
 allow = true
 risk = "low"
@@ -706,6 +727,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["1.0.1:f4dad955fa7d5779a3d1342f9081c20d0d172a406023cb7051893708c466b292"]
+
+[crate."enum-as-inner"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derive macro for the is_, as_ and into_ accessors of enum variants; pure syn/quote expansion, no file, process or environment access"
+reviewed = ["0.6.1:31520c80afea1c22dfdeef9682dfc6910c536d0e3069fb7c2ab55fe51efb0922"]
 
 [crate."enum-assoc"]  # proc-macro
 allow = true
@@ -755,6 +783,13 @@ risk = "low"
 review = "audited"
 reason = "version_check probe of rustc to emit has_error_source cfgs; reads PROFILE for a test cfg"
 reviewed = ["0.12.4:6edc7c45432027ae663cad5b5f56a2752304c66a06b7599fcbbe1fa7498e0612"]
+
+[crate."esaxx-rs"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "compiles the vendored C++ file src/esaxx.cpp with the cc crate when the cpp feature is on; no network and no file outside the crate"
+reviewed = ["0.1.10:a94c834e7ac64be4f714939e2f3e40750557e0597179298b7a33dc61a990a119"]
 
 [crate."ext-php-rs"]  # build-script
 allow = true
@@ -1477,6 +1512,13 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.16.5:6798a8877469114da8e15ea61405af6a16965bd17966ab133ef69332992b6c30"]
 
+[crate."macro_rules_attribute-proc_macro"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "attribute and derive proc-macros that hand their input to a macro_rules macro; token manipulation only, no file, process or environment access"
+reviewed = ["0.2.3:223d52fb55d60d5f1879fbc80810287c60a386c412509b09ff036530064d6354"]
+
 [crate."memchr"]  # build-dependency
 allow = true
 risk = "low"
@@ -1511,6 +1553,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.8.9:e5962f352220c76e22da0babcbf63bf1be12c1b2a3e4cdd3c02208a9604d37fc", "0.9.1:64dce216340705abcd27ccec02f6670512f35f11e1050109df236c25563842bd"]
+
+[crate."monostate-impl"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "function-like proc-macro that turns a literal into a type; pure syn/quote expansion, no file, process or environment access"
+reviewed = ["0.1.18:a9b225a182d9a4a2e5ddda12bbea78bb97149f9b3b40dd18ef2f0ffce318d837"]
 
 [crate."mozjpeg-sys"]  # build-script
 allow = true
@@ -1832,7 +1881,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.2.19:9d5fe87e67dd84fc866ded08afdff5c854f5009ae21badcc512f1a955a8c08ed"]
+reviewed = ["0.2.19:9d5fe87e67dd84fc866ded08afdff5c854f5009ae21badcc512f1a955a8c08ed", "0.2.6:c52162226056c1a0f4475cd86c312b683e178b3ff78cd561ae2c7b2ded70d717"]
 
 [crate."pkg-config"]  # build-dependency
 allow = true
@@ -1924,6 +1973,13 @@ risk = "low"
 review = "audited"
 reason = "no-op unless the off-by-default gen-tests feature regenerates the CommonMark spec test suite"
 reviewed = ["0.9.6:ebed3a7d88e5f89548f541a51b4354f0caf3fc8665d2615e71d74e656a596432"]
+
+[crate."pulp"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "writes generated x86 assembly (masked load and store routines) into OUT_DIR from CARGO_CFG_TARGET_ARCH and the package version; no other input"
+reviewed = ["0.22.3:0060b293d43fdbfa31322af16c37dd2d6ff29009a7e9e958419b79d6e0d85a6c"]
 
 [crate."pyo3"]  # build-script
 allow = true
@@ -2127,6 +2183,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["1.0.28:659ead38ad6ceab85f760cdb25f7a196292ecf80e9eee987df4c418721976110"]
+
+[crate."seq-macro"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "function-like proc-macro that repeats a block of code for a range of numbers; token manipulation only, no file, process or environment access"
+reviewed = ["0.3.6:66cc4552df80c4e1e118abe73da48261d3ccfb591ced9580de878695e1c352e6"]
 
 [crate."serde"]  # build-script
 allow = true
