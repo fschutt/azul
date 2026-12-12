@@ -22,25 +22,28 @@ fn page(product: &str) -> String {
 }
 
 #[test]
-fn the_file_of_the_repository_has_one_short_line_for_each_product_but_the_ui_framework_and_pages_which_have_the_buttons_only() {
+fn the_file_of_the_repository_has_one_short_line_for_ci_the_buttons_only_for_the_ui_framework_and_pages_and_no_band_for_the_rest() {
     assert_eq!(validate(CONTENT), Vec::<String>::new());
     for product in CTA_PRODUCTS {
-        assert!(line_of(product).is_some(), "{product} has no entry");
-        if product == "ui" {
-            assert_eq!(title_of(product), None, "the owner took the line of the UI Framework away");
-            continue;
+        match product {
+            "ci" => {
+                let title = title_of(product).unwrap_or_else(|| panic!("{product} has no closing line"));
+                let words = title.split_whitespace().count();
+                assert!((1..=TITLE_WORDS_MAX).contains(&words), "{product}: {words} words");
+            }
+            "ui" | "pages" => {
+                assert!(line_of(product).is_some(), "{product} has no entry");
+                assert_eq!(title_of(product), None, "the owner took the line of {product} away");
+            }
+            // the owner took the line away, and the buttons left would only repeat the ones of the top band: no band
+            _ => assert!(line_of(product).is_none(), "{product} has a band that only repeats the buttons of its top band"),
         }
-        if product == "pages" {
-            assert_eq!(title_of(product), None, "the owner took the line of Pages away");
-            continue;
-        }
-        let title = title_of(product).unwrap_or_else(|| panic!("{product} has no closing line"));
-        let words = title.split_whitespace().count();
-        assert!((1..=TITLE_WORDS_MAX).contains(&words), "{product}: {words} words");
     }
-    assert_eq!(parse(CONTENT).unwrap().len(), CTA_PRODUCTS.len(), "a line of a product that is not on the site");
+    assert_eq!(parse(CONTENT).unwrap().len(), 3, "ci, ui and pages");
     assert!(line_of("nothing").is_none() && title_of("nothing").is_none());
-    assert!(!CONTENT.contains("first window"), "the line is gone from the file");
+    for gone in ["first window", "Your workspace is waiting", "Your servers are idle", "keep your budget intact"] {
+        assert!(!CONTENT.contains(gone), "`{gone}` is gone from the file");
+    }
 }
 
 #[test]
@@ -115,8 +118,11 @@ fn a_page_without_a_top_band_or_without_a_button_has_no_band() {
     assert!(buttons_of(no_buttons).is_empty());
     assert_eq!(band_for("ci", no_buttons), "");
     assert_eq!(band_html(Some("Give your idle machines something useful to build."), &[]), "");
-    // a product with no line has no band either
+    // a product with no entry has no band either: the three whose line the owner took away, too
     assert_eq!(band_for("nothing", &page("ci")), "");
+    for product in ["workspace", "storage", "sdk"] {
+        assert_eq!(band_for(product, &page(product)), "", "{product}");
+    }
 }
 
 #[test]
@@ -146,9 +152,9 @@ fn a_band_without_a_line_has_the_buttons_and_no_heading_and_no_label() {
 
 #[test]
 fn the_buttons_of_the_band_are_the_buttons_of_the_top_band_with_the_same_labels_and_targets() {
-    let page = page("sdk");
+    let page = page("ci");
     let top = buttons_of(&page);
-    let band = band_for("sdk", &page);
+    let band = band_for("ci", &page);
     let start = band.find("<p class=\"cta-band-actions\">").unwrap();
     let in_band = &band[start..start + band[start..].find("</p>").unwrap()];
     assert_eq!(top.len(), 2);
@@ -226,6 +232,15 @@ fn a_page_without_a_picture_of_its_product_gets_the_empty_panel_and_one_without_
     let bare = "<section class=\"hero\"><div class=\"container\"><h1>T</h1></div></section><main></main><!-- CLOSING_BAND ci --><footer></footer>";
     let filled = hero_devices::fill_page(bare, &heroes()).unwrap();
     assert!(!filled.contains("cta-band") && !filled.contains("CLOSING_BAND"), "{filled}");
+}
+
+#[test]
+fn the_page_of_a_product_with_no_band_loses_only_its_marker() {
+    for product in ["workspace", "storage", "sdk"] {
+        let filled = hero_devices::fill_page(&page(product), &heroes()).expect("the page has markers");
+        assert!(!filled.contains("cta-band") && !filled.contains(MARKER_START), "{product}: {filled}");
+        assert!(filled.contains("<main>") && filled.contains("<footer>Footer</footer>"), "{product}: the rest of the page stays");
+    }
 }
 
 #[test]
