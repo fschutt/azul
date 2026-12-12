@@ -627,9 +627,11 @@ fn the_releases_page_of_the_storage_server_leads_back_at_the_top_and_ends_with_n
     assert!(html.contains(&back), "{html}");
     assert!(html.find(&back).unwrap() < html.find("<h2>Downloads</h2>").unwrap(), "the way back stands before the downloads");
     assert!(!html.contains("<p><a href=\"/storage\">"), "no paragraph of its own holds the name: {html}");
-    // nothing after the sentence about the checksums but the end of the page
-    let tail = &html[html.find("before using it.</p>").expect("the sentence about the checksums")..];
-    assert!(!tail[..tail.find("</main>").unwrap()].contains("<a "), "{tail}");
+    // the tiles are all the page has: no sentence about the checksums, and the last link is the tile of the checksums
+    assert!(!html.contains("before using it"), "{html}");
+    let main = &html[..html.find("</main>").expect("the end of the page")];
+    let last = &main[main.rfind("<a ").unwrap()..];
+    assert!(last.starts_with("<a class=\"docs-card\"") && last.contains("SHA256SUMS</p></a>"), "{last}");
 }
 
 /// The files of the release, as the table of the docs page listed them: the names, in order, the checksums last.
@@ -682,15 +684,13 @@ fn the_files_are_the_tiles_of_the_apps_in_the_order_of_the_old_table_and_no_page
     }
     // these are no builds for a system: no `data-os` and no script that moves the tiles
     assert!(!section.contains("data-os") && !section.contains("<script"), "{section}");
-    // the heading says what the file is, the second line (where it has one) says something else
+    // a tile has the heading that says what the file is and the name of the file, and no second line
     for tile in &tiles {
         let heading = text_of(tile, "<h4>", "h4").unwrap();
         let file = text_of(tile, "<p class=\"docs-card-file\">", "p").unwrap();
         assert_ne!(heading, file, "{tile}");
-        if let Some(about) = text_of(tile, "<p class=\"docs-card-about\">", "p") {
-            assert_eq!(downloads::repeated_word(heading, about), None, "the second line repeats the heading: {tile}");
-            assert_ne!(about, heading, "{tile}");
-        }
+        assert_eq!(tile.matches("<p").count(), 1, "the tile has a second line: {tile}");
+        assert!(!tile.contains("docs-card-about"), "{tile}");
     }
     // no table on the docs page, and none on the page of the releases, which has the same tiles
     let releases = storage_releases_page(
@@ -743,9 +743,8 @@ fn the_tiles_fit_a_phone_with_the_grid_of_the_apps_and_the_sheet_has_no_rule_for
     assert!(min + 2 * padding <= 412, "a tile of {min} px does not fit a column of {} px", 412 - 2 * padding);
     // the file name breaks anywhere, so the longest name cannot push the tile wider than its column
     assert!(rule(".docs-card .docs-card-file {").contains("overflow-wrap: anywhere"));
-    // the second line is the text of the page, as strong as the rules of the prose of a docs page, and left-aligned
-    let about = rule(".docs-card .docs-card-about {");
-    assert!(about.contains("text-align: left") && about.contains("margin: 6px 0 0"), "{about}");
+    // a tile has no second line, and the sheet has no rule for one
+    assert!(!flora.contains("docs-card-about"), "the rule of a second line is still in flora.css");
     // the column of a docs page is one minmax(0, 1fr) on a phone
     let phone = &docs_css[docs_css.find("@media (max-width: 900px)").unwrap()..];
     assert!(phone[..phone.find("\n}\n").unwrap()].contains("grid-template-columns: minmax(0, 1fr)"));

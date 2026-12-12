@@ -41,10 +41,6 @@ pub struct File {
     pub name: String,
     /// The name of the file in the release.
     pub file: String,
-    /// A second line under the name of the file on its tile, empty for none. It says what the file is where the `name`
-    /// does not, and it repeats no word of the `name` (see [`problems`]).
-    #[serde(default)]
-    pub about: String,
 }
 
 /// One button. Its first file is what the button downloads. The other files of the download are
@@ -85,9 +81,6 @@ pub fn problems(settings: &Option<Settings>, downloads: &[Download], extra: &[Fi
         if !plain_name(&f.file) {
             out.push(format!("{what}: `{}` is not a plain file name", f.file));
         }
-        if let Some(word) = repeated_word(&f.name, &f.about) {
-            out.push(format!("{what}: the words of `{}` repeat `{word}` of its name", f.file));
-        }
     };
     check_file("[downloads] checksums", &s.checksums, &mut out);
     for d in downloads {
@@ -121,18 +114,6 @@ pub fn problems(settings: &Option<Settings>, downloads: &[Download], extra: &[Fi
         labels.push(&d.label);
     }
     out
-}
-
-/// The first word of four letters or more that `about` has from `name`, in any case: the tile says it once, in the heading.
-pub fn repeated_word(name: &str, about: &str) -> Option<String> {
-    let words = |text: &str| -> Vec<String> {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.chars().count() >= 4)
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let name = words(name);
-    words(about).into_iter().find(|w| name.contains(w))
 }
 
 /// The address of a file of a release: the ONE function that builds a download address on the site.
@@ -224,10 +205,10 @@ pub fn server_hero_buttons_html(
     out
 }
 
-/// The tile of one file: the words of its link as the heading, the name of the file as the link, and the second
-/// line where the file has one. It is the tile of the apps, from the one builder.
+/// The tile of one file: the words of its link as the heading and the name of the file under it. It is the tile of the
+/// apps, from the one builder.
 fn tile_of(settings: &Settings, f: &File) -> String {
-    apps::card_html(None, &url(settings, &f.file), &f.name, &f.file, &f.about)
+    apps::card_html(None, &url(settings, &f.file), &f.name, &f.file)
 }
 
 /// The files of the docs page as the tiles of the pages of the apps, in a `docs-card-grid`: every file of the release in
