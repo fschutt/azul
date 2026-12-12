@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod custody;
 pub mod error;
 pub mod folder;
 pub mod json;
