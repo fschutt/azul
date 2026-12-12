@@ -140,13 +140,14 @@ pub fn names_host(names: &[String], host: &str) -> bool {
     })
 }
 
-/// Reads and checks a chain and a key.
+/// Reads and checks a chain and a key. The key exchange `policy` takes no part in this: the key signs with the
+/// same algorithms under both, and the argument stays so that the callers name the policy the proxy runs with.
 ///
 /// # Errors
 ///
 /// An integrity failure (65) with a sentence for each way the pair is not usable; its code is
 /// `certificate-bad`, `certificate-too-big`, `certificate-expired` or `certificate-key`.
-pub fn load(chain_pem: &[u8], key_pem: &[u8], limits: &Limits, policy: Policy, now: u64) -> Result<Loaded, Failure> {
+pub fn load(chain_pem: &[u8], key_pem: &[u8], limits: &Limits, _policy: Policy, now: u64) -> Result<Loaded, Failure> {
     if chain_pem.len() > limits.chain_bytes {
         return Err(refused("certificate-too-big", format!("the certificate chain is {} bytes; the most is {} (setting chain-bytes)", chain_pem.len(), limits.chain_bytes)));
     }
@@ -175,7 +176,7 @@ pub fn load(chain_pem: &[u8], key_pem: &[u8], limits: &Limits, policy: Policy, n
         return Err(refused("certificate-bad", "the certificate names no host (it has no subjectAltName with DNS names)".to_string()));
     }
     let private = PrivateKeyDer::from_pem_slice(key_pem).map_err(|error| refused("certificate-bad", format!("the key file holds no private key (PEM text of a PKCS#8, PKCS#1 or SEC1 key): {error}")))?;
-    let provider = policy.provider();
+    let provider = rustls_rustcrypto::provider();
     let leaf_sha256 = sha256(leaf);
     let certified = CertifiedKey::from_der(chain.clone(), private, &provider).map_err(|error| match error {
         rustls::Error::InconsistentKeys(_) => refused("certificate-key", "the private key is not the key of the certificate".to_string()),
