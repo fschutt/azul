@@ -1,7 +1,7 @@
 # AzDrive compression format (azlin-compress)
 
 AzDrive compresses every file on the client, before it encrypts it (D17). The server only ever
-stores ciphertext. This page specifies the bytes `azlin-compress` (azul, `examples/azlin-compress`) writes: the
+stores ciphertext. This page specifies the bytes `azlin-compress` (azul, `libs/compress`) writes: the
 per-segment codec bytes (the same table AZL1 uses), the shipped dictionaries, the whole-file
 transforms and their records, the pack member records, and the standalone AZC1 container.
 
@@ -19,7 +19,7 @@ A file written today must still open in twenty years. So:
     version decodes every stream the old one wrote (checked against the golden vectors), or a new
     transform version that keeps the old crate as a second, renamed dependency.
   - `zstd` (0.14.3 or later) and `brotli`: standard formats; any later decoder reads them.
-  - `examples/azlin-preflate` (vendored, see below): its rebuild turns corrections into deflate
+  - `libs/preflate` (vendored, see below): its rebuild turns corrections into deflate
     bytes, so it **is** transform 2 version 1. A change that alters what it rebuilds from any
     valid corrections needs transform 2 version 2, with the version 1 code kept beside it. Changes
     that only refuse damaged input sooner are allowed.
@@ -54,7 +54,7 @@ A compressed segment is kept only when it is at least 5 % smaller than the segme
 is stored. The writer decodes every compressed segment and compares it with the input before it
 keeps it.
 
-Bytes 0, 1 and 2 mean exactly what they mean in AZL1 (azul-storage `crypto/codec.rs`) today. AZL1
+Bytes 0, 1 and 2 mean exactly what they mean in AZL1 (azlin-storage `crypto/codec.rs`) today. AZL1
 takes byte 4 over unchanged.
 
 ## Shipped dictionaries
@@ -149,10 +149,10 @@ to more.
 ## The AZC1 container
 
 AZC1 is the standalone form: one file in one byte string. The tests, the fuzzers, pack member
-records (codec 5) and any caller without AZL1's framing use it. AZL1 objects (azul-storage) do
+records (codec 5) and any caller without AZL1's framing use it. AZL1 objects (azlin-storage) do
 not use AZC1: an untransformed object stays AZL1 version 1, byte for byte, with the codec byte
 (0, 1, 2, 4) first in each sealed segment's plaintext. A transformed object is AZL1 version 2
-(azul-storage `crypto/azl1.rs`): its segments hold the transformed stream, and one more block in
+(azlin-storage `crypto/azl1.rs`): its segments hold the transformed stream, and one more block in
 the header - its 24-byte nonce at byte 300, its 48 sealed bytes and tag at 324..388 - is sealed
 with the info key, the associated data being the object's context (header bytes 0..88) followed
 by `AZL1 transform v2`. It carries the transform id (u8), its version (u8), six zero bytes, the
@@ -199,7 +199,7 @@ error too.
 
 ## Golden vectors of format version 1
 
-`examples/azlin-compress/tests/golden/`: each `<name>.orig` is an original and `<name>.azc1` its
+`libs/compress/tests/golden/`: each `<name>.orig` is an original and `<name>.azc1` its
 container (`<name>.member` a member record). `tests/golden.rs` pins each original's BLAKE3, the
 transform and the codec bytes each container uses, and that the folder holds nothing else.
 
@@ -223,7 +223,7 @@ container, as `<name>.orig`) with the options that version names, and are commit
 
 ## The vendored deflate reconstruction (azlin-preflate)
 
-`examples/azlin-preflate` is preflate-rs 0.7.6 (Microsoft, Apache-2.0) with three changes:
+`libs/preflate` is preflate-rs 0.7.6 (Microsoft, Apache-2.0) with three changes:
 
 - the corrections are coded with an LZMA-style range coder (adapted from lzma-rs 0.3.0, MIT)
   instead of the `cabac` crate. Every published preflate-rs version (0.1.0 to 0.7.6) depends on

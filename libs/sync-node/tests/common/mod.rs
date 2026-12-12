@@ -16,7 +16,7 @@ use azlin_seams::{
     signing_input, AccountId, ChainSeq, DeviceId, Domain, FakeScheme, Hash32, KeyId, RestoreEpoch,
     SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError, VerifyKey,
 };
-use azlin_sync::{
+use azlin_sync_node::{
     record_preimage, HeadRegister, HeadValue, LockTerm, LogId, Record, Requester, RestoreAuth,
     RestoreRequest, RestoreRequestVerifier, Seq, SpaceAccess, Version,
 };
@@ -85,7 +85,7 @@ pub fn fill(register: &mut HeadRegister, texts: &[&str]) {
         let stamp = at(10 * (i as u64 + 1));
         let outcome = register.cas(expected, value(text), device(1), stamp, LockTerm::Unlocked);
         assert!(
-            matches!(outcome, azlin_sync::CasOutcome::Ok { .. }),
+            matches!(outcome, azlin_sync_node::CasOutcome::Ok { .. }),
             "fill: {outcome:?}"
         );
     }

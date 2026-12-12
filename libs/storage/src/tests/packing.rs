@@ -856,7 +856,7 @@ fn the_pack_summary_counts_packed_files_packs_and_files_with_objects_of_their_ow
 
 // ==== Members compressed on their own (azlin-compress's member records) ====
 
-const BASELINE_JPEG: &[u8] = include_bytes!("../../../azlin-compress/tests/fixtures/baseline.jpg");
+const BASELINE_JPEG: &[u8] = include_bytes!("../../../compress/tests/fixtures/baseline.jpg");
 
 /// The record of the packed file `path`: its codec byte, then its data, from its pack.
 fn record_of(drive: &EncryptedDrive<Arc<MemBucket>>, path: &str) -> Vec<u8> {

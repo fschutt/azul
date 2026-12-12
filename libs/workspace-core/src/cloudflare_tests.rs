@@ -1,7 +1,7 @@
 //! The Cloudflare client against a stand-in transport that records every call and answers what the
 //! test says: the shape of the calls (address, header, body), what an answer is turned into, and
 //! the plan of what is written. The simulator with a zone that changes is in
-//! `azul-workspace-testbeds`.
+//! `azlin-workspace-testbeds`.
 
 use std::sync::Mutex;
 

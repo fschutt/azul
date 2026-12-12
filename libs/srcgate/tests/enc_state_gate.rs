@@ -42,31 +42,31 @@ use azul_srcgate::{
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 55,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 55,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 65,
     },
     Root {
-        dir: "examples/azcloud-api/src",
+        dir: "apps/cloud-api/src",
         min_files: 1,
     },
     Root {
-        dir: "examples/azul-bridge/src",
+        dir: "apps/bridge/src",
         min_files: 15,
     },
     Root {
-        dir: "examples/azul-mail-core/src",
+        dir: "libs/mail-core/src",
         min_files: 8,
     },
 ];
@@ -673,7 +673,7 @@ fn rules() -> Vec<Rule> {
 
 /// Where a rule is broken on purpose, counted. TO SHRINK (or to stay, with its reason).
 const ALLOWED: &[Allow] = &[Allow::exactly(
-    "examples/azul-storage/src/encrypted.rs",
+    "libs/storage/src/encrypted.rs",
     RAW_BUCKET,
     4,
     "the accessor `bucket()` (the keys live below the encryption), and the three reads of \
@@ -705,7 +705,7 @@ fn x_ar5b_3_the_gate_reads_every_drive_method_of_the_auto_encrypted_drive() {
     let read = files(
         &workspace(),
         &[Root {
-            dir: "examples/azul-storage/src",
+            dir: "libs/storage/src",
             min_files: 55,
         }],
         Orphans::Ignore,
@@ -713,7 +713,7 @@ fn x_ar5b_3_the_gate_reads_every_drive_method_of_the_auto_encrypted_drive() {
     .unwrap_or_else(|wrong| panic!("{wrong:#?}"));
     let file = read
         .iter()
-        .find(|f| f.rel == "examples/azul-storage/src/encrypted.rs")
+        .find(|f| f.rel == "libs/storage/src/encrypted.rs")
         .expect("encrypted.rs is read");
     let methods = drive_methods(&file.tokens());
     let mut named: Vec<&str> = methods.iter().map(|m| m.name.as_str()).collect();
@@ -752,7 +752,7 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 }
 
 const SMALL: &[Root] = &[Root {
-    dir: "examples/azul-storage/src",
+    dir: "libs/storage/src",
     min_files: 1,
 }];
 
@@ -780,7 +780,7 @@ pub fn kind(s: EncState) -> u8 {\n\
         _ => 1,\n\
     }\n\
 }\n";
-    let base = base_with("planted", &[("examples/azul-storage/src/lib.rs", planted)]);
+    let base = base_with("planted", &[("libs/storage/src/lib.rs", planted)]);
     let wrong = check(&base).expect_err("the three plants are findings");
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!(wrong.len(), 3, "{wrong:?}");

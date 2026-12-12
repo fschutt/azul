@@ -46,7 +46,7 @@ so by default it runs only over versions that CHANGED against a base ref
 lockfile diff is exactly where a poisoned release enters.
 
 Every tracked Cargo.lock is checked, not only the root one: a library that ships from a crate with a
-lock of its own (examples/azul-localai-candle, the on-device AI runtime of the demo apps) is gated like the
+lock of its own (libs/localai-candle, the on-device AI runtime of the demo apps) is gated like the
 workspace. Without --lock the guard reads every Cargo.lock that git tracks; --lock names them (repeatable).
 The vendor tree holds the crates of all of them (`cargo vendor --sync <manifest> vendor`).
 

@@ -12,5 +12,5 @@ description = "Azlin Merkle: the RFC 9162 Merkle tree and its inclusion and cons
 publish = false
 
 [dependencies]
-# The hash is the `hash` role of azul-crypto (SHA-256 here, as RFC 9162 fixes it). No primitive crate is named.
-azul-crypto = { path = "../azul-crypto", default-features = false }
+# The hash is the `hash` role of azlin-crypto (SHA-256 here, as RFC 9162 fixes it). No primitive crate is named.
+azlin-crypto = { path = "../crypto", default-features = false }

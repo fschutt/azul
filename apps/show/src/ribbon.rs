@@ -4,7 +4,7 @@
 //! selected. Every button runs a [`Command`].
 //!
 //! The tab row is the window's title bar (no title row): on a phone it is a strip of icon squares
-//! in the status bar's band beside the camera cutout (azul-appkit's `shell`), on a desktop the
+//! in the status bar's band beside the camera cutout (azlin-appkit's `shell`), on a desktop the
 //! tabs' text. A button shows EITHER its words OR its icon: words on a desktop, icons on a phone
 //! (the words are its name and its tooltip there).
 
@@ -39,7 +39,7 @@ use crate::{
     s, text, themes, ui_location, views,
 };
 
-/// Every ribbon button runs a [`Command`] through [`on_command`] (azul-appkit's ribbon
+/// Every ribbon button runs a [`Command`] through [`on_command`] (azlin-appkit's ribbon
 /// builder).
 impl RibbonCommand for Command {
     fn click_data(self, app: &RefAny) -> RefAny {

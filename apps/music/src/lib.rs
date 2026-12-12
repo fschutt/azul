@@ -26,11 +26,11 @@
 //! (`set_now_playing`, the media-control event).
 //!
 //! The data (the S3 split): `music/library.json` (the tracks and their tags) and
-//! `music/playlists/<id>.json` in the data tree, through the azul-storage Drive on a Thread; the
+//! `music/playlists/<id>.json` in the data tree, through the azlin-storage Drive on a Thread; the
 //! music itself is read where it is (the music folder). `--sample` (or the empty state's button)
 //! writes six generated tones into `music/sample/` and a library of them.
 //!
-//! Switches (azul-appkit): `--screen recent|songs|albums|artists|genres|settings`, `--theme
+//! Switches (azlin-appkit): `--screen recent|songs|albums|artists|genres|settings`, `--theme
 //! flat|flora`, `--mode light|dark|system`, `--size WxH`, `--shot <png>`, `--sample`,
 //! `--data-dir <dir>`.
 //!

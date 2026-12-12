@@ -1,6 +1,6 @@
 //! The bytes of a sealed field: `version (1) || nonce (24) || ciphertext || tag (16)` with the
 //! associated data `"azlin-teamlog-sealed-v1" || 0x00 || entry hash || field name`. A field that was
-//! sealed before the AEAD role of azul-crypto took over opens, and a field sealed now is the bytes the
+//! sealed before the AEAD role of azlin-crypto took over opens, and a field sealed now is the bytes the
 //! layout says (planning/architecture.md section 5.9 "`sealed`" and section 5.17).
 
 use azlin_seams::{Entropy, EntropyError, Secret};

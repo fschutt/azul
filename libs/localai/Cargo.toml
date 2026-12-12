@@ -1,5 +1,5 @@
 [package]
-name = "azul-localai"
+name = "azlin-localai"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -15,8 +15,11 @@ description = """
 """
 publish = false
 
+[lib]
+name = "azul_localai"
+
 [features]
-# `loader`: opens the on-device AI runtime (the cdylib of `azul-localai-candle`) at run time and wraps it as a Classifier and a Generator.
+# `loader`: opens the on-device AI runtime (the cdylib of `azlin-localai-candle`) at run time and wraps it as a Classifier and a Generator.
 # It needs no crate, but it has `unsafe` code, so it is off unless an app asks for it.
 loader = []
 # `bench-inputs`: the tests that need files or a built runtime named in the environment (`bench/run.sh` sets them): the parity of the
@@ -28,4 +31,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # SHA-256 and SHA-384 of a file in pieces (sigv4::sha256_hex_of, sigv4::sha384_hex_of), and the HTTP transport the apps give the
 # download (transport_fetch.rs): no new crate.
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../storage" }

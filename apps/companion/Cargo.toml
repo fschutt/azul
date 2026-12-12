@@ -1,5 +1,5 @@
 [package]
-name = "AzCompanion"
+name = "azlin-companion"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
@@ -8,14 +8,14 @@ description = """
     phone is the touch surface of a desk with a pen tablet that has no touch: drag to pan, pinch to
     zoom around the pen, the files of the workspace, four quick buttons with the user's recurring
     instructions. One azul app for iOS and Android and, the same screens in a window, for Linux, macOS and Windows, plus a macOS simulator window (companion_sim); it
-    talks to AzReview over the local network (azul-review-link) and keeps nothing but its pairing.
+    talks to AzReview over the local network (azlin-review-link) and keeps nothing but its pairing.
 """
 publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # What the phone and AzReview say to each other: frames, pairing, the phone's client, the host.
-azul-review-link = { path = "../azul-review-link", features = ["azul"] }
+azlin-review-link = { path = "../../libs/review-link", features = ["azul"] }
 
 # Android loads the app as a library (its entry is a load-time constructor, see lib.rs); iOS and the desktop run the binary.
 [target.'cfg(target_os = "android")'.dependencies]

@@ -6,7 +6,7 @@
 //! account, an ML-KEM-768 key of at most 1,184 bytes. A key of suite 3 is bigger: the KEM bundle
 //! (`kem_pub`) is 1,665 bytes and the signing bundle (`sig_pub`) is 2,624 bytes. [`StrongColumns`] is
 //! the value of both columns with the suite that says how long each must be, so a row never holds a
-//! bundle of a suite it does not name. The lengths come from azul-crypto, never from a constant of
+//! bundle of a suite it does not name. The lengths come from azlin-crypto, never from a constant of
 //! this crate, so a suite that is added to the registry needs no change here.
 //!
 //! The bytes of [`StrongColumns::to_bytes`] are the bytes of `azlin_keys::strong::StrongPublic::to_bytes`:

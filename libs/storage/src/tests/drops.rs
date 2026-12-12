@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// The vector the Worker's tests and scripts/azlin_drop.py check too.
-const VECTOR: &str = include_str!("../../../azlin-mail-worker/test/azd1-vector.json");
+const VECTOR: &str = include_str!("../../../../apps/mail-worker/test/azd1-vector.json");
 
 fn vector() -> serde_json::Value {
     serde_json::from_str(VECTOR).unwrap()

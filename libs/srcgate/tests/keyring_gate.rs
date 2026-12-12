@@ -56,8 +56,16 @@ const ROOTS: &[Root] = &[
         min_files: 5,
     },
     Root {
+        dir: "apps",
+        min_files: 150,
+    },
+    Root {
+        dir: "libs",
+        min_files: 250,
+    },
+    Root {
         dir: "examples",
-        min_files: 500,
+        min_files: 2,
     },
 ];
 
@@ -82,34 +90,34 @@ const ALLOWED: &[Allow] = &[
     ),
     // ---- B. an app's own switch, behind its own cargo feature test-hooks ----
     Allow::exactly(
-        "examples/azul-builder/src/lib.rs",
+        "apps/builder/src/lib.rs",
         READ,
         2,
         "no debug-server page is opened in a headless or scripted run of a test build",
     ),
     Allow::exactly(
-        "examples/azul-mail/src/lib.rs",
+        "apps/mail/src/lib.rs",
         READ,
         2,
         "the headless test password and test certificate are honoured under AZ_BACKEND=headless \
          in a test build only (LANE-AZ-3)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/presence.rs",
+        "apps/drive/src/presence.rs",
         READ,
         2,
         "the stand-in of libazul's biometric prompt (AZ_BACKEND=headless, AZ_E2E_TEST) runs a \
          gated action at once in a test build only; a shipped build asks the drive's name",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/shared.rs",
+        "libs/cloud-kit/src/shared.rs",
         READ,
         1,
         "the keyring stand-in file's name, whose locks lie beside it: read in a test build only \
          (K5/P9 decision d)",
     ),
     Allow::exactly(
-        "examples/azul-meet/src/call_audio.rs",
+        "apps/meet/src/call_audio.rs",
         READ,
         1,
         "no real microphone, speaker or camera is opened under AZ_BACKEND=headless (TO SHRINK: \

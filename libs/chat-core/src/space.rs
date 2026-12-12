@@ -1,4 +1,4 @@
-//! The conversations of a device. Each one is a space: a sealed room (azul-room-core) with a title, a kind, a read marker.
+//! The conversations of a device. Each one is a space: a sealed room (azlin-room-core) with a title, a kind, a read marker.
 
 use std::collections::BTreeSet;
 

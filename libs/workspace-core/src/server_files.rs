@@ -1,6 +1,6 @@
 //! The files and the program of the mail to the drive on a server: what the steps `Deliver`,
 //! `Drive` and `SyncRule` write, in the shape that `azdrive` reads (its contract is
-//! `examples/azlin-deliver/CONTRACT.md`).
+//! `libs/deliver/CONTRACT.md`).
 //!
 //! The program is one file, `azdrive`, with two sides that run as two units under two users: the
 //! deliver side (`azlin-deliver`) sees the plain mail and holds no storage credential, the sync
@@ -9,7 +9,7 @@
 //! (the public drop key) and `rules.json` and the mailbox secrets to the deliver user.
 //!
 //! The core crate writes the JSON files from the types here and does not depend on the program. A
-//! test in `azul-workspace-testbeds` reads the files with the program's own types, so a field that
+//! test in `azlin-workspace-testbeds` reads the files with the program's own types, so a field that
 //! drifts fails there. Every script is a look and an apply in one text (see
 //! [`crate::stalwart_plan::Mode`]); a look prints `AZ-STATE=` and the lines of what differs.
 //!

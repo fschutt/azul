@@ -74,7 +74,7 @@ impl fmt::Debug for SharedKeyring {
 }
 
 /// The folder name of `namespace` among the locks: its letters, digits, `.`, `-` and `_`;
-/// `app` for an app's own namespace (azul-storage's, which the keyring's own holds use too).
+/// `app` for an app's own namespace (azlin-storage's, which the keyring's own holds use too).
 fn namespace_folder(namespace: &KeyringNamespace) -> String {
     azul_storage::lock::namespace_folder(namespace.as_str())
 }
@@ -184,7 +184,7 @@ impl SharedKeyring {
         &self.namespace
     }
 
-    /// The keyring itself, for the entries azul-storage's drive key flows keep without these
+    /// The keyring itself, for the entries azlin-storage's drive key flows keep without these
     /// locks (`crypto::device`: a drive's keys, its member key).
     #[must_use]
     pub fn store(&self) -> &dyn KeyringStore {

@@ -94,7 +94,7 @@ pub(crate) struct BoughtDrive {
     pub unsaved: Option<String>,
 }
 
-/// How the order button's checkout is paid (azul-pay): the pill's choice, the first surface,
+/// How the order button's checkout is paid (azlin-pay): the pill's choice, the first surface,
 /// the fields page's look, the VAT country (the buyer's declared country), the consent, and the
 /// payer's details for a method whose provider wants them from the app (sent with this one
 /// checkout, dropped with this value).
@@ -310,7 +310,7 @@ pub(crate) enum Job {
     },
     /// A consumer cloud's sign-in: the authorization `code` (with the PKCE verifier and the
     /// exact redirect URI the sign-in went out with) exchanged for tokens at the plan's token
-    /// endpoint - azul-storage's `oauth::exchange_code` through azul's HTTP client, to that
+    /// endpoint - azlin-storage's `oauth::exchange_code` through azul's HTTP client, to that
     /// endpoint only. Holds one-time secrets; never printed.
     OAuthExchange {
         serial: u64,
@@ -337,7 +337,7 @@ pub(crate) enum Job {
     },
     /// A checkout of `tier` for `months` months, its sign-up sealed to a new claim key, on the
     /// keyring's list of unfinished checkouts (with the drive's `name`) before its payment page
-    /// opens - through `via`'s provider, method and surface (azul-pay), else the v1 checkout.
+    /// opens - through `via`'s provider, method and surface (azlin-pay), else the v1 checkout.
     Checkout {
         serial: u64,
         token_url: String,
@@ -501,7 +501,7 @@ pub(crate) enum Job {
         max_px: u32,
     },
     /// The search box's search of a folder on this computer and every folder below it
-    /// (azul-search): its results streamed in batches ([`Outcome::Searched`]) until it ends or
+    /// (azlin-search): its results streamed in batches ([`Outcome::Searched`]) until it ends or
     /// `cancel` is set. It starts [`find::DEBOUNCE_MS`] after the key that asked for it.
     Find {
         serial: u64,
@@ -1916,7 +1916,7 @@ fn debounce(cancel: &AtomicBool) -> bool {
 }
 
 /// The search box's search of a folder on this computer and every folder below it
-/// (azul-search: the names, then the contents when asked): its results in batches through
+/// (azlin-search: the names, then the contents when asked): its results in batches through
 /// `emit` as the rows of the drive (keys under `prefix`), the last batch in the answer.
 pub(crate) fn run_find(
     serial: u64,
@@ -3016,7 +3016,7 @@ fn checkout_for(
 /// A checkout made: its entry takes the order's place on the keyring's list as `kept` before
 /// anything shows it (cash by post with its slip), and then what is shown of it is checked:
 /// the price against the buyer's `quote` ([`Quote::check`]), the v1 payment page against the one
-/// the token server's address builds, the surface through azul-pay. Anything that is not as the
+/// the token server's address builds, the surface through azlin-pay. Anything that is not as the
 /// buyer was told ends the checkout at the token server ([`not_shown`]) and is said. `posting_id`
 /// is the order's entry ([`pending::posted`]).
 #[allow(clippy::too_many_arguments)]
@@ -3127,7 +3127,7 @@ fn not_shown(
     }
 }
 
-/// A cash checkout's answer as its slip: checked by azul-pay (its parts) and by azcloud-kit
+/// A cash checkout's answer as its slip: checked by azlin-pay (its parts) and by azlin-cloud-kit
 /// (its activation code is this checkout's, for its amount and currency).
 fn cash_slip(answer: &serde_json::Value, via: &PayVia) -> Result<CashSlip, String> {
     let slip = CashSlip::parse(answer, &via.choice).map_err(|e| e.to_string())?;

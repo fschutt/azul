@@ -87,8 +87,8 @@ Usage (from the azul repository, after building libazul with the debug server an
 with its default features and the azcloud CLI):
 
     cargo build --release -p azul-dll --features build-dll,test-hooks
-    AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p AzDrive --features test-hooks
-    (cd examples/azcloud-api && cargo build --release --features encryption,test-hooks)
+    AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-drive --features test-hooks
+    (cd apps/cloud-api && cargo build --release --features encryption,test-hooks)
     python3 scripts/azdrive_chaos_e2e.py [--only NAME,...] [--bin AzDrive] [--azcloud PATH]
         [--debug-port 8851] [--timeout 300] [--keep] [--big-gb 50] [--many 100000]
 
@@ -118,7 +118,7 @@ import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "..", "examples", "azul-drive", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "apps", "drive", "scripts"))
 
 import azchaos  # noqa: E402
 import azlin_e2e as e2e  # noqa: E402
@@ -664,7 +664,7 @@ class Desktop:
 
     def az(self, *args, check=True, timeout=900):
         if not self.ctx.azcloud:
-            raise Skip("no azcloud binary (--azcloud, AZCLOUD_BIN or examples/azcloud-api/"
+            raise Skip("no azcloud binary (--azcloud, AZCLOUD_BIN or apps/cloud-api/"
                        "target/release/azcloud)")
         command = [self.ctx.azcloud, "--json", "--allow-plain-secrets"] + [str(a) for a in args]
         done = subprocess.run(command, env=self.env, capture_output=True, text=True,
@@ -771,7 +771,7 @@ class Ctx:
 def find_azcloud(explicit):
     candidates = [explicit, os.environ.get("AZCLOUD_BIN")]
     for root in e2e.repo_roots():
-        candidates.append(os.path.join(root, "examples", "azcloud-api", "target", "release",
+        candidates.append(os.path.join(root, "apps", "cloud-api", "target", "release",
                                        "azcloud"))
     for candidate in candidates:
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):

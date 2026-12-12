@@ -210,7 +210,7 @@ struct DedupSeed {
 ///
 /// The content crates never see a space key: they are handed `K_seal` and `K_chunk`.
 ///
-/// Caller: INT-S15-1 (azul-storage's key flows), S15c2 (rekey plans and the keyring), S14 lanes
+/// Caller: INT-S15-1 (azlin-storage's key flows), S15c2 (rekey plans and the keyring), S14 lanes
 /// (`k_seal` for pack trailers and pointers, `k_chunk` for chunk ids and keys), S17 (a remaining
 /// manager's device or the key agent rotates).
 pub struct SpaceKey {

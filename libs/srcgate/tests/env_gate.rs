@@ -39,7 +39,7 @@
 //! allowance takes (`file:line`) and every file whose count is not the code's, which is what the
 //! lists are written from.
 //!
-//! CI runs the whole package (`cargo test -p azul-srcgate --no-fail-fast`, see `ci_gate.rs`).
+//! CI runs the whole package (`cargo test -p azlin-srcgate --no-fail-fast`, see `ci_gate.rs`).
 
 use std::path::{Path, PathBuf};
 

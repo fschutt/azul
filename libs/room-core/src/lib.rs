@@ -1,12 +1,12 @@
-//! azul-room-core: the sealed rooms AzMeet and AzChat share, without azul types.
+//! azlin-room-core: the sealed rooms AzMeet and AzChat share, without azul types.
 //!
-//! AzMeet's chat rooms are end-to-end encrypted (`examples/azul-meet/CRYPTO.md`): every device has
+//! AzMeet's chat rooms are end-to-end encrypted (`apps/meet/CRYPTO.md`): every device has
 //! its own identity, every room a link with an invite secret in its fragment, every message is
 //! sealed with a room key that is sealed in turn to each member. AzChat is the same rooms with a
 //! chat app on top, so the rules live here once and both apps use them:
 //!
 //! - [`crypto`]: the device identity, safety codes, the invite, room keys, seal and sign.
-//! - [`strong`]: the keys and records of version 2 (suite 3 of `azul-crypto`) and the 256-bit
+//! - [`strong`]: the keys and records of version 2 (suite 3 of `azlin-crypto`) and the 256-bit
 //!   safety code. `crypto` keeps version 1 for reading.
 //! - [`limits`]: the sizes the client and the meeting service agree on.
 //! - [`invite`]: the invite key from the invite secret (AzCalendar includes this file by path).
@@ -18,13 +18,13 @@
 //! - [`roomlist`]: the rooms a device is in.
 //! - [`routing`]: which connections a record goes to.
 //! - [`rooms`]: AzMeet's room links, peers and relays (`azul-meet/src/rooms.rs`, compiled in by
-//!   path as azul-calendar-core does).
+//!   path as azlin-calendar-core does).
 //!
 //! The words a notice says are keys (`azul_appkit::phrase`); the resources that define them are
 //! this crate's `resources/en.ftl` and `de.ftl` ([`WORDS_EN`], [`WORDS_DE`]), which each app adds
 //! to its own.
 //!
-//! No file here names a primitive crate: the roles of `azul-crypto` do the work (CRYPTO-43 and
+//! No file here names a primitive crate: the roles of `azlin-crypto` do the work (CRYPTO-43 and
 //! CRYPTO-45 of the crypto audit).
 
 pub mod chat;
@@ -40,7 +40,7 @@ pub mod strong;
 
 /// AzMeet's room links, peers, relays and server choice: AzMeet's own `rooms.rs`, compiled in
 /// here too, so both apps read links the same way.
-#[path = "../../azul-meet/src/rooms.rs"]
+#[path = "../../../apps/meet/src/rooms.rs"]
 pub mod rooms;
 
 /// The words this crate's notices use, in English (a Fluent resource; an app joins it to its own).

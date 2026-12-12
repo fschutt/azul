@@ -75,8 +75,8 @@ fn set_modified(drive: &EncryptedDrive<Arc<MemBucket>>, path: &str, modified: u6
         .unwrap();
 }
 
-const BASELINE_JPEG: &[u8] = include_bytes!("../../../azlin-compress/tests/fixtures/baseline.jpg");
-const EMBEDDED_JPEG: &[u8] = include_bytes!("../../../azlin-compress/tests/fixtures/embedded.jpg");
+const BASELINE_JPEG: &[u8] = include_bytes!("../../../compress/tests/fixtures/baseline.jpg");
+const EMBEDDED_JPEG: &[u8] = include_bytes!("../../../compress/tests/fixtures/embedded.jpg");
 
 /// Only dense kinds without a whole-file transform are left out: JPEG, PNG, PDF and Office
 /// files (stored as they were by builds with a skip list) get their transform now.

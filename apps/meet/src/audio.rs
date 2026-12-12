@@ -1,4 +1,4 @@
-//! The pure audio logic of AzMeet, free of azul types so `cargo test -p AzMeet` checks it without
+//! The pure audio logic of AzMeet, free of azul types so `cargo test -p azlin-meet` checks it without
 //! a window or a sound card: the wire format of the audio track, the packetizer that cuts
 //! captured chunks into 20 ms packets, the jitter buffer that turns received packets back into a
 //! steady stream, the playout clock, the control message that carries mute and deafen, the test

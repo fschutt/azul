@@ -1,7 +1,7 @@
 //! AzChat's side of the meeting service, without a window: which conversations are kept up to date, the request each of them
 //! wants sent next, what its answer changed, and what lands in a conversation's log and the store.
 //!
-//! A conversation is an AzMeet chat room: [`ChatRoom`] (azul-room-core) is the state machine, one per conversation that has an invite
+//! A conversation is an AzMeet chat room: [`ChatRoom`] (azlin-room-core) is the state machine, one per conversation that has an invite
 //! link. It asks for one request at a time (`next_call`) and opens what the service answers (`on_answer`): the keys, the members and
 //! the records, sealed under the room key. This file adds what AzChat needs on top: a conversation made here is registered with the
 //! service first (`POST /rooms`, the invite key only: the service never sees the secret), at most [`MAX_LIVE_ROOMS`] conversations

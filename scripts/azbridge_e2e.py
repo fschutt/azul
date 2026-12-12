@@ -2,7 +2,7 @@
 """The Azlin Bridge end to end: `azul-bridge` against the mock Azlin stack, driven by the mail
 programs' and file managers' protocols through Python's own clients.
 
-    cargo build --release -p azul-bridge --features test-hooks
+    cargo build --release -p azlin-bridge --features test-hooks
     python3 scripts/azbridge_e2e.py [--bin PATH] [--keep]
 
 (`test-hooks`: a shipped bridge talks to the live token server and ignores --token-url,
@@ -50,8 +50,8 @@ keeps markers, as S3 does).
 
 The binary: --bin, else $AZUL_BRIDGE_BIN, else target/release/azul-bridge of this checkout (its
 default features take `encryption`). The encrypted step needs the azcloud command line: --azcloud,
-else $AZCLOUD_BIN, else examples/azcloud-api/target/release/azcloud (azcloud-api is a crate of its
-own: `cd examples/azcloud-api && cargo build --release --features encryption,test-hooks` - a
+else $AZCLOUD_BIN, else apps/cloud-api/target/release/azcloud (azcloud-api is a crate of its
+own: `cd apps/cloud-api && cargo build --release --features encryption,test-hooks` - a
 shipped azcloud takes the live token server and Azlin hosts only), else
 target/release/azcloud.
 Exit code 0 when every step passed.
@@ -107,7 +107,7 @@ def find_binary(explicit):
                       os.path.join(REPO, 'target', 'release', name)):
         if candidate and os.path.isfile(candidate):
             return candidate
-    raise Failure('no azul-bridge binary: cargo build --release -p azul-bridge --features test-hooks '
+    raise Failure('no azul-bridge binary: cargo build --release -p azlin-bridge --features test-hooks '
                   '(or --bin PATH)')
 
 
@@ -115,11 +115,11 @@ def find_azcloud(explicit):
     name = 'azcloud.exe' if os.name == 'nt' else 'azcloud'
     # azcloud-api is a crate of its own (outside the workspace, its own toolchain and target).
     for candidate in (explicit, os.environ.get('AZCLOUD_BIN'),
-                      os.path.join(REPO, 'examples', 'azcloud-api', 'target', 'release', name),
+                      os.path.join(REPO, 'apps', 'cloud-api', 'target', 'release', name),
                       os.path.join(REPO, 'target', 'release', name)):
         if candidate and os.path.isfile(candidate):
             return candidate
-    raise Failure('no azcloud binary: (cd examples/azcloud-api && cargo build --release --features '
+    raise Failure('no azcloud binary: (cd apps/cloud-api && cargo build --release --features '
                   'encryption,test-hooks), or --azcloud PATH')
 
 

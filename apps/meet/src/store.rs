@@ -1,8 +1,8 @@
-//! AzMeet's files in the Azlin data tree (azul-appkit's data root: `--data-dir`, `$AZLIN_DATA`,
+//! AzMeet's files in the Azlin data tree (azlin-appkit's data root: `--data-dir`, `$AZLIN_DATA`,
 //! else `<data dir>/Azlin`), keyed as the user's S3 bucket will be (user ruling: meeting data =
 //! files in a per-meeting folder):
 //!
-//! - `meet/settings.json`: azul-appkit's settings file, which the kit (`azul_appkit::ui::Kit`)
+//! - `meet/settings.json`: azlin-appkit's settings file, which the kit (`azul_appkit::ui::Kit`)
 //!   reads at start and writes - the app theme and mode, and AzMeet's values ([`Prefs`]): the
 //!   meeting server (`server`), the name others see (`name`), the video quality (`quality`), the
 //!   devices (`microphone`, `speaker`, `camera`), `mirror`, `join_muted`, `join_camera_off`;
@@ -13,7 +13,7 @@
 //!   user's own record of it (the meeting server keeps it only as ciphertext).
 //!
 //! The settings are read once at start (before the window exists) and written by the kit; every
-//! other write runs on an azul Thread through azul-storage's `LocalDrive` (an `S3Drive` later),
+//! other write runs on an azul Thread through azlin-storage's `LocalDrive` (an `S3Drive` later),
 //! never in a callback.
 
 use std::{
@@ -392,7 +392,7 @@ impl MeetingRecord {
 
 // ==== Reading at start, writing on a Thread ====
 
-/// The data root: `--data-dir`, `$AZLIN_DATA`, else `<data dir>/Azlin` (azul-appkit's rule).
+/// The data root: `--data-dir`, `$AZLIN_DATA`, else `<data dir>/Azlin` (azlin-appkit's rule).
 #[must_use]
 pub fn data_root(flag: Option<&Path>) -> PathBuf {
     let os_dir = FilePath::get_data_dir()

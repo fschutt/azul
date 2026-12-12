@@ -1,5 +1,5 @@
 //! The registry the app opens its database with: the schema, the registered statements and the
-//! view files, packed into the binary by `azul-erp-core`. One function, so that nothing else in
+//! view files, packed into the binary by `azlin-erp-core`. One function, so that nothing else in
 //! the app knows where the data comes from.
 
 use azul_erp_core::Registry;

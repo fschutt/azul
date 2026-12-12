@@ -1,4 +1,4 @@
-//! The pure video rules of AzMeet, free of azul types so `cargo test -p AzMeet` checks them without
+//! The pure video rules of AzMeet, free of azul types so `cargo test -p azlin-meet` checks them without
 //! a window, a camera or a codec: the packet header, the control messages, when a receiver may
 //! decode and when it asks for a keyframe, when a sender forces one, how far a sender may run ahead
 //! of a slow peer, when an encoder or a decoder is found not to work, the test pattern, and the

@@ -55,7 +55,7 @@ fn the_manifest_names_the_three_allowed_dependencies_and_nothing_else() {
     dependencies.sort();
     assert_eq!(
         dependencies,
-        ["azlin-merkle", "azul-crypto", "base64"],
+        ["azlin-crypto", "azlin-merkle", "base64"],
         "serde, thiserror, rand, a primitive crate and every I/O crate are forbidden"
     );
 }

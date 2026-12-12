@@ -87,7 +87,7 @@ jobs:
 
       # --locked uses the audit set and imports.lock as committed, preventing network refreshes.
       # One store per workspace: the root store, and the store next to every other tracked Cargo.lock (the runtime library of the on-device
-      # AI has its own, examples/azul-localai-candle/supply-chain). `lockfile_guard.py --list-locks` lists the locks git tracks, so a lock
+      # AI has its own, libs/localai-candle/supply-chain). `lockfile_guard.py --list-locks` lists the locks git tracks, so a lock
       # that is added later is vetted without a change here.
       - name: cargo vet
         shell: bash

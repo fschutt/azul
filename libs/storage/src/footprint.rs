@@ -61,7 +61,7 @@ pub enum KeyEntry {
     /// period tokens of the months a customer paid for, AZ-K13). A credential: it opens a file of
     /// this device that is removed with the drive.
     VaultKey,
-    /// This device's own Ed25519 key for an Azlin drive (azcloud-kit's `device_key`): its signature
+    /// This device's own Ed25519 key for an Azlin drive (azlin-cloud-kit's `device_key`): its signature
     /// shows the token server that this computer is one of the drive's own devices, for the
     /// restore of a locked drive and nothing else. Named beside the session
     /// (`azul-storage/s3/<drive>/device-key`); not a key to the drive's files, but the one thing

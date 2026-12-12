@@ -577,13 +577,23 @@ fn sources_under(dir: &Path, label: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The libraries that this sweep does not read. It read the folders of `examples/` that began with `azul-`; these were `azlin-*` folders
+/// (or were never in `examples/`). The move does not add them to the sweep. `sim`, for one, has a function `row` that is no icon call.
+const NOT_SWEPT_LIBS: &[&str] = &[
+    "azlin-secrets", "cbor", "chain", "cloud-kit", "compress", "content", "contract", "creds", "deliver",
+    "drop", "drop-wasm", "enroll", "escalate-e1", "escalate-e2", "escalate-e34", "escalate-e56", "escrow",
+    "groupkeys", "idtoken", "keys", "linkkit", "linkpass", "links", "merkle", "metrics", "policy", "preflate",
+    "regbase", "reports", "requests", "room-wasm", "seams", "session", "sim", "spaces", "sync-node",
+    "teamlog", "tlog", "webauthn",
+];
+
 #[test]
 fn every_icon_an_app_asks_for_is_a_material_icon_azul_draws() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut apps = Vec::new();
-    for entry in fs::read_dir(&examples).expect("the examples folder").flatten() {
+    for (top, entry) in ["apps", "libs", "examples"].iter().flat_map(|top| fs::read_dir(examples.join("..").join(top)).into_iter().flatten().flatten().map(move |entry| (*top, entry))) {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("azul-") && name != "azul-icons-haiku" {
+        if name != "icons-haiku" && !(top == "libs" && NOT_SWEPT_LIBS.contains(&name.as_str())) {
             apps.extend(sources_under(&entry.path().join("src"), &name));
         }
     }

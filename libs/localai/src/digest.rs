@@ -2,7 +2,7 @@
 //!
 //! No other module of the crate says "SHA". A pin, a manifest line and a cache key all carry a [`HashAlg`] and go through
 //! [`hash_bytes`] and [`hash_file`]. The numbers are those of the algorithm registry of the crypto audit of 2026-12-09
-//! (hash 32 = SHA-256, 33 = SHA-384). `azul-crypto` takes the primitives over when it lands: only the two function bodies
+//! (hash 32 = SHA-256, 33 = SHA-384). `azlin-crypto` takes the primitives over when it lands: only the two function bodies
 //! below change, no number and no stored line.
 //!
 //! The strong default is SHA-384. SHA-256 exists here for one compatibility reason only: the hosting service of the

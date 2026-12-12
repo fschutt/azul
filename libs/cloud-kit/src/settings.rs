@@ -1,5 +1,5 @@
 //! What a run decides before it talks to anyone, and where every value came
-//! from: the shared config file, the endpoints in it (azul-appkit's
+//! from: the shared config file, the endpoints in it (azlin-appkit's
 //! [`resolve_endpoints`]: built-in profile < file < environment < flag), the
 //! transport, a pinned iroh node, and the folders - this device's state
 //! folder, the data root of every Azlin app, the `.azlin` folder.
@@ -57,7 +57,7 @@ pub const AZLIN_HOME_VAR: &str = "AZLIN_HOME";
 pub const AZLIN_HOME_FLAG: &str = "--azlin-home";
 /// The flag naming the shared config file (over `AZLIN_CONFIG`).
 pub const CONFIG_FLAG: &str = "--config";
-/// The flag naming the data root (azul-appkit's `--data-dir`).
+/// The flag naming the data root (azlin-appkit's `--data-dir`).
 pub const DATA_FLAG: &str = "--data-dir";
 
 /// The command-line layer of everything (`None` = not given).

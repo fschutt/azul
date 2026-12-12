@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AzMail's send path end to end: `azmail-send` (examples/azul-mail/src/bin/azmail_send.rs, the
+"""AzMail's send path end to end: `azmail-send` (apps/mail/src/bin/azmail_send.rs, the
 code of `azmail::send::send_mail`) against the local SMTP sink (scripts/azmail_smtp_sink.py).
 
 Cases (each with a fresh AzMail folder and its own sink):
@@ -37,7 +37,7 @@ Cases (each with a fresh AzMail folder and its own sink):
   submission-refused (needs openssl) a wrong password: queued with the server's 535, no
                 attempt counted, nothing stored; the retry with the right one: sent
 
-Usage (from the azul repository, after `cargo build --release -p AzMail --bin azmail-send`):
+Usage (from the azul repository, after `cargo build --release -p azlin-mail --bin azmail-send`):
 
     python3 scripts/azmail_send_test.py [--bin target/release/azmail-send] [--case smtp ...]
         [--keep] [--runner "<run_capped.sh> --cap-mb 300 --seconds 60 --log /tmp/send.log --"]
@@ -83,7 +83,7 @@ def find_bin(arg):
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
     sys.exit('azmail-send not found: build it with '
-             '`cargo build --release -p AzMail --bin azmail-send` or pass --bin')
+             '`cargo build --release -p azlin-mail --bin azmail-send` or pass --bin')
 
 
 class Sink:

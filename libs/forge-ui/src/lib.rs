@@ -1,6 +1,6 @@
 //! The views of the forge layer (the pictures are in `design/forge`). Every view is a function
 //! of a view state that returns a `Dom`; the app that embeds the views owns the state, the worker
-//! threads and the windows. Nothing here calls a network: the data comes from `azul-forge`.
+//! threads and the windows. Nothing here calls a network: the data comes from `azlin-forge`.
 //!
 //! - [`action`]: what a click asks the app to do, and how the app hears it.
 //! - [`actions`] and [`runlog`]: the Actions tab and a job's log as a terminal view.

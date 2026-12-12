@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes AzMaps' scenario files, examples/azul-maps/e2e/*.json, from one description of the steps.
+"""Writes AzMaps' scenario files, apps/maps/e2e/*.json, from one description of the steps.
 
     python3 scripts/wp_e2_maps_scenarios.py [--check]
 
@@ -19,7 +19,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "examples", "azul-maps", "e2e")
+OUT = os.path.join(HERE, "..", "apps", "maps", "e2e")
 
 DESKTOPS = ["linux", "macos", "windows"]
 PHONES = ["android", "ios"]

@@ -15,11 +15,11 @@ publish = false
 
 [dependencies]
 # No random source of the operating system: verifying needs none.
-azul-crypto = { path = "../../examples/azul-crypto", default-features = false }
+azlin-crypto = { path = "../../libs/crypto", default-features = false }
 
 [dev-dependencies]
 # The host tests and the vector example make keys and signatures: they need the random source.
-azul-crypto = { path = "../../examples/azul-crypto" }
+azlin-crypto = { path = "../../libs/crypto" }
 
 [lib]
 name = "azlin_room_wasm"

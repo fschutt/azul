@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the local feed server AzNews' end-to-end test talks to (no AzNews needed):
 
-    python3 examples/azul-news/scripts/test_feed_server.py
+    python3 apps/news/scripts/test_feed_server.py
 """
 
 import os

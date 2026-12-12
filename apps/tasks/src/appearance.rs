@@ -1,5 +1,5 @@
 //! The theme and the mode, kept across restarts in `<data root>/aztasks/settings.json` -
-//! azul-appkit's settings file, the one every Azlin app keeps its appearance in (the task
+//! azlin-appkit's settings file, the one every Azlin app keeps its appearance in (the task
 //! store's `tasks/settings.json` is shared with the other apps' To-Do bars and holds no
 //! appearance), and the language of the words. `--theme` / `--mode` / `--language` win for one
 //! run; the file keeps its own.

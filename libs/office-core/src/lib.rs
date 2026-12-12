@@ -1,4 +1,4 @@
-//! azul-office-core: the file formats of AzWriter, AzSheets and AzShow, without azul types.
+//! azlin-office-core: the file formats of AzWriter, AzSheets and AzShow, without azul types.
 //!
 //! The three apps keep their documents in files of their own: Markdown, a workbook, a `.show` deck. Word, Excel and PowerPoint files
 //! meet them at the edge. A file comes in and becomes a document of the app. A document goes out as a file other programs open.

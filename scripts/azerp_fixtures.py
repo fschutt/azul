@@ -468,7 +468,7 @@ PRODUCTS = [
     ("12", "SRV-MNT", "Maintenance contract (month)", "SERVICE", 0, "150.00", "0.00", 19, "Mon"),
 ]
 
-# the asset records of the AzERP sample (examples/azul-erp/src/sample.rs), relative to 2026
+# the asset records of the AzERP sample (apps/erp/src/sample.rs), relative to 2026
 ASSET_CATEGORIES = [("it", "IT equipment", 3, "STRAIGHT_LINE"), ("furniture", "Office furniture", 13, "STRAIGHT_LINE"),
                     ("vehicles", "Vehicles", 6, "DECLINING_BALANCE"), ("machinery", "Machinery", 10, "DECLINING_BALANCE"),
                     ("lowvalue", "Low-value assets", 0, "STRAIGHT_LINE")]

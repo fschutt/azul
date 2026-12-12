@@ -17,7 +17,7 @@ fn the_generated_block_of_the_reference_is_what_the_program_prints() {
     assert_eq!(
         generated_block().trim_end(),
         printed.trim_end(),
-        "examples/azdrive-cli/REFERENCE.md is out of date. Run `azdrive help markdown` and put its output between the markers."
+        "apps/drive-cli/REFERENCE.md is out of date. Run `azdrive help markdown` and put its output between the markers."
     );
 }
 

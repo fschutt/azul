@@ -20,7 +20,7 @@
 //! The chart half (`chart`, CHART7) adds its module and fills the marked
 //! block in [`layout`].
 //!
-//! Switches (azul-appkit): `--screen orders|settings`, `--theme flat|flora`,
+//! Switches (azlin-appkit): `--screen orders|settings`, `--theme flat|flora`,
 //! `--mode light|dark|system`, `--size WxH`, `--shot <png>`. The number of
 //! orders is [`data::ROWS`] unless `AZDASHBOARD_ROWS` says otherwise.
 //!

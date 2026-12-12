@@ -1,5 +1,5 @@
 //! Gate: no `todo!()` or `unimplemented!()` in the shipped code of azlin-preflate, azlin-compress
-//! and azul-storage (AZ-C2, ARCH28 AR5a-10 / AR5b-0). These crates read bytes other devices and
+//! and azlin-storage (AZ-C2, ARCH28 AR5a-10 / AR5b-0). These crates read bytes other devices and
 //! other people wrote - a deflate stream, a compressed object, an answer of a bucket - and a
 //! macro that panics on a path nobody wrote is a crash a stranger can cause. AZ-C2 took the
 //! last ones out; the gate keeps them out. A real panic of an invariant is `unreachable!` or an
@@ -15,19 +15,19 @@ use azul_srcgate::{macro_calls, Budget, Gate, Orphans, Root, Rule};
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azlin-preflate/src",
+        dir: "libs/preflate/src",
         min_files: 10,
     },
     Root {
-        dir: "examples/azlin-compress/src",
+        dir: "libs/compress/src",
         min_files: 10,
     },
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 30,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
 ];
@@ -76,12 +76,12 @@ fn the_gate_reads_the_shipped_files_of_the_three_crates_and_not_their_tests() {
     let read = azul_srcgate::files(&azul_srcgate::workspace(), ROOTS, Orphans::Fail).unwrap();
     let rels: Vec<&str> = read.iter().map(|f| f.rel.as_str()).collect();
     for shipped in [
-        "examples/azul-storage/src/lib.rs",
-        "examples/azul-storage/src/meta/wal.rs",
+        "libs/storage/src/lib.rs",
+        "libs/storage/src/meta/wal.rs",
         // `overlap.rs` is gone (the engine's places are `xfer/site.rs`).
-        "examples/azul-storage/src/xfer/site.rs",
-        "examples/azlin-preflate/src/lib.rs",
-        "examples/azlin-compress/src/lib.rs",
+        "libs/storage/src/xfer/site.rs",
+        "libs/preflate/src/lib.rs",
+        "libs/compress/src/lib.rs",
     ] {
         assert!(
             rels.contains(&shipped),
@@ -116,7 +116,7 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 const SMALL: &[Root] = &[Root {
-    dir: "examples/azul-storage/src",
+    dir: "libs/storage/src",
     min_files: 1,
 }];
 
@@ -130,11 +130,11 @@ fn a_planted_todo_or_unimplemented_is_caught_with_its_file_and_line() {
         "planted",
         &[
             (
-                "examples/azul-storage/src/lib.rs",
+                "libs/storage/src/lib.rs",
                 "mod inner;\npub fn a() -> u8 {\n    todo!()\n}\n",
             ),
             (
-                "examples/azul-storage/src/inner.rs",
+                "libs/storage/src/inner.rs",
                 "pub fn b() {\n    let _ = 1;\n    unimplemented!(\"b\");\n}\n",
             ),
         ],
@@ -144,13 +144,13 @@ fn a_planted_todo_or_unimplemented_is_caught_with_its_file_and_line() {
     assert!(
         wrong
             .iter()
-            .any(|w| w.contains("examples/azul-storage/src/lib.rs:3") && w.contains("todo!")),
+            .any(|w| w.contains("libs/storage/src/lib.rs:3") && w.contains("todo!")),
         "{wrong:?}"
     );
     assert!(
         wrong
             .iter()
-            .any(|w| w.contains("examples/azul-storage/src/inner.rs:3")
+            .any(|w| w.contains("libs/storage/src/inner.rs:3")
                 && w.contains("unimplemented!")),
         "{wrong:?}"
     );
@@ -163,7 +163,7 @@ fn a_todo_in_test_code_or_a_comment_is_no_finding_and_a_file_no_build_compiles_i
         "clean",
         &[
             (
-                "examples/azul-storage/src/lib.rs",
+                "libs/storage/src/lib.rs",
                 "// todo!()\npub fn a() -> u8 {\n    1\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        todo!();\n    }\n}\n#[test]\nfn also_a_test() {\n    unimplemented!();\n}\n",
             ),
         ],
@@ -171,7 +171,7 @@ fn a_todo_in_test_code_or_a_comment_is_no_finding_and_a_file_no_build_compiles_i
     assert_eq!(check(&base), Ok(0));
     // A file nothing declares is code no gate can vouch for: it fails, with its path.
     std::fs::write(
-        base.join("examples/azul-storage/src/forgotten.rs"),
+        base.join("libs/storage/src/forgotten.rs"),
         "pub fn c() { todo!() }\n",
     )
     .unwrap();
@@ -189,7 +189,7 @@ fn a_todo_in_test_code_or_a_comment_is_no_finding_and_a_file_no_build_compiles_i
 fn a_root_that_holds_too_few_files_was_read_in_the_wrong_place() {
     let base = base_with(
         "few",
-        &[("examples/azul-storage/src/lib.rs", "pub fn a() {}\n")],
+        &[("libs/storage/src/lib.rs", "pub fn a() {}\n")],
     );
     let wrong = gate(ROOTS)
         .check(&base)

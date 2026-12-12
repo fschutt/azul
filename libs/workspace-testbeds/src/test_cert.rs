@@ -4,7 +4,7 @@
 //! The authority is self-signed and may sign. The server certificate names the hosts it was made for
 //! (an address as an IP name, a word as a DNS name), may not sign, and may be used for a TLS server.
 //! Both carry the same RSA key, and the signature is RSASSA-PKCS1-v1_5 with SHA-256 (`sha256WithRSAEncryption`),
-//! the one the TLS stacks of every system read. The key and the signature come from `azul-crypto`
+//! the one the TLS stacks of every system read. The key and the signature come from `azlin-crypto`
 //! (`Rs256Key`), so no primitive crate is named here.
 //!
 //! Known deviations from a real certificate: both are valid from 1 Jan 2020 to 31 Dec 2049 (two UTCTime

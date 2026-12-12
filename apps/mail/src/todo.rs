@@ -4,7 +4,7 @@
 //! the other way round (DEDUP_EDITORS B12, PIM's one task store).
 //!
 //! The store is read once at start, before the window (as the kit reads settings.json); every
-//! change is written as an azul-appkit file job on a Thread (`ui_main::save_task`), never from
+//! change is written as an azlin-appkit file job on a Thread (`ui_main::save_task`), never from
 //! a callback. New tasks go to the store's default list (AzTasks' setting, else its first list,
 //! else `default`).
 

@@ -1,6 +1,6 @@
 //! Account Settings' "Other programs": the Azlin Bridge's settings to type into Apple Mail,
 //! Thunderbird or Outlook (IMAP and SMTP), Finder or Explorer (WebDAV) and a calendar or contacts
-//! program (CalDAV / CardDAV), read from the bridge's own settings file (azcloud-kit's `bridge`),
+//! program (CalDAV / CardDAV), read from the bridge's own settings file (azlin-cloud-kit's `bridge`),
 //! each with a Copy button. Copy password reads the bridge's password - its secrets file, or the
 //! system keyring through [`crate::keyring_call`] - straight into the clipboard, never onto the
 //! screen.
@@ -90,7 +90,7 @@ fn row_of(app: &RefAny, row: &Row) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 2px 0px;")
         .with_child(
-            // The kit's words by their ids (azcloud-kit's bridge resource).
+            // The kit's words by their ids (azlin-cloud-kit's bridge resource).
             Dom::create_span_with_text(label(row.label_id))
                 .with_css("width: 220px; flex-shrink: 0; font-size: 13px;"),
         )

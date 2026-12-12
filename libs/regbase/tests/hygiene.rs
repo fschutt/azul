@@ -553,7 +553,7 @@ fn s9a_21_the_manifest_lists_the_final_dependencies_and_no_forbidden_crate() {
     let expected: BTreeSet<String> = [
         "azlin-keys",
         "azlin-seams",
-        "azul-crypto",
+        "azlin-crypto",
         "subtle",
         "thiserror",
         "zeroize",

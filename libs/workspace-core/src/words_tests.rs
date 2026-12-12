@@ -47,8 +47,8 @@ fn redaction_with_no_secrets_changes_nothing() {
 #[test]
 fn every_key_of_the_core_source_is_in_the_apps_english_and_german_resources() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let en = include_str!("../../azul-workspace/resources/en.ftl");
-    let de = include_str!("../../azul-workspace/resources/de.ftl");
+    let en = include_str!("../../../apps/workspace/resources/en.ftl");
+    let de = include_str!("../../../apps/workspace/resources/de.ftl");
     let problems = check(&manifest.join("src"), &["azworkspace"], en, de);
     assert!(problems.is_empty(), "{problems:#?}");
 }

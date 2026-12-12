@@ -471,7 +471,7 @@ def build_dependency_closure(metadata: dict) -> set[str]:
 def tracked_locks(root: Path = ROOT) -> list[Path]:
     """Every Cargo.lock that git tracks, as a path from the repository root, the root lock first.
 
-    A crate with a lock of its own (examples/azul-localai-candle: the runtime library of the on-device AI, which
+    A crate with a lock of its own (libs/localai-candle: the runtime library of the on-device AI, which
     the demo apps ship) is gated by tracking that lock, and by nothing else: `.gitignore` ignores every `*.lock`
     but the ones it names, and a lock that git ignores is a build against whatever crates.io offers that day.
     Without git the root lock is the only one."""

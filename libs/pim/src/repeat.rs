@@ -256,7 +256,7 @@ impl Repeat {
         text
     }
 
-    /// What the rule does as messages of azul-appkit's resources an app says in the window's
+    /// What the rule does as messages of azlin-appkit's resources an app says in the window's
     /// language (`l10n::t_said`): "Weekdays", "Every 3 days", "Weekly on Mon and Wed", "Monthly
     /// on the 31st", "... after completion" ([`Repeat::label`]'s English is for logs).
     #[must_use]
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(Repeat::daily().first_on_or_after(thursday), thursday);
     }
 
-    /// What a repeat does, as messages of azul-appkit's resources (azul-appkit's
+    /// What a repeat does, as messages of azlin-appkit's resources (azlin-appkit's
     /// `l10n_switch_tests` say them in English and German).
     #[test]
     fn a_repeat_says_what_it_does_as_messages() {

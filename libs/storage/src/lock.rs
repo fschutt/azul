@@ -1,4 +1,4 @@
-//! Locks every process of this user shares (ARCH28 RF47; moved down from azcloud-kit so a document
+//! Locks every process of this user shares (ARCH28 RF47; moved down from azlin-cloud-kit so a document
 //! of this crate can take one): a folder (an app's is beside its drives file,
 //! `<config dir>/azul-storage/locks`) with one file per lock, held with the OS's own file lock
 //! (`flock` on Unix, `LockFileEx` on Windows - `std::fs::File::try_lock`), which the OS drops

@@ -3,7 +3,7 @@
 //! refresh, and the drive's emergency calls (lockdown, restore).
 //!
 //! What a grant answer holds goes to three places of the state folder: the
-//! drive entry to `drives.json` in azul-storage's format with `{"type":
+//! drive entry to `drives.json` in azlin-storage's format with `{"type":
 //! "keyring"}` (the credentials this account keeps current under that entry's
 //! keyring name), the Azlin side (node list, expiry, the token server it came
 //! from) to `azlin.json`, the credentials and the drive token to the secrets
@@ -17,7 +17,7 @@
 //! Refreshes take a lock in the state folder, so two processes of one device
 //! never spend the same token.
 //!
-//! Blocking, through azul-storage's `Transport` (a new one from the factory for
+//! Blocking, through azlin-storage's `Transport` (a new one from the factory for
 //! every call to the token server): call it from an azul `Thread`.
 
 use std::{path::Path, time::Duration};
@@ -366,7 +366,7 @@ pub struct JoinCode {
     /// configured one, and says so when they differ).
     pub token_url: String,
     /// For an encrypted drive: the secret of the one-time key the inviting device
-    /// sealed the drive key to (64 hex digits; azul-storage's `crypto::device`
+    /// sealed the drive key to (64 hex digits; azlin-storage's `crypto::device`
     /// invite). With it the joining device gets the drive key once. A secret too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_seal: Option<String>,

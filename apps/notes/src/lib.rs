@@ -4,7 +4,7 @@
 //! More like OneNote than like a mail client: the sidebar is the whole tree - the
 //! library (All notes, Pinned, Trash), the notebooks with their sections, the PAGES of the shown
 //! section, the tags - and the main view is ONLY the page, flowing like a mobile Markdown editor
-//! (azul-appkit's flow editor, the one AzWriter shares): no list, no Preview, so the text gets all
+//! (azlin-appkit's flow editor, the one AzWriter shares): no list, no Preview, so the text gets all
 //! the room. Collapsed to the 18 px rail the sidebar holds the quick-access buttons (the page's
 //! formatting and "New page", the most used last, nearest the thumb); the first tab, File, is the
 //! LOCATION (the notebook over the page's title, the page's info, tags and links behind a (?));
@@ -14,13 +14,13 @@
 //!
 //! The page's text is azul's shared rich-text editor (`editor.rs`) with Markdown shortcuts. As in
 //! Apple Notes a note has no title or tag field: its first line is its title, the `#tags` in its
-//! text are its tags. The bar (azul-appkit's `command_bar`, Ctrl/Cmd+F) searches the pages, and
+//! text are its tags. The bar (azlin-appkit's `command_bar`, Ctrl/Cmd+F) searches the pages, and
 //! a `/` in it runs a command (open a page, new page, move to a notebook, ...: `commands.rs`).
 //!
 //! Every note is a Markdown file with a small front matter,
 //! `notes/<notebook>/<uuid>.md`, its images next to it, a version per save
 //! under `notes/.history/<uuid>/` (at most one every few minutes while
-//! typing), written through azul-storage's `Drive` - a `LocalDrive` on the
+//! typing), written through azlin-storage's `Drive` - a `LocalDrive` on the
 //! AzNotes folder today, the user's bucket later - from an azul `Thread`
 //! (`jobs.rs`), never from a callback. Edits are saved 500 ms after the last
 //! keystroke, when another note opens and when the window closes; files
@@ -31,7 +31,7 @@
 //! `Azlin` in the user's data folder: the notes are `<root>/notes/...`, the
 //! layout the user's bucket will have), the settings file
 //! (`notes/settings.json`: theme, mode and AzNotes' own values), the
-//! settings page, the About facts and the shortcut table are azul-appkit's.
+//! settings page, the About facts and the shortcut table are azlin-appkit's.
 //! `AZNOTES_FORM=phone|desktop` makes a window build the phone's layout or the desktop's whatever
 //! its size is (the pictures and the scenarios of a desktop use it).
 //!
@@ -94,7 +94,7 @@ use crate::{
 /// window is: what the scenarios and the pictures of a desktop window use for the phone preset.
 pub const FORM_VAR: &str = "AZNOTES_FORM";
 
-// ==== The app's facts (azul-appkit) ====
+// ==== The app's facts (azlin-appkit) ====
 
 pub const SPEC: AppSpec = AppSpec {
     name: "AzNotes",
@@ -295,7 +295,7 @@ impl Settings {
 /// The app.
 pub struct AppState {
     pub args: Args,
-    /// azul-appkit's kit: the settings file, the data root, the settings page.
+    /// azlin-appkit's kit: the settings file, the data root, the settings page.
     pub kit: RefAny,
     pub drive: Arc<dyn Drive>,
     /// The AzNotes folder (the LocalDrive's root).
@@ -317,7 +317,7 @@ pub struct AppState {
     /// caret (azul's shared rich-text editor; `editor.rs`).
     pub editor: azul::widgets::RichTextEditorState,
     pub overlay: Overlay,
-    /// The bar's state: the text, the popup, the history (azul-appkit's `command_bar`).
+    /// The bar's state: the text, the popup, the history (azlin-appkit's `command_bar`).
     pub bar: azul_appkit::command_bar::BarState,
     /// An action the bar left to run once its own call is over (an export renders with the state let go).
     pub(crate) deferred: Option<actions::Action>,

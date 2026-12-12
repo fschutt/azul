@@ -1,6 +1,6 @@
 //! Calendar days (UTC) for the headers of a commit list: "Commits on Dec 9, 2026".
 //!
-//! The conversion is azul-forge's civil-from-days (proleptic Gregorian calendar, any year the
+//! The conversion is azlin-forge's civil-from-days (proleptic Gregorian calendar, any year the
 //! time type holds). The month and its order in the sentence come from the words, so German reads
 //! "9. Dez. 2026".
 

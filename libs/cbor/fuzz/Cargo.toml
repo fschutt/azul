@@ -2,7 +2,7 @@
 # fuzz target"): bytes that other devices, other people and the network wrote. `panic = "abort"`
 # is the shipped profile, so every panic these find is an abort of the app.
 #
-# cargo-fuzz project of its own (its own workspace and lock, like examples/azul-storage/fuzz):
+# cargo-fuzz project of its own (its own workspace and lock, like libs/storage/fuzz):
 # `cargo install cargo-fuzz`, then from this folder
 #
 #     cargo +nightly fuzz build                   # what CI does; it never runs them

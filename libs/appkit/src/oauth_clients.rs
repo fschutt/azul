@@ -27,7 +27,7 @@
 //! variable chooses it, whoever can write either collects them. A SHIPPED build takes only the
 //! client (`client_id`, `client_secret`) and a redirect that stays on this computer (a loopback
 //! address or an app's own scheme) from the file and the environment; the provider's endpoints
-//! and scope are constants of the build (azul-storage's provider table). A build with the cargo
+//! and scope are constants of the build (azlin-storage's provider table). A build with the cargo
 //! feature `test-hooks` takes every key ([`crate::anchors`]).
 //!
 //! The environment outranks the file ([`resolve`]): `<PREFIX>_<PROVIDER>_<KEY>`, AzDrive's

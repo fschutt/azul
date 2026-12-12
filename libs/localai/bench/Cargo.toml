@@ -1,5 +1,5 @@
 [package]
-name = "azul-localai-bench"
+name = "azlin-localai-bench"
 version = "0.0.0"
 edition = "2021"
 publish = false

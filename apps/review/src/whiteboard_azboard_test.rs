@@ -206,18 +206,18 @@ fn a_cutout_has_its_place_its_picture_and_the_code_it_shows_with_a_link_to_it() 
 #[test]
 fn a_link_names_the_revision_the_lines_were_circled_at_and_the_path_in_the_repository() {
     let mut m = meta();
-    m.repo = Some(repo("examples/azul-review"));
+    m.repo = Some(repo("apps/review"));
     let w = document(&sample(), &m, &Pictures::Entries);
     let j = json_of(&w);
-    assert_eq!(j.get("workspace").and_then(|w| w.get("path_in_repo")).and_then(Json::as_str), Some("examples/azul-review"));
+    assert_eq!(j.get("workspace").and_then(|w| w.get("path_in_repo")).and_then(Json::as_str), Some("apps/review"));
     let link = |n: usize| items_of(&j)[n].get("source").and_then(|s| s.get("permalink")).and_then(Json::as_str).map(str::to_string);
-    assert_eq!(link(0), Some(format!("https://github.com/fschutt/azul/blob/{REV}/examples/azul-review/src/lib.rs#L10-L20")));
+    assert_eq!(link(0), Some(format!("https://github.com/fschutt/azul/blob/{REV}/apps/review/src/lib.rs#L10-L20")));
     // A reference made at another revision keeps its own: the link goes on showing what was circled.
-    assert_eq!(link(1), Some(format!("https://github.com/fschutt/azul/blob/{OLD_REV}/examples/azul-review/src/main.rs#L5")));
+    assert_eq!(link(1), Some(format!("https://github.com/fschutt/azul/blob/{OLD_REV}/apps/review/src/main.rs#L5")));
     // One whose revision is not known has no link (the lines at HEAD may not be the lines that were circled).
     assert_eq!(link(2), None);
     let path = |n: usize| items_of(&j)[n].get("source").and_then(|s| s.get("path")).and_then(Json::as_str).map(str::to_string);
-    assert_eq!(path(0).as_deref(), Some("examples/azul-review/src/lib.rs"), "the path in the repository, not in the folder");
+    assert_eq!(path(0).as_deref(), Some("apps/review/src/lib.rs"), "the path in the repository, not in the folder");
     // No repository: no link, no revision of the workspace; the path and the lines are all there is.
     m.repo = None;
     let j = json_of(&document(&sample(), &m, &Pictures::Entries));
@@ -328,10 +328,10 @@ fn what_the_document_says_of_the_board_and_the_repository_is_read_back() {
     assert_eq!((r.host, r.dirty), (Host::GitHub, Some(false)));
     // In a folder of the repository the paths in the document are the repository's, and the board's are the folder's.
     let mut sub = meta();
-    sub.repo = Some(repo("examples/azul-review"));
+    sub.repo = Some(repo("apps/review"));
     let loaded = read_doc(&document(&sample(), &sub, &Pictures::Entries), &LIMITS).expect("read");
     same_board(&loaded, &sample());
-    assert_eq!(loaded.meta.repo.as_ref().map(|r| r.prefix.as_str()), Some("examples/azul-review"));
+    assert_eq!(loaded.meta.repo.as_ref().map(|r| r.prefix.as_str()), Some("apps/review"));
 }
 
 #[test]
@@ -851,7 +851,7 @@ fn what_explains_a_snapshot_is_read_back_the_evidence_the_code_the_tags_and_the_
         parent: None,
         taken_ms: 5,
         author: None,
-        code: Code { rev: Some(REV.to_string()), prefix: "examples/azul-review".to_string(), ..Code::default() },
+        code: Code { rev: Some(REV.to_string()), prefix: "apps/review".to_string(), ..Code::default() },
         why: "Because.".to_string(),
         tags: vec!["decision".to_string()],
         summary: history::diff(None, &first),
@@ -865,7 +865,7 @@ fn what_explains_a_snapshot_is_read_back_the_evidence_the_code_the_tags_and_the_
     };
     s = seal(s, None);
     let mut m = meta();
-    m.repo = Some(repo("examples/azul-review"));
+    m.repo = Some(repo("apps/review"));
     let live = s.data.clone();
     let w = document_with(&live, &m, &Pictures::Embedded, &History { snapshots: vec![s.clone()] });
     let loaded = read(w.text.as_bytes(), &|_| None, &Codec, &LIMITS).expect("read");

@@ -13,12 +13,12 @@ server and never sees your mail. AzMail and AzDrive read the messages from the d
   - The JSON key record of the hybrid drop key (what `azdrive` writes into `drop.json`):
     azlin-drop's suite 5, X25519 and ML-KEM-1024 together, then XChaCha20-Poly1305
     (`src/azd5.js`). Web Crypto has no ML-KEM, so the Worker runs the Rust code of
-    `examples/azlin-drop`, built as a WebAssembly module from `examples/azlin-drop-wasm`. The
+    `libs/drop`, built as a WebAssembly module from `libs/drop-wasm`. The
     module imports nothing; the Worker draws its random bytes with `crypto.getRandomValues`.
 - **A plain bucket** (not an Azlin drive), only when you say so with `AZLIN_PLAIN_DRIVE = "yes"`
   in `wrangler.toml`: each message's exact bytes go to `mail/Inbox/<stamp>-<hash>.eml` (or
   `mail/Spam/` when an upstream filter flagged it), the names AzMail uses
-  (`examples/azul-mail/AZLIN_MAIL.md`). The same message delivered twice lands on the same name.
+  (`apps/mail/AZLIN_MAIL.md`). The same message delivered twice lands on the same name.
   The operator of the bucket can read these messages.
 - **Neither:** the Worker **fails closed**. Without the drop key and without that word it files
   nothing, the delivery fails, and the sending server tries again later - a Worker whose key was
@@ -55,8 +55,8 @@ npm test                                   # node --test: the AZD1 vector, suite
 python3 ../../scripts/azlin_drop.py --vector   # the same vector in a standard-library reference
 ```
 
-`test/azd1-vector.json` is the vector the Worker, the Python reference and azul-storage's Rust
-side (`crypto::drops`) all check. For suite 5 the vector is `examples/azlin-drop/vectors/suite5.kat`:
+`test/azd1-vector.json` is the vector the Worker, the Python reference and azlin-storage's Rust
+side (`crypto::drops`) all check. For suite 5 the vector is `libs/drop/vectors/suite5.kat`:
 the module must give the bytes of its sealed file from its three random draws.
 
 ## Limits of suite 5

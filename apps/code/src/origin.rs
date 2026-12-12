@@ -1,5 +1,5 @@
 //! Where a folder's repository lives on the web: the address of its remote and the addresses of the forge's web pages.
-//! The code is azul-forge's ([`azul_forge::origin`]), which AzDrive reads its folders with too.
+//! The code is azlin-forge's ([`azul_forge::origin`]), which AzDrive reads its folders with too.
 
 pub use azul_forge::origin::{config_file, find_repo, remote_url, url_in, web_url, Repo, Web};
 

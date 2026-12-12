@@ -52,12 +52,12 @@ dll)
     # The source gates scan the whole tree, and the speech-engine gate reads the `.fingerprint` files of any `target*` directory
     # it finds for the name of a feature no shipped build may name: they run BEFORE the cross-target checks, whose target
     # directories (target-windows, target-ios, target-android, target-macos) sit in the repository root.
-    step srcgate cargo test -p azul-srcgate --no-fail-fast
+    step srcgate cargo test -p azlin-srcgate --no-fail-fast
     guard srcgate
     step targets bash scripts/ci/startup_check_targets.sh
     ;;
 srcgate)
-    step srcgate cargo test -p azul-srcgate --no-fail-fast
+    step srcgate cargo test -p azlin-srcgate --no-fail-fast
     guard srcgate
     ;;
 firstlayout)
@@ -77,7 +77,7 @@ fonts)
     # on the same production code.
     step dll-fonts cargo test -p azul-dll --lib -- app_font_cache font_cache_guard font_instance_store
     guard dll-fonts
-    step srcgate cargo test -p azul-srcgate --no-fail-fast
+    step srcgate cargo test -p azlin-srcgate --no-fail-fast
     guard srcgate
     ;;
 layout)

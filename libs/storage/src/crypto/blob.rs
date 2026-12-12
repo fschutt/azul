@@ -6,7 +6,7 @@
 //! label and the CONTEXT the caller names (the drive and the file's role), so a sealed file moved
 //! to another drive's name, or to the second copy's, does not open. The key is a random 256 bits
 //! that lives in the keyring and nowhere else, never beside the file. Whoever can read the file
-//! alone reads ciphertext. The cipher is the aead role of `azul-crypto`.
+//! alone reads ciphertext. The cipher is the aead role of `azlin-crypto`.
 //!
 //! The files written before the header (magic `AZB1`, then the nonce) are read and never written
 //! again. The new form is 20 bytes longer.

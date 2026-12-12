@@ -1,4 +1,4 @@
-//! The workbook's window: azul's `AppFrame`, the one every heavy app shares, laid out by azul-appkit's `shell`.
+//! The workbook's window: azul's `AppFrame`, the one every heavy app shares, laid out by azlin-appkit's `shell`.
 //!
 //! ```text
 //! desktop                                          phone (the rail; the drawer pushes it all aside)

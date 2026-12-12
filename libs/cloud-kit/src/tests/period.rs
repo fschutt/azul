@@ -169,7 +169,7 @@ fn a_blinded_period_token_signed_by_the_issuer_finalizes_into_an_rsassa_pss_sign
 }
 
 /// The check of a token is RSASSA-PSS-VERIFY written out in the kit (the hashes are the hash role
-/// of azul-crypto), and the rsa crate's verifier is the oracle: the two agree on a good signature
+/// of azlin-crypto), and the rsa crate's verifier is the oracle: the two agree on a good signature
 /// and on every changed one.
 #[test]
 fn a_period_token_is_accepted_and_refused_as_the_rsa_crates_verifier_does() {

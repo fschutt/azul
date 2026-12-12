@@ -167,7 +167,7 @@ fn a_reply_of_the_relay_is_explained_by_its_code_and_a_few_known_words() {
 }
 
 // ---- the TLS path, as it was read from a real `openssl s_client` (OpenSSL 3.0.2, ubuntu-22.04) ----
-// The runs against the relay simulator with TLS are in `azul-workspace-testbeds` (`smtp_relay_tls_test`).
+// The runs against the relay simulator with TLS are in `azlin-workspace-testbeds` (`smtp_relay_tls_test`).
 
 #[test]
 fn the_look_over_starttls_reads_the_greeting_and_the_list_itself_before_it_asks_for_tls() {

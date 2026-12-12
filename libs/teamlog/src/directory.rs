@@ -1,4 +1,4 @@
-//! The company directory of `azul-directory`, read from the team log: the people with their roles and
+//! The company directory of `azlin-directory`, read from the team log: the people with their roles and
 //! their active device keys, the groups with their kind and state, and the direct memberships that count
 //! at the time asked. The directory then answers the nested questions (`expand`, `groups_of`, `is_member`)
 //! and keeps the feed of what changed.
@@ -12,7 +12,7 @@
 //! verb read the state; the apps read the directory.
 //!
 //! Implements planning/architecture.md section 5.3 (`reg_member`, `reg_group`, `reg_group_member`) and
-//! section 5.11 (the member assertion's groups); the read-only trait is `azul-directory`'s.
+//! section 5.11 (the member assertion's groups); the read-only trait is `azlin-directory`'s.
 
 use std::collections::BTreeMap;
 

@@ -8,7 +8,7 @@
 //! [`on_editor_change`]: the app keeps it (`AppState::editor`) and copies
 //! the document into the open note (autosave, search, the list's preview).
 //! The ribbon (`ui_ribbon.rs`) runs the editor's commands on that state
-//! ([`run`]) and the rail's quick access ([`run_quick`], azul-appkit's flow
+//! ([`run`]) and the rail's quick access ([`run_quick`], azlin-appkit's flow
 //! editor); Undo / Redo are the editor's ONE history.
 
 use azul::{

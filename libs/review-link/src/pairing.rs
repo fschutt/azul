@@ -5,7 +5,7 @@
 //! confirms it matches. The secret is spent by the first pairing.
 //!
 //! The MAC, the hashes, the constant-time comparison and the operating system's random bytes are the roles of
-//! `azul-crypto`. A pairing starts only with random bytes from the operating system: when it gives none, there is no
+//! `azlin-crypto`. A pairing starts only with random bytes from the operating system: when it gives none, there is no
 //! secret and no key, and the caller says so (no weaker source takes its place).
 //!
 //! The text of an offer is `azrv2:<64 hex secret>:<8 hex check>:<ticket>`; the check catches a pasted text that was
@@ -132,7 +132,7 @@ pub trait Entropy {
     fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError>;
 }
 
-/// The operating system's randomness, through the random role of `azul-crypto`. It has no fallback: a system that gives
+/// The operating system's randomness, through the random role of `azlin-crypto`. It has no fallback: a system that gives
 /// no random bytes gets an error, and no one-time secret and no key is made.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsEntropy;

@@ -15,7 +15,7 @@
 //! that backdates it is outvoted by the quorum rule of [`Policy`](crate::Policy) (T12).
 //!
 //! A strong cosignature (CRYPTO-38) has the same layout and the same signed message. Its key hash names the
-//! strong type, and after the 8 bytes of time comes a binary signature set of `azul-crypto` in place of
+//! strong type, and after the 8 bytes of time comes a binary signature set of `azlin-crypto` in place of
 //! the 64-byte signature (4,765 bytes for suite 3). The set signs under its own domain, so a cosignature
 //! is never a log signature.
 //!

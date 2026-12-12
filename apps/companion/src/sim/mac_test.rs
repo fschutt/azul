@@ -60,7 +60,7 @@ fn a_very_long_folder_comes_in_pages_of_at_most_the_rows_a_frame_may_hold() {
 #[test]
 fn the_files_carry_the_colours_azreview_gives_them_and_a_folder_carries_the_worst_of_what_is_in_it() {
     let mac = SimMac::new();
-    let all = ["", "layout", "layout/src", "layout/src/solver3", "core/src", "examples/azul-review/src"];
+    let all = ["", "layout", "layout/src", "layout/src/solver3", "core/src", "apps/review/src"];
     let mut seen = std::collections::BTreeSet::new();
     for dir in all {
         for e in mac.list(1, dir, 0).entries {

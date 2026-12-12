@@ -1,4 +1,4 @@
-//! The app against the real registry and the in-memory database of `azul-erp-core` (`MemDb`): every
+//! The app against the real registry and the in-memory database of `azlin-erp-core` (`MemDb`): every
 //! statement the sign-in and the lists send is one the registry has and accepts, the first run and
 //! the lock work on the real tables, and a scene written by the window reads back as it was.
 

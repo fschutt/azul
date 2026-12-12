@@ -309,7 +309,7 @@ fn a_consumers_functions_are_files_and_names_listed_once_and_a_reseal_within_nam
                 .split_once('#')
                 .unwrap_or_else(|| panic!("{function} names no function"));
             assert!(
-                file.starts_with("examples/") && file.contains("/src/") && file.ends_with(".rs"),
+                (file.starts_with("examples/") || file.starts_with("apps/") || file.starts_with("libs/")) && file.contains("/src/") && file.ends_with(".rs"),
                 "{function}"
             );
             assert!(

@@ -215,7 +215,7 @@ azworkspace-storage-drive-placeholder = Optional
 azworkspace-storage-server-invalid = Der Speicherserver ist eine Webadresse, zum Beispiel speicher.example.com.
 azworkspace-storage-drive-invalid = Eine Team-Laufwerk-ID hat Buchstaben, Ziffern, Bindestriche und Unterstriche, höchstens 64.
 
-## Probleme des Verwaltungskerns (examples/azul-workspace-core): Namen nachschlagen
+## Probleme des Verwaltungskerns (libs/workspace-core): Namen nachschlagen
 azworkspace-dns-name-invalid = "{ $name }" ist kein gültiger Name. Ein Name hat Buchstaben, Ziffern und Bindestriche, in Teilen mit Punkten dazwischen.
 azworkspace-dns-unreachable = Keine Antwort vom Namensserver { $server }.
 azworkspace-dns-server-error = Der Namensserver antwortete mit dem Fehlercode { $code }.

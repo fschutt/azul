@@ -2,7 +2,7 @@
 //!
 //! An app never touches files from a callback. It hands a list of jobs to
 //! [`crate::ui::spawn_file_jobs`] (feature `azul`), which runs them here on
-//! an azul `Thread` against the data root's drive (an azul-storage
+//! an azul `Thread` against the data root's drive (an azlin-storage
 //! `LocalDrive` today, the user's `S3Drive` later) and hands the outcomes
 //! back to the UI thread. The jobs are the four things the apps need: write
 //! a file, read a file, read every file of a folder with a suffix (all
@@ -67,7 +67,7 @@ impl FileOutcome {
 /// The writes an app has on their way through file jobs (`ui::spawn_file_jobs`), and its
 /// window's close held while they land: a close request waits, the answer of the last write
 /// closes the window, and writes that failed are said once before the next close passes. For
-/// apps that write without azul-pim's write queue (AzContacts, AzPaint); the decision is the
+/// apps that write without azlin-pim's write queue (AzContacts, AzPaint); the decision is the
 /// queue's [`CloseHold`].
 #[derive(Debug, Clone, Default)]
 pub struct PendingWrites {
@@ -112,7 +112,7 @@ impl PendingWrites {
     }
 }
 
-/// Every key under `prefix`, at any depth, in key order (all pages: azul-storage's
+/// Every key under `prefix`, at any depth, in key order (all pages: azlin-storage's
 /// `ops::list_all`). The error is boxed: a `DriveError` is large, the service's answer sits in it.
 pub fn list_all(drive: &dyn Drive, prefix: &str) -> Result<Vec<String>, Box<DriveError>> {
     let mut keys: Vec<String> = azul_storage::ops::list_all(drive, prefix)?

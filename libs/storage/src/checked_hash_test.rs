@@ -1,6 +1,6 @@
 //! The BLAKE3 hashes of the checked uploads: the name in hex, a whole file read in pieces and the
 //! reader that hashes as it goes. The bytes are those the BLAKE3 crate gave before the hash role of
-//! `azul-crypto` took over. The names of lock files, scratch folders and upload records are cut
+//! `azlin-crypto` took over. The names of lock files, scratch folders and upload records are cut
 //! from this hex, so a change of it would orphan what is on disk.
 
 use std::fs;

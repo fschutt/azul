@@ -266,7 +266,7 @@ impl PublicBundle {
 /// `Copy` and has no `Debug` that shows a byte. A second owner is made only by
 /// [`KeyBundle::duplicate`], which is greppable.
 ///
-/// Caller: INT-S15-1 (azul-storage's key flows replace `crypto/keys.rs`, `device.rs`,
+/// Caller: INT-S15-1 (azlin-storage's key flows replace `crypto/keys.rs`, `device.rs`,
 /// `keystate.rs`, `rotation.rs`), S15c2, S15d (the member key is what the recovery paths wrap),
 /// S17 (a remaining manager's device or the key agent rotates).
 pub struct KeyBundle {

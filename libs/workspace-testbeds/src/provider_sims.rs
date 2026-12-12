@@ -5,7 +5,7 @@
 //! TTL, the pages, the errors. A record is held as the provider spells it, so a client that
 //! forgets a quote or a dot is refused the way the real service would refuse it.
 //!
-//! Written from the same public documents as the clients in `azul-workspace-core` (the
+//! Written from the same public documents as the clients in `azlin-workspace-core` (the
 //! `provider_*` modules cite them). Where the real service may differ:
 //!
 //! - Porkbun: the real answer to a bad key is a `403` with `INVALID_API_KEYS_001`; a domain with

@@ -60,7 +60,7 @@ so to run the demo programs, you will need to strip the com.apple.quarantine att
 
 """
 
-LIMITS = "examples/azul-review-link/src/limits.rs"
+LIMITS = "libs/review-link/src/limits.rs"
 
 
 def sha256_of(path):
