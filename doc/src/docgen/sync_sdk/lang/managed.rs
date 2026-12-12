@@ -1,25 +1,16 @@
 //! The languages with a managed runtime: C#, Java, Kotlin, Scala and Swift.
 //!
-//! A failed call throws. A handle (a class with methods) is released at the end of its block with
-//! the language's own construct: `using`, try-with-resources, `use`, `Using.Manager`. Swift
-//! releases a value when the last reference goes.
+//! A failed call throws. The example shows the steps that work and leaves the error to the
+//! language: an uncaught error ends the program with its message. A handle (a class with methods)
+//! releases its resource when the garbage collector reaches it, or in C# at the end of the file
+//! with `using var`. Swift releases a value when the last reference goes.
 
-use super::text::{camel, dq, esc, pascal, Code};
+use super::text::{camel, dq, esc, groups, pascal, Code};
 use crate::docgen::sync_sdk::model::*;
 
 /// True for a class with methods: a handle that is closed after use.
 fn is_handle(api: &Api, class: &str) -> bool {
     api.class(class).is_some_and(|c| !c.methods.is_empty())
-}
-
-/// How many steps at the start of the use case make a handle. Java, Kotlin and Scala open these
-/// in one block.
-fn leading_handles(api: &Api, steps: &[Stmt]) -> usize {
-    steps
-        .iter()
-        .take_while(|s| matches!(s, Stmt::Let { call, .. }
-            if matches!(&call.ret, Ret::Class(c) if is_handle(api, c))))
-        .count()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -52,7 +43,7 @@ fn java_say(c: &mut Code, parts: &[Part]) {
             }
         })
         .collect();
-    c.chain("System.out.println(", &items, " + ", false, ");");
+    c.chain("System.out.println(", &items, " + ", true, ");");
 }
 
 fn java_steps(c: &mut Code, steps: &[Stmt]) {
@@ -72,37 +63,17 @@ fn java_steps(c: &mut Code, steps: &[Stmt]) {
     }
 }
 
-/// Java: a failed call throws a `RuntimeException`; try-with-resources closes the handles.
-pub fn java(api: &Api, case: &Case) -> String {
+/// Java: a failed call throws a `RuntimeException`; the program ends with it.
+pub fn java(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ").wrapping(false);
-    c.line("import com.azul.*;");
+    let mut c = Code::new("    ").hugging();
+    c.line("import com.azlin.sync.*;");
     c.blank();
     c.line("public class Example {");
     c.indent();
     c.line("public static void main(String[] args) {");
     c.indent();
-    let n = leading_handles(api, &case.steps);
-    let resources: Vec<String> = case.steps[..n]
-        .iter()
-        .filter_map(|s| match s {
-            Stmt::Let { var, call } => Some(format!("var {var} = {}", java_call(call))),
-            _ => None,
-        })
-        .collect();
-    for (i, resource) in resources.iter().enumerate() {
-        let open = if i == 0 { "try (" } else { "     " };
-        let close = if i + 1 == resources.len() { ") {" } else { ";" };
-        c.line(&format!("{open}{resource}{close}"));
-    }
-    c.indent();
-    java_steps(&mut c, &case.steps[n..]);
-    c.dedent();
-    c.line("} catch (RuntimeException err) {");
-    c.indent();
-    c.line("System.err.println(\"sync error: \" + err.getMessage());");
-    c.dedent();
-    c.line("}");
+    java_steps(&mut c, &case.steps);
     c.dedent();
     c.line("}");
     c.dedent();
@@ -130,21 +101,17 @@ fn kt_call(call: &Call) -> String {
     format!("{recv}.{}({})", camel(&call.method), args.join(", "))
 }
 
-fn kt_say(parts: &[Part]) -> String {
-    let mut s = String::from("println(\"");
-    for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&esc(t).replace('$', "\\$")),
-            Part::Str { var, field } | Part::Int { var, field } => {
-                s.push_str(&format!("${{{var}.{}}}", camel(field)));
-            }
-        }
-    }
-    s.push_str("\")");
-    s
+fn kt_say(c: &mut Code, parts: &[Part]) {
+    let atoms = groups(
+        parts,
+        &|t| esc(t).replace('$', "\\$"),
+        &|var, field, _| format!("${{{var}.{}}}", camel(field)),
+        "",
+    );
+    c.text_call("println(", &atoms, "", &|t| format!("\"{t}\""), " +", ")");
 }
 
-fn kt_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
+fn kt_steps(c: &mut Code, steps: &[Stmt]) {
     for s in steps {
         match s {
             Stmt::Let { var, call } => c.line(&format!("val {var} = {}", kt_call(call))),
@@ -152,43 +119,24 @@ fn kt_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
             Stmt::Each { item, list, body, .. } => {
                 c.line(&format!("for ({item} in {list}) {{"));
                 c.indent();
-                kt_steps(api, c, body);
+                kt_steps(c, body);
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&kt_say(parts)),
+            Stmt::Say { parts } => kt_say(c, parts),
         }
     }
 }
 
-/// Kotlin: a failed call throws; `use` closes the handles.
-pub fn kotlin(api: &Api, case: &Case) -> String {
+/// Kotlin: a failed call throws; the program ends with it.
+pub fn kotlin(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ").wrapping(false);
-    c.line("import com.azul.*");
+    let mut c = Code::new("    ").hugging();
+    c.line("import com.azlin.sync.*");
     c.blank();
     c.line("fun main() {");
     c.indent();
-    c.line("try {");
-    c.indent();
-    let n = leading_handles(api, &case.steps);
-    for s in &case.steps[..n] {
-        if let Stmt::Let { var, call } = s {
-            c.line(&format!("{}.use {{ {var} ->", kt_call(call)));
-            c.indent();
-        }
-    }
-    kt_steps(api, &mut c, &case.steps[n..]);
-    for _ in 0..n {
-        c.dedent();
-        c.line("}");
-    }
-    c.dedent();
-    c.line("} catch (err: RuntimeException) {");
-    c.indent();
-    c.line("System.err.println(\"sync error: ${err.message}\")");
-    c.dedent();
-    c.line("}");
+    kt_steps(&mut c, &case.steps);
     c.dedent();
     c.line("}");
     c.finish()
@@ -197,18 +145,21 @@ pub fn kotlin(api: &Api, case: &Case) -> String {
 // ---------------------------------------------------------------------------------------------
 // Scala
 
-fn scala_say(parts: &[Part]) -> String {
-    let mut s = String::from("println(s\"");
-    for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&esc(t).replace('$', "$$")),
-            Part::Str { var, field } | Part::Int { var, field } => {
-                s.push_str(&format!("${{{var}.get{}}}", pascal(field)));
-            }
+fn scala_say(c: &mut Code, parts: &[Part]) {
+    let atoms = groups(
+        parts,
+        &|t| esc(t).replace('$', "$$"),
+        &|var, field, _| format!("${{{var}.get{}}}", pascal(field)),
+        "",
+    );
+    let quote = |t: &str| {
+        if t.contains("${") || t.contains("$$") {
+            format!("s\"{t}\"")
+        } else {
+            format!("\"{t}\"")
         }
-    }
-    s.push_str("\")");
-    s
+    };
+    c.text_call("println(", &atoms, "", &quote, " +", ")");
 }
 
 fn scala_arg(a: &Arg) -> String {
@@ -228,57 +179,36 @@ fn scala_call(call: &Call) -> String {
     format!("{recv}.{}({})", camel(&call.method), args.join(", "))
 }
 
-fn scala_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
+fn scala_steps(c: &mut Code, steps: &[Stmt]) {
     for s in steps {
         match s {
-            Stmt::Let { var, call } => {
-                if matches!(&call.ret, Ret::Class(k) if is_handle(api, k)) {
-                    c.line(&format!("val {var} = use({})", scala_call(call)));
-                } else {
-                    c.line(&format!("val {var} = {}", scala_call(call)));
-                }
-            }
+            Stmt::Let { var, call } => c.line(&format!("val {var} = {}", scala_call(call))),
             Stmt::Do { call } => c.line(&scala_call(call)),
             Stmt::Each { item, list, body, .. } => {
                 c.line(&format!("{list}.forEach {{ {item} =>"));
                 c.indent();
-                scala_steps(api, c, body);
+                scala_steps(c, body);
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&scala_say(parts)),
+            Stmt::Say { parts } => scala_say(c, parts),
         }
     }
 }
 
-/// Scala: the Java classes; a failed call throws; `Using.Manager` closes the handles.
-pub fn scala(api: &Api, case: &Case) -> String {
+/// Scala: the Java classes; a failed call throws; the program ends with it.
+pub fn scala(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("  ").wrapping(false);
-    c.line("import com.azul._");
-    c.line("import scala.util.Using");
+    let mut c = Code::new("  ").hugging();
+    c.line("import com.azlin.sync._");
     c.blank();
     c.line("object Example {");
     c.indent();
-    c.line("def main(args: Array[String]): Unit =");
+    c.line("def main(args: Array[String]): Unit = {");
     c.indent();
-    c.line("try {");
-    c.indent();
-    c.line("Using.Manager { use =>");
-    c.indent();
-    scala_steps(api, &mut c, &case.steps);
-    c.dedent();
-    c.line("}.get");
-    c.dedent();
-    c.line("} catch {");
-    c.indent();
-    c.line("case err: RuntimeException =>");
-    c.indent();
-    c.line("System.err.println(s\"sync error: ${err.getMessage}\")");
-    c.dedent();
+    scala_steps(&mut c, &case.steps);
     c.dedent();
     c.line("}");
-    c.dedent();
     c.dedent();
     c.line("}");
     c.finish()
@@ -304,18 +234,14 @@ fn cs_call(call: &Call) -> String {
     format!("{recv}.{}({})", pascal(&call.method), args.join(", "))
 }
 
-fn cs_say(parts: &[Part]) -> String {
-    let mut s = String::from("Console.WriteLine($\"");
-    for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&esc(t).replace('{', "{{").replace('}', "}}")),
-            Part::Str { var, field } | Part::Int { var, field } => {
-                s.push_str(&format!("{{{var}.{}}}", pascal(field)));
-            }
-        }
-    }
-    s.push_str("\");");
-    s
+fn cs_say(c: &mut Code, parts: &[Part]) {
+    let atoms = groups(
+        parts,
+        &|t| esc(t).replace('{', "{{").replace('}', "}}"),
+        &|var, field, _| format!("{{{var}.{}}}", pascal(field)),
+        "",
+    );
+    c.text_call("Console.WriteLine(", &atoms, "", &|t| format!("$\"{t}\""), " +", ");");
 }
 
 fn cs_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
@@ -338,30 +264,19 @@ fn cs_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&cs_say(parts)),
+            Stmt::Say { parts } => cs_say(c, parts),
         }
     }
 }
 
-/// C#: a failed call throws; `using var` closes the handles.
+/// C#: a failed call throws; the program ends with it. `using var` closes the handles.
 pub fn csharp(api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ").wrapping(false);
+    let mut c = Code::new("    ").hugging();
     c.line("using System;");
-    c.line("using Azul;");
+    c.line("using AzlinSync;");
     c.blank();
-    c.line("try");
-    c.line("{");
-    c.indent();
     cs_steps(api, &mut c, &case.steps);
-    c.dedent();
-    c.line("}");
-    c.line("catch (Exception err)");
-    c.line("{");
-    c.indent();
-    c.line("Console.Error.WriteLine($\"sync error: {err.Message}\");");
-    c.dedent();
-    c.line("}");
     c.finish()
 }
 
@@ -403,18 +318,14 @@ fn swift_call(call: &Call) -> String {
     format!("{try_}{recv}.{}({})", camel(&call.method), args.join(", "))
 }
 
-fn swift_say(parts: &[Part]) -> String {
-    let mut s = String::from("print(\"");
-    for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&esc(t)),
-            Part::Str { var, field } | Part::Int { var, field } => {
-                s.push_str(&format!("\\({var}.{})", camel(field)));
-            }
-        }
-    }
-    s.push_str("\")");
-    s
+fn swift_say(c: &mut Code, parts: &[Part]) {
+    let atoms = groups(
+        parts,
+        &esc,
+        &|var, field, _| format!("\\({var}.{})", camel(field)),
+        "",
+    );
+    c.text_call("print(", &atoms, "", &|t| format!("\"{t}\""), " +", ")");
 }
 
 fn swift_steps(c: &mut Code, steps: &[Stmt]) {
@@ -429,25 +340,18 @@ fn swift_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&swift_say(parts)),
+            Stmt::Say { parts } => swift_say(c, parts),
         }
     }
 }
 
-/// Swift: a failed call throws, so every call that can fail is written with `try`.
+/// Swift: a failed call throws, so every call that can fail is written with `try`. The program
+/// ends with the error.
 pub fn swift(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
     let mut c = Code::new("    ").wrapping(false);
-    c.line("import Azul");
+    c.line("import AzlinSync");
     c.blank();
-    c.line("do {");
-    c.indent();
     swift_steps(&mut c, &case.steps);
-    c.dedent();
-    c.line("} catch {");
-    c.indent();
-    c.line("print(\"sync error: \\(error)\")");
-    c.dedent();
-    c.line("}");
     c.finish()
 }

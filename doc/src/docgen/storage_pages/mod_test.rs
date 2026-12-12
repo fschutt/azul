@@ -392,9 +392,13 @@ fn the_rust_example_is_the_printed_program_and_has_the_calls_of_the_use_case_in_
     let rust = example.programs.iter().find(|(lang, _)| lang.as_str() == "rust").map(|(_, p)| p.as_str()).unwrap();
     assert!(rust.contains("fn main() -> Result<(), SyncError>"));
     assert!(!rust.contains("cargo run"), "no instructions in the program");
+    // A call may stand on several lines, one argument on each: the calls are compared without blanks
+    // and without the comma that ends a broken argument list.
+    let squash = |text: &str| text.split_whitespace().collect::<String>().replace(",)", ")");
+    let flat = squash(rust);
     let mut from = 0;
     for call in [
-        "SyncClient::connect(\"storage.azlin.io\", \"demo-0000-0000\")",
+        "SyncClient::connect(\"storage.azlin.io\",\"demo-0000-0000\")",
         "client.open_space(\"notes\")",
         "space.add_sync_folder(",
         "folder.status()",
@@ -402,11 +406,92 @@ fn the_rust_example_is_the_printed_program_and_has_the_calls_of_the_use_case_in_
         "space.add_sync_folder(",
         "phone.sync_now()",
     ] {
-        let found = rust[from..].find(call).unwrap_or_else(|| panic!("`{call}` is missing or out of order"));
+        let found = flat[from..].find(call).unwrap_or_else(|| panic!("`{call}` is missing or out of order"));
         from += found + call.len();
     }
     assert_eq!(rust.matches("storage.azlin.io").count(), 1, "the service is set once");
     assert_eq!(rust.matches("demo-0000-0000").count(), 1, "the login is set once");
+}
+
+/// The longest line of the code of every language on the page, in columns, from the data the
+/// script of the page reads: (language, width, use case of the line).
+fn longest_lines_of_the_page(html: &str) -> Vec<(String, usize, String)> {
+    let at = html.find("var examples = ").expect("the data of the examples") + "var examples = ".len();
+    let value: serde_json::Value = serde_json::Deserializer::from_str(&html[at..])
+        .into_iter()
+        .next()
+        .expect("json")
+        .expect("the data of the examples is json");
+    let mut longest: std::collections::BTreeMap<String, (usize, String)> = std::collections::BTreeMap::new();
+    for (id, langs) in value.as_object().expect("an object") {
+        for (key, text) in langs.as_object().expect("an object") {
+            let lang = key.strip_prefix("code_").expect("a program of a language").to_string();
+            let widest = text
+                .as_str()
+                .expect("a program")
+                .lines()
+                .map(|l| l.replace('\t', "    ").chars().count())
+                .max()
+                .unwrap_or(0);
+            let entry = longest.entry(lang).or_insert((0, id.clone()));
+            if widest > entry.0 {
+                *entry = (widest, id.clone());
+            }
+        }
+    }
+    longest.into_iter().map(|(lang, (w, id))| (lang, w, id)).collect()
+}
+
+#[test]
+fn no_line_of_the_code_on_the_sdk_page_is_wider_than_the_box() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let map = SiteMap::embedded();
+    let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
+    let longest = longest_lines_of_the_page(&html);
+    assert_eq!(longest.len(), sync_sdk::lang::LANGS.len(), "every language has programs on the page");
+    for (lang, width, id) in &longest {
+        println!("longest line {lang:8} {width:3} columns ({id})");
+    }
+    let limit = sync_sdk::lang::text::WIDTH;
+    let wide: Vec<String> = longest
+        .iter()
+        .filter(|(_, w, _)| *w > limit)
+        .map(|(l, w, id)| format!("{l}: {w} columns in {id}"))
+        .collect();
+    assert!(wide.is_empty(), "lines wider than {limit} columns:\n{}", wide.join("\n"));
+}
+
+#[test]
+fn no_program_on_the_sdk_page_has_a_try_block_or_names_the_ui_library() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let map = SiteMap::embedded();
+    let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
+    let at = html.find("var examples = ").unwrap() + "var examples = ".len();
+    let value: serde_json::Value =
+        serde_json::Deserializer::from_str(&html[at..]).into_iter().next().unwrap().unwrap();
+    let mut bad = Vec::new();
+    for (id, langs) in value.as_object().unwrap() {
+        for (key, text) in langs.as_object().unwrap() {
+            let text = text.as_str().unwrap();
+            for word in ["try:", "except ", "} catch", "rescue", "pcall("] {
+                let starts_a_name = |at: usize| {
+                    text[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_')
+                };
+                if text.match_indices(word).any(|(at, _)| !starts_a_name(at)) {
+                    bad.push(format!("{id}/{key}: `{word}`"));
+                }
+            }
+            let without_helpers = text
+                .replace("azul_string_from", "")
+                .replace("azul_string_to", "")
+                .replace("azul_try_get_ok", "")
+                .replace("azul_try_get_err", "");
+            if without_helpers.to_lowercase().contains("azul") {
+                bad.push(format!("{id}/{key}: names `azul`, the full UI library"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} programs\n{}", bad.len(), bad.join("\n"));
 }
 
 #[test]
@@ -462,4 +547,18 @@ fn the_title_in_the_band_of_the_sdk_page_is_its_headline_and_the_page_title_keep
     assert!(plain.contains("<h1 id=\"hero-heading\">Sync SDK</h1>"), "no headline given: the name");
     let docs = &pages.iter().find(|(p, _)| p == "sdk/docs").unwrap().1;
     assert!(!docs.contains("Cheap storage, in this economy?"), "the docs page keeps its own title");
+}
+
+#[test]
+fn the_examples_import_the_library_the_subset_tool_names_and_not_the_ui_library() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../api.json");
+    let text = std::fs::read_to_string(path).expect("api.json");
+    let api: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let library = api
+        .as_object()
+        .and_then(|versions| versions.values().find_map(|v| v.pointer("/subsets/sync/library")))
+        .and_then(|v| v.as_str())
+        .expect("api.json names the library of the sync subset");
+    assert_eq!(library, sync_sdk::lang::LIBRARY, "the examples import the library the subset tool builds");
+    assert_ne!(library, "azul", "azul is the whole UI library");
 }

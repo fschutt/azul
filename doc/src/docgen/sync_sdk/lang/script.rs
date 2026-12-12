@@ -1,9 +1,10 @@
 //! The scripting languages: Python, Ruby, Lua and JavaScript.
 //!
-//! In all four a failed call raises or throws. The example wraps the steps in the language's own
-//! handler and prints the error.
+//! In all four a failed call raises or throws. The example shows the steps that work and leaves
+//! the error to the language: an error ends the script with its message.
 
-use super::text::{camel, dq, esc, sq, Code};
+use super::text::{camel, dq, esc, groups, sq, Code};
+use super::{used_names, LIBRARY, LIBRARY_PASCAL};
 use crate::docgen::sync_sdk::model::*;
 
 /// The text of an argument as a literal in a language with `"` strings and `Enum.Variant` values.
@@ -35,18 +36,21 @@ fn py_call(call: &Call) -> String {
     format!("{recv}.{}({})", call.method, args.join(", "))
 }
 
-fn py_say(parts: &[Part]) -> String {
-    let mut s = String::from("print(f\"");
-    for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&esc(t).replace('{', "{{").replace('}', "}}")),
-            Part::Str { var, field } | Part::Int { var, field } => {
-                s.push_str(&format!("{{{var}.{field}}}"));
-            }
+fn py_say(c: &mut Code, parts: &[Part]) {
+    let atoms = groups(
+        parts,
+        &|t| esc(t).replace('{', "{{").replace('}', "}}"),
+        &|var, field, _| format!("{{{var}.{field}}}"),
+        "",
+    );
+    let quote = |t: &str| {
+        if t.contains('{') {
+            format!("f\"{t}\"")
+        } else {
+            format!("\"{t}\"")
         }
-    }
-    s.push_str("\")");
-    s
+    };
+    c.text_call("print(", &atoms, "", &quote, "", ")");
 }
 
 fn py_steps(c: &mut Code, steps: &[Stmt]) {
@@ -60,23 +64,29 @@ fn py_steps(c: &mut Code, steps: &[Stmt]) {
                 py_steps(c, body);
                 c.dedent();
             }
-            Stmt::Say { parts } => c.line(&py_say(parts)),
+            Stmt::Say { parts } => py_say(c, parts),
         }
     }
 }
 
-/// Python: a failed call raises `SyncErrorException`, named after its error type.
+/// Python: a failed call raises `SyncErrorException`; the script ends with it.
 pub fn python(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ").wrapping(true);
-    c.line("from azul import *");
+    let names = used_names(&case.steps);
+    let one = format!("from {LIBRARY} import {}", names.join(", "));
+    if c.fits(&one) {
+        c.line(&one);
+    } else {
+        c.line(&format!("from {LIBRARY} import ("));
+        c.indent();
+        for n in &names {
+            c.line(&format!("{n},"));
+        }
+        c.dedent();
+        c.line(")");
+    }
     c.blank();
-    c.line("try:");
-    c.indent();
     py_steps(&mut c, &case.steps);
-    c.dedent();
-    c.line("except SyncErrorException as err:");
-    c.indent();
-    c.line("print(\"sync error:\", err)");
     c.finish()
 }
 
@@ -87,31 +97,31 @@ fn rb_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => sq(s),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("Azul::{ty}::{variant}"),
+        Arg::Enum { ty, variant } => format!("{ty}::{variant}"),
     }
 }
 
 fn rb_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(rb_arg).collect();
     let recv = match &call.recv {
-        Recv::Static(t) => format!("Azul::{t}"),
+        Recv::Static(t) => t.clone(),
         Recv::Var(v) => v.clone(),
     };
-    format!("{recv}.{}({})", call.method, args.join(", "))
+    if args.is_empty() {
+        format!("{recv}.{}", call.method)
+    } else {
+        format!("{recv}.{}({})", call.method, args.join(", "))
+    }
 }
 
-fn rb_say(parts: &[Part]) -> String {
-    let mut s = String::from("puts \"");
-    for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&esc(t).replace('#', "\\#")),
-            Part::Str { var, field } | Part::Int { var, field } => {
-                s.push_str(&format!("#{{{var}.{field}}}"));
-            }
-        }
-    }
-    s.push('"');
-    s
+fn rb_say(c: &mut Code, parts: &[Part]) {
+    let atoms = groups(
+        parts,
+        &|t| esc(t).replace('#', "\\#"),
+        &|var, field, _| format!("#{{{var}.{field}}}"),
+        "",
+    );
+    c.text_call("puts ", &atoms, "", &|t| format!("\"{t}\""), " +", "");
 }
 
 fn rb_steps(c: &mut Code, steps: &[Stmt]) {
@@ -126,25 +136,18 @@ fn rb_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("end");
             }
-            Stmt::Say { parts } => c.line(&rb_say(parts)),
+            Stmt::Say { parts } => rb_say(c, parts),
         }
     }
 }
 
-/// Ruby: a failed call raises.
+/// Ruby: a failed call raises; the script ends with the error.
 pub fn ruby(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("  ").wrapping(false);
-    c.line("require 'azul'");
+    c.line(&format!("require '{LIBRARY}'"));
+    c.line(&format!("include {LIBRARY_PASCAL}"));
     c.blank();
-    c.line("begin");
-    c.indent();
     rb_steps(&mut c, &case.steps);
-    c.dedent();
-    c.line("rescue StandardError => err");
-    c.indent();
-    c.line("warn \"sync error: #{err.message}\"");
-    c.dedent();
-    c.line("end");
     c.finish()
 }
 
@@ -155,24 +158,28 @@ fn lua_call(call: &Call) -> String {
     let args: Vec<String> = call
         .args
         .iter()
-        .map(|a| arg_dotted(a, sq, "azul."))
+        .map(|a| arg_dotted(a, sq, "sync."))
         .collect();
     match &call.recv {
-        Recv::Static(t) => format!("azul.{t}.{}({})", call.method, args.join(", ")),
+        Recv::Static(t) => format!("sync.{t}.{}({})", call.method, args.join(", ")),
         Recv::Var(v) => format!("{v}:{}({})", call.method, args.join(", ")),
     }
 }
 
 fn lua_say(c: &mut Code, parts: &[Part]) {
-    let items: Vec<String> = parts
-        .iter()
-        .map(|p| match p {
-            Part::Lit(t) => sq(t),
-            Part::Str { var, field } => format!("{var}:get_{field}()"),
-            Part::Int { var, field } => format!("tonumber({var}:get_{field}())"),
-        })
-        .collect();
-    c.chain("print(", &items, " .. ", false, ")");
+    let atoms = groups(
+        parts,
+        &sq,
+        &|var, field, text| {
+            if text {
+                format!("{var}:get_{field}()")
+            } else {
+                format!("tonumber({var}:get_{field}())")
+            }
+        },
+        " .. ",
+    );
+    c.text_call("print(", &atoms, " .. ", &|t| t.to_string(), " ..", ")");
 }
 
 fn lua_steps(c: &mut Code, steps: &[Stmt]) {
@@ -192,21 +199,12 @@ fn lua_steps(c: &mut Code, steps: &[Stmt]) {
     }
 }
 
-/// Lua: a failed call raises an error, which `pcall` catches.
+/// Lua: a failed call raises an error; the script ends with it.
 pub fn lua(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ").wrapping(false);
-    c.line("local azul = require('azul')");
+    let mut c = Code::new("  ").wrapping(false);
+    c.line(&format!("local sync = require('{LIBRARY}')"));
     c.blank();
-    c.line("local ok, err = pcall(function()");
-    c.indent();
     lua_steps(&mut c, &case.steps);
-    c.dedent();
-    c.line("end)");
-    c.line("if not ok then");
-    c.indent();
-    c.line("io.stderr:write('sync error: ' .. tostring(err) .. '\\n')");
-    c.dedent();
-    c.line("end");
     c.finish()
 }
 
@@ -217,26 +215,22 @@ fn js_call(call: &Call) -> String {
     let args: Vec<String> = call
         .args
         .iter()
-        .map(|a| arg_dotted(a, sq, "azul."))
+        .map(|a| arg_dotted(a, sq, ""))
         .collect();
     match &call.recv {
-        Recv::Static(t) => format!("azul.{t}.{}({})", camel(&call.method), args.join(", ")),
+        Recv::Static(t) => format!("{t}.{}({})", camel(&call.method), args.join(", ")),
         Recv::Var(v) => format!("{v}.{}({})", camel(&call.method), args.join(", ")),
     }
 }
 
-fn js_say(parts: &[Part]) -> String {
-    let mut s = String::from("console.log(`");
-    for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&esc(t).replace('`', "\\`").replace("${", "\\${")),
-            Part::Str { var, field } | Part::Int { var, field } => {
-                s.push_str(&format!("${{{var}.{}}}", camel(field)));
-            }
-        }
-    }
-    s.push_str("`);");
-    s
+fn js_say(c: &mut Code, parts: &[Part]) {
+    let atoms = groups(
+        parts,
+        &|t| esc(t).replace('`', "\\`").replace("${", "\\${"),
+        &|var, field, _| format!("${{{var}.{}}}", camel(field)),
+        "",
+    );
+    c.text_call("console.log(", &atoms, "", &|t| format!("`{t}`"), " +", ");");
 }
 
 fn js_steps(c: &mut Code, steps: &[Stmt]) {
@@ -251,27 +245,29 @@ fn js_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&js_say(parts)),
+            Stmt::Say { parts } => js_say(c, parts),
         }
     }
 }
 
-/// JavaScript: a failed call throws.
+/// JavaScript: a failed call throws; the script ends with the error.
 pub fn node(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ").wrapping(true);
-    c.line("'use strict';");
+    let mut c = Code::new("  ").vertical();
+    let names = used_names(&case.steps);
+    let one = format!("const {{ {} }} = require('{LIBRARY}');", names.join(", "));
+    if c.fits(&one) {
+        c.line(&one);
+    } else {
+        c.line("const {");
+        c.indent();
+        for n in &names {
+            c.line(&format!("{n},"));
+        }
+        c.dedent();
+        c.line(&format!("}} = require('{LIBRARY}');"));
+    }
     c.blank();
-    c.line("const azul = require('azul');");
-    c.blank();
-    c.line("try {");
-    c.indent();
     js_steps(&mut c, &case.steps);
-    c.dedent();
-    c.line("} catch (err) {");
-    c.indent();
-    c.line("console.error('sync error:', err.message);");
-    c.dedent();
-    c.line("}");
     c.finish()
 }

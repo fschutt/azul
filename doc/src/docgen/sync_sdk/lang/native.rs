@@ -6,7 +6,8 @@
 //! Haskell, an exception in D and Crystal. The printers keep to the idiom of the language and show
 //! how the handle or the result is released where the language needs it.
 
-use super::text::{camel, dq, esc, pascal, snake, Code};
+use super::text::{camel, dq, esc, groups, pascal, snake, split_call, Code};
+use super::{LIBRARY, LIBRARY_PASCAL};
 use crate::docgen::sync_sdk::model::*;
 use std::collections::BTreeSet;
 
@@ -85,31 +86,37 @@ fn c_access(st: &CState, var: &str, field: &str) -> String {
 }
 
 fn c_say(st: &CState, c: &mut Code, parts: &[Part]) {
-    let mut fmt = String::new();
+    // The pieces of the format string: the text up to a `%`, then the `PRIu64` that follows it.
+    let mut pieces: Vec<String> = Vec::new();
+    let mut text = String::new();
     let mut args: Vec<String> = Vec::new();
-    let flush = |c: &mut Code, fmt: &mut String, args: &mut Vec<String>| {
-        if !fmt.is_empty() {
-            let mut all = vec![format!("\"{}\"", fmt)];
-            all.append(args);
-            c.call("printf", &all, ";");
-            fmt.clear();
+    let flush = |c: &mut Code, pieces: &mut Vec<String>, text: &mut String, args: &mut Vec<String>| {
+        if !text.is_empty() || !pieces.is_empty() {
+            if !text.is_empty() {
+                pieces.push(format!("\"{text}\""));
+            }
+            c.format_call("printf(", pieces, args, ");", true, false);
+            pieces.clear();
+            text.clear();
+            args.clear();
         }
     };
     for p in parts {
         match p {
-            Part::Lit(t) => fmt.push_str(&esc(&t.replace('%', "%%"))),
+            Part::Lit(t) => text.push_str(&esc(&t.replace('%', "%%"))),
             Part::Str { var, field } => {
-                flush(c, &mut fmt, &mut args);
-                c.line(&format!("put_string(stdout, &{});", c_access(st, var, field)));
+                flush(c, &mut pieces, &mut text, &mut args);
+                c.line(&format!("put_string(&{});", c_access(st, var, field)));
             }
             Part::Int { var, field } => {
-                fmt.push_str("%\" PRIu64 \"");
+                pieces.push(format!("\"{text}%\" PRIu64"));
+                text.clear();
                 args.push(c_access(st, var, field));
             }
         }
     }
-    fmt.push_str("\\n");
-    flush(c, &mut fmt, &mut args);
+    text.push_str("\\n");
+    flush(c, &mut pieces, &mut text, &mut args);
 }
 
 fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(String, String)>) {
@@ -118,18 +125,15 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
             Stmt::Let { var, call } if call.fallible => {
                 let ok = ret_class(&call.ret);
                 let res = format!("AzResult{ok}SyncError");
-                c.line(&format!("{res} {var}_r = {};", c_call(st, call)));
+                c.assign(&format!("{res} {var}_r ="), &format!("{};", c_call(st, call)));
                 c.line(&format!("const Az{ok}* {var};"));
-                c.line(&format!("TRY({res}, {var}_r, {var});"));
+                c.line(&format!("AZ_LET_OK({res}, &{var}_r, {var}, return 1);"));
                 st.ptrs.insert(var.clone());
                 results.push((res, format!("{var}_r")));
             }
             Stmt::Let { var, call } => {
-                c.line(&format!(
-                    "Az{} {var} = {};",
-                    ret_class(&call.ret),
-                    c_call(st, call)
-                ));
+                let ty = ret_class(&call.ret);
+                c.assign(&format!("Az{ty} {var} ="), &format!("{};", c_call(st, call)));
                 // A list the call returns on its own is freed at the end like a result.
                 if let Ret::List(elem) = &call.ret {
                     results.push((format!("Az{elem}Vec"), var.clone()));
@@ -140,17 +144,21 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
                 st.counter += 1;
                 let r = format!("r{}", st.counter);
                 let res = "AzResultVoidSyncError";
-                c.line(&format!("{res} {r} = {};", c_call(st, call)));
-                c.line(&format!(
-                    "if ({r}.Err.tag == {res}_Tag_Err) return fail(&{r}.Err.payload.message);"
-                ));
+                c.assign(&format!("{res} {r} ="), &format!("{};", c_call(st, call)));
+                c.line(&format!("if ({r}.Err.tag == {res}_Tag_Err)"));
+                c.indent();
+                c.line("return 1;");
+                c.dedent();
                 c.line(&format!("{res}_delete(&{r});"));
             }
             Stmt::Each { item, list, elem, body } => {
                 let arrow = if st.ptrs.contains(list) { "->" } else { "." };
                 c.line(&format!("for (size_t i = 0; i < {list}{arrow}len; i++) {{"));
                 c.indent();
-                c.line(&format!("const Az{elem}* {item} = &{list}{arrow}ptr[i];"));
+                c.assign(
+                    &format!("const Az{elem}* {item} ="),
+                    &format!("&{list}{arrow}ptr[i];"),
+                );
                 st.ptrs.insert(item.clone());
                 c_steps(st, c, body, results);
                 c.dedent();
@@ -163,30 +171,21 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
 
 /// C: a result is a tagged union; `AZ_LET_OK` binds its payload or returns.
 pub fn c(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ").wrapping(false);
-    c.line("#include \"azul.h\"");
+    let mut c = Code::new("    ").aligning();
+    c.line(&format!("#include \"{LIBRARY}.h\""));
     c.line("#include <inttypes.h>");
     c.line("#include <stdio.h>");
     c.blank();
-    c.line("static void put_string(FILE* out, const AzString* s) {");
-    c.indent();
-    c.line("AzU8Vec text = AzString_toCStr(s);");
-    c.line("fputs((const char*)text.ptr, out);");
-    c.line("AzU8Vec_delete(&text);");
-    c.dedent();
-    c.line("}");
-    c.blank();
-    c.line("static int fail(const AzString* message) {");
-    c.indent();
-    c.line("fputs(\"sync error: \", stderr);");
-    c.line("put_string(stderr, message);");
-    c.line("fputc('\\n', stderr);");
-    c.line("return 1;");
-    c.dedent();
-    c.line("}");
-    c.blank();
-    c.line("#define TRY(Result, res, var) AZ_LET_OK(Result, &res, var, return fail(&res.Err.payload.message))");
-    c.blank();
+    if has_str_part(&case.steps) {
+        c.line("static void put_string(const AzString* s) {");
+        c.indent();
+        c.line("AzU8Vec text = AzString_toCStr(s);");
+        c.line("fputs((const char*)text.ptr, stdout);");
+        c.line("AzU8Vec_delete(&text);");
+        c.dedent();
+        c.line("}");
+        c.blank();
+    }
     c.line("int main(void) {");
     c.indent();
     let mut st = CState {
@@ -290,17 +289,16 @@ fn cpp_steps(std: Std, c: &mut Code, steps: &[Stmt], raw: &mut BTreeSet<String>)
             Stmt::Let { var, call } => {
                 let text = cpp_call(std, call);
                 if std == Std::Cpp03 {
-                    c.line(&format!("{} {var} = {text};", ret_class(&call.ret)));
+                    c.assign(&format!("{} {var} =", ret_class(&call.ret)), &format!("{text};"));
                 } else {
-                    c.line(&format!("auto {var} = {text};"));
+                    c.assign(&format!("auto {var} ="), &format!("{text};"));
                 }
             }
             Stmt::Do { call } => c.line(&format!("{};", cpp_call(std, call))),
             Stmt::Each { item, list, elem, body } => {
                 if std == Std::Cpp03 {
-                    c.line(&format!(
-                        "for (const Az{elem}* it = {list}.begin(); it != {list}.end(); ++it) {{"
-                    ));
+                    c.line(&format!("for (const Az{elem}* it = {list}.begin();"));
+                    c.line(&format!("     it != {list}.end(); ++it) {{"));
                     c.indent();
                     c.line(&format!("const Az{elem}& {item} = *it;"));
                 } else {
@@ -318,11 +316,11 @@ fn cpp_steps(std: Std, c: &mut Code, steps: &[Stmt], raw: &mut BTreeSet<String>)
 }
 
 fn cpp_program(std: Std, case: &Case) -> String {
-    let mut c = Code::new("    ").wrapping(false);
-    c.line(&format!("#include \"azul{}.hpp\"", std.number()));
+    let mut c = Code::new("    ").hugging();
+    c.line(&format!("#include \"{LIBRARY}{}.hpp\"", std.number()));
     c.line("#include <iostream>");
     c.blank();
-    c.line("using namespace azul;");
+    c.line(&format!("using namespace {LIBRARY};"));
     c.blank();
     c.line("int main() {");
     c.indent();
@@ -374,21 +372,70 @@ fn rs_arg(a: &Arg) -> String {
     }
 }
 
-fn rs_call(call: &Call) -> String {
+/// One call with its text before it (`let x =`, or nothing) in the style of rustfmt: on one line
+/// when it fits, else the arguments one to a line, and a `.into_result()?` on a line of its own.
+fn rs_call(c: &mut Code, lhs: &str, call: &Call) {
     let args: Vec<String> = call.args.iter().map(rs_arg).collect();
     let name = &call.method;
-    let text = match &call.recv {
-        Recv::Static(t) => format!("{t}::{name}({})", args.join(", ")),
-        Recv::Var(v) => format!("{v}.{name}({})", args.join(", ")),
+    let suffix = if call.fallible { ".into_result()?" } else { "" };
+    let lead = if lhs.is_empty() { String::new() } else { format!("{lhs} ") };
+    let (recv, path) = match &call.recv {
+        Recv::Static(t) => (None, format!("{t}::{name}")),
+        Recv::Var(v) => (Some(v.as_str()), format!(".{name}")),
     };
-    if call.fallible {
-        format!("{text}.into_result()?")
-    } else {
-        text
+    let flat = |path: &str| format!("{path}({})", args.join(", "));
+    let one = match recv {
+        Some(v) => format!("{lead}{v}{}{suffix};", flat(&path)),
+        None => format!("{lead}{}{suffix};", flat(&path)),
+    };
+    if c.fits(&one) {
+        c.line(&one);
+        return;
+    }
+    let vertical = |c: &mut Code| {
+        for a in &args {
+            c.line(&format!("{a},"));
+        }
+    };
+    match recv {
+        Some(v) if suffix.is_empty() => {
+            c.line(&format!("{lead}{v}{path}("));
+            c.indent();
+            vertical(c);
+            c.dedent();
+            c.line(");");
+        }
+        Some(v) => {
+            c.line(&format!("{lead}{v}"));
+            c.indent();
+            if c.fits(&flat(&path)) {
+                c.line(&flat(&path));
+            } else {
+                c.line(&format!("{path}("));
+                c.indent();
+                vertical(c);
+                c.dedent();
+                c.line(")");
+            }
+            c.line(&format!("{suffix};"));
+            c.dedent();
+        }
+        None => {
+            c.line(&format!("{lead}{path}("));
+            c.indent();
+            vertical(c);
+            c.dedent();
+            if suffix.is_empty() {
+                c.line(");");
+            } else {
+                c.line(")");
+                c.line(&format!("{suffix};"));
+            }
+        }
     }
 }
 
-fn rs_say(parts: &[Part]) -> String {
+fn rs_say(c: &mut Code, parts: &[Part]) {
     let mut fmt = String::new();
     let mut args = Vec::new();
     for p in parts {
@@ -404,14 +451,14 @@ fn rs_say(parts: &[Part]) -> String {
             }
         }
     }
-    format!("println!(\"{fmt}\", {});", args.join(", "))
+    c.format_call("println!(", &[format!("\"{fmt}\"")], &args, ");", false, false);
 }
 
 fn rs_steps(c: &mut Code, steps: &[Stmt]) {
     for s in steps {
         match s {
-            Stmt::Let { var, call } => c.line(&format!("let {var} = {};", rs_call(call))),
-            Stmt::Do { call } => c.line(&format!("{};", rs_call(call))),
+            Stmt::Let { var, call } => rs_call(c, &format!("let {var} ="), call),
+            Stmt::Do { call } => rs_call(c, "", call),
             Stmt::Each { item, list, body, .. } => {
                 c.line(&format!("for {item} in {list}.iter() {{"));
                 c.indent();
@@ -419,15 +466,15 @@ fn rs_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&rs_say(parts)),
+            Stmt::Say { parts } => rs_say(c, parts),
         }
     }
 }
 
 /// Rust: a result converts with `into_result()`, and `?` hands the error to `main`.
 pub fn rust(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ").wrapping(true);
-    c.line("use azul::prelude::*;");
+    let mut c = Code::new("    ").vertical();
+    c.line(&format!("use {LIBRARY}::prelude::*;"));
     c.blank();
     c.line("fn main() -> Result<(), SyncError> {");
     c.indent();
@@ -449,16 +496,16 @@ fn ml_arg(a: &Arg, param: Option<&Param>) -> String {
             format!("(Unsigned.UInt64.of_int {n})")
         }
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("Azul.{ty}.{variant}"),
+        Arg::Enum { ty, variant } => format!("{ty}.{variant}"),
     }
 }
 
 fn ml_call(call: &Call) -> String {
     let mut parts = Vec::new();
     match &call.recv {
-        Recv::Static(t) => parts.push(format!("Azul.{t}.{}", call.method)),
+        Recv::Static(t) => parts.push(format!("{t}.{}", call.method)),
         Recv::Var(v) => {
-            parts.push(format!("Azul.{}.{}", call.class, call.method));
+            parts.push(format!("{}.{}", call.class, call.method));
             parts.push(v.clone());
         }
     }
@@ -489,14 +536,15 @@ fn ml_getters(case_steps: &[Stmt]) -> Vec<(String, String)> {
     out
 }
 
-/// How OCaml reads a whole number field: the binding hands out a `Unsigned` value for an
-/// unsigned field and an `int64` for `i64`.
-fn ml_number(api: &Api, class: &str, field: &str, getter: &str) -> String {
-    match api.field(class, field).map(|f| &f.ty) {
-        Some(Ty::Other(t)) if t == "i64" => format!("(Int64.to_int ({getter}))"),
-        Some(Ty::Other(t)) if t == "u32" => format!("(Unsigned.UInt32.to_int ({getter}))"),
-        _ => format!("(Unsigned.UInt64.to_int ({getter}))"),
-    }
+/// How OCaml reads a whole number field, as the conversion and the getter it applies to: the
+/// binding hands out a `Unsigned` value for an unsigned field and an `int64` for `i64`.
+fn ml_number(api: &Api, class: &str, field: &str, getter: &str) -> (String, String) {
+    let conv = match api.field(class, field).map(|f| &f.ty) {
+        Some(Ty::Other(t)) if t == "i64" => "Int64.to_int",
+        Some(Ty::Other(t)) if t == "u32" => "Unsigned.UInt32.to_int",
+        _ => "Unsigned.UInt64.to_int",
+    };
+    (conv.to_string(), getter.to_string())
 }
 
 fn ml_say_typed(api: &Api, c: &mut Code, parts: &[Part], types: &[(String, String)]) {
@@ -508,32 +556,43 @@ fn ml_say_typed(api: &Api, c: &mut Code, parts: &[Part], types: &[(String, Strin
             .unwrap_or_default()
     };
     let mut fmt = String::new();
-    let mut args = Vec::new();
+    // Each argument as the lines it takes: a number conversion that is too wide breaks after its
+    // function.
+    let mut args: Vec<Vec<String>> = Vec::new();
     for p in parts {
         match p {
             Part::Lit(t) => fmt.push_str(&esc(t).replace('%', "%%")),
             Part::Str { var, field } => {
                 fmt.push_str("%s");
-                args.push(format!("(Azul.{}.get_{field} {var})", class_of(var)));
+                args.push(vec![format!("({}.get_{field} {var})", class_of(var))]);
             }
             Part::Int { var, field } => {
                 fmt.push_str("%d");
                 let class = class_of(var);
-                let getter = format!("Azul.{class}.get_{field} {var}");
-                args.push(ml_number(api, &class, field, &getter));
+                let getter = format!("{class}.get_{field} {var}");
+                let (conv, getter) = ml_number(api, &class, field, &getter);
+                let one = format!("({conv} ({getter}))");
+                if c.fits_with(2, &one) {
+                    args.push(vec![one]);
+                } else {
+                    args.push(vec![format!("({conv}"), format!("  ({getter}))")]);
+                }
             }
         }
     }
-    let line = format!("Printf.printf \"{fmt}\\n\" {};", args.join(" "));
+    let flat: Vec<String> = args.iter().map(|a| a.join(" ")).collect();
+    let line = format!("Printf.printf \"{fmt}\\n\" {};", flat.join(" "));
     if c.fits(&line) {
         c.line(&line);
         return;
     }
     c.line(&format!("Printf.printf \"{fmt}\\n\""));
     c.indent();
-    for (i, a) in args.iter().enumerate() {
-        let end = if i + 1 == args.len() { ";" } else { "" };
-        c.line(&format!("{a}{end}"));
+    for (i, lines) in args.iter().enumerate() {
+        for (j, l) in lines.iter().enumerate() {
+            let end = if i + 1 == args.len() && j + 1 == lines.len() { ";" } else { "" };
+            c.line(&format!("{l}{end}"));
+        }
     }
     c.dedent();
 }
@@ -561,36 +620,53 @@ fn ml_words(expr: &str) -> Vec<String> {
     words
 }
 
+/// The words of an application filled into lines of the width of the page. The lines after the
+/// first one stand one level deeper.
+fn fill_words(c: &Code, words: &[String], first_extra: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for w in words {
+        let joined = if cur.is_empty() { w.clone() } else { format!("{cur} {w}") };
+        let extra = if lines.is_empty() { first_extra } else { first_extra + 2 };
+        if cur.is_empty() || c.fits_with(extra, &joined) {
+            cur = joined;
+        } else {
+            lines.push(std::mem::replace(&mut cur, w.clone()));
+        }
+    }
+    lines.push(cur);
+    lines
+}
+
 /// `head = expr in`. A line that is too wide becomes `head =`, the application below it with its
-/// arguments filled line by line, and `in` on a line of its own.
-fn ml_bind(c: &mut Code, head: &str, expr: &str) {
-    let one = format!("{head} = {expr} in");
+/// arguments filled line by line, and `in` on a line of its own. A call that can fail is piped
+/// into `Result.get_ok`, which ends the program with the error.
+fn ml_bind(c: &mut Code, head: &str, expr: &str, fallible: bool) {
+    let pipe = if fallible { " |> Result.get_ok" } else { "" };
+    let one = format!("{head} = {expr}{pipe} in");
     if c.fits(&one) {
         c.line(&one);
         return;
     }
     c.line(&format!("{head} ="));
     c.indent();
-    let mut lines: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for w in ml_words(expr) {
-        let pad = if lines.is_empty() { "" } else { "  " };
-        let joined = if cur.is_empty() { w.clone() } else { format!("{cur} {w}") };
-        if cur.is_empty() || c.fits(&format!("{pad}{joined}")) {
-            cur = joined;
-        } else {
-            lines.push(std::mem::replace(&mut cur, w));
+    let below = format!("{expr}{pipe}");
+    if c.fits(&below) {
+        c.line(&below);
+    } else {
+        let lines = fill_words(c, &ml_words(expr), 0);
+        for (i, l) in lines.iter().enumerate() {
+            if i == 1 {
+                c.indent();
+            }
+            c.line(l);
         }
-    }
-    lines.push(cur);
-    for (i, l) in lines.iter().enumerate() {
-        if i == 1 {
-            c.indent();
+        if lines.len() > 1 {
+            c.dedent();
         }
-        c.line(l);
-    }
-    if lines.len() > 1 {
-        c.dedent();
+        if fallible {
+            c.line("|> Result.get_ok");
+        }
     }
     c.dedent();
     c.line("in");
@@ -599,26 +675,17 @@ fn ml_bind(c: &mut Code, head: &str, expr: &str) {
 fn ml_steps(api: &Api, c: &mut Code, steps: &[Stmt], types: &[(String, String)]) {
     for s in steps {
         match s {
-            Stmt::Let { var, call } if call.fallible => {
-                ml_bind(c, &format!("let* {var}"), &ml_call(call));
+            Stmt::Let { var, call } => {
+                ml_bind(c, &format!("let {var}"), &ml_call(call), call.fallible);
             }
-            Stmt::Let { var, call } => ml_bind(c, &format!("let {var}"), &ml_call(call)),
-            Stmt::Do { call } if call.fallible => ml_bind(c, "let* ()", &ml_call(call)),
+            Stmt::Do { call } if call.fallible => ml_bind(c, "let ()", &ml_call(call), true),
             Stmt::Do { call } => c.line(&format!("{};", ml_call(call))),
             Stmt::Each { item, list, elem, body } => {
                 // `to_list` clones the items out of the Vec as raw structures; the record of each
                 // is what the getters take.
-                let make = format!("Azul.make_{}", snake(elem));
-                let items = format!("List.map {make} (Azul.{elem}Vec.to_list {list})");
-                if c.fits(&format!("let {list} = {items} in")) {
-                    c.line(&format!("let {list} = {items} in"));
-                } else {
-                    c.line(&format!("let {list} ="));
-                    c.indent();
-                    c.line(&items);
-                    c.dedent();
-                    c.line("in");
-                }
+                let make = format!("make_{}", snake(elem));
+                let items = format!("List.map {make} ({elem}Vec.to_list {list})");
+                ml_bind(c, &format!("let {list}"), &items, false);
                 c.line(&format!("List.iter (fun {item} ->"));
                 c.indent();
                 ml_steps(api, c, body, types);
@@ -631,24 +698,29 @@ fn ml_steps(api: &Api, c: &mut Code, steps: &[Stmt], types: &[(String, String)])
     }
 }
 
-/// OCaml: a failing call returns a `result`; `let*` chains them.
+/// OCaml: a failing call returns a `result`; `Result.get_ok` ends the program with the error.
 pub fn ocaml(api: &Api, case: &Case) -> String {
     let types = ml_getters(&case.steps);
     let mut c = Code::new("  ");
-    c.line("let ( let* ) = Result.bind");
-    c.blank();
-    c.line("let run () =");
-    c.indent();
-    ml_steps(api, &mut c, &case.steps, &types);
-    c.line("Ok ()");
-    c.dedent();
+    c.line(&format!("open {}", super::capitalise(LIBRARY)));
     c.blank();
     c.line("let () =");
     c.indent();
-    c.line("match run () with");
-    c.line("| Ok () -> ()");
-    c.line("| Error err -> prerr_endline (\"sync error: \" ^ Azul.SyncError.get_message err)");
-    c.finish()
+    ml_steps(api, &mut c, &case.steps, &types);
+    // A binding needs an expression after its `in`. A sequence ends without a `;`.
+    let ends_in_binding = match case.steps.last() {
+        Some(Stmt::Let { .. }) => true,
+        Some(Stmt::Do { call }) => call.fallible,
+        _ => false,
+    };
+    if ends_in_binding {
+        c.line("()");
+    }
+    let text = c.finish();
+    match text.trim_end().strip_suffix(';') {
+        Some(body) => format!("{body}\n"),
+        None => text,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -674,7 +746,7 @@ fn zig_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => dq(s),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("azul.{}.{}", zig_ident(ty), zig_ident(variant)),
+        Arg::Enum { ty, variant } => format!("sync.{}.{}", zig_ident(ty), zig_ident(variant)),
     }
 }
 
@@ -682,7 +754,7 @@ fn zig_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(zig_arg).collect();
     let name = zig_ident(&camel(&call.method));
     let text = match &call.recv {
-        Recv::Static(t) => format!("azul.{}.{name}({})", zig_ident(t), args.join(", ")),
+        Recv::Static(t) => format!("sync.{}.{name}({})", zig_ident(t), args.join(", ")),
         Recv::Var(v) => format!("{}.{name}({})", zig_ident(v), args.join(", ")),
     };
     if call.fallible {
@@ -700,10 +772,10 @@ fn zig_say(c: &mut Code, parts: &[Part]) {
             Part::Lit(t) => fmt.push_str(&esc(t).replace('{', "{{").replace('}', "}}")),
             Part::Str { var, field } => {
                 let local = format!("{var}_{field}");
-                c.line(&format!(
-                    "const {local} = try {var}.get{}(alloc);",
-                    pascal(field)
-                ));
+                c.assign(
+                    &format!("const {local} ="),
+                    &format!("try {var}.get{}(alloc);", pascal(field)),
+                );
                 c.line(&format!("defer alloc.free({local});"));
                 fmt.push_str("{s}");
                 args.push(local);
@@ -714,11 +786,29 @@ fn zig_say(c: &mut Code, parts: &[Part]) {
             }
         }
     }
-    c.call(
-        "std.debug.print",
-        &[format!("\"{fmt}\\n\""), format!(".{{ {} }}", args.join(", "))],
-        ";",
-    );
+    let fmt = format!("\"{fmt}\\n\"");
+    let tuple = format!(".{{ {} }}", args.join(", "));
+    let one = format!("std.debug.print({fmt}, {tuple});");
+    if c.fits(&one) {
+        c.line(&one);
+        return;
+    }
+    c.line("std.debug.print(");
+    c.indent();
+    c.line(&format!("{fmt},"));
+    if c.fits(&format!("{tuple},")) {
+        c.line(&format!("{tuple},"));
+    } else {
+        c.line(".{");
+        c.indent();
+        for a in &args {
+            c.line(&format!("{a},"));
+        }
+        c.dedent();
+        c.line("},");
+    }
+    c.dedent();
+    c.line(");");
 }
 
 fn zig_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
@@ -757,30 +847,20 @@ fn has_str_part(steps: &[Stmt]) -> bool {
     })
 }
 
-/// Zig: a failing call returns an error union, so every such call is written with `try`.
+/// Zig: a failing call returns an error union, so every such call is written with `try`. An
+/// error that `main` returns ends the program with its name.
 pub fn zig(api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ").wrapping(true);
+    let mut c = Code::new("    ").vertical();
     c.line("const std = @import(\"std\");");
-    c.line("const azul = @import(\"azul.zig\");");
+    c.line(&format!("const sync = @import(\"{LIBRARY}\");"));
     c.blank();
-    c.line("fn run() !void {");
+    c.line("pub fn main() !void {");
     c.indent();
     if has_str_part(&case.steps) {
         c.line("const alloc = std.heap.page_allocator;");
     }
     zig_steps(api, &mut c, &case.steps);
-    c.dedent();
-    c.line("}");
-    c.blank();
-    c.line("pub fn main() void {");
-    c.indent();
-    c.line("run() catch |err| {");
-    c.indent();
-    c.line("std.debug.print(\"sync error: {s}\\n\", .{@errorName(err)});");
-    c.line("std.process.exit(1);");
-    c.dedent();
-    c.line("};");
     c.dedent();
     c.line("}");
     c.finish()
@@ -791,9 +871,9 @@ pub fn zig(api: &Api, case: &Case) -> String {
 
 fn go_arg(a: &Arg) -> String {
     match a {
-        Arg::Str(s) => format!("azul.Str({})", dq(s)),
+        Arg::Str(s) => format!("{LIBRARY}.Str({})", dq(s)),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("azul.{ty}_{variant}"),
+        Arg::Enum { ty, variant } => format!("{LIBRARY}.{ty}_{variant}"),
     }
 }
 
@@ -801,7 +881,7 @@ fn go_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(go_arg).collect();
     match &call.recv {
         Recv::Static(t) => format!(
-            "azul.{t}{}({})",
+            "{LIBRARY}.{t}{}({})",
             pascal(&call.method),
             args.join(", ")
         ),
@@ -825,9 +905,15 @@ fn go_say(c: &mut Code, parts: &[Part]) {
             }
         }
     }
-    let mut all = vec![format!("\"{fmt}\\n\"")];
-    all.extend(args);
-    c.call("fmt.Printf", &all, "");
+    c.format_call("fmt.Printf(", &[format!("\"{fmt}\\n\"")], &args, ")", false, true);
+}
+
+fn go_panic_on_error(c: &mut Code, cond: &str) {
+    c.line(&format!("if {cond} {{"));
+    c.indent();
+    c.line("panic(err)");
+    c.dedent();
+    c.line("}");
 }
 
 fn go_steps(c: &mut Code, steps: &[Stmt]) {
@@ -835,19 +921,12 @@ fn go_steps(c: &mut Code, steps: &[Stmt]) {
         match s {
             Stmt::Let { var, call } if call.fallible => {
                 c.line(&format!("{var}, err := {}", go_call(call)));
-                c.line("if err != nil {");
-                c.indent();
-                c.line("return err");
-                c.dedent();
-                c.line("}");
+                go_panic_on_error(c, "err != nil");
             }
             Stmt::Let { var, call } => c.line(&format!("{var} := {}", go_call(call))),
             Stmt::Do { call } if call.fallible => {
-                c.line(&format!("if err := {}; err != nil {{", go_call(call)));
-                c.indent();
-                c.line("return err");
-                c.dedent();
-                c.line("}");
+                c.line(&format!("err = {}", go_call(call)));
+                go_panic_on_error(c, "err != nil");
             }
             Stmt::Do { call } => c.line(&go_call(call)),
             Stmt::Each { item, list, body, .. } => {
@@ -863,44 +942,41 @@ fn go_steps(c: &mut Code, steps: &[Stmt]) {
     }
 }
 
-/// Go: a failing call gives the value and an error, checked right after the call.
+/// Go: a failing call gives the value and an error. The example hands the error to `panic`.
 pub fn go(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("\t").wrapping(true);
+    let mut c = Code::new("\t").vertical();
+    let says = case.steps.iter().any(has_say);
     c.line("package main");
     c.blank();
-    c.line("import (");
-    c.indent();
-    c.line("\"fmt\"");
-    c.line("\"os\"");
-    c.blank();
-    c.line("azul \"azul.rs/ui/go\"");
-    c.dedent();
-    c.line(")");
-    c.blank();
-    c.line("func run() error {");
-    c.indent();
-    go_steps(&mut c, &case.steps);
-    c.line("return nil");
-    c.dedent();
-    c.line("}");
+    if says {
+        c.line("import (");
+        c.indent();
+        c.line("\"fmt\"");
+        c.blank();
+        c.line(&format!("\"azlin.io/{LIBRARY}\""));
+        c.dedent();
+        c.line(")");
+    } else {
+        c.line(&format!("import \"azlin.io/{LIBRARY}\""));
+    }
     c.blank();
     c.line("func main() {");
     c.indent();
-    c.line("if err := azul.LoadLibrary(\"\"); err != nil {");
-    c.indent();
-    c.line("panic(err)");
-    c.dedent();
-    c.line("}");
-    c.line("if err := run(); err != nil {");
-    c.indent();
-    c.line("fmt.Fprintln(os.Stderr, \"sync error:\", err)");
-    c.line("os.Exit(1)");
-    c.dedent();
-    c.line("}");
+    c.line(&format!("err := {LIBRARY}.LoadLibrary(\"\")"));
+    go_panic_on_error(&mut c, "err != nil");
+    go_steps(&mut c, &case.steps);
     c.dedent();
     c.line("}");
     c.finish()
+}
+
+fn has_say(s: &Stmt) -> bool {
+    match s {
+        Stmt::Say { .. } => true,
+        Stmt::Each { body, .. } => body.iter().any(has_say),
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -955,21 +1031,27 @@ fn pas_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usiz
     }
 }
 
+/// `if <cond> then` and, one level deeper, `raise Exception.Create(...)`: the exception ends the
+/// program with its text.
+fn pas_raise(c: &mut Code, cond: &str, what: &str) {
+    c.line(&format!("if {cond} then"));
+    c.indent();
+    c.line(&format!("raise Exception.Create({});", pas_str(&format!("{what} failed"))));
+    c.dedent();
+}
+
 fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Vec<(String, String)>) {
     for s in steps {
         match s {
             Stmt::Let { var, call } if call.fallible => {
                 let name = pascal(var);
                 let ok = ret_class(&call.ret);
-                c.line(&format!("{name}R := {};", pas_call(call)));
-                c.line(&format!(
-                    "if not AzTryGetOk({name}R, {name}) then raise Exception.Create({});",
-                    pas_str(&format!("{} failed", call.method))
-                ));
+                c.assign(&format!("{name}R :="), &format!("{};", pas_call(call)));
+                pas_raise(c, &format!("not AzTryGetOk({name}R, {name})"), &call.method);
                 results.push((format!("AzResult{ok}SyncError"), format!("{name}R")));
             }
             Stmt::Let { var, call } => {
-                c.line(&format!("{} := {};", pascal(var), pas_call(call)));
+                c.assign(&format!("{} :=", pascal(var)), &format!("{};", pas_call(call)));
                 // A list the call returns on its own is freed at the end like a result.
                 if let Ret::List(elem) = &call.ret {
                     results.push((format!("Az{elem}Vec"), pascal(var)));
@@ -979,10 +1061,8 @@ fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Ve
             Stmt::Do { call } => {
                 *counter += 1;
                 let r = format!("R{counter}");
-                c.line(&format!("{r} := {};", pas_call(call)));
-                c.line(&format!(
-                    "if AzTryGetErr({r}, Err) then raise Exception.Create(azul_string_to(Err.message));"
-                ));
+                c.assign(&format!("{r} :="), &format!("{};", pas_call(call)));
+                pas_raise(c, &format!("AzTryGetErr({r}, Err)"), &call.method);
                 c.line(&format!("AzResultVoidSyncError_delete(@{r});"));
             }
             Stmt::Each { item, list, body, .. } => {
@@ -1006,13 +1086,14 @@ fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Ve
                         Part::Int { var, field } => format!("{}.{field}", pascal(var)),
                     })
                     .collect();
-                c.call("WriteLn", &items, ";");
+                c.chain("WriteLn(", &items, ", ", false, ");");
             }
         }
     }
 }
 
-/// Pascal: a result splits with `AzTryGetOk`; a failure raises an exception.
+/// Pascal: a result splits with `AzTryGetOk`; a failure raises an exception that ends the
+/// program with its text.
 pub fn object_pascal(_api: &Api, case: &Case) -> String {
     let mut decls = Vec::new();
     let mut counter = 0;
@@ -1020,16 +1101,13 @@ pub fn object_pascal(_api: &Api, case: &Case) -> String {
     // one declaration per name, in the order of first use
     let mut seen = BTreeSet::new();
     decls.retain(|(n, _)| seen.insert(n.clone()));
-    let mut c = Code::new("  ").wrapping(false);
+    let mut c = Code::new("  ").hugging();
     c.line("program Example;");
     c.blank();
     c.line("{$mode delphi}");
     c.line("{$POINTERMATH ON}");
     c.blank();
-    c.line("uses");
-    c.indent();
-    c.line("SysUtils, Azul;");
-    c.dedent();
+    c.line(&format!("uses SysUtils, {LIBRARY};"));
     c.blank();
     c.line("var");
     c.indent();
@@ -1039,23 +1117,12 @@ pub fn object_pascal(_api: &Api, case: &Case) -> String {
     c.dedent();
     c.line("begin");
     c.indent();
-    c.line("try");
-    c.indent();
     let mut counter = 0;
     let mut results = Vec::new();
     pas_steps(&mut c, &case.steps, &mut counter, &mut results);
     for (res, var) in results.iter().rev() {
         c.line(&format!("{res}_delete(@{var});"));
     }
-    c.dedent();
-    c.line("except");
-    c.indent();
-    c.line("on E: Exception do");
-    c.indent();
-    c.line("WriteLn(ErrOutput, 'sync error: ', E.Message);");
-    c.dedent();
-    c.dedent();
-    c.line("end;");
     c.dedent();
     c.line("end.");
     c.finish()
@@ -1128,31 +1195,100 @@ fn f_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usize)
     }
 }
 
+/// One statement. Fortran continues a line with `&`, so a line that is too wide is cut after a
+/// comma of the last call, and the rest stands one level deeper.
+fn f_line(c: &mut Code, text: &str) {
+    if c.fits(text) {
+        c.line(text);
+        return;
+    }
+    let Some((head, args, tail)) = split_call(text) else {
+        c.line(text);
+        return;
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = head;
+    for (i, a) in args.iter().enumerate() {
+        let sep = if i == 0 { "" } else { ", " };
+        let end = if i + 1 == args.len() { tail.as_str() } else { ", &" };
+        let extra = if lines.is_empty() { 0 } else { 2 };
+        let cand = format!("{cur}{sep}{a}");
+        if i == 0 || c.fits_with(extra, &format!("{cand}{end}")) {
+            cur = cand;
+        } else {
+            lines.push(format!("{cur}, &"));
+            cur = a.clone();
+        }
+    }
+    cur.push_str(&tail);
+    lines.push(cur);
+    for (i, l) in lines.iter().enumerate() {
+        if i == 1 {
+            c.indent();
+        }
+        c.line(l);
+    }
+    if lines.len() > 1 {
+        c.dedent();
+    }
+}
+
+/// `if (check(a, b)) then`: on two lines when it is too wide for one, and with a line break
+/// inside the call when the condition alone is too wide.
+fn f_if(c: &mut Code, check: &str, a: &str, b: &str, then: &str) {
+    let cond = format!("{check}({a}, {b})");
+    let one = format!("if ({cond}) {then}");
+    if c.fits(&one) {
+        c.line(&one);
+        return;
+    }
+    let two = format!("if ({cond}) &");
+    if c.fits(&two) {
+        c.line(&two);
+        c.indent();
+        c.line(then);
+        c.dedent();
+        return;
+    }
+    c.line(&format!("if ({check}({a}, &"));
+    c.indent();
+    c.line(&format!("{b})) &"));
+    c.line(then);
+    c.dedent();
+}
+
 fn f_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize) {
     for s in steps {
         match s {
             Stmt::Let { var, call } if call.fallible => {
-                c.line(&format!("{var}_r = {}", f_call(call)));
-                c.line(&format!(
-                    "if (.not. azul_try_get_ok({var}_r, {var}%raw)) error stop {}",
-                    f_str(&format!("{} failed", call.method))
-                ));
+                f_line(c, &format!("{var}_r = {}", f_call(call)));
+                f_if(
+                    c,
+                    ".not. azul_try_get_ok",
+                    &format!("{var}_r"),
+                    &format!("{var}%raw"),
+                    &format!("error stop {}", f_str(&format!("{} failed", call.method))),
+                );
             }
-            Stmt::Let { var, call } => c.line(&format!("{var} = {}", f_call(call))),
+            Stmt::Let { var, call } => f_line(c, &format!("{var} = {}", f_call(call))),
             Stmt::Do { call } if call.fallible => {
                 *counter += 1;
                 let r = format!("r{counter}");
-                c.line(&format!("{r} = {}", f_call(call)));
-                c.line(&format!(
-                    "if (azul_try_get_err({r}, err)) error stop {}",
-                    f_str(&format!("{} failed", call.method))
-                ));
+                f_line(c, &format!("{r} = {}", f_call(call)));
+                f_if(
+                    c,
+                    "azul_try_get_err",
+                    &r,
+                    "err",
+                    &format!("error stop {}", f_str(&format!("{} failed", call.method))),
+                );
             }
-            Stmt::Do { call } => c.line(&format!("call {}", f_call(call))),
+            Stmt::Do { call } => f_line(c, &format!("call {}", f_call(call))),
             Stmt::Each { item, list, body, .. } => {
-                c.line(&format!(
-                    "call c_f_pointer({list}%raw%ptr, view, [int({list}%raw%len_)])"
-                ));
+                f_line(
+                    c,
+                    &format!("call c_f_pointer({list}%raw%ptr, view, [int({list}%raw%len_)])"),
+                );
                 c.line("do i = 1, size(view)");
                 c.indent();
                 c.line(&format!("{item}%raw = view(i)"));
@@ -1179,7 +1315,15 @@ fn f_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize) {
                         }
                     }
                 }
-                c.line(&format!("print '({})', &", fmt.join(",")));
+                let format = format!("print '({})', &", fmt.join(","));
+                if c.fits(&format) {
+                    c.line(&format);
+                } else {
+                    c.line("print &");
+                    c.indent();
+                    c.line(&format!("'({})', &", fmt.join(",")));
+                    c.dedent();
+                }
                 c.indent();
                 let last = args.len().saturating_sub(1);
                 for (i, a) in args.iter().enumerate() {
@@ -1191,7 +1335,7 @@ fn f_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize) {
     }
 }
 
-/// Fortran: a result splits with `azul_try_get_ok`; a failure stops the program.
+/// Fortran: a result splits with `azul_try_get_ok`; a failure stops the program with a message.
 pub fn fortran(_api: &Api, case: &Case) -> String {
     let mut decls = Vec::new();
     let mut counter = 0;
@@ -1201,11 +1345,19 @@ pub fn fortran(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("  ");
     c.line("program example");
     c.indent();
-    c.line("use azul");
+    c.line(&format!("use {LIBRARY}"));
     c.line("implicit none");
     c.blank();
     for (n, t) in &decls {
-        c.line(&format!("{t} :: {n}"));
+        let one = format!("{t} :: {n}");
+        if c.fits(&one) {
+            c.line(&one);
+        } else {
+            c.line(&format!("{t} &"));
+            c.indent();
+            c.line(&format!(":: {n}"));
+            c.dedent();
+        }
     }
     c.blank();
     let mut counter = 0;
@@ -1236,30 +1388,59 @@ fn hs_call(call: &Call) -> String {
     parts.join(" ")
 }
 
-fn hs_steps(c: &mut Code, steps: &[Stmt], in_except: bool, types: &[(String, String)]) {
-    let lift = |text: String| {
-        if in_except {
-            format!("liftIO ({text})")
-        } else {
-            text
+/// `lhs <- wrapper (expr)`. When it is too wide the expression moves below, behind `$`, and its
+/// words are filled line by line.
+fn hs_bind(c: &mut Code, lhs: &str, wrapper: &str, expr: &str) {
+    let arrow = if lhs.is_empty() { String::new() } else { format!("{lhs} <- ") };
+    let one = if wrapper.is_empty() {
+        format!("{arrow}{expr}")
+    } else {
+        format!("{arrow}{wrapper} ({expr})")
+    };
+    if c.fits(&one) {
+        c.line(&one);
+        return;
+    }
+    if wrapper.is_empty() {
+        c.line(arrow.trim_end());
+    } else {
+        c.line(&format!("{arrow}{wrapper} $"));
+    }
+    c.indent();
+    let lines = fill_words(c, &ml_words(expr), 0);
+    for (i, l) in lines.iter().enumerate() {
+        if i == 1 {
+            c.indent();
         }
+        c.line(l);
+    }
+    if lines.len() > 1 {
+        c.dedent();
+    }
+    c.dedent();
+}
+
+fn hs_steps(c: &mut Code, steps: &[Stmt], in_except: bool, types: &[(String, String)]) {
+    let wrapper = |fallible: bool| match (in_except, fallible) {
+        (true, true) => "ExceptT",
+        (true, false) => "liftIO",
+        (false, _) => "",
     };
     for s in steps {
         match s {
-            Stmt::Let { var, call } if call.fallible && in_except => {
-                c.line(&format!("{var} <- ExceptT ({})", hs_call(call)));
-            }
-            Stmt::Let { var, call } => c.line(&format!("{var} <- {}", lift(hs_call(call)))),
+            Stmt::Let { var, call } => hs_bind(c, var, wrapper(call.fallible), &hs_call(call)),
             Stmt::Do { call } if in_except && call.fallible => {
-                c.line(&format!("ExceptT ({})", hs_call(call)));
+                hs_bind(c, "", "ExceptT", &hs_call(call));
             }
-            Stmt::Do { call } => c.line(&lift(hs_call(call))),
+            Stmt::Do { call } => hs_bind(c, "", wrapper(false), &hs_call(call)),
             Stmt::Each { item, list, elem, body } => {
                 let list_name = format!("{list}List");
-                c.line(&format!(
-                    "{list_name} <- {}",
-                    lift(format!("{}VecToList {list}", camel(&snake(elem))))
-                ));
+                hs_bind(
+                    c,
+                    &list_name,
+                    wrapper(false),
+                    &format!("{}VecToList {list}", camel(&snake(elem))),
+                );
                 let header = format!("forM_ {list_name} $ \\{item} -> do");
                 c.line(&if in_except {
                     format!("liftIO $ {header}")
@@ -1284,18 +1465,14 @@ fn hs_steps(c: &mut Code, steps: &[Stmt], in_except: bool, types: &[(String, Str
                         Part::Lit(t) => items.push(dq(t)),
                         Part::Str { var, field } => {
                             let local = format!("{var}{}", pascal(field));
-                            c.line(&format!(
-                                "{local} <- {}",
-                                lift(format!("{}.get{} {var}", class_of(var), pascal(field)))
-                            ));
+                            let get = format!("{}.get{} {var}", class_of(var), pascal(field));
+                            hs_bind(c, &local, wrapper(false), &get);
                             items.push(local);
                         }
                         Part::Int { var, field } => {
                             let local = format!("{var}{}", pascal(field));
-                            c.line(&format!(
-                                "{local} <- {}",
-                                lift(format!("{}.get{} {var}", class_of(var), pascal(field)))
-                            ));
+                            let get = format!("{}.get{} {var}", class_of(var), pascal(field));
+                            hs_bind(c, &local, wrapper(false), &get);
                             items.push(format!("show {local}"));
                         }
                     }
@@ -1329,36 +1506,51 @@ fn hs_modules(steps: &[Stmt], out: &mut BTreeSet<String>) {
     }
 }
 
-/// Haskell: a failing call returns an `Either`; `ExceptT` chains them.
+/// Haskell: a failing call returns an `Either`; `ExceptT` chains them, and `main` ends the
+/// program with an error when the chain fails.
 pub fn haskell(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
     let types = ml_getters(&case.steps);
     let mut mods = BTreeSet::new();
     hs_modules(&case.steps, &mut mods);
     let uses_each = case.steps.iter().any(|s| matches!(s, Stmt::Each { .. }));
+    let module = LIBRARY_PASCAL;
     let mut c = Code::new("  ");
     c.line("module Main where");
     c.blank();
-    c.line("import Azul");
+    c.line(&format!("import {module}"));
     for m in &mods {
-        c.line(&format!("import qualified Azul.{m} as {m}"));
+        let one = format!("import qualified {module}.{m} as {m}");
+        if c.fits(&one) {
+            c.line(&one);
+        } else {
+            c.line(&format!("import qualified {module}.{m}"));
+            c.indent();
+            c.line(&format!("as {m}"));
+            c.dedent();
+        }
     }
     c.line("import Control.Monad.IO.Class (liftIO)");
-    c.line("import Control.Monad.Trans.Except (ExceptT (..), runExceptT)");
+    c.line("import Control.Monad.Trans.Except");
+    c.indent();
+    c.line("(ExceptT (..), runExceptT)");
+    c.dedent();
     if uses_each {
         c.line("import Control.Monad (forM_)");
     }
-    c.line("import System.IO (hPutStrLn, stderr)");
     c.blank();
-    c.line("run :: IO (Either SyncError ())");
-    c.line("run = runExceptT $ do");
+    c.line("main :: IO ()");
+    c.line("main = runExceptT program");
+    c.indent();
+    c.line(">>= either (const (error \"sync error\")) pure");
+    c.dedent();
+    c.blank();
+    c.line("program :: ExceptT SyncError IO ()");
+    c.line("program = do");
     c.indent();
     hs_steps(&mut c, &case.steps, true, &types);
     c.line("pure ()");
     c.dedent();
-    c.blank();
-    c.line("main :: IO ()");
-    c.line("main = run >>= either (\\_ -> hPutStrLn stderr \"sync error\") pure");
     c.finish()
 }
 
@@ -1382,7 +1574,7 @@ fn d_call(call: &Call) -> String {
     format!("{}.{}({})", recv_name(call), camel(&call.method), args.join(", "))
 }
 
-fn d_say(parts: &[Part]) -> String {
+fn d_say(c: &mut Code, parts: &[Part]) {
     let items: Vec<String> = parts
         .iter()
         .map(|p| match p {
@@ -1392,13 +1584,15 @@ fn d_say(parts: &[Part]) -> String {
             }
         })
         .collect();
-    format!("writeln({});", items.join(", "))
+    c.chain("writeln(", &items, ", ", false, ");");
 }
 
 fn d_steps(c: &mut Code, steps: &[Stmt]) {
     for s in steps {
         match s {
-            Stmt::Let { var, call } => c.line(&format!("auto {var} = {};", d_call(call))),
+            Stmt::Let { var, call } => {
+                c.assign(&format!("auto {var} ="), &format!("{};", d_call(call)));
+            }
             Stmt::Do { call } => c.line(&format!("{};", d_call(call))),
             Stmt::Each { item, list, body, .. } => {
                 c.line(&format!("foreach ({item}; {list})"));
@@ -1408,33 +1602,22 @@ fn d_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&d_say(parts)),
+            Stmt::Say { parts } => d_say(c, parts),
         }
     }
 }
 
-/// D: a failing call throws `ResultException`.
+/// D: a failing call throws `ResultException`; the program ends with it.
 pub fn d(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ").wrapping(false);
-    c.line("import azul;");
-    c.line("import std.stdio : stderr, writeln;");
+    let mut c = Code::new("    ").hugging();
+    c.line(&format!("import {LIBRARY};"));
+    c.line("import std.stdio : writeln;");
     c.blank();
     c.line("void main()");
     c.line("{");
     c.indent();
-    c.line("try");
-    c.line("{");
-    c.indent();
     d_steps(&mut c, &case.steps);
-    c.dedent();
-    c.line("}");
-    c.line("catch (Exception err)");
-    c.line("{");
-    c.indent();
-    c.line("stderr.writeln(\"sync error: \", err.msg);");
-    c.dedent();
-    c.line("}");
     c.dedent();
     c.line("}");
     c.finish()
@@ -1447,37 +1630,31 @@ fn cr_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => format!("\"{}\"", esc(s).replace('#', "\\#")),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("Azul::{ty}::{variant}"),
+        Arg::Enum { ty, variant } => format!("{ty}::{variant}"),
     }
 }
 
 fn cr_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(cr_arg).collect();
-    let recv = match &call.recv {
-        Recv::Static(t) => format!("Azul::{t}"),
-        Recv::Var(v) => v.clone(),
-    };
-    format!("{recv}.{}({})", call.method, args.join(", "))
+    format!("{}.{}({})", recv_name(call), call.method, args.join(", "))
 }
 
-fn cr_say(parts: &[Part]) -> String {
-    let mut s = String::from("puts \"");
-    for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&esc(t).replace('#', "\\#")),
-            Part::Str { var, field } | Part::Int { var, field } => {
-                s.push_str(&format!("#{{{var}.{field}}}"));
-            }
-        }
-    }
-    s.push('"');
-    s
+fn cr_say(c: &mut Code, parts: &[Part]) {
+    let atoms = groups(
+        parts,
+        &|t| esc(t).replace('#', "\\#"),
+        &|var, field, _| format!("#{{{var}.{field}}}"),
+        "",
+    );
+    c.text_call("puts ", &atoms, "", &|t| format!("\"{t}\""), " +", "");
 }
 
 fn cr_steps(c: &mut Code, steps: &[Stmt]) {
     for s in steps {
         match s {
-            Stmt::Let { var, call } => c.line(&format!("{var} = {}", cr_call(call))),
+            Stmt::Let { var, call } => {
+                c.assign(&format!("{var} ="), &cr_call(call));
+            }
             Stmt::Do { call } => c.line(&cr_call(call)),
             Stmt::Each { item, list, body, .. } => {
                 c.line(&format!("{list}.each do |{item}|"));
@@ -1486,24 +1663,17 @@ fn cr_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("end");
             }
-            Stmt::Say { parts } => c.line(&cr_say(parts)),
+            Stmt::Say { parts } => cr_say(c, parts),
         }
     }
 }
 
-/// Crystal: a failing call raises `Azul::ResultError`.
+/// Crystal: a failing call raises; the program ends with the error.
 pub fn crystal(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("  ").wrapping(false);
-    c.line("require \"azul\"");
+    c.line(&format!("require \"{LIBRARY}\""));
+    c.line(&format!("include {LIBRARY_PASCAL}"));
     c.blank();
-    c.line("begin");
-    c.indent();
     cr_steps(&mut c, &case.steps);
-    c.dedent();
-    c.line("rescue err : Azul::ResultError(Azul::SyncError)");
-    c.indent();
-    c.line("STDERR.puts \"sync error: #{err.message}\"");
-    c.dedent();
-    c.line("end");
     c.finish()
 }
