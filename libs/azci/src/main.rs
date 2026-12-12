@@ -122,11 +122,13 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      step's write runs again
 
   azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip]
-                                     [--keep-going] [--json] [--use PKG] [--tool NAME] [--engine E]
+                                     [--keep-going] [--json] [--use PKG] [--tool NAME] [--engine E] [--metrics-to PLACE]
                                      the steps of one job of a workflow. The jobs it waits for are
                                      assumed, not run; an artifact of such a job is taken from DIR/<name>;
                                      a step that publishes is never run. The result is not passed when
-                                     something was assumed or left out. --native: on a CI runner, in this folder
+                                     something was assumed or left out. --native: on a CI runner, in this folder.
+                                     When the steps came across workarounds, a record of them is made (here,
+                                     or in PLACE) that `azci explain <run>` reads
   azci trace record <steps.txt> --out DIR [--overhead] [--use PKG] [--tool NAME] [--engine E]
                                      run the steps one after the other in one guest folder and
                                      keep, per step, the files it read, wrote, listed and asked about

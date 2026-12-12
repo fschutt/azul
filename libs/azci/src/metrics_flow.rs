@@ -192,7 +192,6 @@ impl Recorder {
     /// A step ran with a workaround, or matched one that is not available yet. `value`: 0 same, 1 approximate, 2 not
     /// available. Only the id is kept, and only when it is an id (lowercase letters, digits, dashes) that holds no
     /// secret: anything else is dropped and counted.
-    #[cfg(test)]
     pub fn workaround(&self, node: &str, step: usize, id: &str, value: i64) {
         let mut state = self.lock();
         let plain = !id.is_empty() && id.len() <= 60 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');

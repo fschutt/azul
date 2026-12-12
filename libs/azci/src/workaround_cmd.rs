@@ -202,7 +202,7 @@ pub fn explain(store: &Store, args: &[String]) -> Result<u8, String> {
 }
 
 /// The text of [`explain`].
-fn explain_text(store: &Store, args: &[String]) -> Result<String, String> {
+pub(crate) fn explain_text(store: &Store, args: &[String]) -> Result<String, String> {
     let mut out = String::new();
     let mut say = |line: &str| {
         out.push_str(line);

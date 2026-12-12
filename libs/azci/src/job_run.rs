@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use crate::{
     check,
     export::{self, Unknown},
+    metrics_cmd, metrics_flow,
     expr::Tri,
     follow::{self, StepLine},
     job::{seconds, Spec, Store},
@@ -1080,19 +1081,59 @@ pub fn json(report: &Report) -> Value {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E]";
+const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE]";
+
+/// The workarounds that the steps of a run came across, as `(step, id, value)` of the record of a run. The value is 0 when
+/// the entry keeps the result the same, 1 when it approximates, 2 when it is not available yet. A step that did not run
+/// came across none.
+fn used_workarounds(report: &Report, plan: &Plan, job: &Job, found: &[workaround::Found]) -> Vec<(usize, String, i64)> {
+    let mut used = Vec::new();
+    for step in report.steps.iter().filter(|s| matches!(s.state, StepState::Passed | StepState::Failed)) {
+        let raw = plan.steps.iter().find(|p| p.number == step.number).and_then(|p| p.raw);
+        for entry in found.iter().filter(|f| f.cell == job.id && Some(f.step) == raw) {
+            let value = if !entry.available {
+                2
+            } else if entry.keeps == workaround::Keeps::Same {
+                0
+            } else {
+                1
+            };
+            used.push((step.number, entry.id.clone(), value));
+        }
+    }
+    used
+}
+
+/// Puts the workarounds of a run in a record of its own, which `azci explain <run>` reads, and says which. A job that came
+/// across none makes no record. The id of the run, if one was made.
+fn record_workarounds(store: &Store, root: &Path, places: Option<&str>, used: &[(usize, String, i64)]) -> Result<Option<String>, String> {
+    if used.is_empty() {
+        return Ok(None);
+    }
+    let Some(recorder) = metrics_cmd::start(store, Some(root), places, Vec::new())? else {
+        return Ok(None);
+    };
+    for (step, id, value) in used {
+        recorder.workaround(metrics_flow::LOCAL, *step, id, *value);
+    }
+    let _ = recorder.finish();
+    crate::say(&format!("run {}: {} workaround records of the steps: azci explain {}", recorder.run, used.len(), recorder.run));
+    Ok(Some(recorder.run.clone()))
+}
 
 /// `azci job <file.yml> <job> [options]`
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (mut file, mut job_name, mut cell) = (None, None, None);
     let (mut native, mut as_json, mut unknown) = (false, false, Unknown::Skip);
     let mut json_to: Option<PathBuf> = None;
+    let mut metrics_to: Option<String> = None;
     let mut options = Options::default();
     let mut like = Spec::default();
     let mut tool_names = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--metrics-to" => metrics_to = Some(it.next().ok_or(USAGE)?.clone()),
             "--assume" => {
                 let text = it.next().ok_or(USAGE)?;
                 let (job, dir) = text.split_once('=').ok_or("--assume takes JOB=DIR")?;
@@ -1179,6 +1220,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         exec.workspace.finish(!report.failed());
         report
     };
+    record_workarounds(store, &root, metrics_to.as_deref(), &used_workarounds(&report, &plan, job, &found))?;
     if let Some(file) = &json_to {
         let text = serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?;
         fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;

@@ -1303,9 +1303,12 @@ record lists what differs. It needs four things.
    the footprint. Each difference names the workarounds the step ran with, because a difference is a bug of one of them.
 4. A rule for promotion: a workaround goes from approximated to same only when shadow runs of real workflows agree.
 
-One more thing is built in tests only and is not a command: `Recorder::workaround`, the write side of the events that `azci explain` reads.
-No run calls it, so `azci explain` of a real run says "ran with no workarounds" until the run of a workflow records the workarounds of each
-step it ran with.
+`Recorder::workaround`, the write side of the events that `azci explain` reads, was built in tests only, so `azci explain` of a real run said
+"ran with no workarounds". `azci job` now calls it: when the steps that ran (passed or failed) came across entries, the job makes a record of its
+own (here, or in the place of `--metrics-to`), with one event for each step and entry (same, approximate, or not available yet), and says
+`run <id>: ... azci explain <id>`. A job that came across none makes no record. `azci run` and `azci split` run command lines, not workflows, and match no
+entries, so they have none to record. The entries are matched against the workflow, not applied by the run: what the record says is what the steps
+that ran would use.
 
 
 ## 23. The tools store: the client side
