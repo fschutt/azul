@@ -21,6 +21,7 @@ use azul_crypto::hash::{hash, HashAlg};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    docgen::example_block::esc,
     reftest::autoreview::AutoreviewConfig,
     spec::executor::{self, AgentResult, SHUTDOWN_REQUESTED},
 };
@@ -1891,7 +1892,7 @@ pub fn expand_azul_render_blocks(content: &str, screenshot_url_prefix: &str) -> 
     ) {
         out.push_str(&format!(
             "<div class=\"azul-slideshow\" data-name=\"{}\">\n",
-            html_escape(slideshow_id)
+            esc(slideshow_id)
         ));
         for (i, (name, subtitle, w, h)) in frames.iter().enumerate() {
             out.push_str(&format!(
@@ -1987,13 +1988,6 @@ pub fn expand_azul_render_blocks(content: &str, screenshot_url_prefix: &str) -> 
     out
 }
 
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// Wrap a screenshot in a fake window-chrome (titlebar with traffic-light
 /// buttons + centred title). The title text uses the block's `subtitle` so
 /// the reader can tell at a glance that the figure is a screenshot, not
@@ -2009,7 +2003,7 @@ fn window_chrome_html(
     let title = if subtitle.is_empty() {
         String::new()
     } else {
-        html_escape(subtitle)
+        esc(subtitle)
     };
     format!(
         "{i}<div class=\"azul-window\" style=\"width:{w}px\">\n{i}  <div \

@@ -7,6 +7,8 @@
 //! material of both products is on their docs pages (`/storage/docs`, `/sdk/docs`, see `docs`).
 //! None of these pages carries a status label: the beta bar of the product is the status.
 
+use crate::docgen::example_block::esc;
+
 pub mod docs;
 pub mod downloads;
 pub mod sdk;
@@ -282,13 +284,6 @@ pub fn server_page(product: &Product, content: &server::Content, releases_path: 
         &main,
         STORAGE_CSS_LINK,
     )
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// Puts the pages of this module into the list of pages that `product_page::pages` made: a page

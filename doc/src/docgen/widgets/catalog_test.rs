@@ -4,23 +4,8 @@ use super::{
     catalog::{self, Catalog},
     def, eval, snippets,
 };
-use crate::api::{ApiData, VersionData};
-
-fn api() -> ApiData {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    let text = std::fs::read_to_string(&path).expect("api.json");
-    ApiData::from_str(&text).expect("api.json parses")
-}
-
-fn load(api: &ApiData) -> Catalog {
-    let version = api
-        .get_version(api.get_latest_version_str().expect("a version"))
-        .expect("the latest version");
-    let defs = def::load_defs(&def::defs_dir()).unwrap_or_else(|e| panic!("{e}"));
-    catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"))
-}
+use crate::api::VersionData;
+use crate::docgen::test_support::{api, load};
 
 /// The Dom of a widget as text: what a node is, its style, flags, accessibility and the events
 /// its callbacks listen to, down the tree. Two Doms built separately are equal when this is.

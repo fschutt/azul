@@ -55,8 +55,8 @@ fn rgba(buf: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
 /// The pixel at `angle` degrees (12 o'clock is 0, clockwise) and `fraction` of the radius of the disc, its gold
 /// edge included. The center is the center of the disc: the middle of the image, moved up by the group.
 fn at(buf: &[u8], size: u32, angle: f64, fraction: f64) -> [u8; 4] {
-    let scale = f64::from(size) / VIEW;
-    let (cx, cy) = apply(&GROUP, (CENTER, CENTER));
+    let scale = f64::from(size) / LOGO_SIZE;
+    let (cx, cy) = apply(&GROUP, (LOGO_C, LOGO_C));
     let radius = OUTER * GROUP[0] * fraction;
     let (s, c) = angle.to_radians().sin_cos();
     let x = ((cx + radius * s) * scale).floor();
@@ -163,20 +163,20 @@ fn the_numbers_are_the_ones_of_the_logo() {
 
 #[test]
 fn the_derived_numbers_agree_with_the_ones_they_come_from() {
-    assert!((INNER - (RADIUS - EDGE / 2.0)).abs() < 1e-9, "{INNER}");
-    assert!((OUTER - (RADIUS + EDGE / 2.0)).abs() < 1e-9, "{OUTER}");
+    assert!((INNER - (LOGO_R - LOGO_RIM / 2.0)).abs() < 1e-9, "{INNER}");
+    assert!((OUTER - (LOGO_R + LOGO_RIM / 2.0)).abs() < 1e-9, "{OUTER}");
     assert_eq!(RIM[2], INNER, "the rim ends where the gold edge starts");
     // the group is a scale about the center of the logo and a move up by 0.5 units
     assert!(GROUP[0] == GROUP[3] && GROUP[1] == 0.0 && GROUP[2] == 0.0, "{GROUP:?}");
-    let (x, y) = apply(&GROUP, (CENTER, CENTER));
-    assert!((x - CENTER).abs() < 1e-9 && (y - (CENTER - 0.5)).abs() < 1e-9, "({x}, {y})");
+    let (x, y) = apply(&GROUP, (LOGO_C, LOGO_C));
+    assert!((x - LOGO_C).abs() < 1e-9 && (y - (LOGO_C - 0.5)).abs() < 1e-9, "({x}, {y})");
     // the edge stays inside the icon, and there is room below it for the shadow
-    let (_, top) = apply(&GROUP, (CENTER, CENTER - OUTER));
-    let (_, bottom) = apply(&GROUP, (CENTER, CENTER + OUTER));
-    assert!(top > 0.5 && VIEW - bottom > 1.5, "top {top}, bottom {bottom}");
+    let (_, top) = apply(&GROUP, (LOGO_C, LOGO_C - OUTER));
+    let (_, bottom) = apply(&GROUP, (LOGO_C, LOGO_C + OUTER));
+    assert!(top > 0.5 && LOGO_SIZE - bottom > 1.5, "top {top}, bottom {bottom}");
     // the shadow circle lies inside the icon and lower than the disc
     let [sx, sy, sr] = SHADOW;
-    assert!(sx - sr >= 0.0 && sx + sr <= VIEW && sy - sr >= 0.0 && sy + sr <= VIEW, "{SHADOW:?}");
+    assert!(sx - sr >= 0.0 && sx + sr <= LOGO_SIZE && sy - sr >= 0.0 && sy + sr <= LOGO_SIZE, "{SHADOW:?}");
     assert!(sy > y, "the shadow lies lower than the disc");
     // the page's numbers: the gloss is white at 0.62 at the top, 0.22 at the middle and 0.03 at the foot
     assert_eq!(ramp(&GLOSS_STOPS, 0.0), 0.62);
@@ -190,7 +190,7 @@ fn the_gloss_is_the_cap_of_the_page_turned_to_the_top_left() {
     let (w, top, h) = gloss_box();
     assert!((w - 2.0 * INNER * 0.78).abs() < 1e-9, "{w}");
     assert!((h - 2.0 * INNER * 0.46).abs() < 1e-9, "{h}");
-    assert!((top - (CENTER - INNER + 2.0 * INNER * 0.04)).abs() < 1e-9, "{top}");
+    assert!((top - (LOGO_C - INNER + 2.0 * INNER * 0.04)).abs() < 1e-9, "{top}");
     // a grid over the logo: the cap stays inside the gold edge, never exceeds its top opacity, covers a good
     // part of the disc and lies at the top left
     let (mut lit, mut sum_x, mut sum_y) = (0, 0.0, 0.0);
@@ -200,11 +200,11 @@ fn the_gloss_is_the_cap_of_the_page_turned_to_the_top_left() {
             let a = gloss_alpha(q);
             assert!((0.0..=0.62).contains(&a), "{q:?}: {a}");
             if a > 0.0 {
-                let d = ((q.0 - CENTER).powi(2) + (q.1 - CENTER).powi(2)).sqrt();
+                let d = ((q.0 - LOGO_C).powi(2) + (q.1 - LOGO_C).powi(2)).sqrt();
                 assert!(d < INNER, "{q:?} is {d} from the center, outside the gold edge");
                 lit += 1;
-                sum_x += q.0 - CENTER;
-                sum_y += q.1 - CENTER;
+                sum_x += q.0 - LOGO_C;
+                sum_y += q.1 - LOGO_C;
             }
         }
     }
@@ -212,7 +212,7 @@ fn the_gloss_is_the_cap_of_the_page_turned_to_the_top_left() {
     assert!(sum_x < 0.0 && sum_y < 0.0, "the cap is at the top left: {sum_x}, {sum_y}");
     let on = |angle: f64, fraction: f64| {
         let (s, c) = angle.to_radians().sin_cos();
-        gloss_alpha((CENTER + fraction * RADIUS * s, CENTER - fraction * RADIUS * c))
+        gloss_alpha((LOGO_C + fraction * LOGO_R * s, LOGO_C - fraction * LOGO_R * c))
     };
     assert!(on(315.0, 0.75) > 0.3, "{}", on(315.0, 0.75));
     assert_eq!(on(135.0, 0.75), 0.0);
@@ -440,7 +440,7 @@ fn the_weight_of_the_blue_is_one_up_to_72_percent_and_gone_between_84_and_97_per
     assert!(weights.windows(2).all(|w| w[1] <= w[0] + 1e-12), "the weight rises");
     assert!((0..=120).all(|i| (f64::from(i) / 100.0 >= BLUE_REACH) == (weights[i as usize] == 0.0)), "gone exactly from the reach on");
     // the gold edge lies over the end of the weight: the edge starts at the inner end of its stroke
-    assert!(INNER / RADIUS > BLUE_REACH - 0.01, "the edge starts at {}", INNER / RADIUS);
+    assert!(INNER / LOGO_R > BLUE_REACH - 0.01, "the edge starts at {}", INNER / LOGO_R);
 }
 
 #[test]
@@ -907,4 +907,40 @@ fn no_template_keeps_the_old_generic_lines_or_a_marker() {
     assert!(include_str!("../../templates/azlin-index.template.html").contains("<!-- FAVICON -->"));
     let reftest = include_str!("../reftest/report_template.html");
     assert!(reftest.contains("href=\"/favicons/ui.svg\"") && !reftest.contains("favicon.ico"));
+}
+
+#[test]
+fn the_numbers_of_the_logo_are_the_ones_of_the_file_of_the_logo() {
+    let logo = include_str!("../../templates/logo.svg");
+    assert!(logo.contains(&format!("viewBox=\"0 0 {LOGO_SIZE} {LOGO_SIZE}\"")), "the view box");
+    assert!(logo.contains(&format!("cx=\"{LOGO_C}\" cy=\"{LOGO_C}\" r=\"{LOGO_R}\"")), "the disc");
+    assert!(logo.contains(&format!("stroke-width=\"{LOGO_RIM}\"")), "the gold edge");
+}
+
+#[test]
+fn the_cap_of_light_has_the_numbers_of_its_rule_in_the_stylesheet_of_the_page() {
+    let css = include_str!("../../templates/flora.css");
+    let at = css.find("\n.fl-orb-gloss {").expect("the rule of the cap of light") + 1;
+    let rule = &css[at..at + css[at..].find('}').unwrap()];
+    let percent = |name: &str| -> i64 {
+        let key = format!("    {name}: ");
+        let from = rule.find(&key).unwrap_or_else(|| panic!("the rule has no `{name}`: {rule}")) + key.len();
+        let value = &rule[from..from + rule[from..].find("%;").unwrap_or_else(|| panic!("`{name}` is no percent"))];
+        value.parse().unwrap_or_else(|_| panic!("`{name}`: {value}"))
+    };
+    let of = |fraction: f64| (fraction * 100.0).round() as i64;
+    let [side, top, height] = GLOSS_BOX;
+    assert_eq!(percent("left"), of(side));
+    assert_eq!(percent("right"), of(side));
+    assert_eq!(percent("top"), of(top));
+    assert_eq!(percent("height"), of(height));
+    let [top_x, top_y, bottom_x, bottom_y] = GLOSS_ROUND;
+    let radius = format!(
+        "border-radius: {0}% {0}% {1}% {1}% / {2}% {2}% {3}% {3}%;",
+        of(top_x),
+        of(bottom_x),
+        of(top_y),
+        of(bottom_y)
+    );
+    assert!(rule.contains(&radius), "{radius} is not in {rule}");
 }

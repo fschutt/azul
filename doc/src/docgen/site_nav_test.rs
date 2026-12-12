@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::docgen::heading_scale_test::{css_rule, FLORA, PRODUCT};
 
 /// Two public products, a planned page, and a product with nothing public.
 const MAP: &str = r#"
@@ -554,21 +555,7 @@ fn every_public_page_of_the_real_map_is_in_the_flyovers_and_the_drawer() {
 
 // ---- the short labels of the tabs --------------------------------------------------------------
 
-static FLORA: &str = include_str!("../../templates/flora.css");
-static DOCS_PRODUCT: &str = include_str!("../../templates/docs-product.css");
 static NAV_JS: &str = include_str!("../../templates/site-nav.js");
-
-/// The text of the rule of `css` that starts with `selector`, up to its closing brace.
-fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
-    let start = css
-        .find(&format!("\n{selector} {{"))
-        .unwrap_or_else(|| panic!("the stylesheet has no rule `{selector}`"))
-        + 1;
-    // a rule inside an @media block is indented, and its brace is indented the same
-    let indent = &selector[..selector.len() - selector.trim_start().len()];
-    let end = css[start..].find(&format!("\n{indent}}}")).expect("the rule is never closed") + start;
-    &css[start..end]
-}
 
 /// The block of `css` that opens with `head`, up to its closing brace at the start of a line.
 fn css_block<'a>(css: &'a str, head: &str) -> &'a str {
@@ -716,9 +703,9 @@ fn the_current_page_keeps_its_line_and_takes_the_color_of_its_product() {
 
 #[test]
 fn the_contents_of_a_product_page_are_links_with_a_line_not_pills() {
-    assert!(!DOCS_PRODUCT.contains("border-radius: 999px"), "the chips are gone");
-    assert!(!DOCS_PRODUCT.contains("background: var(--fl-soft)"));
-    assert!(DOCS_PRODUCT.contains("text-decoration-color: var(--fl-acc)"));
+    assert!(!PRODUCT.contains("border-radius: 999px"), "the chips are gone");
+    assert!(!PRODUCT.contains("background: var(--fl-soft)"));
+    assert!(PRODUCT.contains("text-decoration-color: var(--fl-acc)"));
 }
 
 #[test]

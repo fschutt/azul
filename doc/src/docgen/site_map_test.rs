@@ -1,4 +1,5 @@
 use super::*;
+use crate::docgen::heading_scale_test::{css_rule, FLORA};
 
 /// A small map with one public product, one product whose only page is planned, and a planned
 /// page in the public product.
@@ -722,7 +723,6 @@ fn the_pages_of_the_docs_tree_are_site_paths_with_each_page_once() {
 // flora.css holds the color sets as `--site-accent-<name>*` tokens. These tests read the file, so
 // a product cannot be added without both color values, and no value can fall under WCAG AA.
 
-static FLORA: &str = include_str!("../../templates/flora.css");
 
 /// The declarations of one block of flora.css, name to value. A later declaration wins.
 fn tokens_of(block: &str) -> std::collections::BTreeMap<String, String> {
@@ -912,16 +912,6 @@ fn the_label_on_the_stone_and_on_the_banner_reads_in_every_accent() {
 // The tab of the product the reader is in is the stone of its product. The tabs of the other
 // products are paper with a hint of their color. These tests read flora.css.
 
-/// The rule of flora.css that starts with `selector`, up to its closing brace.
-fn rule(selector: &str) -> &'static str {
-    let start = FLORA
-        .find(&format!("\n{selector} {{"))
-        .unwrap_or_else(|| panic!("flora.css has no rule `{selector}`"))
-        + 1;
-    let end = FLORA[start..].find("\n}").expect("the rule is never closed") + start;
-    &FLORA[start..end]
-}
-
 /// One `#RRGGBB` token of a block, by its name (`fl-rT`: the name may have capitals).
 fn paper(block: &str, name: &str) -> [f64; 3] {
     let re = regex::Regex::new(&format!(r"--{name}:\s*(#[0-9A-Fa-f]{{6}})")).unwrap();
@@ -983,17 +973,17 @@ fn hint_of(accent: &str, night: bool) -> [f64; 3] {
 
 #[test]
 fn the_tab_of_the_current_product_is_the_stone_and_the_others_are_paper() {
-    let paper_tab = rule(".fl-tab.btn:not([aria-current])");
+    let paper_tab = css_rule(FLORA, ".fl-tab.btn:not([aria-current])");
     assert!(paper_tab.contains("var(--fl-rT)") && paper_tab.contains("var(--fl-rB)"), "{paper_tab}");
     assert!(paper_tab.contains("color: var(--fl-ink)"), "{paper_tab}");
     assert!(
         !paper_tab.contains("--tab-acc") && !paper_tab.contains("--tab-deep"),
         "a tab at rest is not the stone of its product: {paper_tab}"
     );
-    let stone = rule(".fl-tab[aria-current]");
+    let stone = css_rule(FLORA, ".fl-tab[aria-current]");
     assert!(stone.contains("var(--tab-deep)") && stone.contains("var(--tab-acc)"), "{stone}");
     assert!(stone.contains("--fl-gold-t"), "the gold edge stays with the current tab: {stone}");
-    let base = rule(".fl-tab.btn");
+    let base = css_rule(FLORA, ".fl-tab.btn");
     assert!(
         !base.contains("\n    background:") && !base.contains("\n    border-color:"),
         "the base of a tab has no face of its own: {base}"
@@ -1016,7 +1006,7 @@ fn the_hint_grows_under_the_pointer_on_focus_and_while_the_flyover_is_open() {
     ] {
         assert!(FLORA.contains(selector), "{selector}");
     }
-    let grown = rule(".fl-tab.btn:not([aria-current]):hover,\n.fl-tab.btn:not([aria-current]):focus-visible,\n.nav-item[data-open] > .fl-tab.btn:not([aria-current])");
+    let grown = css_rule(FLORA, ".fl-tab.btn:not([aria-current]):hover,\n.fl-tab.btn:not([aria-current]):focus-visible,\n.nav-item[data-open] > .fl-tab.btn:not([aria-current])");
     assert!(grown.contains("--fl-tab-tint-hover") && grown.contains("--fl-tab-edge-hover"), "{grown}");
     assert!(percent("fl-tab-tint-hover") > percent("fl-tab-tint"));
     assert!(percent("fl-tab-edge-hover") > percent("fl-tab-edge"));
@@ -1235,7 +1225,7 @@ fn two_products_do_not_share_a_short_label() {
 
 #[test]
 fn the_box_of_a_missing_file_is_grey_inert_and_readable_in_every_theme() {
-    let grey = rule(".docs-card.docs-card-unavailable");
+    let grey = css_rule(FLORA, ".docs-card.docs-card-unavailable");
     assert!(grey.contains("background: var(--fl-fld2)") && grey.contains("color: var(--fl-soft1)"), "{grey}");
     assert!(grey.contains("box-shadow: none") && grey.contains("cursor: default"), "{grey}");
     assert!(!grey.contains("pointer"), "{grey}");

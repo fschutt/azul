@@ -12,6 +12,7 @@
 
 use serde_derive::Serialize;
 
+use super::markdown_lines;
 use crate::api::{CallbackDefinition, FunctionData, VersionData};
 
 /// One searchable entity. Keys are short to keep the gzipped index small;
@@ -179,17 +180,12 @@ fn doc_to_text(lines: Option<&[String]>) -> String {
         return String::new();
     };
 
-    let mut in_code = false;
     let mut out = String::new();
-    for line in lines {
+    for (line, prose) in markdown_lines::with_prose(lines) {
+        if !prose {
+            continue;
+        }
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-        if in_code {
-            continue;
-        }
         if trimmed.is_empty() {
             // Preserve a paragraph break as a single space — keeps token
             // boundaries without bloating with "\n\n".
@@ -335,16 +331,11 @@ pub fn generate_guide_index(guides: &[crate::docgen::guide::Guide]) -> String {
 /// Reduce markdown to the plain words a reader would search for.
 fn markdown_to_search_text(md: &str) -> String {
     let mut out = String::with_capacity(md.len() / 2);
-    let mut in_fence = false;
-    for line in md.lines() {
+    for (line, prose) in markdown_lines::with_prose(md.lines()) {
+        if !prose {
+            continue;
+        }
         let t = line.trim_start();
-        if t.starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
         let cleaned: String = t
             .trim_start_matches(['#', '>', '-', '*', ' '])
             .chars()

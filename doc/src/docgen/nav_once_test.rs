@@ -1,4 +1,5 @@
 use super::*;
+use crate::docgen::heading_scale_test::FLORA;
 
 fn page() -> String {
     azlin_page(
@@ -75,7 +76,7 @@ fn the_orb_holds_the_mark_in_the_color_of_the_product_and_the_blue_logo_elsewher
     for product in map.public_products() {
         let home = product.home().unwrap();
         let html = azlin_nav(&home.id);
-        let tones = orb::tones(include_str!("../../templates/flora.css"), &product.accent).unwrap();
+        let tones = orb::tones(FLORA, &product.accent).unwrap();
         assert_eq!(
             html.matches(&format!("<stop stop-color=\"{}\" offset=\"0\"/>", tones.hi)).count(),
             2,

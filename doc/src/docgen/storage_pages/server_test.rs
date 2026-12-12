@@ -1,9 +1,6 @@
 use super::super::{server_page, SiteMap, SERVER_PRODUCT};
 use super::*;
-
-fn manifest_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::docgen::test_support::manifest_dir;
 
 /// The smallest content file that is valid. The tests below break one thing of it.
 const MIN: &str = r#"

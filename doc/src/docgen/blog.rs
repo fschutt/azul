@@ -1,8 +1,8 @@
-use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
-
 use super::{azlin_page, AzlinPage};
 
-use super::{blog_header, embed, notify, site_map::SiteMap};
+use super::{blog_header, embed, markdown, notify, site_map::SiteMap};
+use crate::docgen::example_block::{esc, escape_text};
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// The address of the blog. It is a page of the site root and belongs to no product. The posts are
 /// `/blog/<slug>`: the name of the file of the post without the date in front of it, so a post keeps its
@@ -127,14 +127,7 @@ fn preprocess_markdown_content(content: &str) -> String {
         }
 
         // Remove mermaid code blocks
-        if line.trim().starts_with("```mermaid") {
-            in_mermaid_block = true;
-            continue;
-        }
-        if in_mermaid_block {
-            if line.trim() == "```" {
-                in_mermaid_block = false;
-            }
+        if markdown::skips_mermaid(&mut in_mermaid_block, line) {
             continue;
         }
         result.push(line);
@@ -154,28 +147,16 @@ pub fn get_blog_list() -> Vec<BlogPost> {
     )])
 }
 
-/// Minimal HTML escape for text that came out of markdown source.
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-/// The same for the value of an attribute.
-fn escape_attr(s: &str) -> String {
-    escape_html(s).replace('"', "&quot;")
-}
-
 /// What the line under the title of a post says: the author and the date, `Felix Schütt · 2025-12-13`. A post with
 /// no author names the date only.
 fn byline_html(author: Option<&str>, date: &str) -> String {
     let when = if is_date(date) {
         format!("<time datetime=\"{date}\">{date}</time>")
     } else {
-        escape_html(date)
+        escape_text(date)
     };
     match author {
-        Some(author) => format!("<span class=\"docs-author\">{}</span> &middot; {when}", escape_html(author)),
+        Some(author) => format!("<span class=\"docs-author\">{}</span> &middot; {when}", escape_text(author)),
         None => when,
     }
 }
@@ -226,46 +207,13 @@ fn post_excerpt(post: &BlogPost) -> String {
     let text = strip_md_links(&lines.join(" "))
         .replace("**", "")
         .replace('`', "");
-    escape_html(&text)
+    escape_text(&text)
 }
 
 /// Render the post's markdown body to HTML (shared prose/code/img styles in
 /// azul-docs.css cover the output; Prism handles code fences client-side).
 pub(super) fn render_markdown(content: &str) -> String {
-    comrak::markdown_to_html_with_plugins(
-        content,
-        &comrak::Options {
-            render: Render::default(),
-            parse: Parse::default(),
-            extension: Extension {
-                strikethrough: true,
-                tagfilter: true,
-                table: true,
-                autolink: true,
-                tasklist: true,
-                superscript: true,
-                footnotes: true,
-                description_lists: true,
-                multiline_block_quotes: true,
-                alerts: true,
-                math_dollars: true,
-                math_code: true,
-                wikilinks_title_after_pipe: true,
-                wikilinks_title_before_pipe: true,
-                underline: true,
-                subscript: true,
-                spoiler: true,
-                greentext: true,
-                ..Default::default()
-            },
-        },
-        &Plugins {
-            render: RenderPlugins {
-                codefence_syntax_highlighter: None, // Syntax highlighting handled by Prism.js
-                heading_adapter: None,
-            },
-        },
-    )
+    comrak::markdown_to_html_with_plugins(content, &markdown::base_options(), &markdown::plugins())
 }
 
 /// Generate HTML for a specific blog post (azlin docs shell).
@@ -287,34 +235,28 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
         None => (String::new(), ""),
     };
 
-    let title = escape_html(&post.title);
+    let title = escape_text(&post.title);
     let byline = byline_html(post.author.as_deref(), &post.date);
     let author_meta = post
         .author
         .as_deref()
-        .map(|author| format!("<meta name=\"author\" content=\"{}\">\n", escape_attr(author)))
+        .map(|author| format!("<meta name=\"author\" content=\"{}\">\n", esc(author)))
         .unwrap_or_default();
     // The script that opens the facade of a YouTube video, for a post that has one.
     let video_script = if embed::needs_script(&videos) { format!("\n{}", embed::asset_tags()) } else { String::new() };
 
-    let main_html = format!(
-        r#"    <section class="docs-hero">
-      <div class="container">
-        <h1>{title}</h1>
-        <p class="docs-meta">{byline}</p>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-content">
+    let inner = format!(
+        r#"        <div class="docs-content">
 {content}
 {notify_form}
           <hr/>
           <p><a href="{BLOG_PATH}">&larr; Back to blog</a></p>
         </div>
-      </div>
-    </section>"#
+"#
     );
+    let meta = format!("<p class=\"docs-meta\">{byline}</p>\n");
+    let frame = Frame { hero_extra: &meta, ..Frame::default() };
+    let main_html = docs_chrome::sections(&title, &frame, &inner);
 
     azlin_page(
         &AzlinPage {
@@ -330,8 +272,7 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
             ),
             // The frame of a video needs its rules. A post without one does not carry them.
             page_css: (!videos.is_empty()).then(|| {
-                crate::live_templates::get("embed.css", include_str!("../../templates/embed.css"))
-                    .into_owned()
+                crate::live_templates::template!("embed.css").into_owned()
             }),
             main_html,
         },
@@ -348,7 +289,7 @@ pub fn generate_blog_index() -> String {
     let mut post_items = String::new();
     for post in &posts {
         let href = post_path(post);
-        let title = escape_html(&post.title);
+        let title = escape_text(&post.title);
         let excerpt = post_excerpt(post);
         post_items.push_str(&format!(
             // One destination per entry, and it looks like one: the heading
@@ -366,19 +307,12 @@ pub fn generate_blog_index() -> String {
         ));
     }
 
-    let main_html = format!(
-        r#"    <section class="docs-hero">
-      <div class="container">
-        <h1>Blog</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-list">
+    let inner = format!(
+        r#"        <div class="docs-list">
 {post_items}        </div>
-      </div>
-    </section>"#
+"#
     );
+    let main_html = docs_chrome::sections("Blog", &Frame::default(), &inner);
 
     azlin_page(
         &AzlinPage {

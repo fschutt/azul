@@ -36,7 +36,7 @@
 
 use super::{
     apps,
-    orb::{self, Tones},
+    orb::{self, Tones, LOGO_C, LOGO_R, LOGO_RIM, LOGO_SIZE},
     site_map::SiteMap,
 };
 
@@ -55,13 +55,7 @@ type Matrix = [f64; 6];
 /// A color: red, green and blue from 0 to 255.
 type Rgb = [f64; 3];
 
-/// The side of the square the logo is drawn in.
-static VIEW: f64 = 26.458;
-/// The center and the radius of the disc, and the width of its gold edge.
-static CENTER: f64 = 13.229;
-static RADIUS: f64 = 12.434;
-static EDGE: f64 = 1.1815;
-/// Where the gold edge starts and where it ends: `RADIUS - EDGE / 2` and `RADIUS + EDGE / 2`.
+/// Where the gold edge starts and where it ends: `LOGO_R - LOGO_RIM / 2` and `LOGO_R + LOGO_RIM / 2`.
 static INNER: f64 = 11.84325;
 static OUTER: f64 = 13.02475;
 
@@ -102,7 +96,7 @@ static ARROW_CORNERS: [(f64, f64); 6] = [
 ];
 
 /// Where the logo sits in the icon: 0.9 times as large and 0.5 units up, so that the shadow has room
-/// below it. The last two numbers are `CENTER * (1 - 0.9)` and the same minus 0.5. The numbers of the logo
+/// below it. The last two numbers are `LOGO_C * (1 - 0.9)` and the same minus 0.5. The numbers of the logo
 /// above are in the units of the logo. The shadow is in the units of the icon.
 static GROUP: Matrix = [0.9, 0.0, 0.0, 0.9, 1.3229, 0.8229];
 
@@ -128,8 +122,8 @@ static DOME_STOPS: [(f64, f64); 2] = [(0.0, 0.0), (1.0, 0.25)];
 /// 11 % in, the top 4 % down, the height 46 %. The corners are `border-radius: 50% 50% 44% 44% / 62% 62% 38% 38%`:
 /// the horizontal radius of the top and of the bottom corners as fractions of the width, then the vertical
 /// radius of the top and of the bottom corners as fractions of the height.
-static GLOSS_BOX: [f64; 3] = [0.11, 0.04, 0.46];
-static GLOSS_ROUND: [f64; 4] = [0.5, 0.62, 0.44, 0.38];
+pub(super) static GLOSS_BOX: [f64; 3] = [0.11, 0.04, 0.46];
+pub(super) static GLOSS_ROUND: [f64; 4] = [0.5, 0.62, 0.44, 0.38];
 /// The gradient of the cap from the top to the bottom: (offset, opacity) of white, from the page.
 static GLOSS_STOPS: [(f64, f64); 3] = [(0.0, 0.62), (0.52, 0.22), (1.0, 0.03)];
 /// The cap is turned by this angle about the center of the disc, so that it sits at the top left. It is
@@ -164,7 +158,7 @@ static SPIN_COPIES: usize = 30;
 /// Each copy is turned clockwise from the sharp wheel by a multiple of this many degrees: 0, 1, 2 and so on times it.
 /// The copies reach 58 degrees, so the border of two wedges is a ramp that wide.
 static SPIN_STEP: f64 = 2.0;
-/// The blue of the middle is 1 up to this fraction of `RADIUS`, and falls to 0 at `BLUE_REACH`. The blue covers the
+/// The blue of the middle is 1 up to this fraction of `LOGO_R`, and falls to 0 at `BLUE_REACH`. The blue covers the
 /// wheel almost all the way: only the last quarter of the radius shows the colors of the year, and the gold edge
 /// lies over its end.
 static BLUE_CORE: f64 = 0.72;
@@ -277,7 +271,7 @@ fn rim_alpha(q: (f64, f64)) -> f64 {
 fn gloss_box() -> (f64, f64, f64) {
     let [side, top, height] = GLOSS_BOX;
     let diameter = 2.0 * INNER;
-    (diameter * (1.0 - 2.0 * side), CENTER - INNER + diameter * top, diameter * height)
+    (diameter * (1.0 - 2.0 * side), LOGO_C - INNER + diameter * top, diameter * height)
 }
 
 /// The opacity of the white cap at the point `q` of the logo. The shape is the one of the page: two
@@ -285,8 +279,8 @@ fn gloss_box() -> (f64, f64, f64) {
 fn gloss_alpha(q: (f64, f64)) -> f64 {
     let (w, top, h) = gloss_box();
     let [top_x, top_y, bottom_x, bottom_y] = GLOSS_ROUND;
-    let (u, y) = rotate((q.0 - CENTER, q.1 - CENTER), -GLOSS_TILT);
-    let v = y + CENTER - top;
+    let (u, y) = rotate((q.0 - LOGO_C, q.1 - LOGO_C), -GLOSS_TILT);
+    let v = y + LOGO_C - top;
     if !(0.0..=h).contains(&v) {
         return 0.0;
     }
@@ -308,7 +302,7 @@ fn gloss_alpha(q: (f64, f64)) -> f64 {
 fn gloss_path() -> String {
     let (w, top, h) = gloss_box();
     let [top_x, top_y, bottom_x, bottom_y] = GLOSS_ROUND;
-    let (left, right) = (CENTER - w / 2.0, CENTER + w / 2.0);
+    let (left, right) = (LOGO_C - w / 2.0, LOGO_C + w / 2.0);
     let (side, bottom) = (top + top_y * h, top + h);
     let (rx, ry, bx, by) = (top_x * w, top_y * h, bottom_x * w, bottom_y * h);
     let n = num;
@@ -318,7 +312,7 @@ fn gloss_path() -> String {
         n(side),
         n(rx),
         n(ry),
-        n(CENTER),
+        n(LOGO_C),
         n(top),
         n(rx),
         n(ry),
@@ -339,7 +333,7 @@ fn gloss_path() -> String {
 
 // ---- the wheel of the blog ---------------------------------------------------------------------------
 
-/// The weight of the blue at `radius`, a fraction of `RADIUS`: 1 up to `BLUE_CORE`, 0 from `BLUE_REACH` on.
+/// The weight of the blue at `radius`, a fraction of `LOGO_R`: 1 up to `BLUE_CORE`, 0 from `BLUE_REACH` on.
 fn blue_weight(radius: f64) -> f64 {
     1.0 - smoothstep(BLUE_CORE, BLUE_REACH, radius)
 }
@@ -387,7 +381,7 @@ impl Cycle {
         [sum[0] / n, sum[1] / n, sum[2] / n]
     }
 
-    /// The color at `angle` (degrees, clockwise from 12 o'clock) and `radius` (a fraction of `RADIUS`): the spun
+    /// The color at `angle` (degrees, clockwise from 12 o'clock) and `radius` (a fraction of `LOGO_R`): the spun
     /// wheel at the edge, and the blue of the logo from the middle out to `BLUE_CORE`. The PNG uses this, and the SVG
     /// draws the same colors with its layers.
     fn color(&self, angle: f64, radius: f64) -> Rgb {
@@ -398,7 +392,7 @@ impl Cycle {
 /// The point on the circle of the wedges at `angle` degrees clockwise from 12 o'clock.
 fn polar(angle: f64) -> (f64, f64) {
     let (s, c) = angle.to_radians().sin_cos();
-    (CENTER + SLICE_RADIUS * s, CENTER - SLICE_RADIUS * c)
+    (LOGO_C + SLICE_RADIUS * s, LOGO_C - SLICE_RADIUS * c)
 }
 
 /// The sharp wheel as shapes: a disc in the color of the first wedge, and the other wedges over it as pie slices, in the
@@ -406,7 +400,7 @@ fn polar(angle: f64) -> (f64, f64) {
 /// slice runs a little under the next one, so there is no seam between them either.
 fn wedge_copy(cycle: &Cycle) -> String {
     let mut out = format!(
-        "<circle cx=\"{CENTER}\" cy=\"{CENTER}\" r=\"{}\" fill=\"{}\"/>",
+        "<circle cx=\"{LOGO_C}\" cy=\"{LOGO_C}\" r=\"{}\" fill=\"{}\"/>",
         num(SLICE_RADIUS),
         hex_text(cycle.wedges[0].2)
     );
@@ -417,8 +411,8 @@ fn wedge_copy(cycle: &Cycle) -> String {
         let (x1, y1) = polar(to);
         out.push_str(&format!(
             "<path d=\"M{} {}L{} {}A{r} {r} 0 {} 1 {} {}z\" fill=\"{}\"/>",
-            num(CENTER),
-            num(CENTER),
+            num(LOGO_C),
+            num(LOGO_C),
             num(x0),
             num(y0),
             u8::from(to - from > 180.0),
@@ -448,7 +442,7 @@ fn wheel_shapes() -> String {
     let mut out = format!("<use href=\"#{WHEEL_ID}\"/>\n");
     for (k, turn) in spin_offsets().iter().enumerate().skip(1) {
         out.push_str(&format!(
-            "<use href=\"#{WHEEL_ID}\" opacity=\"{}\" transform=\"rotate({} {CENTER} {CENTER})\"/>\n",
+            "<use href=\"#{WHEEL_ID}\" opacity=\"{}\" transform=\"rotate({} {LOGO_C} {LOGO_C})\"/>\n",
             num4(1.0 / (k as f64 + 1.0)),
             num(*turn)
         ));
@@ -483,7 +477,7 @@ fn blue_gradient(cycle: &Cycle, id: &str) -> String {
 
 /// The circle of the blue middle: it ends where the weight of the blue is gone.
 fn blue_shape() -> String {
-    circle((BLUE_REACH * RADIUS * 100.0).round() / 100.0, "blue")
+    circle((BLUE_REACH * LOGO_R * 100.0).round() / 100.0, "blue")
 }
 
 /// What the nav strip of the blog needs in the `<defs>` of the logo: the gradient of the blue middle, with the id `blue`,
@@ -498,9 +492,9 @@ pub fn wheel_defs() -> String {
 /// `SLICE_RADIUS`.
 fn outer_edge_shape() -> String {
     format!(
-        "<circle cx=\"{CENTER}\" cy=\"{CENTER}\" r=\"{}\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"{}\"/>",
-        num(RADIUS + EDGE / 4.0),
-        num(EDGE / 2.0)
+        "<circle cx=\"{LOGO_C}\" cy=\"{LOGO_C}\" r=\"{}\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"{}\"/>",
+        num(LOGO_R + LOGO_RIM / 4.0),
+        num(LOGO_RIM / 2.0)
     )
 }
 
@@ -555,18 +549,18 @@ fn shadow_shape() -> String {
 
 /// A circle of radius `r` about the center of the disc, filled with the gradient `fill`.
 fn circle(r: f64, fill: &str) -> String {
-    format!("<circle cx=\"{CENTER}\" cy=\"{CENTER}\" r=\"{r}\" fill=\"url(#{fill})\"/>\n")
+    format!("<circle cx=\"{LOGO_C}\" cy=\"{LOGO_C}\" r=\"{r}\" fill=\"url(#{fill})\"/>\n")
 }
 
 /// The gold edge, drawn last, so that it covers the ends of the layers below it.
 fn ring_shape() -> String {
-    format!("<circle cx=\"{CENTER}\" cy=\"{CENTER}\" r=\"{RADIUS}\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"{EDGE}\"/>\n")
+    format!("<circle cx=\"{LOGO_C}\" cy=\"{LOGO_C}\" r=\"{LOGO_R}\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"{LOGO_RIM}\"/>\n")
 }
 
 /// The cap of light, turned about the center of the disc.
 fn gloss_shape() -> String {
     format!(
-        "<path transform=\"rotate({GLOSS_TILT} {CENTER} {CENTER})\" d=\"{}\" fill=\"url(#gloss)\"/>\n",
+        "<path transform=\"rotate({GLOSS_TILT} {LOGO_C} {LOGO_C})\" d=\"{}\" fill=\"url(#gloss)\"/>\n",
         gloss_path()
     )
 }
@@ -575,7 +569,7 @@ fn gloss_shape() -> String {
 pub fn svg(tones: &Tones) -> String {
     let [cx, cy, r] = DISC_GRADIENT;
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {VIEW} {VIEW}\">\n\
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {LOGO_SIZE} {LOGO_SIZE}\">\n\
          <defs>\n\
          <radialGradient id=\"a\" cx=\"{cx}\" cy=\"{cy}\" r=\"{r}\" gradientTransform=\"{disc}\" gradientUnits=\"userSpaceOnUse\">\
          <stop offset=\"0\" stop-color=\"{hi}\"/><stop offset=\"1\" stop-color=\"{lo}\"/></radialGradient>\n\
@@ -594,8 +588,8 @@ pub fn svg(tones: &Tones) -> String {
         shared = shared_defs(),
         shadow = shadow_shape(),
         group = matrix_text(&GROUP),
-        disc_shape = circle(RADIUS, "a"),
-        rim_shape = circle(RADIUS, "rim"),
+        disc_shape = circle(LOGO_R, "a"),
+        rim_shape = circle(LOGO_R, "rim"),
         outer = matrix_text(&ARROW_OUTER),
         inner = matrix_text(&ARROW_INNER),
         gloss = gloss_shape(),
@@ -623,7 +617,7 @@ fn arrow_shapes() -> String {
 pub fn blog_svg() -> String {
     let [cx, cy, r] = DISC_GRADIENT;
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {VIEW} {VIEW}\">\n\
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {LOGO_SIZE} {LOGO_SIZE}\">\n\
          <defs>\n\
          {wheel_defs}\n\
          <radialGradient id=\"dome\" cx=\"{cx}\" cy=\"{cy}\" r=\"{r}\" gradientTransform=\"{disc}\" gradientUnits=\"userSpaceOnUse\">{dome}</radialGradient>\n\
@@ -648,8 +642,8 @@ pub fn blog_svg() -> String {
         group = matrix_text(&GROUP),
         wheel = wheel_shapes(),
         blue_shape = blue_shape(),
-        dome_shape = circle(RADIUS, "dome"),
-        rim_shape = circle(RADIUS, "rim"),
+        dome_shape = circle(LOGO_R, "dome"),
+        rim_shape = circle(LOGO_R, "rim"),
         gloss = gloss_shape(),
         ring = ring_shape(),
         arrow = arrow_shapes(),
@@ -725,7 +719,7 @@ impl Scene {
     /// gold edge lies over the ends of the layers of both.
     fn sample(&self, p: (f64, f64)) -> (Rgb, f64) {
         let q = apply(&self.group_inverse, p);
-        let d = ((q.0 - CENTER).powi(2) + (q.1 - CENTER).powi(2)).sqrt();
+        let d = ((q.0 - LOGO_C).powi(2) + (q.1 - LOGO_C).powi(2)).sqrt();
         if d > OUTER {
             return (BLACK, shadow_alpha(p));
         }
@@ -735,8 +729,8 @@ impl Scene {
         let mut color = match &self.face {
             Face::Product { hi, lo, .. } => mix(*hi, *lo, self.disc_t(q)),
             Face::Cycle { cycle, .. } => {
-                let angle = (q.0 - CENTER).atan2(CENTER - q.1).to_degrees().rem_euclid(360.0);
-                mix(cycle.color(angle, d / RADIUS), BLACK, ramp(&DOME_STOPS, self.disc_t(q)))
+                let angle = (q.0 - LOGO_C).atan2(LOGO_C - q.1).to_degrees().rem_euclid(360.0);
+                mix(cycle.color(angle, d / LOGO_R), BLACK, ramp(&DOME_STOPS, self.disc_t(q)))
             }
         };
         color = mix(color, BLACK, rim_alpha(q));
@@ -768,7 +762,7 @@ static SAMPLES: u32 = 6;
 /// are averaged with their opacity, so the shadow and the edge of the disc come out right.
 fn render(scene: &Scene, size: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity((size * size * 4) as usize);
-    let scale = VIEW / f64::from(size);
+    let scale = LOGO_SIZE / f64::from(size);
     let n = f64::from(SAMPLES);
     for row in 0..size {
         for col in 0..size {

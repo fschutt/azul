@@ -1,8 +1,5 @@
 use super::{anchor, check, load, path, Group};
-use crate::{
-    api::ApiData,
-    docgen::widgets::{catalog, def},
-};
+use crate::docgen::test_support;
 
 fn group(title: &str, widgets: &[&str]) -> Group {
     Group {
@@ -41,16 +38,7 @@ fn a_widget_in_no_group_or_two_groups_fails() {
 
 #[test]
 fn every_widget_of_api_json_is_in_exactly_one_group() {
-    let path_of_api = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    let api = ApiData::from_str(&std::fs::read_to_string(path_of_api).expect("api.json"))
-        .expect("parses");
-    let version = api
-        .get_version(api.get_latest_version_str().expect("a version"))
-        .expect("version");
-    let defs = def::load_defs(&def::defs_dir()).unwrap_or_else(|e| panic!("{e}"));
-    let catalog = catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"));
+    let catalog = test_support::catalog();
     let names: Vec<String> = catalog.widgets.iter().map(|w| w.class.clone()).collect();
     let groups = load(&path()).unwrap_or_else(|e| panic!("{e}"));
     check(&groups, &names).unwrap_or_else(|e| panic!("{e}"));

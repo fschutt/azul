@@ -40,6 +40,24 @@ pub(super) const fn el(tag: &'static str, classes: &'static [&'static str], id: 
     El { tag, classes, id }
 }
 
+/// The text of the first rule in `css` that starts with `selector`, from the selector to its `}`.
+pub(super) fn rule_of<'a>(css: &'a str, selector: &str) -> &'a str {
+    let at = css.find(selector).unwrap_or_else(|| panic!("no rule `{selector}`"));
+    &css[at..at + css[at..].find('}').unwrap()]
+}
+
+/// The declarations of the rule of `css` that starts a line with `selector`, up to the closing brace
+/// at the same indent: the rule of a media block is cut at the brace of its own.
+pub(super) fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
+    let start = css
+        .find(&format!("\n{selector} {{"))
+        .unwrap_or_else(|| panic!("the stylesheet has no rule `{selector}`"))
+        + 1;
+    let indent = &selector[..selector.len() - selector.trim_start().len()];
+    let end = css[start..].find(&format!("\n{indent}}}")).expect("the rule is never closed") + start;
+    &css[start..end]
+}
+
 pub(super) fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
@@ -1072,20 +1090,20 @@ fn no_card_and_no_code_box_has_a_height_or_a_row_of_equal_height() {
 // Code in a running text
 // ======================================================================================================================
 
-fn be16(b: &[u8], o: usize) -> usize {
+pub(super) fn be16(b: &[u8], o: usize) -> usize {
     usize::from(u16::from_be_bytes([b[o], b[o + 1]]))
 }
 
-fn be_i16(b: &[u8], o: usize) -> i32 {
+pub(super) fn be_i16(b: &[u8], o: usize) -> i32 {
     i32::from(i16::from_be_bytes([b[o], b[o + 1]]))
 }
 
-fn be32(b: &[u8], o: usize) -> usize {
+pub(super) fn be32(b: &[u8], o: usize) -> usize {
     u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize
 }
 
 /// The bytes of a table of an sfnt file.
-fn table<'a>(font: &'a [u8], tag: &str) -> &'a [u8] {
+pub(super) fn table<'a>(font: &'a [u8], tag: &str) -> &'a [u8] {
     for i in 0..be16(font, 4) {
         let rec = 12 + 16 * i;
         if &font[rec..rec + 4] == tag.as_bytes() {
@@ -1196,8 +1214,7 @@ fn code_in_a_running_text_is_regular_and_as_tall_in_its_small_letters_as_the_tex
 
     // the weight is a real face of the variable font of the page, so the browser draws nothing false
     let flora = strip_comments(FLORA);
-    let at = flora.find("font-family: 'Red Hat Mono'").expect("the face of the code");
-    let face = &flora[at..at + flora[at..].find('}').unwrap()];
+    let face = rule_of(&flora, "font-family: 'Red Hat Mono'");
     assert!(face.contains("font-weight: 300 700") && face.contains("RedHatMono-VariableFont_wght.ttf"), "{face}");
     assert!(flora.contains("font-synthesis-weight: none"), "the browser never draws a false bold");
 }
@@ -1380,4 +1397,18 @@ fn no_generator_wraps_code_in_bold() {
         assert!(!bold_code.is_match(&text), "{}: a generator writes <strong><code>: code is never bold, write the plain code", path.display());
     }
     assert!(files > 20, "only {files} generators read");
+}
+
+#[test]
+fn rule_of_cuts_from_the_selector_to_the_first_closing_brace() {
+    let css = ".a { color: red; }\n.b { color: blue; margin: 0; }\n";
+    assert_eq!(rule_of(css, ".b {"), ".b { color: blue; margin: 0; ");
+    assert_eq!(rule_of(css, ".a"), ".a { color: red; ");
+}
+
+#[test]
+fn css_rule_cuts_the_rule_that_starts_a_line_and_the_rule_of_a_media_block_at_its_own_brace() {
+    let css = ".a b { x: 1; }\n.b {\n    x: 2;\n}\n@media (max-width: 1px) {\n    .b {\n        y: 3;\n    }\n}\n";
+    assert_eq!(css_rule(css, ".b"), ".b {\n    x: 2;");
+    assert_eq!(css_rule(css, "    .b"), "    .b {\n        y: 3;");
 }

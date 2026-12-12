@@ -1,6 +1,7 @@
 // Tests of notify.rs. This file is the body of the module `notify_test`.
 
 use super::*;
+use crate::docgen::heading_scale_test::css_rule;
 
 const SET: &str = "worker_url = \"https://azul-notify.example.workers.dev\"\nconsent_version = \"1\"\nprivacy_href = \"\"\n";
 
@@ -131,6 +132,22 @@ fn the_form_is_labelled_and_announces_its_messages() {
     assert!(html.contains("aria-describedby=\"notify-pop-form-status\""));
     assert!(html.contains("id=\"notify-pop-form-status\" role=\"status\" aria-live=\"polite\""));
     assert!(html.contains(&format!(">{SUBMIT}</button>")));
+}
+
+#[test]
+fn the_longest_address_is_the_same_in_the_form_the_script_of_the_page_and_the_worker() {
+    let number_after = |text: &str, before: &str| -> usize {
+        let at = text.find(before).unwrap_or_else(|| panic!("`{before}` is not there")) + before.len();
+        let digits: String = text[at..].chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().unwrap_or_else(|_| panic!("no number after `{before}`"))
+    };
+    let form = form_html(Placement::Page, &config("https://x.example.workers.dev", ""), &map());
+    let script = include_str!("../../templates/notify.js");
+    let worker = include_str!("../../workers/notify/validate.js");
+    assert_eq!(EMAIL_MAX, 254);
+    assert_eq!(number_after(&form, "maxlength=\""), EMAIL_MAX, "the field of the form");
+    assert_eq!(number_after(script, "address.length > "), EMAIL_MAX, "the check of the script of the page");
+    assert_eq!(number_after(worker, "MAX_EMAIL_LENGTH = "), EMAIL_MAX, "the check of the worker");
 }
 
 #[test]
@@ -282,16 +299,6 @@ fn the_product_list_in_the_worker_config_is_the_site_map() {
 }
 
 // ---- the popover is compact ----------------------------------------------------------------------
-
-/// The declarations of the rule of `css` that starts with `selector`.
-fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
-    let start = css
-        .find(&format!("\n{selector} {{"))
-        .unwrap_or_else(|| panic!("notify.css has no rule `{selector}`"))
-        + 1;
-    let end = css[start..].find("\n}").expect("the rule is never closed") + start;
-    &css[start..end]
-}
 
 /// The pixel value of `property` in a rule.
 fn px(rule: &str, property: &str) -> f64 {

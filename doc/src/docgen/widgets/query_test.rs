@@ -16,19 +16,9 @@ use super::{
     page::{page, THEMES},
     snippets::Language,
 };
+use crate::docgen::test_support::lang;
 
 const WIDGETS_JS: &str = include_str!("../../../templates/docs-widgets.js");
-
-fn lang(id: &str, name: &str, format: bool) -> Language {
-    Language {
-        id: id.to_string(),
-        name: name.to_string(),
-        highlight: id.to_string(),
-        dom: true,
-        format,
-        note: String::new(),
-    }
-}
 
 fn languages() -> Vec<Language> {
     vec![

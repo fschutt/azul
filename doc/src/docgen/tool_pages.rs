@@ -30,12 +30,13 @@ use serde_derive::Deserialize;
 
 use super::{
     app_copy,
-    apps::{section, tile_html, unavailable_box_html, NOINDEX, OS_FIRST},
-    example_block,
+    apps::{section, tile_html, unavailable_box_html, DOWNLOAD_BUTTON, NOINDEX, OS_FIRST},
+    example_block, markdown_lines,
     product_page::{self, shell_with_head, top_html_with_media, Feature},
     site_map::SiteMap,
     storage_pages::{downloads, server},
 };
+use crate::docgen::example_block::esc;
 
 /// The tools, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../tool_pages.toml");
@@ -149,30 +150,23 @@ struct Content {
 
 /// The tools of the data file (in live mode, the file of the checkout). A test keeps it valid.
 pub fn embedded() -> Vec<Tool> {
-    parse(&crate::live_templates::data("tool_pages.toml", EMBEDDED)).unwrap_or_else(|problems| {
-        panic!("doc/tool_pages.toml is not valid:\n  {}", problems.join("\n  "))
-    })
+    crate::live_templates::load_data("tool_pages.toml", EMBEDDED, parse)
 }
 
 /// Reads and checks the data of the tools against the site map.
 pub fn parse(text: &str) -> Result<Vec<Tool>, Vec<String>> {
-    let content: Content = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
-    let problems = validate(&content.tools, &super::apps::site_map());
-    if problems.is_empty() {
-        Ok(content.tools)
-    } else {
-        Err(problems)
-    }
+    crate::live_templates::parse_checked(
+        text,
+        |content: &Content| validate(&content.tools, &super::apps::site_map()),
+        |content| content.tools,
+    )
 }
 
 /// The lines of a text that are not in a fenced code block.
 pub fn prose(text: &str) -> String {
-    let mut fenced = false;
     let mut out = String::new();
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        } else if !fenced {
+    for (line, plain) in markdown_lines::with_prose(text.lines()) {
+        if plain {
             out.push_str(line);
             out.push('\n');
         }
@@ -409,13 +403,6 @@ fn release_of(tool: &Tool) -> Result<Option<Release>, String> {
     }
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// The box of each system of the tool, in the one order of the pages: a tile with the link of the file
 /// for a system that has one, the grey box for one that has none. `release` is where the files are.
 fn boxes_html(tool: &Tool, release: Option<&Release>) -> Result<String, String> {
@@ -480,12 +467,12 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
             .map(|p| p.id.clone())
             .ok_or_else(|| format!("the product `{}` has no public page", product.id))?,
     };
-    let button = "<p class=\"app-actions\"><a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a></p>\n";
+    let button = format!("<p class=\"app-actions\">{DOWNLOAD_BUTTON}</p>\n");
     let preview = match &tool.preview {
         Some(kind) => preview_html(kind)?,
         None => String::new(),
     };
-    let top = top_html_with_media(&tool.name, Some(&tool.summary), button, "", &preview);
+    let top = top_html_with_media(&tool.name, Some(&tool.summary), &button, "", &preview);
     let blocks = product_page::editorial_sections_html(&tool.features);
     // the Copy buttons of the printed sessions need the script that copies a command
     let script = if tool.features.iter().any(|f| !f.terminal.is_empty()) { example_block::commands_script_html() } else { String::new() };

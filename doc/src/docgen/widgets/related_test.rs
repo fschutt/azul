@@ -3,17 +3,12 @@ use std::collections::BTreeSet;
 use indexmap::IndexMap;
 
 use super::{load, path, repeats_name, resolve, signature, File, Method, CLASS};
+use crate::docgen::heading_scale_test::WIDGETS;
 use crate::{
-    api::{ApiData, FunctionData, VersionData},
+    api::{FunctionData, VersionData},
     docgen::widgets::{catalog::first_sentence, events::event_names},
 };
-
-fn api() -> ApiData {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses")
-}
+use crate::docgen::test_support::api;
 
 fn with_version<T>(f: impl FnOnce(&VersionData) -> T) -> T {
     let api = api();
@@ -219,7 +214,7 @@ fn no_doc_text_of_api_json_is_typed_in_the_generator_the_page_or_the_data() {
         ("page.rs", include_str!("page.rs")),
         ("mod.rs", include_str!("mod.rs")),
         ("docs-widgets.js", include_str!("../../../templates/docs-widgets.js")),
-        ("docs-widgets.css", include_str!("../../../templates/docs-widgets.css")),
+        ("docs-widgets.css", WIDGETS),
         ("related.toml", include_str!("../../../widgets/related.toml")),
         ("events.toml", include_str!("../../../widgets/events.toml")),
     ];

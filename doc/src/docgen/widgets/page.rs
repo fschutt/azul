@@ -20,6 +20,8 @@ use crate::docgen::{
     azlin_page, get_language_picker_script, get_prism_script, language_button_html,
     language_picker_html, AzlinPage, UI_PATH,
 };
+use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// A picture of a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,20 +68,6 @@ pub struct BuilderLink {
 pub const IMAGE_DIR: &str = "widgets/img";
 /// The directory of the code files below the site root of the docs.
 pub const SNIPPET_DIR: &str = "widgets/snippets";
-
-fn esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
 
 /// Escapes `s` and turns the `code` spans of the API docs into `<code>`.
 fn inline(s: &str) -> String {
@@ -433,23 +421,10 @@ pub fn page(
     if !events_nav.is_empty() {
         lists.push_str(&side_list_html("wg-side-events", "Events", &events_nav));
     }
-    let css = crate::live_templates::get(
-        "docs-widgets.css",
-        include_str!("../../../templates/docs-widgets.css"),
-    );
-    let js = crate::live_templates::get(
-        "docs-widgets.js",
-        include_str!("../../../templates/docs-widgets.js"),
-    );
-    let main_html = format!(
-        r##"    <section class="docs-hero">
-      <div class="container wg-container">
-        <h1>Widgets</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container wg-container">
-{note}        <div class="wg-layout">
+    let css = crate::live_templates::template!("docs-widgets.css");
+    let js = crate::live_templates::template!("docs-widgets.js");
+    let inner = format!(
+        r##"{note}        <div class="wg-layout">
           <aside class="wg-side" aria-label="Theme, language, widgets and events">
           {theme}
           <p class="wg-side-label">Language</p>
@@ -458,15 +433,17 @@ pub fn page(
           <div class="wg-sections" id="wg" data-style="{default_theme}" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
 {body}          </div>
         </div>
-      </div>
-    </section>
-    <script type="application/json" id="wg-langs">{langs_json}</script>
-    <script>{js}</script>"##,
-        langs_json = languages_json(langs),
+"##,
         note = builder.map(builder_note_html).unwrap_or_default(),
         theme = theme_html(),
         default_theme = THEMES[0].0,
         picker = picker_html(langs),
+    );
+    let frame = Frame { container_class: Some("wg-container"), ..Frame::default() };
+    let main_html = format!(
+        "{}\n    <script type=\"application/json\" id=\"wg-langs\">{}</script>\n    <script>{js}</script>",
+        docs_chrome::sections("Widgets", &frame, &inner),
+        languages_json(langs),
     );
     azlin_page(
         &AzlinPage {

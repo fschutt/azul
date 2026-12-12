@@ -16,9 +16,10 @@
 //! bounce of the well on the lower rim from `--site-accent-<name>-glow`. The colors and the text
 //! sizes of the picture are rules of `flora.css` under `.pages-hero-svg`.
 
-use super::orb;
-
-static FLORA_CSS: &str = include_str!("../../templates/flora.css");
+use super::{
+    favicon,
+    orb::{self, LOGO_C, LOGO_R, LOGO_RIM, LOGO_SIZE},
+};
 
 /// The size of the picture in units. The text is at least 13 units, so it reads at the width of a
 /// phone.
@@ -33,11 +34,7 @@ type P = (f64, f64);
 /// that the orb of the accent has in its id.
 static ACCENTS: [(&str, &str); 4] = [("green", "g"), ("pink", "p"), ("red", "r"), ("black", "k")];
 
-// The mark of `templates/logo.svg`, viewBox 0 0 26.458 26.458.
-const LOGO_C: f64 = 13.229;
-const LOGO_R: f64 = 12.434;
-const LOGO_RIM: f64 = 1.1815;
-const LOGO_SIZE: f64 = 26.458;
+// The mark of `templates/logo.svg`: its numbers are the ones of the orb.
 /// The white A of the logo, its two transforms applied. The shadow is the same shape 1.37 lower.
 static LOGO_A: [P; 6] = [(12.79, 4.35), (5.13, 19.26), (10.55, 19.28), (13.01, 14.51), (15.78, 19.29), (21.34, 19.27)];
 const LOGO_SHADOW_DY: f64 = 1.37;
@@ -678,11 +675,7 @@ fn enclose(circles: &[(f64, f64, f64)]) -> (f64, f64, f64) {
 
 /// The glow of an accent in `flora.css`, `--site-accent-<name>-glow: #rrggbb`.
 fn glow(accent: &str) -> [u8; 3] {
-    let key = format!("--site-accent-{accent}-glow: #");
-    let at = FLORA_CSS.find(&key).unwrap_or_else(|| panic!("flora.css has no glow for the accent `{accent}`")) + key.len();
-    let hex = &FLORA_CSS[at..at + 6];
-    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).expect("a hex color");
-    [byte(0), byte(2), byte(4)]
+    orb::token(orb::FLORA, &format!("{accent}-glow")).unwrap_or_else(|| panic!("flora.css has no glow for the accent `{accent}`"))
 }
 
 /// `color-mix(in srgb, glow 70%, white)`, the bounce of the well on the lower rim.
@@ -698,12 +691,14 @@ fn glyph_path(dy: f64) -> String {
 }
 
 /// `.fl-orb-gloss`: left 11 %, right 11 %, top 4 %, height 46 % of the stone. The corners are 50 % 50 %
-/// 44 % 44 % over 62 % 62 % 38 % 38 %.
+/// 44 % 44 % over 62 % 62 % 38 % 38 %. The numbers are the ones of the favicon.
 fn gloss_path() -> String {
     let s = LOGO_SIZE;
-    let (x0, x1, y0, y1) = (0.11 * s, 0.89 * s, 0.04 * s, 0.50 * s);
+    let [side, top, height] = favicon::GLOSS_BOX;
+    let [top_x, top_y, bottom_x, bottom_y] = favicon::GLOSS_ROUND;
+    let (x0, x1, y0, y1) = (side * s, (1.0 - side) * s, top * s, (top + height) * s);
     let (w, h) = (x1 - x0, y1 - y0);
-    let (rt, vt, rb, vb) = (0.5 * w, 0.62 * h, 0.44 * w, 0.38 * h);
+    let (rt, vt, rb, vb) = (top_x * w, top_y * h, bottom_x * w, bottom_y * h);
     format!(
         "M{} {}A{} {} 0 0 1 {} {}A{} {} 0 0 1 {} {}L{} {}A{} {} 0 0 1 {} {}A{} {} 0 0 1 {} {}Z",
         n(x0 + rt),
@@ -744,7 +739,7 @@ fn defs() -> String {
     o.push_str("<filter id=\"bl\" x=\"-.2\" y=\"-.2\" width=\"1.4\" height=\"1.4\"><feGaussianBlur stdDeviation=\"1.3\"/></filter>");
     let mut first_id = String::new();
     for (accent, l) in ACCENTS {
-        let tones = orb::tones(FLORA_CSS, accent).unwrap_or_else(|| panic!("flora.css has no color for the accent `{accent}`"));
+        let tones = orb::tones(orb::FLORA, accent).unwrap_or_else(|| panic!("flora.css has no color for the accent `{accent}`"));
         let (hi, lo) = (tones.hi, tones.lo);
         if first_id.is_empty() {
             o.push_str(&format!(

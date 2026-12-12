@@ -15,7 +15,7 @@ use serde_derive::Deserialize;
 use indexmap::IndexMap;
 
 use super::{
-    app_copy, product_docs,
+    app_copy, markdown_lines, product_docs,
     product_page::{hero_html, shell, shell_with_head, top_html_with_media},
     site_map::{AppGroup, FrontApp, Group, GroupApp, Page, SiteMap},
     UI_PATH,
@@ -25,19 +25,17 @@ use crate::dllgen::{
     demo_apps::{builds_of, columns_of, unavailable_of, App, Column, Manifest, NOT_YET_AVAILABLE},
     deploy::asset_url,
 };
+use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// The tag of a hidden demo page: no search engine lists it.
 pub static NOINDEX: &str = "<meta name=\"robots\" content=\"noindex\">";
 
+/// The main button at the top of the page of an app or of a tool. It goes to the list of downloads below.
+pub static DOWNLOAD_BUTTON: &str = "<a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a>";
+
 /// The color set of the apps pages: they belong to the Workspace.
 static ACCENT: &str = "green";
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
 
 /// The name of an app on the pages: without the `Az` of its package name (`AzMeet` is `Meet`).
 ///
@@ -128,14 +126,12 @@ pub fn is_hidden_path(hidden: &[String], path: &str) -> bool {
         .any(|h| path == h || path.strip_prefix(h.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
-/// The layout of the screenshots in the top band of an app. This family stylesheet is inlined:
-/// the product shell does not copy another root stylesheet into the deployed site.
-static APP_CSS: &str = include_str!("../../templates/apps.css");
-
 /// The shell of a page of an app. A hidden demo carries `noindex` and lights the Apps entry of the
 /// menu, as it has no entry of its own. So does an app that is not linked: its entry is plain text.
 fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
-    let css = crate::live_templates::get("apps.css", APP_CSS);
+    // The layout of the screenshots in the top band of an app. This family stylesheet is inlined:
+    // the product shell does not copy another root stylesheet into the deployed site.
+    let css = crate::live_templates::template!("apps.css");
     let (page_id, noindex) = if is_linked(map, app) {
         (format!("app-{}", slug(map, app)), "")
     } else {
@@ -214,12 +210,8 @@ pub struct Screen {
     pub key: Option<String>,
     /// Whether the picture is for the strip of the page. A picture that only a section of the
     /// page uses says `false`.
-    #[serde(default = "yes")]
+    #[serde(default = "crate::docgen::serde_defaults::yes")]
     pub strip: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Screen {
@@ -634,7 +626,7 @@ fn main_button_html(app: &App, web: &str) -> String {
     let button = if builds_of(app).is_empty() {
         ""
     } else {
-        "<a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a>"
+        DOWNLOAD_BUTTON
     };
     if button.is_empty() && web.is_empty() {
         return String::new();
@@ -806,7 +798,6 @@ fn split_doc_sections(lines: &[String]) -> (Vec<String>, Vec<(String, String, Ve
     let mut preamble: Vec<String> = Vec::new();
     let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut open: Option<(String, Vec<String>)> = None;
-    let mut fenced = false;
     let mut used_ids: Vec<String> = Vec::new();
 
     let push_section = |open: &mut Option<(String, Vec<String>)>,
@@ -830,9 +821,8 @@ fn split_doc_sections(lines: &[String]) -> (Vec<String>, Vec<(String, String, Ve
         }
     };
 
-    for line in lines {
-        let fence = line.trim_start().starts_with("```");
-        if !fenced && !fence {
+    for (line, prose) in markdown_lines::with_prose(lines) {
+        if prose {
             if let Some(heading) = line.strip_prefix("## ") {
                 let heading = heading.trim();
                 if !heading.is_empty() {
@@ -841,9 +831,6 @@ fn split_doc_sections(lines: &[String]) -> (Vec<String>, Vec<(String, String, Ve
                     continue;
                 }
             }
-        }
-        if fence {
-            fenced = !fenced;
         }
         match open.as_mut() {
             Some((_, body)) => body.push(line.clone()),
@@ -883,7 +870,7 @@ pub fn docs_html(
         } else {
             let toc: String = sections
                 .iter()
-                .map(|(id, title, _)| format!("<li><a href=\"#{id}\">{}</a></li>\n", esc(title)))
+                .map(|(id, title, _)| product_docs::toc_item_html(id, title))
                 .collect();
             let mut body = String::new();
             if preamble.iter().any(|l| !l.trim().is_empty()) {
@@ -891,17 +878,10 @@ pub fn docs_html(
             }
             for (id, title, sec_lines) in &sections {
                 let html = app_copy::docs_markdown_html(sec_lines, &slug, copy, screens);
-                body.push_str(&format!(
-                    "<section class=\"pd-section\" aria-labelledby=\"{id}\">\n<h2 id=\"{id}\">{title}</h2>\n{html}</section>\n",
-                    title = esc(title),
-                ));
+                body.push_str(&product_docs::section_html(id, title, &html));
             }
             (
-                format!(
-                    "<div class=\"pd-layout\">\n\
-                     <nav class=\"pd-toc\" aria-label=\"Contents\">\n<ol>\n{toc}</ol>\n</nav>\n\
-                     <div class=\"docs-content pd-content\">\n{body}</div>\n</div>\n"
-                ),
+                product_docs::layout_html(&toc, &body),
                 format!("<script>{}</script>\n", product_docs::SPY),
             )
         }
@@ -917,13 +897,7 @@ pub fn docs_html(
         )
     };
 
-    let main = format!(
-        "<section class=\"docs-hero\">\n<div class=\"container\">\n\
-         <h1>{name}</h1>\n</div>\n</section>\n\
-         <section class=\"docs-body\">\n<div class=\"container\">\n\
-         {body_section}</div>\n</section>\n{script}",
-        name = esc(name),
-    );
+    let main = format!("{}\n{script}", docs_chrome::sections(&esc(name), &Frame::default(), &body_section));
     let (page_id, extra_head) = if is_linked(map, app) {
         (format!("app-{slug}"), "")
     } else {

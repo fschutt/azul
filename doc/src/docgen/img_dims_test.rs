@@ -343,3 +343,21 @@ fn a_page_that_is_no_twin_keeps_an_address_that_does_not_reach_its_file() {
     assert_eq!(report.fixed, 0);
     assert!(site.read("lonely/index.html").contains("src=\"../images/a.png\""));
 }
+
+#[test]
+fn every_html_page_below_the_root_is_sized_at_any_depth_and_no_other_file_is_touched() {
+    let site = Site::new();
+    fs::create_dir_all(site.root().join("guide/deep/er")).unwrap();
+    let html = "<img src=\"/images/a.png\" alt=\"\">";
+    for name in ["index.html", "guide/a.html", "guide/deep/er/b.html", "page.htm", "notes.txt"] {
+        site.page(name, html);
+    }
+    let report = annotate_tree(site.root()).unwrap();
+    assert_eq!((report.sized, report.pages_changed), (3, 3));
+    for name in ["index.html", "guide/a.html", "guide/deep/er/b.html"] {
+        assert!(site.read(name).contains("width=\"300\" height=\"200\""), "{name}");
+    }
+    for name in ["page.htm", "notes.txt"] {
+        assert_eq!(site.read(name), html, "{name}");
+    }
+}

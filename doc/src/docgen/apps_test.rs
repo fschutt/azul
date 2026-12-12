@@ -1,5 +1,6 @@
 use super::*;
 use crate::dllgen::demo_apps::{cell, columns_of, release_name, Cell, Platform};
+use crate::docgen::heading_scale_test::{rule_of, APPS, FLORA};
 
 fn manifest() -> Manifest {
     Manifest::embedded()
@@ -424,7 +425,7 @@ fn the_responsive_app_hero_stylesheet_is_loaded_and_sizes_the_pair() {
     let m = manifest();
     let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &job_screens(), None);
     assert!(html.contains("<style>") && html.contains(".hero .hero-devices-pair"), "{html}");
-    let css = include_str!("../../templates/apps.css");
+    let css = APPS;
     for rule in [
         "display: flex",
         "align-items: flex-end",
@@ -512,18 +513,16 @@ fn an_entry_of_the_front_page_is_one_card_with_its_buttons_at_the_end_of_it() {
 fn the_row_of_buttons_of_a_card_has_no_left_edge_of_its_own() {
     // A row that has a margin or a padding at its left stands off the name above it. The one rule of the row may not set one, and
     // no rule of a card does.
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     for selector in [".app-actions {", ".app-card .app-actions {", ".app-card .shots {"] {
-        let at = css.find(selector).unwrap_or_else(|| panic!("a rule {selector}"));
-        let rule = &css[at..at + css[at..].find('}').unwrap()];
+        let rule = rule_of(css, selector);
         for forbidden in ["margin-left", "padding-left", "padding:", "left:", "transform"] {
             assert!(!rule.contains(forbidden), "{selector} sets `{forbidden}`: {rule}");
         }
         assert!(!rule.contains("margin: 14px 0 0 ") && !rule.contains("margin: 0 0 0 "), "{rule}");
     }
     // The card pads its content once, with one padding that the name, the text, the strip and the row all share.
-    let at = css.find(".feature-card {").unwrap();
-    assert!(css[at..at + css[at..].find('}').unwrap()].contains("padding: 32px"));
+    assert!(rule_of(css, ".feature-card {").contains("padding: 32px"));
 }
 
 #[test]
@@ -662,7 +661,7 @@ fn the_template_of_the_front_page_holds_no_hand_written_cards_and_no_coming_soon
         assert!(!template.contains(old), "the template still has `{old}`");
     }
     assert!(template.contains("<p>Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail, and more) are in beta on the"));
-    assert!(!include_str!("../../templates/flora.css").contains(".pill-soon"));
+    assert!(!FLORA.contains(".pill-soon"));
 }
 
 /// An app has one web link: the external `Web` link to its address. The Docker commands of the
@@ -1138,7 +1137,7 @@ fn a_desktop_app_has_no_phone_tile_and_no_card_has_a_subtitle_anywhere() {
             assert!(!html.contains(words), "{}: `{words}` is no card text", a.package);
         }
     }
-    assert!(!include_str!("../../templates/flora.css").contains("docs-card-note"), "the style is gone too");
+    assert!(!FLORA.contains("docs-card-note"), "the style is gone too");
 }
 #[test]
 fn every_phone_build_of_the_demo_list_that_is_built_has_its_tile_and_no_store_is_claimed() {

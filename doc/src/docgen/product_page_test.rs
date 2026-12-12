@@ -1,4 +1,5 @@
 use super::*;
+use crate::docgen::heading_scale_test::{FLORA, LANDING};
 
 fn map() -> SiteMap {
     SiteMap::embedded()
@@ -86,7 +87,7 @@ fn every_ci_feature_is_a_two_column_section_but_the_block_of_azdrive_and_the_lis
 fn a_feature_has_no_planned_label_and_the_stylesheet_has_no_rule_for_one() {
     let html = feature_blocks_html(&[feature("A", "One sentence.")]);
     assert!(!html.contains("pf-status") && !html.contains("Status:"), "{html}");
-    assert!(!include_str!("../../templates/flora.css").contains(".pf-status"), "the rule of the label is gone");
+    assert!(!FLORA.contains(".pf-status"), "the rule of the label is gone");
 }
 
 /// A page holds a title, the sentences that say what the product is, and its features. No summary,
@@ -316,7 +317,7 @@ fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_no_plann
     assert!(!html.contains("Status: planned") && !html.contains("pf-status"), "no planned label; the beta bar covers status");
     assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid on /pages");
     // The whole orb takes the color of the product: its disc is the black of the tokens.
-    let tones = crate::docgen::orb::tones(include_str!("../../templates/flora.css"), "black").unwrap();
+    let tones = crate::docgen::orb::tones(FLORA, "black").unwrap();
     assert!(html.contains(&format!("stop-color=\"{}\"", tones.hi)), "the disc of the orb is black");
 }
 #[test]
@@ -601,7 +602,7 @@ fn mixed_pages_render_plain_blocks_as_editorial_feature_sections_without_boxed_c
 
 #[test]
 fn no_card_of_the_old_two_column_kind_is_left() {
-    let flora = include_str!("../../templates/flora.css");
+    let flora = FLORA;
     assert!(!flora.contains(".pf-pair"), "the card variant of the two-column blocks is gone");
     let mut f = feature("Picture", "Words.");
     f.image = Some(picture());
@@ -639,11 +640,11 @@ fn a_page_with_features_links_the_stylesheet_of_ui_and_a_page_without_features_d
 
 #[test]
 fn the_stylesheets_have_the_rules_the_two_columns_use() {
-    let landing = include_str!("../../templates/ui-landing.css");
+    let landing = LANDING;
     for rule in [".ui-example-grid {", ".feature-intro {", ".feature-image {", ".feature-code {"] {
         assert!(landing.contains(rule), "ui-landing.css lost `{rule}`, the product pages use it");
     }
-    let flora = include_str!("../../templates/flora.css");
+    let flora = FLORA;
     for rule in [".pf-image-only.ui-example-grid", ".pf-shot"] {
         assert!(flora.contains(rule) || landing.contains(rule), "the stylesheets lost `{rule}`");
     }
@@ -866,7 +867,7 @@ fn the_session_of_the_hero_and_of_every_feature_of_wasm_ci_has_a_panel_for_each_
 
 #[test]
 fn the_stylesheet_gives_the_panels_a_small_gap_wraps_the_commands_and_scrolls_the_output() {
-    let css = include_str!("../../templates/ui-landing.css");
+    let css = LANDING;
     for rule in [
         ".term-stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }",
         "white-space: pre-wrap;",
@@ -1108,7 +1109,7 @@ fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can
     }
     assert!(svg.contains("viewBox=\"0 0 300 244\""));
     // the colors and the text sizes are in the stylesheet: no text under 13 units, none in the markup
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     let rules: Vec<&str> = css.lines().filter(|l| l.starts_with(".pages-hero-svg")).collect();
     assert_eq!(rules.len(), 8, "the rules of the picture are in flora.css");
     for rule in &rules {
@@ -1122,7 +1123,7 @@ fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can
     }
     assert!(!svg.contains("font-size=") && !svg.contains("<style") && !svg.contains("fill=\"#F") && !svg.contains("fill=\"#D"), "the text takes its look from flora.css");
     assert!(css.contains(".pf-media-diagram {") && css.contains(".pf-media-terminal {"), "the shared media styles");
-    let landing = include_str!("../../templates/ui-landing.css");
+    let landing = LANDING;
     assert!(landing.contains(".hero .pf-media-terminal,") && landing.contains(".hero .pf-media-diagram {"), "the terminal and diagram are in the band");
     for old in [".pg-label", ".pg-note", ".pg-mono", ".pg-arrow", ".pg-dash", ".pg-chip", ".pg-ring", ".pg-tri", ".pg-net"] {
         assert!(!css.contains(&format!(".pages-hero-svg {old}")), "the rule `{old}` of the old picture is gone");
@@ -1642,7 +1643,7 @@ fn a_screen_is_the_right_column_with_its_caption_and_definitions_are_a_list_and_
         assert!(html.contains("<dl class=\"pf-defs\">\n<dt><code>azci run -- '&lt;cmd&gt;'</code></dt>\n<dd>Start a job.</dd>\n</dl>"), "{html}");
         assert!(!html.contains("<table"), "{html}");
     }
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     for rule in [".pf-defs dt {", ".pf-defs dd {", ".pf-caption {"] {
         assert!(css.contains(rule), "flora.css has `{rule}`");
     }

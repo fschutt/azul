@@ -18,6 +18,7 @@
 
 use crate::docgen::apps;
 use serde_derive::Deserialize;
+use crate::docgen::example_block::esc;
 
 /// Where the files are.
 #[derive(Debug, Clone, Deserialize)]
@@ -132,13 +133,6 @@ pub fn repeated_word(name: &str, about: &str) -> Option<String> {
     };
     let name = words(name);
     words(about).into_iter().find(|w| name.contains(w))
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// The address of a file of a release: the ONE function that builds a download address on the site.

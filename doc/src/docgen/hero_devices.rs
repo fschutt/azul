@@ -21,7 +21,11 @@ use std::{
 
 use serde_derive::Deserialize;
 
-use super::site_screens::{self, webp_dimensions};
+use super::{
+    site_pictures,
+    site_screens::{self, webp_dimensions},
+};
+use crate::docgen::example_block::esc;
 
 /// The folder of the pictures in the input and on the site.
 pub const DIR: &str = site_screens::HERO_DIR;
@@ -184,17 +188,12 @@ pub(crate) fn check_against(text: &str, dir: &Path) -> Result<Vec<Hero>, Vec<Str
 /// The pictures of the project's input folder, checked. `Ok(None)` when the folder does not exist.
 /// It is an error when the build requires the folder (`required`).
 pub fn load_input(project_root: &Path, required: bool) -> Result<Option<Vec<Hero>>, Vec<String>> {
-    let dir = input_dir(project_root);
-    if !dir.is_dir() {
-        if required {
-            return Err(vec![format!(
-                "{} is missing and the build requires the hero pictures: the screenshot job makes them next to the screenshots",
-                dir.display()
-            )]);
-        }
-        return Ok(None);
-    }
-    check_against(site_screens::DATA_TOML, &dir).map(Some)
+    site_pictures::load_folder(
+        &input_dir(project_root),
+        required,
+        "the hero pictures: the screenshot job makes them next to the screenshots",
+        |dir| check_against(site_screens::DATA_TOML, dir),
+    )
 }
 
 /// The pictures for the pages: empty when the build has none. A picture that does not fit the data is an error only
@@ -226,10 +225,6 @@ pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow:
 /// The picture with a name, if the build has one: the hero of a product by the id of the product.
 pub fn find<'a>(heroes: &'a [Hero], name: &str) -> Option<&'a Hero> {
     heroes.iter().find(|h| h.name == name)
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// The picture of a product for its top band: a figure with one image. The image carries its size in CSS px, so the page does not
@@ -271,7 +266,7 @@ pub const MARKER_START: &str = "<!-- HERO_PICTURE ";
 
 /// The marker a page puts in the place of its hero picture, for the product `product`.
 pub fn marker(product: &str) -> String {
-    format!("{MARKER_START}{product} -->")
+    super::embed::product_marker(MARKER_START, product)
 }
 
 /// Replaces every marker `<!-- {start}<product> -->` of `html` by what `make` gives for the product. `None` when there is no marker.
@@ -309,28 +304,9 @@ pub fn fill_page(html: &str, heroes: &[Hero]) -> Option<String> {
     with_band.or(with_picture)
 }
 
-/// Every HTML file under `dir`, in the order of their paths.
-fn html_pages(dir: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = fs::read_dir(dir) else { return };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "html") {
-                out.push(path);
-            }
-        }
-    }
-    let mut pages = Vec::new();
-    walk(dir, &mut pages);
-    pages.sort();
-    pages
-}
-
 /// Fills the markers of every page of the finished site. Returns the number of pages changed.
 pub fn fill_tree(site_root: &Path, heroes: &[Hero]) -> std::io::Result<usize> {
-    let pages = html_pages(site_root);
+    let pages = site_pictures::html_pages(site_root);
     let mut changed = 0;
     for page in pages {
         let Ok(text) = fs::read_to_string(&page) else { continue };
@@ -345,7 +321,7 @@ pub fn fill_tree(site_root: &Path, heroes: &[Hero]) -> std::io::Result<usize> {
 /// The markers that a finished site still holds, as `<page>: <marker>`: none may be left.
 pub fn markers_left(site_root: &Path) -> Vec<String> {
     let mut problems = Vec::new();
-    let pages = html_pages(site_root);
+    let pages = site_pictures::html_pages(site_root);
     for page in pages {
         let Ok(text) = fs::read_to_string(&page) else { continue };
         for start in [MARKER_START, super::closing_band::MARKER_START] {
@@ -370,32 +346,7 @@ pub fn verify_tree(site_root: &Path) -> Vec<String> {
         }
     }
     on_disk.sort();
-    let mut shown = std::collections::BTreeSet::new();
-    let mut problems = Vec::new();
-    let prefix = format!("/{DIR}/");
-    let pages = html_pages(site_root);
-    for page in pages {
-        let Ok(text) = fs::read_to_string(&page) else { continue };
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find(&prefix) {
-            rest = &rest[at..];
-            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || "/-_.".contains(c))).unwrap_or(rest.len());
-            let url = &rest[..end];
-            rest = &rest[end..];
-            if url.ends_with(".webp") {
-                if !on_disk.iter().any(|u| u == url) {
-                    problems.push(format!("{} shows {url}, which is not in the site", page.strip_prefix(site_root).unwrap_or(&page).display()));
-                }
-                shown.insert(url.to_string());
-            }
-        }
-    }
-    for url in &on_disk {
-        if !shown.contains(url) {
-            problems.push(format!("{url} is in the site but no page shows it"));
-        }
-    }
-    problems
+    site_pictures::scan_pages(site_root, &format!("/{DIR}/"), &on_disk, &site_pictures::html_pages(site_root))
 }
 
 #[cfg(test)]

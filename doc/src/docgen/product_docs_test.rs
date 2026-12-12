@@ -162,3 +162,25 @@ fn a_rule_a_list_a_pipe_in_code_and_a_table_in_a_fence_are_no_table() {
     assert!(!html.contains("<table"), "the line in the fence stays text");
     assert!(html.contains("|---|---|"));
 }
+
+#[test]
+fn an_entry_of_the_list_of_contents_links_to_the_id_and_escapes_the_title() {
+    assert_eq!(toc_item_html("a-b", "A & <B>"), "<li><a href=\"#a-b\">A &amp; &lt;B&gt;</a></li>\n");
+}
+
+#[test]
+fn a_section_has_the_id_of_the_entry_that_links_to_it() {
+    assert_eq!(
+        section_html("a-b", "A & B", "<p>x</p>\n"),
+        "<section class=\"pd-section\" aria-labelledby=\"a-b\">\n<h2 id=\"a-b\">A &amp; B</h2>\n<p>x</p>\n</section>\n"
+    );
+}
+
+#[test]
+fn the_two_columns_hold_the_list_of_contents_and_the_sections() {
+    assert_eq!(
+        layout_html("<li>one</li>\n", "<section>s</section>\n"),
+        "<div class=\"pd-layout\">\n<nav class=\"pd-toc\" aria-label=\"Contents\">\n<ol>\n<li>one</li>\n</ol>\n</nav>\n\
+         <div class=\"docs-content pd-content\">\n<section>s</section>\n</div>\n</div>\n"
+    );
+}

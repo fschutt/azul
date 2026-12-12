@@ -30,6 +30,7 @@ use super::{
     eval::{self, Value},
 };
 use crate::api::{ClassData, FunctionData, VersionData};
+use crate::docgen::example_block::escape_text;
 
 /// The name of the component library the widgets live in (`<widgets:button/>`).
 pub const LIBRARY: &str = "widgets";
@@ -1414,12 +1415,6 @@ fn escape_attr(s: &str) -> String {
         }
     }
     out
-}
-
-fn escape_text(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// Writes `nodes` as XML, one element per line, `depth` levels in (four spaces each).

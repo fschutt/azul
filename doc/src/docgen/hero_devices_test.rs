@@ -1,6 +1,8 @@
 use super::*;
 
 use crate::docgen::site_map::SiteMap;
+use crate::docgen::heading_scale_test::{rule_of, FLORA, LANDING};
+use crate::docgen::shot_fixtures_test::{lossy_file, site_with};
 
 /// A small scene data: the sizes and two heroes.
 const SMALL: &str = r#"
@@ -20,24 +22,6 @@ alt = "AzWorkspace on a desktop and on a phone."
 product = "ui"
 alt = "The widget showcase on a desktop and on a phone."
 "#;
-
-/// A lossy WebP of 16 x 8 pixels, made by cwebp (the header is all the reader looks at).
-const LOSSY_16X8: [u8; 78] = [
-    0x52, 0x49, 0x46, 0x46, 0x46, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0x3a, 0x00, 0x00, 0x00, 0xd0,
-    0x01, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x08, 0x00, 0x02, 0xc0, 0x4c, 0x25, 0xb0, 0x02, 0x74, 0x01, 0x0e, 0xbb, 0x05, 0x8e,
-    0x00, 0x00, 0xfe, 0xf4, 0xa0, 0xde, 0xa6, 0xb3, 0x6d, 0x38, 0x2c, 0xe8, 0xa4, 0x36, 0x4f, 0x6e, 0xa1, 0x49, 0x12, 0x2b, 0xbb,
-    0x77, 0x5a, 0x0a, 0xbf, 0xd8, 0x11, 0xcb, 0x4f, 0xf9, 0x5b, 0xf9, 0x79, 0xf0, 0x00, 0x00,
-];
-
-/// A file with the lossy header of a picture of `w` x `h` pixels and `len` bytes in all.
-fn lossy_file(w: u16, h: u16, len: usize) -> Vec<u8> {
-    let mut b = LOSSY_16X8.to_vec();
-    b[26..28].copy_from_slice(&w.to_le_bytes());
-    b[28..30].copy_from_slice(&h.to_le_bytes());
-    assert!(len >= b.len());
-    b.resize(len, 0);
-    b
-}
 
 fn manifest() -> String {
     r#"{
@@ -84,7 +68,10 @@ fn the_hero_data_of_the_repository_has_the_top_band_pictures_and_feature_picture
     for product in HERO_PICTURE_PRODUCTS {
         assert!(map.product(product).is_some(), "{product} is no product of doc/site_map.toml");
     }
-    assert_eq!(map.products.len(), CTA_PRODUCTS.len(), "the CTA list still covers every product of the site");
+    let ids: std::collections::BTreeSet<&str> = map.products.iter().map(|p| p.id.as_str()).collect();
+    let cta: std::collections::BTreeSet<&str> = CTA_PRODUCTS.iter().copied().collect();
+    assert_eq!(cta.len(), CTA_PRODUCTS.len(), "a product is listed twice in the CTA list");
+    assert_eq!(ids, cta, "the CTA list names every product of doc/site_map.toml and no other");
     // about 40 to 70 KB for a picture; the page shows the picture at half its pixels
     assert_eq!((sizes.width, sizes.height), (1200, 760));
     assert_eq!(sizes.width % SCALE, 0);
@@ -130,14 +117,14 @@ fn the_ci_page_shows_the_picture_of_the_runs_in_its_block_about_azdrive_and_nowh
 
 #[test]
 fn the_picture_of_a_block_has_no_frame_because_the_file_has_rounded_corners_and_gets_the_shadow_of_the_top_band() {
-    let css = include_str!("../../templates/ui-landing.css");
-    let at = css.find(".feature-image .pf-shot[src^=\"/heroes/\"] {").expect("a rule for the pictures of the heroes folder in a block");
-    let rule = &css[at..at + css[at..].find('}').unwrap()];
+    let css = LANDING;
+    let selector = ".feature-image .pf-shot[src^=\"/heroes/\"] {";
+    let rule = rule_of(css, selector);
     for part in ["border: 0;", "border-radius: 0;", "box-shadow: none;", "filter: drop-shadow("] {
         assert!(rule.contains(part), "{part}: {rule}");
     }
     // it comes after the rule that frames the picture of a block, so it wins
-    assert!(css.find(".feature-image .pf-shot {").unwrap() < at);
+    assert!(css.find(".feature-image .pf-shot {").unwrap() < css.find(selector).unwrap());
 }
 
 #[test]
@@ -298,9 +285,8 @@ fn the_empty_panel_is_a_figure_of_the_class_of_the_picture_with_no_image_and_no_
     assert_eq!(picture, picture_html(&[hero("ui")], "ui"));
     assert!(!picture.contains("hero-devices-empty"), "{picture}");
     // the box of the panel is the box of the picture: 600 by 380, the file at half the size
-    let css = include_str!("../../templates/flora.css");
-    let at = css.find(".hero-devices-empty,\n.pf-shot-empty {").expect("flora.css has a rule for the empty panel");
-    let rule = &css[at..at + css[at..].find('}').unwrap()];
+    let css = FLORA;
+    let rule = rule_of(css, ".hero-devices-empty,\n.pf-shot-empty {");
     assert!(rule.contains("aspect-ratio: 600 / 380") && rule.contains("width: 100%"), "{rule}");
     assert!(!rule.contains("content:"), "no text in the panel: {rule}");
     assert!(picture_html(&[hero("ui")], "ui").contains("width=\"600\" height=\"380\""));
@@ -382,16 +368,6 @@ fn publishing_copies_the_pictures_to_the_heroes_folder_of_the_site() {
     assert!(heroes.iter().map(|h| h.bytes).sum::<u64>() <= sizes.total_bytes);
 }
 
-fn site_with(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let site = tempfile::tempdir().unwrap();
-    for (path, text) in files {
-        let full = site.path().join(path);
-        fs::create_dir_all(full.parent().unwrap()).unwrap();
-        fs::write(full, text).unwrap();
-    }
-    site
-}
-
 #[test]
 fn a_site_whose_pages_show_every_hero_picture_is_fit() {
     let site = site_with(&[
@@ -470,4 +446,57 @@ fn a_caller_that_does_not_ask_gets_every_picture_of_the_data_and_the_other_pages
         assert_eq!(path_a, path_b);
         assert_eq!(html_a == html_b, path_a != "ci", "{path_a}: only the page with a hero picture in a block differs");
     }
+}
+
+#[test]
+fn the_pages_of_the_hero_scan_are_all_the_html_files_below_the_root_in_the_order_of_their_paths() {
+    // a picture shown only by a deep page counts as shown, a name in a file that is no html page does not
+    let site = site_with(&[
+        ("a/b/c/page.html", "<img src=\"/heroes/deep.webp\">"),
+        ("z.html", "<img src=\"/heroes/gone-z.webp\">"),
+        ("a/p.html", "<img src=\"/heroes/gone-a.webp\">"),
+        ("notes.txt", "/heroes/only-in-a-note.webp"),
+        ("page.htm", "/heroes/only-in-a-htm.webp"),
+        ("heroes/deep.webp", "x"),
+        ("heroes/only-in-a-note.webp", "x"),
+        ("heroes/only-in-a-htm.webp", "x"),
+    ]);
+    assert_eq!(
+        verify_tree(site.path()),
+        vec![
+            "a/p.html shows /heroes/gone-a.webp, which is not in the site".to_string(),
+            "z.html shows /heroes/gone-z.webp, which is not in the site".to_string(),
+            "/heroes/only-in-a-htm.webp is in the site but no page shows it".to_string(),
+            "/heroes/only-in-a-note.webp is in the site but no page shows it".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn the_markers_left_are_found_in_the_html_files_below_the_root_only_and_listed_in_the_order_of_their_paths() {
+    let site = site_with(&[
+        ("index.html", "<!-- HERO_PICTURE ci -->"),
+        ("a/b/c/index.html", "<!-- CLOSING_BAND ci -->"),
+        ("notes.txt", "<!-- HERO_PICTURE ci -->"),
+        ("page.htm", "<!-- HERO_PICTURE ci -->"),
+    ]);
+    assert_eq!(
+        markers_left(site.path()),
+        vec![
+            "a/b/c/index.html still has the marker <!-- CLOSING_BAND".to_string(),
+            "index.html still has the marker <!-- HERO_PICTURE".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn the_markers_are_filled_in_the_html_files_below_the_root_and_in_no_other_file() {
+    let site = site_with(&[
+        ("index.html", "<!-- HERO_PICTURE ci -->"),
+        ("a/b/c/index.html", "<!-- HERO_PICTURE ui -->"),
+        ("notes.txt", "<!-- HERO_PICTURE ci -->"),
+    ]);
+    assert_eq!(fill_tree(site.path(), &[]).unwrap(), 2);
+    assert_eq!(fs::read_to_string(site.path().join("notes.txt")).unwrap(), "<!-- HERO_PICTURE ci -->");
+    assert!(markers_left(site.path()).is_empty());
 }

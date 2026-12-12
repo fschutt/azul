@@ -14,6 +14,7 @@
 //! hover and on focus through CSS alone.
 
 use super::site_map::{Page, Product, SiteMap};
+use crate::docgen::example_block::esc;
 
 /// The product whose flyover the orb opens on a page that belongs to no product.
 pub static ORB_DEFAULT: &str = "workspace";
@@ -21,13 +22,6 @@ pub static ORB_DEFAULT: &str = "workspace";
 /// The words of the beta banner, and the label of its button.
 pub static BETA_TEXT: &str = "Product still in Beta:";
 pub static NOTIFY_LABEL: &str = "Get notified";
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
 
 /// ` aria-current="page"` on the link of the page the reader is on.
 fn current(page: &Page, active: &str) -> &'static str {

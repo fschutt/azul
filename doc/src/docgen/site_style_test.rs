@@ -1,8 +1,7 @@
 //! The type, the bands and the motion of the site (doc/templates/flora.css and azul-docs.css).
 use super::*;
+use crate::docgen::heading_scale_test::{DOCS, FLORA};
 
-const FLORA: &str = include_str!("../../templates/flora.css");
-const DOCS: &str = include_str!("../../templates/azul-docs.css");
 
 fn templates() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates")

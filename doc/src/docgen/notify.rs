@@ -13,6 +13,8 @@ use serde_derive::Deserialize;
 
 use super::site_map::SiteMap;
 use super::{azlin_page, AzlinPage};
+use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// The settings, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../notify.toml");
@@ -32,6 +34,10 @@ pub const PRIVACY_BLOG: &str = "We use your address only to tell you about new p
 pub const PRIVACY_LINK: &str = "Privacy policy";
 /// The label of the field that only a robot fills. It is hidden from everyone else.
 const TRAP_LABEL: &str = "Website";
+
+/// The longest address a form takes. RFC 5321 allows 254 characters. The script of the page and
+/// the worker hold the same number. A test reads all three.
+pub const EMAIL_MAX: usize = 254;
 
 /// Every version of the consent text, oldest first: the version, the product line and the blog line.
 /// The Worker stores the version of the line a visitor saw. Add a row when a line changes and raise
@@ -137,13 +143,6 @@ pub enum Placement<'a> {
     Page,
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// True when `slug` names a product of the site map, or the blog.
 pub fn is_known_product(map: &SiteMap, slug: &str) -> bool {
     slug == "blog" || map.products.iter().any(|p| p.id == slug)
@@ -202,7 +201,7 @@ pub fn form_html(placement: Placement, config: &Config, map: &SiteMap) -> String
          <label for=\"{id}-email\">{EMAIL_LABEL}</label>\n\
          <div class=\"fl-notify-row\">\n\
          <input id=\"{id}-email\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" \
-         autocapitalize=\"off\" spellcheck=\"false\" maxlength=\"254\" required aria-describedby=\"{id}-status\">\n\
+         autocapitalize=\"off\" spellcheck=\"false\" maxlength=\"{EMAIL_MAX}\" required aria-describedby=\"{id}-status\">\n\
          <button class=\"btn btn-primary\" type=\"submit\">{SUBMIT}</button>\n\
          </div>\n\
          <input type=\"hidden\" name=\"consent\" value=\"{consent}\">\n\
@@ -250,15 +249,15 @@ pub fn inline_section(product: &str, config: &Config, map: &SiteMap) -> String {
 /// The page `/notify.html`: the form without a script, for the visitors the popover does not reach.
 /// The Worker sends a plain form back here with `#sent` or `#failed`.
 pub fn page_html(config: &Config, map: &SiteMap) -> String {
-    let main_html = format!(
-        "<section class=\"docs-hero\">\n<div class=\"container\">\n<h1>{BUTTON}</h1>\n</div>\n</section>\n\
-         <section class=\"docs-body\">\n<div class=\"container\">\n<div class=\"docs-content\">\n\
+    let inner = format!(
+        "<div class=\"docs-content\">\n\
          <div class=\"fl-notify-result\" id=\"sent\" role=\"status\">{SENT}</div>\n\
          <div class=\"fl-notify-result fl-notify-failed\" id=\"failed\" role=\"status\">{FAILED}</div>\n\
          <div class=\"fl-notify-inline\">\n{form}\n</div>\n\
-         </div>\n</div>\n</section>",
+         </div>\n",
         form = form_html(Placement::Page, config, map)
     );
+    let main_html = docs_chrome::sections(BUTTON, &Frame::default(), &inner);
     azlin_page(
         &AzlinPage {
             title: format!("{BUTTON} - Azlin"),
@@ -280,8 +279,8 @@ pub fn write_site_files(root: &Path) -> anyhow::Result<()> {
              sends it. Run scripts/notify_setup.sh and commit doc/notify.toml."
         );
     }
-    let css = crate::live_templates::get("notify.css", include_str!("../../templates/notify.css"));
-    let js = crate::live_templates::get("notify.js", include_str!("../../templates/notify.js"));
+    let css = crate::live_templates::template!("notify.css");
+    let js = crate::live_templates::template!("notify.js");
     std::fs::write(root.join("notify.css"), css.as_bytes())?;
     std::fs::write(root.join("notify.js"), js.as_bytes())?;
     let page = page_html(&config, &SiteMap::embedded());

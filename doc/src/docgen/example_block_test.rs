@@ -1,4 +1,5 @@
 use super::*;
+use crate::docgen::heading_scale_test::{rule_of, LANDING, WIDGETS};
 
 /// The right column as `doc/templates/index.section.template.html` had it before the column came
 /// from this module: the /ui page must stay as it was.
@@ -79,7 +80,18 @@ fn a_closing_tag_in_a_program_cannot_end_the_script() {
 #[test]
 fn the_escape_covers_the_four_characters() {
     assert_eq!(esc("a & <b> \"c\""), "a &amp; &lt;b&gt; &quot;c&quot;");
-    assert!(matches!(esc("plain"), Cow::Borrowed(_)));
+    assert_eq!(esc("plain"), "plain");
+    assert_eq!(esc("&amp;"), "&amp;amp;", "an escaped text is escaped again");
+    assert_eq!(esc("Schütt \u{2014} \"x\""), "Schütt \u{2014} &quot;x&quot;");
+}
+
+#[test]
+fn the_text_escape_covers_three_characters_and_leaves_the_quotes() {
+    assert_eq!(escape_text("a & <b> \"c\""), "a &amp; &lt;b&gt; \"c\"");
+    assert_eq!(escape_text("plain"), "plain");
+    for s in ["", "a", "x < y && y > z", "&lt;"] {
+        assert_eq!(esc(s).replace("&quot;", "\""), escape_text(s), "{s}");
+    }
 }
 
 #[test]
@@ -178,19 +190,13 @@ fn the_blank_edge_check_sees_a_first_line_and_a_last_line_without_code() {
     assert_eq!(blank_edge("    a\n\n    b\n"), None);
 }
 
-/// The text of the first rule in `css` that starts with `selector`, from the selector to its `}`.
-fn rule_of<'a>(css: &'a str, selector: &str) -> &'a str {
-    let at = css.find(selector).unwrap_or_else(|| panic!("no rule `{selector}`"));
-    &css[at..at + css[at..].find('}').unwrap()]
-}
-
 #[test]
 fn the_code_box_has_no_height_of_its_own() {
-    let landing = include_str!("../../templates/ui-landing.css");
+    let landing = LANDING;
     let rule = rule_of(landing, ".example-code {");
     assert!(!rule.contains("min-height"), "a code box follows its own content: {rule}");
     assert!(!rule.contains(" height:"), "{rule}");
-    let widgets = include_str!("../../templates/docs-widgets.css");
+    let widgets = WIDGETS;
     let rule = rule_of(widgets, ".wg-card .wg-pre {");
     assert!(!rule.contains("min-height") && !rule.contains(" height:"), "{rule}");
     for js in [
@@ -205,11 +211,11 @@ fn the_code_box_has_no_height_of_its_own() {
 fn no_band_of_padding_above_the_first_line_of_a_code_box() {
     // The Copy button keeps clear of the code on the right. A band at the top looked like an
     // empty first line.
-    let widgets = include_str!("../../templates/docs-widgets.css");
+    let widgets = WIDGETS;
     for rule in widgets.split('}').filter(|r| r.contains(".wg-pre")) {
         assert!(!rule.contains("padding-top"), "a band above the code: {rule}");
     }
-    let landing = include_str!("../../templates/ui-landing.css");
+    let landing = LANDING;
     let rule = rule_of(landing, ".example-code {");
     assert!(rule.contains("padding: 16px;"), "the box has the same padding on every side: {rule}");
 }

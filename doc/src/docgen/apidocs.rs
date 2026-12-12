@@ -36,6 +36,8 @@ use crate::{
         string::render_doc_block,
     },
 };
+use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// How many types the "Commonly used" row offers.
 const COMMON_LIMIT: usize = 30;
@@ -321,23 +323,15 @@ pub fn api_assets() -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     files.insert(
         "api/api.css".to_string(),
-        crate::live_templates::join(&[
-            ("docs-api.css", include_str!("../../templates/docs-api.css")),
-            (
-                "docs-guide.css",
-                include_str!("../../templates/docs-guide.css"),
-            ),
-        ]),
+        crate::live_templates::templates_joined!("docs-api.css", "docs-guide.css"),
     );
     files.insert(
         "api/api-nav.js".to_string(),
-        crate::live_templates::get("api-nav.js", include_str!("../../templates/api-nav.js"))
-            .into_owned(),
+        crate::live_templates::template!("api-nav.js").into_owned(),
     );
     files.insert(
         "api/api-lang.js".to_string(),
-        crate::live_templates::get("api-lang.js", include_str!("../../templates/api-lang.js"))
-            .into_owned(),
+        crate::live_templates::template!("api-lang.js").into_owned(),
     );
     files
 }
@@ -361,15 +355,8 @@ impl Site<'_> {
     /// A page in the docs shell: the heading, the content and the sidebar.
     fn shell(&self, title: String, content: &str, rail: &str) -> String {
         let version = self.version;
-        let main_html = format!(
-            r#"<section class="docs-hero" id="top">
-      <div class="container">
-        <h1>API v{version}</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-layout">
+        let inner = format!(
+            r#"        <div class="docs-layout">
           <div class="docs-content docs-wide">
 {content}
           </div>
@@ -378,9 +365,9 @@ impl Site<'_> {
 {rail}
           </aside>
         </div>
-      </div>
-    </section>"#
+"#
         );
+        let main_html = docs_chrome::sections(&format!("API v{version}"), &Frame { hero_id: Some("top"), ..Frame::default() }, &inner);
         let page = crate::docgen::AzlinPage {
             title,
             active_nav: "api",
@@ -762,20 +749,6 @@ where
     entries
 }
 
-fn esc_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// How the Python binding names a type in a signature, or `None` for a class that is a class there.
 ///
 /// The Python binding has no class for an option, a vec, a slice or a result. They are plain values:
@@ -851,10 +824,10 @@ fn python_name(version_data: &VersionData, type_name: &str, depth: usize) -> Str
 /// call site now shares one.
 fn render_type(version_data: &VersionData, ty: &str, links: &Links) -> String {
     let (prefix, type_name, suffix) = analyze_type(ty);
-    let ep = esc_attr(&prefix);
-    let et = esc_attr(&type_name);
-    let es = esc_attr(&suffix);
-    let er = esc_attr(ty);
+    let ep = esc(&prefix);
+    let et = esc(&type_name);
+    let es = esc(&suffix);
+    let er = esc(ty);
     if is_primitive_arg(&type_name) {
         return format!(
             "<span class=\"ap\" data-p=\"{ep}\" data-t=\"{et}\" data-s=\"{es}\" data-raw=\"{er}\">{er}</span>"
@@ -862,7 +835,7 @@ fn render_type(version_data: &VersionData, ty: &str, links: &Links) -> String {
     }
     match search_for_class_by_class_name(version_data, &type_name) {
         Some((_, class_name)) => {
-            let ec = esc_attr(class_name);
+            let ec = esc(class_name);
             let pre = if prefix.is_empty() {
                 String::new()
             } else {
@@ -875,7 +848,7 @@ fn render_type(version_data: &VersionData, ty: &str, links: &Links) -> String {
             };
             // The Python view names a collection by its Python value (`list[Dom]`).
             let py = python_spelling(version_data, &type_name, 0)
-                .map(|s| format!(" data-py=\"{}\"", esc_attr(&s)))
+                .map(|s| format!(" data-py=\"{}\"", esc(&s)))
                 .unwrap_or_default();
             let name = match links.class(class_name) {
                 Some(href) => {
@@ -1008,7 +981,7 @@ fn render_class(
                 let ref_html = if ref_prefix.is_empty() {
                     String::new()
                 } else {
-                    let ep = esc_attr(ref_prefix);
+                    let ep = esc(ref_prefix);
                     format!("<span class=\"ax\" data-raw=\"{ep}\">{ep}</span> ")
                 };
                 rows.push_str(&format!(
@@ -1220,23 +1193,16 @@ pub fn generate_api_index(api_data: &ApiData) -> String {
     let search_script = crate::docgen::get_search_init(crate::docgen::PageKind::Api);
     let lang_picker_script = crate::docgen::get_language_picker_script();
 
-    let main_html = format!(
-        r#"<section class="docs-hero">
-      <div class="container">
-        <h1>{title}</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-content docs-wide">
+    let inner = format!(
+        r#"        <div class="docs-content docs-wide">
 {lang_bar}
           <div class="guide-grid api-version-grid">
           {content}
           </div>
         </div>
-      </div>
-    </section>"#
+"#
     );
+    let main_html = docs_chrome::sections(&title, &Frame::default(), &inner);
 
     let page = crate::docgen::AzlinPage {
         title,

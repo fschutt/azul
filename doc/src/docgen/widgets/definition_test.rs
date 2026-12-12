@@ -1,26 +1,8 @@
 use azul_core::xml::XmlNodeChild;
 use serde_json::Value;
 
-use super::{
-    catalog::{self, Catalog},
-    def, definition,
-};
-use crate::api::ApiData;
-
-fn api() -> ApiData {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses")
-}
-
-fn load(api: &ApiData) -> Catalog {
-    let version = api
-        .get_version(api.get_latest_version_str().expect("a version"))
-        .expect("version");
-    let defs = def::load_defs(&def::defs_dir()).unwrap_or_else(|e| panic!("{e}"));
-    catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"))
-}
+use super::definition;
+use crate::docgen::test_support::{api, load};
 
 /// The tree of an XML node as text: `tag[attribute=value,..](children)`, a text as `"text"`.
 fn xml_tree(child: &XmlNodeChild, out: &mut String) {

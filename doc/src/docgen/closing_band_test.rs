@@ -3,6 +3,7 @@ use super::*;
 use std::fs;
 
 use crate::docgen::hero_devices::{self, Hero, CTA_PRODUCTS};
+use crate::docgen::heading_scale_test::{FLORA, LANDING};
 
 /// A finished page: the top band with two buttons and a text link, a block, the closing marker and the footer.
 fn page(product: &str) -> String {
@@ -270,7 +271,7 @@ fn block_at(text: &str) -> &str {
 
 #[test]
 fn the_css_has_the_rules_of_the_band_and_a_phone_rule_that_stacks_the_buttons() {
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     let band = css.find(".cta-band {").expect("flora.css has no rule for the band");
     let rule = block_at(&css[band..]);
     assert!(rule.contains("var(--fl-band)"), "the band has the colour of the top band: {rule}");
@@ -287,7 +288,7 @@ fn the_css_has_the_rules_of_the_band_and_a_phone_rule_that_stacks_the_buttons() 
 
 #[test]
 fn the_css_has_the_rules_of_the_picture_and_it_stays_on_a_phone() {
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     let picture = css.find(".hero .hero-devices {").expect("flora.css has no rule for the picture of the top band");
     let rule = block_at(&css[picture..]);
     assert!(rule.contains("order: 2") && rule.contains("min-width: 0") && rule.contains("max-width"), "{rule}");
@@ -300,7 +301,7 @@ fn the_css_has_the_rules_of_the_picture_and_it_stays_on_a_phone() {
     for hidden in css.match_indices("hero-devices").map(|(i, _)| block_at(&css[i..]).to_string()) {
         assert!(!hidden.contains("display: none"), "the picture is hidden: {hidden}");
     }
-    let ui = include_str!("../../templates/ui-landing.css");
+    let ui = LANDING;
     assert!(!ui.contains(".ui-hero-side .hero-devices"), "/ui has no product picture beside its release box");
 }
 

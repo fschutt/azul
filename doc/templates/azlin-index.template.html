@@ -6,16 +6,7 @@
     <meta name="description" content="Azlin Workspace is a native productivity suite with Office, Meet, Calendar, Drive, and Mail, built on the open-source Azlin UI Toolkit. In beta.">
     <title>Azlin - Native productivity suite</title>
     <!-- FAVICON -->
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem('flora-theme');
-          if (t === 'light' || t === 'dark') {
-            document.documentElement.setAttribute('data-theme', t);
-          }
-        } catch (e) { /* private mode: fall back to the system preference */ }
-      })();
-    </script>
+    <!-- THEME-BOOT -->
     <link rel="stylesheet" href="/flora.css">
     <!-- HEAD -->
 </head>
@@ -138,6 +129,5 @@
     </main>
 
     <!-- FOOTER -->
-    <script>document.querySelectorAll('.mobile-menu a, .nav-links a').forEach(function(a){a.addEventListener('click',function(){document.body.classList.remove('nav-open');});});</script>
 </body>
 </html>

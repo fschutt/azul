@@ -12,9 +12,7 @@ use serde_derive::Deserialize;
 
 use super::example_block;
 use super::site_map::{Product, SiteMap};
-
-/// The page shell, with markers for the parts this module fills in.
-static TEMPLATE: &str = include_str!("../../templates/product.template.html");
+use crate::docgen::example_block::esc;
 
 /// The stylesheet of /ui that holds the two-column grid of its example blocks.
 pub static LANDING_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/ui-landing.css\">";
@@ -168,12 +166,7 @@ struct Content {
 
 /// The pages of the data file (in live mode, the file of the checkout). A test keeps it valid.
 pub fn embedded() -> Vec<PageData> {
-    parse(&crate::live_templates::data("product_pages.toml", EMBEDDED)).unwrap_or_else(|problems| {
-        panic!(
-            "doc/product_pages.toml is not valid:\n  {}",
-            problems.join("\n  ")
-        )
-    })
+    crate::live_templates::load_data("product_pages.toml", EMBEDDED, parse)
 }
 
 /// Reads and checks the data of the pages against the site map.
@@ -182,13 +175,11 @@ pub fn parse(text: &str) -> Result<Vec<PageData>, Vec<String>> {
     if !refused.is_empty() {
         return Err(refused);
     }
-    let content: Content = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
-    let problems = validate(&content.pages, &SiteMap::embedded());
-    if problems.is_empty() {
-        Ok(content.pages)
-    } else {
-        Err(problems)
-    }
+    crate::live_templates::parse_checked(
+        text,
+        |content: &Content| validate(&content.pages, &SiteMap::embedded()),
+        |content| content.pages,
+    )
 }
 
 /// The keys that the data of the pages no longer has: `status` of a feature (the pages show no
@@ -248,12 +239,7 @@ struct HeadlineContent {
 
 /// The headlines of the data file (in live mode, the file of the checkout). A test keeps it valid.
 pub fn headlines() -> Vec<Headline> {
-    parse_headlines(&crate::live_templates::data("page_headlines.toml", HEADLINES)).unwrap_or_else(|problems| {
-        panic!(
-            "doc/page_headlines.toml is not valid:\n  {}",
-            problems.join("\n  ")
-        )
-    })
+    crate::live_templates::load_data("page_headlines.toml", HEADLINES, parse_headlines)
 }
 
 /// The headline of the page of a product, if it has one. A page without one shows the name of the
@@ -264,13 +250,11 @@ pub fn headline_of(product: &str) -> Option<String> {
 
 /// Reads and checks the headlines against the site map.
 pub fn parse_headlines(text: &str) -> Result<Vec<Headline>, Vec<String>> {
-    let content: HeadlineContent = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
-    let problems = validate_headlines(&content.headlines, &SiteMap::embedded());
-    if problems.is_empty() {
-        Ok(content.headlines)
-    } else {
-        Err(problems)
-    }
+    crate::live_templates::parse_checked(
+        text,
+        |content: &HeadlineContent| validate_headlines(&content.headlines, &SiteMap::embedded()),
+        |content| content.headlines,
+    )
 }
 
 /// What can be wrong with the headlines: a product that the site map does not have, a product
@@ -465,13 +449,6 @@ pub fn feature_problems(what: &str, feature: &Feature) -> Vec<String> {
         }
     }
     problems
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// A block that has a picture or code stands in two columns on a desktop, as the example blocks of
@@ -887,10 +864,6 @@ pub fn tile_for(page_id: &str) -> Option<String> {
     Some(tile.to_string())
 }
 
-/// The icon of a page that belongs to no product: the one `favicon.ico` of the site.
-static DEFAULT_FAVICON: &str = "<link rel=\"icon\" type=\"image/x-icon\" href=\"/favicon.ico\">\n    \
-     <link rel=\"shortcut icon\" type=\"image/x-icon\" href=\"/favicon.ico\">";
-
 /// Puts `main` into the page shell. `page_id` is the page of the site map that lights the
 /// navigation, and `accent` the color set of the page.
 pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
@@ -899,7 +872,8 @@ pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
 
 /// [`shell`] with more tags in the head of the page, for example `noindex` on a hidden page.
 pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, extra_head: &str) -> String {
-    let template = crate::live_templates::get("product.template.html", TEMPLATE);
+    // The page shell, with markers for the parts this module fills in.
+    let template = crate::live_templates::template!("product.template.html");
     // The editorial feature sections, two-column blocks and terminal panels take their layout from
     // the stylesheet of /ui.
     let landing = if main.contains("class=\"ui-example-grid")
@@ -916,7 +890,8 @@ pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, ext
         .replace("@TITLE@", &esc(title))
         .replace("@ACCENT@", accent)
         .replace("@TILE@", &tile_for(page_id).map(|t| format!(" data-tile=\"{t}\"")).unwrap_or_default())
-        .replace("@FAVICON@", &super::favicon::links_or(page_id, DEFAULT_FAVICON))
+        .replace("@FAVICON@", &super::favicon::links_or(page_id, &super::default_icon_links("", '"', "    ")))
+        .replace("<!-- THEME-BOOT -->", super::get_theme_boot_script())
         .replace("<!-- HEAD -->", &head)
         .replace("<!-- NAV -->", &super::azlin_nav(page_id))
         .replace("<!-- MAIN -->", main)

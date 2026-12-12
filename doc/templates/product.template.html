@@ -5,16 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>@TITLE@</title>
     @FAVICON@
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem('flora-theme');
-          if (t === 'light' || t === 'dark') {
-            document.documentElement.setAttribute('data-theme', t);
-          }
-        } catch (e) { /* private mode: fall back to the system preference */ }
-      })();
-    </script>
+    <!-- THEME-BOOT -->
     <link rel="stylesheet" href="/flora.css">
     <!-- HEAD -->
 </head>

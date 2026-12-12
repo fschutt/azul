@@ -1,4 +1,5 @@
 use super::*;
+use crate::docgen::shot_fixtures_test::{LOSSY_16X8, lossy_file, site_with};
 
 /// A small scene data: one app with a phone scene and two desktop scenes.
 const SMALL: &str = r#"
@@ -52,24 +53,6 @@ alt = "The Insert tab."
 key = "insert-tab"
 strip = false
 "#;
-
-/// A lossy WebP of 16 x 8 pixels, made by cwebp.
-const LOSSY_16X8: [u8; 78] = [
-    0x52, 0x49, 0x46, 0x46, 0x46, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0x3a, 0x00, 0x00, 0x00, 0xd0,
-    0x01, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x08, 0x00, 0x02, 0xc0, 0x4c, 0x25, 0xb0, 0x02, 0x74, 0x01, 0x0e, 0xbb, 0x05, 0x8e,
-    0x00, 0x00, 0xfe, 0xf4, 0xa0, 0xde, 0xa6, 0xb3, 0x6d, 0x38, 0x2c, 0xe8, 0xa4, 0x36, 0x4f, 0x6e, 0xa1, 0x49, 0x12, 0x2b, 0xbb,
-    0x77, 0x5a, 0x0a, 0xbf, 0xd8, 0x11, 0xcb, 0x4f, 0xf9, 0x5b, 0xf9, 0x79, 0xf0, 0x00, 0x00,
-];
-
-/// A file with the lossy header of a picture of `w` x `h` pixels and `len` bytes in all.
-fn lossy_file(w: u16, h: u16, len: usize) -> Vec<u8> {
-    let mut b = LOSSY_16X8.to_vec();
-    b[26..28].copy_from_slice(&w.to_le_bytes());
-    b[28..30].copy_from_slice(&h.to_le_bytes());
-    assert!(len >= b.len());
-    b.resize(len, 0);
-    b
-}
 
 /// The manifest of the small data, with the sizes of its scenes.
 fn manifest() -> String {
@@ -348,16 +331,6 @@ fn without_an_input_folder_nothing_is_published_unless_it_is_required() {
     assert!(err.to_string().contains("the build requires the screenshots"), "{err}");
 }
 
-fn site_with(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let site = tempfile::tempdir().unwrap();
-    for (path, text) in files {
-        let full = site.path().join(path);
-        fs::create_dir_all(full.parent().unwrap()).unwrap();
-        fs::write(full, text).unwrap();
-    }
-    site
-}
-
 #[test]
 fn a_site_whose_pages_show_every_screenshot_is_fit() {
     let site = site_with(&[
@@ -542,4 +515,33 @@ fn publishing_copies_the_images_of_every_scene_at_the_size_of_the_scene() {
     let copied = publish(project.path(), site.path(), false).expect("publishes");
     let total: usize = d.apps.iter().map(|a| a.scenes.len()).sum();
     assert_eq!(copied, total);
+}
+
+#[test]
+fn the_pages_of_the_screenshot_scan_are_the_html_files_at_the_root_and_below_apps_in_the_order_of_their_paths() {
+    // pages under `apps/` count at any depth. A page under another folder, and a file that is no html page, are not read.
+    let site = site_with(&[
+        ("apps/docs/a.webp", "x"),
+        ("apps/docs/b.webp", "x"),
+        ("apps/docs/c.webp", "x"),
+        ("apps/docs/d.webp", "x"),
+        ("apps/docs/e.webp", "x"),
+        ("index.html", r#"<img src="/apps/docs/a.webp"><img src="/apps/docs/gone-root.webp">"#),
+        ("apps/docs/deeper/still/page.html", r#"<img src="/apps/docs/b.webp"><img src="/apps/docs/gone-deep.webp">"#),
+        ("apps/index.html", r#"<img src="/apps/docs/gone-apps.webp">"#),
+        ("ui/page.html", r#"<img src="/apps/docs/c.webp">"#),
+        ("blog/post/index.html", r#"<img src="/apps/docs/d.webp">"#),
+        ("notes.txt", "/apps/docs/e.webp"),
+    ]);
+    assert_eq!(
+        verify_tree(site.path()),
+        [
+            "apps/docs/deeper/still/page.html shows /apps/docs/gone-deep.webp, which is not in the site",
+            "apps/index.html shows /apps/docs/gone-apps.webp, which is not in the site",
+            "index.html shows /apps/docs/gone-root.webp, which is not in the site",
+            "/apps/docs/c.webp is in the site but no page shows it",
+            "/apps/docs/d.webp is in the site but no page shows it",
+            "/apps/docs/e.webp is in the site but no page shows it",
+        ]
+    );
 }

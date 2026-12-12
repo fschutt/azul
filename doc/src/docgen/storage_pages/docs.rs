@@ -14,6 +14,7 @@ use crate::docgen::site_map::{Product, SiteMap};
 use crate::docgen::sync_sdk::model::{Api, Class, EnumDef, Method, Ret, Ty, ERROR_CLASS};
 use crate::docgen::sync_sdk::{self, parse};
 use std::borrow::Cow;
+use crate::docgen::example_block::esc;
 
 /// The ids of the two docs pages in the site map.
 pub const STORAGE_RELEASES_PAGE: &str = "storage-releases";
@@ -33,13 +34,6 @@ pub fn storage_markdown() -> Cow<'static, str> {
 /// The Markdown of the Sync SDK docs, read the same way.
 pub fn sdk_markdown() -> Cow<'static, str> {
     crate::live_templates::data("sync_sdk/docs.md", SDK_MD)
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// A picture of AzCtl in the place where the text talks about it.

@@ -1,5 +1,6 @@
 use super::*;
 use crate::docgen::{apps, product_page, site_nav};
+use crate::docgen::heading_scale_test::{rule_of, FLORA, LANDING};
 
 fn map() -> SiteMap {
     apps::site_map()
@@ -303,9 +304,9 @@ fn page_proxy_shows_the_diagram_of_the_pages_page_in_its_band_and_only_there() {
     assert!(!main_of(&html).to_lowercase().contains("screenshot"), "no words about a picture to come");
     // the page links the landing sheet, which has the rule of the band picture, and the common sheet has no rule of a second block
     assert!(html.contains("href=\"/ui-landing.css\""));
-    let landing = include_str!("../../templates/ui-landing.css");
+    let landing = LANDING;
     assert!(landing.contains(".hero .pf-media-diagram {"), "the rule of the picture in the band");
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     assert!(!css.contains(".pf-tool-preview"), "the rule of the small drawing under the band is gone");
 }
 
@@ -700,7 +701,7 @@ fn the_tabs_keep_the_short_labels_and_the_entries_have_one_rule() {
         assert!(tabs.contains(&format!("aria-label=\"{}\" aria-expanded", product.name)), "{}", product.id);
     }
     // the entries are the entries of every menu: the stylesheet underlines them under the pointer and the finger
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     assert!(css.contains(".fl-fly a,\n.fl-fly a:visited,\n.mobile-menu li a,"), "the one rule of the entries");
     assert!(css.contains(".fl-m-group p {") && css.contains(".fl-fly-group p {"), "the title of a group");
 }
@@ -718,7 +719,7 @@ fn the_footer_keeps_its_paper_background_and_the_closing_band_wears_the_pattern_
         assert!(!html.contains("docs-footer-tools"), "{name}");
     }
     // the closing band joins the four rules of the top band; the footer has no pattern plumbing of its own
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     assert!(css.contains(".hero::before,\n.ui-hero::before,\n.cta-band::after {"), "the figure layer");
     assert!(css.contains("html[data-tile] .hero::before,\nhtml[data-tile] .cta-band::after {"), "the tile layer");
     assert!(css.contains("html[data-tile=\"rauten\"] .hero::before,\nhtml[data-tile=\"rauten\"] .cta-band::after {"));
@@ -727,19 +728,16 @@ fn the_footer_keeps_its_paper_background_and_the_closing_band_wears_the_pattern_
     assert!(!css.contains(".docs-footer::before") && !css.contains(".docs-footer .container"), "the footer has no pattern layer");
     assert!(!css.contains(".docs-footer-tools"), "the old block has no rule left");
     // the footer returns to its quiet paper ground and accent-coloured links
-    let footer_rule = &css[css.find("\n.docs-footer {").unwrap()..];
-    let footer_rule = &footer_rule[..footer_rule.find('}').unwrap()];
+    let footer_rule = rule_of(css, "\n.docs-footer {");
     assert!(footer_rule.contains("background-color: var(--fl-desk);"), "{footer_rule}");
     assert!(footer_rule.contains("background-image: var(--fl-grain);"), "{footer_rule}");
     assert!(footer_rule.contains("color: var(--fl-soft1);"), "{footer_rule}");
     assert!(css.contains(".docs-footer a:visited { color: var(--color-accent); text-decoration: underline; }"));
     assert!(css.contains(".docs-footer a:hover { text-decoration-color: var(--color-accent); }"));
     // the words and actions of the closing band stand on the right; the phone rule still stacks full-width buttons
-    let band_rule = &css[css.find("\n.cta-band {").unwrap()..];
-    let band_rule = &band_rule[..band_rule.find('}').unwrap()];
+    let band_rule = rule_of(css, "\n.cta-band {");
     assert!(band_rule.contains("background: var(--fl-band);") && band_rule.contains("text-align: right;"), "{band_rule}");
-    let actions_rule = &css[css.find("\n.cta-band-actions {").unwrap()..];
-    let actions_rule = &actions_rule[..actions_rule.find('}').unwrap()];
+    let actions_rule = rule_of(css, "\n.cta-band-actions {");
     assert!(actions_rule.contains("justify-content: flex-end;"), "{actions_rule}");
     let pages_cta = include_str!("../../page_cta.toml").split("[[cta]]").find(|entry| entry.contains("product = \"pages\"")).unwrap();
     assert!(!pages_cta.contains("cta_title"), "the Pages closing band has its buttons only: {pages_cta}");
@@ -783,7 +781,7 @@ fn no_page_has_a_line_about_a_server_tool_under_its_title() {
         let top = &rest[..rest.find("</section>").unwrap()];
         assert!(!top.contains("hero-tool") && !top.contains("Server tool"), "{page}: {top}");
     }
-    let css = include_str!("../../templates/flora.css");
+    let css = FLORA;
     assert!(!css.contains(".hero-tool"), "the rule of the line is gone");
 }
 

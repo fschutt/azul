@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use regex::Regex;
 
 use super::*;
+use crate::docgen::test_support::api;
 
 // ---- the limits ---------------------------------------------------------------------------------
 //
@@ -23,14 +24,6 @@ const MAX_INDEX_BYTES: usize = 200_000;
 /// longest page; the first build measured 11,822 (the 6th page of the widgets). The limit is a fifth above that.
 /// The old page had 273,376.
 const MAX_ELEMENTS: usize = 14_000;
-
-fn api() -> ApiData {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    let text = std::fs::read_to_string(&path).expect("api.json");
-    ApiData::from_str(&text).expect("api.json parses")
-}
 
 /// The generated reference of the latest version: the version, and the files by path below the docs root.
 fn site() -> (ApiData, String, BTreeMap<String, String>) {

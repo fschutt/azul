@@ -4,6 +4,8 @@
 //! edges, and what a reader sees is measured on the edges: how far a letter leans, and the smallest gap between two letters
 //! set side by side (the closest approach on any row of ink, as scripts/site_style/autokern.py measures it).
 
+use crate::docgen::heading_scale_test::{be16, be32, be_i16, table};
+
 const ITALIC: &[u8] = include_bytes!("../../fonts/CalmetUI-Italic.ttf");
 const REGULAR: &[u8] = include_bytes!("../../fonts/CalmetUI-Regular.ttf");
 const FRONT_PAGE: &str = include_str!("../../templates/azlin-index.template.html");
@@ -13,59 +15,39 @@ const ROWS: std::ops::RangeInclusive<i32> = 0..=71;
 
 type Edge = ((f64, f64), (f64, f64));
 
-fn u16_at(d: &[u8], o: usize) -> usize {
-    u16::from_be_bytes([d[o], d[o + 1]]) as usize
-}
-
-fn i16_at(d: &[u8], o: usize) -> i32 {
-    i16::from_be_bytes([d[o], d[o + 1]]) as i32
-}
-
-fn u32_at(d: &[u8], o: usize) -> usize {
-    u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]) as usize
-}
-
 struct Face {
     data: &'static [u8],
 }
 
 impl Face {
     fn table(&self, tag: &str) -> &'static [u8] {
-        let d = self.data;
-        for i in 0..u16_at(d, 4) {
-            let r = 12 + 16 * i;
-            if &d[r..r + 4] == tag.as_bytes() {
-                let (off, len) = (u32_at(d, r + 8), u32_at(d, r + 12));
-                return &d[off..off + len];
-            }
-        }
-        panic!("the font has no {tag} table");
+        table(self.data, tag)
     }
 
     /// The glyph the font draws for a character (0 is the .notdef box: the character is not in the font).
     fn glyph_of(&self, ch: char) -> usize {
         let cmap = self.table("cmap");
-        let sub = (0..u16_at(cmap, 2))
+        let sub = (0..be16(cmap, 2))
             .map(|i| 4 + 8 * i)
-            .find(|&r| u16_at(cmap, r) == 3 && u16_at(cmap, r + 2) == 1)
-            .map(|r| u32_at(cmap, r + 4))
+            .find(|&r| be16(cmap, r) == 3 && be16(cmap, r + 2) == 1)
+            .map(|r| be32(cmap, r + 4))
             .expect("a (3, 1) cmap");
         let t = &cmap[sub..];
-        assert_eq!(u16_at(t, 0), 4, "cmap format");
-        let seg2 = u16_at(t, 6);
+        assert_eq!(be16(t, 0), 4, "cmap format");
+        let seg2 = be16(t, 6);
         let c = ch as usize;
         let (ends, starts, deltas, ranges) = (14, 16 + seg2, 16 + 2 * seg2, 16 + 3 * seg2);
         for s in 0..seg2 / 2 {
-            if c <= u16_at(t, ends + 2 * s) {
-                if c < u16_at(t, starts + 2 * s) {
+            if c <= be16(t, ends + 2 * s) {
+                if c < be16(t, starts + 2 * s) {
                     return 0;
                 }
-                let delta = u16_at(t, deltas + 2 * s);
-                let range_offset = u16_at(t, ranges + 2 * s);
+                let delta = be16(t, deltas + 2 * s);
+                let range_offset = be16(t, ranges + 2 * s);
                 if range_offset == 0 {
                     return (c + delta) & 0xFFFF;
                 }
-                let g = u16_at(t, ranges + 2 * s + range_offset + 2 * (c - u16_at(t, starts + 2 * s)));
+                let g = be16(t, ranges + 2 * s + range_offset + 2 * (c - be16(t, starts + 2 * s)));
                 return if g == 0 { 0 } else { (g + delta) & 0xFFFF };
             }
         }
@@ -74,29 +56,29 @@ impl Face {
 
     fn advance(&self, g: usize) -> f64 {
         let hmtx = self.table("hmtx");
-        let metrics = u16_at(self.table("hhea"), 34);
-        u16_at(hmtx, 4 * g.min(metrics - 1)) as f64
+        let metrics = be16(self.table("hhea"), 34);
+        be16(hmtx, 4 * g.min(metrics - 1)) as f64
     }
 
     /// The outline of a simple glyph as straight edges (a curve is cut in eight).
     fn edges(&self, g: usize) -> Vec<Edge> {
         let loca = self.table("loca");
-        let long = i16_at(self.table("head"), 50) != 0;
+        let long = be_i16(self.table("head"), 50) != 0;
         let (a, b) = if long {
-            (u32_at(loca, 4 * g), u32_at(loca, 4 * g + 4))
+            (be32(loca, 4 * g), be32(loca, 4 * g + 4))
         } else {
-            (2 * u16_at(loca, 2 * g), 2 * u16_at(loca, 2 * g + 2))
+            (2 * be16(loca, 2 * g), 2 * be16(loca, 2 * g + 2))
         };
         let d = &self.table("glyf")[a..b];
         if d.is_empty() {
             return vec![];
         }
-        let contours = i16_at(d, 0);
+        let contours = be_i16(d, 0);
         assert!(contours >= 0, "glyph {g} is a composite glyph");
         let n = contours as usize;
-        let ends: Vec<usize> = (0..n).map(|i| u16_at(d, 10 + 2 * i)).collect();
+        let ends: Vec<usize> = (0..n).map(|i| be16(d, 10 + 2 * i)).collect();
         let count = ends.last().map_or(0, |e| e + 1);
-        let mut o = 12 + 2 * n + u16_at(d, 10 + 2 * n);
+        let mut o = 12 + 2 * n + be16(d, 10 + 2 * n);
         let mut flags = Vec::with_capacity(count);
         while flags.len() < count {
             let f = d[o];
@@ -118,7 +100,7 @@ impl Face {
                         o += 1;
                         v += if f & same != 0 { step } else { -step };
                     } else if f & same == 0 {
-                        v += i16_at(d, o);
+                        v += be_i16(d, o);
                         o += 2;
                     }
                     v as f64
@@ -140,35 +122,35 @@ impl Face {
     /// The `liga` feature as (first glyph, the glyphs after it, the ligature), in the order the font prefers them.
     fn ligatures(&self) -> Vec<(usize, Vec<usize>, usize)> {
         let g = self.table("GSUB");
-        let (features, lookups) = (u16_at(g, 6), u16_at(g, 8));
+        let (features, lookups) = (be16(g, 6), be16(g, 8));
         let mut wanted = Vec::new();
-        for i in 0..u16_at(g, features) {
+        for i in 0..be16(g, features) {
             let r = features + 2 + 6 * i;
             if &g[r..r + 4] == b"liga" {
-                let feature = features + u16_at(g, r + 4);
-                wanted.extend((0..u16_at(g, feature + 2)).map(|k| u16_at(g, feature + 4 + 2 * k)));
+                let feature = features + be16(g, r + 4);
+                wanted.extend((0..be16(g, feature + 2)).map(|k| be16(g, feature + 4 + 2 * k)));
             }
         }
         let mut out = Vec::new();
         for index in wanted {
-            let lookup = lookups + u16_at(g, lookups + 2 + 2 * index);
-            for s in 0..u16_at(g, lookup + 4) {
-                let mut sub = lookup + u16_at(g, lookup + 6 + 2 * s);
-                let mut kind = u16_at(g, lookup);
+            let lookup = lookups + be16(g, lookups + 2 + 2 * index);
+            for s in 0..be16(g, lookup + 4) {
+                let mut sub = lookup + be16(g, lookup + 6 + 2 * s);
+                let mut kind = be16(g, lookup);
                 if kind == 7 {
-                    kind = u16_at(g, sub + 2);
-                    sub += u32_at(g, sub + 4);
+                    kind = be16(g, sub + 2);
+                    sub += be32(g, sub + 4);
                 }
                 if kind != 4 {
                     continue;
                 }
-                let firsts = coverage(g, sub + u16_at(g, sub + 2));
+                let firsts = coverage(g, sub + be16(g, sub + 2));
                 for (i, first) in firsts.into_iter().enumerate() {
-                    let set = sub + u16_at(g, sub + 6 + 2 * i);
-                    for l in 0..u16_at(g, set) {
-                        let lig = set + u16_at(g, set + 2 + 2 * l);
-                        let rest = (0..u16_at(g, lig + 2) - 1).map(|c| u16_at(g, lig + 4 + 2 * c)).collect();
-                        out.push((first, rest, u16_at(g, lig)));
+                    let set = sub + be16(g, sub + 6 + 2 * i);
+                    for l in 0..be16(g, set) {
+                        let lig = set + be16(g, set + 2 + 2 * l);
+                        let rest = (0..be16(g, lig + 2) - 1).map(|c| be16(g, lig + 4 + 2 * c)).collect();
+                        out.push((first, rest, be16(g, lig)));
                     }
                 }
             }
@@ -245,10 +227,10 @@ impl Face {
 }
 
 fn coverage(g: &[u8], at: usize) -> Vec<usize> {
-    let n = u16_at(g, at + 2);
-    match u16_at(g, at) {
-        1 => (0..n).map(|i| u16_at(g, at + 4 + 2 * i)).collect(),
-        _ => (0..n).flat_map(|i| u16_at(g, at + 4 + 6 * i)..=u16_at(g, at + 6 + 6 * i)).collect(),
+    let n = be16(g, at + 2);
+    match be16(g, at) {
+        1 => (0..n).map(|i| be16(g, at + 4 + 2 * i)).collect(),
+        _ => (0..n).flat_map(|i| be16(g, at + 4 + 6 * i)..=be16(g, at + 6 + 6 * i)).collect(),
     }
 }
 

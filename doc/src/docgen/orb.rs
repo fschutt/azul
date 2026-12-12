@@ -20,7 +20,14 @@ use super::site_map::ACCENTS;
 static LOGO: &str = include_str!("../../templates/logo.svg");
 
 /// The stylesheet that holds the colors of the products, `--site-accent-<name>`.
-static FLORA: &str = include_str!("../../templates/flora.css");
+pub(super) static FLORA: &str = include_str!("../../templates/flora.css");
+
+/// The numbers of the mark of `templates/logo.svg`. Its view box is a square of `LOGO_SIZE` units. The disc has its
+/// center at `LOGO_C` on both axes and the radius `LOGO_R`. Its gold edge is `LOGO_RIM` wide.
+pub const LOGO_SIZE: f64 = 26.458;
+pub const LOGO_C: f64 = 13.229;
+pub const LOGO_R: f64 = 12.434;
+pub const LOGO_RIM: f64 = 1.1815;
 
 /// The bright and the dark stop of the disc in the logo.
 const DISC_HI: &str = "#0071d3";
@@ -57,8 +64,9 @@ pub fn orb_svg(logo: &str, tones: &Tones) -> Result<String, String> {
         .replace(&lo, &stop(&tones.lo, "1")))
 }
 
-/// The color of an accent in `css`, as three bytes, from `--site-accent-<accent>: #rrggbb;`.
-fn token(css: &str, accent: &str) -> Option<[u8; 3]> {
+/// The color of an accent in `css`, as three bytes, from `--site-accent-<accent>: #rrggbb;`. The name may have a suffix:
+/// `green-glow` reads `--site-accent-green-glow`.
+pub(super) fn token(css: &str, accent: &str) -> Option<[u8; 3]> {
     let key = format!("--site-accent-{accent}: #");
     let at = css.find(&key)? + key.len();
     let hex = css.get(at..at + 6)?;

@@ -3,9 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
-
-use super::UI_PATH;
+use super::{markdown, markdown_lines, UI_PATH};
+use crate::docgen::example_block::escape_text;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// Guide information structure
 pub struct Guide {
@@ -48,14 +48,7 @@ fn preprocess_markdown_content(content: &str) -> String {
     let mut in_fence = false;
 
     for line in content.lines() {
-        if line.trim().starts_with("```mermaid") {
-            in_mermaid_block = true;
-            continue;
-        }
-        if in_mermaid_block {
-            if line.trim() == "```" {
-                in_mermaid_block = false;
-            }
+        if markdown::skips_mermaid(&mut in_mermaid_block, line) {
             continue;
         }
         let trimmed = line.trim_start();
@@ -97,17 +90,10 @@ pub fn transform_german_quotes(content: &str) -> String {
     const CLOSE: char = '\u{201C}'; // "
 
     let mut out = String::with_capacity(content.len());
-    let mut in_fence = false;
     let mut prev_ch: Option<char> = None;
 
-    for line in content.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            out.push_str(line);
-            prev_ch = line.chars().last();
-            continue;
-        }
-        if in_fence {
+    for (line, prose) in markdown_lines::with_prose(content.split_inclusive('\n')) {
+        if !prose {
             out.push_str(line);
             prev_ch = line.chars().last();
             continue;
@@ -341,47 +327,13 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
     // thing from either of its two deployed locations.
     let processed_content = rewrite_md_links(&processed_content, &guide.file_name);
 
-    let content = comrak::markdown_to_html_with_plugins(
-        &processed_content,
-        &comrak::Options {
-            render: Render {
-                // We control the input - the <figure>/<img> emitted by
-                // expand_azul_render_blocks would otherwise be stripped to
-                // <!-- raw HTML omitted -->.
-                r#unsafe: true,
-                ..Render::default()
-            },
-            parse: Parse::default(),
-            extension: Extension {
-                strikethrough: true,
-                tagfilter: true,
-                table: true,
-                autolink: true,
-                tasklist: true,
-                superscript: true,
-                footnotes: true,
-                description_lists: true,
-                multiline_block_quotes: true,
-                alerts: true,
-                math_dollars: true,
-                math_code: true,
-                wikilinks_title_after_pipe: true,
-                wikilinks_title_before_pipe: true,
-                underline: true,
-                subscript: true,
-                spoiler: true,
-                greentext: true,
-                header_ids: Some(String::new()),
-                ..Default::default()
-            },
-        },
-        &Plugins {
-            render: RenderPlugins {
-                codefence_syntax_highlighter: None, // Syntax highlighting handled by Prism.js
-                heading_adapter: None,
-            },
-        },
-    );
+    let mut options = markdown::base_options();
+    // We control the input - the <figure>/<img> emitted by
+    // expand_azul_render_blocks would otherwise be stripped to
+    // <!-- raw HTML omitted -->.
+    options.render.r#unsafe = true;
+    options.extension.header_ids = Some(String::new());
+    let content = comrak::markdown_to_html_with_plugins(&processed_content, &options, &markdown::plugins());
 
     let mut content = content;
     if guide.file_name.starts_with("hello-world/") {
@@ -423,17 +375,9 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
     // guide INDEX can say what a chapter covers; repeating it under the
     // chapter's own title tells the reader what they just clicked.
     let _ = &guide.description;
-    let lede = String::new();
 
-    let main_html = format!(
-        r#"<section class="docs-hero">
-      <div class="container">
-        <h1>{title}</h1>{lede}
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-layout">
+    let inner = format!(
+        r#"        <div class="docs-layout">
         <div class="docs-content">
 {content}
 {footer}
@@ -442,21 +386,16 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
           <div id="azul-search-mount" data-azs-inline></div>
         </aside>
         </div>
-      </div>
-    </section>"#,
-        title = transform_german_quotes(&guide.title),
+"#
     );
+    let main_html = docs_chrome::sections(&transform_german_quotes(&guide.title), &Frame::default(), &inner);
 
     let page = crate::docgen::AzlinPage {
         title: guide.title.clone(),
         active_nav: "guide",
         head_extra: format!("{prism_script}\n{search_script}"),
         page_css: Some(
-            crate::live_templates::get(
-                "docs-guide.css",
-                include_str!("../../templates/docs-guide.css"),
-            )
-            .into_owned(),
+            crate::live_templates::template!("docs-guide.css").into_owned(),
         ),
         main_html,
     };
@@ -485,35 +424,24 @@ pub fn generate_guide_mainpage(_version: &str) -> String {
 
     let search_script = crate::docgen::get_search_init(crate::docgen::PageKind::Guide(&[]));
 
-    let main_html = format!(
-        r#"<section class="docs-hero">
-      <div class="container">
-        <h1>User guide</h1>
-        <div id="azul-search-mount" class="azs-mount-inline"></div>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-content">
+    let inner = format!(
+        r#"        <div class="docs-content">
           <h2 id="getting-started">Getting Started</h2>
 {getting_started}
           <h2 id="advanced">Advanced</h2>
 {advanced}
         </div>
-      </div>
-    </section>"#
+"#
     );
+    let frame = Frame { hero_extra: "<div id=\"azul-search-mount\" class=\"azs-mount-inline\"></div>\n", ..Frame::default() };
+    let main_html = docs_chrome::sections("User guide", &frame, &inner);
 
     let page = crate::docgen::AzlinPage {
         title: "User Guide".to_string(),
         active_nav: "guide",
         head_extra: search_script,
         page_css: Some(
-            crate::live_templates::get(
-                "docs-guide.css",
-                include_str!("../../templates/docs-guide.css"),
-            )
-            .into_owned(),
+            crate::live_templates::template!("docs-guide.css").into_owned(),
         ),
         main_html,
     };
@@ -646,7 +574,7 @@ fn render_list_item(
     if let Some(desc) = &g.description {
         s.push_str(&format!(
             "<p>{}</p>\n",
-            transform_german_quotes(&html_escape(desc)),
+            transform_german_quotes(&escape_text(desc)),
         ));
     }
     if !kids.is_empty() {
@@ -693,12 +621,6 @@ fn index_label(g: &Guide) -> String {
         }
     }
     g.title.clone()
-}
-
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 fn title_case(s: &str) -> String {

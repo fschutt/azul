@@ -11,18 +11,24 @@ pub mod example_block;
 pub mod favicon;
 pub mod notify;
 pub mod orb;
+pub mod docs_chrome;
 pub mod donate;
 pub mod dropcap;
 pub mod guide;
 pub mod hero_devices;
+pub mod html_scan;
 pub mod img_dims;
+pub mod markdown;
+pub mod markdown_lines;
 pub mod product_docs;
 pub mod product_page;
 pub mod release_downloads;
 pub mod sharedot_hero;
 mod search;
+mod serde_defaults;
 pub mod site_map;
 pub mod site_nav;
+pub mod site_pictures;
 pub mod site_screens;
 pub mod site_urls;
 pub mod widgets;
@@ -570,10 +576,7 @@ fn generate_index_html(
     // Generate language tabs HTML from configuration
     let language_tabs_html = generate_language_tabs_html(&latest_version.installation);
 
-    let index_example_html_template = crate::live_templates::get(
-        "index.section.template.html",
-        include_str!("../../templates/index.section.template.html"),
-    );
+    let index_example_html_template = crate::live_templates::template!("index.section.template.html");
 
     let examples_html = index_examples
         .iter()
@@ -992,12 +995,8 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
     let base_url: &str = UI_PATH;
 
     let css_tag = if inline_css {
-        let flora_css =
-            crate::live_templates::get("flora.css", include_str!("../../templates/flora.css"));
-        let landing_css = crate::live_templates::get(
-            "ui-landing.css",
-            include_str!("../../templates/ui-landing.css"),
-        );
+        let flora_css = crate::live_templates::template!("flora.css");
+        let landing_css = crate::live_templates::template!("ui-landing.css");
         format!("<style>\n{}\n{}\n</style>", flora_css, landing_css)
     } else {
         // Both files are copied to the deploy root (next to /foam.svg).
@@ -1006,6 +1005,14 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
             .to_string()
     };
 
+    let common = head_common(base_url, &favicon::links_or("overview", &default_favicon(base_url)), &css_tag);
+    format!("{common}\n      {}\n    ", review_tags(base_url))
+}
+
+/// The tags of the head that the landing page and the docs pages share: the meta tags, the theme
+/// script, the font to preload, the icon, the stylesheets of the code and of the search, and the
+/// styles of the page. The text ends with `css_tag`, and the caller adds its own tags after it.
+fn head_common(base_url: &str, favicon: &str, css_tag: &str) -> String {
     format!(
         "
       <meta charset='utf-8'/>
@@ -1022,22 +1029,31 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
       {favicon}
       <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
       <link rel='stylesheet' href='{base_url}/azul-search.css'>
-      {css_tag}
-      <!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
-      <script defer src='{base_url}/azul-review.js'></script>
-    ",
-        base_url = base_url,
-        css_tag = css_tag,
-        favicon = favicon::links_or("overview", &default_favicon(base_url)),
+      {css_tag}",
         theme_boot = get_theme_boot_script()
+    )
+}
+
+/// The script of the doc-review tool, with the comment that says when it goes.
+fn review_tags(base_url: &str) -> String {
+    format!(
+        "<!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
+      <script defer src='{base_url}/azul-review.js'></script>"
     )
 }
 
 /// The icon of a page that belongs to no product: the one `favicon.ico` of the site.
 fn default_favicon(base_url: &str) -> String {
+    default_icon_links(base_url, '\'', "      ")
+}
+
+/// The pair of links to the one `favicon.ico` below `base_url`. `quote` is the quote of the
+/// attributes, and `joint` is what the second link starts with after the line break.
+pub fn default_icon_links(base_url: &str, quote: char, joint: &str) -> String {
+    let q = quote;
     format!(
-        "<link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>\n      \
-         <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>"
+        "<link rel={q}icon{q} type={q}image/x-icon{q} href={q}{base_url}/favicon.ico{q}>\n{joint}\
+         <link rel={q}shortcut icon{q} type={q}image/x-icon{q} href={q}{base_url}/favicon.ico{q}>"
     )
 }
 
@@ -1165,7 +1181,7 @@ pub struct AzlinPage {
     /// stylesheet links...). May be empty.
     pub head_extra: String,
     /// Optional page-family stylesheet CONTENT (resolved through
-    /// `crate::live_templates::get` / `join`, e.g. docs-api.css). Inlined in
+    /// `crate::live_templates::template!` / `templates_joined!`, e.g. docs-api.css). Inlined in
     /// prod, and ALSO inlined in debug (family css is not copied to the
     /// deploy root; only azul-docs.css is).
     pub page_css: Option<String>,
@@ -1211,12 +1227,8 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>, page_id: &st
     let base_url: &str = UI_PATH;
 
     let mut css_tag = if inline_css {
-        let flora_css =
-            crate::live_templates::get("flora.css", include_str!("../../templates/flora.css"));
-        let docs_css = crate::live_templates::get(
-            "azul-docs.css",
-            include_str!("../../templates/azul-docs.css"),
-        );
+        let flora_css = crate::live_templates::template!("flora.css");
+        let docs_css = crate::live_templates::template!("azul-docs.css");
         format!("<style>\n{}\n{}\n</style>", flora_css, docs_css)
     } else {
         "<link rel='stylesheet' type='text/css' href='/flora.css'>\n      <link rel='stylesheet' \
@@ -1227,33 +1239,11 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>, page_id: &st
         css_tag.push_str(&format!("\n      <style>\n{}\n</style>", family));
     }
 
+    let common = head_common(base_url, &favicon::links_or(page_id, &default_favicon(base_url)), &css_tag);
     format!(
-        "
-      <meta charset='utf-8'/>
-      <meta name='viewport' content='width=device-width, initial-scale=1'>
-      <meta http-equiv='Content-Type' content='text/html; charset=utf-8'/>
-      <meta name='description' content='Azul is a standalone GUI library working on six platforms \
-         (desktop, mobile, web), seventeen programming languages, two rendering modes (CPU / GPU) \
-         and zero external dependencies.'>
-      <meta name='keywords' content='gui, rust, user interface'>
-
-      {theme_boot}
-      <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
-         type='font/ttf' crossorigin='anonymous'>
-      {favicon}
-      <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
-      <link rel='stylesheet' href='{base_url}/azul-search.css'>
-      {css_tag}
-      {anchor_link}
-      <!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
-      <script defer src='{base_url}/azul-review.js'></script>
-      <script defer src='{base_url}/docs-justify.js'></script>
-    ",
-        base_url = base_url,
-        css_tag = css_tag,
-        favicon = favicon::links_or(page_id, &default_favicon(base_url)),
+        "{common}\n      {anchor_link}\n      {review}\n      <script defer src='{base_url}/docs-justify.js'></script>\n    ",
         anchor_link = get_anchor_link_script(),
-        theme_boot = get_theme_boot_script()
+        review = review_tags(base_url),
     )
 }
 
@@ -1329,31 +1319,28 @@ pub fn azlin_blog_orb() -> String {
 
 /// The two sockets around two copies of a mark, `home` for the link and `menu` for the button of a phone.
 fn orb_socket(home: &str, menu: &str) -> String {
-    format!(
-        r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
-          <span class="fl-orb-well" aria-hidden="true">
+    let socket = |mark: &str| {
+        format!(
+            r##"          <span class="fl-orb-well" aria-hidden="true">
             <span class="fl-orb-well-shadow"></span>
             <span class="fl-orb-well-bounce"></span>
           </span>
           <span class="fl-orb-collar" aria-hidden="true"></span>
           <span class="fl-orb-stone">
-            {home}
+            {mark}
             <span class="fl-orb-gloss" aria-hidden="true"></span>
             <span class="fl-orb-edge" aria-hidden="true"></span>
-          </span>
+          </span>"##
+        )
+    };
+    let (home, menu) = (socket(home), socket(menu));
+    format!(
+        r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
+{home}
         </a>
         <button class="fl-orb fl-orb-menu" type="button" aria-label="Open site navigation" aria-expanded="false" aria-controls="site-nav-panel"
           onclick="var o=document.body.classList.toggle('nav-open');this.setAttribute('aria-expanded',o);">
-          <span class="fl-orb-well" aria-hidden="true">
-            <span class="fl-orb-well-shadow"></span>
-            <span class="fl-orb-well-bounce"></span>
-          </span>
-          <span class="fl-orb-collar" aria-hidden="true"></span>
-          <span class="fl-orb-stone">
-            {menu}
-            <span class="fl-orb-gloss" aria-hidden="true"></span>
-            <span class="fl-orb-edge" aria-hidden="true"></span>
-          </span>
+{menu}
         </button>"##
     )
 }
@@ -1462,10 +1449,8 @@ pub fn write_page_clean_url(dir: &std::path::Path, name: &str, html: &str) -> an
 /// visual regression someone has to notice.
 #[cfg(test)]
 mod stylesheet_contract {
-    const FLORA: &str = include_str!("../../templates/flora.css");
-    const DOCS: &str = include_str!("../../templates/azul-docs.css");
-    const GUIDE: &str = include_str!("../../templates/docs-guide.css");
-    const LANDING: &str = include_str!("../../templates/ui-landing.css");
+    use super::heading_scale_test::{DOCS, FLORA, GUIDE, LANDING};
+
     const SEARCH: &str = include_str!("../../templates/azul-search.css");
 
     /// Sections of flora.css, in the order they appear. Every one of these has
@@ -1737,6 +1722,20 @@ mod calmet_italic_test;
 #[cfg(test)]
 #[path = "heading_scale_test.rs"]
 mod heading_scale_test;
+
+/// What the tests of several modules share: `api.json`, the catalog of the widgets, a deep stack.
+#[cfg(test)]
+mod test_support;
+
+/// The head, the theme script and the footer that every page of the site gets.
+#[cfg(test)]
+#[path = "page_shell_test.rs"]
+mod page_shell_test;
+
+/// What the tests of the hero pictures and of the screenshots share: a WebP file with a header, a site folder.
+#[cfg(test)]
+#[path = "shot_fixtures_test.rs"]
+mod shot_fixtures_test;
 
 /// The tiles of the bands: the cross of the front page, and the damask, rosette and lattice of three products.
 #[cfg(test)]

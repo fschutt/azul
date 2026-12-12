@@ -200,10 +200,7 @@ pub fn commands_script_html() -> String {
 /// `examples_json` is an object from the id of a block to its programs (`code_<language>`),
 /// `installation_json` the routes of the languages.
 pub fn script_html(examples_json: &str, installation_json: &str) -> String {
-    let body = crate::live_templates::get(
-        "example-blocks.js",
-        include_str!("../../templates/example-blocks.js"),
-    );
+    let body = crate::live_templates::template!("example-blocks.js");
     format!(
         "  <script type=\"text/javascript\">\n    var examples = {examples_json};\n    var installationConfig = {installation_json};\n\n{body}  </script>"
     )
@@ -223,18 +220,24 @@ pub fn examples_json(examples: &[Example]) -> String {
     json.replace("</", "<\\/")
 }
 
-/// Text that is safe in the body of an element and in an attribute.
-pub fn esc(s: &str) -> Cow<'_, str> {
-    if s.contains(['&', '<', '>', '"']) {
-        Cow::Owned(
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;"),
-        )
-    } else {
-        Cow::Borrowed(s)
+/// Text that is safe in the body of an element and in an attribute. The one HTML escaper of the site code.
+pub fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
     }
+    out
+}
+
+/// Text that is safe in the body of an element: the quotes stay as they are. Use [`esc`] for an attribute.
+pub fn escape_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 #[cfg(test)]

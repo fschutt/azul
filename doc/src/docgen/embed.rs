@@ -21,6 +21,9 @@
 
 use std::collections::VecDeque;
 
+use super::html_scan::attribute;
+use crate::docgen::example_block::esc;
+
 /// The longest start time that is taken: 100 hours.
 const MAX_START_SECONDS: u32 = 359_999;
 /// The most lines an `<iframe>` may span.
@@ -334,19 +337,18 @@ fn open_tag(html: &str) -> Option<(Vec<(String, String)>, &str)> {
     }
 }
 
+/// The comment that a page holds in the place of something a later pass puts in for a product: `start` is the
+/// start of the comment, as `<!-- HERO_PICTURE `, and the comment is `<!-- HERO_PICTURE ci -->`.
+pub fn product_marker(start: &str, product: &str) -> String {
+    format!("{start}{product} -->")
+}
+
 fn unescape(s: &str) -> String {
     s.replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
-}
-
-fn attribute<'a>(attributes: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attributes
-        .iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, v)| v.as_str())
 }
 
 /// The position of the ASCII `needle` in `haystack`, ignoring case.
@@ -524,13 +526,6 @@ pub fn extract(markdown: &str) -> Result<(String, Vec<Embed>), String> {
 
 // ---- putting the frames in -------------------------------------------------------------------
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// The address of the script that makes the frame of a facade, from the root of the site.
 pub const SCRIPT_PATH: &str = "/embed.js";
 
@@ -618,7 +613,7 @@ pub fn render(embed: &Embed) -> String {
 
 /// Writes `embed.js` into the root of the deployed site.
 pub fn write_site_files(root: &std::path::Path) -> anyhow::Result<()> {
-    let js = crate::live_templates::get("embed.js", include_str!("../../templates/embed.js"));
+    let js = crate::live_templates::template!("embed.js");
     std::fs::write(root.join("embed.js"), js.as_bytes())?;
     Ok(())
 }

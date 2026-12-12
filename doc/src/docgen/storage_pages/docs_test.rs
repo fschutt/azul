@@ -1,6 +1,7 @@
 use super::*;
 use crate::docgen::product_docs;
 use crate::docgen::site_map::SiteMap;
+use crate::docgen::heading_scale_test::{rule_of, FLORA, PRODUCT};
 
 fn content() -> Content {
     Content::parse(server::CONTENT).unwrap()
@@ -424,7 +425,7 @@ fn the_sdk_docs_say_payment_and_use_no_you_or_your() {
 
 #[test]
 fn a_block_of_code_on_a_docs_page_scrolls_sideways_on_a_phone_and_never_widens_the_page() {
-    let css = include_str!("../../../templates/docs-product.css");
+    let css = PRODUCT;
     // the column may shrink below its content, and a block holds to it
     let column = &css[css.find(".pd-content { max-width").unwrap()..];
     let column = &column[..column.find("}").unwrap()];
@@ -714,8 +715,8 @@ fn the_files_are_the_tiles_of_the_apps_in_the_order_of_the_old_table_and_no_page
 
 #[test]
 fn the_tiles_fit_a_phone_with_the_grid_of_the_apps_and_the_sheet_has_no_rule_for_a_table() {
-    let docs_css = include_str!("../../../templates/docs-product.css");
-    let flora = include_str!("../../../templates/flora.css");
+    let docs_css = PRODUCT;
+    let flora = FLORA;
     // the style sheet of the docs pages has nothing left for the table, the box and the rows of the old list
     for gone in ["sp-files", "table", "is-missing"] {
         assert!(!docs_css.contains(gone), "`{gone}` is still in docs-product.css");
@@ -723,8 +724,7 @@ fn the_tiles_fit_a_phone_with_the_grid_of_the_apps_and_the_sheet_has_no_rule_for
     // the tiles are the grid of the apps: one tile is at least 260 px wide and the grid is as many as fit, so on a phone
     // of 412 px (the page has 24 px at each side) it is one column of 364 px, and a tile cannot widen the page
     let rule = |from: &str| -> String {
-        let at = flora.find(from).unwrap_or_else(|| panic!("no rule `{from}`"));
-        flora[at..at + flora[at..].find('}').unwrap()].to_string()
+        rule_of(flora, from).to_string()
     };
     let grid = rule(".docs-card-grid {");
     let min: u32 = grid

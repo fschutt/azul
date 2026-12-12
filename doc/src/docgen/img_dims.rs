@@ -19,6 +19,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::{html_scan::attribute, site_pictures};
+
 /// Pictures that may have no size in the markup: part of the `src`, and why. The list is empty on
 /// purpose. An entry needs a reason that a reader of the list can check.
 pub static ALLOWED: &[(&str, &str)] = &[];
@@ -250,13 +252,6 @@ fn attrs(tag: &str) -> Vec<(String, String)> {
     out
 }
 
-fn get<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attrs
-        .iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, v)| v.as_str())
-}
-
 /// A size written as a plain number of pixels.
 fn pixels(value: &str) -> Option<u32> {
     value.trim().parse::<u32>().ok().filter(|v| *v > 0)
@@ -316,8 +311,8 @@ fn resolve_twin(root: &Path, page: &Path, src: &str) -> Option<(PathBuf, String)
 
 /// A picture at the top of a page is loaded at once. The others wait until they are near.
 fn is_eager(attrs: &[(String, String)]) -> bool {
-    let class = get(attrs, "class").unwrap_or("");
-    class.contains("hero") || class.contains("nav-") || class.contains("logo") || get(attrs, "loading").is_some()
+    let class = attribute(attrs, "class").unwrap_or("");
+    class.contains("hero") || class.contains("nav-") || class.contains("logo") || attribute(attrs, "loading").is_some()
 }
 
 /// What the pass found in the pages.
@@ -364,7 +359,7 @@ fn annotate_page(root: &Path, page: &Path, html: &str, write: bool, cache: &mut 
         at = end;
         let mut tag_text = html[start..end].to_string();
         let a = attrs(&tag_text);
-        let mut src = get(&a, "src").unwrap_or("").to_string();
+        let mut src = attribute(&a, "src").unwrap_or("").to_string();
         // A twin page with an address that is one folder off gets the right one (see resolve_twin).
         let mut twin_file = None;
         if write && resolve(root, page, &src).is_none() {
@@ -379,14 +374,14 @@ fn annotate_page(root: &Path, page: &Path, html: &str, write: bool, cache: &mut 
             }
         }
         let tag = tag_text.as_str();
-        let width = get(&a, "width");
-        let height = get(&a, "height");
+        let width = attribute(&a, "width");
+        let height = attribute(&a, "height");
         let (w, h) = (width.and_then(pixels), height.and_then(pixels));
         let mut add = String::new();
         let (mut now_w, mut now_h) = (w, h);
         let sized = w.is_some() && h.is_some();
         let broken = (width.is_some() && w.is_none()) || (height.is_some() && h.is_none());
-        let style_box = get(&a, "style").is_some_and(|s| s.contains("aspect-ratio"));
+        let style_box = attribute(&a, "style").is_some_and(|s| s.contains("aspect-ratio"));
         if sized {
             report.had_size += 1;
         } else if write && !broken {
@@ -441,25 +436,9 @@ fn annotate_page(root: &Path, page: &Path, html: &str, write: bool, cache: &mut 
     out
 }
 
-fn pages_under(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            pages_under(&path, out);
-        } else if path.extension().is_some_and(|e| e == "html") {
-            out.push(path);
-        }
-    }
-}
-
 /// Every page under `root`. With `write`, a page that changes is written back.
 fn process_tree(root: &Path, write: bool) -> anyhow::Result<Report> {
-    let mut pages = Vec::new();
-    pages_under(root, &mut pages);
-    process_pages(root, &pages, write)
+    process_pages(root, &site_pictures::html_pages(root), write)
 }
 
 /// Gives the pictures of the listed pages a size and the loading hints, like [`annotate_tree`]

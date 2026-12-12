@@ -1,8 +1,9 @@
 use super::{
     fixtures,
     render::{Look, Rendered, Renderer},
-    render_test::{api, coverage, distinct_colors, load},
+    render_test::{coverage, distinct_colors},
 };
+use crate::docgen::test_support::{api, load};
 use crate::settings::ToolSettings;
 use azul_layout::widgets::code_view::CodeTokenKind;
 
