@@ -39,6 +39,7 @@
     )
 )]
 
+pub mod data_ui;
 pub mod db;
 pub mod error;
 pub mod limits;
