@@ -11,7 +11,7 @@ use super::server::{self, Content};
 use super::{downloads, SDK_PRODUCT, SERVER_PRODUCT};
 use crate::docgen::product_docs::{self, Docs};
 use crate::docgen::site_map::{Product, SiteMap};
-use crate::docgen::sync_sdk::model::{Api, Ret, Ty};
+use crate::docgen::sync_sdk::model::{Api, Class, EnumDef, Method, Ret, Ty, ERROR_CLASS};
 use crate::docgen::sync_sdk::{self, parse};
 use std::borrow::Cow;
 
@@ -81,68 +81,82 @@ fn type_name(ty: &Ty) -> String {
     }
 }
 
-fn returns_html(ret: &Ret, fallible: bool) -> String {
+/// What a call gives back, in words: `nothing`, a class, `list <class>`, or a plain type; a call that
+/// can fail adds `or SyncError`.
+fn returns_text(ret: &Ret, fallible: bool) -> String {
     let base = match ret {
         Ret::Unit => "nothing".to_string(),
-        Ret::Class(c) => format!("<code>{}</code>", esc(c)),
-        Ret::List(c) => format!("a list of <code>{}</code>", esc(c)),
-        Ret::Other(t) => format!("<code>{}</code>", esc(t)),
+        Ret::Class(c) | Ret::Other(c) => c.clone(),
+        Ret::List(c) => format!("list {c}"),
     };
     if fallible {
-        format!("{base}, or a <code>SyncError</code>")
+        format!("{base} or {ERROR_CLASS}")
     } else {
         base
     }
 }
 
-/// The API of the Sync SDK as tables: the enums, then each class with its fields and its calls.
+/// Lines of code as a block, in the markup of a fenced block: the docs shell puts its Copy button on it
+/// and the sheet lets it scroll sideways inside the column.
+fn code_block(lines: &[String]) -> String {
+    format!("<pre><code>{}</code></pre>\n", esc(&lines.join("\n")))
+}
+
+/// An enum with one variant on each line.
+fn enum_lines(e: &EnumDef) -> Vec<String> {
+    let mut lines = vec![format!("enum {} {{", e.name)];
+    lines.extend(e.variants.iter().map(|v| format!("    {v}")));
+    lines.push("}".to_string());
+    lines
+}
+
+/// A class with one field on each line.
+fn fields_lines(class: &Class) -> Vec<String> {
+    let mut lines = vec![format!("class {} {{", class.name)];
+    lines.extend(
+        class
+            .fields
+            .iter()
+            .map(|f| format!("    {}: {}", f.name, type_name(&f.ty))),
+    );
+    lines.push("}".to_string());
+    lines
+}
+
+/// One call of a class on one line: `StorageCancel.create() -> StorageCancel` for a function of the type,
+/// `.cancel() -> nothing` for a method of a value.
+fn call_line(class: &Class, m: &Method) -> String {
+    let args: Vec<String> = m
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, type_name(&p.ty)))
+        .collect();
+    let head = if m.is_static {
+        format!("{}.{}({})", class.name, m.name, args.join(", "))
+    } else {
+        format!(".{}({})", m.name, args.join(", "))
+    };
+    format!("{head} -> {}", returns_text(&m.ret, m.fallible))
+}
+
+/// The API of the Sync SDK as blocks of code: the enums, then each class with its fields and its calls. A
+/// class with fields is one block that names it and lists its fields; the calls of a class are one block
+/// with a line each, under the name of the class when no block of fields has said it. There is no table.
 pub fn api_html(api: &Api) -> String {
     let mut out = String::new();
     for e in &api.enums {
-        let variants: Vec<String> = e
-            .variants
-            .iter()
-            .map(|v| format!("<code>{}</code>", esc(v)))
-            .collect();
-        out.push_str(&format!(
-            "<p><strong>{}</strong> is one of {}.</p>\n",
-            esc(&e.name),
-            variants.join(", ")
-        ));
+        out.push_str(&code_block(&enum_lines(e)));
     }
     for class in &api.classes {
-        out.push_str(&format!("<p><strong>{}</strong>", esc(&class.name)));
-        if !class.fields.is_empty() {
-            let fields: Vec<String> = class
-                .fields
-                .iter()
-                .map(|f| format!("<code>{}: {}</code>", esc(&f.name), esc(&type_name(&f.ty))))
-                .collect();
-            out.push_str(&format!(" has the fields {}.", fields.join(", ")));
+        if class.fields.is_empty() {
+            out.push_str(&format!("<p><strong>{}</strong></p>\n", esc(&class.name)));
+        } else {
+            out.push_str(&code_block(&fields_lines(class)));
         }
-        out.push_str("</p>\n");
-        if class.methods.is_empty() {
-            continue;
+        if !class.methods.is_empty() {
+            let lines: Vec<String> = class.methods.iter().map(|m| call_line(class, m)).collect();
+            out.push_str(&code_block(&lines));
         }
-        out.push_str("<table>\n<thead><tr><th>Call</th><th>Returns</th></tr></thead>\n<tbody>\n");
-        for m in &class.methods {
-            let args: Vec<String> = m
-                .params
-                .iter()
-                .map(|p| format!("{}: {}", p.name, type_name(&p.ty)))
-                .collect();
-            let call = if m.is_static {
-                format!("{}.{}({})", class.name, m.name, args.join(", "))
-            } else {
-                format!(".{}({})", m.name, args.join(", "))
-            };
-            out.push_str(&format!(
-                "<tr><td><code>{}</code></td><td>{}</td></tr>\n",
-                esc(&call),
-                returns_html(&m.ret, m.fallible)
-            ));
-        }
-        out.push_str("</tbody>\n</table>\n");
     }
     out
 }

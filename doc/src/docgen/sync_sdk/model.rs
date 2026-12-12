@@ -16,7 +16,7 @@ pub enum Ty {
     /// A value of an enum of the API.
     Enum(String),
     /// Any other type the API lists: `i64`, `u32`, `bool`, `bytes`, `strings`, a class, `list
-    /// <class>` or an optional `<type>?`. The text is the type as written in `api.txt`. The tables
+    /// <class>` or an optional `<type>?`. The text is the type as written in `api.txt`. The code blocks
     /// of the docs show it, and an example can write a whole number of it, but nothing else.
     Other(String),
 }
@@ -55,7 +55,7 @@ pub enum Ret {
     Class(String),
     /// A list of values of a class.
     List(String),
-    /// A value that is no class: `string`, `strings` or `bool`. The tables of the docs show it.
+    /// A value that is no class: `string`, `strings` or `bool`. The code blocks of the docs show it.
     /// An example cannot keep it, because the printers have no step for it.
     Other(String),
 }
