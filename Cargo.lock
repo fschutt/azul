@@ -813,6 +813,7 @@ name = "azlin-azci"
 version = "0.1.0"
 dependencies = [
  "aegis",
+ "azlin-compress",
  "azlin-crypto",
  "azlin-password-core",
  "azlin-secrets",
@@ -824,6 +825,7 @@ dependencies = [
  "serde_yaml",
  "toml 1.2.3+spec-1.1.0",
  "turso-azul",
+ "zstd 0.14.5",
 ]
 
 [[package]]
