@@ -296,11 +296,15 @@ LANDSCAPE = ("landscape", 914, 411, "pixel8")
 TABLET = ("tablet", 834, 1112, "off")
 
 
+# The rail of the phone's form is 29 pt wide (the widget's RAIL_WIDTH_PHONE: the desktop's 18 px at the wireframe's proportion).
+RAIL_PHONE = 29
+
+
 def phone_register(size):
     kind, width, height, preset = size
     band = [op("assert_exists", selector=".__azul-native-app-frame-phone"), op("assert_exists", selector=RAIL),
-            op("assert_layout", selector=RAIL, property="width", expected=18, tolerance=0.6),
-            op("assert_layout", selector=".__azul-native-app-frame-body", property="x", expected=18, tolerance=1.0),
+            op("assert_layout", selector=RAIL, property="width", expected=RAIL_PHONE, tolerance=0.6),
+            op("assert_layout", selector=".__azul-native-app-frame-body", property="x", expected=RAIL_PHONE, tolerance=1.0),
             op("assert_exists", selector=TABLE), op("assert_exists", selector=".__azul-native-preview-bottom")]
     return (start(width, height, preset) + first_start() + sample() + band + shot())
 
@@ -308,7 +312,7 @@ def phone_register(size):
 for size in (PIXEL8, IPHONE, SMALL):
     kind, width, height, preset = size
     add("erp_register_phone_%s_host" % kind, "azerp_the_register_on_a_phone_%s_host" % kind,
-        "AzERP with the phone's layout in a %d x %d window (%s): the tab row over the full width with its icon squares, the 18 px rail below it, the table "
+        "AzERP with the phone's layout in a %d x %d window (%s): the tab row over the full width with its icon squares, the 29 pt rail below it, the table "
         "(48 px rows, the first two columns and the last, no filter row) and the Preview as the bottom pane with the record at the row at the top edge. "
         "Picture: 1 the register." % (width, height, kind),
         phone_register(size), DESKTOPS)
