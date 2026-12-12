@@ -1,0 +1,78 @@
+[
+  {
+    "name": "azerp_the_first_run_shows_the_set_up_of_the_first_administrator_desktop",
+    "description": "AzERP on a desktop, 1280 x 800, on a FIRST RUN: the database has no row. The set-up asks for the company, the language and the first administrator (a name, an e-mail address and a password twice), and shows no sidebar. Picture: 1 the set-up.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "pending": "waits for lane L2: the app's SceneState hook (setup.app_state) and the set-up, login and sidebar screens; the marker goes when they are on master",
+    "setup": {
+      "window_width": 1280,
+      "window_height": 800,
+      "dpi": 96,
+      "app_state": {"kind":"azerp","version":1,"state":{"company":{"name":"Mustermann GmbH","language":"en","today":"2026-10-03","currency":"EUR"},"session":null,"tables":{},"ui":{"route":"/","selection":null,"form":null,"dialog":null,"scroll":0.0,"filter":""}}}
+    },
+    "steps": [
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_app_state",
+        "path": "state.company.name",
+        "expected": "Mustermann GmbH"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_setup"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_setup-submit"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azerp_login"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azerp_sidebar"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Set up AzERP"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
