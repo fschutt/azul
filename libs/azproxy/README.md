@@ -1,15 +1,48 @@
 # azproxy
 
-The mini PageProxy. One program that installs itself on a server over ssh, follows a public link (a `.sdt` file), and
-serves the newest verified version of that file as static pages, over HTTPS. A file can also be put on it by hand.
+The mini PageProxy. One program that installs itself on a server over ssh, follows a public link (a `.sdt` file) for
+each site, and serves the newest verified version of each file as static pages, over HTTPS. A file can also be put on it
+by hand. One proxy serves many sites, each by its host.
 
 Run `azproxy help` for the commands and `azproxy help limits` for every cap and how to change it. The format it reads is
 in `libs/sdt` (`CUT.md` says which part of the specification this version has).
 
+## Sites
+
+A proxy serves many sites, each by its host (`pages.example.org`). Every site has a folder of its own:
+
+```text
+/var/lib/azproxy/
+  bridge.key                  the key of the proxy, one for all sites, mode 0600
+  sites/
+    pages.example.org/
+      place.txt, drive.json   what the site follows
+      state/                  the status, the live version, the publisher, the certificate status
+      incoming/               a pushed file, before it is checked
+      versions/               the decoded versions, the newest few
+      tls/bundle.pem          the certificate and key of this host, mode 0600
+```
+
+* Every command that works on a site takes `--site HOST`. A host that is new makes a new site, up to the setting `sites`
+  (16 by default). A proxy with one site needs no `--site`. `azproxy status` lists every site.
+* A request is answered by the site its `Host` names. A host that is no site gets `421`, and a proxy with no site yet
+  answers `503`. On HTTPS the name in the handshake (SNI) picks the certificate, and the `Host` of the request must be that
+  name: the certificate of one site never carries a request for another.
+* A certificate is only served for a host it names. `azproxy cert --site HOST` refuses a pair that does not name HOST, and
+  a file that was put there by hand is not taken.
+* A site has its own follower thread, waits and status. A link that is down or a file that is refused for one site changes
+  nothing for the others. A folder that appears in `sites/` is started within a second, and one that goes is stopped.
+* Memory: the setting `memory-mb` (256 by default) is shared among `sites`, so the share of a site is `memory-mb / sites`
+  and the shares never add up to more than the total. A file whose index would not fit the share is refused with the two
+  settings in the sentence. Both numbers are estimates, not measurements (a row of the index is counted as 192 bytes).
+* A proxy of the first version kept its files in the state folder itself. When the new version starts and finds them, it
+  moves them into `sites/HOST/`, where HOST is the first name of the old certificate (or `localhost` when there was none).
+  The move is one rename for each item and can be run again after it was cut short.
+
 ## A public link
 
 ```text
-azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>' --proxy NAME
+azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>' --proxy NAME --site HOST
 ```
 
 The part after the `#` is the public key of the publisher. `azproxy package` prints it. The proxy keeps it and takes only
@@ -24,14 +57,19 @@ What the proxy asks, and what it never does:
   read, and every rule of the container is checked before the file is taken.
 * `404` and `410` mean the page is gone or the link is paused: the live version keeps answering. A link that does not
   answer, or answers `429` or `503`, is a longer wait: the wait doubles up to `backoff-seconds` (900 by default).
+* `401` and `403` may mean the link is not for this reader (yet) or a plan limit. The proxy acts on the status code only,
+  never on the words of the body. It shows the first 200 characters of the body in `azproxy status` (the server says: "..."),
+  so that the person who reads it can see the reason.
 * A redirect is never followed. An answer with no `ETag`, a weak `ETag`, or a `Range` that is not honoured is refused
   with the reason. Only https links are followed (`http` for this computer only, for tests).
 * An older version is refused (`refuse-older`, on by default). Roll back by publishing the old files again with a higher
   version. The same version with other content is refused too.
 
-`azproxy push FILE.sdt --proxy NAME` puts a file on the proxy by hand, over ssh, through the same checks, and the proxy
-switches to it within a second. The next look at the link then sees an older file and refuses it, so push is for a page
-that has no link, or for the hour in which the link is down. `azproxy accept FILE` is the part that runs on the server.
+`azproxy push FILE.sdt --proxy NAME --site HOST` puts a file on the proxy by hand, over ssh, through the same checks, and the
+proxy switches to it within a second. The next look at the link then sees an older file and refuses it, so push is for a
+page that has no link, or for the hour in which the link is down. `azproxy accept FILE` is the part that runs on the server.
+A push and the look at the link may meet: the file with the higher version wins, a lock around the switch keeps the live
+version whole, and a folder that is still being decoded is not pruned (a test pushes twelve versions while the proxy polls).
 
 `link_sim.rs` is a simulator of the endpoint, written from RFC 9110 (conditional requests, `ETag`, `Range`, `206`, `304`,
 `412`, `416`) and from the storage design (`/l/<id or slug>`). Its seven known deviations from the real server are at the
@@ -45,10 +83,10 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
   address for it is refused. A public address is the HTTPS listener, and the redirect listener, which answers every
   request with a 308 to the same address on HTTPS for a host that the certificate names, and 421 for any other host.
 * Every HTTPS answer says `Strict-Transport-Security: max-age=15552000`.
-* A certificate is a file today: `azproxy cert --proxy NAME --cert FILE --key FILE`. The pair is checked on this computer
+* A certificate is a file today: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`. The pair is checked on this computer
   and again on the server, with the server's clock: the key must sign and the certificate's public key must check the
   signature, the certificate must be valid now and name a host, and the sizes must be inside the caps. A pair that does
-  not load is never written. It is kept in `tls/bundle.pem` of the state folder, mode 0600.
+  not load is never written. It is kept in `sites/HOST/tls/bundle.pem` of the state folder, mode 0600.
 * Rotation: the loop that follows the place also reads the file again. A new certificate is served from the next
   handshake on; connections that are open keep theirs. A file that does not load leaves the old certificate serving, and
   `azproxy status` says why, how many days are left, and how many handshakes had a hybrid and how many a classical key
@@ -73,8 +111,8 @@ a browser.
 
 ## What is not here yet
 
-* More than one site on a proxy (host based). Planned as the next change: one follower, one set of versions and one
-  certificate for each host.
+* The control plane (records of what is installed, limits as settings from the owner's side, uninstall), the exchange of
+  keys at install, and an optimisation of the pages.
 * Certificates from a certificate authority over ACME (a certificate is a file you give it).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
 * The key of the owner in the keyring, the pinned publisher and the exchange of keys at install: the owner key is a file
@@ -85,4 +123,4 @@ a browser.
 
 `cargo test -p azlin-azproxy` (and `--no-default-features` for the program that runs on a server). `smoke.sh` runs the
 whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation, a public
-link through the simulator, a push. Runners only.
+link through the simulator, a push, and a second site with its own page and certificate. Runners only.
