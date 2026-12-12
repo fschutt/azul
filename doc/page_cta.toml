@@ -1,25 +1,13 @@
-# The closing band at the bottom of the front page of a product, above the footer. It says the headline again in other words, in one
-# short line. Under the line stand the buttons of the top band, the same ones, three at most. The band has no picture.
+# The closing band at the bottom of the front page of a product, above the footer. Under an optional short line stand the buttons of
+# the top band, the same ones, three at most. The band has no picture.
 #
-# `cta_title` is one line of at most 8 words. The lines of storage, sdk and ci are from the copy pass. The line of workspace
-# is provisional. An entry without `cta_title` (ui, pages) has a band with the buttons only. A product without an entry here has no band.
-# This file is apart from the texts of the pages (product_pages.toml, storage_pages/storage_server.toml) and from the headlines
-# (page_headlines.toml), so a new version of those texts does not take the lines with it.
-
-[[cta]]
-product = "workspace"
-cta_title = "Your workspace is waiting."
+# `cta_title` is one line of at most 8 words. An entry without `cta_title` (ui, pages) has a band with the buttons only.
+# A product without an entry here has no band: workspace, storage and sdk have none, because their band would only repeat the
+# buttons of the top band. This file is apart from the texts of the pages (product_pages.toml, storage_pages/storage_server.toml)
+# and from the headlines (page_headlines.toml), so a new version of those texts does not take the lines with it.
 
 [[cta]]
 product = "ui"
-
-[[cta]]
-product = "storage"
-cta_title = "Your servers are idle. Start with Azlin Control."
-
-[[cta]]
-product = "sdk"
-cta_title = "Read the docs and keep your budget intact."
 
 [[cta]]
 product = "ci"

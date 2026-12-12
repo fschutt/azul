@@ -1,11 +1,11 @@
 //! The closing band at the bottom of the front page of a product, above the footer.
 //!
-//! The top band of the page has the headline, the picture and the buttons. The closing band says the headline again in
+//! The top band of the page has the headline, the picture and the buttons. The closing band may say the headline again in
 //! other words, in one short line, with the same buttons under it. It is flatter and lower than the top band. It has no
 //! picture, no device frame, no diagram and no terminal.
 //!
-//! The line is `cta_title` in `doc/page_cta.toml`, one for each product. A product may have an entry without a line: its band has the
-//! buttons only. The buttons are not given again: [`buttons_of`]
+//! The line is `cta_title` in `doc/page_cta.toml`. A product may have an entry without a line: its band has the
+//! buttons only. A product with no entry has no band. The buttons are not given again: [`buttons_of`]
 //! takes them from the finished page, from its top band, so the labels and the targets are the same by construction.
 //! A page whose top band has no button has no closing band.
 //!
