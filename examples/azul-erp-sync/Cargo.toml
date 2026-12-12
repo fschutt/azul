@@ -1,0 +1,26 @@
+[package]
+name = "azul-erp-sync"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    azul-erp-sync: AzERP's sync through a folder, without azul types. Each device keeps its own
+    database and writes one small change file per transaction into a folder the sync engine carries
+    (row images with a hybrid logical clock); every device replays the files of the others. The
+    change-file format and its envelope, the hybrid logical clock, the folder trait, the replay and
+    the migration of the old asset files. Plain Rust, no libazul.
+"""
+publish = false
+
+[dependencies]
+azul-erp-core = { path = "../azul-erp-core" }
+# The envelope of a change file (`kind`, `version`, `state`), its cap and its check: the same
+# `SceneState` a scene uses. Without its default features.
+azul-appkit = { path = "../azul-appkit", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+name = "azul_erp_sync"
+path = "src/lib.rs"
