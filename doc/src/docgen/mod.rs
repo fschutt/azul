@@ -1748,3 +1748,8 @@ mod node_harness_test;
 #[cfg(test)]
 #[path = "copy_button_test.rs"]
 mod copy_button_test;
+
+/// The store of the review tool.
+#[cfg(test)]
+#[path = "azul_review_test.rs"]
+mod azul_review_test;
