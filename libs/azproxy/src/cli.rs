@@ -41,6 +41,7 @@ pub struct Env {
     pub now: u64,
 }
 
+#[cfg(not(feature = "install"))]
 fn no_ssh() -> Failure {
     Failure::new(exit::REFUSED, "no-ssh", "this build of azproxy runs on a server and has no ssh part. Use the full program on your own computer (the default build)")
 }

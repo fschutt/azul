@@ -52,7 +52,8 @@ fn picked_lines_and_the_state_come_from_the_answer() {
     assert_eq!(pick(&answer, "B"), None);
     assert_eq!(state(&answer), StepState::Unchanged);
     assert_eq!(state(&Output::default()), StepState::Changed);
-    let remote = Remote::new(&Scripted::new(3), Target { host: "h".to_string(), port: 22, user: "u".to_string(), key_path: "/k".into(), known_hosts: "/kh".into() });
+    let scripted = Scripted::new(3);
+    let remote = Remote::new(&scripted, Target { host: "h".to_string(), port: 22, user: "u".to_string(), key_path: "/k".into(), known_hosts: "/kh".into() });
     assert!(remote.validate().is_ok());
     assert_eq!(output(0, "x", "").unwrap().stdout, "x");
 }

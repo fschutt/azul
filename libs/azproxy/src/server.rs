@@ -5,7 +5,7 @@
 //! its end, so a switch to a newer version never cuts an answer in two.
 
 use std::{
-    io::{Read, Write},
+    io::Read,
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
