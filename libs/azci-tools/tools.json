@@ -75,9 +75,9 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/exec-cache.patch",
-          "sha384": "eec3829765fe1684d9123ddb224e7b64fa40e4bb22e02e930a4f3aa9f3e89945b4ce77d6bb97f898f11193fda6f2f19f",
+          "sha384": "90f800bfbf1d091520684f3e3f2f7a7b8a8e5e213a2a80501fb0910ed090902af254bac27af199c0c11132add1971156",
           "upstream": null,
-          "why": "Every start of an executable read the whole file and hashed it again, 160 ms for a module of 116 MB. The start now remembers the hash by the path and the identity of the file (device, inode, size, modification time, change time) and asks the module cache with it while the file is the same."
+          "why": "Every start of an executable read the whole file and hashed it again, 160 ms for a module of 116 MB. The start now remembers the hash by the identity of the file (device, inode, length, modification time, change time) and asks the module cache with it while the file is the same."
         }
       ],
       "wasixcc": true,

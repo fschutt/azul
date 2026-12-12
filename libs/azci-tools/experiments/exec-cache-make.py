@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """exec-cache-make.py <wasmer source dir>
 
+NOTE: this makes the FIRST form of the ninth patch, which keyed the remembered hash by the path. The patch in the store is now the diff of the branch
+perf/wasix-exec-cache of https://github.com/fschutt/wasmer.git (commit c3f3f8b507, keyed by device and inode, bounded, with tests), without its tests.
+The recipe stays as the record of the first form (runs 49002300953, 49003285939).
+
 Makes the ninth Wasmer patch, wasmer-bugs/exec-cache.patch, on a tree of Wasmer v7.6.0 with the eight patches of tools.json applied:
 the edits below, anchor by anchor (every anchor must occur exactly once, or the script stops). The patch is `git diff` of the tree after that.
 exec-cache-dev.sh runs this script, prints the diff and builds the tree.
