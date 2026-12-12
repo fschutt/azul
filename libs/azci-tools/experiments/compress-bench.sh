@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # compress-bench.sh: how well do the real objects of the tool store compress, and how fast do they unpack?
-#   scripts/remote.sh run <branch> ubuntu-24.04 'WASMER_RUN=48986187200 bash libs/azci-tools/experiments/compress-bench.sh' --lineage azci-exp
+#   scripts/remote.sh run <branch> ubuntu-24.04 'WASMER_RUN=48986187200 [ARTIFACT_RUN=<run of artifact-llvm.sh>] bash libs/azci-tools/experiments/compress-bench.sh' --lineage azci-exp
 # Objects: the store rustc.wasm and cargo.wasm (the npm packages of the store), the webc packages of tools.json (python, node, clang, coreutils, bash, curl, tar,
 # grep), the patched Wasmer of the run $WASMER_RUN (x86_64), the release Wasmer 7.6.0 for aarch64 (as a stand-in for the patched one), and the Cranelift
 # artifacts that the engine writes for rustc.wasm and cargo.wasm. EXTRA="name=path ..." adds more (the LLVM artifacts of another run's script).
@@ -46,6 +46,10 @@ for f in $(find "$WASMER_DIR/cache" -type f -name '*.bin' | sort); do
   sz="$(stat -c %s "$f")"
   if [ "$sz" -gt 300000000 ]; then ln -sf "$f" "$O/rustc.cranelift-artifact"; else ln -sf "$f" "$O/cargo.cranelift-artifact"; fi
 done
+if [ -n "${ARTIFACT_RUN:-}" ] && GH_TOKEN="$KEEP_TOKEN" gh run download "$ARTIFACT_RUN" --repo fschutt/azul -n remote-Linux -D "$T/dl/llvm-artifacts" >/dev/null 2>&1; then
+  for f in $(find "$T/dl/llvm-artifacts" -name '*.llvm.wasmu' | sort); do ln -sf "$f" "$O/$(basename "$f" | sed 's/\.wasmu$//')-artifact"; done
+  echo "LLVM artifacts of run $ARTIFACT_RUN: $(find "$T/dl/llvm-artifacts" -name '*.llvm.wasmu' | wc -l)"
+fi
 echo "=================== the objects"
 for f in "$O"/*; do printf '%-34s %12d bytes\n' "$(basename "$f")" "$(stat -L -c %s "$f")"; done
 echo "=================== azlin-compress (the AZC1 container, libs/compress) on the same objects: examples/bench.rs, idle preset, 4 threads, one file per line"
