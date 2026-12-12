@@ -84,7 +84,7 @@ fn every_table_equals_the_golden_column_list() {
                     .collect();
                 (table.clone(), list)
             })
-            .collect();
+            .collect()
     };
     assert_eq!(golden.len(), 178);
     let money = money_columns();
@@ -110,7 +110,7 @@ fn every_table_equals_the_golden_column_list() {
             .iter()
             .map(|c| (c.name.clone(), c.ty, c.not_null, def.pk.contains(&c.name)))
             .collect();
-        if GROWN.contains(&table.as_str()) {
+        if GROWN.iter().any(|g| *g == &table[..]) {
             found.retain(|(name, ..)| expected.iter().any(|(n, ..)| n == name));
         }
         let mut expected = expected;
