@@ -25,7 +25,7 @@ store_setup artifactllvm
 START=$SECONDS
 LIM="${LLVM_LIMIT:-7200}"
 COMPILE_END=$(( START + ${LLVM_TOTAL_MIN:-115} * 60 - ${LLVM_RESERVE_S:-1500} ))
-echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}') | $(df -h / | awk 'NR==2{print $4 " disk free"}')"
+echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')$(grep -m1 -E '^CPU part' /proc/cpuinfo | sed 's/^/ /' | tr -s ' \t') | $(df -h / | awk 'NR==2{print $4 " disk free"}')"
 case "$(uname -m)" in
   aarch64) TRIPLE=aarch64-unknown-linux-gnu; OTHER=x86_64-unknown-linux-gnu; CPU=armv8-neon; FEATS=(-m neon); OFEATS=(-m sse2 -m sse3 -m ssse3 -m sse4.1 -m sse4.2 -m popcnt -m avx -m avx2 -m bmi -m bmi2 -m fma -m lzcnt) ;;
   *) TRIPLE=x86_64-unknown-linux-gnu; OTHER=aarch64-unknown-linux-gnu; CPU=x86-64-v3; FEATS=(-m sse2 -m sse3 -m ssse3 -m sse4.1 -m sse4.2 -m popcnt -m avx -m avx2 -m bmi -m bmi2 -m fma -m lzcnt); OFEATS=(-m neon) ;;
