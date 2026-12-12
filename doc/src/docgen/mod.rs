@@ -1753,3 +1753,8 @@ mod copy_button_test;
 #[cfg(test)]
 #[path = "azul_review_test.rs"]
 mod azul_review_test;
+
+/// The type table of the API reference against the code generators.
+#[cfg(test)]
+#[path = "api_lang_table_test.rs"]
+mod api_lang_table_test;
