@@ -135,12 +135,27 @@ fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_s
     let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
     let running = Running::start(shared, limits);
     let holder = TcpStream::connect(running.addr).unwrap();
-    thread::sleep(Duration::from_millis(100));
-    let refused = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+    // The listener counts the holder when it accepts it; on a loaded machine that can take a moment, and a request that
+    // comes before is served and gone (it holds no slot), so it is asked again until the count has the holder.
+    let mut refused = String::new();
+    for _ in 0..50 {
+        refused = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+        if refused.starts_with("HTTP/1.1 503 ") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
     assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections"), "{refused}");
     drop(holder);
-    thread::sleep(Duration::from_millis(300));
-    assert!(talk(running.addr, b"GET / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 200 "));
+    let mut served = String::new();
+    for _ in 0..50 {
+        served = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+        if served.starts_with("HTTP/1.1 200 ") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
     running.finish();
 }
 
@@ -303,11 +318,26 @@ mod https {
         let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
         let running = secure(shared, &certificates(&pki), limits);
         let holder = TcpStream::connect(running.addr).unwrap();
-        thread::sleep(Duration::from_millis(100));
-        assert!(ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\n\r\n").is_err(), "the connection over the cap is closed");
+        // Asked again until the listener has counted the holder (a loaded machine may take a moment).
+        let mut closed = false;
+        for _ in 0..50 {
+            closed = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\n\r\n").is_err();
+            if closed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(closed, "the connection over the cap is closed");
         drop(holder);
-        thread::sleep(Duration::from_millis(300));
-        assert!(ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\n\r\n").unwrap().0.starts_with("HTTP/1.1 200 "));
+        let mut served = String::new();
+        for _ in 0..50 {
+            served = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\n\r\n").map(|(text, _)| text).unwrap_or_default();
+            if served.starts_with("HTTP/1.1 200 ") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
         running.finish();
     }
 

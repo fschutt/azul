@@ -268,6 +268,15 @@ fn a_certificate_must_name_the_host_of_the_site_it_is_for() {
 }
 
 #[test]
+fn a_host_that_is_no_host_name_is_a_usage_failure_before_the_certificate_is_read() {
+    let bundle = bundle_of(&pki_of(&["a.test"]));
+    for bad in ["A.test", "a b", "../a", "", "a.test:443"] {
+        assert_eq!(check(&bundle, &limits(), Policy::Hybrid, NOW, Some(bad)).unwrap_err().exit, 64, "{bad:?}");
+    }
+    assert_eq!(check(b"not a bundle", &limits(), Policy::Hybrid, NOW, Some("A.test")).unwrap_err().exit, 64, "the name is looked at first");
+}
+
+#[test]
 fn a_good_certificate_of_another_host_is_never_written_for_a_site() {
     let dir = TempDir::new("azproxy-certs");
     let proxy = Store::new(dir.path().join("state"));

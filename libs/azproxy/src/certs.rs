@@ -109,9 +109,12 @@ pub fn join_bundle(chain: &[u8], key: &[u8]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The failures of [`split_bundle`] and [`tls::load`], and an integrity failure (65) `certificate-host` for a
-/// certificate that does not name `host`.
+/// A usage failure (64) for a `host` that is no host name, the failures of [`split_bundle`] and [`tls::load`], and an
+/// integrity failure (65) `certificate-host` for a certificate that does not name `host`.
 pub fn check(bundle: &[u8], limits: &Limits, policy: Policy, now: u64, host: Option<&str>) -> Result<Loaded, Failure> {
+    if let Some(host) = host.filter(|host| !crate::store::valid_site_name(host)) {
+        return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+    }
     let (chain, key) = split_bundle(bundle, limits)?;
     let loaded = tls::load(&chain, &key, limits, policy, now)?;
     match host {

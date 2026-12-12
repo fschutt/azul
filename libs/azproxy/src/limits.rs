@@ -71,8 +71,8 @@ pub static SETTINGS: [Setting; 14] = [
     Setting { name: "chain-certs", what: "certificates in a chain", least: 1, most: 32 },
     Setting { name: "key-bytes", what: "the size of a private key file", least: 256, most: 65_536 },
     Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for", least: 1, most: 90 },
-    Setting { name: "sites", what: "sites (hosts) one proxy serves; each has its own follower, versions and certificate", least: 1, most: 256 },
-    Setting { name: "memory-mb", what: "MiB held in memory for the pages of all sites together; each site has the same share", least: 16, most: 65_536 },
+    Setting { name: "sites", what: "hosts one proxy serves, each its own site with its own follower, versions and certificate", least: 1, most: 256 },
+    Setting { name: "memory-mb", what: "MiB held in memory for the pages of all hosts together; each host has the same share", least: 16, most: 65_536 },
 ];
 
 /// The least memory a site has: the share of one site may not be less than this many bytes. A site whose index is
