@@ -39,11 +39,15 @@ const PANIC_FAMILY: &[&str] = &[
 /// The modules whose shipped code denies the panic family (a `mod.rs` covers its folder, a crate's
 /// `lib.rs` the crate): the formats and the transports of azul-storage that read what a bucket, a
 /// key file or an index holds, and the two crates below it that decode what a member of the drive
-/// wrote (azlin-compress, azlin-preflate). A module that reads bytes of that kind is added here
-/// with its attribute.
+/// wrote (azlin-compress, azlin-preflate). The three crates of AzERP are here too (azul-erp-core,
+/// azul-erp-glue, azul-erp-sync): they read a scene and the change files other devices wrote. A module
+/// that reads bytes of that kind is added here with its attribute.
 const MODULES: &[&str] = &[
     "examples/azlin-compress/src/lib.rs",
     "examples/azlin-preflate/src/lib.rs",
+    "examples/azul-erp-core/src/lib.rs",
+    "examples/azul-erp-glue/src/lib.rs",
+    "examples/azul-erp-sync/src/lib.rs",
     "examples/azul-storage/src/crypto/mod.rs",
     "examples/azul-storage/src/meta/mod.rs",
     "examples/azul-storage/src/http1.rs",
@@ -282,6 +286,18 @@ const CRATES: &[Root] = &[
     Root {
         dir: "examples/azlin-preflate/src",
         min_files: 25,
+    },
+    Root {
+        dir: "examples/azul-erp-core/src",
+        min_files: 8,
+    },
+    Root {
+        dir: "examples/azul-erp-glue/src",
+        min_files: 5,
+    },
+    Root {
+        dir: "examples/azul-erp-sync/src",
+        min_files: 6,
     },
 ];
 

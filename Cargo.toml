@@ -111,6 +111,9 @@ members = [
     "examples/azul-monitor", # AzMonitor: processes (sysinfo) in the DataTable, CPU / memory / disk / network history in Charts, S6 RecordsShell
     "examples/azul-news", # AzNews: RSS / Atom / JSON Feed reader on the S4 PimShell (OPML, ETag refresh on a Thread, reader view via the HTML5-like parser)
     "examples/azul-erp", # AzERP: asset management (S6 RecordsShell, the ERP view-JSON interpreter, one erp/<kind>/<uuid>.json per record)
+    "examples/azul-erp-core", # azul-erp-core: AzERP's data layer without azul types (registry, ErpDb, local and in-memory database on turso, scene, input limits), no libazul
+    "examples/azul-erp-glue", # azul-erp-glue: AzERP's business functions without azul types (tool context and registry, ledger, ops, services), no libazul
+    "examples/azul-erp-sync", # azul-erp-sync: AzERP's sync through a folder without azul types (hybrid logical clock, change files, replay, migration), no libazul
     "dll", # dll module with auto-gen C functions (optional pyO3 support), depends on layout, core and css
     "doc", # doc / test generator, depends on layout, core and css
     "layout", # layout depends on core + css

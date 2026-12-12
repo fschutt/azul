@@ -24,6 +24,9 @@ const CLIPPY_CRATES: &[&str] = &[
     "azlin-compress",
     "azlin-preflate",
     "azcloud-kit",
+    "azul-erp-core",
+    "azul-erp-glue",
+    "azul-erp-sync",
 ];
 
 fn workflow() -> String {

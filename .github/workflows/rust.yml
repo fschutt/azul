@@ -1208,6 +1208,18 @@ jobs:
           cargo test -p azul-pim --no-fail-fast 2>&1 | tee azul-pim-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pim-tests.txt
 
+      # AzERP's three crates without azul types: the registry, the database trait and its
+      # in-memory shell, the scene envelope, the ledger shells and the change-log formats. No libazul.
+      - name: Run azul-erp-core, azul-erp-glue and azul-erp-sync tests
+        run: |
+          set -o pipefail
+          cargo test -p azul-erp-core --no-fail-fast 2>&1 | tee azul-erp-core-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-erp-core-tests.txt
+          cargo test -p azul-erp-glue --no-fail-fast 2>&1 | tee azul-erp-glue-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-erp-glue-tests.txt
+          cargo test -p azul-erp-sync --no-fail-fast 2>&1 | tee azul-erp-sync-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-erp-sync-tests.txt
+
       - name: Run azul-icons-haiku tests
         run: |
           set -o pipefail
@@ -7713,7 +7725,9 @@ jobs:
 
       # azul-storage, azlin-compress and azlin-preflate deny the panic family outside tests
       # (`#![cfg_attr(not(test), deny(clippy::unwrap_used, ..))]`, kept in place by the source gate
-      # lint_gate) and azcloud-kit reads what the token server and the nodes answer. The deny is
+      # lint_gate) and azcloud-kit reads what the token server and the nodes answer. The three
+      # crates of AzERP (azul-erp-core, azul-erp-glue, azul-erp-sync) deny it too: they read
+      # a database, a scene and the change files other devices wrote. The deny is
       # clippy's: `cargo build` and `cargo test` never see it, so before this step it bit nobody
       # (X-DELTA-AZDRIVE-KEYS-16). The style lints of the default groups are allowed here - about a
       # thousand findings, 830 of them the size of `DriveError`; they are not this step's business -
@@ -7723,6 +7737,7 @@ jobs:
         run: |
           set -o pipefail
           cargo clippy -p azul-storage -p azlin-compress -p azlin-preflate -p azcloud-kit \
+            -p azul-erp-core -p azul-erp-glue -p azul-erp-sync \
             --features azul-storage/encryption,azcloud-kit/encryption,azcloud-kit/state-db \
             --all-targets -- -A clippy::all -D warnings 2>&1 | tee clippy-panic-family.txt
 

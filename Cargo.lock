@@ -1986,6 +1986,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-erp-core"
+version = "0.1.0"
+dependencies = [
+ "aegis",
+ "azul-appkit",
+ "serde",
+ "serde_json",
+ "turso-azul",
+]
+
+[[package]]
+name = "azul-erp-glue"
+version = "0.1.0"
+dependencies = [
+ "azul-erp-core",
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azul-erp-sync"
+version = "0.1.0"
+dependencies = [
+ "azul-appkit",
+ "azul-erp-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "azul-examples"
 version = "0.0.1"
 dependencies = [
