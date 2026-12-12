@@ -64,7 +64,7 @@ fn storage_insert(content: &Content, name: &str) -> Result<String, String> {
             .downloads
             .as_ref()
             .ok_or_else(|| "storage_server.toml has no [downloads]".to_string())?;
-        return Ok(downloads::table_html(settings, &content.download, &content.extra_files));
+        return Ok(downloads::tiles_html(settings, &content.download, &content.extra_files));
     }
     if let Some(id) = name.strip_prefix("figure:") {
         return figure_html(content, id);
@@ -184,8 +184,8 @@ fn sdk_insert(name: &str) -> Result<String, String> {
 
 /// The page `/storage/releases`: ISO and AzCtl release downloads, checksums, and the link to Documentation.
 pub fn storage_releases_page(product: &Product, content: &Content, docs_href: &str) -> String {
-    let table = match &content.downloads {
-        Some(s) => downloads::table_html(s, &content.download, &content.extra_files),
+    let tiles = match &content.downloads {
+        Some(s) => downloads::tiles_html(s, &content.download, &content.extra_files),
         None => String::new(),
     };
     let hero = crate::docgen::product_page::top_html(
@@ -198,7 +198,7 @@ pub fn storage_releases_page(product: &Product, content: &Content, docs_href: &s
         "<link rel=\"stylesheet\" href=\"/storage-pages.css\">\n\
          <section class=\"app-section\">\n<div class=\"container\">\n\
          <p class=\"app-links\"><a href=\"/storage\">&larr; {}</a></p>\n\
-         <h2>Downloads</h2>\n{table}\
+         <h2>Downloads</h2>\n{tiles}\
          <p>Check each download against its SHA-256 before using it.</p>\n\
          </div>\n</section>\n",
         esc(&product.name),

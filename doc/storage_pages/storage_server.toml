@@ -6,13 +6,14 @@
 # A picture is a crop of an AzCtl screen that was rendered with made-up data. Information from the planning may be
 # public. Keep out code, keys, secrets, host names and internal names.
 
-# THE DOWNLOADS (the buttons below the title, and the table on the docs page). The files are not in this
+# THE DOWNLOADS (the buttons below the title, and the tiles on the docs page). The files are not in this
 # repository. A job of the private repository builds them and puts them into the public repository `repo`, as the
 # assets of the release `tag` (its .github/workflows/storage-publish.yml). The names of the files are the ones that
 # job writes. A file that is not published yet shows as a disabled button that says "Not yet available" (the deploy of the
 # site, scripts/prune_dead_release_links.py). The button `Download Azlin Control` leads to the page of the tool (/storage/ctl,
-# doc/tool_pages.toml), which lists these files, one for each system. The `name` of a file is the words of its link, and
-# `about` says what it is, on the docs page.
+# doc/tool_pages.toml), which lists these files, one for each system. The `name` of a file is the heading of its tile on
+# the docs page. `about` is an optional second line under the name of the file. Leave it out where the `name` says it all.
+# A test fails when `about` repeats a word of the `name`.
 #
 # `repo` is the one place in this repository that names the public repository. The pages, the page of the tool and the deploy
 # (release-downloads.json) read it from here, and a test fails when another file names it. To use another repository, change
@@ -25,24 +26,24 @@ checksums = { name = "SHA-256 checksums", file = "SHA256SUMS", about = "The SHA-
 [[download]]
 label = "Download Azlin Control"
 files = [
-    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz", about = "AzCtl, the operator app, for Linux on x86-64." },
-    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz", about = "AzCtl for macOS on Apple silicon." },
-    { name = "AzCtl for macOS, Intel", file = "AzCtl-macos-x86_64.tar.gz", about = "AzCtl for macOS on Intel." },
-    { name = "AzCtl for Windows, x86-64", file = "AzCtl-windows-x86_64.zip", about = "AzCtl for Windows on x86-64." },
-    { name = "AzCtl for Android, arm64", file = "AzCtl-android-arm64.apk", about = "AzCtl for Android phones." },
+    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz" },
+    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz" },
+    { name = "AzCtl for macOS, Intel", file = "AzCtl-macos-x86_64.tar.gz" },
+    { name = "AzCtl for Windows, x86-64", file = "AzCtl-windows-x86_64.zip" },
+    { name = "AzCtl for Android, arm64", file = "AzCtl-android-arm64.apk" },
 ]
 
 [[download]]
 label = "Download ISO"
 files = [
-    { name = "Storage Server ISO for x86-64", file = "StorageServer-x86_64.iso", about = "The boot image of a storage server, for x86-64." },
+    { name = "Storage Server ISO for x86-64", file = "StorageServer-x86_64.iso", about = "The image to boot a machine from." },
 ]
 
 # What is not a button: the kernel configuration and the inputs of the ISO. They are listed on the docs page.
 [[extra_file]]
 name = "Kernel configuration of the ISO"
 file = "StorageServer-x86_64.kernel.config"
-about = "The configuration the Linux kernel of the ISO was built with."
+about = "The options Linux was built with."
 
 [[extra_file]]
 name = "Inputs of the ISO"

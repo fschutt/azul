@@ -1,4 +1,4 @@
-//! The downloads of the Storage Server: the buttons of its page and the table of its docs page.
+//! The downloads of the Storage Server: the buttons of its page and the tiles of its docs page.
 //!
 //! The data is at the top of `doc/storage_pages/storage_server.toml`: where the files are
 //! (`[downloads]`), one `[[download]]` for each button, and the files that have no button
@@ -11,10 +11,12 @@
 //! A file that is not published (yet) must not be a dead link. The build lists the pages that link the release in
 //! `release-downloads.json` (`docgen::release_downloads`), and the deploy of the site (rust.yml) asks GitHub which
 //! assets the release has and runs `scripts/prune_dead_release_links.py` on those pages. A button whose file is
-//! missing becomes a disabled button that says "Not yet available". A file in a table says it in words.
+//! missing becomes a disabled button that says "Not yet available". The tile of a file becomes the grey box of the
+//! apps, with the heading and the same words.
 //!
 //! The name of the repository is written once, in `repo` of the data file. Everything else reads it from there.
 
+use crate::docgen::apps;
 use serde_derive::Deserialize;
 
 /// Where the files are.
@@ -38,7 +40,8 @@ pub struct File {
     pub name: String,
     /// The name of the file in the release.
     pub file: String,
-    /// What the file is, in a few words: the docs page says it beside the link.
+    /// A second line under the name of the file on its tile, empty for none. It says what the file is where the `name`
+    /// does not, and it repeats no word of the `name` (see [`problems`]).
     #[serde(default)]
     pub about: String,
 }
@@ -81,8 +84,8 @@ pub fn problems(settings: &Option<Settings>, downloads: &[Download], extra: &[Fi
         if !plain_name(&f.file) {
             out.push(format!("{what}: `{}` is not a plain file name", f.file));
         }
-        if f.about.trim().is_empty() {
-            out.push(format!("{what}: `{}` needs words that say what it is", f.file));
+        if let Some(word) = repeated_word(&f.name, &f.about) {
+            out.push(format!("{what}: the words of `{}` repeat `{word}` of its name", f.file));
         }
     };
     check_file("[downloads] checksums", &s.checksums, &mut out);
@@ -117,6 +120,18 @@ pub fn problems(settings: &Option<Settings>, downloads: &[Download], extra: &[Fi
         labels.push(&d.label);
     }
     out
+}
+
+/// The first word of four letters or more that `about` has from `name`, in any case: the tile says it once, in the heading.
+pub fn repeated_word(name: &str, about: &str) -> Option<String> {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 4)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let name = words(name);
+    words(about).into_iter().find(|w| name.contains(w))
 }
 
 fn esc(s: &str) -> String {
@@ -215,34 +230,22 @@ pub fn server_hero_buttons_html(
     out
 }
 
-/// One row of the table of the docs page: the file, linked by its name, and what it is.
-fn row_html(settings: &Settings, f: &File) -> String {
-    format!(
-        "<tr><td><a href=\"{}\">{}</a></td><td>{}</td></tr>\n",
-        esc(&url(settings, &f.file)),
-        esc(&f.file),
-        esc(&f.about)
-    )
+/// The tile of one file: the words of its link as the heading, the name of the file as the link, and the second
+/// line where the file has one. It is the tile of the apps, from the one builder.
+fn tile_of(settings: &Settings, f: &File) -> String {
+    apps::card_html(None, &url(settings, &f.file), &f.name, &f.file, &f.about)
 }
 
-/// The table of the docs page: every file of the release in the order of [`files`], each linked by
-/// its name beside the words that say what it is. A file that is not published shows "Not yet available"
-/// in place of its link (the deploy of the site).
-///
-/// It is the one table of a docs page. A box holds it (`sp-files-box`): the box keeps to the column and
-/// scrolls sideways, so a table that is wider than a phone never widens the page. The box can take the
-/// focus, so the keys can scroll it.
-pub fn table_html(settings: &Settings, downloads: &[Download], extra: &[File]) -> String {
-    let mut out = String::from(
-        "<div class=\"sp-files-box\" role=\"region\" aria-label=\"Files of the release\" tabindex=\"0\">\n\
-         <table class=\"sp-files\">\n<thead><tr><th>File</th><th>What it is</th></tr></thead>\n<tbody>\n",
-    );
+/// The files of the docs page as the tiles of the pages of the apps, in a `docs-card-grid`: every file of the release in
+/// the order of [`files`], the checksums last. A file that is not published shows "Not yet available" in place of its
+/// link (the deploy of the site). A phone gets the grid of the apps: one column of tiles.
+pub fn tiles_html(settings: &Settings, downloads: &[Download], extra: &[File]) -> String {
+    let mut tiles = String::new();
     for f in downloads.iter().flat_map(|d| d.files.iter()).chain(extra.iter()) {
-        out.push_str(&row_html(settings, f));
+        tiles.push_str(&tile_of(settings, f));
     }
-    out.push_str(&row_html(settings, &settings.checksums));
-    out.push_str("</tbody>\n</table>\n</div>\n");
-    out
+    tiles.push_str(&tile_of(settings, &settings.checksums));
+    format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n")
 }
 
 /// Every file name of the release the page links, the checksums file last.

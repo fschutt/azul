@@ -562,3 +562,21 @@ fn the_examples_import_the_library_the_subset_tool_names_and_not_the_ui_library(
     assert_eq!(library, sync_sdk::lang::LIBRARY, "the examples import the library the subset tool builds");
     assert_ne!(library, "azul", "azul is the whole UI library");
 }
+
+/// A table does not fit a phone. The pages of the Storage Server and the Sync SDK have none: the files of a release are the tiles of
+/// the apps, the facts of the docs are lists and code blocks.
+#[test]
+fn no_page_the_storage_pages_write_has_a_table() {
+    let map = SiteMap::embedded();
+    let pages = extend(Vec::new(), &map, &installation()).unwrap();
+    let paths: Vec<&str> = pages.iter().map(|(p, _)| p.as_str()).collect();
+    for path in ["sdk", "sdk/docs", "storage", "storage/docs", "storage/releases"] {
+        assert!(paths.contains(&path), "the page {path} is written: {paths:?}");
+    }
+    for (path, html) in &pages {
+        for tag in ["<table", "<thead", "<tbody", "<tr>", "<tr ", "<td>", "<td ", "<th>", "<th "] {
+            assert!(!html.contains(tag), "`{tag}` on /{path}");
+        }
+        assert!(!html.contains("sp-files"), "the rows of the old list are on /{path}");
+    }
+}
