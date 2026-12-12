@@ -8,9 +8,19 @@
 <snippets> holds `<lang>/<use_case>.<ext>`, one program for each language and use case, written by
 `azul-doc sdk-snippets` (the printers of doc/src/docgen/sync_sdk). <codegen> is `target/codegen`,
 the bindings `azul-doc codegen all` wrote. The programs are the ones of the page: they connect to
-`storage.azlin.io` and sync `/home/user/Notes`. The check changes these three strings, and only
-these, before it builds a program: the service becomes `folder:<dir>`, a folder of this machine
-that stands in for the service, and the two folders become folders of the work directory.
+`storage.azlin.io` and sync `/home/user/Notes`. The check changes these three strings before it
+builds a program: the service becomes `folder:<dir>`, a folder of this machine that stands in for
+the service, and the two folders become folders of the work directory.
+
+The programs import the library `azlin_sync` (the Sync SDK, a subset of the full library). Only
+the bindings of the full library `azul` exist for most languages, and they have the same classes,
+methods and enums. So the check also writes the name of the library as the binding of the full
+library spells it (`rebind`): `azlin_sync` becomes `azul`, `AzlinSync` becomes `Azul`,
+`com.azlin.sync` becomes `com.azul`. Nothing else changes. Where the subset generator has
+bindings of its own (C, Rust and Python so far), this step goes.
+
+The programs show the steps that work and no handler. A call that fails ends the program with an
+error and a non-zero exit code, and the check fails the program.
 
   every language   every program of every use case builds against the binding of its language,
                    with the compiler or parser of the language (a program that names a class, a
@@ -18,9 +28,8 @@ that stands in for the service, and the two folders become folders of the work d
   with --lib       every program runs against libazul and the folder service, in a folder of its
                    own, in the languages whose binding can load the library of a build: Node, Ruby,
                    Lua, C, C++17, Go, C#, Java and Pascal. The other C++ standards run the program
-                   `sync_folder`. A run must print what its use case says, and must not print a
-                   `sync error`. `sync_folder` prints `sent 2 files` and `received 2 files, 11
-                   bytes`.
+                   `sync_folder`. A run must print what its use case says and exit with 0.
+                   `sync_folder` prints `sent 2 files` and `received 2 files, 11 bytes`.
 
 Rust, Zig, Crystal and Swift are not built here: their toolchains are not on the runner image, and
 the Rust programs need the `azul` crate of the same tree. Python runs with --pyext, the folder of the
@@ -138,6 +147,14 @@ def localize(text, dirs):
     return text
 
 
+def rebind(text):
+    """The program with the name of the library `azlin_sync` written as the binding of the full library
+    spells it, which is the binding this run builds against."""
+    text = text.replace('@import("azlin_sync")', '@import("azul.zig")')
+    text = text.replace("com.azlin.sync", "com.azul")
+    return text.replace("AzlinSync", "Azul").replace("Azlin_sync", "Azul").replace("azlin_sync", "azul")
+
+
 def programs(ctx, lang, ext):
     """(use case, path) of every program of `lang`, copied to the work directory with the three strings changed.
 
@@ -148,7 +165,7 @@ def programs(ctx, lang, ext):
     out = []
     for f in found:
         path = os.path.join(ctx.work, "src", lang, os.path.basename(f))
-        write(path, localize(read(f), fresh_dirs(ctx, f"{lang}-{stem(f)}")))
+        write(path, localize(rebind(read(f)), fresh_dirs(ctx, f"{lang}-{stem(f)}")))
         out.append((stem(f), path))
     return out
 
@@ -165,17 +182,27 @@ def check_output(lang, proc):
                      f"(exit {proc.returncode}, missing {missing}):\n{tail(out, 20)}")
 
 
+# What a program says when the call at its end fails because the folder has no conflict to settle.
+# The program has no handler, so the language says it: a message that names the missing conflict, the
+# call, or the way the language ends a program on an error. C ends with the exit code and says nothing.
+NO_CONFLICT_SAYS = ("no conflict", "resolve failed", "sync error", "result is Error", "NotFound", "ResultException")
+
+
 def judge(case, proc):
     """None when a run did what its use case says; else the lines that show what it did.
 
-    A program prints a line that starts with `sync error` when a call failed; only `resolve_conflict`
-    may, and it may also exit with an error, because a folder with no conflict has none to settle."""
+    A program has no handler: a call that fails ends it with an error and a non-zero exit code. Only
+    `resolve_conflict` may end that way, because a folder with no conflict has none to settle; it
+    must then say so in the way of its language (`NO_CONFLICT_SAYS`), or say nothing and exit with 1."""
     out = proc.stdout + proc.stderr
     want = EXPECTED if case == REAL else CASE_OUT.get(case, ())
     missing = [w for w in want if w not in out]
-    failed_call = "sync error" in out and case != NO_CONFLICT
-    answered = case == NO_CONFLICT and "has no conflict to answer" in out
-    if (proc.returncode == 0 or answered) and not missing and not failed_call:
+    answered = (
+        case == NO_CONFLICT
+        and proc.returncode != 0
+        and (any(w in out for w in NO_CONFLICT_SAYS) or (not out.strip() and proc.returncode == 1))
+    )
+    if (proc.returncode == 0 or answered) and not missing:
         return None
     lines = out.splitlines()
     shown = lines if len(lines) <= 16 else lines[:8] + ["..."] + lines[-8:]
@@ -240,7 +267,7 @@ def run_all(ctx, lang, ext, argv_of, env):
         case = stem(f)
         dirs = fresh_dirs(ctx, f"{lang}-{case}")
         path = os.path.join(ctx.work, "run-src", lang, os.path.basename(f))
-        write(path, localize(read(f), dirs))
+        write(path, localize(rebind(read(f)), dirs))
         errs = judge(case, run(argv_of(path), env=env))
         if errs:
             errors[case] = errs
@@ -428,7 +455,9 @@ def check_go(ctx):
     if os.path.exists(sum_path):
         shutil.copy(sum_path, os.path.join(proj, "go.sum"))
     for case, path in files:
-        write(os.path.join(proj, "cmd", case, "main.go"), read(path))
+        # the import of the library is the module of the generated package, under the name the program uses
+        write(os.path.join(proj, "cmd", case, "main.go"),
+              read(path).replace('"azlin.io/azul"', f'azul "{module}"'))
     env = dict(os.environ, GOFLAGS="-mod=mod", GOMAXPROCS="3")
     run(["go", "mod", "tidy"], cwd=proj, env=env)
     p = run(["go", "build", "-o", os.path.join(proj, "bin") + os.sep, "./cmd/..."], cwd=proj, env=env, timeout=1800)
@@ -454,7 +483,7 @@ def split_csharp(text):
     """The `using` lines and the statements of a program of top-level statements."""
     usings, body = [], []
     for line in text.splitlines():
-        if not body and (line.startswith("using ") and line.rstrip().endswith(";") or not line.strip()):
+        if not body and (re.fullmatch(r"using [\w.]+;", line.strip()) or not line.strip()):
             if line.strip():
                 usings.append(line)
             continue

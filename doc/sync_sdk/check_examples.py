@@ -72,9 +72,9 @@ def java_ty(t, classes):
 
 def gen_java(outdir):
     enums, classes = parse()
-    d = os.path.join(outdir, "com", "azul"); os.makedirs(d, exist_ok=True)
+    d = os.path.join(outdir, "com", "azlin", "sync"); os.makedirs(d, exist_ok=True)
     for e, vs in enums.items():
-        open(os.path.join(d, e + ".java"), "w").write(f"package com.azul;\npublic enum {e} {{ {', '.join(vs)} }}\n")
+        open(os.path.join(d, e + ".java"), "w").write(f"package com.azlin.sync;\npublic enum {e} {{ {', '.join(vs)} }}\n")
     for c, info in classes.items():
         handle = bool(info["methods"])
         body = []
@@ -87,14 +87,14 @@ def gen_java(outdir):
         ext = " extends RuntimeException" if c == "SyncError" else ""
         impl = " implements AutoCloseable" if handle else ""
         if handle: body.append("  public void close() {}")
-        open(os.path.join(d, c + ".java"), "w").write(f"package com.azul;\npublic class {c}{ext}{impl} {{\n" + "\n".join(body) + "\n}\n")
+        open(os.path.join(d, c + ".java"), "w").write(f"package com.azlin.sync;\npublic class {c}{ext}{impl} {{\n" + "\n".join(body) + "\n}\n")
         # list classes
     for c in classes:
         for m in classes[c]["methods"]:
             if m["ret"].startswith("list "):
                 el = m["ret"][5:]
                 open(os.path.join(d, el + "Vec.java"), "w").write(
-                    f"package com.azul;\npublic class {el}Vec implements Iterable<{el}> {{\n  public java.util.Iterator<{el}> iterator() {{ throw new UnsupportedOperationException(); }}\n}}\n")
+                    f"package com.azlin.sync;\npublic class {el}Vec implements Iterable<{el}> {{\n  public java.util.Iterator<{el}> iterator() {{ throw new UnsupportedOperationException(); }}\n}}\n")
 
 
 
@@ -151,7 +151,7 @@ def gen_c(outdir):
             elif m["ret"] == "unit": ret = "void"
             else: ret = "Az" + ok_name(m["ret"])
             o.append(f"{ret} Az{c}_{camel(m['name'])}({', '.join(ps) or 'void'});")
-    open(os.path.join(outdir, "azul.h"), "w").write("\n".join(o) + "\n")
+    open(os.path.join(outdir, "azlin_sync.h"), "w").write("\n".join(o) + "\n")
 
 def cpp_param(t):
     if t == "string": return "String"
@@ -169,7 +169,7 @@ def gen_cpp(outdir):
         if n >= 17: o.append("#include <string_view>")
         if n >= 20: o.append("#include <span>")
         if n >= 23: o.append("#include <expected>")
-        o.append("namespace azul {")
+        o.append("namespace azlin_sync {")
         o.append("namespace ffi {")
         for e, vs in enums.items():
             o.append("enum Az" + e + " { " + ", ".join(f"Az{e}_{v}" for v in vs) + " };")
@@ -203,7 +203,7 @@ def gen_cpp(outdir):
         for e in vecs:
             o.append(f"class {e}Vec {{ public: size_t len() const; const {e}& at(size_t i) const; " + (f"std::span<const {e}> toSpan() const; " if n >= 20 else "") + "};")
         o.append("}")
-        open(os.path.join(outdir, f"azul{std}.hpp"), "w").write("\n".join(o) + "\n")
+        open(os.path.join(outdir, f"azlin_sync{std}.hpp"), "w").write("\n".join(o) + "\n")
 
 
 def lower_first(s): return s[0].lower() + s[1:]
@@ -217,7 +217,7 @@ def gen_d(outdir):
         if t == "unit": return "void"
         if t.startswith("list "): return t[5:] + "[]"
         return t
-    o = ["module azul;", "class ResultException(E) : Exception { E error; this(E e) { super(\"error\"); error = e; } }"]
+    o = ["module azlin_sync;", "class ResultException(E) : Exception { E error; this(E e) { super(\"error\"); error = e; } }"]
     for e, vs in enums.items():
         o.append(f"enum {e} {{ " + ", ".join(lower_first(v) for v in vs) + " }")
     for c, info in classes.items():
@@ -233,7 +233,7 @@ def gen_d(outdir):
         ext = " : Exception" if c == "SyncError" else ""
         extra = "  this() { super(\"x\"); }\n" if c == "SyncError" else ""
         o.append(f"{kind} {c}{ext} {{\n{extra}" + "\n".join(body) + "\n}")
-    open(os.path.join(outdir, "azul.d"), "w").write("\n".join(o) + "\n")
+    open(os.path.join(outdir, "azlin_sync.d"), "w").write("\n".join(o) + "\n")
 
 def gen_crystal(outdir):
     enums, classes = parse()
@@ -242,9 +242,9 @@ def gen_crystal(outdir):
         if t == "string": return "String"
         if t == "u64": return "UInt64"
         if t == "unit": return "Nil"
-        if t.startswith("list "): return f"Array(Azul::{t[5:]})"
-        return f"Azul::{t}"
-    o = ["module Azul", "  class ResultError(E) < Exception", "  end"]
+        if t.startswith("list "): return f"Array(AzlinSync::{t[5:]})"
+        return f"AzlinSync::{t}"
+    o = ["module AzlinSync", "  class ResultError(E) < Exception", "  end"]
     for e, vs in enums.items():
         o.append(f"  enum {e}\n    " + "\n    ".join(vs) + "\n  end")
     for c, info in classes.items():
@@ -257,18 +257,18 @@ def gen_crystal(outdir):
             body.append(f"    def {st}{m['name']}({ps}) : {ty(m['ret'])}; raise \"stub\"; end")
         o.append(f"  class {c}\n" + "\n".join(body) + "\n  end")
     o.append("end")
-    open(os.path.join(outdir, "azul.cr"), "w").write("\n".join(o) + "\n")
+    open(os.path.join(outdir, "azlin_sync.cr"), "w").write("\n".join(o) + "\n")
 
 def gen_haskell(outdir):
     enums, classes = parse()
-    os.makedirs(os.path.join(outdir, "Azul"), exist_ok=True)
+    os.makedirs(os.path.join(outdir, "AzlinSync"), exist_ok=True)
     def ty(t):
         if t == "string": return "String"
         if t == "u64": return "Int"
         if t == "unit": return "()"
         if t.startswith("list "): return f"{t[5:]}Vec"
         return t
-    top = ["module Azul where", "import Control.Monad.Trans.Except"]
+    top = ["module AzlinSync where", "import Control.Monad.Trans.Except"]
     for e, vs in enums.items():
         top.append(f"data {e} = " + " | ".join(f"{e}_{v}" for v in vs))
     top.append("data SyncError = SyncError")
@@ -280,10 +280,10 @@ def gen_haskell(outdir):
         top.append(f"data {v}Vec = {v}Vec")
         top.append(f"{lower_first(v)}VecToList :: {v}Vec -> IO [{v}]")
         top.append(f"{lower_first(v)}VecToList _ = pure []")
-    open(os.path.join(outdir, "Azul.hs"), "w").write("\n".join(top) + "\n")
+    open(os.path.join(outdir, "AzlinSync.hs"), "w").write("\n".join(top) + "\n")
     for c, info in classes.items():
         if not info["methods"] and not info["fields"]: continue
-        o = [f"module Azul.{c} where", "import Azul"]
+        o = [f"module AzlinSync.{c} where", "import AzlinSync"]
         for n, t in info["fields"]:
             o.append(f"get{pas(n)} :: {c} -> IO {ty(t)}")
             o.append(f"get{pas(n)} _ = undefined")
@@ -294,7 +294,7 @@ def gen_haskell(outdir):
             else: r = f"IO {r}"
             o.append(f"{camel(m['name'])} :: {' -> '.join(args + [r])}")
             o.append(f"{camel(m['name'])} {' '.join('_' for _ in args)} = undefined")
-        open(os.path.join(outdir, "Azul", c + ".hs"), "w").write("\n".join(o) + "\n")
+        open(os.path.join(outdir, "AzlinSync", c + ".hs"), "w").write("\n".join(o) + "\n")
 
 PASCAL_WORDS = {"to", "type", "file", "set", "in", "of", "end", "label", "unit", "var", "out", "array", "record", "on"}
 
@@ -309,7 +309,7 @@ def gen_pascal(outdir):
         return "TAz" + t
     def arg(n):
         return n + "_" if n.lower() in PASCAL_WORDS else n
-    o = ["unit Azul;", "{$mode delphi}", "{$POINTERMATH ON}", "interface", "type",
+    o = ["unit azlin_sync;", "{$mode delphi}", "{$POINTERMATH ON}", "interface", "type",
          "  TAzString = record x: Integer; end;"]
     # An enum value is written az<Variant>. Two enums that share a variant (Conflict, Error) cannot
     # both have it in one unit: the later one gets its enum name in between. No example writes one.
@@ -370,7 +370,7 @@ def gen_pascal(outdir):
                 rt = ty(m["ret"])
             o.append(f"function Az{c}_{camel(m['name'])}({'; '.join(ps)}): {rt}; begin end;")
     o.append("end.")
-    open(os.path.join(outdir, "Azul.pas"), "w").write("\n".join(o) + "\n")
+    open(os.path.join(outdir, "azlin_sync.pas"), "w").write("\n".join(o) + "\n")
 
 
 def gen_fortran(outdir):
@@ -383,7 +383,7 @@ def gen_fortran(outdir):
         if t in enums: return "integer"
         if t.startswith("list "): return f"type(Az{t[5:]}Vec)"
         return f"type(Az{t})"
-    o = ["module azul", "  implicit none", "  type :: AzString", "    integer :: x", "  end type"]
+    o = ["module azlin_sync", "  implicit none", "  type :: AzString", "    integer :: x", "  end type"]
     for e, vs in enums.items():
         o.append("  integer, parameter :: " + ", ".join(f"{e}_{v} = {i}" for i, v in enumerate(vs)))
     o.append("  type :: AzVoid\n    integer :: p\n  end type")
@@ -432,7 +432,7 @@ def gen_fortran(outdir):
             fname = f"{snake_(c)}_{m['name']}"
             o.append(f"  function {fname}({', '.join(names)}) result(r)\n" + "\n".join("    " + p for p in ps) + f"\n    {rt} :: r\n  end function")
     o.append("end module")
-    open(os.path.join(outdir, "azul.f90"), "w").write("\n".join(o) + "\n")
+    open(os.path.join(outdir, "azlin_sync.f90"), "w").write("\n".join(o) + "\n")
 
 def snake_(p):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", p).lower()
@@ -447,7 +447,7 @@ def gen_csharp(outdir):
         if t == "unit": return "void"
         if t.startswith("list "): return f"System.Collections.Generic.List<{t[5:]}>"
         return t
-    o = ["namespace Azul {"]
+    o = ["namespace AzlinSync {"]
     for e, vs in enums.items():
         o.append(f"  public enum {e} {{ {', '.join(vs)} }}")
     for c, info in classes.items():
@@ -463,7 +463,7 @@ def gen_csharp(outdir):
         if info["methods"]: body.append("    public void Dispose() {}")
         o.append(f"  public class {c}{ext} {{\n" + "\n".join(body) + "\n  }")
     o.append("}")
-    open(os.path.join(outdir, "Azul.cs"), "w").write("\n".join(o) + "\n")
+    open(os.path.join(outdir, "AzlinSync.cs"), "w").write("\n".join(o) + "\n")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -619,12 +619,12 @@ def check_csharp(folder, work):
     gen_csharp(os.path.join(work, "stub"))
     proj = os.path.join(work, "proj")
     os.makedirs(proj)
-    shutil.copy(os.path.join(work, "stub", "Azul.cs"), proj)
+    shutil.copy(os.path.join(work, "stub", "AzlinSync.cs"), proj)
     open(os.path.join(proj, "t.csproj"), "w").write(
         '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
         '<TargetFramework>' + os.environ.get("DOTNET_FRAMEWORK", "net8.0") + '</TargetFramework><Nullable>disable</Nullable>'
         '<EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>'
-        '<ItemGroup><Compile Include="Azul.cs" /><Compile Include="Program.cs" /></ItemGroup></Project>')
+        '<ItemGroup><Compile Include="AzlinSync.cs" /><Compile Include="Program.cs" /></ItemGroup></Project>')
     bad = []
     for f in files(folder, "cs"):
         shutil.copy(f, os.path.join(proj, "Program.cs"))
@@ -668,7 +668,7 @@ def check_pascal(folder, work):
     gen_pascal(os.path.join(work, "stub"))
     out_dir = os.path.join(work, "o")
     os.makedirs(out_dir)
-    rc, out = sh([fpc, "-Fu" + out_dir, "-FU" + out_dir, "-Cn", os.path.join(work, "stub", "Azul.pas")], cwd=work)
+    rc, out = sh([fpc, "-Fu" + out_dir, "-FU" + out_dir, "-Cn", os.path.join(work, "stub", "azlin_sync.pas")], cwd=work)
     if rc != 0:
         raise Skip("fpc does not build the stub: " + out.strip()[-80:])
     bad = []
@@ -686,7 +686,7 @@ def check_fortran(folder, work):
     gen_fortran(os.path.join(work, "stub"))
     build = os.path.join(work, "o")
     os.makedirs(build)
-    rc, out = sh([gfortran, "-ffree-line-length-none", "-c", os.path.join(work, "stub", "azul.f90")], cwd=build)
+    rc, out = sh([gfortran, "-ffree-line-length-none", "-c", os.path.join(work, "stub", "azlin_sync.f90")], cwd=build)
     if rc != 0:
         raise Skip("gfortran does not build the stub: " + out.strip()[-80:])
     bad = []
