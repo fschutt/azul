@@ -97,7 +97,9 @@ const ALLOWED: &[Allow] = &[
         BUILT,
         "Keyrings::new: AzDrive's two keyrings (the person's, which opens the gate, and the background \
          one, which never does) over the gate of DriveState; nothing is asked until a job or a click \
-         opens it (`lifecycle.rs`)",
+         opens it (`lifecycle.rs`). A third, `azlin_keyring_of` for the service io.azlin.azproxy, holds \
+         the owner's key of the pages: only Package as page and /deploy use it, and their job opens the gate \
+         first (`KeyringUse::Person`)",
     ),
     Allow::rule(
         "apps/workspace/src/ws.rs",

@@ -294,6 +294,8 @@ pub(crate) enum Job {
         items: Vec<SourceItem>,
         zip_key: String,
     },
+    /// "New folder from template", "Package as page" and `/deploy` ([`crate::page_deploy`]).
+    Page(crate::page_deploy::PageJob),
     /// A file handed to the OS's app: where it is on this computer, else a read-only copy made
     /// in `copies` ([`opened_copy`]).
     Open {
@@ -656,6 +658,7 @@ impl Job {
             | Job::BucketSpace { .. }
             | Job::ReadKeys(_) => false,
             Job::Sync(job) => job.cuts_data(),
+            Job::Page(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::Encryption(_) => false,
         }
@@ -702,6 +705,8 @@ impl Job {
             },
             #[cfg(feature = "encryption")]
             Job::Encryption(job) => job.keyring_use(keyrings),
+            Job::Page(job) if job.needs_owner_key() => KeyringUse::Person("package a page"),
+            Job::Page(_) => KeyringUse::None,
             Job::Scan { .. }
             | Job::Stat { .. }
             | Job::Count { .. }
@@ -860,6 +865,8 @@ pub(crate) enum Outcome {
         zip_key: String,
         result: Result<u64, DriveError>,
     },
+    /// The folder of a template, or a page made of a folder.
+    Page(crate::page_deploy::PageDone),
     Opened {
         key: String,
         result: Result<PathBuf, DriveError>,
@@ -4261,6 +4268,7 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
                 result: made.map(|(len, _)| len),
             }
         }
+        Job::Page(job) => Outcome::Page(job.run(keyrings.owner())),
         Job::Open { drive, key, copies } => {
             let (result, kept_edit) = match drive.local_path(&key) {
                 // A local file opens where it is.

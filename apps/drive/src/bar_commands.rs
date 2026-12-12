@@ -37,6 +37,8 @@ pub(crate) enum BarAction {
     Terminal,
     /// `/search all <text>`: the text searched on every drive.
     SearchAll,
+    /// `/deploy [proxy] [site]`: the folder as a page, put where the proxy follows.
+    Deploy,
 }
 
 /// What the window does for a command and its arguments.
@@ -79,6 +81,7 @@ pub(crate) fn outcome(action: &BarAction, args: &str) -> Outcome {
         BarAction::Clear => Outcome::ClearOutput,
         BarAction::Terminal => Outcome::OpenTerminal,
         BarAction::SearchAll => Outcome::Do(Action::SearchAllDrives(args.to_string())),
+        BarAction::Deploy => Outcome::Do(Action::Deploy(args.to_string())),
     }
 }
 
@@ -97,7 +100,7 @@ pub(crate) fn looks_like_path(typed: &str) -> bool {
 
 /// The commands, in the order a bare slash offers them before use counts reorder them. A command's number is its place here and in
 /// [`ACTIONS`].
-pub(crate) static COMMANDS: [Command; 42] = [
+pub(crate) static COMMANDS: [Command; 43] = [
     // the folder
     Command::new("go", 0).aliases(&["cd"]).keywords(&["path", "folder", "place"]).icon("folder_open").title("azdrive-bar-go").args(Args::Required("<path>")),
     Command::new("sh", 1).aliases(&["shell", "run"]).keywords(&["program", "terminal"]).icon("terminal").title("azdrive-bar-sh").args(Args::Required("<command>")),
@@ -147,10 +150,12 @@ pub(crate) static COMMANDS: [Command; 42] = [
     Command::new("terminal", 39).icon("terminal").title("azdrive-cli-action-terminal"),
     Command::new("hide", 40).keywords(&["hidden"]).icon("visibility_off").title("azdrive-ribbon-hide-selected"),
     Command::new("index drive", 41).keywords(&["full text"]).icon("manage_search").title("azdrive-ribbon-index-drive"),
+    // pages
+    Command::new("deploy", 42).keywords(&["page", "publish", "azproxy"]).icon("publish").title("azdrive-bar-deploy").args(Args::Optional("[proxy] [site]")),
 ];
 
 /// What each command runs, by the number of the command.
-pub(crate) static ACTIONS: [BarAction; 42] = [
+pub(crate) static ACTIONS: [BarAction; 43] = [
     BarAction::Go,
     BarAction::Shell,
     BarAction::Do(Action::Back),
@@ -193,6 +198,7 @@ pub(crate) static ACTIONS: [BarAction; 42] = [
     BarAction::Terminal,
     BarAction::Do(Action::HideSelected),
     BarAction::Do(Action::IndexDrive),
+    BarAction::Deploy,
 ];
 
 #[cfg(test)]

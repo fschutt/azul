@@ -326,6 +326,10 @@ mod recovery_keys;
 /// Recovery health: plain data in the settings.
 pub mod recovery_health;
 mod jobs;
+/// "New folder from template", "Package as page" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
+mod page_deploy;
+/// The templates of "New folder from template": plain data, capped.
+mod page_templates;
 pub mod keys;
 /// The open folder's listing as it streams in, and the window of it the views build.
 pub mod listing;
@@ -442,6 +446,7 @@ use browse::{Entry, History, Place};
 use l10n::drive_error_text;
 use fileops::{ConflictChoice, Plan, SourceItem, TransferKind, TransferQueue};
 use jobs::{Done, FolderSize, Job, JobInit, Outcome, PreviewContent};
+use page_deploy::PageDone;
 use model::{Selection, Settings, TypeAhead};
 
 pub(crate) const USER_AGENT: &str = "AzDrive/0.2";
@@ -3662,6 +3667,23 @@ pub(crate) extern "C" fn on_job_done(
                 changed_here(&mut info, &handle, s);
             }
             Err(e) => s.error(failed("azdrive-zip-failed", &e)),
+        },
+        Outcome::Page(done) => match done {
+            PageDone::Template(Ok(key)) => {
+                println!("AZDRIVE_DONE template {key}");
+                s.success(Phrase::new("azdrive-page-template-made").arg("name", key::last_segment(&key)));
+                s.selection.set(vec![key]);
+                changed_here(&mut info, &handle, s);
+            }
+            PageDone::Template(Err(e)) => s.error(failed("azdrive-page-template-failed", &e)),
+            PageDone::Page(made) => match *made {
+                Ok(made) => {
+                    println!("AZDRIVE_DONE page {}", made.plan.out.display());
+                    s.success(made.said().then(" ").then(made.next()));
+                    changed_here(&mut info, &handle, s);
+                }
+                Err(words) => s.error(words),
+            },
         },
         Outcome::Opened {
             key,

@@ -129,3 +129,14 @@ fn the_commands_of_the_palette_are_all_commands() {
         assert_eq!(listed(name)[0], name, "/{name}");
     }
 }
+
+#[test]
+fn deploy_is_the_last_command_and_takes_the_proxy_and_the_site() {
+    assert_eq!(COMMANDS.len(), 43);
+    let deploy = COMMANDS.last().expect("a last command");
+    assert_eq!((deploy.name, deploy.action), ("deploy", 42));
+    assert_eq!(listed("deploy")[0], "deploy");
+    assert_eq!(listed("dep")[0], "deploy", "a prefix finds it");
+    assert_eq!(run("deploy", ""), Outcome::Do(Action::Deploy(String::new())));
+    assert_eq!(run("deploy", " web pages.example.org "), Outcome::Do(Action::Deploy(String::from("web pages.example.org"))));
+}

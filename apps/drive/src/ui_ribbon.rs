@@ -16,6 +16,7 @@
 //!        Open      [Properties|v] Open|v / Edit / History
 //!        Select    Select all / Select none / Invert selection
 //! Share: Send      [Email][Zip] Print / Burn to disc / Fax
+//!        Pages     [Package as page]
 //!        Cloud     [Upload][Download][Copy link]
 //!        Share with [Advanced security]
 //! View:  Panes     [Navigation pane] Preview pane / Details pane (no status bar: none)
@@ -411,6 +412,10 @@ fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
                 )),
                 small(unavailable("fax", "azdrive-ribbon-fax", "azdrive-ribbon-fax-why")),
             ],
+        ))
+        .with_group(group(
+            "azdrive-group-pages",
+            vec![large(button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage))],
         ))
         .with_group(group(
             "azdrive-group-cloud",
