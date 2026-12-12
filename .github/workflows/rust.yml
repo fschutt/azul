@@ -6136,6 +6136,7 @@ jobs:
       - build_website_skeleton
       - supply_chain
       - clippy
+      - clippy_dll
       - fuzz_build
       - sanitizers
       - dep_tree
@@ -7756,6 +7757,60 @@ jobs:
           path: stats/clippy.txt
           if-no-files-found: warn
           retention-days: 30
+
+  clippy_dll:
+    # azul-dll, default features: the generated bindings (target/codegen) and the build scripts (dll/build.rs, dll/build_link.rs)
+    # must have no finding of clippy's default lints. The hand-written code of the crate is not judged: its desktop shell
+    # (wayland, x11, tray; 8,132 findings on 2026-12-12) is a clean-up of its own. The hand-written findings are listed in the
+    # step summary, so the number is seen. The job is not a step of `clippy` on purpose: azul-dll is a long build, and sixty
+    # jobs need `clippy`; this one waits for nothing and nothing waits for it, except the release gate.
+    needs: [supply_chain_preflight, codegen_linux]
+    name: Clippy (azul-dll bindings and build scripts)
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
+        with:
+          toolchain: 1.100.1
+          components: clippy
+
+      - name: Download the generated bindings
+        uses: ./.github/actions/codegen-tree
+        with:
+          os: Linux
+
+      - name: Install libv4l (the dll links it)
+        run: sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev
+
+      - name: clippy (generated bindings and build scripts, no finding)
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/ci/clippy_dll.sh gate 2>&1 | tee clippy-dll.txt
+
+      # The bindings of `link-dynamic` come from the same generator and have shapes of their own (the guards of RefAny,
+      # the `Hash` of a mirror, the ABI check).
+      - name: clippy (the external bindings, no finding)
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/ci/clippy_dll.sh gate external 2>&1 | tee clippy-dll-external.txt
+
+      - name: clippy summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Clippy (azul-dll: generated bindings and build scripts)'
+            echo ''
+            echo '```'
+            grep -E '^(gate:|=== STEP| +[0-9]+ (generated|build script) )' clippy-dll.txt clippy-dll-external.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   fuzz_build:
     # The fuzz targets of the crates that read bytes other people wrote (azul-storage, azcloud-kit, azlin-cbor,
