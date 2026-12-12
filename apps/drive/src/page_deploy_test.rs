@@ -151,6 +151,7 @@ fn the_file_goes_next_to_the_folder_or_where_the_proxy_follows() {
 
 #[test]
 fn a_page_is_made_for_the_proxy_signed_with_a_key_that_stays_in_the_keyring() {
+    let _words = crate::l10n::in_english();
     let bench = bench();
     install(&bench, "web", Some("pages/site.sdt"));
     let keyring = MemoryKeyring::new();
