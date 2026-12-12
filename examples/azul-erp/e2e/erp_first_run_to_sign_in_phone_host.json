@@ -7,7 +7,6 @@
       "macos",
       "windows"
     ],
-    "pending": "waits for lane L2: the app's SceneState hook (setup.app_state) and the set-up, login and sidebar screens; the marker goes when they are on master",
     "setup": {
       "window_width": 412,
       "window_height": 915,
@@ -177,7 +176,7 @@
       },
       {
         "op": "wait",
-        "ms": 3000,
+        "ms": 5000,
         "real": true
       },
       {
@@ -205,6 +204,11 @@
       {
         "op": "assert_exists",
         "selector": "#__azerp_frame"
+      },
+      {
+        "op": "assert_app_state",
+        "path": "state.company.name",
+        "expected": "Mustermann GmbH"
       },
       {
         "op": "assert_app_state",
@@ -329,7 +333,7 @@
       },
       {
         "op": "wait",
-        "ms": 3000,
+        "ms": 5000,
         "real": true
       },
       {

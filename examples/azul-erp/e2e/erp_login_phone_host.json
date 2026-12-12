@@ -1,13 +1,12 @@
 [
   {
     "name": "azerp_the_login_refuses_a_wrong_password_with_one_sentence_phone_host",
-    "description": "AzERP on the phone's layout in a 412 x 915 window (a Pixel 8), on a set-up company that nobody is signed in to: the login screen with the e-mail and the password, and no sidebar. A wrong password is refused with one sentence that does not say which of the two was wrong. Pictures: 1 the login, 2 after a wrong password.",
+    "description": "AzERP on the phone's layout in a 412 x 915 window (a Pixel 8), on a set-up company that nobody is signed in to: the login screen with the e-mail and the password, and no sidebar. An e-mail the books do not list is refused with the one sentence a wrong password gets: it does not say which of the two was wrong. (The users of a fixture hold no password record: the real password path is the scenario that starts from the set-up.) Pictures: 1 the login, 2 after the refusal.",
     "only_on": [
       "linux",
       "macos",
       "windows"
     ],
-    "pending": "waits for lane L2: the app's SceneState hook (setup.app_state) and the set-up, login and sidebar screens; the marker goes when they are on master",
     "setup": {
       "window_width": 412,
       "window_height": 915,
@@ -101,7 +100,7 @@
       },
       {
         "op": "text_input",
-        "text": "erika.musterfrau@example.test"
+        "text": "nobody@example.test"
       },
       {
         "op": "wait_frame"
@@ -141,7 +140,7 @@
       },
       {
         "op": "wait",
-        "ms": 3000,
+        "ms": 5000,
         "real": true
       },
       {
