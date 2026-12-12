@@ -84,6 +84,29 @@ fn a_runtime_that_ships_next_to_the_app_or_in_its_frameworks_is_found_there() {
     assert_eq!(find_runtime_in(None, Some(&app), &models), Some(app.join(runtime_file_name())));
 }
 
+/// The proof of the packaging: the library as the bundles carry it (`scripts/ci/localai_runtime.sh` made it, `AZLIN_LOCALAI_SHIPPED_RUNTIME`
+/// names the staged file), put next to a program under the name the apps look for, is found there and opens. A computer that lacks AVX2
+/// is told so (`NoModel`) and nothing crashes.
+#[test]
+#[cfg_attr(not(feature = "bench-inputs"), ignore = "needs the runtime library made by scripts/ci/localai_runtime.sh (feature bench-inputs; AZLIN_LOCALAI_SHIPPED_RUNTIME names the file)")]
+fn the_runtime_as_the_bundles_carry_it_is_found_next_to_the_program_and_opens() {
+    let staged = std::env::var("AZLIN_LOCALAI_SHIPPED_RUNTIME").expect("AZLIN_LOCALAI_SHIPPED_RUNTIME names the library");
+    let dir = TestDir::new("local-runtime-shipped-real");
+    let app = dir.path().join("app");
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&app).expect("app folder");
+    std::fs::copy(&staged, app.join(runtime_file_name())).expect("the library next to the program");
+    assert_eq!(find_runtime_in(None, Some(&app), &models), Some(app.join(runtime_file_name())));
+    match open_runtime_in(None, Some(&app), &models) {
+        Ok(runtime) => {
+            assert!(runtime.cpu_ok());
+            println!("AZLIN_PROOF_RUNTIME opened {} next to the program", runtime_file_name());
+        }
+        Err(AiError::NoModel) => println!("AZLIN_PROOF_RUNTIME found next to the program; this processor cannot run it (said, no crash)"),
+        Err(other) => panic!("the library as the bundles carry it must open: {other:?}"),
+    }
+}
+
 #[test]
 fn a_missing_runtime_is_said_in_the_words_of_the_app_with_the_place_next_to_the_app_first() {
     let dir = TestDir::new("local-runtime-words");
