@@ -89,9 +89,19 @@ pub fn prepare(place_file: &Path, server_drive_file: &Path, now: u64, publisher:
             place.source = Source::Link(server_drive_file.to_path_buf());
             Some(json)
         }
-        Source::Folder(_) => None,
+        Source::Folder(_) | Source::Url(_) => None,
     };
     Ok(Bundle { place, drive_json })
+}
+
+/// The bundle for a public link: a place that follows it, pinned to the key in the link.
+///
+/// # Errors
+///
+/// A usage failure (64) with the sentence that says what is wrong with the link.
+pub fn link_bundle(text: &str) -> Result<Bundle, Failure> {
+    let (link, publisher) = crate::link::parse_pinned(text).map_err(|why| Failure::usage(format!("follow: {why}")))?;
+    Ok(Bundle { place: Place { source: Source::Url(link), object: String::new(), publisher: Some(publisher) }, drive_json: None })
 }
 
 /// Writes the files into the state folder of a proxy on this computer.
@@ -124,12 +134,12 @@ pub fn parse_publisher(text: &str) -> Result<[u8; 32], Failure> {
 /// The line the owner reads after connecting.
 #[must_use]
 pub fn summary(place: &Place) -> String {
-    let kind = match place.source {
-        Source::Link(_) => "a drive link",
-        Source::Folder(_) => "a folder",
-    };
     let pinned = place.publisher.map_or_else(String::new, |key| format!(", publisher {}", hex(&key)));
-    format!("{} on {kind}{pinned}", place.object)
+    match &place.source {
+        Source::Url(link) => format!("{} (a public link){pinned}", link.endpoint()),
+        Source::Link(_) => format!("{} on a drive link{pinned}", place.object),
+        Source::Folder(_) => format!("{} on a folder{pinned}", place.object),
+    }
 }
 
 /// Where the connection's files go on a proxy that was installed by `install`.
@@ -228,7 +238,10 @@ pub(crate) mod remote_connect {
         if status.starts_with("down") {
             return Err(Failure::new(exit::TRY_LATER, "place-down", format!("the proxy cannot use the place: {note}")));
         }
-        record.object = Some(bundle.place.object.clone());
+        record.object = Some(match &bundle.place.source {
+            crate::place::Source::Url(link) => link.endpoint(),
+            _ => bundle.place.object.clone(),
+        });
         record.publisher = bundle.place.publisher;
         home.save_record(&record)?;
         let _ = writeln!(out, "connected {name} to {}", summary(&bundle.place));

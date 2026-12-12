@@ -45,6 +45,7 @@ pub fn open(place: &Place, store: &Store, now: u64, opener: &dyn Opener) -> Resu
             }
             Ok(Opened::Folder(LocalDrive::without_manifest(path).contained()))
         }
+        Source::Url(_) => Err(Failure::config("place-url", "a public link is not a drive: it is followed by the link code, not opened")),
         Source::Link(_) => {
             let path = store.drive_file();
             let link = session::read_link(&path)?;

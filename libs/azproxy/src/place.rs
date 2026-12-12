@@ -11,16 +11,27 @@
 //!
 //! `link` is the drive link file of AzDrive and `azdrive` (`drive.json`); a `folder /path` stands in its place
 //! for a drive that is a folder (the test beds, a drive mounted on the server). `follow latest` is the one rule
-//! this version has: the proxy takes the newest file at `object` that it can verify. A pinned root and the
-//! share link of the Sync SDK (`follow_latest` on a link) come with the link runtime; until then the place
-//! is a file. `publisher` is the public key that must have signed every version.
+//! this version has: the proxy takes the newest file at `object` that it can verify. `publisher` is the public
+//! key that must have signed every version.
+//!
+//! The main path is a public link of the storage layer:
+//!
+//! ```text
+//! azproxy-place 1
+//! url https://drive.azlin.io/l/abcdefghijkl
+//! follow latest
+//! publisher 9f2c...        (required for a url)
+//! ```
+//!
+//! The proxy asks that address every `poll-seconds` with the ETag it saw last, and a change is fetched, verified
+//! and switched in (`link.rs`, `fetch.rs`). The key is the one in the link (`#pk=...`) and the only publisher.
 
 use std::path::PathBuf;
 
 use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::text::{hex, unhex};
 
-use crate::strict::Lines;
+use crate::{link::PublicLink, strict::Lines};
 
 /// The first line of the file.
 pub const HEADER: &str = "azproxy-place 1";
@@ -34,6 +45,8 @@ pub enum Source {
     Link(PathBuf),
     /// A folder that is the drive.
     Folder(PathBuf),
+    /// A public link of the storage layer: one file at one address, no credentials. Its `object` is empty.
+    Url(PublicLink),
 }
 
 /// One place.
@@ -75,8 +88,12 @@ impl Place {
         match &self.source {
             Source::Link(path) => text.push_str(&format!("link {}\n", path.display())),
             Source::Folder(path) => text.push_str(&format!("folder {}\n", path.display())),
+            Source::Url(link) => text.push_str(&format!("url {}\n", link.endpoint())),
         }
-        text.push_str(&format!("object {}\nfollow latest\n", self.object));
+        if !matches!(self.source, Source::Url(_)) {
+            text.push_str(&format!("object {}\n", self.object));
+        }
+        text.push_str("follow latest\n");
         if let Some(publisher) = &self.publisher {
             text.push_str(&format!("publisher {}\n", hex(publisher)));
         }
@@ -91,21 +108,25 @@ impl Place {
     /// rule other than `follow latest`, a publisher that is no key.
     pub fn parse(text: &str) -> Result<Place, Failure> {
         let mut lines = Lines::new("the place file", text, HEADER)?;
-        let source = if let Some(path) = lines.optional("link")? {
+        let source = if let Some(address) = lines.optional("url")? {
+            Source::Url(PublicLink::parse_endpoint(address).map_err(|why| Failure::config("place-url", format!("the url of the place file: {why}")))?)
+        } else if let Some(path) = lines.optional("link")? {
             Source::Link(PathBuf::from(path))
         } else if let Some(path) = lines.optional("folder")? {
             Source::Folder(PathBuf::from(path))
         } else {
-            return Err(Failure::config("place-source", "the place file names no drive: it needs a line `link FILE` (the drive link file) or `folder DIR`"));
+            return Err(Failure::config("place-source", "the place file names no drive: it needs a line `url ADDRESS` (a public link), `link FILE` (the drive link file) or `folder DIR`"));
         };
-        let path = match &source {
-            Source::Link(path) | Source::Folder(path) => path,
+        let object = if let Source::Link(path) | Source::Folder(path) = &source {
+            if !path.is_absolute() {
+                return Err(Failure::config("place-source", format!("the drive in the place file is {} and must be an absolute path", path.display())));
+            }
+            let object = lines.line("object")?.to_string();
+            check_object(&object)?;
+            object
+        } else {
+            String::new()
         };
-        if !path.is_absolute() {
-            return Err(Failure::config("place-source", format!("the drive in the place file is {} and must be an absolute path", path.display())));
-        }
-        let object = lines.line("object")?.to_string();
-        check_object(&object)?;
         let follow = lines.line("follow")?;
         if follow != "latest" {
             return Err(Failure::config("place-follow", format!("`follow {follow}`: this version follows the latest file only (`follow latest`); a pinned root comes with the link runtime")));
@@ -115,6 +136,9 @@ impl Place {
             None => None,
         };
         lines.end()?;
+        if matches!(source, Source::Url(_)) && publisher.is_none() {
+            return Err(Failure::config("place-publisher", "a place with a `url` needs a `publisher` line: the proxy does not learn the key of a page from the first file it sees"));
+        }
         Ok(Place { source, object, publisher })
     }
 }

@@ -59,6 +59,8 @@ fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_
         assert!(script.contains(line), "{line}");
     }
     assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None).contains("FORCE=1"));
+    // The poll interval of a new settings file is the default of the program, not a number of its own.
+    assert!(script.contains(&format!("POLL={}\n", Config::default().poll_seconds)), "{script}");
 }
 
 #[test]
@@ -137,7 +139,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
     for step in ["[1/4] connected to deploy@example.org:22", "[2/4] copying", "[3/4] installing", "[4/4] checking"] {
         assert!(err.contains(step), "{step}\n{err}");
     }
-    assert_eq!(out.lines().last(), Some("Next: azproxy connect PLACE-FILE --proxy example.org"));
+    assert_eq!(out.lines().last(), Some("Next: azproxy follow LINK --proxy example.org"));
     assert!(out.contains("azproxy 0.1.0 is installed on deploy@example.org as \"example.org\" (changed)"), "{out}");
     assert!(out.contains("it answers on port 8080 (HTTP 503: no page yet)"), "{out}");
     let record = bench.home.record("example.org").unwrap();

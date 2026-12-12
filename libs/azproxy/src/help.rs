@@ -39,6 +39,19 @@ static CONNECT_FLAGS: [Flag; 4] = [
     Flag { name: "publisher", value: Some("HEX"), help: "only take files signed by this public key (64 hexadecimal digits)" },
 ];
 
+static FOLLOW_FLAGS: [Flag; 2] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy that follows the link (made by install)" },
+    Flag { name: "root", value: Some("DIR"), help: "tie a proxy that runs on this computer, in this state folder, instead; run as the user the proxy runs as" },
+];
+
+static PUSH_FLAGS: [Flag; 3] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy to put the file on (made by install)" },
+    Flag { name: "root", value: Some("DIR"), help: "put it in this state folder on this computer instead; run as the user the proxy runs as" },
+    LIMIT_FLAG,
+];
+
+static ACCEPT_FLAGS: [Flag; 3] = [CONFIG_FLAG, ROOT_FLAG, LIMIT_FLAG];
+
 static PACKAGE_FLAGS: [Flag; 6] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (required)" },
     Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
@@ -72,7 +85,7 @@ static PROBE_FLAGS: [Flag; 3] = [
 
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 14] = [
+pub static COMMANDS: [Command; 17] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -83,8 +96,35 @@ pub static COMMANDS: [Command; 14] = [
         examples: &["azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --binary target/x86_64-unknown-linux-musl/release/azproxy", "azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --https-bind 0.0.0.0"],
     },
     Command {
+        name: "follow",
+        summary: "tie a proxy to a public link of your page",
+        usage: "follow LINK (--proxy NAME | --root DIR)",
+        details: "LINK is the whole link, with the part after the #: https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>. The part after the # is the public key of the publisher. The proxy keeps it and takes only files that this key signed. Quote the link in your shell: the # starts a comment there.\n\nThe proxy asks the link every poll-seconds (60 by default) with the tag of the file it saw last. The answer 304 means nothing changed and costs one small request. A new file is read in pieces, checked with every rule (it must be for this proxy, signed by the key of the link, the same site, not older than the live version), and switched in. The old version answers until then. A link that is gone (404 or 410) or does not answer leaves the live version in place, and the proxy asks again, with longer waits (backoff-seconds) while it fails.\n\nOnly https links are followed (http only for this computer). A redirect is never followed: use the address it points to. The fragment is not sent to the server and is not kept apart from the key.\n\nThe proxy looks at once and says what it found.",
+        flags: &FOLLOW_FLAGS,
+        positionals: 1,
+        examples: &["azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=9f2c...' --proxy pages"],
+    },
+    Command {
+        name: "push",
+        summary: "put a .sdt file on a proxy by hand, without a link",
+        usage: "push FILE.sdt (--proxy NAME | --root DIR) [--limit NAME=VALUE]",
+        details: "Copies the file to the server over ssh (the host key is checked first) and hands it to `azproxy accept` as the user the proxy runs as. The file goes through the same checks as a file from a link: it must be for the key of this proxy, signed by the publisher, the same site, and not older than the live version (refuse-older). The proxy switches to it within a second. A file it refuses is said with the reason, and the live version keeps answering.\n\nIf the proxy follows a link too, its next look at the link sees an older file and refuses it. Push is for a page that has no link, or for the hour in which the link is down.",
+        flags: &PUSH_FLAGS,
+        positionals: 1,
+        examples: &["azproxy push site.sdt --proxy pages"],
+    },
+    Command {
+        name: "accept",
+        summary: "take one file into the proxy of this computer (what push runs on the server)",
+        usage: "accept FILE [--config FILE] [--root DIR] [--limit NAME=VALUE]",
+        details: "Run it as the user the proxy runs as. It makes the checks of push, decodes the version, and names it in state/current. Exit status: 0 when the file is live (or already was), 2 when it was refused, with the reason.",
+        flags: &ACCEPT_FLAGS,
+        positionals: 1,
+        examples: &["sudo -u azproxy azproxy accept /tmp/site.sdt"],
+    },
+    Command {
         name: "connect",
-        summary: "tie a proxy to a place: one object of a drive",
+        summary: "tie a proxy to a place on a drive (tests, and drive links)",
         usage: "connect PLACE-FILE (--proxy NAME | --root DIR) [--pin-owner] [--publisher HEX]",
         details: "The place file is text:\n\n  azproxy-place 1\n  link /home/me/.config/azdrive/drive.json\n  object pages/site.sdt\n  follow latest\n\n`link` is the drive link file of AzDrive and azdrive (a `folder /path` stands in for a drive that is a folder on the server). `follow latest` is the one rule this version has: the proxy takes the newest file at `object` that it can verify. A line `publisher HEX` makes the proxy refuse a file signed by any other key.\n\nThe link and its credentials are read on this computer and sent over ssh with the place; nothing secret is in an argument list. Credentials that end (a 12-hour key) end the proxy's reading too: connect again to renew them.\n\nThe proxy looks at once and says what it found: a version is live, the place has no file yet, or the file was refused and why.",
         flags: &CONNECT_FLAGS,
@@ -95,7 +135,7 @@ pub static COMMANDS: [Command; 14] = [
         name: "package",
         summary: "make the .sdt file of a folder for a proxy",
         usage: "package FOLDER --proxy NAME --out FILE [--version N] [--name TEXT] [--allow PATH] [--limit NAME=VALUE]",
-        details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key (a file in the folder of azproxy on this computer) and the id of the page; both stay the same for every later build. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. Put the file where the proxy follows it, in the place you connected: the proxy takes it at its next look when its version is higher than the live one.",
+        details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key (a file in the folder of azproxy on this computer) and the id of the page; both stay the same for every later build. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. It prints the key that signed it: a link to the page ends with #pk= and that key. Publish the file at a public link (AzDrive: Package as page), and the proxy that follows the link takes it at its next look when its version is higher than the live one. Or put it on a proxy by hand with azproxy push.",
         flags: &PACKAGE_FLAGS,
         positionals: 1,
         examples: &["azproxy package ./site --proxy pages --out ./drive/pages/site.sdt"],
@@ -152,7 +192,7 @@ pub fn find(name: &str) -> Option<&'static Command> {
 }
 
 /// What this version leaves out.
-pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certificate authority (ACME): a certificate is a file you give it\n  the certificate and key in the secrets store (a 0600 file in the state folder for now)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root, no share link)\n  a drive link that renews its credentials (connect again to renew)\n  more than one place for a proxy\n  Windows servers";
+pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certificate authority (ACME): a certificate is a file you give it\n  the certificate and key in the secrets store (a 0600 file in the state folder for now)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root)\n  a drive link that renews its credentials (connect again to renew)\n  more than one site for a proxy (one site for each proxy in this version)\n  Windows servers";
 
 /// The text of `azproxy help`.
 #[must_use]
@@ -161,7 +201,7 @@ pub fn overview() -> String {
     for command in &COMMANDS {
         text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));
     }
-    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy connect PLACE-FILE --proxy NAME\n\n");
+    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME      (or: azproxy push FILE --proxy NAME)\n\n");
     text.push_str(LEFT_OUT);
     text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
     text

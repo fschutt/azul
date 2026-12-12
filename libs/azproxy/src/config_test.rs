@@ -4,7 +4,7 @@ use super::*;
 fn the_defaults_round_trip() {
     let config = Config::default();
     assert_eq!(Config::parse(&config.to_text()).unwrap(), config);
-    assert_eq!(config.to_text(), "azproxy-config 1\nroot /var/lib/azproxy\nbind 127.0.0.1\nport 8080\npoll 30\n");
+    assert_eq!(config.to_text(), "azproxy-config 1\nroot /var/lib/azproxy\nbind 127.0.0.1\nport 8080\npoll 60\n");
 }
 
 #[test]
@@ -23,8 +23,8 @@ fn a_bad_value_is_refused_with_the_name_of_the_line() {
         ("bind 127.0.0.1", "bind -oProxyCommand=x", "bind"),
         ("port 8080", "port 0", "port"),
         ("port 8080", "port 70000", "port"),
-        ("poll 30", "poll 4", "poll"),
-        ("poll 30", "poll 100000", "poll"),
+        ("poll 60", "poll 4", "poll"),
+        ("poll 60", "poll 100000", "poll"),
     ] {
         let error = Config::parse(&good.replace(from, to)).unwrap_err();
         assert_eq!(error.code, "config-bad", "{to}");
@@ -36,7 +36,7 @@ fn a_bad_value_is_refused_with_the_name_of_the_line() {
 fn an_unknown_line_or_a_missing_line_is_refused() {
     let good = Config::default().to_text();
     assert!(Config::parse(&format!("{good}tls yes\n")).is_err());
-    assert!(Config::parse(&good.replace("poll 30\n", "")).is_err());
+    assert!(Config::parse(&good.replace("poll 60\n", "")).is_err());
     assert!(Config::parse("azproxy-config 2\n").is_err());
 }
 
@@ -63,7 +63,7 @@ fn plain_http_is_for_this_computer_only() {
 #[test]
 fn the_https_lines_round_trip() {
     let config = Config { https: Some(Https { bind: "0.0.0.0".to_string(), port: 443, redirect_port: Some(80), policy: Policy::Hybrid }), ..Config::default() };
-    assert!(config.to_text().ends_with("poll 30\nhttps-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), "{}", config.to_text());
+    assert!(config.to_text().ends_with("poll 60\nhttps-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), "{}", config.to_text());
     assert_eq!(Config::parse(&config.to_text()).unwrap(), config);
     let strict = Config { https: Some(Https { bind: "::".to_string(), port: 8443, redirect_port: None, policy: Policy::PostQuantumOnly }), ..Config::default() };
     assert!(strict.to_text().ends_with("https-port 8443\ngroups post-quantum-only\n"), "{}", strict.to_text());
@@ -72,7 +72,7 @@ fn the_https_lines_round_trip() {
 
 #[test]
 fn a_config_without_https_lines_is_the_old_one() {
-    let text = "azproxy-config 1\nroot /var/lib/azproxy\nbind 127.0.0.1\nport 8080\npoll 30\n";
+    let text = "azproxy-config 1\nroot /var/lib/azproxy\nbind 127.0.0.1\nport 8080\npoll 60\n";
     assert_eq!(Config::parse(text).unwrap().https, None);
 }
 

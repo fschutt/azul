@@ -73,7 +73,7 @@ pub struct ProxyRecord {
     pub bridge_public: [u8; 32],
     /// The program version on the server.
     pub version: String,
-    /// The object the proxy follows, once it is connected.
+    /// What the proxy follows, once it is connected: an object of a drive, or the address of a public link.
     pub object: Option<String>,
     /// The public key that must sign what the proxy takes, when the owner pinned it.
     pub publisher: Option<[u8; 32]>,
@@ -120,7 +120,12 @@ impl ProxyRecord {
         let version = lines.line("version")?.to_string();
         let object = lines.optional("object")?.map(str::to_string);
         if let Some(object) = &object {
-            crate::place::check_object(object)?;
+            // What the proxy follows: a name in a drive, or the address of a public link.
+            if object.starts_with("https://") || object.starts_with("http://") {
+                crate::link::PublicLink::parse_endpoint(object).map_err(|why| Failure::config("record-bad", format!("the object {object:?} is not a link of a page: {why}")))?;
+            } else {
+                crate::place::check_object(object)?;
+            }
         }
         let publisher = lines.optional("publisher")?.map(|text| unhex::<32>(text).ok_or_else(|| bad("publisher"))).transpose()?;
         lines.end()?;

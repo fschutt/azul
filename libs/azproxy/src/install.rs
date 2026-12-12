@@ -237,7 +237,7 @@ if ! $SUDO cmp -s "$STAGE/azproxy" "$BIN" 2>/dev/null; then
   CHANGED=1
 fi
 if ! $SUDO test -f "$CONF" || [ "$FORCE" = 1 ]; then
-  POLL=30
+  POLL={poll}
   if $SUDO test -f "$CONF"; then
     P=$($SUDO sed -n 's/^poll //p' "$CONF" | head -n 1)
     if [ -n "$P" ]; then POLL=$P; fi
@@ -282,6 +282,7 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         force = u8::from(force_config),
         https = sh_quote(https.unwrap_or("")),
         https_given = u8::from(https.is_some()),
+        poll = Config::default().poll_seconds,
     )
 }
 
@@ -403,7 +404,7 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
         let _ = writeln!(out, "it follows {object}");
         let _ = writeln!(out, "Next: azproxy status --proxy {name}");
     } else {
-        let _ = writeln!(out, "Next: azproxy connect PLACE-FILE --proxy {name}");
+        let _ = writeln!(out, "Next: azproxy follow LINK --proxy {name}");
     }
     Ok(())
 }

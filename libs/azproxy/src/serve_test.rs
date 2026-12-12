@@ -11,6 +11,7 @@ use azul_storage::{testing::TempDir, Credentials};
 use super::*;
 use crate::{
     fixtures::{container, keyset, put, small_site, SITE},
+    link_sim::LinkSim,
     place::{Place, Source},
     status::State,
 };
@@ -53,7 +54,8 @@ fn a_proxy_answers_503_until_the_first_look_and_then_serves_the_site_without_a_r
     assert!(log.iter().any(|line| line == "no live version at the start"), "{log:?}");
     assert!(get(started.addr, "/").starts_with("HTTP/1.1 503 "));
 
-    let runner = Runner { store: &store, limits: &limits, opener: &NoOpener, shared: &started.shared, keeper: None };
+    let sim = LinkSim::new();
+    let runner = Runner { store: &store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &started.shared, keeper: None };
     assert_eq!(runner.step(1).status.state, State::Waiting);
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     put(&drive, "site.sdt", &bytes, 1_700_000_050);
@@ -86,7 +88,7 @@ fn serve_runs_until_stopped_and_stops_the_listener() {
         flag.store(true, Ordering::SeqCst);
     });
     let mut log = Vec::new();
-    serve(&store, &local(0), &limits, &NoOpener, &clock, &stop, &mut |line| log.push(line.to_string())).unwrap();
+    serve(&store, &local(0), &limits, &NoOpener, &*LinkSim::new(), &clock, &stop, &mut |line| log.push(line.to_string())).unwrap();
     timer.join().unwrap();
     assert!(log.iter().any(|line| line.starts_with("listening on http://127.0.0.1:")), "{log:?}");
     assert!(log.iter().any(|line| line.starts_with("waiting: version 0: ")), "{log:?}");

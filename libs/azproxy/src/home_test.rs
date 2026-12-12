@@ -44,6 +44,18 @@ fn a_record_round_trips_with_and_without_its_optional_lines() {
 }
 
 #[test]
+fn a_record_that_follows_a_link_keeps_the_address_and_a_bad_address_is_refused() {
+    let mut full = record();
+    full.object = Some("https://drive.azlin.io/l/abcdefghijkl".to_string());
+    let back = ProxyRecord::parse("web", &full.to_text()).unwrap();
+    assert_eq!(back.object.as_deref(), Some("https://drive.azlin.io/l/abcdefghijkl"));
+    let good = record().to_text();
+    for bad in ["http://example.org/l/abcdefghijkl", "https://drive.azlin.io/x/abcdefghijkl", "https://drive.azlin.io/l/abcdefghijkl#pk=00", "https://u@drive.azlin.io/l/abcdefghijkl"] {
+        assert!(ProxyRecord::parse("web", &format!("{good}object {bad}\n")).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn a_record_that_is_not_exactly_a_record_is_refused() {
     let good = record().to_text();
     for (what, text) in [

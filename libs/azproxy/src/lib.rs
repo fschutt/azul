@@ -3,12 +3,15 @@
 //!
 //! The pieces, from the bottom: `strict` (the small text files), `limits`, `config`, `place`, `store` (the state
 //! folder of a proxy), `status`; `site` (a decoded version and its index), `http` and `server` (the listener);
-//! `sync` (one look at the place and the rules for taking a file), `runner` and `serve` (the loop);
+//! `link` and `fetch` (a public link and how it is asked), `adopt` (the rules for taking a file, the same for a link, a
+//! drive and a push), `follow` (one look at a link), `sync` (one look at a drive place), `push` (a file by hand),
+//! `runner` and `serve` (the loop);
 //! `commands` (keygen, print-unit, probe, status); `home` (what the owner's computer keeps), `connect`, and,
 //! with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
 
 #![forbid(unsafe_code)]
 
+pub mod adopt;
 pub mod args;
 pub mod certs;
 pub mod cli;
@@ -18,14 +21,20 @@ pub mod config;
 pub mod connect;
 pub mod der;
 pub mod drive;
+pub mod fetch;
+pub mod follow;
 pub mod help;
 pub mod home;
 pub mod http;
 #[cfg(feature = "install")]
 pub mod install;
 pub mod limits;
+pub mod link;
+#[cfg(any(test, feature = "link-sim"))]
+pub mod link_sim;
 pub mod package;
 pub mod place;
+pub mod push;
 pub mod random;
 #[cfg(feature = "install")]
 pub mod remote;

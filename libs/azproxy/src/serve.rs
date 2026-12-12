@@ -13,6 +13,7 @@ use std::{
 };
 
 use azdrive_cli::{tools::exit::Failure, upload::Opener};
+use azul_storage::Transport;
 
 use crate::{
     certs::Keeper,
@@ -123,9 +124,9 @@ pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log
 /// # Errors
 ///
 /// As [`start`].
-pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &dyn Opener, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
+pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &dyn Opener, transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
     let started = start(store, config, limits, clock, log)?;
-    Runner { store, limits, opener, shared: &started.shared, keeper: started.keeper.as_ref() }.run(clock, stop, log);
+    Runner { store, limits, opener, transport, shared: &started.shared, keeper: started.keeper.as_ref() }.run(clock, stop, log);
     started.stop();
     Ok(())
 }

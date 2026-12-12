@@ -171,7 +171,7 @@ impl Store {
     pub fn place(&self) -> Result<Place, Failure> {
         let path = self.place_file();
         if !path.is_file() {
-            return Err(Failure::new(2, "not-connected", format!("{} is not there: nothing is connected to this proxy. Run: azproxy connect PLACE-FILE", path.display())));
+            return Err(Failure::new(2, "not-connected", format!("{} is not there: nothing is connected to this proxy. Run: azproxy follow LINK (or, for a test, azproxy connect PLACE-FILE)", path.display())));
         }
         Place::parse(&Store::read_text(&path)?)
     }

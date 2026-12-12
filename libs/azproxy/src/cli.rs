@@ -10,6 +10,7 @@ use std::{
 
 use azdrive_cli::{
     tools::exit::{self, Failure},
+    transport::UreqTransport,
     upload::S3Opener,
 };
 
@@ -22,6 +23,7 @@ use crate::{
     home::Home,
     limits::Limits,
     package::{self, Request},
+    push,
     runner::Runner,
     serve,
     server::{Clock, Shared},
@@ -101,7 +103,8 @@ fn sync_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
         let _ = writeln!(err, "azproxy: {line}");
     }));
     let opener = S3Opener::default();
-    let pass = Runner { store: &store, limits: &limits, opener: &opener, shared: &shared, keeper: None }.step(env.now);
+    let transport = UreqTransport::new();
+    let pass = Runner { store: &store, limits: &limits, opener: &opener, transport: &transport, shared: &shared, keeper: None }.step(env.now);
     say(out, &format!("{}: version {}: {}\n", pass.status.state.word(), pass.status.version, pass.status.note))?;
     Ok(match pass.status.state {
         State::Serving | State::Waiting => exit::OK,
@@ -119,7 +122,7 @@ fn serve_command(parsed: &Parsed, err: &mut dyn Write) -> Result<i32, Failure> {
     let mut log = |line: &str| {
         let _ = writeln!(err, "azproxy: {line}");
     };
-    serve::serve(&store, &config, &limits, &opener, &clock, &stop, &mut log)?;
+    serve::serve(&store, &config, &limits, &opener, &UreqTransport::new(), &clock, &stop, &mut log)?;
     Ok(exit::OK)
 }
 
@@ -141,10 +144,11 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i3
     let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, version, name: parsed.value("name"), allow, now: env.now };
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
     let next = match home.record(proxy)?.object {
+        Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
         Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
-        None => format!("Next: azproxy connect PLACE-FILE --proxy {proxy}"),
+        None => format!("Next: azproxy push {target} --proxy {proxy}"),
     };
-    say(out, &format!("packaged {folder}: {} files, {} bytes, version {}, root {}\n{next}\n", made.files, made.bytes, made.version, azlin_sdt::text::hex(&made.root)[..16].to_string()))?;
+    say(out, &format!("packaged {folder}: {} files, {} bytes, version {}, root {}\na link to this page ends with #pk={}\n{next}\n", made.files, made.bytes, made.version, azlin_sdt::text::hex(&made.root)[..16].to_string(), azlin_sdt::text::hex(&made.publisher)))?;
     Ok(exit::OK)
 }
 
@@ -301,6 +305,73 @@ fn connect_proxy(_name: &str, _place_file: &Path, _publisher: Option<[u8; 32]>, 
     Err(no_ssh())
 }
 
+fn follow_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let text = parsed.positionals.first().ok_or_else(|| Failure::usage("follow: the link is needed, the whole link with the part after the #. Try: azproxy help follow"))?;
+    let bundle = connect::link_bundle(text)?;
+    match (parsed.value("proxy"), parsed.value("root")) {
+        (Some(_), Some(_)) => Err(Failure::usage("follow: give --proxy or --root, not both")),
+        (None, None) => Err(Failure::usage("follow: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
+        (None, Some(root)) => {
+            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            connect_local(&store, &bundle)?;
+            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), store.root().display()))?;
+            Ok(exit::OK)
+        }
+        (Some(name), None) => follow_proxy(name, &bundle, env, out, err),
+    }
+}
+
+#[cfg(feature = "install")]
+fn follow_proxy(name: &str, bundle: &connect::Bundle, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    connect::connect_remote(&ssh, &home, name, bundle, &mut azul_crypto::rng::OsRng, out, err)?;
+    Ok(exit::OK)
+}
+
+#[cfg(not(feature = "install"))]
+fn follow_proxy(_name: &str, _bundle: &connect::Bundle, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+fn push_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let file = parsed.positionals.first().ok_or_else(|| Failure::usage("push: the file is needed. Try: azproxy help push"))?;
+    let mut limits = Limits::default();
+    limits.set_all(&parsed.values("limit"))?;
+    match (parsed.value("proxy"), parsed.value("root")) {
+        (Some(_), Some(_)) => Err(Failure::usage("push: give --proxy or --root, not both")),
+        (None, None) => Err(Failure::usage("push: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
+        (None, Some(root)) => {
+            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            push::accept_report(&store, &limits, env.now, Path::new(file), out)?;
+            Ok(exit::OK)
+        }
+        (Some(name), None) => push_proxy(name, file, &limits, &parsed.values("limit"), env, out, err),
+    }
+}
+
+#[cfg(feature = "install")]
+fn push_proxy(name: &str, file: &str, limits: &Limits, limit_args: &[&str], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let forwarded: Vec<String> = limit_args.iter().map(|text| (*text).to_string()).collect();
+    push::push_remote(&ssh, &home, name, Path::new(file), &forwarded, limits.sdt.container_bytes as u64, &mut azul_crypto::rng::OsRng, out, err)?;
+    Ok(exit::OK)
+}
+
+#[cfg(not(feature = "install"))]
+fn push_proxy(_name: &str, _file: &str, _limits: &Limits, _limit_args: &[&str], _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    let file = parsed.positionals.first().ok_or_else(|| Failure::usage("accept: the file is needed. Try: azproxy help accept"))?;
+    let (config, store) = resolve(parsed)?;
+    let limits = limits_of(parsed, &config)?;
+    push::accept_report(&store, &limits, env.now, Path::new(file), out)?;
+    Ok(exit::OK)
+}
+
 fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     if let Some(name) = parsed.value("proxy") {
         return status_proxy(name, env, out);
@@ -363,6 +434,9 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
     match command.name {
         "install" => install_command(&parsed, env, out, err),
         "connect" => connect_command(&parsed, env, out, err),
+        "follow" => follow_command(&parsed, env, out, err),
+        "push" => push_command(&parsed, env, out, err),
+        "accept" => accept_command(&parsed, env, out),
         "package" => package_command(&parsed, env, out),
         "cert" => cert_command(&parsed, env, out, err),
         "cert-check" => cert_check_command(&parsed, env, out),

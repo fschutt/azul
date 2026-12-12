@@ -5,7 +5,10 @@ use azul_crypto::rng::OsRng;
 use azul_storage::{testing::TempDir, ListPage, ListRequest, LocalDrive};
 
 use super::*;
-use crate::fixtures::{container, keyset, put, Keyset, SITE};
+use crate::{
+    fixtures::{container, keyset, put, Keyset, SITE},
+    status::load_publisher,
+};
 
 /// A folder drive that counts what is read and can be taken down.
 struct Counting {
