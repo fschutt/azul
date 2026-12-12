@@ -341,3 +341,60 @@ fn the_images_of_github_map_to_ubuntu_releases() {
     assert_eq!(image_of("ubuntu-latest").unwrap().codename, "noble");
     assert!(image_of("ubuntu-18.04").is_none());
 }
+
+#[test]
+fn the_arm_images_have_the_same_releases_with_the_packages_of_arm64() {
+    let (x64, arm) = (image_of("ubuntu-22.04").unwrap(), image_of("ubuntu-22.04-arm").unwrap());
+    assert_eq!((x64.codename, x64.arch), ("jammy", "amd64"));
+    assert_eq!((arm.codename, arm.arch), ("jammy", "arm64"));
+    assert_eq!(image_of("ubuntu-24.04-arm").unwrap().codename, "noble");
+    assert_eq!(x64.mirror(), "https://archive.ubuntu.com/ubuntu");
+    assert_eq!(arm.mirror(), "https://ports.ubuntu.com/ubuntu-ports");
+}
+
+/// A mirror in a folder that has the indexes of `arch` only, as `Release` lists them.
+fn folder_mirror(name: &str, arch: &str) -> (PathBuf, PathBuf) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("azci-mirror-{name}-{}", std::process::id()));
+    let mirror = root.join("mirror");
+    for dist in ["jammy", "jammy-updates"] {
+        let folder = mirror.join("dists").join(dist);
+        let mut lines = String::from("Origin: Ubuntu\nSHA256:\n");
+        let mut files: Vec<String> = ["main", "universe"].iter().map(|a| format!("{a}/binary-{arch}/Packages")).collect();
+        files.push(format!("Contents-{arch}"));
+        for file in files {
+            let plain = folder.join(&file);
+            fs::create_dir_all(plain.parent().unwrap()).unwrap();
+            fs::write(&plain, format!("Package: from-{dist}-{arch}\nVersion: 1\n\n")).unwrap();
+            assert!(Command::new("gzip").args(["-nf"]).arg(&plain).status().unwrap().success());
+            let packed = folder.join(format!("{file}.gz"));
+            let digest = crate::runtime::sha256(&packed).unwrap();
+            lines.push_str(&format!(" {digest} {} {file}.gz\n", fs::metadata(&packed).unwrap().len()));
+        }
+        fs::write(folder.join("Release"), lines).unwrap();
+    }
+    (root, mirror)
+}
+
+#[test]
+fn an_arm_image_reads_the_indexes_of_arm64_and_an_amd64_one_does_not_find_them() {
+    let (root, mirror) = folder_mirror("arm", "arm64");
+    let base = format!("file://{}", mirror.display());
+    let mut said = Vec::new();
+    let arm = image_of("ubuntu-22.04-arm").unwrap();
+    let found = load_mirror_from(&base, arm, &root.join("cache-arm"), &mut |l| said.push(l)).unwrap();
+    assert_eq!((found.packages.len(), found.contents.len()), (4, 2));
+    assert!(said.contains(&"jammy: main/binary-arm64/Packages.gz".to_string()), "{said:?}");
+    assert!(said.contains(&"jammy-updates: Contents-arm64.gz".to_string()), "{said:?}");
+    assert!(!said.iter().any(|l| l.contains("amd64")), "{said:?}");
+    let index = read_packages(&found.packages).unwrap();
+    assert!(index.packages.contains_key("from-jammy-updates-arm64"));
+    // the same mirror read as an amd64 image: its Release files do not list any index of amd64
+    let mut said = Vec::new();
+    let x64 = image_of("ubuntu-22.04").unwrap();
+    let why = load_mirror_from(&base, x64, &root.join("cache-x64"), &mut |l| said.push(l)).err().unwrap();
+    assert_eq!(why, "ubuntu-22.04: no package index");
+    assert!(said.iter().all(|l| l.contains("does not list")), "{said:?}");
+    assert!(said.iter().any(|l| l.contains("main/binary-amd64/Packages.gz")), "{said:?}");
+}

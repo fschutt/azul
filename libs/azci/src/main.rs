@@ -184,8 +184,9 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      (data, tool, toolchain, native-only) from the table
                                      apt-packages.toml (--apt-table <file> reads another).
                                      --deep reads the package and contents indexes of the
-                                     image (--image ubuntu-22.04 or ubuntu-24.04), keeps
-                                     them by digest next to the tool cache (AZCI_APT_CACHE
+                                     image (--image ubuntu-22.04 or ubuntu-24.04, and the
+                                     same with -arm for arm64), keeps them by digest next
+                                     to the tool cache (AZCI_APT_CACHE
                                      names another folder), and says what each package
                                      really holds: programs the store has a tool for,
                                      programs it has not (with the Debian source package),
