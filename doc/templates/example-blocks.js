@@ -213,26 +213,24 @@
       document.querySelectorAll('.showcase.' + cls).forEach(function(img) { img.style.display = 'block'; });
     }
 
-    function flashCopied(btn) {
-      if (!btn || btn.tagName !== 'BUTTON') return;
-      var prev = btn.textContent;
-      btn.textContent = 'Copied!';
-      setTimeout(function () { btn.textContent = prev; }, 1500);
+    // The Copy buttons call the one copy function of the site (copy-button.js, in the
+    // footer of every page). The button that says "Copied!" is the one that was clicked.
+    function clickedButton() {
+      var target = typeof event !== 'undefined' && event ? event.target : null;
+      return target && target.tagName === 'BUTTON' ? target : null;
     }
     function copyText(t) {
-      navigator.clipboard.writeText(t);
-      flashCopied(typeof event !== 'undefined' && event ? event.target : null);
+      window.AzulCopy.copy(t, clickedButton());
     }
 
     function copyExampleCode(id) {
-      flashCopied(typeof event !== 'undefined' && event ? event.target : null);
       var ex = examples[id];
       if (!ex) return;
       var code = ex['code_' + currentLang];
       if (!code && isDialect(currentLang)) {
         code = ex['code_' + currentCppVersion] || ex['code_cpp23'] || '';
       }
-      if (code) navigator.clipboard.writeText(code);
+      if (code) window.AzulCopy.copy(code, clickedButton());
     }
 
     function escHtml(t) {

@@ -175,30 +175,6 @@
     return cache[cls];
   }
 
-  function copy(text, button) {
-    var done = function () {
-      var label = button.getAttribute('data-label') || 'Copy';
-      button.textContent = 'Copied';
-      setTimeout(function () { button.textContent = label; }, 1500);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done, function () {});
-      return;
-    }
-    try {
-      var area = document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', '');
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.appendChild(area);
-      area.select();
-      document.execCommand('copy');
-      document.body.removeChild(area);
-      done();
-    } catch (e) {}
-  }
-
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -218,9 +194,9 @@
     pre.appendChild(code);
     var button = el('button', 'wg-copy', 'Copy');
     button.type = 'button';
-    button.setAttribute('data-label', 'Copy');
     button.setAttribute('aria-label', 'Copy the ' + cls + ' code');
-    button.addEventListener('click', function () { copy(code.textContent, button); });
+    /* the one copy function of the site: copy-button.js, in the footer of the page */
+    button.addEventListener('click', function () { window.AzulCopy.copy(code.textContent, button); });
     pane.appendChild(note);
     pane.appendChild(pre);
     pane.appendChild(button);

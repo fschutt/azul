@@ -271,11 +271,10 @@ pub fn server_page(product: &Product, content: &server::Content, releases_path: 
         example_block::commands_output_column_html(commands, output)
     });
     let main = format!(
-        "{hero}{blocks}{script}\n{closing}",
+        "{hero}{blocks}\n{closing}",
         hero = server_hero_html(product, content, releases_path),
         closing = product_page::closing_band_slot(&product.id),
         blocks = product_page::feature_sections_html(&features, "AzCtl"),
-        script = example_block::commands_script_html(),
     );
     product_page::shell_with_head(
         &format!("{} - Azlin", product.name),

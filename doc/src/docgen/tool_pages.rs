@@ -31,7 +31,7 @@ use serde_derive::Deserialize;
 use super::{
     app_copy,
     apps::{section, tile_html, unavailable_box_html, DOWNLOAD_BUTTON, NOINDEX, OS_FIRST},
-    example_block, markdown_lines,
+    markdown_lines,
     product_page::{self, shell_with_head, top_html_with_media, Feature},
     site_map::SiteMap,
     storage_pages::{downloads, server},
@@ -493,8 +493,6 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
     };
     let top = top_html_with_media(&tool.name, Some(&tool.summary), &button, "", &preview);
     let blocks = product_page::editorial_sections_html(&tool.features);
-    // the Copy buttons of the printed sessions need the script that copies a command
-    let script = if tool.features.iter().any(|f| !f.terminal.is_empty()) { example_block::commands_script_html() } else { String::new() };
     let copy = [("Install", &tool.install), ("Use", &tool.usage), ("Where it fits", &tool.fits)]
         .iter()
         .filter(|(_, text)| !text.trim().is_empty())
@@ -506,7 +504,7 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
         &format!("{} - Azlin", tool.name),
         &product.accent,
         &lights,
-        &format!("{top}{blocks}{}{script}", section(&body)),
+        &format!("{top}{blocks}{}", section(&body)),
         NOINDEX,
     ))
 }
