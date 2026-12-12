@@ -195,7 +195,7 @@ impl KeyShelf for Ring<'_> {
         self.0.set(OWNER_ITEM, text).map_err(shelf_error)
     }
 
-    fn hold(&self) -> Result<Box<dyn Any + '_>, ShelfError> {
+    fn hold(&self) -> Result<Box<dyn Any>, ShelfError> {
         self.0.hold(OWNER_ITEM).map(|held| Box::new(held) as Box<dyn Any>).map_err(shelf_error)
     }
 }

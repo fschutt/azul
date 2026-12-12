@@ -49,7 +49,7 @@ impl KeyShelf for Memory {
         Ok(())
     }
 
-    fn hold(&self) -> Result<Box<dyn Any + '_>, ShelfError> {
+    fn hold(&self) -> Result<Box<dyn Any>, ShelfError> {
         self.holds.set(self.holds.get() + 1);
         Ok(Box::new(()))
     }

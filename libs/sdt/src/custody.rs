@@ -70,7 +70,7 @@ pub trait KeyShelf {
     /// # Errors
     ///
     /// When another program keeps the shelf for too long.
-    fn hold(&self) -> Result<Box<dyn Any + '_>, ShelfError> {
+    fn hold(&self) -> Result<Box<dyn Any>, ShelfError> {
         Ok(Box::new(()))
     }
 }
