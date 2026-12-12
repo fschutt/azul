@@ -81,7 +81,15 @@ edit(src / "lib/wasix/src/bin_factory/mod.rs", [
     ("    runtime::module_cache::HashedModuleData,\n};\n", "    runtime::module_cache::{HashedModuleData, ModuleCache},\n};\n"),
     ("    pub(crate) local: Arc<RwLock<HashMap<String, Option<CommandBinaryPackage>>>>,\n}\n",
      "    pub(crate) local: Arc<RwLock<HashMap<String, Option<CommandBinaryPackage>>>>,\n"
-     "    /// The path of an executable, the identity of the file at the last spawn and the hash of its bytes.\n"
+     "    /// What a spawn remembers about an executable, by its path: the identity of the file at that spawn (device, inode, size, time of the\n"
+     "    /// last modification and time of the last change, the times in nanoseconds) and the hash of its bytes.\n"
+     "    /// A hit means that the path and the identity are the same as at the last spawn, so the file holds the same bytes: the module cache is\n"
+     "    /// asked with the remembered hash and the file is neither read nor hashed again. A miss does what was done before: read, hash, load.\n"
+     "    /// Why a hit is safe when a program overwrites an executable (a build that replaces a tool): the identity is taken before the bytes are\n"
+     "    /// read, so a change in between leaves an old identity with new bytes, which the next spawn does not match. A file that is replaced by a\n"
+     "    /// rename or by a new file has another inode. A file that is written in place gets a new change time, which a program cannot set, so\n"
+     "    /// putting the old modification time back does not hide it. A file changed less than two seconds ago is not remembered at all: the clock\n"
+     "    /// of a file system ticks in steps, and a second change within the same step would leave the same times.\n"
      "    exec_hashes: Arc<RwLock<HashMap<String, ([u64; 5], wasmer_types::ModuleHash)>>>,\n}\n"),
     ("            local: Arc::new(RwLock::new(HashMap::new())),\n",
      "            local: Arc::new(RwLock::new(HashMap::new())),\n            exec_hashes: Arc::new(RwLock::new(HashMap::new())),\n"),
