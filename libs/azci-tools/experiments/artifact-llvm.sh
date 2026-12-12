@@ -102,7 +102,7 @@ PYX
 echo "=================== 3. compile time: Cranelift and LLVM, target $TRIPLE, baseline $CPU"
 compile_one() { # <backend flag> <wasm> <out> <name of the logs> <limit s>; sets CT (s), CM (MB), CX (exit)
   local t="$T/log/$4.time"
-  /usr/bin/time -f "%e %M %x" -o "$t" timeout "$5" "$WL" compile "$2" -o "$3" "$1" --target "$TRIPLE" "${FEATS[@]}" > "$T/log/$4.log" 2>&1
+  /usr/bin/time -f "%e %M %x" -o "$t" timeout "$5" "$WL" compile "$2" -o "$3" "$1" --target "$TRIPLE" "${FEATS[@]}" < /dev/null > "$T/log/$4.log" 2>&1
   read -r CT CM CX < <(tail -n 1 "$t"); CM=$((CM / 1024))
 }
 declare -A DIG
