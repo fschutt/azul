@@ -100,5 +100,24 @@ fn the_e2e_scenarios_carry_scenes_that_decode() {
             }
         }
     }
-    assert!(with_scene >= 8, "the AzERP scenarios with a scene: found {with_scene}");
+    assert_eq!(with_scene, 14, "the AzERP scenarios with a scene: first run, login, sidebar, the way in, the lock and two role menus, each on desktop and phone");
+}
+
+#[test]
+fn the_role_menu_scenes_hold_the_permission_rows_of_their_role_or_none() {
+    // the accountant's menu comes from the rows of the fixture, the warehouse's from the seed rule of the app (no row at all)
+    for (role, rows_held) in [("accountant", 63), ("warehouse", 0)] {
+        for preset in ["desktop", "phone_host"] {
+            let file = format!("erp_role_menu_{role}_{preset}.json");
+            let content = std::fs::read_to_string(repo_file("examples/azul-erp/e2e").join(&file)).expect("a scenario file");
+            let parsed: Value = serde_json::from_str(&content).expect("a scenario file is JSON");
+            let state = parsed.pointer("/0/setup/app_state").unwrap_or_else(|| panic!("{file} has no scene"));
+            let scene: ErpScene = decode_value(state.clone()).unwrap_or_else(|e| panic!("{file}: {e:?}"));
+            assert_eq!(scene.session.as_ref().map(|s| s.role.as_str()), Some(role), "{file}: the role at the window");
+            let held = rows(&scene.tables, "role_permissions");
+            assert_eq!(held.len(), rows_held, "{file}: the permission rows of the scene");
+            assert!(held.iter().all(|row| text(row, "role_id") == Some(role)), "{file}: a permission row of another role");
+            assert!(scene.tables.contains_key("roles"), "{file}: the roles are in the scene");
+        }
+    }
 }

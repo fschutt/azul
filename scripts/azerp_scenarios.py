@@ -121,6 +121,12 @@ def has_text(text):
     return [op("find_node_by_text", text=text), op("assert_response", contains='"found":true')]
 
 
+def lacks_text(text):
+    """The text is nowhere on the screen: `find_node_by_text` answers `found` false. (The match is a substring: the caller picks words that
+    are in no other text of the window.)"""
+    return [op("find_node_by_text", text=text), op("assert_response", contains='"found":false')]
+
+
 def loaded():
     """The records are read on a file thread: real time for the thread, the engine clock for the poll that hands its answer over, then the
     window is built again for it (the pattern of the other apps' async answers)."""
@@ -290,11 +296,15 @@ LANDSCAPE = ("landscape", 914, 411, "pixel8")
 TABLET = ("tablet", 834, 1112, "off")
 
 
+# The rail of the phone's form is 29 pt wide (the widget's RAIL_WIDTH_PHONE: the desktop's 18 px at the wireframe's proportion).
+RAIL_PHONE = 29
+
+
 def phone_register(size):
     kind, width, height, preset = size
     band = [op("assert_exists", selector=".__azul-native-app-frame-phone"), op("assert_exists", selector=RAIL),
-            op("assert_layout", selector=RAIL, property="width", expected=18, tolerance=0.6),
-            op("assert_layout", selector=".__azul-native-app-frame-body", property="x", expected=18, tolerance=1.0),
+            op("assert_layout", selector=RAIL, property="width", expected=RAIL_PHONE, tolerance=0.6),
+            op("assert_layout", selector=".__azul-native-app-frame-body", property="x", expected=RAIL_PHONE, tolerance=1.0),
             op("assert_exists", selector=TABLE), op("assert_exists", selector=".__azul-native-preview-bottom")]
     return (start(width, height, preset) + first_start() + sample() + band + shot())
 
@@ -302,7 +312,7 @@ def phone_register(size):
 for size in (PIXEL8, IPHONE, SMALL):
     kind, width, height, preset = size
     add("erp_register_phone_%s_host" % kind, "azerp_the_register_on_a_phone_%s_host" % kind,
-        "AzERP with the phone's layout in a %d x %d window (%s): the tab row over the full width with its icon squares, the 18 px rail below it, the table "
+        "AzERP with the phone's layout in a %d x %d window (%s): the tab row over the full width with its icon squares, the 29 pt rail below it, the table "
         "(48 px rows, the first two columns and the last, no filter row) and the Preview as the bottom pane with the record at the row at the top edge. "
         "Picture: 1 the register." % (width, height, kind),
         phone_register(size), DESKTOPS)
@@ -434,10 +444,11 @@ def scene(tables=None, session=None, route="/", filter_text=""):
                       "ui": {"route": route, "selection": None, "form": None, "dialog": None, "scroll": 0.0, "filter": filter_text}}}
 
 
-def of_role(tables, role):
-    """The tables of a company for one signed-in role: the permissions of the other roles are no use to the picture."""
-    out = {name: rows for name, rows in tables.items() if name not in LEFT_OUT}
-    out["role_permissions"] = [row for row in out.get("role_permissions", []) if row["role_id"] == role]
+def of_role(tables, role, rows=True):
+    """The tables of a company for one signed-in role: the permissions of the other roles are no use to the picture. With `rows` false the
+    role has no permission row at all, and the app gives it what its seed rule gives (`seed_permissions`)."""
+    out = {name: found for name, found in tables.items() if name not in LEFT_OUT}
+    out["role_permissions"] = [row for row in out.get("role_permissions", []) if rows and row["role_id"] == role]
     return out
 
 
@@ -479,7 +490,10 @@ SETUP_TITLE_TEXT = "Set up AzERP"
 LOGIN_TITLE_TEXT = "Sign in"
 WRONG_PASSWORD = "The email address or the password is not right."
 # The real Argon2id check of a password takes about a second on the runner: the sign-in and the set-up wait for it in real time.
-PASSWORD_WAIT_MS = 3000
+PASSWORD_WAIT_MS = 5000
+# An e-mail address that no fixture user has.
+UNKNOWN_EMAIL = "nobody@example.test"
+LOCKED_TEXT = "Too many tries."
 # The password of the administrator the set-up scenario creates: invented, not a real one.
 SETUP_PASSWORD_TEXT = "Mustermann-Test-2026"
 
@@ -500,11 +514,9 @@ def setup_of(state, width, height):
     return {"window_width": width, "window_height": height, "dpi": 96, "app_state": state}
 
 
-# The scene files wait for the app: its SceneState hook (lane L2) loads the scene, and the set-up and the login are L2's screens. A pending test runs
-# no step and never fails the gate. The marker goes when the hook and the screens are on master (run `python3 scripts/azerp_scenarios.py` after
-# setting this to None).
-SCENE_PENDING = ("waits for lane L2: the app's SceneState hook (setup.app_state) and the set-up, login and sidebar screens; "
-                 "the marker goes when they are on master")
+# The scene files ran pending until the app had its SceneState hook (lane L2). A pending test runs no step and never fails the gate: to hold one
+# back again, set this to a sentence that says what it waits for and run `python3 scripts/azerp_scenarios.py`.
+SCENE_PENDING = None
 
 
 def scene_files(stem, name, description, steps_of, state_of, only_on=DESKTOPS, pending=SCENE_PENDING):
@@ -530,13 +542,15 @@ scene_files(
 
 scene_files(
     "erp_login", "the_login_refuses_a_wrong_password_with_one_sentence",
-    "AzERP on %s, on a set-up company that nobody is signed in to: the login screen with the e-mail and the password, and no sidebar. A wrong "
-    "password is refused with one sentence that does not say which of the two was wrong. Pictures: 1 the login, 2 after a wrong password.",
+    "AzERP on %s, on a set-up company that nobody is signed in to: the login screen with the e-mail and the password, and no sidebar. An e-mail "
+    "the books do not list is refused with the one sentence a wrong password gets: it does not say which of the two was wrong. (The users of a "
+    "fixture hold no password record: the real password path is the scenario that starts from the set-up.) Pictures: 1 the login, 2 after the "
+    "refusal.",
     lambda start, phone: start
     + [op("assert_exists", selector=LOGIN), op("assert_exists", selector=LOGIN_EMAIL), op("assert_exists", selector=LOGIN_PASSWORD),
        op("assert_not_exists", selector=SETUP), op("assert_not_exists", selector=SIDEBAR), op("assert_not_exists", selector=LOGIN_PROBLEM)]
     + has_text(LOGIN_TITLE_TEXT) + shot()
-    + click(LOGIN_EMAIL) + [op("text_input", text=SESSIONS["administrator"]["email"])] + frames(2)
+    + click(LOGIN_EMAIL) + [op("text_input", text=UNKNOWN_EMAIL)] + frames(2)
     + click(LOGIN_PASSWORD) + [op("text_input", text="not the password")] + frames(2)
     + click(LOGIN_SUBMIT) + [op("wait", ms=PASSWORD_WAIT_MS, real=True)] + frames(3) + settle()
     + [op("assert_exists", selector=LOGIN_PROBLEM), op("assert_app_state", path="state.session", expected=None)]
@@ -544,8 +558,9 @@ scene_files(
     login_scene)
 
 def open_drawer(phone):
-    """On a phone the sidebar is a rail with a toggle: the toggle opens it as the drawer. On a desktop it stands open."""
-    return click(TOGGLE) if phone else []
+    """On a phone the sidebar is a rail with a toggle: the toggle opens it as the drawer, which slides in: the next click waits until the
+    window is at rest. On a desktop it stands open."""
+    return click(TOGGLE) + settle() if phone else []
 
 
 scene_files(
@@ -563,6 +578,31 @@ scene_files(
     + click_text("Sales") + has_text("Quotes") + has_text("Sales orders") + has_text("Register") + shot(),
     sidebar_scene)
 
+def fill_set_up():
+    """The set-up form, filled in: the company, the administrator's name, e-mail and password (twice)."""
+    return (click(SETUP_COMPANY) + [op("text_input", text=COMPANY["name"])] + frames(2)
+            + click(SETUP_NAME) + [op("text_input", text="Erika Musterfrau")] + frames(2)
+            + click(SETUP_EMAIL) + [op("text_input", text=SESSIONS["administrator"]["email"])] + frames(2)
+            + click(SETUP_PASSWORD) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2)
+            + click(SETUP_PASSWORD_AGAIN) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2))
+
+
+def submit_and_wait(button):
+    """A click on the button of a password screen, then the real time the password check takes."""
+    return click(button) + [op("wait", ms=PASSWORD_WAIT_MS, real=True)] + frames(3) + settle()
+
+
+def set_up_and_sign_out(phone):
+    """From the first-run set-up to the login: the set-up signs the new administrator in, the sign-out shows the login."""
+    return (fill_set_up() + shot() + submit_and_wait(SETUP_SUBMIT)
+            + [op("assert_not_exists", selector=SETUP), op("assert_exists", selector=FRAME),
+               op("assert_app_state", path="state.company.name", expected=COMPANY["name"]),
+               op("assert_app_state", path="state.session.email", expected=SESSIONS["administrator"]["email"])]
+            + shot()
+            + open_drawer(phone) + click(SIGN_OUT) + settle()
+            + [op("assert_exists", selector=LOGIN), op("assert_not_exists", selector=SIDEBAR), op("assert_app_state", path="state.session", expected=None)])
+
+
 scene_files(
     "erp_first_run_to_sign_in", "the_set_up_makes_the_administrator_who_can_sign_in_again",
     "AzERP on %s, on a FIRST RUN: the set-up creates the company and its first administrator with a password the person types twice and "
@@ -571,26 +611,86 @@ scene_files(
     "3 the login after the sign-out, 4 the application after the sign-in.",
     lambda start, phone: start
     + [op("assert_exists", selector=SETUP), op("assert_not_exists", selector=SIDEBAR)]
-    + click(SETUP_COMPANY) + [op("text_input", text=COMPANY["name"])] + frames(2)
-    + click(SETUP_NAME) + [op("text_input", text="Erika Musterfrau")] + frames(2)
-    + click(SETUP_EMAIL) + [op("text_input", text=SESSIONS["administrator"]["email"])] + frames(2)
-    + click(SETUP_PASSWORD) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2)
-    + click(SETUP_PASSWORD_AGAIN) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2)
-    + shot()
-    + click(SETUP_SUBMIT) + [op("wait", ms=PASSWORD_WAIT_MS, real=True)] + frames(3) + settle()
-    + [op("assert_not_exists", selector=SETUP), op("assert_exists", selector=FRAME),
-       op("assert_app_state", path="state.session.email", expected=SESSIONS["administrator"]["email"])]
-    + shot()
-    + open_drawer(phone) + click(SIGN_OUT) + settle()
-    + [op("assert_exists", selector=LOGIN), op("assert_not_exists", selector=SIDEBAR), op("assert_app_state", path="state.session", expected=None)]
+    + set_up_and_sign_out(phone)
     + shot()
     + click(LOGIN_EMAIL) + [op("text_input", text=SESSIONS["administrator"]["email"])] + frames(2)
     + click(LOGIN_PASSWORD) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2)
-    + click(LOGIN_SUBMIT) + [op("wait", ms=PASSWORD_WAIT_MS, real=True)] + frames(3) + settle()
+    + submit_and_wait(LOGIN_SUBMIT)
     + [op("assert_not_exists", selector=LOGIN), op("assert_exists", selector=FRAME),
        op("assert_app_state", path="state.session.email", expected=SESSIONS["administrator"]["email"])]
     + shot(),
     first_run_scene)
+
+scene_files(
+    "erp_login_lockout", "the_fourth_wrong_password_locks_the_login_for_a_while",
+    "AzERP on %s, on a FIRST RUN: the set-up makes the administrator and the person signs out. Three wrong passwords in a row cost nothing: each "
+    "is refused with the one sentence that does not say which of the two was wrong. The fourth locks the user for 30 seconds: the sentence names "
+    "the wait, and a password typed while it lasts is not looked at: the person stays at the login. The count is stored in the database. "
+    "Pictures: 1 the login after the sign-out, 2 after the third wrong password, 3 after the fourth (the lock), 4 after a password typed during the lock.",
+    lambda start, phone: start
+    + [op("assert_exists", selector=SETUP)]
+    + set_up_and_sign_out(phone)
+    + shot()
+    + click(LOGIN_EMAIL) + [op("text_input", text=SESSIONS["administrator"]["email"])] + frames(2)
+    + sum([click(LOGIN_PASSWORD) + [op("text_input", text="wrong%d" % n)] + frames(2) + submit_and_wait(LOGIN_SUBMIT)
+           + [op("assert_exists", selector=LOGIN_PROBLEM), op("assert_app_state", path="state.session", expected=None)] + has_text(WRONG_PASSWORD)
+           for n in (1, 2, 3)], [])
+    + shot()
+    + click(LOGIN_PASSWORD) + [op("text_input", text="wrong4")] + frames(2) + submit_and_wait(LOGIN_SUBMIT)
+    + [op("assert_exists", selector=LOGIN_PROBLEM), op("assert_app_state", path="state.session", expected=None)] + has_text(LOCKED_TEXT)
+    + shot()
+    + click(LOGIN_PASSWORD) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2)
+    + submit_and_wait(LOGIN_SUBMIT)
+    + [op("assert_exists", selector=LOGIN), op("assert_app_state", path="state.session", expected=None)] + has_text(LOCKED_TEXT)
+    + shot(),
+    first_run_scene)
+
+
+# What each role sees of the sidebar, from the seed rules of the app (`seed_permissions`): the groups, and the groups it does not see.
+ROLE_MENUS = {
+    "accountant": {
+        "session": {"email": "max.mustermann@example.test", "role": "accountant"},
+        "route": "/accounting/assets",
+        "shown": ["Dashboard", "Assets", "Accounting", "Sales", "Banking", "Settings"],
+        "hidden": ["Purchasing", "Inventory", "Manufacturing", "Logistics", "Projects", "Human resources", "Support", "Communication",
+                   "Data import", "Administration"],
+        "groups": 6, "pages": 30, "rows": True,
+    },
+    "warehouse": {
+        "session": {"email": "lena.lager@example.test", "role": "warehouse"},
+        "route": "/procurement/inventory",
+        "shown": ["Dashboard", "Assets", "Accounting", "Sales", "Inventory", "Logistics", "Settings"],
+        "hidden": ["Purchasing", "Banking", "Manufacturing", "Projects", "Human resources", "Support", "Communication", "Data import",
+                   "Administration"],
+        "groups": 7, "pages": 15, "rows": False,
+    },
+}
+
+
+def role_menu_scene(role):
+    """The company of the fixtures with `role` signed in. The permissions come from the rows of the role in the tables, or, when `rows` is
+    false and the tables hold no row of the role, from the seed rule of the app: so the two ways to a role's menu are both tried."""
+    spec = ROLE_MENUS[role]
+    return scene(of_role(fixture("mustermann"), role, spec["rows"]), spec["session"], spec["route"])
+
+
+for role, spec in ROLE_MENUS.items():
+    scene_files(
+        "erp_role_menu_" + role, "the_sidebar_of_the_%s_has_%d_groups_and_%d_pages" % (role, spec["groups"], spec["pages"]),
+        "AzERP on %%s, the %s of Mustermann GmbH signed in (%s): the sidebar lists %d groups with %d pages, the groups of the work of the role, "
+        "and none of the others. On a phone the sidebar is the drawer. Picture: the page of the role with the sidebar."
+        % (role, "the permission rows of the role are the only ones in the books" if spec["rows"] else "the books hold no permission row of the role: "
+           "the seed rule of the app gives them", spec["groups"], spec["pages"]),
+        lambda start, phone, spec=spec: start
+        + [op("assert_app_state", path="state.session.role", expected=spec["session"]["role"]),
+           op("assert_app_state", path="state.ui.route", expected=spec["route"]),
+           op("assert_exists", selector=FRAME), op("assert_not_exists", selector=LOGIN), op("assert_not_exists", selector=SETUP)]
+        + open_drawer(phone)
+        + [op("assert_exists", selector=SIDEBAR), op("assert_exists", selector=SIGN_OUT)]
+        + sum([has_text(name) for name in spec["shown"]], [])
+        + sum([lacks_text(name) for name in spec["hidden"]], [])
+        + shot(),
+        lambda role=role: role_menu_scene(role))
 
 
 def render(tests):

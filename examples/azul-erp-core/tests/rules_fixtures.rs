@@ -205,6 +205,80 @@ fn fixture_users_have_no_password() {
     }
 }
 
+// ---------------------------------------------------------------- the permission keys and the roles
+
+/// The permission keys of the app's index: `data/ui/api_index.json` has one entry for each endpoint, with its `permissions`.
+fn index_keys() -> BTreeSet<String> {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/ui/api_index.json");
+    let index: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the index of the endpoints")).expect("the index is JSON");
+    let entries = index.as_object().expect("the index is an object");
+    entries
+        .values()
+        .flat_map(|entry| entry["permissions"].as_array().expect("an entry names its permissions").iter())
+        .map(|key| key.as_str().expect("a permission is a text").to_string())
+        .collect()
+}
+
+/// Who holds a key: the seed rule of the roles, written out once more. The app's own is `seed_permissions` in
+/// `azul-erp/src/auth.rs`. The e2e scenarios `erp_role_menu_*` try both: the accountant's menu comes from the rows of the fixture, the
+/// warehouse's from the app's rule, and both show the groups and the pages the app's report names.
+fn seed_rule(role: &str, key: &str) -> bool {
+    let reading = key.ends_with(":read") || key.ends_with(":read_own");
+    let any = |prefixes: &[&str]| prefixes.iter().any(|p| key.starts_with(p));
+    role == "administrator"
+        || key.starts_with("self:")
+        || match role {
+            "viewer" => reading,
+            "accountant" => any(&["accounting:", "ar:", "ap:", "banking:", "assets:", "billing:"]),
+            "sales" => any(&["sales:", "crm:", "returns:", "ecommerce:"]) || (key.starts_with("ar:") && reading),
+            "purchasing" => any(&["procurement:", "ap:", "inventory:"]),
+            "warehouse" => any(&["inventory:", "logistics:", "returns:"]),
+            _ => false,
+        }
+}
+
+#[test]
+fn the_permission_list_is_the_permissions_of_the_index() {
+    let text = fixture_text("permission_keys");
+    let listed: BTreeSet<String> = serde_json::from_str::<Value>(&text).expect("a JSON list")["keys"]
+        .as_array()
+        .expect("the keys")
+        .iter()
+        .map(|k| k.as_str().expect("a key is a text").to_string())
+        .collect();
+    let held = index_keys();
+    assert_eq!(listed, held, "fixtures/permission_keys.json is not the permissions of data/ui/api_index.json: run `scripts/azerp_fixtures.py --keys-from-index`");
+    assert_eq!(held.len(), 240, "the keys of the old API files (224) and the 16 `sales:` keys the app derives");
+    for key in ["self:read", "sales:invoice:read", "sales:quote:create", "assets:asset:read"] {
+        assert!(held.contains(key), "{key} is not in the index");
+    }
+}
+
+#[test]
+fn the_roles_hold_what_the_seed_rule_gives_them() {
+    let keys = index_keys();
+    let tables = fixture("mustermann");
+    let mut sizes = BTreeMap::new();
+    for role in ["administrator", "accountant", "sales", "purchasing", "warehouse", "viewer"] {
+        let held: BTreeSet<String> = rows(&tables, "role_permissions")
+            .iter()
+            .filter(|row| text(row, "role_id") == Some(role))
+            .map(|row| text(row, "permission_key").expect("a permission key").to_string())
+            .collect();
+        let rule: BTreeSet<String> = keys.iter().filter(|key| seed_rule(role, key)).cloned().collect();
+        assert_eq!(held, rule, "the rows of {role} are not what the seed rule gives");
+        sizes.insert(role, held.len());
+    }
+    assert_eq!(
+        sizes,
+        BTreeMap::from([("accountant", 63), ("administrator", 240), ("purchasing", 34), ("sales", 43), ("viewer", 91), ("warehouse", 27)])
+    );
+    assert_eq!(rows(&tables, "role_permissions").len(), 498);
+    for row in rows(&tables, "role_permissions") {
+        assert!(keys.contains(text(row, "permission_key").expect("a key")), "a role holds a key that is not in the index");
+    }
+}
+
 // ---------------------------------------------------------------- the tests of design 10.1 that the fixture answers
 
 /// 10.1 `gl_posted_entries_balance`: on the fixture, every POSTED `journal_entries` row has
