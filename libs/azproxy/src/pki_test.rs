@@ -152,7 +152,9 @@ pub fn make_with(hosts: &[&str], valid: (u64, u64), ca_seed: u8, leaf_seed: u8) 
 pub fn client_config(pki: &Pki, provider: rustls::crypto::CryptoProvider, versions: &[&'static rustls::SupportedProtocolVersion]) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(pki.ca_der.clone())).unwrap();
-    Arc::new(ClientConfig::builder_with_provider(Arc::new(provider)).with_protocol_versions(versions).unwrap().with_root_certificates(roots).with_no_client_auth())
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider)).with_protocol_versions(versions).unwrap().with_root_certificates(roots).with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Arc::new(config)
 }
 
 /// 2020-01-01 and 2049-12-31, in seconds since 1970: the dates of a certificate that is valid for the whole of the tests.

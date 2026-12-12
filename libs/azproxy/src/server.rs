@@ -205,7 +205,7 @@ fn answer(stream: TcpStream, mode: &Mode, shared: &Shared, limits: &Limits, cloc
     let now = clock();
     let _ = stream.set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
     let mut wire = match mode {
-        Mode::Tls { config, certificates } => match TlsStream::accept(Arc::clone(config), certificates, stream, Instant::now() + Duration::from_secs(limits.read_seconds)) {
+        Mode::Tls { config, certificates } => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(limits.read_seconds)) {
             Ok(tls) => {
                 // The handshake used the time that was left of its own; a response gets the full write time.
                 let _ = tls.socket().set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));

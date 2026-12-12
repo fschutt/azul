@@ -248,7 +248,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         https_bind: parsed.value("https-bind").map(str::to_string),
         https_port: parsed.value("https-port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--https-port is from 1 to 65535"))).transpose()?,
         redirect_port: parsed.value("redirect-port").map(|port| port.parse::<u16>().ok().ok_or_else(|| Failure::usage("--redirect-port is from 1 to 65535, or 0 for none"))).transpose()?,
-        groups: parsed.value("groups").map(str::to_string),
+        require_post_quantum: parsed.has("tls-require-post-quantum"),
         host_key: parsed.value("host-key").map(str::to_string),
     };
     let home = home_of(env)?;

@@ -32,9 +32,12 @@ audited provider in front of the plain listener and leaves azproxy on the loopba
 
 ### Key exchange
 
-The default offers the hybrid post-quantum groups first (P-384 with ML-KEM-1024, then X25519 with ML-KEM-768) and the
-classical groups after them, so that every client is served. A client that knows no hybrid group gets a classical one,
-and `azproxy status` counts those. `install --groups post-quantum-only` refuses such a client.
+The proxy reads the first message of the browser, which lists the key exchange groups it knows. A browser that lists a
+hybrid post-quantum group (P-384 with ML-KEM-1024, or X25519 with ML-KEM-768) is served with one, even when it lists a
+classical group first. The TLS layer alone would take the first group of the browser's list, so the proxy keeps two
+server configs: one that knows the hybrid groups only, one that knows the classical groups. A browser that lists no
+hybrid group gets a classical group, and `azproxy status` counts those. `install --tls-require-post-quantum` refuses such
+a browser.
 
 ## What is not here yet
 

@@ -6,7 +6,7 @@ use std::{
 };
 
 use azul_crypto::tls::{SECP384R1_MLKEM1024, X25519, X25519_MLKEM768};
-use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, Connection, ServerConfig, StreamOwned};
+use rustls::{pki_types::ServerName, server::Acceptor, ClientConfig, ClientConnection, Connection, StreamOwned};
 
 use super::*;
 use crate::pki;
@@ -50,6 +50,14 @@ fn classical_client(pki: &pki::Pki) -> Arc<ClientConfig> {
     pki::client_config(pki, rustls_rustcrypto::provider(), &tls13())
 }
 
+/// A client that lists a classical group first and sends only the share of that group, and lists a hybrid group
+/// after it: the kind that a server which takes the first group of the client's list serves with a classical group.
+fn classical_first_client(pki: &pki::Pki) -> Arc<ClientConfig> {
+    let mut provider = rustls_rustcrypto::provider();
+    provider.kx_groups.push(rustls_rustcrypto::kx_hybrid::ALL_HYBRID_KX_GROUPS[1]);
+    pki::client_config(pki, provider, &tls13())
+}
+
 fn name() -> ServerName<'static> {
     ServerName::try_from("example.test".to_string()).unwrap()
 }
@@ -69,10 +77,28 @@ fn transfer(from: &mut Connection, to: &mut Connection) -> Result<bool, rustls::
     Ok(sent)
 }
 
-/// A handshake in memory. The two ends, or the error one end raised.
-fn handshake(client: Arc<ClientConfig>, server: Arc<ServerConfig>) -> Result<(Connection, Connection), rustls::Error> {
+/// A handshake in memory, with the server chosen the way `TlsStream::accept` chooses it: by the groups in the first
+/// message. The two ends, or the error one end raised.
+fn handshake(client: Arc<ClientConfig>, server: TlsConfig) -> Result<(Connection, Connection), rustls::Error> {
     let mut client: Connection = ClientConnection::new(client, name()).unwrap().into();
-    let mut server: Connection = ServerConnection::new(server).unwrap().into();
+    let mut first = Vec::new();
+    while client.wants_write() {
+        client.write_tls(&mut first).unwrap();
+    }
+    let mut acceptor = Acceptor::default();
+    let mut rest = &first[..];
+    let accepted = loop {
+        acceptor.read_tls(&mut rest).unwrap();
+        if let Some(accepted) = acceptor.accept().map_err(|(error, _)| error)? {
+            break accepted;
+        }
+    };
+    let groups: Vec<u16> = accepted.client_hello().named_groups().unwrap_or_default().iter().map(|group| u16::from(*group)).collect();
+    let server: Connection = accepted.into_connection(server.choose(&groups)).map_err(|(error, _)| error)?.into();
+    finish_handshake(client, server)
+}
+
+fn finish_handshake(mut client: Connection, mut server: Connection) -> Result<(Connection, Connection), rustls::Error> {
     for _ in 0..16 {
         let a = transfer(&mut client, &mut server)?;
         let b = transfer(&mut server, &mut client)?;
@@ -230,6 +256,36 @@ fn a_client_with_classical_groups_only_falls_back_to_one() {
 }
 
 #[test]
+fn a_client_that_lists_a_hybrid_group_after_a_classical_one_still_gets_the_hybrid_group() {
+    let pki = pki_of(&["example.test"]);
+    let server = server_config(certificates(&pki), Policy::Hybrid).unwrap();
+    let (client, server_end) = handshake(classical_first_client(&pki), Arc::clone(&server)).unwrap();
+    assert_eq!(group_of(&client), X25519_MLKEM768, "the client sent a classical share and listed the hybrid group");
+    assert_eq!(group_of(&server_end), X25519_MLKEM768);
+    assert_eq!(server_end.handshake_kind(), Some(rustls::HandshakeKind::FullWithHelloRetryRequest), "a retry asked for the hybrid share");
+}
+
+#[test]
+fn a_server_with_one_config_for_both_serves_that_client_a_classical_group() {
+    // Why the groups are kept apart: the TLS layer takes the first group of the client's list that it knows.
+    let pki = pki_of(&["example.test"]);
+    let certificates = certificates(&pki);
+    let one = server_for(rustls_rustcrypto::provider_hybrid(), &certificates).unwrap();
+    let client: Connection = ClientConnection::new(classical_first_client(&pki), name()).unwrap().into();
+    let server: Connection = ServerConnection::new(one).unwrap().into();
+    let (client, _) = finish_handshake(client, server).unwrap();
+    assert_eq!(group_of(&client), X25519);
+}
+
+#[test]
+fn the_first_message_is_read_once_and_a_hybrid_client_needs_no_retry() {
+    let pki = pki_of(&["example.test"]);
+    let server = server_config(certificates(&pki), Policy::Hybrid).unwrap();
+    let (_, server_end) = handshake(hybrid_client(&pki), server).unwrap();
+    assert_eq!(server_end.handshake_kind(), Some(rustls::HandshakeKind::Full));
+}
+
+#[test]
 fn the_post_quantum_only_policy_refuses_a_classical_client() {
     let pki = pki_of(&["example.test"]);
     let server = server_config(certificates(&pki), Policy::PostQuantumOnly).unwrap();
@@ -305,7 +361,7 @@ fn serve_once(pki: &pki::Pki, policy: Policy, reply: &'static str) -> (std::net:
         thread::spawn(move || {
             let (sock, _) = listener.accept().unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
-            let mut stream = TlsStream::accept(config, &certificates, sock, deadline)?;
+            let mut stream = TlsStream::accept(&config, &certificates, sock, deadline)?;
             let mut head = Vec::new();
             let mut chunk = [0u8; 256];
             while !head.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -362,6 +418,24 @@ fn a_classical_client_over_a_socket_is_counted_as_classical() {
 }
 
 #[test]
+fn a_client_that_lists_a_hybrid_group_after_a_classical_one_gets_it_over_a_socket() {
+    let pki = pki_of(&["example.test"]);
+    let (addr, certificates, handle) = serve_once(&pki, Policy::Hybrid, "HTTP/1.1 204 No Content\r\n\r\n");
+    fetch(addr, classical_first_client(&pki)).unwrap();
+    assert_eq!(handle.join().unwrap().unwrap().0, Some(X25519_MLKEM768));
+    assert_eq!(certificates.handshakes(), (1, 0));
+}
+
+#[test]
+fn the_post_quantum_only_policy_refuses_a_classical_client_over_a_socket_with_an_alert() {
+    let pki = pki_of(&["example.test"]);
+    let (addr, certificates, handle) = serve_once(&pki, Policy::PostQuantumOnly, "HTTP/1.1 204 No Content\r\n\r\n");
+    assert!(fetch(addr, classical_client(&pki)).is_err());
+    assert!(handle.join().unwrap().is_err());
+    assert_eq!(certificates.handshakes(), (0, 0), "a refused handshake is not counted");
+}
+
+#[test]
 fn a_client_that_says_nothing_is_given_up_at_the_deadline() {
     let pki = pki_of(&["example.test"]);
     let config = server_config(certificates(&pki), Policy::Hybrid).unwrap();
@@ -369,7 +443,7 @@ fn a_client_that_says_nothing_is_given_up_at_the_deadline() {
     let silent = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (sock, _) = listener.accept().unwrap();
     let started = Instant::now();
-    let error = TlsStream::accept(config, &Certificates::new(), sock, Instant::now() + Duration::from_millis(300)).err().unwrap();
+    let error = TlsStream::accept(&config, &Certificates::new(), sock, Instant::now() + Duration::from_millis(300)).err().unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(5));
     drop(silent);
@@ -392,7 +466,7 @@ fn a_client_that_drips_bytes_cannot_hold_the_handshake_past_the_deadline() {
         }
     });
     let started = Instant::now();
-    let error = TlsStream::accept(config, &Certificates::new(), sock, Instant::now() + Duration::from_millis(700)).err().unwrap();
+    let error = TlsStream::accept(&config, &Certificates::new(), sock, Instant::now() + Duration::from_millis(700)).err().unwrap();
     assert!(matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::InvalidData), "{error}");
     assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     writer.join().unwrap();
@@ -406,6 +480,6 @@ fn text_that_is_not_tls_is_refused_at_once() {
     let mut plain = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (sock, _) = listener.accept().unwrap();
     plain.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();
-    let error = TlsStream::accept(config, &Certificates::new(), sock, Instant::now() + Duration::from_secs(5)).err().unwrap();
+    let error = TlsStream::accept(&config, &Certificates::new(), sock, Instant::now() + Duration::from_secs(5)).err().unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
 }

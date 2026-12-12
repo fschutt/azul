@@ -56,7 +56,8 @@ pub struct InstallArgs {
     pub https_port: Option<u16>,
     /// 0 is no redirect listener.
     pub redirect_port: Option<u16>,
-    pub groups: Option<String>,
+    /// Refuse a visitor that lists no hybrid key exchange group.
+    pub require_post_quantum: bool,
     pub host_key: Option<String>,
 }
 
@@ -69,8 +70,8 @@ pub struct InstallArgs {
 /// port that is not 1 to 65535.
 pub fn https_lines(args: &InstallArgs) -> Result<Option<String>, Failure> {
     let Some(bind) = &args.https_bind else {
-        if args.https_port.is_some() || args.redirect_port.is_some() || args.groups.is_some() {
-            return Err(Failure::usage("--https-port, --redirect-port and --groups need --https-bind"));
+        if args.https_port.is_some() || args.redirect_port.is_some() || args.require_post_quantum {
+            return Err(Failure::usage("--https-port, --redirect-port and --tls-require-post-quantum need --https-bind"));
         }
         return Ok(None);
     };
@@ -82,10 +83,7 @@ pub fn https_lines(args: &InstallArgs) -> Result<Option<String>, Failure> {
         return Err(Failure::usage("--https-port is from 1 to 65535"));
     }
     let redirect = args.redirect_port.unwrap_or(80);
-    let policy = match args.groups.as_deref() {
-        None => Policy::Hybrid,
-        Some(word) => Policy::from_word(word).ok_or_else(|| Failure::usage("--groups is hybrid or post-quantum-only"))?,
-    };
+    let policy = if args.require_post_quantum { Policy::PostQuantumOnly } else { Policy::Hybrid };
     let https = Https { bind: bind.clone(), port, redirect_port: (redirect != 0).then_some(redirect), policy };
     if https.redirect_port == Some(port) {
         return Err(Failure::usage("--redirect-port and --https-port are the same port"));

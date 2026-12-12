@@ -41,7 +41,7 @@ use azul_crypto::{compat::sha256, tls::is_post_quantum};
 use rustls::{
     crypto::CryptoProvider,
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
-    server::{ClientHello, ResolvesServerCert},
+    server::{AcceptedAlert, Acceptor, ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
     ServerConfig, ServerConnection, SignatureScheme,
 };
@@ -75,8 +75,8 @@ static PROOF: &[u8] = b"azproxy certificate key proof 1";
 /// What the key exchange may be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
-    /// The hybrid groups first, the classical groups after them: every client is served, and a client that knows a
-    /// hybrid group gets it.
+    /// A client that lists a hybrid group gets a hybrid group, whatever else it lists first. A client that lists none
+    /// is served with a classical group.
     Hybrid,
     /// The hybrid groups only: a client that knows none of them is refused.
     PostQuantumOnly,
@@ -98,12 +98,6 @@ impl Policy {
         [Policy::Hybrid, Policy::PostQuantumOnly].into_iter().find(|policy| policy.word() == word)
     }
 
-    fn provider(self) -> CryptoProvider {
-        match self {
-            Policy::Hybrid => rustls_rustcrypto::provider_hybrid(),
-            Policy::PostQuantumOnly => rustls_rustcrypto::provider_post_quantum_only(),
-        }
-    }
 }
 
 fn refused(code: &str, message: String) -> Failure {
@@ -252,7 +246,25 @@ impl ResolvesServerCert for Certificates {
 
 /// The settings of the TLS server, shared by every connection: what the other files of azproxy hold, so that only this
 /// file names the TLS crates.
-pub type TlsConfig = Arc<ServerConfig>;
+pub type TlsConfig = Arc<Servers>;
+
+/// The two ways a connection may be served.
+///
+/// The TLS layer takes the group that comes first in the list of the client, so a client that lists a classical group
+/// before a hybrid group would get the classical one from a server that knows both. The hybrid groups are therefore
+/// kept apart: the first message of the client is read, and a client that lists a hybrid group is served by `hybrid`,
+/// which knows no other group.
+pub struct Servers {
+    hybrid: Arc<ServerConfig>,
+    classical: Option<Arc<ServerConfig>>,
+}
+
+fn server_for(provider: CryptoProvider, certificates: &Arc<Certificates>) -> Result<Arc<ServerConfig>, Failure> {
+    let builder = ServerConfig::builder_with_provider(Arc::new(provider)).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|error| Failure::new(exit::FAILED, "tls-setup", format!("the TLS provider does not take TLS 1.3: {error}")))?;
+    let mut config = builder.with_no_client_auth().with_cert_resolver(Arc::clone(certificates) as Arc<dyn ResolvesServerCert>);
+    config.alpn_protocols = vec![ALPN.to_vec()];
+    Ok(Arc::new(config))
+}
 
 /// A TLS 1.3 server over `certificates`, offering HTTP/1.1 only.
 ///
@@ -260,10 +272,23 @@ pub type TlsConfig = Arc<ServerConfig>;
 ///
 /// A failure (1) if the provider does not take the setup, which a test of every build would have shown.
 pub fn server_config(certificates: Arc<Certificates>, policy: Policy) -> Result<TlsConfig, Failure> {
-    let builder = ServerConfig::builder_with_provider(Arc::new(policy.provider())).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|error| Failure::new(exit::FAILED, "tls-setup", format!("the TLS provider does not take TLS 1.3: {error}")))?;
-    let mut config = builder.with_no_client_auth().with_cert_resolver(certificates);
-    config.alpn_protocols = vec![ALPN.to_vec()];
-    Ok(Arc::new(config))
+    let hybrid = server_for(rustls_rustcrypto::provider_post_quantum_only(), &certificates)?;
+    let classical = match policy {
+        Policy::Hybrid => Some(server_for(rustls_rustcrypto::provider(), &certificates)?),
+        Policy::PostQuantumOnly => None,
+    };
+    Ok(Arc::new(Servers { hybrid, classical }))
+}
+
+impl Servers {
+    /// The config that serves a client with these groups.
+    fn choose(&self, groups: &[u16]) -> Arc<ServerConfig> {
+        match &self.classical {
+            Some(classical) if !groups.iter().any(|group| is_post_quantum(*group)) => Arc::clone(classical),
+            // A client that lists none of them is refused here: the TLS layer finds no group in common.
+            _ => Arc::clone(&self.hybrid),
+        }
+    }
 }
 
 /// One TLS connection. The handshake is done when this exists.
@@ -290,6 +315,13 @@ fn left(deadline: Instant) -> io::Result<Duration> {
     deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(timed_out)
 }
 
+/// Sends the alert that says why a connection is refused, and gives the error to return.
+fn refuse(sock: &mut TcpStream, mut alert: AcceptedAlert, error: rustls::Error) -> io::Error {
+    let _ = sock.set_write_timeout(Some(Duration::from_secs(1)));
+    let _ = alert.write(sock);
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
 impl TlsStream {
     /// Runs the handshake on `sock`, which is done by `deadline` or the connection is given up. A handshake that
     /// ends is counted in `certificates` by its key exchange.
@@ -297,8 +329,8 @@ impl TlsStream {
     /// # Errors
     ///
     /// The IO error of the socket, a timeout, or the error of the TLS layer (an alert is sent first).
-    pub fn accept(config: TlsConfig, certificates: &Certificates, mut sock: TcpStream, deadline: Instant) -> io::Result<TlsStream> {
-        let mut conn = ServerConnection::new(config).map_err(io::Error::other)?;
+    pub fn accept(config: &TlsConfig, certificates: &Certificates, mut sock: TcpStream, deadline: Instant) -> io::Result<TlsStream> {
+        let mut conn = Self::first_message(config, &mut sock, deadline)?;
         loop {
             while conn.wants_write() {
                 sock.set_write_timeout(Some(left(deadline)?))?;
@@ -328,6 +360,32 @@ impl TlsStream {
         let group = conn.negotiated_key_exchange_group().map(|group| u16::from(group.name()));
         certificates.count(group);
         Ok(TlsStream { conn, sock, group })
+    }
+
+    /// Reads the first message of the client, chooses the config by the groups it lists, and gives the connection
+    /// that has taken that message.
+    fn first_message(config: &TlsConfig, sock: &mut TcpStream, deadline: Instant) -> io::Result<ServerConnection> {
+        let mut acceptor = Acceptor::default();
+        loop {
+            sock.set_read_timeout(Some(left(deadline)?))?;
+            match acceptor.read_tls(sock) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(socket(error)),
+            }
+            match acceptor.accept() {
+                Ok(None) => {}
+                Ok(Some(accepted)) => {
+                    let groups: Vec<u16> = accepted.client_hello().named_groups().unwrap_or_default().iter().map(|group| u16::from(*group)).collect();
+                    return match accepted.into_connection(config.choose(&groups)) {
+                        Ok(conn) => Ok(conn),
+                        Err((error, alert)) => Err(refuse(sock, alert, error)),
+                    };
+                }
+                Err((error, alert)) => return Err(refuse(sock, alert, error)),
+            }
+        }
     }
 
     /// The code point of the key exchange group of this connection.

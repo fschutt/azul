@@ -240,14 +240,13 @@ fn the_https_lines_are_the_ones_the_settings_file_has() {
     assert_eq!(lines(InstallArgs::default()).unwrap(), None);
     let on = InstallArgs { https_bind: Some("0.0.0.0".to_string()), ..InstallArgs::default() };
     assert_eq!(lines(on.clone()).unwrap().as_deref(), Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"));
-    let more = InstallArgs { https_port: Some(8443), redirect_port: Some(0), groups: Some("post-quantum-only".to_string()), ..on.clone() };
+    let more = InstallArgs { https_port: Some(8443), redirect_port: Some(0), require_post_quantum: true, ..on.clone() };
     assert_eq!(lines(more).unwrap().as_deref(), Some("https-bind 0.0.0.0\nhttps-port 8443\ngroups post-quantum-only\n"));
     for bad in [
         InstallArgs { https_port: Some(443), ..InstallArgs::default() },
-        InstallArgs { groups: Some("hybrid".to_string()), ..InstallArgs::default() },
+        InstallArgs { require_post_quantum: true, ..InstallArgs::default() },
         InstallArgs { https_bind: Some("example.org".to_string()), ..InstallArgs::default() },
         InstallArgs { https_port: Some(0), ..on.clone() },
-        InstallArgs { groups: Some("classical".to_string()), ..on.clone() },
         InstallArgs { https_port: Some(80), ..on.clone() },
     ] {
         assert_eq!(lines(bad.clone()).unwrap_err().exit, 64, "{bad:?}");
