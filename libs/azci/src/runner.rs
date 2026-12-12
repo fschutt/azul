@@ -13,7 +13,7 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    github,
+    compiled, github,
     job::{now_ms, Job, Spec, State, Status, Store},
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
@@ -315,6 +315,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         for used in &spec.tools {
             let package = tool_use::package(store, &wasmer, used)?;
             spec.packages.push(package.display().to_string());
+            // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
+            compiled::put(store, &wasmer, used, &mut |line| eprintln!("tools: {line}"))?;
         }
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolEnd, 0);

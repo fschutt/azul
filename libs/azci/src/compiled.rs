@@ -1,0 +1,160 @@
+//! The compiled module of a program of the tool store, put where Wasmer looks for it before a job starts, so that this
+//! machine does not compile the module itself.
+//!
+//! The store holds the module as the engine compiled it, for a target and a CPU baseline (`artifact.rs`). Wasmer keeps a
+//! compiled module in `<cache dir>/compiled/<folder of the engine>/<SHA256>.bin`, named by the sha256 of the plain bytes of
+//! the module in upper case. A file that is there is loaded as it is. A file that cannot be loaded is deleted by Wasmer
+//! and the module is compiled as before, so a wrong file costs the artifact and not the run.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use azlin_secrets::Programs;
+
+use crate::{
+    artifact::{Compiler, Machine, Want, COMPILER_FAMILY, SETTINGS},
+    job::Store,
+    replicate::{self, Setup},
+    runtime::{self, WASMER_VERSION},
+    tool_use::{self, Used},
+};
+
+/// The folder below `compiled/` in which the Cranelift engine of this Wasmer looks for a module. It is fixed for a pinned
+/// engine (the version of the header of its artifacts is in it) and is spelled here and nowhere else.
+const CACHE_SUBDIR: &str = "cranelift-opts-rkyv-v25";
+
+/// The cache folder of Wasmer: `WASMER_CACHE_DIR`, else `cache` in `WASMER_DIR`, else `~/.wasmer/cache`.
+fn cache_dir(var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    if let Some(folder) = set("WASMER_CACHE_DIR") {
+        return Some(PathBuf::from(folder));
+    }
+    if let Some(folder) = set("WASMER_DIR") {
+        return Some(PathBuf::from(folder).join("cache"));
+    }
+    set("HOME").map(|home| PathBuf::from(home).join(".wasmer").join("cache"))
+}
+
+/// The file of the engine for the module with this sha256 (64 hex digits).
+fn module_file(cache: &Path, sha256: &str) -> PathBuf {
+    cache.join("compiled").join(CACHE_SUBDIR).join(format!("{}.bin", sha256.to_ascii_uppercase()))
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The sha256 of the plain bytes of the module of a tool, upper case. The program that makes it runs once for a file: the
+/// answer is kept next to the file under its sha384, which names the bytes.
+fn module_sha256(store: &Store, used: &Used) -> Result<String, String> {
+    let kept = store.root.join("tools").join("sha256").join(used.file_name());
+    if let Some(found) = fs::read_to_string(&kept).ok().map(|text| text.trim().to_string()).filter(|text| is_sha256(text)) {
+        return Ok(found.to_ascii_uppercase());
+    }
+    let found = runtime::sha256(&tool_use::blob(store, used))?.to_ascii_uppercase();
+    if !is_sha256(&found) {
+        return Err(format!("the sha256 of the module of {} is not 64 hex digits", used.name));
+    }
+    let failed = |e: std::io::Error| format!("{}: {e}", kept.display());
+    fs::create_dir_all(kept.parent().ok_or("no folder")?).map_err(failed)?;
+    let part = kept.with_extension(format!("{}.part", std::process::id()));
+    fs::write(&part, format!("{found}\n")).map_err(failed)?;
+    fs::rename(&part, &kept).map_err(failed)?;
+    Ok(found)
+}
+
+/// Moves the plain bytes of an artifact to the place of the engine, through a temporary file of the same folder and a
+/// rename, as the engine does it. A file that is there stays. True when the file was put.
+fn place(artifact: &Path, to: &Path) -> Result<bool, String> {
+    if to.exists() {
+        return Ok(false);
+    }
+    let failed = |e: std::io::Error| format!("{}: {e}", to.display());
+    fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(failed)?;
+    let part = to.with_extension(format!("bin.{}.part", std::process::id()));
+    if fs::rename(artifact, &part).is_err() {
+        // another file system: copy, and let the first copy go
+        fs::copy(artifact, &part).map_err(failed)?;
+        let _ = fs::remove_file(artifact);
+    }
+    fs::rename(&part, to).map_err(failed)?;
+    Ok(true)
+}
+
+/// What a start of Wasmer for `used` needs of the store, the machine and the folders. Apart from [`put`] so that a test can
+/// name a machine, a patch set and a cache folder.
+struct Place<'a> {
+    store: &'a Store,
+    setup: &'a Setup,
+    machine: &'a Machine,
+    cache: &'a Path,
+    patch_set: &'a str,
+}
+
+fn put_in(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    let sha256 = module_sha256(on.store, used)?;
+    let to = module_file(on.cache, &sha256);
+    if to.exists() {
+        return Ok(());
+    }
+    let want = Want {
+        module: &used.digest,
+        engine: WASMER_VERSION,
+        patch_set: on.patch_set,
+        compiler: Compiler::Newest(COMPILER_FAMILY),
+        settings: SETTINGS,
+    };
+    let folder = on.store.root.join("artifacts");
+    let brought = replicate::bring_artifact(on.setup, &Programs, &want, on.machine, &folder, &mut |line| say(line));
+    match brought {
+        Ok(Some(found)) => {
+            if place(&found.file, &to)? {
+                say(format!("{}: the compiled module for {} ({}) is in the cache of Wasmer", used.name, on.machine.target, found.cpu));
+            }
+            Ok(())
+        }
+        Ok(None) => {
+            say(format!("{}: the store has no compiled module for {}: it is compiled here", used.name, on.machine.target));
+            Ok(())
+        }
+        // a store of the user's own that fails is an error, the master that cannot be reached is said and the module compiled
+        Err(why) if on.setup.own.is_some() => Err(format!("{}: the compiled module: {why}", used.name)),
+        Err(why) => {
+            say(format!("{}: no compiled module ({why}): it is compiled here", used.name));
+            Ok(())
+        }
+    }
+}
+
+/// Puts the compiled module of a program of the tool store into the cache of the Wasmer at `wasmer`, if the store has one
+/// for this machine and this engine, and none is there yet. The file of the engine is looked up by the digest of the
+/// module, the patch set of the engine, the compiler family, the settings, the target and the CPU baseline of this machine.
+/// A program that is a package is not looked up. Each thing said is one line for the log of the job.
+pub fn put(store: &Store, wasmer: &Path, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    if used.package {
+        return Ok(());
+    }
+    let Some(patch_set) = runtime::patch_set_of(store, wasmer) else {
+        say(format!(
+            "{}: no compiled module is looked up: this Wasmer is not a build of the tool store with the digests of its patches",
+            used.name
+        ));
+        return Ok(());
+    };
+    let Some(cache) = cache_dir(&|name| std::env::var(name).ok()) else {
+        say(format!("{}: no compiled module is looked up: there is no cache folder of Wasmer (set WASMER_CACHE_DIR)", used.name));
+        return Ok(());
+    };
+    let Some(machine) = Machine::here() else {
+        say(format!("{}: no compiled module is looked up: this system has none", used.name));
+        return Ok(());
+    };
+    let setup = Setup::from_env()?;
+    put_in(&Place { store, setup: &setup, machine: &machine, cache: &cache, patch_set: &patch_set }, used, say)
+}
+
+#[cfg(test)]
+#[path = "compiled_test.rs"]
+mod tests;

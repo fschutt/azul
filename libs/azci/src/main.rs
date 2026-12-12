@@ -14,6 +14,7 @@ mod cache_cmd;
 mod catalogue;
 mod check;
 mod artifact;
+mod compiled;
 mod encoding;
 mod expr;
 mod export;
@@ -96,6 +97,10 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      cargo and rustc also get HOME=/tmp and a 32 MiB stack
                                      With --store, a tool also gets the variables it reads
                                      from that store, such as GH_TOKEN for gh
+                                     A single program that the store has compiled for this
+                                     machine and for the Wasmer of the store (run and job
+                                     say so on the log) is put in the cache of Wasmer
+                                     before the job starts, so that it is not compiled here
   azci status [job]                  all jobs, or one
   azci run --json ...                prints one JSON line at once instead of the number: id, state,
                                      node, how many jobs run ahead of it, the estimate in minutes
