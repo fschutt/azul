@@ -96,8 +96,10 @@ impl Keychain {
     #[cfg(feature = "keyring")]
     #[must_use]
     pub fn closed(why: &'static str) -> Keychain {
+        // The background keyring, not the person's: the person's keyring opens the gate with its first call, which is
+        // the one thing this keychain must not do.
         let keyrings = azul_storage_azul::azul_keyring::AppKeyrings::closed_in(OWNER_SERVICE, why);
-        Keychain::in_keyring(keyrings.user())
+        Keychain::in_keyring(keyrings.background())
     }
 
     /// The keychain of this build for the command `arguments` name. A command that reaches for the owner's keys
