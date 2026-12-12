@@ -7,9 +7,14 @@
 //!
 //! The deploy needs to know which pages to rewrite. This module finds them, so nobody keeps a list of paths in
 //! `rust.yml`. The data names the releases: the Storage Server in `doc/storage_pages/storage_server.toml`, every other
-//! tool in `doc/tool_pages.toml`. The pages are the pages the build wrote that contain an address of one of those
-//! releases. The result is `release-downloads.json` in the root of the site. The deploy reads it and calls
+//! tool in `doc/tool_pages.toml`, and the release `<version>` of the site, which holds the demos the pages of the apps
+//! link. The pages are the pages the build wrote that contain an address of one of those releases. The result is
+//! `release-downloads.json` in the root of the site. The deploy reads it and calls
 //! `scripts/prune_dead_release_links.py --releases`.
+//!
+//! The deploy asks GitHub which files a release holds at that moment. The pages of the apps are right for that moment
+//! only: a site deployed before the demos were published greys every demo out, and stays so until the site is
+//! deployed again (`run_mode` `website`).
 //!
 //! The name of the downloads repository of the Storage Server is written once, in `storage_server.toml`. This module
 //! reads it from there.
@@ -20,6 +25,7 @@ use super::{
     storage_pages::{downloads, server},
     tool_pages::{self, Release},
 };
+use crate::dllgen::deploy::RELEASE_REPO;
 
 /// The name of the file in the root of the site.
 pub const FILE: &str = "release-downloads.json";
@@ -36,8 +42,19 @@ pub struct Marked {
     pub pages: Vec<String>,
 }
 
+impl Marked {
+    fn of(release: Release) -> Marked {
+        Marked { repo: release.repo, tag: release.tag, files: release.files, pages: Vec::new() }
+    }
+
+    /// The start of every address of a file of the release, from the one address builder.
+    pub fn prefix(&self) -> String {
+        downloads::release_asset_url(&self.repo, &self.tag, "")
+    }
+}
+
 /// Adds `release` to the list. A release with the same repository and tag is the same release: its files are joined.
-fn join(list: &mut Vec<Release>, release: Release) {
+fn join(list: &mut Vec<Marked>, release: Marked) {
     match list.iter_mut().find(|r| r.repo == release.repo && r.tag == release.tag) {
         Some(known) => {
             for file in release.files {
@@ -50,9 +67,10 @@ fn join(list: &mut Vec<Release>, release: Release) {
     }
 }
 
-/// Every release the pages of the site link, each once: the Storage Server with all its files, then the releases of the
-/// tools. The data of the Storage Server and of the tools is the only source.
-pub fn known() -> Result<Vec<Release>, String> {
+/// Every release the pages of the site link, each once, without pages: the Storage Server with all its files, then the
+/// releases of the tools, then the release `version` of the site (the demos). The data of the Storage Server and of the tools is
+/// the only source of the first ones. The files of the release `version` are the ones the pages link, found in `collect`.
+pub fn known(version: &str) -> Result<Vec<Marked>, String> {
     let content = server::Content::parse(&server::content_text())?;
     let settings = content
         .downloads
@@ -61,27 +79,23 @@ pub fn known() -> Result<Vec<Release>, String> {
     let mut out = Vec::new();
     join(
         &mut out,
-        Release {
+        Marked {
             repo: settings.repo.clone(),
             tag: settings.tag.clone(),
-            checksums: settings.checksums.file.clone(),
             files: downloads::files(settings, &content.download, &content.extra_files),
+            pages: Vec::new(),
         },
     );
     for release in tool_pages::releases()? {
-        join(&mut out, release);
+        join(&mut out, Marked::of(release));
     }
+    join(&mut out, Marked { repo: RELEASE_REPO.to_string(), tag: version.to_string(), files: Vec::new(), pages: Vec::new() });
     Ok(out)
 }
 
-/// The start of every address of a file of the release, from the one address builder.
-pub fn prefix(release: &Release) -> String {
-    downloads::release_asset_url(&release.repo, &release.tag, "")
-}
-
 /// The pages, by path, whose text holds an address of a file of the release.
-pub fn pages_linking(pages: &[(String, String)], release: &Release) -> Vec<String> {
-    let prefix = prefix(release);
+pub fn pages_linking(pages: &[(String, String)], release: &Marked) -> Vec<String> {
+    let prefix = release.prefix();
     let mut out: Vec<String> = pages
         .iter()
         .filter(|(_, html)| html.contains(&prefix))
@@ -92,15 +106,40 @@ pub fn pages_linking(pages: &[(String, String)], release: &Release) -> Vec<Strin
     out
 }
 
-/// The releases that have a page, with their pages. `pages` are (path, html) of every page the build wrote.
-pub fn collect(pages: &[(String, String)]) -> Result<Vec<Marked>, String> {
+/// The names of the files of the release that the pages link, sorted, each once. A name ends at the end of the address:
+/// at a quote, an angle bracket, a space or a bracket.
+pub fn files_linked(pages: &[(String, String)], release: &Marked) -> Vec<String> {
+    let prefix = release.prefix();
+    let mut out: Vec<String> = Vec::new();
+    for (_, html) in pages {
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find(&prefix) {
+            rest = &rest[at + prefix.len()..];
+            let end = rest.find(|c: char| matches!(c, '"' | '\'' | '<' | '>' | ' ' | ')' | '\\' | '\n')).unwrap_or(rest.len());
+            if end > 0 {
+                out.push(rest[..end].to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The releases that have a page, with their pages. `pages` are (path, html) of every page the build wrote, `version` is the
+/// version of the site. The files of the release `version` are the ones the pages link.
+pub fn collect(pages: &[(String, String)], version: &str) -> Result<Vec<Marked>, String> {
     let mut out = Vec::new();
-    for release in known()? {
+    for mut release in known(version)? {
         let linked = pages_linking(pages, &release);
         if linked.is_empty() {
             continue;
         }
-        out.push(Marked { repo: release.repo, tag: release.tag, files: release.files, pages: linked });
+        if release.tag == version && release.repo == RELEASE_REPO {
+            release.files = files_linked(pages, &release);
+        }
+        release.pages = linked;
+        out.push(release);
     }
     Ok(out)
 }
@@ -135,15 +174,15 @@ fn page_path(root: &Path, file: &Path) -> Option<String> {
 }
 
 /// Writes `release-downloads.json` into the site, from the files the build wrote (`written`, as `marketing::write_site`
-/// gives them).
-pub fn write(root: &Path, written: &[PathBuf]) -> anyhow::Result<()> {
+/// gives them). `version` is the version of the site.
+pub fn write(root: &Path, written: &[PathBuf], version: &str) -> anyhow::Result<()> {
     let mut pages = Vec::new();
     for file in written {
         if let Some(path) = page_path(root, file) {
             pages.push((path, std::fs::read_to_string(file)?));
         }
     }
-    let marked = collect(&pages).map_err(anyhow::Error::msg)?;
+    let marked = collect(&pages, version).map_err(anyhow::Error::msg)?;
     std::fs::write(root.join(FILE), json(&marked))?;
     Ok(())
 }

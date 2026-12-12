@@ -50,10 +50,11 @@ Usage:
         --repo fschutt/azul \
         website/ui/release/0.2.0.html website/ui/release/0.2.0/index.html
 
-THE RELEASES OF THE TOOLS AND OF THE STORAGE SERVER
----------------------------------------------------
+THE RELEASES OF THE TOOLS, OF THE STORAGE SERVER AND OF THE APPS
+-----------------------------------------------------------------
 The pages of the tools and of the Storage Server link the files of other releases (a stable tag such as
-`storage-latest`, in the same or in another repository). The build lists them in `release-downloads.json`
+`storage-latest`, in the same or in another repository). The pages of the apps link the demos of the release of the
+version of the site. The build lists all of them in `release-downloads.json`
 (doc/src/docgen/release_downloads.rs): for each release its repository, its tag and the pages that link it.
 `--releases` reads that list, asks GitHub (`gh release view`) which assets each release has, and marks every link
 to a file that is not there as "Not yet available":
@@ -65,6 +66,10 @@ A release that does not exist yet (`gh` says "release not found") is an empty re
 Any other failure of `gh` stops the run before a page is touched, because a failed call looks like an empty
 release, and then every download of the site would say "Not yet available". A page of the list that is not in the
 site stops it too: the list and the site must agree.
+
+The answer is the state of the release at that moment. A run that publishes no demos (`website`) marks the demos
+that are not on the release then. A page that is deployed again later shows what the release holds by then.
+A grey box that the build wrote (a system with no file) holds no link, so it is left as it is.
 """
 import argparse
 import html
@@ -330,7 +335,8 @@ def mark_releases(listing, site, gh, missing_label):
             print(f"no assets in {repo} {tag}: every download of it says {missing_label}")
         work.append((repo, tag, assets, files))
     for repo, tag, assets, files in work:
-        prune(tag, repo, site, assets, files, missing_label)
+        # the files of a release `tag` that sit on Pages are in ui/release/<tag>/ (the demos of the apps are all on the release itself)
+        prune(tag, repo, os.path.join(site, "ui", "release", tag), assets, files, missing_label)
     return 0
 
 

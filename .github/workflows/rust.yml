@@ -7126,12 +7126,14 @@ jobs:
             "website/ui/release/${AZUL_VERSION}.html" \
             "$REL/index.html"
 
-      # Some pages link the files of a release that is not this one: the pages of the Storage Server and of the tools. The
-      # release has a stable tag, in this or in another repository, and its files may not be published yet. A link to a file that
-      # is not there is never a dead link. It becomes the grey box "Not yet available", or those words. The site build writes
-      # release-downloads.json (doc/src/docgen/release_downloads.rs): each release with the pages that link it. No page is named here.
-      # The script asks GitHub for the assets of each release. A release that does not exist is an empty one. Any other failure of
-      # that call stops the step before it changes a page.
+      # Some pages link the files of a release whose files may not be published yet: the pages of the Storage Server and of the
+      # tools (a stable tag, in this or in another repository) and the pages of the apps (the demos of the release of this version).
+      # A link to a file that is not there is never a dead link. It becomes the grey box "Not yet available", or those words. The
+      # site build writes release-downloads.json (doc/src/docgen/release_downloads.rs): each release with the pages that link it.
+      # No page is named here. The script asks GitHub for the assets of each release. A release that does not exist is an empty one.
+      # Any other failure of that call stops the step before it changes a page.
+      # The answer is the state of the release now. The run mode `website` publishes no demos: the pages of the apps then show the
+      # demos that are on the release at this moment. After a later publish of the demos, run the mode `website` again.
       - name: Mark the downloads of the releases that are not published yet
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -7145,7 +7147,8 @@ jobs:
             --missing-label "Not yet available"
 
       # The install steps and the guides name a download by URL. After the trim, a Pages URL needs its file
-      # in the tree and a Release URL needs its asset. The two steps above cover the release page and the pages of the other releases (the Storage Server and the tools).
+      # in the tree and a Release URL needs its asset. The two steps above cover the release page and every page that
+      # links a release (the Storage Server, the tools and the apps).
       # A missing file is a warning: some files come from builds that may fail, and the checks after the
       # deploy fail on those.
       - name: Check that every documented download exists

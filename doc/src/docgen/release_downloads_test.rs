@@ -1,17 +1,20 @@
 use super::*;
 
-fn release(repo: &str, tag: &str, files: &[&str]) -> Release {
-    Release {
+fn release(repo: &str, tag: &str, files: &[&str]) -> Marked {
+    Marked {
         repo: repo.to_string(),
         tag: tag.to_string(),
-        checksums: "SHA256SUMS".to_string(),
         files: files.iter().map(|f| f.to_string()).collect(),
+        pages: Vec::new(),
     }
 }
 
 fn page(path: &str, html: &str) -> (String, String) {
     (path.to_string(), html.to_string())
 }
+
+/// The version of the site in these tests.
+const VERSION: &str = "9.8.7";
 
 /// The data of the Storage Server, as the build reads it.
 fn storage_settings() -> downloads::Settings {
@@ -21,7 +24,7 @@ fn storage_settings() -> downloads::Settings {
 
 #[test]
 fn the_releases_come_from_the_data_and_each_one_is_listed_once() {
-    let list = known().unwrap();
+    let list = known(VERSION).unwrap();
     let ids: Vec<(String, String)> = list.iter().map(|r| (r.repo.clone(), r.tag.clone())).collect();
     let settings = storage_settings();
     assert_eq!(ids[0], (settings.repo.clone(), settings.tag.clone()), "the Storage Server first, from its data file");
@@ -29,6 +32,8 @@ fn the_releases_come_from_the_data_and_each_one_is_listed_once() {
         assert!(ids.contains(&("fschutt/azul".to_string(), tag.to_string())), "{tag}: {ids:?}");
     }
     assert!(ids.iter().any(|(repo, tag)| repo == "fschutt/azul" && tag.starts_with("server-tools-")), "{ids:?}");
+    assert!(ids.contains(&(RELEASE_REPO.to_string(), VERSION.to_string())), "the release of the site, with the demos: {ids:?}");
+    assert_eq!(RELEASE_REPO, "fschutt/azul");
     let mut sorted = ids.clone();
     sorted.sort();
     sorted.dedup();
@@ -39,7 +44,7 @@ fn the_releases_come_from_the_data_and_each_one_is_listed_once() {
 fn the_storage_release_has_every_file_of_the_data_not_only_those_of_the_tool_page() {
     let content = server::Content::parse(&server::content_text()).unwrap();
     let settings = content.downloads.as_ref().unwrap();
-    let storage = &known().unwrap()[0];
+    let storage = &known(VERSION).unwrap()[0];
     assert_eq!(storage.files, downloads::files(settings, &content.download, &content.extra_files));
     assert!(storage.files.iter().any(|f| f.ends_with(".iso")), "{:?}", storage.files);
     assert!(storage.files.iter().any(|f| f == "SHA256SUMS"), "{:?}", storage.files);
@@ -71,13 +76,52 @@ fn a_page_is_listed_when_it_holds_an_address_of_the_release_and_for_no_other_rea
         page("c", &format!("<a href=\"{}\">x</a>", downloads::release_asset_url("o/r", "other", "a.iso"))),
     ];
     assert_eq!(pages_linking(&pages, &r), ["storage/ctl", "storage/docs"], "sorted, once, and not the near misses");
-    assert!(prefix(&r).ends_with("/storage-latest/"), "the tag ends at the slash: {}", prefix(&r));
+    assert!(r.prefix().ends_with("/storage-latest/"), "the tag ends at the slash: {}", r.prefix());
+}
+
+#[test]
+fn the_demos_of_the_release_of_the_site_are_listed_with_every_page_that_links_them() {
+    use crate::dllgen::deploy::asset_url;
+    let me = release(RELEASE_REPO, VERSION, &[]);
+    // the address of a demo, of a phone build and of a file on Pages, as the pages of the apps build them
+    let linux = asset_url(VERSION, "demos/AzMaps-linux");
+    let phone = asset_url(VERSION, "mobile-apps/AzMaps-android-arm64.apk");
+    let small = asset_url(VERSION, "api.json");
+    assert!(linux.starts_with(&me.prefix()) && linux.ends_with("/AzMaps-linux.tar.gz"), "{linux}");
+    assert!(phone.starts_with(&me.prefix()) && phone.ends_with("/AzMaps-android-arm64.apk"), "{phone}");
+    assert!(!small.starts_with(&me.prefix()), "a small file is on Pages, not on the release: {small}");
+    let tile = |url: &str| format!("<a class=\"docs-card\" data-os=\"linux\" href=\"{url}\"><h4>Linux x86-64</h4></a>");
+    let old = asset_url("9.8.6", "demos/AzMaps-linux");
+    let pages = vec![
+        page("apps/maps", &tile(&linux)),
+        page("apps/maps/releases", &format!("{}{}", tile(&linux), tile(&phone))),
+        page("apps/paint", &tile(&old)),
+        page("apps", "<a href=\"/apps/maps\">Maps</a>"),
+    ];
+    let list = collect(&pages, VERSION).unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!((list[0].repo.as_str(), list[0].tag.as_str()), (RELEASE_REPO, VERSION));
+    assert_eq!(list[0].pages, ["apps/maps", "apps/maps/releases"], "the pages of the apps that link this release, not the one that links an older one");
+    assert_eq!(list[0].files, ["AzMaps-android-arm64.apk", "AzMaps-linux.tar.gz"], "the files the pages link");
+}
+
+#[test]
+fn the_name_of_a_linked_file_ends_at_the_end_of_its_address() {
+    let r = release("o/r", "t", &[]);
+    let url = |f: &str| downloads::release_asset_url("o/r", "t", f);
+    let html = format!(
+        "<a href=\"{}\">a</a> <a href='{}'>b</a> text {} and ({}) <code>{}</code>{}",
+        url("a.zip"), url("b.zip"), url("c.zip"), url("d.zip"), url("e.zip"), url("f.zip")
+    );
+    let pages = vec![page("p", &html)];
+    assert_eq!(files_linked(&pages, &r), ["a.zip", "b.zip", "c.zip", "d.zip", "e.zip", "f.zip"]);
+    assert!(files_linked(&[page("q", "<p>nothing</p>")], &r).is_empty());
 }
 
 #[test]
 fn a_release_no_page_links_is_not_in_the_list() {
     let pages = vec![page("x", "<p>nothing</p>")];
-    assert!(collect(&pages).unwrap().is_empty());
+    assert!(collect(&pages, VERSION).unwrap().is_empty());
 }
 
 #[test]
@@ -129,7 +173,7 @@ fn write_puts_the_json_into_the_site_from_the_files_the_build_wrote() {
         dir.path().join("pages/proxy/index.html"),
         dir.path().join("plain.html"),
     ];
-    write(dir.path(), &written).unwrap();
+    write(dir.path(), &written, VERSION).unwrap();
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join(FILE)).unwrap()).unwrap();
     let list = value["releases"].as_array().unwrap();

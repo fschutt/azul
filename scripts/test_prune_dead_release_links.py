@@ -318,7 +318,7 @@ TABLE = (f'<table><tr><td><a href="{FILES_URL}/StorageServer-x86_64.iso">Storage
          f'<td>The boot image.</td></tr></table>\n')
 
 
-class ReleasesModeTest(unittest.TestCase):
+class ReleasesHarness(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -352,6 +352,9 @@ class ReleasesModeTest(unittest.TestCase):
         self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
         return done.stdout
 
+
+
+class ReleasesModeTest(ReleasesHarness):
     def two_releases(self):
         self.page("storage/ctl", tool_page_of(CTL, CTL_MAC))
         self.page("storage/releases", TABLE)
@@ -474,6 +477,94 @@ class ReleasesModeTest(unittest.TestCase):
 
 def tool_page_of(*tiles):
     return tool_page(*tiles, checksums=False)
+
+
+# The pages of the apps (docgen::apps): a tile for each build, a grey box the build wrote for a system with no file, and the main
+# button. The demos are files of the release of the version of the site, in the repository of the site (here: owner/azul, 0.2.0).
+APP_URL = f"https://github.com/{REPO}/releases/download/{VERSION}"
+APP_LINUX = tile("linux", "Linux x86-64", "AzMaps-linux.tar.gz", url=APP_URL)
+APP_MAC = tile("macos", "macOS Apple Silicon", "AzMaps-macos.tar.gz", url=APP_URL)
+APP_APK = tile("android", "Android arm64 APK", "AzMaps-android-arm64.apk", url=APP_URL)
+APP_GREY = grey_box("Windows x86-64") + "\n"
+
+
+def app_page(*tiles):
+    return ('<p class="app-actions"><a class="btn btn-primary app-main" href="#downloads">Download</a></p>\n'
+            '<h2 id="downloads">Downloads</h2>\n<div class="docs-card-grid">\n' + "".join(tiles) + "</div>\n"
+            '<p class="app-links"><a href="/apps/maps/releases">Releases</a> <a href="/apps/maps/docs">Documentation</a></p>\n')
+
+
+class AppPagesTest(ReleasesHarness):
+    """The demos of the release of the version: the same list, the same call, the same boxes as the tools."""
+
+    def apps(self):
+        self.page("apps/maps", app_page(APP_LINUX, APP_MAC, APP_GREY, APP_APK))
+        self.page("apps/maps/releases", app_page(APP_LINUX, APP_MAC, APP_GREY, APP_APK))
+        self.page("apps/paint", app_page(tile("linux", "Linux x86-64", "AzPaint-linux.tar.gz", url=APP_URL)))
+        return {"repo": REPO, "tag": VERSION, "files": [], "pages": ["apps/maps", "apps/maps/releases", "apps/paint"]}
+
+    def test_no_release_greys_every_demo_and_keeps_the_grey_boxes_of_the_build_as_they_are(self):
+        listing = self.listing([self.apps()])
+        out = self.run_releases(listing, world={})
+        for name in ("apps/maps", "apps/maps/releases"):
+            for html in self.read(name):
+                self.assertNotIn("releases/download", html, name)
+                self.assertNotIn("data-os", html, name)
+                self.assertEqual(html.count("docs-card-unavailable"), 4, "three tiles became grey boxes, the fourth was one already")
+                self.assertEqual(html.count("Not yet available"), 4, name)
+                self.assertIn(APP_GREY, html, "the grey box of the build is as the build wrote it")
+                self.assertIn('<a class="btn btn-primary app-main" href="#downloads">Download</a>', html)
+                self.assertIn('<a href="/apps/maps/releases">Releases</a>', html)
+        self.assertIn(f"no assets in {REPO} {VERSION}", out)
+
+    def test_some_assets_keep_their_tiles_and_the_rest_become_grey_boxes_in_the_same_places(self):
+        listing = self.listing([self.apps()])
+        self.run_releases(listing, world={f"{REPO}@{VERSION}": ["AzMaps-linux.tar.gz", "AzMaps-android-arm64.apk", "AzPaint-linux.tar.gz"]})
+        html, twin = self.read("apps/maps")
+        self.assertEqual(html, twin)
+        self.assertIn(APP_LINUX + grey_box("macOS Apple Silicon") + "\n" + APP_GREY + APP_APK, html)
+        self.assertEqual(html.count("Not yet available"), 2)
+        self.assertEqual(self.read("apps/paint")[0], app_page(tile("linux", "Linux x86-64", "AzPaint-linux.tar.gz", url=APP_URL)))
+
+    def test_a_grey_box_of_the_build_is_not_marked_twice(self):
+        # a page whose only tile is published: nothing changes, and the grey box stays one box
+        self.page("apps/maps", app_page(APP_LINUX, APP_GREY))
+        listing = self.listing([{"repo": REPO, "tag": VERSION, "files": [], "pages": ["apps/maps"]}])
+        before = self.read("apps/maps")
+        self.run_releases(listing, world={f"{REPO}@{VERSION}": ["AzMaps-linux.tar.gz"]})
+        self.assertEqual(self.read("apps/maps"), before)
+        self.assertEqual(before[0].count("docs-card-unavailable"), 1)
+
+    def test_a_bad_gateway_for_the_demos_stops_the_run_and_the_pages_of_the_tools_stay_as_they_were(self):
+        listing = self.listing([self.apps(), self.tool_release()])
+        before = {n: self.read(n) for n in ("apps/maps", "apps/paint", "pages/proxy")}
+        out = self.run_releases(listing, world={f"{REPO}@{VERSION}": {"error": "HTTP 502: Bad Gateway"}}, expect=1)
+        self.assertIn("::error::", out)
+        self.assertIn(f"{REPO} {VERSION}", out)
+        self.assertEqual({n: self.read(n) for n in before}, before)
+
+    def tool_release(self):
+        self.page("pages/proxy", tool_page(LINUX, ARM))
+        return {"repo": TOOL_REPO, "tag": TOOL_TAG, "files": [], "pages": ["pages/proxy"]}
+
+    def test_a_file_on_pages_is_looked_up_in_the_folder_of_its_release_not_in_the_root_of_the_site(self):
+        small = f"<a href='/ui/release/{VERSION}/api.json'>api.json</a> <a href='/ui/release/{VERSION}/gone.json'>gone</a>"
+        self.page("apps/maps", small)
+        (self.site / "ui" / "release" / VERSION).mkdir(parents=True)
+        (self.site / "ui" / "release" / VERSION / "api.json").write_text("{}")
+        listing = self.listing([{"repo": REPO, "tag": VERSION, "files": [], "pages": ["apps/maps"]}])
+        self.run_releases(listing, world={f"{REPO}@{VERSION}": ["x"]})
+        html = self.read("apps/maps")[0]
+        self.assertIn(f"<a href='/ui/release/{VERSION}/api.json'>api.json</a>", html)
+        self.assertIn("gone &mdash; Not yet available", html)
+
+    def test_the_demos_and_the_tools_are_asked_in_the_order_of_the_list_with_one_call_each(self):
+        listing = self.listing([self.apps(), self.tool_release()])
+        self.run_releases(listing, world={})
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(), [
+            f"release view {VERSION} --repo {REPO} --json assets -q .assets[].name",
+            f"release view {TOOL_TAG} --repo {TOOL_REPO} --json assets -q .assets[].name",
+        ])
 
 
 if __name__ == "__main__":

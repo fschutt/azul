@@ -11,7 +11,7 @@ use anyhow::Result;
 use crate::{
     api::ApiData,
     dllgen::{bundles, demo_apps, license::License},
-    docgen::UI_PATH,
+    docgen::{storage_pages::downloads::release_asset_url, UI_PATH},
 };
 
 /// Verifies that all example files referenced in api.json exist on the filesystem.
@@ -2005,6 +2005,10 @@ pub(crate) fn is_tarred(filename: &str) -> bool {
         || filename.contains("/demos/")
 }
 
+/// The repository whose release `<version>` holds the large files of the site: the demos, the libraries and the bindings.
+/// The address of a file comes from the one builder of the site ([`release_asset_url`]).
+pub(crate) const RELEASE_REPO: &str = "fschutt/azul";
+
 /// Build the download URL for a release asset, routing LARGE assets to the
 /// GitHub Release and SMALL assets to the Pages-hosted release dir.
 ///
@@ -2020,7 +2024,7 @@ pub(crate) fn asset_url(version: &str, filename: &str) -> String {
         // `.tar.gz` suffix to match what was uploaded.
         let basename = filename.rsplit('/').next().unwrap_or(filename);
         let suffix = if is_tarred(filename) { ".tar.gz" } else { "" };
-        format!("https://github.com/fschutt/azul/releases/download/{version}/{basename}{suffix}")
+        release_asset_url(RELEASE_REPO, version, &format!("{basename}{suffix}"))
     } else {
         format!("{UI_PATH}/release/{version}/{filename}")
     }
@@ -2076,13 +2080,12 @@ static MOBILE_BUILDS: &[(&str, &str, &str)] = &[
 
 /// The tiles of the drop-in libraries of the phones: the static and the shared library of every build.
 fn mobile_library_cards(version: &str) -> String {
-    let base = format!("https://github.com/fschutt/azul/releases/download/{version}");
     let mut cards = Vec::new();
     for (label, ext, title) in MOBILE_BUILDS {
         let static_lib = format!("libazul-{label}.a.tar.gz");
         let shared_lib = format!("libazul-{label}.{ext}");
-        let static_url = format!("{base}/{static_lib}");
-        let shared_url = format!("{base}/{shared_lib}");
+        let static_url = release_asset_url(RELEASE_REPO, version, &static_lib);
+        let shared_url = release_asset_url(RELEASE_REPO, version, &shared_lib);
         cards.push(file_card(&static_url, &format!("{title}, static library"), &static_lib));
         cards.push(file_card(&shared_url, &format!("{title}, shared library"), &shared_lib));
     }

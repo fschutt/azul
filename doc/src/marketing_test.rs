@@ -280,9 +280,6 @@ fn every_page_that_links_a_release_is_listed_for_the_deploy_to_mark() {
         }
     }
     for ((repo, tag), mut at) in found {
-        if tag == version {
-            continue; // the files of the version of the release page: the deploy prunes them in their own step
-        }
         at.sort();
         let marked = listed
             .get(&(repo.clone(), tag.clone()))
@@ -291,17 +288,25 @@ fn every_page_that_links_a_release_is_listed_for_the_deploy_to_mark() {
     }
     // the releases of the data, with the pages that must be there
     let storage = docgen::storage_pages::server::Content::parse(&docgen::storage_pages::server::content_text()).unwrap().downloads.unwrap();
-    let must: [((String, String), &[&str]); 4] = [
+    let must: [((String, String), &[&str]); 5] = [
         ((storage.repo, storage.tag), &["storage/ctl", "storage/docs", "storage/releases"]),
         (("fschutt/azul".to_string(), "azlin-ci-latest".to_string()), &["ci/ctl"]),
         (("fschutt/azul".to_string(), "page-proxy-latest".to_string()), &["pages/proxy"]),
         (("fschutt/azul".to_string(), docgen::tool_pages::releases().unwrap().iter().find(|r| r.tag.starts_with("server-tools-")).unwrap().tag.clone()), &["apps/drive/server"]),
+        // the demos: the release of the version of the site, linked by the page of an app and by its releases page
+        (("fschutt/azul".to_string(), version.clone()), &["apps/drive", "apps/drive/releases"]),
     ];
     for (key, want) in must {
         let at = listed.get(&key).unwrap_or_else(|| panic!("{key:?} is not listed: {listed:?}"));
         for page in want {
             assert!(at.iter().any(|p| p == page), "{key:?} lists {at:?}, and not {page}");
         }
+    }
+    // the pages that link the release of the version are the pages of the apps and nothing else, and none is left out
+    let demos = listed.get(&("fschutt/azul".to_string(), version.clone())).expect("the release of the version is listed");
+    assert!(demos.len() > 20, "{} pages", demos.len());
+    for page in demos {
+        assert!(page.starts_with("apps/"), "{page} links the release of the version, and is no page of the apps");
     }
     // every listed page is there, at both addresses
     for (key, at) in &listed {
@@ -311,4 +316,26 @@ fn every_page_that_links_a_release_is_listed_for_the_deploy_to_mark() {
             }
         }
     }
+}
+
+/// A platform the demo list has no file for is a grey box in the page the build writes (`unavailable_box_html`). It is no link, so the
+/// deploy has nothing to mark in it: the box is never marked twice, and its words are the words the deploy writes.
+#[test]
+fn a_grey_box_the_build_wrote_is_no_link_and_has_the_words_of_the_deploy() {
+    let (_dir, pages) = written_site();
+    let mut boxes = 0;
+    for page in pages.iter().filter(|p| p.extension().is_some_and(|e| e == "html")) {
+        let html = fs::read_to_string(page).unwrap();
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find("<div class=\"docs-card docs-card-unavailable\"") {
+            let tail = &rest[at..];
+            let end = tail.find("</div>").expect("the box is closed");
+            let element = &tail[..end];
+            assert!(!element.contains("href") && !element.contains("<a "), "{}: a grey box with a link: {element}", page.display());
+            assert!(element.contains("<p class=\"docs-card-file\">Not yet available</p>"), "{}: {element}", page.display());
+            boxes += 1;
+            rest = &tail[end..];
+        }
+    }
+    println!("{boxes} grey boxes in the pages the build wrote");
 }
