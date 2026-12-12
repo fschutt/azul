@@ -3,6 +3,9 @@
 
 #[cfg(feature = "gui")]
 mod gui;
+// The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
+#[cfg(all(test, not(feature = "gui")))]
+use azul_storage as _;
 mod apt;
 mod bench;
 mod apt_index;
