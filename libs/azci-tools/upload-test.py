@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""upload-test.py <work folder>: tests upload.py against a local SQLite store (AZCI_SQLITE). No network, no Turso.
+
+  - --migrate on a store from before: the columns and the table appear, the rows stay, stored_size = size, a second run changes nothing
+  - upload with every kind identity, then --recompress with zstd for webc, wasm and artifact: the compressible rows are packed under the key
+    "zstd:<digest>", a row of random bytes stays identity, the old chunks are gone, the packed chunks decode to the plain digest
+  - upload again: every row is "have", nothing changes
+  - --dry-run: the first and the last line are the same sentence (nothing is uploaded before the owner's go, question T2), it contacts no store
+    (the Turso address is a name that does not exist) and writes nothing
+  - an object of encoding azc1 without an encoder stops with a message
+Leaves <work folder>/store.sqlite (the packed store) for the Worker test. Needs the program zstd."""
+import hashlib, json, os, pathlib, sqlite3, subprocess, sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+UPLOAD = str(HERE / "upload.py")
+WORK = pathlib.Path(sys.argv[1]).resolve()
+OUT = WORK / "out"
+(OUT / "files").mkdir(parents=True, exist_ok=True)
+SENTENCE = "Nothing is uploaded before the owner's go (open question T2). This is a dry run: no store is contacted."
+
+
+def run(*args, env=None, expect=0):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}
+    e.update(env or {})
+    r = subprocess.run([sys.executable, UPLOAD, *args], capture_output=True, text=True, env=e)
+    assert r.returncode == expect, f"upload.py {args}: exit {r.returncode}\n{r.stdout}\n{r.stderr}"
+    return r.stdout
+
+
+def rows(db, sql):
+    return [list(r) for r in sqlite3.connect(db).execute(sql)]
+
+
+def check(cond, what):
+    assert cond, what
+    print("ok:", what, flush=True)
+
+
+# the files of a run of ingest.sh: text-like (compresses), random (does not), an artifact
+text = b"a module that compresses well " * 30000
+noise = os.urandom(700_000)
+art = b"compiled code of a function " * 40000
+files = {"grep.webc": text, "sed.wasm": noise, "rustc.wasmu": art}
+for name, data in files.items():
+    (OUT / "files" / name).write_bytes(data)
+tools = [
+    {"name": n, "version": v, "target": "wasm32-wasix", "ok": True, "file": f"files/{f}", "source": "package", "smoke": "{}",
+     "sha256": hashlib.sha256(files[f]).hexdigest(), "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": []}}
+    for n, v, f in (("grep", "3.12.0", "grep.webc"), ("sed", "4.9.0", "sed.wasm"))
+]
+(OUT / "ingest.json").write_text(json.dumps({"tools": tools}))
+key = {"module": "sha384:" + "ab" * 48, "engine": "7.6.0", "patch_set": "sha384:" + "cd" * 48, "compiler": "llvm-23.1",
+       "settings": "opt=aggressive", "target": "x86_64-unknown-linux-gnu", "cpu": "x86-64-v3", "file": "files/rustc.wasmu"}
+(OUT / "artifacts.json").write_text(json.dumps({"artifacts": [key]}))
+identity = WORK / "policy-identity.json"
+identity.write_text(json.dumps({"default": "identity", "kinds": {}}))
+packed = WORK / "policy-zstd.json"
+packed.write_text(json.dumps({"default": "identity", "kinds": {"webc": "zstd", "wasm": "zstd", "artifact": "zstd"}}))
+
+# 1. a store from before
+old = WORK / "old.sqlite"
+old.unlink(missing_ok=True)
+d = sqlite3.connect(old)
+d.executescript("""CREATE TABLE tools (name TEXT NOT NULL, version TEXT NOT NULL, target TEXT NOT NULL DEFAULT 'wasm32-wasix', digest TEXT NOT NULL,
+size INTEGER NOT NULL, chunks INTEGER NOT NULL, file TEXT NOT NULL, source TEXT NOT NULL, smoke TEXT NOT NULL, uploaded_at TEXT DEFAULT (datetime('now')),
+PRIMARY KEY (name, version, target));
+CREATE TABLE chunks (digest TEXT NOT NULL, seq INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (digest, seq));
+INSERT INTO tools (name, version, digest, size, chunks, file, source, smoke) VALUES ('grep', '3.12.0', 'sha384:aa', 100, 1, 'g', 'package', '{}');
+INSERT INTO chunks VALUES ('sha384:aa', 0, x'00');""")
+d.commit()
+d.close()
+run("--migrate", env={"AZCI_SQLITE": str(old)})
+columns = [r[1] for r in rows(old, "PRAGMA table_info(tools)")]
+check({"encoding", "stored_size", "provenance", "env"} <= set(columns), "migrate adds encoding and stored_size")
+check(rows(old, "SELECT name, size, stored_size, encoding FROM tools") == [["grep", 100, 100, "identity"]], "the old row is kept, stored_size = size")
+check(rows(old, "SELECT COUNT(*) FROM chunks") == [[1]], "the old chunks are kept")
+check(rows(old, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'artifacts'") == [[1]], "migrate creates artifacts")
+before = rows(old, "SELECT * FROM tools")
+out2 = run("--migrate", env={"AZCI_SQLITE": str(old)})
+check(rows(old, "SELECT * FROM tools") == before and "added" not in out2, "a second migrate changes nothing")
+
+# 2. upload, then recompress
+store = WORK / "store.sqlite"
+store.unlink(missing_ok=True)
+env = {"AZCI_SQLITE": str(store)}
+run(str(OUT), env={**env, "AZCI_POLICY": str(identity)})
+check(rows(store, "SELECT COUNT(*) FROM tools WHERE encoding = 'identity'") == [[2]]
+      and rows(store, "SELECT encoding FROM artifacts") == [["identity"]], "upload with the identity policy stores the bytes as they are")
+said = run("--recompress", str(OUT), env={**env, "AZCI_POLICY": str(packed)})
+print(said, end="")
+t = {r[0]: r for r in rows(store, "SELECT name, digest, size, stored_size, encoding, chunks FROM tools")}
+check(t["grep"][4] == "zstd" and t["grep"][3] < t["grep"][2] // 10, "grep.webc is packed with zstd and is under a tenth of its size")
+check(t["sed"][4] == "identity" and t["sed"][3] == t["sed"][2], "random bytes stay identity")
+a = rows(store, "SELECT digest, size, stored_size, encoding, chunks FROM artifacts")[0]
+check(a[3] == "zstd" and a[2] < a[1] // 10, "the artifact is packed with zstd")
+keys = {r[0] for r in rows(store, "SELECT DISTINCT digest FROM chunks")}
+check(t["grep"][1] not in keys and "zstd:" + t["grep"][1] in keys, "the chunks of a packed row sit under <encoding>:<digest>, the old ones are gone")
+check(t["sed"][1] in keys, "the chunks of an identity row sit under the digest")
+for digest, encoding, chunks, size in ((t["grep"][1], "zstd", t["grep"][5], t["grep"][2]), (a[0], "zstd", a[4], a[1])):
+    data = b"".join(r[0] for r in rows(store, f"SELECT data FROM chunks WHERE digest = '{encoding}:{digest}' ORDER BY seq"))
+    plain = subprocess.run(["zstd", "-d", "-c"], input=data, capture_output=True, check=True).stdout
+    check(len(plain) == size and "sha384:" + hashlib.sha384(plain).hexdigest() == digest, f"{digest[:19]} decodes to its plain digest")
+snapshot = rows(store, "SELECT * FROM tools") + rows(store, "SELECT * FROM artifacts") + rows(store, "SELECT digest, seq, length(data) FROM chunks")
+
+# 3. upload again
+again = run(str(OUT), env={**env, "AZCI_POLICY": str(packed)})
+check(again.count("have ") == 3 and "sent " not in again, "a second upload finds all three rows (have)")
+check(snapshot == rows(store, "SELECT * FROM tools") + rows(store, "SELECT * FROM artifacts") + rows(store, "SELECT digest, seq, length(data) FROM chunks"),
+      "and changes nothing")
+
+# 4. the dry run
+size_before = store.stat().st_size
+dry = run("--dry-run", str(OUT), env={"AZCI_POLICY": str(packed), "AZCI_TURSO_URL": "https://does-not-exist.invalid", "AZCI_TURSO_TOKEN": "x"})
+print(dry, end="")
+lines = dry.strip().splitlines()
+check(lines[0] == SENTENCE and lines[-1] == SENTENCE, "the dry run says in its first and in its last line that nothing is uploaded before the owner's go (T2)")
+check("3 objects" in dry and any(line.startswith("tools") and "zstd" in line for line in lines), "the dry run lists the objects with their stored size and the totals")
+check(store.stat().st_size == size_before, "the dry run writes nothing")
+
+# 5. no encoder for azc1
+azc = WORK / "policy-azc1.json"
+azc.write_text(json.dumps({"default": "identity", "kinds": {"webc": "azc1"}}))
+r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(OUT)], capture_output=True, text=True,
+                   env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, "AZCI_POLICY": str(azc), "PATH": "/usr/bin:/bin"})
+check(r.returncode != 0 and "no encoder for azc1" in r.stderr, "azc1 without the azci encoder stops with a message")
+print("upload-test: all passed")
