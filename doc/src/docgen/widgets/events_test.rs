@@ -1,5 +1,8 @@
-use super::{bullets, load, path, sections, Bullet, EventGroup, Filter};
-use crate::api::ApiData;
+use super::{bullets, event_names, load, path, sections, Bullet, EventGroup, Filter};
+use crate::{
+    api::ApiData,
+    docgen::widgets::related::{self, Related},
+};
 
 fn api() -> ApiData {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -8,16 +11,27 @@ fn api() -> ApiData {
     ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses")
 }
 
+/// The methods of the file `doc/widgets/related.toml`, read from api.json.
+fn related_of(version: &crate::api::VersionData) -> Related {
+    related::resolve(
+        version,
+        &related::load(&related::path()).unwrap_or_else(|e| panic!("{e}")),
+        &event_names(version),
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
 fn group(title: &str, events: &[&str]) -> EventGroup {
     EventGroup {
         title: title.to_string(),
+        intro: None,
         events: events.iter().map(|e| (*e).to_string()).collect(),
     }
 }
 
 /// The names of a bullet as the page prints them.
 fn names_of(bullet: &Bullet) -> Vec<String> {
-    bullet.names().into_iter().map(|(_, text)| text).collect()
+    bullet.names().into_iter().map(|name| name.text).collect()
 }
 
 fn filter(class: &str, variant: &str, doc: &str) -> Filter {
@@ -35,7 +49,8 @@ fn every_event_of_api_json_is_in_exactly_one_group() {
         .get_version(api.get_latest_version_str().expect("a version"))
         .expect("version");
     let groups = load(&path()).unwrap_or_else(|e| panic!("{e}"));
-    let sections = sections(version, &groups).unwrap_or_else(|e| panic!("{e}"));
+    let sections =
+        sections(version, &groups, &related_of(version)).unwrap_or_else(|e| panic!("{e}"));
     let filters: Vec<&Filter> = sections
         .iter()
         .flat_map(|s| s.bullets.iter())
@@ -75,7 +90,8 @@ fn every_filter_of_a_group_is_in_exactly_one_bullet_and_no_bullet_is_empty() {
         .get_version(api.get_latest_version_str().expect("a version"))
         .expect("version");
     let groups = load(&path()).unwrap_or_else(|e| panic!("{e}"));
-    let sections = sections(version, &groups).unwrap_or_else(|e| panic!("{e}"));
+    let sections =
+        sections(version, &groups, &related_of(version)).unwrap_or_else(|e| panic!("{e}"));
     for s in &sections {
         let mut seen = std::collections::BTreeSet::new();
         for b in &s.bullets {
@@ -99,7 +115,7 @@ fn every_filter_of_a_group_is_in_exactly_one_bullet_and_no_bullet_is_empty() {
     // The group of the enums holds the six variants of `EventFilter`, one description each.
     let enums = sections
         .iter()
-        .find(|s| s.title == "Where it fires")
+        .find(|s| s.title == "Event filters")
         .expect("the group of the enums");
     assert_eq!(names_of(&enums.bullets[0]), vec!["EventFilter::Hover"]);
 }
@@ -135,7 +151,8 @@ fn a_filter_with_its_own_description_is_one_bullet_with_its_full_name() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].filters.len(), 1);
     assert_eq!(names_of(&out[0]), vec!["HoverEventFilter::MouseOver"]);
-    assert_eq!(out[0].names()[0].0, "HoverEventFilter");
+    assert_eq!(out[0].names()[0].class, "HoverEventFilter");
+    assert_eq!(out[0].names()[0].variant, "MouseOver");
 }
 
 #[test]
@@ -186,19 +203,121 @@ fn an_event_in_no_group_or_in_two_fails() {
         .iter()
         .map(|g| EventGroup {
             title: g.title.clone(),
+            intro: None,
             events: g.events.iter().filter(|e| *e != "Click").cloned().collect(),
         })
         .collect();
-    let error = sections(version, &without).expect_err("Click is in no group");
+    let error = sections(version, &without, &Related::default()).expect_err("Click is in no group");
     assert!(error.contains("the event Click is in no group"), "{error}");
     groups.push(group("Again", &["Click"]));
-    let error = sections(version, &groups).expect_err("Click is in two groups");
+    let error = sections(version, &groups, &Related::default()).expect_err("Click is in two groups");
     assert!(
         error.contains("the event Click is in several groups"),
         "{error}"
     );
     groups.pop();
     groups.push(group("Nothing", &["NoSuchEvent"]));
-    let error = sections(version, &groups).expect_err("NoSuchEvent is no variant");
+    let error = sections(version, &groups, &Related::default()).expect_err("NoSuchEvent is no variant");
     assert!(error.contains("`NoSuchEvent`"), "{error}");
+}
+
+/// The words of a sentence.
+fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+#[test]
+fn the_first_group_is_the_event_filters_with_one_short_sentence_on_why_they_are_nested() {
+    let api = api();
+    let version = api
+        .get_version(api.get_latest_version_str().expect("a version"))
+        .expect("version");
+    let groups = load(&path()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(groups[0].title, "Event filters");
+    assert!(groups.iter().all(|g| g.title != "Where it fires"), "the old title is gone");
+    let intro = groups[0].intro.as_deref().expect("the first group has a sentence");
+    // one sentence of about twenty words, in plain words
+    assert!((14..=28).contains(&word_count(intro)), "{} words: {intro}", word_count(intro));
+    assert!(intro.ends_with('.') && intro.matches('.').count() == 1, "one sentence: {intro}");
+    // the other groups say nothing under their title
+    assert!(groups[1..].iter().all(|g| g.intro.is_none()));
+    // the sentence says what api.json says: `EventFilter` has the scopes, each wraps an enum with the
+    // events, and the event it names as its example is one of several scopes
+    let all = super::variants(version);
+    for scope in ["Hover", "Focus", "Window"] {
+        let filter = &all[scope][0];
+        assert_eq!(filter.class, "EventFilter", "{scope} is a variant of EventFilter");
+        let (_, _, class) = version.find_class("EventFilter").expect("EventFilter");
+        let wrapped = class.enum_fields.iter().flatten().find_map(|m| m.get(scope)).expect(scope);
+        assert!(wrapped.r#type.is_some(), "{scope} holds an inner enum");
+    }
+    for name in intro.split('`').skip(1).step_by(2) {
+        let classes: Vec<&str> = all
+            .get(name)
+            .unwrap_or_else(|| panic!("`{name}` of the sentence is no event of api.json"))
+            .iter()
+            .map(|f| f.class.as_str())
+            .collect();
+        assert!(
+            ["HoverEventFilter", "FocusEventFilter", "WindowEventFilter"]
+                .iter()
+                .all(|c| classes.contains(c)),
+            "`{name}` is not a hover, a focus and a window event: {classes:?}"
+        );
+    }
+    let sections = sections(version, &groups, &related_of(version)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(sections[0].title, "Event filters");
+    assert_eq!(sections[0].intro.as_deref(), Some(intro));
+}
+
+#[test]
+fn the_methods_of_an_event_are_listed_once_in_its_group_under_its_first_bullet() {
+    let api = api();
+    let version = api
+        .get_version(api.get_latest_version_str().expect("a version"))
+        .expect("version");
+    let groups = load(&path()).unwrap_or_else(|e| panic!("{e}"));
+    let related = related_of(version);
+    let sections = sections(version, &groups, &related).unwrap_or_else(|e| panic!("{e}"));
+    let mut listed = std::collections::BTreeSet::new();
+    let mut with_methods = 0;
+    for s in &sections {
+        for b in &s.bullets {
+            // the events of a bullet are events of its filters, and each is listed under one bullet
+            for event in &b.related_for {
+                assert!(b.filters.iter().any(|f| &f.variant == event), "{event}");
+                assert!(listed.insert(event.clone()), "{event} is listed under two bullets");
+            }
+            // a method is once in a bullet, and is a method of one of its events
+            let mut names = std::collections::BTreeSet::new();
+            for m in &b.related {
+                assert!(names.insert(&m.name), "{} twice under one bullet", m.name);
+                assert!(
+                    b.related_for.iter().any(|e| related.of(e).iter().any(|x| x.name == m.name)),
+                    "{} is no method of {:?}",
+                    m.name,
+                    b.related_for
+                );
+            }
+            assert_eq!(b.related.is_empty(), b.related_for.is_empty());
+            if !b.related.is_empty() {
+                with_methods += 1;
+            }
+        }
+    }
+    // every event that has methods is listed under a bullet
+    for event in event_names(version) {
+        assert_eq!(!related.of(&event).is_empty(), listed.contains(&event), "{event}");
+    }
+    assert!(with_methods >= 100, "{with_methods} bullets with methods");
+    // `MouseDown` is a hover, a focus and a window event: its methods are under the first of the three
+    let mouse_down: Vec<&super::Bullet> = sections
+        .iter()
+        .flat_map(|s| s.bullets.iter())
+        .filter(|b| b.filters.iter().any(|f| f.variant == "MouseDown"))
+        .collect();
+    assert!(mouse_down.len() >= 2);
+    assert!(!mouse_down[0].related.is_empty());
+    assert!(mouse_down[1..].iter().all(|b| b.related.is_empty()));
+    assert_eq!(mouse_down[0].filters[0].class, "HoverEventFilter");
 }

@@ -1,8 +1,45 @@
 /* The widgets page: the theme dropdown, the language picker of the sidebar and the code of every
    card. The picker is the shared one of the site, and the language is the global one
-   (AzulLangPicker, localStorage "azul-lang"). */
+   (AzulLangPicker, localStorage "azul-lang").
+
+   A link can pick the language and the theme: widgets/?proglang=rust&theme=flora. A value that the
+   page does not offer is ignored. The lists of what the page offers are the page's own: the
+   language list of the page (`wg-langs`) and the options of the theme dropdown. Switching either
+   one writes it to the query string, so every state of the page is a link. */
 (function () {
   'use strict';
+
+  /* ---- the link: pure functions, no document, no window ---- */
+  var Link = (function () {
+    /* `value` if it is one of `allowed`, otherwise null */
+    function pick(value, allowed) {
+      return typeof value === 'string' && allowed.indexOf(value) >= 0 ? value : null;
+    }
+    /* What a query string asks for. `allowed` is {proglang: [ids], theme: [ids]}. `style` is the
+       old name of `theme` and still works. */
+    function read(search, allowed) {
+      var p = new URLSearchParams(search);
+      return {
+        proglang: pick(p.get('proglang'), allowed.proglang),
+        theme: pick(p.get('theme'), allowed.theme) || pick(p.get('style'), allowed.theme)
+      };
+    }
+    /* The query string with `name` set to `value`; every other parameter stays, and `style` goes
+       when the theme is set. */
+    function write(search, name, value) {
+      var p = new URLSearchParams(search);
+      if (name === 'theme') p.delete('style');
+      p.set(name, value);
+      var text = p.toString();
+      return text ? '?' + text : '';
+    }
+    return { pick: pick, read: read, write: write };
+  }());
+  if (typeof module === 'object' && module && module.exports) {
+    module.exports = Link;
+    return;
+  }
+
   var root = document.getElementById('wg');
   if (!root) return;
   var base = root.getAttribute('data-snippets');
@@ -12,10 +49,26 @@
   } catch (e) {}
   var byId = {};
   langs.forEach(function (l) { byId[l.id] = l; });
+  var themeSelect = document.getElementById('wg-theme');
+  var allowed = {
+    proglang: langs.map(function (l) { return l.id; }),
+    theme: themeSelect
+      ? Array.prototype.map.call(themeSelect.options, function (o) { return o.value; })
+      : []
+  };
+  var asked = {};
+  try { asked = Link.read(window.location.search, allowed); } catch (e) {}
+  /* the state of the page goes into the address; nothing is written before the reader switches */
+  function remember(name, value) {
+    try {
+      var url = window.location.pathname + Link.write(window.location.search, name, value) +
+        window.location.hash;
+      window.history.replaceState(null, '', url);
+    } catch (e) {}
+  }
 
   /* ---- the theme: Flora or flat ---- */
   var STYLE_KEY = 'azul-widget-style';
-  var themeSelect = document.getElementById('wg-theme');
   function setStyle(style, save) {
     root.setAttribute('data-style', style);
     if (themeSelect) themeSelect.value = style;
@@ -25,27 +78,28 @@
   }
   var stored = null;
   try { stored = localStorage.getItem(STYLE_KEY); } catch (e) {}
-  /* a link can pick the theme: widgets?style=flat */
-  var linked = null;
-  try { linked = new URLSearchParams(window.location.search).get('style'); } catch (e) {}
-  var first = linked === 'flat' || linked === 'flora' ? linked : stored;
-  setStyle(first === 'flat' || first === 'flora' ? first : 'flora', false);
+  /* the link, then the last choice of the reader, then the theme the page opens with */
+  setStyle(asked.theme || Link.pick(stored, allowed.theme) || root.getAttribute('data-style'), false);
   if (themeSelect) {
-    themeSelect.addEventListener('change', function () { setStyle(themeSelect.value, true); });
+    themeSelect.addEventListener('change', function () {
+      setStyle(themeSelect.value, true);
+      remember('theme', themeSelect.value);
+    });
   }
 
   var cards = Array.prototype.slice.call(root.querySelectorAll('.wg-card'));
 
   /* ---- the code ---- */
   /* XML and JSON are formats of this page, not languages of the site: the language of the
-     site stays as it is while one of them shows. */
-  var FORMATS = ['xml', 'json'];
+     site stays as it is while one of them shows. The page lists them as languages with `format`. */
   var FORMAT_KEY = 'azul-widget-format';
+  function isFormat(id) { return !!(byId[id] && byId[id].format); }
   var format = null;
   try { format = localStorage.getItem(FORMAT_KEY); } catch (e) {}
-  if (FORMATS.indexOf(format) < 0) format = null;
-  function setFormat(id) {
+  if (!isFormat(format)) format = null;
+  function setFormat(id, save) {
     format = id;
+    if (save === false) return;
     try {
       if (id) localStorage.setItem(FORMAT_KEY, id);
       else localStorage.removeItem(FORMAT_KEY);
@@ -74,6 +128,7 @@
         setFormat(chosenFormat);
         syncPicker();
         refresh();
+        rememberLanguage();
       } else if (format) {
         setFormat(null);
       }
@@ -88,6 +143,25 @@
     var id = 'rust';
     if (window.AzulLangPicker) id = normalize(window.AzulLangPicker.getLang());
     return byId[id] ? id : null;
+  }
+  /* A link picks the language. A format is a state of this page only; a language goes to the
+     picker of the site, which keeps it like a click on its button. */
+  if (asked.proglang) {
+    if (isFormat(asked.proglang)) {
+      setFormat(asked.proglang, false);
+    } else {
+      setFormat(null, false);
+      if (typeof window.selectLanguage === 'function') window.selectLanguage(asked.proglang);
+    }
+  }
+  /* The address follows the language only when it changes: the first notice of the picker, at the
+     load of the page, is no switch. */
+  var shownLanguage = chosen();
+  function rememberLanguage() {
+    var now = chosen();
+    if (!now || now === shownLanguage) return;
+    shownLanguage = now;
+    remember('proglang', now);
   }
 
   var cache = {};
@@ -224,6 +298,7 @@
     window.AzulLangPicker.onChange(function () {
       syncPicker();
       refresh();
+      rememberLanguage();
     });
   }
   window.addEventListener('load', function () {

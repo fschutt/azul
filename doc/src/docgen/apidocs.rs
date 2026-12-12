@@ -52,6 +52,31 @@ pub(crate) const PART_BYTES: usize = 450_000;
 // Where a type is
 // ===========================================================================
 
+/// The id of the entry of a class.
+pub(crate) fn class_anchor(class: &str) -> String {
+    format!("st.{class}")
+}
+
+/// The id of a variant of an enum.
+pub(crate) fn variant_anchor(class: &str, variant: &str) -> String {
+    format!("v.{class}.{variant}")
+}
+
+/// The id of a constructor or a method of a class.
+pub(crate) fn member_anchor(class: &str, member: &str) -> String {
+    format!("{class}.{member}")
+}
+
+/// The address of something inside the entry of `class`, from the address of the entry (what
+/// [`class_hrefs`] gives): the same page, the id of `anchor`. An address that is not the entry of
+/// `class` (the index of a class without an entry) stays as it is.
+pub(crate) fn inside_entry(class_href: &str, class: &str, anchor: &str) -> String {
+    match class_href.strip_suffix(&format!("#{}", class_anchor(class))) {
+        Some(page) => format!("{page}#{anchor}"),
+        None => class_href.to_string(),
+    }
+}
+
 /// Where a link to a type goes. That depends on how the reference is split into pages.
 struct Links<'a> {
     version: &'a str,
@@ -67,9 +92,9 @@ impl Links<'_> {
     fn class(&self, class: &str) -> Option<String> {
         let page = self.page_of.get(class)?;
         Some(if page == self.here {
-            format!("#st.{class}")
+            format!("#{}", class_anchor(class))
         } else {
-            format!("{UI_PATH}/api/{}/{page}#st.{class}", self.version)
+            format!("{UI_PATH}/api/{}/{page}#{}", self.version, class_anchor(class))
         })
     }
 }
@@ -924,7 +949,7 @@ fn render_class(
                     if let Some(doc) = &variant_data.doc {
                         rows.push_str(&render_doc_block("v", doc));
                     }
-                    let id = format!("v.{class_name}.{variant_name}");
+                    let id = variant_anchor(class_name, variant_name);
                     let vn_html = format!(
                         "<span class=\"an\" data-kind=\"variant\" data-cls=\"{class_name}\" \
                          data-raw=\"{variant_name}\">{variant_name}</span>"
@@ -1067,9 +1092,10 @@ fn render_class(
     } else {
         li_class.to_string()
     };
+    let class_id = class_anchor(class_name);
     format!(
         "<li class=\"{li_class}\"><details class=\"api-class {kind_class}\" \
-         id=\"st.{class_name}\" open><summary><h4><span class=\"ak\" \
+         id=\"{class_id}\" open><summary><h4><span class=\"ak\" \
          data-k=\"{kind_key}\">{keyword}</span> <span class=\"at\" \
          data-raw=\"{class_name}\">{class_name}</span></h4>{destructor_warning}</summary>{inner}</details></li>"
     )
@@ -1089,9 +1115,10 @@ fn render_member(
     if let Some(doc) = &member.doc {
         out.push_str(&render_doc_block(css_class, doc));
     }
+    let member_id = member_anchor(class_name, member_name);
     out.push_str(&format!(
-        "<li class=\"{css_class}\" id=\"{class_name}.{member_name}\"><p><span class=\"ak\" \
-         data-k=\"{css_class}\">{keyword}</span> <a href=\"#{class_name}.{member_name}\" \
+        "<li class=\"{css_class}\" id=\"{member_id}\"><p><span class=\"ak\" \
+         data-k=\"{css_class}\">{keyword}</span> <a href=\"#{member_id}\" \
          class=\"am\" data-kind=\"{css_class}\" data-cls=\"{class_name}\" \
          data-raw=\"{member_name}\">{member_name}</a>:</p><ul>"
     ));
