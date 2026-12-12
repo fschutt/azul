@@ -12,6 +12,7 @@ use serde_derive::Deserialize;
 
 use super::example_block;
 use super::site_map::{Product, SiteMap};
+use crate::docgen::example_block::esc;
 
 /// The page shell, with markers for the parts this module fills in.
 static TEMPLATE: &str = include_str!("../../templates/product.template.html");
@@ -465,13 +466,6 @@ pub fn feature_problems(what: &str, feature: &Feature) -> Vec<String> {
         }
     }
     problems
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// A block that has a picture or code stands in two columns on a desktop, as the example blocks of

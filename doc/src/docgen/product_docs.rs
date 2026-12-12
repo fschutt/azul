@@ -19,6 +19,7 @@
 //! `docs-product.css`), the navigation of its product and the beta bar.
 
 use super::site_map::Product;
+use crate::docgen::example_block::esc;
 
 /// The family stylesheet of the product docs pages.
 static CSS: &str = include_str!("../../templates/docs-product.css");
@@ -164,13 +165,6 @@ pub fn markers(text: &str) -> Vec<String> {
             Some(name.trim().to_string())
         })
         .collect()
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// The Markdown of one section as html, with the inserts put in.

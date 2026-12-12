@@ -223,18 +223,24 @@ pub fn examples_json(examples: &[Example]) -> String {
     json.replace("</", "<\\/")
 }
 
-/// Text that is safe in the body of an element and in an attribute.
-pub fn esc(s: &str) -> Cow<'_, str> {
-    if s.contains(['&', '<', '>', '"']) {
-        Cow::Owned(
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;"),
-        )
-    } else {
-        Cow::Borrowed(s)
+/// Text that is safe in the body of an element and in an attribute. The one HTML escaper of the site code.
+pub fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
     }
+    out
+}
+
+/// Text that is safe in the body of an element: the quotes stay as they are. Use [`esc`] for an attribute.
+pub fn escape_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 #[cfg(test)]

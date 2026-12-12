@@ -6,6 +6,7 @@ use std::{
 use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
 
 use super::UI_PATH;
+use crate::docgen::example_block::escape_text;
 
 /// Guide information structure
 pub struct Guide {
@@ -646,7 +647,7 @@ fn render_list_item(
     if let Some(desc) = &g.description {
         s.push_str(&format!(
             "<p>{}</p>\n",
-            transform_german_quotes(&html_escape(desc)),
+            transform_german_quotes(&escape_text(desc)),
         ));
     }
     if !kids.is_empty() {
@@ -693,12 +694,6 @@ fn index_label(g: &Guide) -> String {
         }
     }
     g.title.clone()
-}
-
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 fn title_case(s: &str) -> String {

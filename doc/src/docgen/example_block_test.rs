@@ -79,7 +79,18 @@ fn a_closing_tag_in_a_program_cannot_end_the_script() {
 #[test]
 fn the_escape_covers_the_four_characters() {
     assert_eq!(esc("a & <b> \"c\""), "a &amp; &lt;b&gt; &quot;c&quot;");
-    assert!(matches!(esc("plain"), Cow::Borrowed(_)));
+    assert_eq!(esc("plain"), "plain");
+    assert_eq!(esc("&amp;"), "&amp;amp;", "an escaped text is escaped again");
+    assert_eq!(esc("Schütt \u{2014} \"x\""), "Schütt \u{2014} &quot;x&quot;");
+}
+
+#[test]
+fn the_text_escape_covers_three_characters_and_leaves_the_quotes() {
+    assert_eq!(escape_text("a & <b> \"c\""), "a &amp; &lt;b&gt; \"c\"");
+    assert_eq!(escape_text("plain"), "plain");
+    for s in ["", "a", "x < y && y > z", "&lt;"] {
+        assert_eq!(esc(s).replace("&quot;", "\""), escape_text(s), "{s}");
+    }
 }
 
 #[test]

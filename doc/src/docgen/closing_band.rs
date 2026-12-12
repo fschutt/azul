@@ -13,6 +13,7 @@
 //! over the finished site and puts the band in the place of the marker, or takes the marker away.
 
 use serde_derive::Deserialize;
+use crate::docgen::example_block::esc;
 
 /// The most words of a closing line.
 pub const TITLE_WORDS_MAX: usize = 8;
@@ -90,10 +91,6 @@ pub fn line_of(product: &str) -> Option<Line> {
 /// The closing line of a product, from the compiled-in file. `None` when the product has no entry or its entry has no line.
 pub fn title_of(product: &str) -> Option<String> {
     line_of(product)?.cta_title
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// The part of a page that is its top band: from the `<section>` of class `hero` or `ui-hero` to its `</section>`.

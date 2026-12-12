@@ -3,6 +3,7 @@ use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
 use super::{azlin_page, AzlinPage};
 
 use super::{blog_header, embed, notify, site_map::SiteMap};
+use crate::docgen::example_block::{esc, escape_text};
 
 /// The address of the blog. It is a page of the site root and belongs to no product. The posts are
 /// `/blog/<slug>`: the name of the file of the post without the date in front of it, so a post keeps its
@@ -154,28 +155,16 @@ pub fn get_blog_list() -> Vec<BlogPost> {
     )])
 }
 
-/// Minimal HTML escape for text that came out of markdown source.
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-/// The same for the value of an attribute.
-fn escape_attr(s: &str) -> String {
-    escape_html(s).replace('"', "&quot;")
-}
-
 /// What the line under the title of a post says: the author and the date, `Felix Schütt · 2025-12-13`. A post with
 /// no author names the date only.
 fn byline_html(author: Option<&str>, date: &str) -> String {
     let when = if is_date(date) {
         format!("<time datetime=\"{date}\">{date}</time>")
     } else {
-        escape_html(date)
+        escape_text(date)
     };
     match author {
-        Some(author) => format!("<span class=\"docs-author\">{}</span> &middot; {when}", escape_html(author)),
+        Some(author) => format!("<span class=\"docs-author\">{}</span> &middot; {when}", escape_text(author)),
         None => when,
     }
 }
@@ -226,7 +215,7 @@ fn post_excerpt(post: &BlogPost) -> String {
     let text = strip_md_links(&lines.join(" "))
         .replace("**", "")
         .replace('`', "");
-    escape_html(&text)
+    escape_text(&text)
 }
 
 /// Render the post's markdown body to HTML (shared prose/code/img styles in
@@ -287,12 +276,12 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
         None => (String::new(), ""),
     };
 
-    let title = escape_html(&post.title);
+    let title = escape_text(&post.title);
     let byline = byline_html(post.author.as_deref(), &post.date);
     let author_meta = post
         .author
         .as_deref()
-        .map(|author| format!("<meta name=\"author\" content=\"{}\">\n", escape_attr(author)))
+        .map(|author| format!("<meta name=\"author\" content=\"{}\">\n", esc(author)))
         .unwrap_or_default();
     // The script that opens the facade of a YouTube video, for a post that has one.
     let video_script = if embed::needs_script(&videos) { format!("\n{}", embed::asset_tags()) } else { String::new() };
@@ -348,7 +337,7 @@ pub fn generate_blog_index() -> String {
     let mut post_items = String::new();
     for post in &posts {
         let href = post_path(post);
-        let title = escape_html(&post.title);
+        let title = escape_text(&post.title);
         let excerpt = post_excerpt(post);
         post_items.push_str(&format!(
             // One destination per entry, and it looks like one: the heading

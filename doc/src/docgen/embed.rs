@@ -20,6 +20,7 @@
 //! markup is here, the rules are in `templates/embed.css`. A Vimeo video keeps its frame.
 
 use std::collections::VecDeque;
+use crate::docgen::example_block::esc;
 
 /// The longest start time that is taken: 100 hours.
 const MAX_START_SECONDS: u32 = 359_999;
@@ -523,13 +524,6 @@ pub fn extract(markdown: &str) -> Result<(String, Vec<Embed>), String> {
 }
 
 // ---- putting the frames in -------------------------------------------------------------------
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
 
 /// The address of the script that makes the frame of a facade, from the root of the site.
 pub const SCRIPT_PATH: &str = "/embed.js";

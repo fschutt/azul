@@ -36,6 +36,7 @@ use crate::{
         string::render_doc_block,
     },
 };
+use crate::docgen::example_block::esc;
 
 /// How many types the "Commonly used" row offers.
 const COMMON_LIMIT: usize = 30;
@@ -762,20 +763,6 @@ where
     entries
 }
 
-fn esc_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// How the Python binding names a type in a signature, or `None` for a class that is a class there.
 ///
 /// The Python binding has no class for an option, a vec, a slice or a result. They are plain values:
@@ -851,10 +838,10 @@ fn python_name(version_data: &VersionData, type_name: &str, depth: usize) -> Str
 /// call site now shares one.
 fn render_type(version_data: &VersionData, ty: &str, links: &Links) -> String {
     let (prefix, type_name, suffix) = analyze_type(ty);
-    let ep = esc_attr(&prefix);
-    let et = esc_attr(&type_name);
-    let es = esc_attr(&suffix);
-    let er = esc_attr(ty);
+    let ep = esc(&prefix);
+    let et = esc(&type_name);
+    let es = esc(&suffix);
+    let er = esc(ty);
     if is_primitive_arg(&type_name) {
         return format!(
             "<span class=\"ap\" data-p=\"{ep}\" data-t=\"{et}\" data-s=\"{es}\" data-raw=\"{er}\">{er}</span>"
@@ -862,7 +849,7 @@ fn render_type(version_data: &VersionData, ty: &str, links: &Links) -> String {
     }
     match search_for_class_by_class_name(version_data, &type_name) {
         Some((_, class_name)) => {
-            let ec = esc_attr(class_name);
+            let ec = esc(class_name);
             let pre = if prefix.is_empty() {
                 String::new()
             } else {
@@ -875,7 +862,7 @@ fn render_type(version_data: &VersionData, ty: &str, links: &Links) -> String {
             };
             // The Python view names a collection by its Python value (`list[Dom]`).
             let py = python_spelling(version_data, &type_name, 0)
-                .map(|s| format!(" data-py=\"{}\"", esc_attr(&s)))
+                .map(|s| format!(" data-py=\"{}\"", esc(&s)))
                 .unwrap_or_default();
             let name = match links.class(class_name) {
                 Some(href) => {
@@ -1008,7 +995,7 @@ fn render_class(
                 let ref_html = if ref_prefix.is_empty() {
                     String::new()
                 } else {
-                    let ep = esc_attr(ref_prefix);
+                    let ep = esc(ref_prefix);
                     format!("<span class=\"ax\" data-raw=\"{ep}\">{ep}</span> ")
                 };
                 rows.push_str(&format!(

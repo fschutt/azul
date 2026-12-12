@@ -20,6 +20,7 @@ use crate::docgen::{
     azlin_page, get_language_picker_script, get_prism_script, language_button_html,
     language_picker_html, AzlinPage, UI_PATH,
 };
+use crate::docgen::example_block::esc;
 
 /// A picture of a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,20 +67,6 @@ pub struct BuilderLink {
 pub const IMAGE_DIR: &str = "widgets/img";
 /// The directory of the code files below the site root of the docs.
 pub const SNIPPET_DIR: &str = "widgets/snippets";
-
-fn esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
 
 /// Escapes `s` and turns the `code` spans of the API docs into `<code>`.
 fn inline(s: &str) -> String {

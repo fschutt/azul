@@ -25,6 +25,7 @@ use crate::{
     api::{AppCopy, AppSection, ChangelogEntry, Device, SectionShot},
     dllgen::demo_apps::Manifest,
 };
+use crate::docgen::example_block::esc;
 
 /// The most words a card may have.
 pub const CARD_MAX_WORDS: usize = 40;
@@ -93,13 +94,6 @@ static BRITISH: &[&str] = &[
 /// commit that adds the copy of an app takes the app off this list, and a test keeps the list
 /// honest. It is empty when every app has its text.
 pub static PENDING: &[&str] = &[];
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
 
 /// The lines of a Markdown document as HTML. Raw HTML in the lines is left out.
 pub fn markdown_html(lines: &[String]) -> String {

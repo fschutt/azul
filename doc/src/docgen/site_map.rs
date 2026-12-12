@@ -20,6 +20,7 @@ use std::{
 use serde_derive::Deserialize;
 
 use super::SITE_ROOT;
+use crate::docgen::example_block::esc;
 
 /// The site map, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../site_map.toml");
@@ -506,7 +507,7 @@ impl SiteMap {
         for path in &paths {
             xml.push_str(&format!(
                 "  <url><loc>{}</loc></url>\n",
-                xml_escape(&format!("{SITE_ROOT}{path}"))
+                esc(&format!("{SITE_ROOT}{path}"))
             ));
         }
         xml.push_str("</urlset>\n");
@@ -718,13 +719,6 @@ pub fn pages_in(dir: &Path, prefix: &str) -> Vec<String> {
         });
     }
     pages.into_iter().collect()
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 #[cfg(test)]

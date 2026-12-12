@@ -22,6 +22,7 @@ use std::{
 use serde_derive::Deserialize;
 
 use super::site_screens::{self, webp_dimensions};
+use crate::docgen::example_block::esc;
 
 /// The folder of the pictures in the input and on the site.
 pub const DIR: &str = site_screens::HERO_DIR;
@@ -226,10 +227,6 @@ pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow:
 /// The picture with a name, if the build has one: the hero of a product by the id of the product.
 pub fn find<'a>(heroes: &'a [Hero], name: &str) -> Option<&'a Hero> {
     heroes.iter().find(|h| h.name == name)
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// The picture of a product for its top band: a figure with one image. The image carries its size in CSS px, so the page does not

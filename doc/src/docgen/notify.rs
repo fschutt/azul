@@ -13,6 +13,7 @@ use serde_derive::Deserialize;
 
 use super::site_map::SiteMap;
 use super::{azlin_page, AzlinPage};
+use crate::docgen::example_block::esc;
 
 /// The settings, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../notify.toml");
@@ -135,13 +136,6 @@ pub enum Placement<'a> {
     Inline(&'a str),
     /// The page `/notify.html`, which lets the visitor pick a product.
     Page,
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// True when `slug` names a product of the site map, or the blog.

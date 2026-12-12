@@ -25,19 +25,13 @@ use crate::dllgen::{
     demo_apps::{builds_of, columns_of, unavailable_of, App, Column, Manifest, NOT_YET_AVAILABLE},
     deploy::asset_url,
 };
+use crate::docgen::example_block::esc;
 
 /// The tag of a hidden demo page: no search engine lists it.
 pub static NOINDEX: &str = "<meta name=\"robots\" content=\"noindex\">";
 
 /// The color set of the apps pages: they belong to the Workspace.
 static ACCENT: &str = "green";
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
 
 /// The name of an app on the pages: without the `Az` of its package name (`AzMeet` is `Meet`).
 ///

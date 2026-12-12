@@ -36,6 +36,7 @@ use super::{
     site_map::SiteMap,
     storage_pages::{downloads, server},
 };
+use crate::docgen::example_block::esc;
 
 /// The tools, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../tool_pages.toml");
@@ -407,13 +408,6 @@ fn release_of(tool: &Tool) -> Result<Option<Release>, String> {
             storage_release(&content).map(Some)
         }
     }
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// The box of each system of the tool, in the one order of the pages: a tile with the link of the file
