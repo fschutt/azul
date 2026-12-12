@@ -86,11 +86,21 @@ jobs:
         run: cargo install cargo-vet --version 0.10.2 --locked || cargo install cargo-vet --version 0.10.2
 
       # --locked uses the audit set and imports.lock as committed, preventing network refreshes.
+      # One store per workspace: the root store, and the store next to every other tracked Cargo.lock (the runtime library of the on-device
+      # AI has its own, examples/azul-localai-candle/supply-chain). `lockfile_guard.py --list-locks` lists the locks git tracks, so a lock
+      # that is added later is vetted without a change here.
       - name: cargo vet
         shell: bash
         run: |
           set -o pipefail
-          if ! cargo vet --locked 2>&1 | tee vet.txt; then
+          : > vet.txt
+          vet_failed=0
+          for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
+            dir="$(dirname "$lock")"
+            echo "== cargo vet in $dir" | tee -a vet.txt
+            (cd "$dir" && cargo vet --locked) 2>&1 | tee -a vet.txt || vet_failed=1
+          done
+          if [ "$vet_failed" = 1 ]; then
             # Distinguish a broken store from an unaudited dependency.
             if grep -qiE "couldn't acquire the store|no such file or directory" vet.txt; then
               echo "::error::cargo-vet could not read supply-chain/. Is the whole store committed? Ensure imports.lock is not ignored by .gitignore."

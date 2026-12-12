@@ -7548,30 +7548,41 @@ jobs:
         if: steps.cache-cargo-deny.outputs.cache-hit != 'true'
         run: cargo install cargo-deny --version 0.20.2 --locked || cargo install cargo-deny --version 0.20.2
 
+      # The workspace, then every other tracked Cargo.lock by the manifest next to it (the runtime library of the on-device AI, which ships
+      # in the demo apps, has its own): `cargo deny --manifest-path <manifest> check` with the deny.toml of the repository.
       - name: cargo-deny + summary
         shell: bash
         run: |
           mkdir -p stats
+          manifests=("")
+          for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
+            [ "$lock" = "Cargo.lock" ] || manifests+=("${lock%Cargo.lock}Cargo.toml")
+          done
+          deny() { local manifest="$1" chk="$2"; if [ -n "$manifest" ]; then cargo deny --color never --manifest-path "$manifest" check "$chk"; else cargo deny --color never check "$chk"; fi; }
           {
             echo '# Supply chain - cargo-deny'
             echo ''
-            for chk in advisories bans licenses sources; do
-              echo "=== cargo deny check $chk ==="
-              cargo deny --color never check "$chk" 2>&1 || true
-              echo ''
+            for manifest in "${manifests[@]}"; do
+              for chk in advisories bans licenses sources; do
+                echo "=== cargo deny check $chk ${manifest:-(the workspace)} ==="
+                deny "$manifest" "$chk" 2>&1 || true
+                echo ''
+              done
             done
           } > stats/cargo-deny.txt
           {
             echo '## Supply chain - cargo-deny'
             echo ''
-            for chk in advisories bans licenses sources; do
-              echo "<details><summary><b>cargo deny check $chk</b></summary>"
-              echo ''
-              echo '```'
-              cargo deny --color never check "$chk" 2>&1 || true
-              echo '```'
-              echo '</details>'
-              echo ''
+            for manifest in "${manifests[@]}"; do
+              for chk in advisories bans licenses sources; do
+                echo "<details><summary><b>cargo deny check $chk ${manifest:-(the workspace)}</b></summary>"
+                echo ''
+                echo '```'
+                deny "$manifest" "$chk" 2>&1 || true
+                echo '```'
+                echo '</details>'
+                echo ''
+              done
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -7579,7 +7590,12 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          if ! cargo deny --color never check advisories; then
+          failed=0
+          cargo deny --color never check advisories || failed=1
+          for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
+            [ "$lock" = "Cargo.lock" ] || cargo deny --color never --manifest-path "${lock%Cargo.lock}Cargo.toml" check advisories || failed=1
+          done
+          if [ "$failed" = 1 ]; then
             echo "::error::cargo-deny found a security advisory in the dependency tree. See the job summary for the full report."
             exit 1
           fi
@@ -8064,6 +8080,12 @@ jobs:
           gen azul-core   -p azul-core
           gen azul-layout -p azul-layout
           gen azul-dll    -p azul-dll --features build-dll
+          # a crate with a workspace and a lock of its own (the runtime library of the on-device AI, which ships in the demo apps): every
+          # tracked Cargo.lock but the root one, for all targets (the lock holds the crates of the phones and of Windows too)
+          for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
+            dir="$(dirname "$lock")"
+            [ "$dir" = "." ] || gen "$(basename "$dir")" --manifest-path "$dir/Cargo.toml" --target all
+          done
       - name: Upload dependency trees
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -11,13 +11,16 @@
 #   scripts/supply-chain/run_all.sh --keep-vendor    # leave vendor/ in place
 #
 # The vendor tree is ~1.1 GB and is removed on exit unless --keep-vendor.
+#
+# Every Cargo.lock that git tracks is gated, not only the root one (`lockfile_guard.py --list-locks`): the runtime library of the on-device
+# AI (examples/azul-localai-candle) has a workspace, a lock and a cargo-vet store of its own. Its crates are vendored into the same tree.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 VENDOR="${AZ_SC_VENDOR:-vendor}"
-META="${AZ_SC_META:-target/sc-metadata.json}"
+META="${AZ_SC_META:-target/sc-metadata}"
 KEEP=0
 COOLDOWN=0
 for arg in "$@"; do
@@ -39,17 +42,29 @@ trap cleanup EXIT
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
+LOCKS="$(python3 scripts/supply-chain/lockfile_guard.py --list-locks)"
+
 if [ ! -d "$VENDOR" ]; then
   step "cargo vendor (downloads sources; runs nothing)"
   created_vendor=1
-  cargo vendor --locked --versioned-dirs "$VENDOR" > /dev/null
+  sync=()
+  for lock in $LOCKS; do
+    [ "$lock" = "Cargo.lock" ] || sync+=(--sync "${lock%Cargo.lock}Cargo.toml")
+  done
+  cargo vendor --locked --versioned-dirs ${sync[@]+"${sync[@]}"} "$VENDOR" > /dev/null
   echo "vendored $(find "$VENDOR" -maxdepth 1 -mindepth 1 -type d | wc -l | tr -d ' ') crates"
 else
   echo "reusing existing $VENDOR"
 fi
 
 mkdir -p "$(dirname "$META")"
-cargo metadata --format-version=1 --locked --all-features > "$META"
+meta_args=()
+n=0
+for lock in $LOCKS; do
+  cargo metadata --format-version=1 --locked --all-features --manifest-path "${lock%Cargo.lock}Cargo.toml" > "$META-$n.json"
+  meta_args+=(--metadata "$META-$n.json")
+  n=$((n + 1))
+done
 
 rc=0
 step "1/4  Lockfile integrity (vendor checksums, yanked versions, index checksums)"
@@ -58,15 +73,18 @@ python3 scripts/supply-chain/lockfile_guard.py \
 
 step "2/4  Environment access from build-time code"
 python3 scripts/supply-chain/env_guard.py \
-  --vendor "$VENDOR" --metadata "$META" || rc=1
+  --vendor "$VENDOR" "${meta_args[@]}" || rc=1
 
 step "3/4  Build-time code execution policy (build.rs / proc-macro)"
 python3 scripts/supply-chain/scan_build_scripts.py \
-  --vendor "$VENDOR" --metadata "$META" || rc=1
+  --vendor "$VENDOR" "${meta_args[@]}" || rc=1
 
-step "4/4  cargo-vet (per-version audit state)"
+step "4/4  cargo-vet (per-version audit state, one store per lock)"
 if command -v cargo-vet > /dev/null; then
-  cargo vet --locked || rc=1
+  for lock in $LOCKS; do
+    echo "cargo vet in $(dirname "$lock")"
+    (cd "$(dirname "$lock")" && cargo vet --locked) || rc=1
+  done
 else
   echo "cargo-vet not installed — skipping (cargo install cargo-vet --locked)"
 fi

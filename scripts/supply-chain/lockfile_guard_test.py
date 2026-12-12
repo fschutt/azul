@@ -483,6 +483,22 @@ class TrackedLocks(unittest.TestCase):
         self.assertIn(RUNTIME_LOCK, sc.tracked_locks(ROOT))
         self.assertEqual(sc.tracked_locks(ROOT)[0], Path("Cargo.lock"))
 
+    def test_every_gate_asks_for_the_tracked_locks_and_none_names_the_root_lock_alone(self):
+        # The gates read every tracked lock because they ask git (`--list-locks`) and are called without --lock. A call that names the
+        # root lock, or a loop that was written for one workspace, would leave the lock of the runtime library unread again.
+        files = {rel: (ROOT / rel).read_text(encoding="utf-8") for rel in (
+            ".github/actions/supply-chain-preflight/action.yml", ".github/workflows/supply-chain.yml",
+            "scripts/supply-chain/run_all.sh", ".github/workflows/rust.yml")}
+        for rel, text in files.items():
+            self.assertIn("lockfile_guard.py --list-locks", text, rel)
+            for call in re.findall(r"lockfile_guard\.py(?: \\\n|[^\n])*(?:\\\n(?:[^\n]*))*", text):
+                self.assertNotIn(" --lock ", call, f"{rel}: a gate that names its lock reads one lock only: {call.strip()[:80]}")
+        for rel in (".github/actions/supply-chain-preflight/action.yml", "scripts/supply-chain/run_all.sh"):
+            self.assertIn("--sync", files[rel], f"{rel}: the crates of the other locks are vendored with --sync")
+        self.assertIn("cargo vet --locked", files[".github/workflows/supply-chain.yml"])
+        self.assertIn('(cd "$dir" && cargo vet --locked)', files[".github/workflows/supply-chain.yml"])
+        self.assertIn('(cd "$(dirname "$lock")" && cargo vet --locked)', files["scripts/supply-chain/run_all.sh"])
+
     def test_the_runtime_lock_is_a_complete_lock_of_the_manifest(self):
         lock = lg.parse_lock(ROOT / RUNTIME_LOCK)
         names = {p["name"] for p in lock}
