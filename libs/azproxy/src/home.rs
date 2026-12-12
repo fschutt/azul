@@ -78,6 +78,9 @@ pub struct ProxyRecord {
     pub version: String,
     /// What the proxy follows, once it is connected: an object of a drive, or the address of a public link.
     pub object: Option<String>,
+    /// The drive that object is in (`azlin_sdt::proxy::bucket_drive`, `folder_drive`), when the proxy follows a drive. A program
+    /// that puts a file there compares it with its own drives, so a file never goes to a drive that only has the same name.
+    pub drive: Option<String>,
     /// The public key that must sign what the proxy takes, when the owner pinned it.
     pub publisher: Option<[u8; 32]>,
 }
@@ -97,6 +100,9 @@ impl ProxyRecord {
         );
         if let Some(object) = &self.object {
             text.push_str(&format!("object {object}\n"));
+        }
+        if let Some(drive) = &self.drive {
+            text.push_str(&format!("drive {drive}\n"));
         }
         if let Some(publisher) = &self.publisher {
             text.push_str(&format!("publisher {}\n", hex(publisher)));
@@ -130,9 +136,10 @@ impl ProxyRecord {
                 crate::place::check_object(object)?;
             }
         }
+        let drive = lines.optional("drive")?.map(|text| if azlin_sdt::proxy::valid_drive(text) { Ok(text.to_string()) } else { Err(bad("drive")) }).transpose()?;
         let publisher = lines.optional("publisher")?.map(|text| unhex::<32>(text).ok_or_else(|| bad("publisher"))).transpose()?;
         lines.end()?;
-        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, publisher })
+        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, drive, publisher })
     }
 
     /// The address the proxy answers on from outside, as `host:port`.

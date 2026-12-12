@@ -158,12 +158,13 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
 #[test]
 fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
     let bench = bench(answers("unchanged"));
-    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), publisher: Some([7; 32]) }).unwrap();
+    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]) }).unwrap();
     let (result, out, _) = go(&bench);
     result.unwrap();
     assert!(out.contains("(unchanged: it was as wanted)"), "{out}");
     let record = bench.home.record("example.org").unwrap();
     assert_eq!((record.object.as_deref(), record.publisher), (Some("pages/site.sdt"), Some([7; 32])));
+    assert_eq!(record.drive.as_deref(), Some("folder example.org /srv/drive"), "the drive of the object is kept with the object");
     assert_eq!(record.version, "azproxy_0.1.0");
 }
 

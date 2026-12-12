@@ -259,7 +259,7 @@ mod remote {
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, publisher: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None }
     }
 
     fn pushed(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>, file: &Path, cap: u64) -> (Result<(), Failure>, Scripted, String, String) {

@@ -123,6 +123,36 @@ A file of the first version moves into the keyring once: the keys are put there,
 is the file removed, with one line on the error output. A keyring that does not give the keys back leaves the file. A
 keyring and a file that hold different keys stop the command and change nothing.
 
+The build for the owner is `cargo build -p azlin-azproxy --release --features keyring`. The build for a server stays
+`--no-default-features` (`libs/deliver/build-server-binaries.sh` does that). `keyring` is not a default feature: a default
+feature would link libazul into `cargo test -p azlin-azproxy` of the workflow `server-tools.yml`, and that runner has none.
+
+The feature has been compiled on a runner (`cargo check --features keyring`). Its two tests (`keychain_test.rs`, behind
+`#[cfg(feature = "keyring")]`) run in one runner step only: `cargo build -p azul-dll --features build-dll` (with the
+generated code), then `AZ_LINK_PATH=<folder of libazul> cargo test -p azlin-azproxy --features keyring --lib keychain`.
+That step does not use the system keyring. It makes the keyring of the system and never asks it: no entry is read or
+written. It also shows that a command that needs no key gets the keyring behind a closed gate, which turns every call away
+before the system is asked. The other tests use a keyring in memory, which is not the system keyring. What the system
+keyring does (its prompt, its entry) is untested until `azproxy package` runs with this build on a computer that has one.
+
+## The record of a proxy
+
+`azproxy connect` keeps one file per proxy in the folder of azproxy on this computer (`proxies/NAME`). The lines are in a
+fixed order: `azproxy-record 1`, `login`, `ssh-port`, `key`, `bind`, `port`, `bridge-public`, `version`, then, when there
+are any, `object`, `drive` and `publisher`.
+
+`object` is the file the proxy follows (or the address of a public link). `drive` says in which drive that object is:
+`bucket ENDPOINT NAME` for an S3 bucket (the endpoint in lower case, without a closing `/`), or `folder HOST PATH` for a
+folder (`localhost` for any address of the computer the program runs on). The line makes a wrong drive impossible to use
+by accident. A program that puts a file there compares the line with its own drives. `/deploy` of AzDrive puts the page into
+the drive of AzDrive that has this identity and into no drive that only has the same name. It names the drive it used in its
+message. It refuses, and puts nothing anywhere, when the record has no `drive` line (written before the line existed:
+connect again), when AzDrive has no such drive (a folder of the server is not a folder of this computer), and when the
+only such drive is encrypted (a proxy reads plain files). A bucket without the encryption gets an upload of the one file.
+
+The record belongs to a proxy, not to a site: the last `connect` for a proxy wins. When several proxies are installed,
+`/deploy NAME` names one.
+
 ## What is not here yet
 
 * The control plane (records of what is installed, limits as settings from the owner's side, uninstall), the exchange of

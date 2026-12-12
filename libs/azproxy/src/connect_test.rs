@@ -39,6 +39,7 @@ fn a_link_place_carries_its_credentials_inline_and_points_at_the_drive_file_of_t
     assert_eq!(json["credentials"]["session_token"], "TOKEN");
     assert_eq!(json["credentials"]["expire"], 4_102_444_800u64);
     assert!(azdrive_cli::link::DriveLink::parse(bundle.drive_json.as_ref().unwrap().as_bytes()).is_ok(), "the server can read what is sent");
+    assert_eq!(bundle.drive.as_deref(), Some("bucket https://s3.example.org b"), "the bucket the link names is the drive of the record");
 }
 
 #[test]
@@ -117,11 +118,11 @@ mod remote {
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, publisher: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None }
     }
 
     fn folder_bundle(object: &str) -> Bundle {
-        Bundle { place: Place { source: Source::Folder("/srv/drive".into()), object: object.to_string(), publisher: None }, drive_json: None }
+        Bundle { place: Place { source: Source::Folder("/srv/drive".into()), object: object.to_string(), publisher: None }, drive_json: None, drive: None }
     }
 
     #[test]
@@ -177,6 +178,20 @@ mod remote {
         assert!(err.contains("[1/3]") && err.contains("[2/3]") && err.contains("[3/3]"), "{err}");
         assert_eq!(home.record("web").unwrap().object.as_deref(), Some("pages/site.sdt"));
         assert_eq!(ssh.scripts().len(), 1);
+    }
+
+    #[test]
+    fn the_record_keeps_the_drive_the_object_is_in_and_a_folder_of_the_server_is_not_a_folder_of_this_computer() {
+        let (_dir, home, ssh) = setup(vec![output(0, "AZ-STATUS=serving, version 1, looked 0 s ago\nAZ-STATE=changed\n", "")]);
+        connect_remote(&ssh, &home, "web", None, &folder_bundle("pages/site.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap();
+        let record = home.record("web").unwrap();
+        assert_eq!(record.drive.as_deref(), Some("folder example.org /srv/drive"));
+        assert_ne!(record.drive, Some(azlin_sdt::proxy::folder_drive("localhost", "/srv/drive")));
+        let (_dir, home, ssh) = setup(vec![output(0, "AZ-STATUS=serving, version 1, looked 0 s ago\nAZ-STATE=changed\n", "")]);
+        let bundle = Bundle { drive: Some(String::from("bucket https://s3.example.org b")), ..folder_bundle("pages/site.sdt") };
+        let bundle = Bundle { place: Place { source: Source::Link("/var/lib/azproxy/drive.json".into()), ..bundle.place }, ..bundle };
+        connect_remote(&ssh, &home, "web", None, &bundle, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap();
+        assert_eq!(home.record("web").unwrap().drive.as_deref(), Some("bucket https://s3.example.org b"));
     }
 
     #[test]

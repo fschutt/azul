@@ -275,3 +275,40 @@ fn a_build_without_the_keyring_feature_keeps_a_file_for_every_command() {
         assert!(!Keychain::of_this_build(&arguments).has_keyring(), "{line}");
     }
 }
+
+/// The arguments of a command line, as the program gets them.
+#[cfg(feature = "keyring")]
+fn arguments(line: &str) -> Vec<String> {
+    line.split_whitespace().map(str::to_string).collect()
+}
+
+/// Run only with the feature `keyring`, which links libazul: one step of a runner that has built libazul (see the README). The
+/// keyring of the system is made and never asked in these two tests: no entry is read or written.
+#[cfg(feature = "keyring")]
+#[test]
+fn a_build_with_the_keyring_feature_has_the_keyring_of_the_system_for_every_command_and_asks_it_nothing() {
+    for line in ["package x", "connect y", "status", "serve", ""] {
+        assert!(Keychain::of_this_build(&arguments(line)).has_keyring(), "{line}");
+    }
+    assert!(Keychain::for_command("a test").has_keyring());
+    assert!(Keychain::closed("a test").has_keyring());
+    assert_eq!(format!("{:?}", Keychain::closed("a test")), "Keychain(keyring)");
+}
+
+#[cfg(feature = "keyring")]
+#[test]
+fn a_command_that_needs_no_key_gets_the_keyring_of_the_system_behind_a_closed_gate_and_makes_nothing() {
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    let before = old_file(&home);
+    for line in ["status", "serve", "sync x", ""] {
+        let error = Keychain::of_this_build(&arguments(line)).owner_keys(&home, true).unwrap_err();
+        assert_eq!((error.exit, error.code.as_str()), (1, "keyring-closed"), "{line}");
+    }
+    assert!(home.owner_key_file().is_file(), "the file of the first version is not moved while the gate is closed");
+    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().signer_public(), before.signer_public());
+    let empty = Home::new(dir.path().join("empty"));
+    let error = Keychain::closed("a test").owner_keys(&empty, true).unwrap_err();
+    assert_eq!(error.code.as_str(), "keyring-closed");
+    assert!(!empty.owner_key_file().exists(), "no key was made");
+}
