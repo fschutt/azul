@@ -761,7 +761,9 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_commands_that_have_a_copy_b
         "one row for each command"
     );
     assert!(html.contains("data-copy=\"azci run -- "), "a command has its Copy button: {html}");
-    assert!(html.contains("<script>") && html.contains("data-copy"), "the page loads the script that copies a command");
+    assert!(html.contains("data-copy"), "a command carries its text for the Copy button");
+    assert!(html.contains("window.AzulCopy = "), "the footer brings the script that copies it");
+    assert_eq!(html.matches("closest('[data-copy]')").count(), 1, "the script of the Copy buttons is on the page once");
 }
 
 #[test]
@@ -804,7 +806,7 @@ fn hero_terminal_and_hero_title_are_validated_and_load_assets() {
         &["$ azci nodes".into()],
     );
     assert!(html.contains("href=\"/ui-landing.css\""), "{html}");
-    assert!(html.contains("navigator.clipboard"), "{html}");
+    assert!(html.contains("window.AzulCopy = "), "{html}");
 }
 
 #[test]

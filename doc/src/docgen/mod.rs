@@ -1360,40 +1360,26 @@ fn orb_socket(home: &str, menu: &str) -> String {
 /// directly, the landing templates carry a `<!-- FOOTER -->` marker that the
 /// build fills in. It used to be copied by hand into five places, and a
 /// change to the wording reached three of them.
+///
+/// The footer also carries `copy-button.js`, the one script of the Copy buttons: the buttons of
+/// the code blocks, the buttons with `data-copy`, and `window.AzulCopy.copy(text, button)` for
+/// the widgets page and the example blocks. It says "Copied!" on every button of the site.
 pub fn azlin_footer() -> String {
-    r#"<footer role="contentinfo" class="docs-footer">
+    let copy_button =
+        crate::live_templates::get("copy-button.js", include_str!("../../templates/copy-button.js"));
+    let mut footer = String::from(
+        r#"<footer role="contentinfo" class="docs-footer">
     <div class="container">
       <p><a href="https://en.wikipedia.org/wiki/Ad_maiorem_Dei_gloriam" target="_blank" rel="noopener noreferrer">A.M.D.G.</a> - Azlin Project 2026</p>
     </div>
   </footer>
   <script>document.querySelectorAll('.mobile-menu a, .nav-links a').forEach(function(a){a.addEventListener('click',function(){document.body.classList.remove('nav-open');});});</script>
   <script>
-  // Explicit "Copy" button on every code block (same affordance as the
-  // /ui landing examples). The button goes into a wrapper AROUND the pre,
-  // not inside it: an absolutely positioned child of a scrolling box
-  // scrolls with the code, so on a long line it rode off to the right.
-  document.addEventListener('DOMContentLoaded', function () {
-    document.querySelectorAll('.docs-content pre').forEach(function (pre) {
-      var wrap = document.createElement('div');
-      wrap.className = 'docs-pre';
-      pre.parentNode.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
-      var btn = document.createElement('button');
-      btn.className = 'docs-copy-btn';
-      btn.type = 'button';
-      btn.textContent = 'Copy';
-      btn.addEventListener('click', function () {
-        var code = pre.querySelector('code');
-        navigator.clipboard.writeText((code || pre).innerText).then(function () {
-          btn.textContent = 'Copied!';
-          setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
-        });
-      });
-      wrap.appendChild(btn);
-    });
-  });
-  </script>"#
-        .to_string()
+"#,
+    );
+    footer.push_str(&copy_button);
+    footer.push_str("  </script>");
+    footer
 }
 
 /// Assemble a complete docs page in the azlin shell.
@@ -1752,3 +1738,13 @@ mod shot_fixtures_test;
 #[cfg(test)]
 #[path = "band_tiles_test.rs"]
 mod band_tiles_test;
+
+/// Scripts of the site that run under node in the tests.
+#[cfg(test)]
+#[path = "node_harness_test.rs"]
+mod node_harness_test;
+
+/// The Copy buttons of the site: one script in the footer.
+#[cfg(test)]
+#[path = "copy_button_test.rs"]
+mod copy_button_test;

@@ -806,13 +806,8 @@ pub fn page_html_with_hero_media(
     } else {
         hero_picture_slot(&product.id)
     };
-    let script = if !hero_terminal.is_empty() || features.iter().any(|f| !f.terminal.is_empty()) {
-        example_block::commands_script_html()
-    } else {
-        String::new()
-    };
     let main = format!(
-        "{}{blocks}{script}{closing}",
+        "{}{blocks}{closing}",
         top_html_with_media(
             heading_of(&product.name, headline),
             intro,
