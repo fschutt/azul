@@ -10,7 +10,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn env(dir: &TempDir) -> Env {
-    Env { home: Some(dir.path().join("home")), exe_dir: Some(dir.path().to_path_buf()), now: 1_800_000_000 }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), now: 1_800_000_000 }
 }
 
 fn go(env: &Env, line: &str) -> (i32, String, String) {
@@ -97,6 +97,50 @@ fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
     assert_eq!(code, 2, "{out}");
     assert!(out.starts_with("refused: version 1: ") && out.contains("older"), "{out}");
+}
+
+#[test]
+fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_output() {
+    let dir = TempDir::new("azproxy-cli");
+    let files = env(&dir);
+    let root = dir.path().join("lib");
+    go(&files, &format!("keygen --root {}", root.display()));
+    let bridge = Store::new(&root).bridge_key().unwrap();
+    let home = Home::new(files.home.clone().unwrap());
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, publisher: None };
+    home.save_record(&record).unwrap();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), b"<h1>hello</h1>").unwrap();
+    let file = dir.path().join("site.sdt");
+    let package = |env: &Env, version: u32| go(env, &format!("package {} --proxy web --out {} --version {version}", site.display(), file.display()));
+
+    // the first version of the program: the key is a file
+    let (code, _, err) = package(&files, 1);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let signer = home.owner_keys(false).unwrap().signer_public();
+    assert!(home.owner_key_file().is_file());
+
+    // a computer with a keyring: the first command that needs the key moves it, and says so
+    let memory = Arc::new(azul_storage::keyring::MemoryKeyring::new());
+    let keyring = Env { keychain: Keychain::in_keyring(memory.clone()), ..files.clone() };
+    let (code, out, err) = package(&keyring, 2);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("packaged "), "{out}");
+    assert!(err.starts_with("azproxy: the owner key moved from ") && err.contains("owner.key") && err.contains("io.azlin.azproxy") && err.lines().count() == 1, "{err}");
+    assert!(!home.owner_key_file().exists());
+    assert_eq!(memory.names(), ["owner-key"]);
+    let (code, _, err) = package(&keyring, 3);
+    assert_eq!((code, err.as_str()), (0, ""), "the move is told once");
+    assert_eq!(home_of(&keyring).unwrap().owner_keys(false).unwrap().signer_public(), signer, "the same owner as before the move");
+
+    // a command that does not need the key leaves the keyring alone: the list and the version
+    let counting = Arc::new(azul_storage::keyring::CountingKeyring::new());
+    let quiet = Env { keychain: Keychain::in_keyring(counting.clone()), ..files };
+    for line in ["list", "version", "help package"] {
+        go(&quiet, line);
+    }
+    assert_eq!(counting.operations(), 0);
 }
 
 #[test]

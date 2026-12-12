@@ -5,10 +5,11 @@ edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    azproxy, the mini PageProxy: one program that installs itself on a server over ssh, ties itself to one
-    place of a drive (a `.sdt` file of the Sync SDK's storage layer) and serves the newest verified
-    version of that file as plain static HTTP. It decodes each version once, never runs code, and keeps
-    answering with the old version until the new one is verified. The first version of the design in
+    azproxy, the mini PageProxy: one program that installs itself on a server over ssh and serves static pages
+    for one or more hosts. Each host is a site with its own follower, versions and certificate. A site follows
+    a public link, a place of a drive (a `.sdt` file of the Sync SDK's storage layer) or a file that is pushed
+    by hand. It decodes each version once, never runs code, and keeps answering with the old version until the
+    new one is verified. Plain HTTP and HTTPS. The first version of the design in
     briefs/pageproxy_relay_design_2026-12-12.md; what it leaves out is in `azproxy help`.
 """
 publish = false
@@ -18,6 +19,9 @@ default = ["install"]
 # `install` and `connect`: the commands that reach a server over ssh (the SSH layer of AzWorkspace). The program
 # that runs ON the server (`--no-default-features`) has `serve`, `sync`, `status`, `keygen`, `print-unit`, `probe`.
 install = ["dep:azlin-workspace-core"]
+# The owner's keys in the system keyring (`keychain.rs`), through the gate of azlin-storage-azul. It links libazul, so the
+# build for a server never has it, and the tests of this crate run without it (they use a keyring in memory).
+keyring = ["dep:azlin-storage-azul"]
 # The simulator of the public-link endpoint (`link_sim.rs`): always in the tests, and for the smoke on a runner.
 link-sim = []
 
@@ -30,6 +34,8 @@ azlin-storage = { path = "../storage" }
 # (`drive.json`), its credentials, the opener that makes a drive of it (S3 over https), the failures and
 # their exit codes, the files that hold a secret (mode 0600).
 azlin-drive-cli = { path = "../../apps/drive-cli" }
+# The system keyring through azul, behind a gate that is open for a command the person typed (feature `keyring`).
+azlin-storage-azul = { path = "../storage-azul", optional = true }
 # The random source behind the roles (the key of the proxy, the stage folder). No primitive is named here.
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 # The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key

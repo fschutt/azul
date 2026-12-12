@@ -1,6 +1,8 @@
 //! The program. The few things it reads from the computer (the folder of the owner's records, the folder of
 //! the program, the time) are read here, once, and handed to the command line as values. It makes no
-//! network call and asks for no secret store at start.
+//! network call and asks for no secret store at start: the keychain is made here behind a gate that is open
+//! (one command of the person is one explicit action), and no call reaches the keyring until a command needs the
+//! owner's keys (`package`, `connect --pin-owner`).
 
 use std::{
     ffi::OsString,
@@ -11,6 +13,7 @@ use azproxy::{
     cli::{self, Env},
     clock,
     home::home_dir,
+    keychain::Keychain,
 };
 
 fn variable(name: &str) -> Option<String> {
@@ -25,6 +28,7 @@ fn main() {
     };
     let env = Env {
         home: home_dir(variable("AZPROXY_HOME").as_deref(), variable("XDG_CONFIG_HOME").as_deref(), variable("HOME").as_deref()),
+        keychain: Keychain::of_this_build(&args),
         exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)),
         now: clock::now(),
     };

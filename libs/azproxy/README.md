@@ -109,14 +109,28 @@ server configs: one that knows the hybrid groups only, one that knows the classi
 hybrid group gets a classical group, and `azproxy status` counts those. `install --tls-require-post-quantum` refuses such
 a browser.
 
+## The owner's key
+
+The keys that sign a page and open it again are one entry of the system keyring: service `io.azlin.azproxy`, item
+`owner-key`, the text of the key file (versioned by its first line and its suite number). AzDrive reads the same
+entry. The entry is there in a build with the cargo feature `keyring`; that feature links libazul, so the build for a
+server never has it, and it is not on by default. Without it, or on a computer whose system says it has no keyring,
+the keys are the file `owner.key` in the folder of azproxy (mode 0600), as before.
+
+Only `package` and `connect --pin-owner` reach for the key. The program makes its keyring at start behind a gate that
+is open for those two commands and closed for every other one, and it calls nothing until a command needs the key.
+A file of the first version moves into the keyring once: the keys are put there, read back and compared, and only then
+is the file removed, with one line on the error output. A keyring that does not give the keys back leaves the file. A
+keyring and a file that hold different keys stop the command and change nothing.
+
 ## What is not here yet
 
 * The control plane (records of what is installed, limits as settings from the owner's side, uninstall), the exchange of
   keys at install, and an optimisation of the pages.
 * Certificates from a certificate authority over ACME (a certificate is a file you give it).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
-* The key of the owner in the keyring, the pinned publisher and the exchange of keys at install: the owner key is a file
-  on the owner's computer, and the proxy takes the first publisher it sees unless one is pinned.
+* The pinned publisher and the exchange of keys at install: the proxy takes the first publisher it sees unless one is
+  pinned.
 * A signed self-update.
 
 ## Tests

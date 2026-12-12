@@ -44,6 +44,8 @@ pub struct Packaged {
     pub root: [u8; 32],
     /// The public key that signed it: a link to the page ends with `#pk=` and these digits.
     pub publisher: [u8; 32],
+    /// What was done on the way that the person should read (the owner key moved into the keyring).
+    pub notes: Vec<String>,
 }
 
 /// The failure for an error of the container crate: what the person can change is a refusal (2), the disk is 74.
@@ -82,7 +84,7 @@ pub fn package(home: &Home, request: &Request<'_>, limits: &SdtLimits, rng: &mut
         Ok::<_, Failure>(written)
     })();
     match written {
-        Ok(written) => Ok(Packaged { files: written.files, bytes: written.size_total, version: written.version, site_id: written.site_id, root: written.root, publisher: owner.signer_public() }),
+        Ok(written) => Ok(Packaged { files: written.files, bytes: written.size_total, version: written.version, site_id: written.site_id, root: written.root, publisher: owner.signer_public(), notes: owner.notes.clone() }),
         Err(failure) => {
             let _ = fs::remove_file(&part);
             Err(failure)

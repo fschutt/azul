@@ -4,7 +4,8 @@
 //! ```text
 //! <home>/proxies/<name>   a record, text, mode 0600
 //! <home>/known_hosts      the host keys that were confirmed (the SSH layer of the Workspace app)
-//! <home>/owner.key        the owner's keys (mode 0600): made when the first page is packaged
+//! <home>/owner.key        the owner's keys (mode 0600), only on a computer without a keyring: made when the
+//!                         first page is packaged (with a keyring they are an entry of it, see `keychain`)
 //! <home>/sites/<name>     the id of the site that a proxy serves (the same in every version of it)
 //! ```
 //!
@@ -19,10 +20,12 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::{keys::MAX_KEY_FILE_BYTES, text::hex, text::unhex, OwnerKeys, Suite};
-use azul_crypto::rng::OsRng;
+use azlin_sdt::text::{hex, unhex};
 
-use crate::strict::Lines;
+use crate::{
+    keychain::{Held, Keychain},
+    strict::Lines,
+};
 
 pub const RECORD_HEADER: &str = "azproxy-record 1";
 pub const SITE_HEADER: &str = "azproxy-site-id 1";
@@ -144,12 +147,20 @@ impl ProxyRecord {
 #[derive(Clone, Debug)]
 pub struct Home {
     dir: PathBuf,
+    keychain: Keychain,
 }
 
 impl Home {
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>) -> Home {
-        Home { dir: dir.into() }
+        Home { dir: dir.into(), keychain: Keychain::files() }
+    }
+
+    /// This folder with the keychain that holds the owner's keys.
+    #[must_use]
+    pub fn with_keychain(mut self, keychain: Keychain) -> Home {
+        self.keychain = keychain;
+        self
     }
 
     #[must_use]
@@ -249,26 +260,15 @@ impl Home {
         names
     }
 
-    /// The owner's keys. With `create` they are made when there are none.
+    /// The owner's keys. With `create` they are made when there are none. They are in the keyring of this
+    /// computer when it has one, else in the file `owner.key` ([`crate::keychain`]).
     ///
     /// # Errors
     ///
-    /// A failure (2) when there are none and `create` is false, (78) for a file that is open to others or is
-    /// no key file, (74) for the disk.
-    pub fn owner_keys(&self, create: bool) -> Result<OwnerKeys, Failure> {
-        let path = self.owner_key_file();
-        if !path.is_file() {
-            if !create {
-                return Err(Failure::new(exit::REFUSED, "no-owner-key", format!("there is no owner key at {}: it is made when the first page is packaged", path.display())));
-            }
-            let keys = OwnerKeys::generate(Suite::V1, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
-            perm::write_file(&path, keys.to_text().as_bytes(), 0o600, false)?;
-            return Ok(keys);
-        }
-        let bytes = perm::read_capped(&path, MAX_KEY_FILE_BYTES as u64)?;
-        perm::check_private(&path, "it holds the keys of the owner")?;
-        let text = String::from_utf8(bytes).map_err(|_| Failure::config("owner-key", format!("{} is not text", path.display())))?;
-        OwnerKeys::from_text(&text).map_err(|error| Failure::config("owner-key", format!("{}: {}", path.display(), error.detail)))
+    /// A failure (2) when there are none and `create` is false, (77) when the person declined the keyring's
+    /// prompt, (78) when the keys are damaged or a file is open to others, (1) or (74) for the keyring and the disk.
+    pub fn owner_keys(&self, create: bool) -> Result<Held, Failure> {
+        self.keychain.owner_keys(self, create)
     }
 }
 

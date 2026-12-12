@@ -21,6 +21,7 @@ use crate::{
     connect::{self, connect_local, prepare},
     help,
     home::Home,
+    keychain::Keychain,
     limits::Limits,
     package::{self, Request},
     push,
@@ -39,6 +40,8 @@ use crate::{
 pub struct Env {
     /// The folder of the owner's records and keys, when the computer has one.
     pub home: Option<PathBuf>,
+    /// Where the owner's keys are kept: the keyring of the computer, or a file in `home`.
+    pub keychain: Keychain,
     /// The folder of this program (the programs for the servers are looked for there).
     pub exe_dir: Option<PathBuf>,
     /// Seconds since 1970 now.
@@ -51,7 +54,7 @@ fn no_ssh() -> Failure {
 }
 
 fn home_of(env: &Env) -> Result<Home, Failure> {
-    env.home.clone().map(Home::new).ok_or_else(|| Failure::config("no-home", "there is no folder for the records of azproxy: set AZPROXY_HOME, or HOME"))
+    env.home.clone().map(|dir| Home::new(dir).with_keychain(env.keychain.clone())).ok_or_else(|| Failure::config("no-home", "there is no folder for the records of azproxy: set AZPROXY_HOME, or HOME"))
 }
 
 fn root_of(parsed: &Parsed, config: &Config) -> Result<PathBuf, Failure> {
@@ -134,7 +137,7 @@ fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     Ok(exit::OK)
 }
 
-fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("package: the folder is needed. Try: azproxy help package"))?;
     let proxy = parsed.value("proxy").ok_or_else(|| Failure::usage("package: say which proxy the file is for: --proxy NAME"))?;
     let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
@@ -145,6 +148,9 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i3
     let home = home_of(env)?;
     let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, site: parsed.value("site"), version, name: parsed.value("name"), allow, now: env.now };
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
+    for note in &made.notes {
+        let _ = writeln!(err, "azproxy: {note}");
+    }
     let next = match home.record(proxy)?.object {
         Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
         Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
@@ -280,7 +286,13 @@ fn connect_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         return Err(Failure::usage("connect: give --pin-owner or --publisher, not both"));
     }
     let publisher = match (parsed.has("pin-owner"), parsed.value("publisher")) {
-        (true, _) => Some(home_of(env)?.owner_keys(false)?.signer_public()),
+        (true, _) => {
+            let owner = home_of(env)?.owner_keys(false)?;
+            for note in &owner.notes {
+                let _ = writeln!(err, "azproxy: {note}");
+            }
+            Some(owner.signer_public())
+        }
         (false, Some(text)) => Some(connect::parse_publisher(text)?),
         (false, None) => None,
     };
@@ -455,7 +467,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "follow" => follow_command(&parsed, env, out, err),
         "push" => push_command(&parsed, env, out, err),
         "accept" => accept_command(&parsed, env, out),
-        "package" => package_command(&parsed, env, out),
+        "package" => package_command(&parsed, env, out, err),
         "cert" => cert_command(&parsed, env, out, err),
         "cert-check" => cert_check_command(&parsed, env, out),
         "serve" => serve_command(&parsed, err),
