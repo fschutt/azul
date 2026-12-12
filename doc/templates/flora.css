@@ -107,33 +107,35 @@
     src: url('/ui/fonts/CalmetUI-Italic.ttf') format('truetype');
 }
 
-/* The red initial of a long text: one font file per letter, a page loads the one it shows. */
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-A.ttf') format('truetype'); unicode-range: U+0020, U+0041; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-B.ttf') format('truetype'); unicode-range: U+0020, U+0042; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-C.ttf') format('truetype'); unicode-range: U+0020, U+0043; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-D.ttf') format('truetype'); unicode-range: U+0020, U+0044; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-E.ttf') format('truetype'); unicode-range: U+0020, U+0045; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-F.ttf') format('truetype'); unicode-range: U+0020, U+0046; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-G.ttf') format('truetype'); unicode-range: U+0020, U+0047; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-H.ttf') format('truetype'); unicode-range: U+0020, U+0048; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-I.ttf') format('truetype'); unicode-range: U+0020, U+0049; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-J.ttf') format('truetype'); unicode-range: U+0020, U+004A; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-K.ttf') format('truetype'); unicode-range: U+0020, U+004B; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-L.ttf') format('truetype'); unicode-range: U+0020, U+004C; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-M.ttf') format('truetype'); unicode-range: U+0020, U+004D; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-N.ttf') format('truetype'); unicode-range: U+0020, U+004E; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-O.ttf') format('truetype'); unicode-range: U+0020, U+004F; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-P.ttf') format('truetype'); unicode-range: U+0020, U+0050; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Q.ttf') format('truetype'); unicode-range: U+0020, U+0051; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-R.ttf') format('truetype'); unicode-range: U+0020, U+0052; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-S.ttf') format('truetype'); unicode-range: U+0020, U+0053; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-T.ttf') format('truetype'); unicode-range: U+0020, U+0054; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-U.ttf') format('truetype'); unicode-range: U+0020, U+0055; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-V.ttf') format('truetype'); unicode-range: U+0020, U+0056; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-W.ttf') format('truetype'); unicode-range: U+0020, U+0057; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-X.ttf') format('truetype'); unicode-range: U+0020, U+0058; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Y.ttf') format('truetype'); unicode-range: U+0020, U+0059; }
-@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Z.ttf') format('truetype'); unicode-range: U+0020, U+005A; }
+/* The initial of a long text: one font file per letter, and every letter is a family of its own (`Kanzlei Initialen R`).
+   A page loads the one file of its letter. A family of one face has no unicode-range, so the float that holds the initial sits on
+   that face (docgen/dropcap.rs, azul-docs.css). */
+@font-face { font-family: 'Kanzlei Initialen A'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-A.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen B'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-B.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen C'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-C.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen D'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-D.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen E'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-E.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen F'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-F.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen G'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-G.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen H'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-H.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen I'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-I.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen J'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-J.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen K'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-K.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen L'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-L.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen M'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-M.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen N'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-N.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen O'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-O.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen P'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-P.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen Q'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Q.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen R'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-R.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen S'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-S.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen T'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-T.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen U'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-U.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen V'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-V.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen W'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-W.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen X'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-X.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen Y'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Y.ttf') format('truetype'); }
+@font-face { font-family: 'Kanzlei Initialen Z'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Z.ttf') format('truetype'); }
 
 :root {
     color-scheme: light;

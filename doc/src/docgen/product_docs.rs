@@ -204,6 +204,7 @@ pub fn docs_shell(
     main: &str,
 ) -> String {
     let css = crate::live_templates::get("docs-product.css", CSS);
+    let main = super::dropcap::mark_main(main, page_id);
     let extra = if extra_head.is_empty() {
         String::new()
     } else {

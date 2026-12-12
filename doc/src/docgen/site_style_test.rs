@@ -24,15 +24,18 @@ fn every_text_token_is_calmet_and_its_files_are_in_the_fonts_folder() {
 }
 
 #[test]
-fn the_red_initial_has_a_font_file_for_every_letter_and_loads_only_the_one_a_page_shows() {
+fn the_initial_has_a_font_file_and_a_family_for_every_letter_and_the_red_is_the_default() {
     for c in 'A'..='Z' {
         let file = format!("Kanzlei-Initialen-{c}.ttf");
         assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts/kanzlei").join(&file).exists(), "{file}");
         let face = FLORA.lines().find(|l| l.contains(&file)).unwrap_or_else(|| panic!("no @font-face for {file}"));
-        // the range of a face is the space and its letter, so no other file is requested for it
-        assert!(face.contains(&format!("unicode-range: U+0020, U+{:04X}", c as u32)), "{face}");
+        // a family of its own for every letter, so a page asks for the one file of its letter and the float sits on it
+        assert!(face.contains(&format!("font-family: 'Kanzlei Initialen {c}'")), "{face}");
+        assert!(!face.contains("unicode-range"), "{face}");
     }
-    assert!(DOCS.contains(".docs-content > p:first-of-type::first-letter"));
+    // the rule of the initial is on the paragraph that the generator marks, not on a guess about the first child
+    assert!(DOCS.contains("p.dropcap-kanzlei span.dropcap {"));
+    assert!(!DOCS.contains(".docs-content > p:first-of-type"));
     assert!(DOCS.contains("var(--fl-dropcap)"));
     // the red has a sRGB value for every screen and a P3 value for the screens that have it
     assert!(FLORA.contains("--fl-dropcap:   #A8121F"));

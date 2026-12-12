@@ -292,7 +292,7 @@ fn the_docs_page_holds_the_readme_when_there_is_one_and_nothing_invented() {
     );
     assert!(!with.contains("Review documentation"), "{with}");
     assert!(
-        with.contains("<h1>Using it</h1>") && with.contains("Open a file."),
+        with.contains("<h1>Using it</h1>") && with.contains("pen a file."),
         "{with}"
     );
     let without = docs_html(&map, a, None, &[], None);
@@ -793,7 +793,7 @@ fn the_docs_page_has_the_docs_of_the_copy_before_the_readme() {
     let c = copy();
     let html = docs_html(&map, app(&m, "AzReview"), Some("# Readme\n\nOld."), &[], Some(&c));
     assert!(
-        html.contains("<h2 id=\"getting-started\">Getting started</h2>") && html.contains("Open a file."),
+        html.contains("<h2 id=\"getting-started\">Getting started</h2>") && html.contains("pen a file."),
         "{html}"
     );
     assert!(!html.contains("Old."), "{html}");
@@ -824,7 +824,14 @@ fn the_docs_page_uses_the_product_docs_sidebar_layout_and_clean_title() {
     assert!(html.contains("<h2 id=\"getting-started\">Getting started</h2>"), "{html}");
     assert!(html.contains("<h2 id=\"keyboard-shortcuts\">Keyboard shortcuts</h2>"), "{html}");
     assert!(html.contains("IntersectionObserver"), "{html}");
-    assert!(html.contains("<p><a href=\"/apps/review\">Review</a></p>"), "{html}");
+    // no link with the name of the app trails the text: the flyover of the navigation lists the app and lights it
+    assert!(!html.contains("<p><a href=\"/apps/review\">Review</a></p>"), "{html}");
+    assert!(html.contains("<a href=\"/apps/review\" aria-current=\"page\">Review</a>"), "{html}");
+    // the first paragraph has the initial, in the color of the Workspace
+    assert!(
+        html.contains("<p class=\"dropcap-kanzlei dc-O\" data-accent=\"green\"><span class=\"dropcap\">O</span>pen a file.</p>"),
+        "{html}"
+    );
 }
 
 #[test]
@@ -877,8 +884,15 @@ fn the_docs_page_falls_back_gracefully_without_section_headings() {
     let html = docs_html(&map, app(&m, "AzReview"), None, &[], Some(&c));
     assert!(!html.contains("<nav class=\"pd-toc\""), "{html}");
     assert!(html.contains("<div class=\"docs-content pd-content\">"), "{html}");
-    assert!(html.contains("Just a plain paragraph."), "{html}");
-    assert!(html.contains("<p><a href=\"/apps/review\">Review</a></p>"), "{html}");
+    assert!(html.contains("ust a plain paragraph."), "{html}");
+    // no link with the name of the app trails the text: the flyover of the navigation lists the app and lights it
+    assert!(!html.contains("<p><a href=\"/apps/review\">Review</a></p>"), "{html}");
+    assert!(html.contains("<a href=\"/apps/review\" aria-current=\"page\">Review</a>"), "{html}");
+    // the first paragraph has the initial, in the color of the Workspace
+    assert!(
+        html.contains("<p class=\"dropcap-kanzlei dc-J\" data-accent=\"green\"><span class=\"dropcap\">J</span>ust a plain paragraph.</p>"),
+        "{html}"
+    );
 }
 
 // ---- the screenshot job -------------------------------------------------------------------------

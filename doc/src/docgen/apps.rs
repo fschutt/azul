@@ -768,7 +768,6 @@ pub fn docs_html(
     } else {
         format!("<p class=\"app-actions\">{web}</p>\n")
     };
-    let back_link = format!("<p><a href=\"/apps/{slug}\">{}</a></p>\n", esc(name));
 
     let has_copy_docs = copy.is_some_and(|c| c.docs.iter().any(|l| !l.trim().is_empty()));
     let (body_section, script) = if has_copy_docs {
@@ -778,7 +777,7 @@ pub fn docs_html(
             let content = app_copy::docs_markdown_html(lines, &slug, copy, screens);
             (
                 format!(
-                    "<div class=\"docs-content pd-content\">\n<div class=\"app-copy app-docs\">\n{content}</div>\n{back_link}</div>\n"
+                    "<div class=\"docs-content pd-content\">\n<div class=\"app-copy app-docs\">\n{content}</div>\n</div>\n"
                 ),
                 String::new(),
             )
@@ -798,7 +797,6 @@ pub fn docs_html(
                     title = esc(title),
                 ));
             }
-            body.push_str(&back_link);
             (
                 format!(
                     "<div class=\"pd-layout\">\n\
@@ -814,7 +812,7 @@ pub fn docs_html(
             .unwrap_or_default();
         (
             format!(
-                "<div class=\"docs-content pd-content\">\n<div class=\"app-readme\">\n{readme_html}</div>\n{back_link}</div>\n"
+                "<div class=\"docs-content pd-content\">\n<div class=\"app-readme\">\n{readme_html}</div>\n</div>\n"
             ),
             String::new(),
         )

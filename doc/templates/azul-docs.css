@@ -95,25 +95,88 @@ body.docs {
     max-width: none;
 }
 
-/* The first paragraph opens with a red Kanzlei initial (`@font-face` in flora.css, one file per
-   letter). Two lines high on a phone, four lines high from 650 px. */
-.docs-content > p:first-of-type::first-letter {
+/* The initial: the first paragraph of a text opens with a Kanzlei capital (docgen/dropcap.rs gives the paragraph
+   the classes dropcap-kanzlei and dc-<letter>, the accent of the product, and a span around the letter).
+
+   One rule at every width. The initial is sized from the line height of its paragraph (1lh), so its ink spans
+   exactly --dc-lines lines: its top is level with the capitals of line 1 and its bottom sits on the baseline of line N.
+   Two lines on a phone, four from 650 px. It holds whatever the font size and the line height of the paragraph are.
+   The constants are the metrics of the two fonts:
+     --dc-ink  ink height of the initial / its font size (Kanzlei Initialen: 0.80 for every letter; the ink sits on the
+               baseline, ascent 0.806, descent 0.004)
+     --dc-cap  cap height / font size of the body font (Calmet UI: 0.685)
+   Why it lines up: in a half-leading line box the capitals of the body are centred (within 0.002 em). The float is one
+   line box that is N body lines tall, and the ink of the initial is centred in it too. That needs the strut of the
+   float to be the face of the initial. Every letter is a family of its own, `Kanzlei Initialen R` (flora.css), with one
+   face and no unicode-range, so the strut is that face. A family of 26 faces that all cover the space would not do:
+   the strut would be the face of a letter the page does not load. The ink is (N - 1) lines and one cap height tall.
+   The model is in docgen/dropcap.rs, and its test reads both fonts.
+
+   The color is the one of the product of the page: `data-accent` on the paragraph names it, and --tab-hint holds the
+   color of the product by day and its light edge at night (flora.css). A page of no product keeps the red --fl-dropcap. */
+p.dropcap-kanzlei {
+    --dc-lines: 2;
+    --dc-cap: 0.685;
+    /* the line height of `.docs-content p`, for the browsers that have no lh unit */
+    --line-height: 1.38;
+}
+@media (min-width: 650px) {
+    p.dropcap-kanzlei { --dc-lines: 4; }
+}
+p.dropcap-kanzlei span.dropcap {
+    --dc-ink: 0.8;
     float: left;
-    font-family: 'Kanzlei Initialen', var(--font-serif);
+    font-family: var(--font-serif);
     font-style: normal;
     font-weight: 400;
     color: var(--fl-dropcap);
-    font-size: 2.59em;
-    line-height: 1.07;
+    /* Fallback for browsers without the lh unit (Chrome < 109, Safari < 16.4, Firefox < 120). */
+    font-size: calc(((var(--dc-lines) - 1) * var(--line-height) + var(--dc-cap)) / var(--dc-ink) * 1em);
+    line-height: calc(var(--dc-lines) * var(--line-height) * var(--dc-ink) / ((var(--dc-lines) - 1) * var(--line-height) + var(--dc-cap)));
     margin: 0 0.06em 0 -0.02em;
 }
-@media (min-width: 650px) {
-    .docs-content > p:first-of-type { min-height: calc(4 * 1.38em); }
-    .docs-content > p:first-of-type::first-letter {
-        font-size: 6.04em;
-        line-height: 0.914;
+p.dropcap-kanzlei[data-accent] span.dropcap { color: var(--tab-hint); }
+/* A paragraph shorter than the initial still makes room for it. */
+p.dropcap-kanzlei { min-height: calc(var(--dc-lines) * var(--line-height) * 1em); }
+@supports (height: 1lh) {
+    p.dropcap-kanzlei { min-height: calc(var(--dc-lines) * 1lh); }
+    p.dropcap-kanzlei span.dropcap {
+        /* In font-size and line-height, lh is the line height of the parent: the paragraph. */
+        font-size: calc(((var(--dc-lines) - 1) * 1lh + var(--dc-cap) * 1em) / var(--dc-ink));
+        line-height: calc(var(--dc-lines) * 1lh);
+        /* In a margin, lh is the line height of the float itself (N body lines). The bottom margin keeps the margin
+           box of the float clear of line N + 1, so a rounding to a pixel never indents it. The ink ends about 0.3
+           lines higher. */
+        margin-right: calc(0.3lh / var(--dc-lines));
+        margin-bottom: calc(-0.1lh / var(--dc-lines));
     }
 }
+p.dc-A span.dropcap { font-family: 'Kanzlei Initialen A', var(--font-serif); }
+p.dc-B span.dropcap { font-family: 'Kanzlei Initialen B', var(--font-serif); }
+p.dc-C span.dropcap { font-family: 'Kanzlei Initialen C', var(--font-serif); }
+p.dc-D span.dropcap { font-family: 'Kanzlei Initialen D', var(--font-serif); }
+p.dc-E span.dropcap { font-family: 'Kanzlei Initialen E', var(--font-serif); }
+p.dc-F span.dropcap { font-family: 'Kanzlei Initialen F', var(--font-serif); }
+p.dc-G span.dropcap { font-family: 'Kanzlei Initialen G', var(--font-serif); }
+p.dc-H span.dropcap { font-family: 'Kanzlei Initialen H', var(--font-serif); }
+p.dc-I span.dropcap { font-family: 'Kanzlei Initialen I', var(--font-serif); }
+p.dc-J span.dropcap { font-family: 'Kanzlei Initialen J', var(--font-serif); }
+p.dc-K span.dropcap { font-family: 'Kanzlei Initialen K', var(--font-serif); }
+p.dc-L span.dropcap { font-family: 'Kanzlei Initialen L', var(--font-serif); }
+p.dc-M span.dropcap { font-family: 'Kanzlei Initialen M', var(--font-serif); }
+p.dc-N span.dropcap { font-family: 'Kanzlei Initialen N', var(--font-serif); }
+p.dc-O span.dropcap { font-family: 'Kanzlei Initialen O', var(--font-serif); }
+p.dc-P span.dropcap { font-family: 'Kanzlei Initialen P', var(--font-serif); }
+p.dc-Q span.dropcap { font-family: 'Kanzlei Initialen Q', var(--font-serif); }
+p.dc-R span.dropcap { font-family: 'Kanzlei Initialen R', var(--font-serif); }
+p.dc-S span.dropcap { font-family: 'Kanzlei Initialen S', var(--font-serif); }
+p.dc-T span.dropcap { font-family: 'Kanzlei Initialen T', var(--font-serif); }
+p.dc-U span.dropcap { font-family: 'Kanzlei Initialen U', var(--font-serif); }
+p.dc-V span.dropcap { font-family: 'Kanzlei Initialen V', var(--font-serif); }
+p.dc-W span.dropcap { font-family: 'Kanzlei Initialen W', var(--font-serif); }
+p.dc-X span.dropcap { font-family: 'Kanzlei Initialen X', var(--font-serif); }
+p.dc-Y span.dropcap { font-family: 'Kanzlei Initialen Y', var(--font-serif); }
+p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
 /* h2 keeps the display hand; below that the ranks drop to the UI hand in
    capitals, which stays readable at body-adjacent sizes. */
 .docs-content h2 {

@@ -2774,7 +2774,7 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
 
     // The type of the site, in the same `@font-face` block: Calmet UI (Source Serif 4 under the SIL OFL, with kerning
     // added for capital pairs by `scripts/site_style/autokern.py`) and the Kanzlei initials, one font file per letter. A page loads
-    // only the file of the letter it shows (the faces carry a `unicode-range`).
+    // only the file of the letter it shows (every letter is a family of its own).
     for f in ["CalmetUI-Regular.ttf", "CalmetUI-Italic.ttf"] {
         fs::copy(fonts_source_dir.join(f), fonts_dir.join(f))?;
     }

@@ -27,7 +27,8 @@ fn one_video(markdown: &str) -> String {
 #[test]
 fn a_link_on_a_line_of_its_own_becomes_a_frame() {
     let html = one_video(&format!("# T\n\nBefore.\n\nhttps://www.youtube.com/watch?v={ID}\n\nAfter.\n"));
-    assert!(html.contains("<p>Before.</p>") && html.contains("<p>After.</p>"));
+    // the first paragraph carries the initial: `<span class="dropcap">B</span>efore.`
+    assert!(html.contains("efore.</p>") && html.contains("<p>After.</p>"));
     assert!(!html.contains("<p><figure"), "a figure inside a paragraph");
 }
 
@@ -115,7 +116,7 @@ fn show_email_true_adds_the_form_for_the_blog_after_the_text() {
     assert!(html.contains("href=\"/notify.css\"") && html.contains("src=\"/notify.js\""));
     assert!(html.contains(notify::PRIVACY_BLOG));
     let at = |needle: &str| html.find(needle).unwrap();
-    assert!(at("Text of the post.") < at("fl-notify-inline") && at("fl-notify-inline") < at("Back to blog"));
+    assert!(at("ext of the post.") < at("fl-notify-inline") && at("fl-notify-inline") < at("Back to blog"));
 }
 
 #[test]

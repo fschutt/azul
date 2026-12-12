@@ -12,6 +12,7 @@ pub mod favicon;
 pub mod notify;
 pub mod orb;
 pub mod donate;
+pub mod dropcap;
 pub mod guide;
 pub mod hero_devices;
 pub mod img_dims;
@@ -1408,7 +1409,7 @@ pub fn azlin_page(page: &AzlinPage, inline_css: bool) -> String {
         head = get_docs_head_tags(inline_css, page.page_css.as_deref(), page.active_nav),
         head_extra = page.head_extra,
         nav = azlin_nav(page.active_nav),
-        main = page.main_html,
+        main = dropcap::mark_main(&page.main_html, page.active_nav),
         footer = azlin_footer(),
     )
 }
