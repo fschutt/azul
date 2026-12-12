@@ -46,7 +46,8 @@ fn data_set() -> DataSet {
 }
 
 fn database() -> MemDb {
-    let registry = Registry::load(&data_set()).unwrap_or_else(|e| panic!("the registry did not load: {e}"));
+    let _ = data_set;
+    let registry = Registry::embedded().unwrap_or_else(|e| panic!("the registry did not load: {e}"));
     MemDb::new(registry).unwrap_or_else(|e| panic!("the database was not made: {e}"))
 }
 
@@ -74,7 +75,6 @@ fn canonical(tables: &TableMap) -> BTreeMap<String, Vec<String>> {
 }
 
 #[test]
-#[ignore = "lane L1: Registry::load, MemDb, load_tables and dump_tables are shells"]
 fn the_empty_company_loads_and_dumps_as_it_went() {
     let db = loaded(&["empty_company"]);
     let dump = dump_tables(&db).expect("the dump");
@@ -82,7 +82,6 @@ fn the_empty_company_loads_and_dumps_as_it_went() {
 }
 
 #[test]
-#[ignore = "lane L1: Registry::load, MemDb, load_tables and dump_tables are shells"]
 fn the_company_loads_and_dumps_as_it_went() {
     let db = loaded(&["mustermann"]);
     let dump = dump_tables(&db).expect("the dump");
@@ -90,7 +89,6 @@ fn the_company_loads_and_dumps_as_it_went() {
 }
 
 #[test]
-#[ignore = "lane L1: Registry::load, MemDb, load_tables and dump_tables are shells"]
 fn the_overlays_load_on_top_of_the_company() {
     let company = fixture("mustermann");
     for name in ["scenario_bad_drafts", "scenario_valid_drafts"] {
@@ -103,7 +101,6 @@ fn the_overlays_load_on_top_of_the_company() {
 /// 10.1 `gl_posted_entries_balance`, `gl_trial_balance_is_zero` and `inv_stock_equals_movements`
 /// on what the database holds, not on the file.
 #[test]
-#[ignore = "lane L1: Registry::load, MemDb, load_tables and dump_tables are shells"]
 fn the_global_invariants_hold_on_the_dump() {
     let db = loaded(&["mustermann"]);
     let dump = dump_tables(&db).expect("the dump");
@@ -114,7 +111,6 @@ fn the_global_invariants_hold_on_the_dump() {
 /// 10.1 `gl_closed_year_refuses_posting`, the stored half: the lock of a fiscal year is a row of
 /// the database, and it comes back as it went in. Refusing a posting is lane L3a's.
 #[test]
-#[ignore = "lane L1: Registry::load, MemDb, load_tables and dump_tables are shells"]
 fn the_period_lock_is_stored() {
     let db = loaded(&["mustermann"]);
     let mut status = Vec::new();
@@ -132,7 +128,6 @@ fn the_period_lock_is_stored() {
 /// `data/queries/accounting.json`; if the registry names it otherwise, change the constant. When
 /// the spike says that triggers are not supported, L1 says so and this test says why it is skipped.
 #[test]
-#[ignore = "lane L1: Registry::load, MemDb, load_tables and dump_tables are shells"]
 fn gl_posted_entry_raw_update_aborts() {
     const DELETE_LINES: &str = "accounting_delete_journal_lines_by_entry_id";
     let db = loaded(&["mustermann", "scenario_valid_drafts"]);
