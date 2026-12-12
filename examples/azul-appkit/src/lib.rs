@@ -2,6 +2,9 @@
 //!
 //! - [`args`]: the switches every app understands (`--screen`, `--size`,
 //!   `--theme`, `--mode`, `--shot`, `--sample`, `--data-dir`).
+//! - [`app_state`]: an app's state as JSON in a versioned envelope. It has the trait an app
+//!   implements, the size cap and the check a state type's test runs. `app_state_ref_any`
+//!   (feature `azul`) makes the root `RefAny` with the hooks.
 //! - [`css`]: style sheets from outside the app (a book's, a mail's) read
 //!   rule by rule, for the app's own policy of what to keep.
 //! - [`csv`]: the one CSV reader (a header and its rows; the separator
@@ -115,6 +118,11 @@
 //! `cargo test -p azul-appkit`.
 
 pub mod about;
+pub mod app_state;
+#[cfg(feature = "azul")]
+pub mod app_state_ref_any;
+#[cfg(test)]
+mod app_state_test;
 // The shared config, in a crate of its own so that libazul can contain the storage engine
 // (see azul-appkit-config's description). The modules keep their paths here.
 pub use azul_appkit_config::{anchors, args, azlin_config, data, phrase};

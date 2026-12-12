@@ -1124,6 +1124,17 @@ impl BarState {
         }
     }
 
+    /// The text of a bar made again from a saved state (a scene): kept as it is (cut at the line's cap), the popup of commands
+    /// closed, nothing ranked. The window's own typing goes through [`BarState::set_text`].
+    pub fn restore_text(&mut self, text: &str) {
+        let (kept, _cut) = cap_chars(text, self.limits.max_chars);
+        self.text = kept.to_string();
+        self.hits.clear();
+        self.highlight = 0;
+        self.closed = true;
+        self.message = None;
+    }
+
     /// The field reported new text. Returns the text the field must show instead when the line was cut, and the caps that were hit.
     pub fn set_text(&mut self, text: &str, ctx: &Ctx<'_>) -> (Option<String>, Vec<Capped>) {
         let mut hit = Vec::new();
