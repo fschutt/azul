@@ -59,6 +59,8 @@ fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_
         assert!(script.contains(line), "{line}");
     }
     assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None).contains("FORCE=1"));
+    // The poll interval of a new settings file is the default of the program, not a number of its own.
+    assert!(script.contains(&format!("POLL={}\n", Config::default().poll_seconds)), "{script}");
 }
 
 #[test]
