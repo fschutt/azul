@@ -40,7 +40,6 @@ into a failure. The exit code is 1 if any language fails.
 """
 import argparse
 import glob
-import importlib.util
 import os
 import re
 import shutil
@@ -49,16 +48,13 @@ import sys
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-_spec = importlib.util.spec_from_file_location(
-    "widget_snippet_checker", os.path.join(HERE, "..", "widget_snippets", "check_snippets.py")
+# The tools, the project of each binding and the context of a run are those of the checker of the widget snippets.
+sys.path.insert(0, os.path.join(HERE, "..", "widget_snippets"))
+import snippet_toolchains  # noqa: E402
+from snippet_toolchains import (  # noqa: E402
+    Failed, Skip, blame, c_compiler, csharp_project, fortran_binding, fpc_command, jna_jar, lib_env, link, log, need,
+    ocaml_build, ocaml_project, pascal_binding, read, run, stem, tail, write, write_ret,
 )
-W = importlib.util.module_from_spec(_spec)
-sys.modules["widget_snippet_checker"] = W
-_spec.loader.exec_module(W)
-
-Skip, Failed = W.Skip, W.Failed
-run, log, tail, need, read, write, link, stem = W.run, W.log, W.tail, W.need, W.read, W.write, W.link, W.stem
-blame, lib_env = W.blame, W.lib_env
 
 # The use case with the program the page shows in full, and the output it must print.
 REAL = "sync_folder"
@@ -101,12 +97,9 @@ PAGE_NOTES = "/home/user/Notes"
 PAGE_PHONE = "/home/user/Phone"
 
 
-class Ctx:
+class Ctx(snippet_toolchains.Ctx):
     def __init__(self, snippets, codegen, work, lib, pyext):
-        self.snippets = os.path.abspath(snippets)
-        self.codegen = os.path.abspath(codegen)
-        self.work = os.path.abspath(work)
-        self.lib = os.path.abspath(lib) if lib else None
+        super().__init__(snippets, codegen, work, lib)
         self.pyext = os.path.abspath(pyext) if pyext else None
 
 
@@ -361,7 +354,7 @@ def check_lua(ctx):
 
 
 def check_c(ctx):
-    cc = W.c_compiler()
+    cc = c_compiler()
     files = programs(ctx, "c", "c")
     bad = {}
     for case, path in files:
@@ -496,27 +489,7 @@ def split_csharp(text):
 def check_csharp(ctx):
     need("dotnet")
     files = programs(ctx, "csharp", "cs")
-    proj = os.path.join(ctx.work, "csharp")
-    link(os.path.join(ctx.codegen, "Azul.cs"), os.path.join(proj, "Azul.cs"))
-    major = run(["dotnet", "--version"]).stdout.strip().split(".")[0]
-    write(os.path.join(proj, "Check.csproj"), f"""<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <StartupObject>Check</StartupObject>
-    <TargetFramework>net{major}.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <NoWarn>CS0108;CS0114;CS0169;CS0219;CS0649;CS8981;CS1591;CS0660;CS0661;CS8618;CS8600;CS8601;CS8602;CS8603;CS8604;CS8625;CS8321</NoWarn>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-  </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="Azul.cs" />
-    <Compile Include="cases/*.cs" />
-    <Compile Include="Check.cs" />
-  </ItemGroup>
-</Project>
-""")
+    proj, _ = csharp_project(ctx, "cases", extra_nowarn=";CS8321")
     # A program of top-level statements may stand alone only: each becomes the method `Run` of a class.
     for case, path in files:
         usings, body = split_csharp(read(path))
@@ -547,7 +520,7 @@ def check_csharp(ctx):
 def check_java(ctx):
     need("javac")
     files = programs(ctx, "java", "java")
-    jar = W.jna_jar(ctx)
+    jar = jna_jar(ctx)
     out = os.path.join(ctx.work, "java-classes")
     os.makedirs(out, exist_ok=True)
     snip = os.path.join(ctx.work, "java-cases")
@@ -577,7 +550,7 @@ def check_java(ctx):
 def check_kotlin(ctx):
     need("kotlinc")
     files = programs(ctx, "kotlin", "kt")
-    jar = W.jna_jar(ctx)
+    jar = jna_jar(ctx)
     out = os.path.join(ctx.work, "kotlin-classes")
     os.makedirs(out, exist_ok=True)
     snip = os.path.join(ctx.work, "kotlin-cases")
@@ -598,7 +571,7 @@ def check_scala(ctx):
     if cli is None:
         raise Skip("no `scala-cli` on this machine")
     files = programs(ctx, "scala", "scala")
-    jar = W.jna_jar(ctx)
+    jar = jna_jar(ctx)
     snip = os.path.join(ctx.work, "scala-cases")
     for case, path in files:
         write(os.path.join(snip, f"{case}.scala"),
@@ -639,31 +612,13 @@ def check_haskell(ctx):
     return f"{len(files)} programs type-check with `ghc -fno-code` against the generated modules"
 
 
-def write_ret(path, text):
-    write(path, text)
-    return path
-
-
 def check_ocaml(ctx):
     need("ocamlfind")
     files = programs(ctx, "ocaml", "ml")
-    proj = os.path.join(ctx.work, "ocaml")
-    lib = os.path.join(proj, "azul")
-    os.makedirs(lib, exist_ok=True)
-    for name in os.listdir(os.path.join(ctx.codegen, "ocaml")):
-        if name in ("dune", "dune-project", "hello_world.ml") or name.endswith(".opam"):
-            continue
-        link(os.path.join(ctx.codegen, "ocaml", name), os.path.join(lib, name))
-    # dune 2.9 and `ctypes.foreign` on Ubuntu; only the build file changes, no source
-    dune = read(os.path.join(ctx.codegen, "ocaml", "dune"))
-    dune = dune.split("(executable")[0].replace("ctypes-foreign", "ctypes.foreign")
-    dune = dune.replace("(modules (:standard \\ hello_world))", "")
-    write(os.path.join(lib, "dune"), dune)
+    proj = ocaml_project(ctx, "cases")
     for case, path in files:
         write(os.path.join(proj, "cases", f"case_{case}.ml"), read(path))
-    write(os.path.join(proj, "dune-project"), "(lang dune 2.9)\n")
-    write(os.path.join(proj, "cases", "dune"), "(library (name cases) (libraries azul) (flags (:standard -w -a)))\n")
-    p = run(["dune", "build", "--root", ".", "./cases"], cwd=proj, timeout=2400)
+    p = ocaml_build(proj, "cases")
     if p.returncode != 0:
         outp = p.stdout + p.stderr
         hit = {}
@@ -679,18 +634,10 @@ def check_ocaml(ctx):
 def check_pascal(ctx):
     need("fpc")
     files = programs(ctx, "pascal", "pas")
-    proj = os.path.join(ctx.work, "pascal")
-    link(os.path.join(ctx.codegen, "azul.pas"), os.path.join(proj, "azul.pas"))
-    out = os.path.join(proj, "out")
-    os.makedirs(out, exist_ok=True)
-    # -Aas: fpc 3.2 cannot number the 112,000 sections of azul.pas with its own ELF writer
-    first = run(["fpc", "-Mobjfpc", "-Sh", "-Aas", "-Fu" + proj, "-FU" + out, "-vewn",
-                 os.path.join(proj, "azul.pas")], cwd=proj, timeout=3000)
-    if first.returncode != 0:
-        raise Failed("azul.pas does not compile:\n" + tail(first.stdout + first.stderr, 30))
+    proj, out = pascal_binding(ctx)
     bad = {}
     for case, path in files:
-        cmd = ["fpc", "-Mobjfpc", "-Sh", "-Aas", "-Fu" + proj, "-FU" + out, "-vewn", path]
+        cmd = fpc_command(proj, out, path)
         if ctx.lib:
             cmd += ["-k-L" + ctx.lib, "-k-rpath=" + ctx.lib, "-o" + os.path.join(proj, "bin_" + case)]
         else:
@@ -718,14 +665,7 @@ def check_fortran(ctx):
     gf = need("gfortran")
     files = programs(ctx, "fortran", "f90")
     sample = [(c, p) for c, p in files if c in FORTRAN_SAMPLE]
-    fdir = os.path.join(ctx.codegen, "fortran")
-    sources = [os.path.join(fdir, n) for n in read(os.path.join(fdir, "sources.txt")).split()]
-    mods = os.path.join(ctx.work, "fortran", "mod")
-    os.makedirs(mods, exist_ok=True)
-    flags = ["-ffree-line-length-none", "-J", mods]
-    p = run([gf, "-fsyntax-only"] + flags + sources, timeout=3000)
-    if p.returncode != 0:
-        raise Failed("the Fortran binding does not compile:\n" + tail(p.stderr, 30))
+    flags = fortran_binding(ctx, gf)
     bad = {}
     for case, path in sample:
         p = run([gf, "-fsyntax-only"] + flags + [path], timeout=900)
