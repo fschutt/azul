@@ -327,12 +327,11 @@
 
     /* The size of code in a running text, in em of the text around it. It is the x-height of Calmet (the text, 429 of 1000
        units: OS/2 sxHeight of CalmetUI-Regular.ttf) divided by the x-height of Red Hat Mono at the weight of the code
-       (516 of 1000 units at 700: 488 at 400 plus the 28 units that MVAR `xhgt` adds at the bold end of the axis in
-       RedHatMono-VariableFont_wght.ttf): 429 / 516 = 0.831, so 0.83em. The small letters of the code stand as tall as the
-       small letters of the text, and the capitals follow. The weight is 700, a real instance of the variable font
-       (@font-face above: 300 to 700), so the browser draws no false bold. */
-    --fl-code-size:   0.83em;
-    --fl-code-weight: 700;
+       (488 of 1000 units at 400: RedHatMono-VariableFont_wght.ttf): 429 / 488 = 0.879, so 0.88em. The small letters of the
+       code stand as tall as the small letters of the text, and the capitals follow. The weight is 400 and never more: code
+       is set off by its chip and its gray, not by weight, also inside bold text, in a table head and in a heading. */
+    --fl-code-size:   0.88em;
+    --fl-code-weight: 400;
 
     /* The height of the strip at the top of every page, and the room between it and a heading that a link scrolls to.
        The strip, the beta banner under it, the sticky columns and the jump to an anchor all read these two, so they
@@ -3446,7 +3445,8 @@ code, kbd, samp, pre {
    guide, the docs of a product, the release notes, the page of a tool, the widgets): the size and the weight are the two
    tokens of the root (--fl-code-size, --fl-code-weight, and why they have these values), the padding is in em of the
    code itself, so it grows and shrinks with it, and the line height is 1, so a line that holds code is no taller than a
-   line that does not. The weight needs !important: the rule "Calmet has one weight" below forces 400 on everything. */
+   line that does not. The weight is declared on the code itself with !important, so no bold around it (a strong, a b, a
+   table head, a term) reaches the code, and the rule "Calmet has one weight" below cannot change it. */
 :not(pre) > code,
 :not(pre) > kbd {
     padding: 0.1em 0.38em;
@@ -3459,10 +3459,10 @@ code, kbd, samp, pre {
     border-radius: var(--fl-r);
     box-shadow: var(--fl-well);
 }
-/* A heading that holds code gives the code its own size and weight: the code is a name in the title. */
+/* A heading that holds code gives the code its size: the code is a name in the title. The weight stays the one of code. */
 h1 code, h2 code, h3 code, h4 code, h5 code, h6 code {
     font-size: inherit;
-    font-weight: inherit !important;
+    font-weight: var(--fl-code-weight) !important;
 }
 
 pre[class*="language-"],
@@ -4439,6 +4439,14 @@ a.docs-card:hover {
     font-size: 14px;
     line-height: 1.6;
     color: var(--color-text-light);
+    margin: 0;
+}
+/* The donate buttons (/ui/donate): the name of the platform is the whole button, so its text has the size and the spacing of the
+   text of the primary buttons (.btn), on a phone as on a desktop. The tile keeps its padding, so the layout is the one of
+   the other tiles. */
+.docs-card-donate h4 {
+    font-size: 19px;
+    letter-spacing: 0.06em;
     margin: 0;
 }
 
