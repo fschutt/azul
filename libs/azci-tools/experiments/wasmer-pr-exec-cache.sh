@@ -65,13 +65,18 @@ if [ "$MODE" = lint ]; then
   cargo fmt --all -- --check > "$T/log/fmt.log" 2>&1; code=$?
   echo "RESULT | fmt | exit $code"; [ $code -eq 0 ] || show "$T/log/fmt.log"
   rustfmt --edition 2024 --check lib/virtual-fs/src/host_fs.rs lib/virtual-fs/src/lib.rs lib/wasix/src/bin_factory/mod.rs > "$T/log/fmt2.log" 2>&1; echo "RESULT | rustfmt of the three files | exit $?"
-  echo "=================== (2) clippy -p virtual-fs -p wasmer-wasix --all-targets -D clippy::all (the RUSTFLAGS of make lint-packages)"
+  echo "=================== (2) clippy as the lint of Wasmer runs it: -D clippy::all with the RUSTFLAGS of make lint-packages, on virtual-fs and wasmer-wasix"
   FLAGS="-D dead-code -D nonstandard-style -D unused-imports -D unused-mut -D unused-variables -D unused-unsafe -D unreachable-patterns -D bad-style -D improper-ctypes -D unused-allocation -D unused-comparisons -D while-true -D unconditional-recursion -D bare-trait-objects -D function_item_references -D clippy::uninlined_format_args"
   t0=$SECONDS
-  RUSTFLAGS="$FLAGS" cargo clippy -p virtual-fs -p wasmer-wasix --all-targets --locked -- -D clippy::all > "$T/log/clippy.log" 2>&1; code=$?
-  echo "RESULT | clippy | exit $code after $((SECONDS - t0)) s"; [ $code -eq 0 ] || show "$T/log/clippy.log"
+  RUSTFLAGS="$FLAGS" cargo clippy -p virtual-fs -p wasmer-wasix --examples --locked -- -D clippy::all > "$T/log/clippy.log" 2>&1; code=$?
+  echo "RESULT | clippy (the command of make lint-packages, for the two packages) | exit $code after $((SECONDS - t0)) s"; [ $code -eq 0 ] || show "$T/log/clippy.log"
+  echo "--- the same with --all-targets, so that the new tests are linted too (make lint-packages leaves the tests out)"
+  t0=$SECONDS
+  RUSTFLAGS="$FLAGS" cargo clippy -p virtual-fs -p wasmer-wasix --all-targets --locked --message-format short -- -D clippy::all > "$T/log/clippy-all.log" 2>&1; code=$?
+  echo "RESULT | clippy --all-targets | exit $code after $((SECONDS - t0)) s | errors: $(grep -a -c -E ': error' "$T/log/clippy-all.log") | errors in the files of the commit: $(grep -a -c -E '^lib/(virtual-fs/src/(host_fs|lib)|wasix/src/bin_factory/mod)\.rs.*: error' "$T/log/clippy-all.log")"
+  grep -a -E ': error' "$T/log/clippy-all.log" | cut -c1-220 | head -n 10
+  echo "--- warnings of plain clippy in the files of the commit; the lines of the old code are the deprecated filetime calls"
   cargo clippy -p virtual-fs -p wasmer-wasix --all-targets --locked --message-format short > "$T/log/clippy-plain.log" 2>&1
-  echo "--- warnings of plain clippy in the files of the commit (host_fs.rs, virtual-fs lib.rs, bin_factory/mod.rs); the lines of the old code are the deprecated filetime calls"
   grep -a -E '^lib/(virtual-fs/src/(host_fs|lib)|wasix/src/bin_factory/mod)\.rs' "$T/log/clippy-plain.log" | cut -c1-200 | head -n 30
   echo "RESULT | plain clippy warnings in the three files | $(grep -a -c -E '^lib/(virtual-fs/src/(host_fs|lib)|wasix/src/bin_factory/mod)\.rs.*warning' "$T/log/clippy-plain.log")"
   echo "=================== (3) tests"
