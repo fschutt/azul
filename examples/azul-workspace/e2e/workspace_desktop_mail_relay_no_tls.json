@@ -89,7 +89,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin sends nothing in the clear."
+        "text": "Azlin never sends credentials unencrypted."
       },
       {
         "op": "assert_response",

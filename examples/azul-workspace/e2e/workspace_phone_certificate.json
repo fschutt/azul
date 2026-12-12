@@ -79,7 +79,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Mail programs trust your server only with a certificate."
+        "text": "Mail clients require a valid TLS certificate."
       },
       {
         "op": "assert_response",
