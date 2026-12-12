@@ -29,6 +29,10 @@ hero_terminal = [
 label = "Download Azlin CI"
 href = "/ci/ctl"
 
+[[page.button]]
+label = "Documentation"
+href = "/ci/docs"
+
 [[page.feature]]
 name = "Run a command"
 text = "Start any command as a job, and follow it. The job finds the variables of GitHub, such as CI and GITHUB_SHA, and has no network."
@@ -47,6 +51,30 @@ terminal = [
   "job 1: passed, 0.1 s",
   "$ azci log 1",
   "hello",
+]
+
+[[page.feature]]
+name = "Many steps at once"
+text = "Put one command on each line of a file. azci runs the lines as jobs, side by side."
+items = [
+  "-j N sets how many run at once.",
+  "--node adds a machine to spread the steps over.",
+]
+terminal = [
+  "$ azci split steps.txt -j 2 --metrics-to here",
+  "3 steps, at most 2 at a time",
+  "run r1797086700-27592: the numbers go to here; azci report r1797086700-27592",
+  "[1/3] passed after 0.1 s: echo one",
+  "[2/3] passed after 0.1 s: echo two",
+  "[3/3] passed after 0.1 s: echo three",
+  "",
+  "step      time  job  result              command",
+  "   1     0.1 s    2  passed              echo one",
+  "   2     0.1 s    3  passed              echo two",
+  "   3     0.1 s    4  passed              echo three",
+  "",
+  "3 steps, 3 passed, 0 failed, at most 2 at a time",
+  "...",
 ]
 
 [[page.feature]]
@@ -79,7 +107,6 @@ terminal = [
   "gem                               7 jobs   10 steps  missing no tool provides it",
   "...",
 ]
-caption = "real output, shortened; ... marks lines left out"
 
 [[page.feature]]
 name = "Where would it go?"
@@ -106,7 +133,6 @@ terminal = [
   "example-node-a     8   2 of 2    73%       320 MB",
   "...",
 ]
-caption = "real output, shortened; the second plan uses made-up nodes"
 
 [[page.feature]]
 name = "Your own machines"
@@ -134,7 +160,6 @@ terminal = [
   "",
   "here wins: ties with example-node within 5 percent; the name of the job decides.",
 ]
-caption = "real output, shortened; ... marks lines left out"
 
 [[page.feature]]
 name = "A workflow file"
@@ -143,7 +168,6 @@ items = [
   "The jobs it waits for are assumed, not run.",
   "inventory lists the jobs, the longest chain, the programs and the actions.",
   "job runs the steps of one job; --keep-going goes on after a failure.",
-  "export writes the steps of jobs as scripts, and runs nothing.",
 ]
 terminal = [
   "$ azci inventory rust.yml",
@@ -156,14 +180,12 @@ terminal = [
   "  tee                           111 commands  104 steps  19 jobs",
   "...",
 ]
-caption = "real output, shortened; ... marks lines left out"
 
 [[page.feature]]
 name = "Cache"
 text = "The compile cache answers a step that ran before with the same inputs. Look at its size, its hits and the time it saved."
 items = [
   "suggest finds the folders worth a cache, such as node_modules.",
-  "gc and purge delete the oldest entries, or all of them.",
   "sync copies the entries one machine has and another lacks.",
 ]
 terminal = [
@@ -173,20 +195,6 @@ terminal = [
   "compiles looked up: 0 hits, 0 misses (0.0 percent hits), 0 passed through, 0 errors",
   "...",
   "checked by compiling again: 0 equal, 0 different; 0 entries marked bad",
-]
-caption = "real output, shortened; ... marks lines left out"
-
-[[page.feature]]
-name = "Tools"
-text = "A tool is a program of the tool store, built to run in WASM. A patched tool is marked in the list, with the reason."
-items = [
-  "fetch puts tools in the local cache.",
-  "replicate copies a store into one of your own.",
-  "AZCI_TOOLS names a store of your own, and azci uses that one only.",
-]
-terminal = [
-  "$ azci tool ls",
-  "no tools yet: they are copied here when they are first needed",
 ]
 
 [[page.feature]]
@@ -203,76 +211,6 @@ terminal = [
   "$ azci wait 17",
   "job 17: passed, 12 s",
 ]
-caption = "example output; names and numbers are made up"
-
-[[page.feature]]
-name = "Numbers"
-text = "Every step is measured: wall time, CPU, memory and the longest waits. One HTML file shows a timeline, a lane for each node and job."
-items = [
-  "Numbers and ids only, never a command line, a variable or a path.",
-  "What looks like a secret is dropped.",
-  "At most 2 KB a second leave a node.",
-  "Off with [metrics] off = true, or AZCI_METRICS=off.",
-]
-terminal = [
-  "$ azci split steps.txt -j 2 --metrics-to here",
-  "3 steps, at most 2 at a time",
-  "run r1797086700-27592: the numbers go to here; azci report r1797086700-27592",
-  "[1/3] passed after 0.1 s: echo one",
-  "...",
-  "numbers pulled: this machine 998 bytes (998 bytes/s)",
-  "$ azci report r1797086700-27592",
-  "run r1797086700-27592: 3 steps on 1 nodes, 3 samples, 0.2 s from the first to the last record",
-  "...",
-  "where the run was stuck (under 5 percent of a core for over 10 s):",
-  "  nowhere",
-  "...",
-  "the sampler used 0.0 s of CPU on the nodes, 0.00 percent of the step time",
-]
-caption = "real output, shortened; ... marks lines left out"
-
-[[page.feature]]
-name = "Native steps"
-text = "A step that must run natively goes to a machine that allows it. In a steps file, write @macos in front of the program."
-items = [
-  "wasm-lib-fails: a library or tool that does not run in WASM today.",
-  "graphics: a test that needs a real window, a GPU or a graphics library.",
-  "os-sdk: the Apple SDK, codesign, xcrun and the like.",
-  "memory: a crate over the 4 GiB limit of a wasm32 guest.",
-  "kernel: a step that needs a kernel feature, such as a mount.",
-]
-terminal = [
-  "$ cat steps.txt",
-  "cargo build --release",
-  "@macos codesign --sign - target/release/app",
-  "$ azci native allow macos",
-  "native steps are allowed on this Mac",
-]
-caption = "example output; names and numbers are made up"
-
-[[page.feature]]
-name = "Workarounds"
-text = "A workaround is a documented change that lets an unmodified workflow run in WASM. A run says which ones a step used, and whether the result is the same or approximated."
-items = [
-  "workaround ls lists them, and what each looks for.",
-  "workaround prove runs a fixture for each one.",
-  "The workflow file is read as it is, and never changed.",
-]
-terminal = [
-  "$ azci workaround ls",
-  "apt-from-store         same",
-  "    apt-get install of packages that are only tools or data: take them from the tool store",
-  "    when: the program is apt-get or apt, with install, every package is a tool or data",
-  "...",
-  "cxx-link-line          same",
-  "    C++ in a guest: the link line gets -lc++ -lc++abi, never -lunwind",
-  "    when: the program is clang or gcc or cc or c++ or g++ or clang++, it compiles C++ and links it",
-  "...",
-  "$ azci explain r1797086700-27592",
-  "run r1797086700-27592: ran with no workarounds",
-  "no step used a workaround",
-]
-caption = "real output, shortened; ... marks lines left out"
 
 [[page.feature]]
 name = "After a push"
@@ -294,7 +232,6 @@ terminal = [
   "  rust.yml on 3f9a2c1",
   "  2 jobs failed: test_lib, test_heavy.  78 passed.  6 min 12 s",
 ]
-caption = "example output; names and numbers are made up"
 
 [[page.feature]]
 name = "Agents"
@@ -320,27 +257,6 @@ terminal = [
   "$ azci wait 42",
   "job 42: failed, 31 s",
 ]
-caption = "example output; names and numbers are made up"
-
-[[page.feature]]
-name = "Logs and files"
-text = "Logs stream to this machine by default. Send the logs and files of a run to a folder or a drive."
-items = [
-  "A place is the mesh, a folder or a drive.",
-  "A failed run keeps its logs, up to 1 GB for each place.",
-]
-terminal = [
-  "$ azci job rust.yml test_lib",
-  "... (logs stream to this machine by default)",
-  "logs:      ~/.azlin/ci/runs/3/",
-  "artifacts: 3 files, 41 MB, here",
-  "  over 100 MB in all, files stay on the node until you ask",
-  "$ azci job rust.yml test_lib --logs-to here,drive:logs/{run}",
-  "logs:      here and drive:logs/3",
-  "$ azci artifacts 3 --to drive:out",
-  "fetched 3 files, 41 MB, from desktop and server-a",
-]
-caption = "example output; names and numbers are made up"
 
 # The block that says how Azlin CI and AzDrive belong together. A picture of it goes in its `image` key (a
 # `src`, an `alt`, a `width` and a `height`): the block stands in two columns once it has one.
@@ -348,46 +264,6 @@ caption = "example output; names and numbers are made up"
 name = "Integrated with AzDrive"
 text = "Azlin CI is integrated with AzDrive: the logs and files of a run are kept in your drive, encrypted, and your team opens them there."
 image = { src = "/heroes/ci-runs.webp", alt = "The Actions page of a repository on a desktop and on a phone: the workflow runs, the jobs of the latest run and the log of a job.", width = 600, height = 380 }
-
-# The commands of the program: one entry for each, as a list of definitions (no table).
-[[page.feature]]
-name = "Commands"
-text = "Every command prints its options with --help. The lists below are the commands of the program."
-definitions = [
-  { term = "azci", text = "Open the window." },
-  { term = "azci setup", text = "Get Wasmer from the tool store now. Any command that needs it does so by itself." },
-  { term = "azci run [--use PKG] [--tool NAME] [--engine E] [--node N] [--secret NAME] -- '<cmd>'", text = "Copy the git checkout, start a job, print its number." },
-  { term = "azci status [job]", text = "List the jobs, or show one." },
-  { term = "azci wait <job>", text = "Wait for a job, and end with its exit code." },
-  { term = "azci log <job> [-n N]", text = "Print the output of a job, or its last N lines." },
-  { term = "azci cancel <job>", text = "Stop a job." },
-  { term = "azci files <job>", text = "List the files in the work folder of a job, also while it runs." },
-  { term = "azci get <job> <path> [dest]", text = "Copy one file out of the work folder." },
-  { term = "azci split <steps.txt> [-j N] [--node A --node B]", text = "Run one command per line as parallel jobs, over several nodes if given. What they write comes back into one local job." },
-  { term = "azci job <file.yml> <job> [--assume JOB=DIR] [--native] [--keep-going] [--json]", text = "Run the steps of one job of a GitHub workflow file. The jobs it waits for are assumed." },
-  { term = "azci inventory <file.yml>", text = "Show what a workflow uses: jobs, longest chain, programs, actions. Nothing is run." },
-  { term = "azci check [file.yml] [--wanted] [--ready] [--classes] [--apt] [--deep] [--plan] [--json]", text = "Say whether the workflow can run here at all. Exit 0, or 3 when a job cannot run." },
-  { term = "azci plan [file.yml] [--network none|fake:<file.toml>] [--explain] [--json]", text = "Show where each job would go if it were submitted now, and why." },
-  { term = "azci plan -- '<command>'", text = "Show where this command would go right now, node by node." },
-  { term = "azci export <file.yml> --dir D --job ID...", text = "Write the steps of jobs as scripts. Nothing is run." },
-  { term = "azci cache stats|gc|purge|env|sync|suggest", text = "Show the compile cache, clean it, and find the folders worth caching." },
-  { term = "azci tool ls|fetch|replicate", text = "List the tools you have, get tools, copy a store into your own." },
-  { term = "azci node add <user@host> --key <file>", text = "Install azci on a Linux machine over ssh." },
-  { term = "azci node ls", text = "List the nodes and their addresses." },
-  { term = "azci report [run] [--html]", text = "Show what the numbers of a run say, or write one HTML file with a timeline." },
-  { term = "azci metrics <job>", text = "Show the numbered records of a job on this machine." },
-  { term = "azci workaround ls|prove", text = "List the workarounds and what each looks for, or run the proof of each." },
-  { term = "azci explain <run>", text = "Show the workarounds a run used, and what each looks for." },
-  { term = "azci native allow macos", text = "Let this Mac run native steps. They are off until you allow them; forbid turns them off." },
-  { term = "azci secret ...", text = "Keep secrets in stores, with scopes. A job gets only the secrets it names." },
-  { term = "azci bench machine|time|cost", text = "Measure a machine, time a command, or work out a cost from list prices." },
-  { term = "azci trace record|replay|static", text = "Show which files each step reads and writes, and the schedule if steps started early." },
-  { term = "azci install git-hook", text = "Notify after every push, and never block it. uninstall removes the hook." },
-  { term = "azci enable --agents", text = "Write the options of the repository and the skill file for coding agents." },
-  { term = "azci install mcp --client <name>", text = "Tell one agent tool about azci. uninstall removes it again." },
-  { term = "azci repos", text = "List the repositories on this machine that use azci." },
-  { term = "azci artifacts <run> [--to <place>]", text = "Fetch the outputs of a run." },
-]
 
 # The content of this page is written elsewhere. Until it lands, it shows the title.
 [[page]]
@@ -410,12 +286,24 @@ hero_diagram = "sharedot_mesh"
 label = "Download Page Proxy"
 href = "/pages/proxy"
 
+[[page.button]]
+label = "Documentation"
+href = "/pages/proxy/docs"
+
 [[page.feature]]
-name = "Publish a page"
-text = "Copy a page file (.sdt) into your local .azlin/pages folder. It syncs encrypted."
+name = "Start your site"
+text = "You want a site, but not an empty folder. Pick a template, and the new folder holds a working site."
 items = [
-  "In AzWorkspace, set the public link, the Pages VM and the DNS.",
-  "Visitors never see a partial upload.",
+  "In AzDrive, right-click and choose New folder from template.",
+  "Pick a blank site, a starter site or a documentation site.",
+]
+
+[[page.feature]]
+name = "Put it online"
+text = "You want your site on the web. After two steps, visitors open it at your own address."
+items = [
+  "In AzDrive, right-click your folder and choose Package as page.",
+  "Run one command. It sets up your server and starts your site.",
 ]
 
 [page.feature.image_pair]
@@ -423,49 +311,19 @@ mobile = { src = "/pages/img/workspace-pages-mobile.webp", alt = "AzWorkspace on
 desktop = { src = "/pages/img/workspace-pages-desktop.webp", alt = "AzWorkspace on a desktop: the pages of a company, each with how it is served and its live version.", width = 1280, height = 800 }
 
 [[page.feature]]
-name = "Start from a template"
-text = "In AzDrive, right-click and choose New folder from template. A template builds to static files and has no login form."
+name = "Change it later"
+text = "You changed something and want it live. Visitors see the new version in one step, never half of it."
 items = [
-  "Blank.",
-  "Astro Starter, the default.",
-  "Astro Starlight, for documentation.",
-  "Vite app with the Azlin client, for a database and sign-in.",
-  "The templates come from a signed list.",
+  "Package the folder again.",
+  "Put the new file in the same place in AzDrive.",
 ]
 
 [[page.feature]]
-name = "Package and send"
-text = "Choose Package as page (.sdt), then Share link, then Send to admin. The link is for named people, or it needs approval."
+name = "Choose who sees it"
+text = "You decide who opens your site. Visitors sign in only when you ask for it."
 items = [
-  "A bare public link is not offered for this.",
-  "The link has an expiry and a note, and you can revoke it.",
-]
-
-[[page.feature]]
-name = "What the admin sees"
-text = "The admin reads one screen, What this page asks for. Nothing runs before the admin approves."
-items = [
-  "Database statements, new and changed.",
-  "The sign-in mode the page asks for.",
-  "External hosts, and changes to dependencies.",
-  "The publisher, and whether the signature is valid.",
-]
-
-[[page.feature]]
-name = "Link or Proxy"
-text = "A page is served in one of two modes. Link means the share link is the page; Proxy means a Pages VM serves it."
-items = [
-  "Link needs no server of yours.",
-  "Proxy adds caching, pre-compressed files and its own certificate.",
-]
-
-[[page.feature]]
-name = "Visitors"
-text = "Pick one of five sign-in modes in AzWorkspace. The page calls one function, azl.signIn(), and never handles a token."
-items = [
-  "Anonymous.",
-  "Your own identity provider.",
-  "Passkeys at the site.",
-  "Team members only.",
-  "Key as account.",
+  "Anyone can open it.",
+  "Visitors sign in with a passkey.",
+  "Visitors sign in with an account you already run.",
+  "Only your team opens it.",
 ]
