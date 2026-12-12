@@ -37,6 +37,7 @@ scripts/waves/tools/run_capped.sh on the 8 GB Mac):
 
 import glob
 import os
+import time
 
 import azlin_e2e as e2e
 # The one "click a standard dialog's button by its label" (the page has a "Delete" too).
@@ -91,6 +92,18 @@ def sign_in(app):
         app.until("the sign-in", lambda: app.printed("AZERP_LOGIN", "ok"))
 
 
+def page_shows(app, text, what, seconds=6.0):
+    """The window shows `text` within a few seconds (the page is drawn again after an answer, and the records come from the database on
+    a thread); else the failure names what it shows instead."""
+    end = time.time() + seconds
+    while time.time() < end:
+        if app.shows(text, every_dom=True):
+            return
+        time.sleep(0.25)
+    shown = sorted(set(s.strip() for s in app.texts(every_dom=True) if s.strip()))
+    raise Failure("%s: %r is not shown; the window shows: %s" % (what, text, "; ".join(shown[:80])))
+
+
 def delete_asks_first(app, data_dir, key, out):
     """4b: on the asset `key`'s page, Delete asks; Cancel keeps it, the question's Delete
     removes its files and it leaves the register."""
@@ -107,8 +120,7 @@ def delete_asks_first(app, data_dir, key, out):
     app.frame(2)
     if len(app.printed("AZERP_REMOVED")) != removed or not os.path.exists(asset_file):
         raise Failure("Cancel removed files: %s" % app.printed("AZERP_REMOVED")[removed:])
-    if not app.shows("Drill press", every_dom=True):
-        raise Failure("the asset's page is gone after Cancel")
+    page_shows(app, "Drill press", "the asset's page after Cancel")
     app.after("the delete question again", "AZERP_ASK_DELETE", r"\S+",
               lambda: app.click(text="Delete"))
     app.until("the question again", lambda: app.has_id("__azerp_confirm-delete"))
@@ -174,14 +186,12 @@ def body(args, logs, out):
         page = app.last("AZERP_SAVED_FORM")
         app.log("saved %s, opened %s" % (key, page))
         app.frame(3)
-        if not app.shows("Drill press", every_dom=True):
-            raise Failure("the new asset's page does not show its name")
+        page_shows(app, "Drill press", "the new asset's page")
         app.click_within(TABS, "Depreciation schedule")
         app.frame(2)
         if not app.has_id("__azerp_schedule-table"):
             raise Failure("the schedule tab shows no table")
-        if not app.shows("75.00", every_dom=True):
-            raise Failure("the first year (October to December of 2,400.00 over 8 years) is not 75.00")
+        page_shows(app, "75.00", "the first year (October to December of 2,400.00 over 8 years)")
         app.screenshot(os.path.join(out, "2-new-asset-schedule.png"))
 
         # ---- 3. check-out and check-in ----
@@ -215,8 +225,7 @@ def body(args, logs, out):
             raise Failure("the entry wrote %r" % app.last("AZERP_SAVED"))
         app.click_within(TABS, "Maintenance")
         app.frame(2)
-        if not app.shows("First service", every_dom=True):
-            raise Failure("the Maintenance tab does not list the entry")
+        page_shows(app, "First service", "the Maintenance tab")
         app.screenshot(os.path.join(out, "4-maintenance.png"))
 
         # ---- 4b. delete asks first: Cancel keeps the asset, Delete removes its files ----
