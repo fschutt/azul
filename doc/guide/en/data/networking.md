@@ -203,7 +203,7 @@ extern "C" fn pump(mut data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackR
 - Nothing arrives unless you poll `recv`, so drive it from a timer.
 - For rooms, `IrohLoadBalancer` picks the peers that forward media for everyone (`backbone_size`, `select_backbone`), and `IrohTileRole::rendition_height` picks the resolution a video tile should request.
 
-The engine needs the dll's `iroh` feature, which `build-dll` enables; `PlatformCapability::iroh()` reports whether it is compiled in. In the browser the handle exists but does not bind yet. `examples/azul-meet` opens two windows that exchange camera and screen frames this way.
+The engine needs the dll's `iroh` feature, which `build-dll` enables; `PlatformCapability::iroh()` reports whether it is compiled in. In the browser the handle exists but does not bind yet. `apps/meet` opens two windows that exchange camera and screen frames this way.
 
 ## What this page doesn't cover
 

@@ -11,7 +11,7 @@ short_desc: Load a CSV or xlsx file, show it in a table, chart it with a line an
 prerequisites: [widgets, events/callbacks]
 tracked_files:
   - layout/src/widgets/chart.rs
-  - examples/azul-dashboard/src/chart.rs
+  - apps/dashboard/src/chart.rs
 last_generated_rev: 2e55eef06
 generated_at: 2026-10-03T00:00:00Z
 default-search-keys:
@@ -36,13 +36,13 @@ category. Filter the table and both charts follow. Click a bar and the table
 filters to that category. Everything works with the mouse, the keyboard and a
 screen reader, in the flat and the flora theme, light and dark.
 
-The finished app is `examples/azul-dashboard`. This page walks through it in
+The finished app is `apps/dashboard`. This page walks through it in
 the order you would write it.
 
 ## 1. The crate
 
 An azul app is one crate: a library with the app (and the unit tests of its
-model) and a thin `main.rs`. Copy the layout of `examples/azul-drive`:
+model) and a thin `main.rs`. Copy the layout of `apps/drive`:
 
 ```toml
 [package]
@@ -122,7 +122,7 @@ its sort - and the app keeps that list in its state.
 
 That list is all the charts need. The example's `table` module owns the
 table; the rest of this page is the `chart` module
-(`examples/azul-dashboard/src/chart.rs`).
+(`apps/dashboard/src/chart.rs`).
 
 ## 4. Hand the charts the shown rows
 
@@ -280,7 +280,7 @@ The model is plain Rust, so most of it is unit-tested without a window: the
 line has a point per shown row, the bars sum per category largest first, more
 than twelve categories fold into "Other", a new generation recomputes and
 drops the pick, the caption names the pick
-(`examples/azul-dashboard/src/chart.rs`, `mod tests`). The widget itself is
+(`apps/dashboard/src/chart.rs`, `mod tests`). The widget itself is
 tested in `layout/src/widgets/chart.rs` (the tick algorithm, the decimation,
 the geometry, the DOM, the pointer and the keys) and its pixels in
 `layout/tests/a_chart_paints_its_series_through_the_svg_path.rs`.

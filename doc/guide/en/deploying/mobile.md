@@ -370,7 +370,7 @@ cargo run -p azul-doc -- mobile doctor            # what is installed, what is m
 cargo run -p azul-doc -- mobile install android   # plan, confirm, install
 cargo run -p azul-doc -- mobile check             # rung 1, every target
 cargo run -p azul-doc -- mobile emulator          # rung 3, headless
-cargo run -p azul-doc -- mobile run android examples/azul-writer
+cargo run -p azul-doc -- mobile run android apps/writer
 ```
 
 `mobile install` prints a plan and waits for a `y` before running anything:
@@ -569,7 +569,7 @@ boots a device if one is not already up, installs, launches, waits for the
 first frame, screenshots, and reports whether the engine actually started:
 
 ```sh
-cargo run -p azul-doc -- mobile run android examples/azul-writer
+cargo run -p azul-doc -- mobile run android apps/writer
 cargo run -p azul-doc -- mobile run ios AzWriter --windowed
 ```
 
@@ -581,7 +581,7 @@ convenience.
 through `adb shell input` on Android and through baguette on iOS:
 
 ```sh
-cargo run -p azul-doc -- mobile run android examples/azul-writer \
+cargo run -p azul-doc -- mobile run android apps/writer \
     --e2e e2e/op-scroll-to-position.json
 ```
 

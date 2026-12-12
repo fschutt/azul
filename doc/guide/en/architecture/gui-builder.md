@@ -287,7 +287,7 @@ builder's own self-tests:
 git clone https://github.com/fschutt/azul
 cargo run --release -p azul-doc -- codegen all
 CARGO_TARGET_DIR=target/demo cargo build --release -p azul-dll --features build-dll
-CARGO_TARGET_DIR=target/demo cargo build --release -p AzBuilder
+CARGO_TARGET_DIR=target/demo cargo build --release -p azlin-builder
 AZ_BACKEND=headless AZ_E2E=e2e ./target/demo/release/AzBuilder
 ```
 

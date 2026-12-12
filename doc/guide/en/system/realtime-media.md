@@ -15,7 +15,7 @@ tracked_files:
   - core/src/audio.rs
   - core/src/video.rs
   - dll/src/desktop/extra/audio/mod.rs
-  - examples/azul-meet/src/main.rs
+  - apps/meet/src/main.rs
 last_generated_rev: 754b7f00e088960c14db598f64fa200dacc28bf1
 generated_at: 2026-05-21T00:00:00Z
 default-search-keys:
@@ -185,7 +185,7 @@ Until that ships as a first-class API, wire the seam to your own transport.
 
 ## Putting it together: the azul-meet pattern
 
-`examples/azul-meet` wires the full loop as a **loopback** call (it sends to
+`apps/meet` wires the full loop as a **loopback** call (it sends to
 itself, so the whole round-trip runs on one machine, no network required):
 
 1. A `MicrophoneWidget` captures audio; its `on_frame` serializes the
@@ -194,7 +194,7 @@ itself, so the whole round-trip runs on one machine, no network required):
    `AudioFrame`, and `AudioSink::play`s it.
 
 A real two-party call is the same code with `peer` set to the remote endpoint.
-See `examples/azul-meet/src/main.rs` for the complete app (serialization +
+See `apps/meet/src/main.rs` for the complete app (serialization +
 Timer + State).
 
 ## What is on-device
