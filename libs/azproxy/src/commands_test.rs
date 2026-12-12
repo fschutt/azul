@@ -74,7 +74,8 @@ fn a_connection_that_answers_something_else_is_no_answer() {
 fn ago_says_the_largest_unit() {
     assert_eq!(ago(100, 90), "10 s ago");
     assert_eq!(ago(1000, 100), "15 min ago");
-    assert_eq!(ago(100_000, 100), "27 h ago");
+    assert_eq!(ago(80_000, 100), "22 h ago");
+    assert_eq!(ago(100_000, 100), "1 d ago");
     assert_eq!(ago(1_000_000, 100), "11 d ago");
     assert_eq!(ago(5, 10), "0 s ago");
 }

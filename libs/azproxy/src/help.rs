@@ -110,7 +110,7 @@ pub fn find(name: &str) -> Option<&'static Command> {
 }
 
 /// What this version leaves out.
-pub static LEFT_OUT: &str = "Not in this version: HTTPS (put a TLS front in front); range requests and compressed bodies (gzip and br files of a container are refused); more than one manifest page (about 4,000 files at most); any rule but `follow latest` (no pinned root, no share link); a drive link that renews its credentials (connect again to renew); more than one place for a proxy; Windows servers.";
+pub static LEFT_OUT: &str = "Not in this version:\n  HTTPS (put a TLS front in front)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root, no share link)\n  a drive link that renews its credentials (connect again to renew)\n  more than one place for a proxy\n  Windows servers";
 
 /// The text of `azproxy help`.
 #[must_use]

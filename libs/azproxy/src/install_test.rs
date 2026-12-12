@@ -53,7 +53,8 @@ fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_
     let hash_at = script.find("AZ-ERROR=checksum").unwrap();
     let first_change = script.find("useradd").unwrap();
     assert!(hash_at < first_change, "the hash is checked before the first change");
-    for line in ["WANT='cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd'", "BIND='0.0.0.0'", "PORT=8080", "FORCE=0", "AZ-ERROR=binary-does-not-run", "cmp -s", "systemctl restart azproxy.service"] {
+    let want = format!("WANT={}", "cd".repeat(32));
+    for line in [want.as_str(), "BIND='0.0.0.0'", "PORT=8080", "FORCE=0", "AZ-ERROR=binary-does-not-run", "cmp -s", "systemctl restart azproxy.service"] {
         assert!(script.contains(line), "{line}");
     }
     assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true).contains("FORCE=1"));
