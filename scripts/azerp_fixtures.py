@@ -23,8 +23,9 @@ the check digits 00, which never pass the checksum, and the VAT id is DE00000000
                                 assets with their records, the ledger and a bank account
   fixtures/scenario_*.json      small overlays that a single test loads on top of mustermann (new rows only)
 
-The schema is the crate's `data/schema.json` (or `--schema`). The permission keys are the list in `fixtures/permission_keys.json`
-(or, to make that list again, `--erp-json DIR`, the folder of the old ERP with `api/`). The money columns are `data/money_columns.json` when it exists, else the
+The schema is the crate's `data/schema.json` (or `--schema`). The permission keys are the list in `fixtures/permission_keys.json`,
+which must be the permissions of the app's index `data/ui/api_index.json` (the script stops when it is not; `--keys-from-index` writes
+the list from the index again; `--erp-json DIR`, the folder of the old ERP with `api/`, reads the keys of the old API files alone). The money columns are `data/money_columns.json` when it exists, else the
 columns named like money. `--verify` loads the files into a SQLite database made from the same schema (foreign keys, unique
 and not-null checks) and tests the books: every posted entry balances (G1), the trial balance is zero (G2), the stock levels
 equal the sum of the movements (G3), the invoices, the receivables, the accumulated depreciation and the assets agree.
@@ -328,8 +329,23 @@ def permission_keys(erp_json):
         return sorted(keys)
     listed = crate_dir("erp-core") / "fixtures" / "permission_keys.json"
     if not listed.exists():
-        sys.exit("azerp_fixtures.py: %s does not exist; give --erp-json" % listed)
-    return sorted(json.load(open(listed, encoding="utf-8"))["keys"])
+        sys.exit("azerp_fixtures.py: %s does not exist; give --erp-json or --keys-from-index" % listed)
+    keys = sorted(json.load(open(listed, encoding="utf-8"))["keys"])
+    held = index_keys()
+    if keys != held:
+        sys.exit("azerp_fixtures.py: %s is not the permissions of data/ui/api_index.json (%d keys listed, %d in the index; missing %s, extra %s); "
+                 "run --keys-from-index" % (listed, len(keys), len(held), sorted(set(held) - set(keys))[:5], sorted(set(keys) - set(held))[:5]))
+    return keys
+
+
+def index_keys():
+    """The permission keys of the app's index (`data/ui/api_index.json`, one entry for each endpoint): the keys of the old ERP's API files and
+    the ones the app derives where those files have none (the entries with `"derived": true`)."""
+    path = crate_dir("erp-core") / "data" / "ui" / "api_index.json"
+    found = set()
+    for entry in json.load(open(path, encoding="utf-8")).values():
+        found.update(p for p in entry.get("permissions", []) if isinstance(p, str))
+    return sorted(found)
 
 
 def walk(node, keys):
@@ -350,11 +366,8 @@ def role_keys(role, keys):
     def module(k):
         return k.split(":")[0]
 
-    def action(k):
-        return k.split(":")[2]
-
     def reads(k):
-        return action(k) in ("read", "read_own")
+        return k.endswith(":read") or k.endswith(":read_own")
     full = {
         "accountant": {"accounting", "ar", "ap", "banking", "assets", "billing"},
         "sales": {"sales", "crm", "returns", "ecommerce"},
@@ -366,7 +379,7 @@ def role_keys(role, keys):
     if role == "viewer":
         return [k for k in keys if reads(k) or module(k) == "self"]
     read_only = {"sales": {"ar"}}.get(role, set())
-    return [k for k in keys if module(k) in full[role] or module(k) == "self" or (module(k) in read_only and action(k) == "read")]
+    return [k for k in keys if module(k) in full[role] or module(k) == "self" or (module(k) in read_only and reads(k))]
 
 
 # ---------------------------------------------------------------- the company
@@ -572,10 +585,10 @@ def build_base(fx, perm_keys, full_users):
     for code, name in (("DE", "Germany"), ("AT", "Austria"), ("CH", "Switzerland"), ("NL", "Netherlands"), ("FR", "France"), ("GB", "United Kingdom")):
         fx.add("countries", code=code, name=name)
     roles = [("administrator", "Administrator", "Full access to every module and to the settings."),
-             ("accountant", "Accountant", "Ledger, payables, receivables, assets and banking; reads the rest."),
-             ("sales", "Sales", "Quotes, orders, customers and returns."),
-             ("purchasing", "Purchasing", "Requisitions, purchase orders, receipts and stock."),
-             ("warehouse", "Warehouse", "Stock, receipts, shipments and returns."),
+             ("accountant", "Accountant", "Ledger, payables, receivables, banking, assets and billing."),
+             ("sales", "Sales", "Quotes, orders, customers, returns and the shop; reads the receivables."),
+             ("purchasing", "Purchasing", "Requisitions, purchase orders, payables, receipts and stock."),
+             ("warehouse", "Warehouse", "Stock, shipments and returns."),
              ("viewer", "Viewer", "Reads everything and changes nothing.")]
     for rid, name, text in roles:
         fx.add("roles", id=rid, name=name, description=text, is_system_role=1)
@@ -1173,9 +1186,17 @@ def main():
     ap.add_argument("--verify", action="store_true", help="load the files into SQLite and test the books")
     ap.add_argument("--schema", help="schema.json (default: data/schema.json of the crate)")
     ap.add_argument("--erp-json", help="a folder with api/*.json to read the permission keys from (default: fixtures/permission_keys.json)")
+    ap.add_argument("--keys-from-index", action="store_true",
+                    help="write fixtures/permission_keys.json from data/ui/api_index.json, then stop (run the script again to write the fixtures)")
     ap.add_argument("--out", help="the folder to write (default: fixtures/ of the crate)")
     args = ap.parse_args()
     core = crate_dir("erp-core")
+    if args.keys_from_index:
+        keys = index_keys()
+        listed = core / "fixtures" / "permission_keys.json"
+        listed.write_text(json.dumps({"keys": keys}, indent=1) + "\n", encoding="utf-8")
+        print("%s: %d keys" % (listed, len(keys)))
+        return 0
     schema_path = args.schema or str(core / "data" / "schema.json")
     if not os.path.exists(schema_path):
         sys.exit("azerp_fixtures.py: %s does not exist; give --schema" % schema_path)

@@ -440,10 +440,11 @@ def scene(tables=None, session=None, route="/", filter_text=""):
                       "ui": {"route": route, "selection": None, "form": None, "dialog": None, "scroll": 0.0, "filter": filter_text}}}
 
 
-def of_role(tables, role):
-    """The tables of a company for one signed-in role: the permissions of the other roles are no use to the picture."""
-    out = {name: rows for name, rows in tables.items() if name not in LEFT_OUT}
-    out["role_permissions"] = [row for row in out.get("role_permissions", []) if row["role_id"] == role]
+def of_role(tables, role, rows=True):
+    """The tables of a company for one signed-in role: the permissions of the other roles are no use to the picture. With `rows` false the
+    role has no permission row at all, and the app gives it what its seed rule gives (`seed_permissions`)."""
+    out = {name: found for name, found in tables.items() if name not in LEFT_OUT}
+    out["role_permissions"] = [row for row in out.get("role_permissions", []) if rows and row["role_id"] == role]
     return out
 
 
@@ -648,7 +649,7 @@ ROLE_MENUS = {
         "shown": ["Dashboard", "Assets", "Accounting", "Sales", "Banking", "Settings"],
         "hidden": ["Purchasing", "Inventory", "Manufacturing", "Logistics", "Projects", "Human resources", "Support", "Communication",
                    "Data import", "Administration"],
-        "groups": 6, "pages": 30,
+        "groups": 6, "pages": 30, "rows": True,
     },
     "warehouse": {
         "session": {"email": "lena.lager@example.test", "role": "warehouse"},
@@ -656,23 +657,25 @@ ROLE_MENUS = {
         "shown": ["Dashboard", "Assets", "Accounting", "Sales", "Inventory", "Logistics", "Settings"],
         "hidden": ["Purchasing", "Banking", "Manufacturing", "Projects", "Human resources", "Support", "Communication", "Data import",
                    "Administration"],
-        "groups": 7, "pages": 15,
+        "groups": 7, "pages": 15, "rows": False,
     },
 }
 
 
 def role_menu_scene(role):
-    """The company of the fixtures with `role` signed in: only the permission rows of that role are in the tables."""
+    """The company of the fixtures with `role` signed in. The permissions come from the rows of the role in the tables, or, when `rows` is
+    false and the tables hold no row of the role, from the seed rule of the app: so the two ways to a role's menu are both tried."""
     spec = ROLE_MENUS[role]
-    return scene(of_role(fixture("mustermann"), role), spec["session"], spec["route"])
+    return scene(of_role(fixture("mustermann"), role, spec["rows"]), spec["session"], spec["route"])
 
 
 for role, spec in ROLE_MENUS.items():
     scene_files(
         "erp_role_menu_" + role, "the_sidebar_of_the_%s_has_%d_groups_and_%d_pages" % (role, spec["groups"], spec["pages"]),
-        "AzERP on %%s, the %s of Mustermann GmbH signed in (the permission rows of the role are the only ones in the books): the sidebar lists "
-        "%d groups with %d pages, the groups of the work of the role, and none of the others. On a phone the sidebar is the drawer. Picture: the "
-        "page of the role with the sidebar." % (role, spec["groups"], spec["pages"]),
+        "AzERP on %%s, the %s of Mustermann GmbH signed in (%s): the sidebar lists %d groups with %d pages, the groups of the work of the role, "
+        "and none of the others. On a phone the sidebar is the drawer. Picture: the page of the role with the sidebar."
+        % (role, "the permission rows of the role are the only ones in the books" if spec["rows"] else "the books hold no permission row of the role: "
+           "the seed rule of the app gives them", spec["groups"], spec["pages"]),
         lambda start, phone, spec=spec: start
         + [op("assert_app_state", path="state.session.role", expected=spec["session"]["role"]),
            op("assert_app_state", path="state.ui.route", expected=spec["route"]),
