@@ -65,6 +65,22 @@ static TRUST_FLAGS: [Flag; 3] = [
 
 static APPLY_FLAGS: [Flag; 2] = [CONFIG_FLAG, ROOT_FLAG];
 
+const OUT_FLAG: Flag = Flag { name: "out", value: Some("FILE"), help: "write the signed records to this file and send nothing; it is replaced when it is there" };
+
+static SITE_REMOVE_FLAGS: [Flag; 4] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" },
+    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" },
+    OUT_FLAG,
+    Flag { name: "yes", value: None, help: "do not ask; needed when there is no terminal to ask on" },
+];
+
+static SET_FLAGS: [Flag; 4] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" },
+    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" },
+    OUT_FLAG,
+    Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
+];
+
 static PACKAGE_FLAGS: [Flag; 7] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (required)" },
     Flag { name: "site", value: Some("HOST"), help: "the site of the proxy the page is for, when the proxy has more than one; each site has its own id" },
@@ -99,7 +115,7 @@ static PROBE_FLAGS: [Flag; 3] = [
 
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 19] = [
+pub static COMMANDS: [Command; 22] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -153,6 +169,33 @@ pub static COMMANDS: [Command; 19] = [
         flags: &APPLY_FLAGS,
         positionals: 1,
         examples: &["sudo -u azproxy azproxy apply /tmp/records.txt"],
+    },
+    Command {
+        name: "control-key",
+        summary: "print the public control key of this computer (made at the first run)",
+        usage: "control-key",
+        details: "The control key signs the records that change a running proxy: the removal of a site and the settings. It is a key of suite 3 (Ed25519 and ML-DSA-87 together). Its secret half is an entry of the keyring of this computer (service io.azlin.azproxy, item control-key) in a build that has the keyring feature, and the file control.key (mode 0600) in the folder of azproxy otherwise, or when the system has no keyring. It is never printed.\n\nThis prints the public half: a text of three lines. Give it to the proxy once, on the server, with azproxy trust. Redirect it to a file: azproxy control-key > owner-control.pub",
+        flags: &[],
+        positionals: 0,
+        examples: &["azproxy control-key > owner-control.pub"],
+    },
+    Command {
+        name: "site",
+        summary: "take a site away from a proxy (signed with the control key)",
+        usage: "site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]",
+        details: "Signs a record that says the site HOST is removed, for the one proxy named, and sends it. The proxy checks the signature against the owner key it was given (azproxy trust), that the record is for it, and that its counter is above the last one. It then moves the folder of the site to sites/.removed/HOST-TIME and stops serving the host within a second. Nothing is deleted: the folder, with its versions and its certificate, stays there until you remove it by hand.\n\nIt asks once before it does anything, and not at all with --yes. With --out the signed records are written to a file and nothing is sent: give the file to the server by any means and run azproxy apply there.",
+        flags: &SITE_REMOVE_FLAGS,
+        positionals: 2,
+        examples: &["azproxy site remove old.example.org --proxy pages"],
+    },
+    Command {
+        name: "set",
+        summary: "change the settings of a proxy (signed with the control key)",
+        usage: "set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--no-restart]",
+        details: "Signs a record with the settings, for the one proxy named, and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
+        flags: &SET_FLAGS,
+        positionals: 64,
+        examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages"],
     },
     Command {
         name: "connect",
@@ -231,7 +274,7 @@ pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certifi
 pub fn overview() -> String {
     let mut text = format!("azproxy {}: serves the newest verified .sdt file of a drive as static pages\n\nUsage: azproxy COMMAND [OPTIONS]\n\nCommands:\n", env!("CARGO_PKG_VERSION"));
     for command in &COMMANDS {
-        text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));
+        text.push_str(&format!("  {:<12} {}\n", command.name, command.summary));
     }
     text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --site HOST --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy push FILE --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
     text.push_str(LEFT_OUT);

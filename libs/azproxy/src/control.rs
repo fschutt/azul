@@ -31,6 +31,9 @@ use crate::{
 pub const SEEN_HEADER: &str = "azproxy-seen 1";
 /// The first line of `control/limits.txt`.
 pub const LIMITS_HEADER: &str = "azproxy-limits 1";
+/// What `apply` says when settings were written: the sentence a person reads, and the words the owner's side looks for to
+/// restart the service.
+pub const RESTART_HINT: &str = "sudo systemctl restart azproxy";
 /// The most counters the proxy remembers: one for the proxy and one for each site.
 pub const MAX_SEEN: usize = 4096;
 /// The most bytes of the files of this folder that are read.
@@ -123,11 +126,29 @@ impl Seen {
     ///
     /// A config failure (78) for a file that is damaged: it is not read as empty.
     pub fn load(store: &Store) -> Result<Seen, Failure> {
-        let file = seen_file(store);
+        Seen::load_file(&seen_file(store))
+    }
+
+    /// Writes the file of the proxy.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn save(&self, store: &Store) -> Result<(), Failure> {
+        perm::make_private_dir(&dir(store))?;
+        self.save_file(&seen_file(store))
+    }
+
+    /// Reads a file of counters at `file` (the owner keeps one for the counters it has issued).
+    ///
+    /// # Errors
+    ///
+    /// As [`Seen::load`].
+    pub fn load_file(file: &std::path::Path) -> Result<Seen, Failure> {
         if !file.is_file() {
             return Ok(Seen::default());
         }
-        let bytes = perm::read_capped(&file, MAX_FILE_BYTES)?;
+        let bytes = perm::read_capped(file, MAX_FILE_BYTES)?;
         let damaged = |why: String| Failure::config("seen-damaged", format!("{} is damaged ({why}). Records are refused until you look at it: it holds what was applied, and a new empty file would take old records again", file.display()));
         let text = String::from_utf8(bytes).map_err(|_| damaged("not text".to_string()))?;
         let mut lines = text.lines();
@@ -145,18 +166,17 @@ impl Seen {
         Ok(seen)
     }
 
-    /// Writes the file.
+    /// Writes the counters to `file` (its folder must be there).
     ///
     /// # Errors
     ///
     /// An IO failure (74).
-    pub fn save(&self, store: &Store) -> Result<(), Failure> {
-        perm::make_private_dir(&dir(store))?;
+    pub fn save_file(&self, file: &std::path::Path) -> Result<(), Failure> {
         let mut text = format!("{SEEN_HEADER}\n");
         for (counter, number) in &self.counters {
             text.push_str(&format!("{counter} {number}\n"));
         }
-        perm::write_file(&seen_file(store), text.as_bytes(), 0o600, true)
+        perm::write_file(file, text.as_bytes(), 0o600, true)
     }
 }
 
@@ -192,7 +212,7 @@ pub fn read_bundle(path: &std::path::Path) -> Result<String, Failure> {
 /// report.
 pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
     let owner = read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this proxy trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
-    let proxy = records::fingerprint(&store.bridge_key()?.slot_public());
+    let proxy = proxy_fingerprint(store)?;
     let entries = records::parse_bundle(bundle).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
     let mut seen = Seen::load(store)?;
     let mut report = Report::default();
@@ -212,6 +232,15 @@ pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
         }
     }
     Ok(report)
+}
+
+/// The fingerprint of the proxy of `store`: what a record for it names.
+///
+/// # Errors
+///
+/// A failure when the proxy has no key yet or the key file is damaged.
+pub fn proxy_fingerprint(store: &Store) -> Result<String, Failure> {
+    Ok(records::fingerprint(&store.bridge_key()?.slot_public()))
 }
 
 /// One record: its checks, and what it does. Nothing is changed unless every check passes.

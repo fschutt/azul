@@ -538,3 +538,182 @@ fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_st
     let flagged = args::parse(help::find("serve").unwrap(), &words(&format!("{root_flag} --limit poll-seconds=90"))).unwrap();
     assert_eq!(limits_of(&flagged, &config).unwrap().poll_seconds, 90);
 }
+
+/// A proxy on this computer with a key, that trusts the control key of the home folder of `env`.
+fn proxy_that_trusts_this_computer(dir: &TempDir, env: &Env) -> (PathBuf, Store, String) {
+    let root = dir.path().join("lib");
+    let root_flag = format!("--root {}", root.display());
+    assert_eq!(go(env, &format!("keygen {root_flag}")).0, 0);
+    let (code, public, err) = go(env, "control-key");
+    assert_eq!((code, err.as_str()), (0, ""), "{public}");
+    let key_file = dir.path().join("owner-control.pub");
+    std::fs::write(&key_file, &public).unwrap();
+    assert_eq!(go(env, &format!("trust {} {root_flag}", key_file.display())).0, 0);
+    let store = Store::new(root.clone());
+    (root, store, root_flag)
+}
+
+fn site_with(env: &Env, line: &str, answer: bool) -> (Result<i32, Failure>, String, Vec<String>) {
+    let parsed = args::parse(help::find("site").unwrap(), &words(line)).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut asked = Vec::new();
+    let result = site_command(
+        &parsed,
+        env,
+        &mut |question| {
+            asked.push(question.to_string());
+            answer
+        },
+        &mut out,
+        &mut err,
+    );
+    (result, String::from_utf8(out).unwrap(), asked)
+}
+
+#[test]
+fn control_key_makes_the_key_once_and_prints_only_its_public_half() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, out, err) = go(&env, "control-key");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.starts_with("azproxy-control-public 1\nsuite 3\nkey ") && out.lines().count() == 3, "{out}");
+    let secret = std::fs::read_to_string(dir.path().join("home").join("control.key")).unwrap();
+    assert!(secret.starts_with("azproxy-control-key 1\n") && !out.contains(secret.lines().nth(2).unwrap().trim_start_matches("seed ")), "the secret half is not printed");
+    assert_eq!(go(&env, "control-key").1, out, "the same key the second time");
+    assert!(crate::records::public_from_text(&out).is_ok());
+}
+
+#[test]
+fn a_site_is_taken_away_only_after_the_answer_yes_and_the_folder_is_kept() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, store, root_flag) = proxy_that_trusts_this_computer(&dir, &env);
+    store.ensure_site("a.example.org").unwrap();
+    let (result, _, asked) = site_with(&env, &format!("remove a.example.org {root_flag}"), false);
+    let failure = result.unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (2, "not-confirmed"));
+    assert_eq!(asked.len(), 1, "it asks once");
+    assert!(asked[0].contains("a.example.org") && asked[0].contains("nothing is deleted"), "{asked:?}");
+    assert_eq!(store.site_names(), ["a.example.org"], "nothing changed");
+    assert!(!dir.path().join("home").join("issued").exists(), "nothing was signed");
+    let (result, out, asked) = site_with(&env, &format!("remove a.example.org {root_flag}"), true);
+    assert_eq!(result.unwrap(), 0, "{out}");
+    assert_eq!(asked.len(), 1);
+    assert!(out.contains("applied page seq 1800000000: site a.example.org taken away") && out.contains("1 applied, 0 refused") && out.contains(".removed"), "{out}");
+    assert!(store.site_names().is_empty());
+    assert!(root.join("sites").join(".removed").is_dir());
+    store.ensure_site("b.example.org").unwrap();
+    let (code, out, err) = go(&env, &format!("site remove b.example.org {root_flag} --yes"));
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("taken away"), "{out}");
+}
+
+#[test]
+fn signed_records_for_a_file_ask_nothing_send_nothing_and_name_the_proxy_by_its_fingerprint() {
+    use crate::{
+        home::{Home, ProxyRecord},
+        records::{fingerprint, open, parse_bundle, public_from_text, Body, PageState},
+    };
+
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let home = Home::new(dir.path().join("home"));
+    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None }).unwrap();
+    let (_, public, _) = go(&env, "control-key");
+    let file = dir.path().join("records.txt");
+    let (code, out, err) = go(&env, &format!("site remove a.example.org --proxy web --out {}", file.display()));
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("signed 1 record for web") && out.contains(&format!("azproxy apply {}", file.display())), "{out}");
+    let entries = parse_bundle(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let record = open(&public_from_text(&public).unwrap(), env.now, &entries[0]).unwrap();
+    assert_eq!(record.proxy, fingerprint(&[4; 32]));
+    assert_eq!(record.body, Body::Page { host: "a.example.org".to_string(), state: PageState::Removed });
+    let (code, out, _) = go(&env, &format!("set poll-seconds=30 sites=4 --proxy web --out {}", file.display()));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("signed 1 record for web"), "{out}");
+    let entries = parse_bundle(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let record = open(&public_from_text(&public).unwrap(), env.now, &entries[0]).unwrap();
+    assert_eq!(record.body, Body::Proxy { limits: vec![("poll-seconds".to_string(), 30), ("sites".to_string(), 4)] });
+    assert_eq!(record.seq, env.now, "the counter of the proxy is its own");
+}
+
+#[test]
+fn a_bundle_in_a_file_is_taken_by_apply_on_the_server_the_same_way() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (_, store, root_flag) = proxy_that_trusts_this_computer(&dir, &env);
+    store.ensure_site("a.example.org").unwrap();
+    let file = dir.path().join("records.txt");
+    let fingerprint = crate::control::proxy_fingerprint(&store).unwrap();
+    assert_eq!(go(&env, &format!("site remove a.example.org {root_flag} --out {}", file.display())).0, 0);
+    assert_eq!(store.site_names(), ["a.example.org"], "--out sends nothing");
+    assert!(dir.path().join("home").join("issued").join(format!("{fingerprint}.txt")).is_file());
+    let (code, out, _) = go(&env, &format!("apply {} {root_flag}", file.display()));
+    assert_eq!(code, 0, "{out}");
+    assert!(store.site_names().is_empty());
+}
+
+#[test]
+fn set_writes_the_settings_the_next_start_reads_and_says_to_restart() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (_, _, root_flag) = proxy_that_trusts_this_computer(&dir, &env);
+    let (code, out, err) = go(&env, &format!("set poll-seconds=30 container-bytes=8m {root_flag}"));
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("applied proxy seq 1800000000: 2 settings written") && out.contains("sudo systemctl restart azproxy"), "{out}");
+    let parsed = args::parse(help::find("serve").unwrap(), &words(&root_flag)).unwrap();
+    let (config, _) = resolve(&parsed).unwrap();
+    let limits = limits_of(&parsed, &config).unwrap();
+    assert_eq!((limits.poll_seconds, limits.sdt.container_bytes), (30, 8 * 1024 * 1024));
+    let (code, out, _) = go(&env, &format!("set sites=8 {root_flag}"));
+    assert_eq!(code, 0, "{out}");
+    let limits = limits_of(&parsed, &config).unwrap();
+    assert_eq!((limits.poll_seconds, limits.sites), (config.poll_seconds, 8), "a record holds the settings whole: the ones that are not in it are at their built-in values");
+}
+
+#[test]
+fn what_cannot_be_signed_or_applied_is_a_failure_that_says_why_and_changes_nothing() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    let root_flag = format!("--root {}", root.display());
+    assert_eq!(go(&env, &format!("keygen {root_flag}")).0, 0);
+    let (code, _, err) = go(&env, &format!("site remove a.example.org {root_flag} --yes"));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("no control key") && err.contains("azproxy control-key"), "{err}");
+    assert!(!dir.path().join("home").join("control.key").exists(), "a command that signs makes no key");
+    let (code, public, _) = go(&env, "control-key");
+    assert_eq!(code, 0);
+    let (code, _, err) = go(&env, &format!("site remove a.example.org {root_flag} --yes"));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("trusts no owner key"), "a proxy that was not given the key says so: {err}");
+    assert!(!public.is_empty());
+    let (code, _, err) = go(&env, "site remove a.example.org --proxy nope --yes");
+    assert_eq!(code, 2);
+    assert!(err.contains("nope"), "{err}");
+}
+
+#[test]
+fn a_wrong_site_or_set_command_is_a_usage_failure_with_one_line() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    for line in [
+        "site",
+        "site nope",
+        "site remove",
+        "site remove a.example.org",
+        "site remove Not_A_Host --root /x --yes",
+        "site remove a.example.org --root /x --proxy y --yes",
+        "site remove a b c --root /x",
+        "set",
+        "set poll-seconds=30",
+        "set poll-seconds --root /x",
+        "set poll-seconds=1 --root /x",
+        "set sites=4 --root /x --proxy y",
+        "set nonsense=1 --proxy y",
+    ] {
+        let (code, out, err) = go(&env, line);
+        assert_eq!(code, 64, "{line}: {err}");
+        assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
+    }
+}

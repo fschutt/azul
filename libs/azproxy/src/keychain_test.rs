@@ -312,3 +312,96 @@ fn a_command_that_needs_no_key_gets_the_keyring_of_the_system_behind_a_closed_ga
     assert_eq!(error.code.as_str(), "keyring-closed");
     assert!(!empty.owner_key_file().exists(), "no key was made");
 }
+
+#[test]
+fn a_file_keychain_makes_the_control_key_once_and_keeps_it_beside_the_owner_key() {
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    let keychain = Keychain::files();
+    assert_eq!(keychain.control_keys(&home, false).unwrap_err().code, "no-control-key");
+    assert!(!home.control_key_file().exists(), "asking for a key that is not there makes none");
+    let made = keychain.control_keys(&home, true).unwrap();
+    assert!(made.notes.is_empty());
+    assert!(home.control_key_file().is_file() && !home.owner_key_file().exists());
+    let again = keychain.control_keys(&home, false).unwrap();
+    assert_eq!(crate::records::public_text(&again.keys.verify_keys()), crate::records::public_text(&made.keys.verify_keys()));
+    assert_eq!(format!("{made:?}"), "HeldControl(..)", "the secret is not in a debug line");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_control_key_file_that_is_open_to_others_or_is_no_key_is_refused_and_left_as_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    Keychain::files().control_keys(&home, true).unwrap();
+    std::fs::set_permissions(home.control_key_file(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(Keychain::files().control_keys(&home, false).unwrap_err().code, "file-too-open");
+    std::fs::set_permissions(home.control_key_file(), std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(home.control_key_file(), "not a key\n").unwrap();
+    let error = Keychain::files().control_keys(&home, true).unwrap_err();
+    assert_eq!((error.exit, error.code.as_str()), (78, "control-key"));
+    assert!(error.message.contains("left as it is"), "{}", error.message);
+    assert_eq!(std::fs::read_to_string(home.control_key_file()).unwrap(), "not a key\n");
+}
+
+#[test]
+fn a_keyring_holds_the_control_key_in_its_own_item_and_no_file_is_made() {
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    let (memory, keychain) = ring();
+    assert_eq!(keychain.control_keys(&home, false).unwrap_err().code, "no-control-key");
+    assert!(memory.names().is_empty());
+    let made = keychain.control_keys(&home, true).unwrap();
+    assert!(made.notes.is_empty());
+    assert_eq!(memory.names(), [CONTROL_ITEM]);
+    assert!(!home.control_key_file().exists());
+    keychain.owner_keys(&home, true).unwrap();
+    let mut names = memory.names();
+    names.sort();
+    assert_eq!(names, [CONTROL_ITEM, OWNER_ITEM], "two items, two keys");
+    assert_eq!(crate::records::public_text(&keychain.control_keys(&home, false).unwrap().keys.verify_keys()), crate::records::public_text(&made.keys.verify_keys()));
+}
+
+#[test]
+fn a_system_without_a_keyring_keeps_the_control_key_in_a_file_and_says_so() {
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    let keychain = Keychain::in_keyring(Arc::new(Refusing(KeyringError::Unavailable)));
+    let made = keychain.control_keys(&home, true).unwrap();
+    assert_eq!(made.notes.len(), 1);
+    assert!(made.notes[0].contains("no keyring") && made.notes[0].contains("control.key"), "{:?}", made.notes);
+    assert!(home.control_key_file().is_file());
+}
+
+#[test]
+fn a_declined_prompt_a_broken_keyring_and_a_keyring_that_forgets_leave_no_control_key() {
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    let denied = Keychain::in_keyring(Arc::new(Refusing(KeyringError::Denied)));
+    assert_eq!(denied.control_keys(&home, true).unwrap_err().exit, 77);
+    let broken = Keychain::in_keyring(Arc::new(Refusing(KeyringError::Failed("the keychain is locked".to_string()))));
+    let error = broken.control_keys(&home, true).unwrap_err();
+    assert_eq!((error.exit, error.code.as_str()), (1, "keyring-failed"));
+    let forgetful = Keychain::in_keyring(Arc::new(Forgetful));
+    let error = forgetful.control_keys(&home, true).unwrap_err();
+    assert_eq!((error.exit, error.code.as_str()), (1, "keyring-not-kept"));
+    assert!(error.message.contains("control key"), "{}", error.message);
+    assert!(!home.control_key_file().exists());
+}
+
+#[test]
+fn a_closed_gate_turns_the_control_key_away_and_a_damaged_one_in_the_keyring_is_never_replaced() {
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    let gate = KeyringGate::closed();
+    let behind = GatedKeyring::new(MemoryKeyring::new(), gate.clone());
+    let error = Keychain::in_keyring(Arc::new(behind)).control_keys(&home, true).unwrap_err();
+    assert_eq!((error.exit, error.code.as_str()), (1, "keyring-closed"));
+    assert_eq!(gate.admitted(), 0);
+    let (memory, keychain) = ring();
+    memory.set(CONTROL_ITEM, "azproxy-control-key 1\nsuite 3\nseed nothex\n").unwrap();
+    let error = keychain.control_keys(&home, true).unwrap_err();
+    assert_eq!((error.exit, error.code.as_str()), (78, "control-key"));
+    assert!(memory.get(CONTROL_ITEM).unwrap().unwrap().contains("nothex"));
+}

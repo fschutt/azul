@@ -35,7 +35,7 @@ fn a_flag_is_named_once_for_each_command_and_every_usage_line_names_the_flags_th
 fn the_overview_lists_every_command_and_what_is_left_out() {
     let text = overview();
     for command in &COMMANDS {
-        assert!(text.contains(&format!("  {:<10} {}", command.name, command.summary)), "{}", command.name);
+        assert!(text.contains(&format!("  {:<12} {}", command.name, command.summary)), "{}", command.name);
     }
     assert!(text.contains("Not in this version:\n  certificates from a certificate authority") && text.contains("azproxy help limits"));
     assert!(text.lines().all(|line| line.len() < 100), "{text}");

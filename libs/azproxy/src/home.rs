@@ -186,6 +186,27 @@ impl Home {
     }
 
     #[must_use]
+    pub fn control_key_file(&self) -> PathBuf {
+        self.dir.join("control.key")
+    }
+
+    /// The file of the counters this computer issued for the proxy with this fingerprint.
+    #[must_use]
+    pub fn issued_file(&self, proxy: &str) -> PathBuf {
+        self.dir.join("issued").join(format!("{proxy}.txt"))
+    }
+
+    /// The control key that signs records, from the keyring of this computer when it has one, else from the file `control.key`
+    /// ([`crate::keychain`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Keychain::control_keys`].
+    pub fn control_keys(&self, create: bool) -> Result<crate::keychain::HeldControl, Failure> {
+        self.keychain.control_keys(self, create)
+    }
+
+    #[must_use]
     pub fn owner_key_file(&self) -> PathBuf {
         self.dir.join("owner.key")
     }

@@ -36,8 +36,12 @@ use zeroize::Zeroizing;
 
 use crate::home::Home;
 
-/// The commands that reach for the owner's keys. `install` and `update` join them when they take the key.
-pub static NEEDS_OWNER_KEYS: [&str; 2] = ["package", "connect"];
+/// The commands that reach for the owner's keys: the key that signs pages (`package`, `connect`) and the control key that signs
+/// records (`control-key`, `site`, `set`). `install` and `update` join them when they take the key.
+pub static NEEDS_OWNER_KEYS: [&str; 5] = ["package", "connect", "control-key", "site", "set"];
+
+/// The item of the control key in the keyring, beside the owner key.
+pub const CONTROL_ITEM: &str = "control-key";
 
 /// Where the owner's keys live on this computer.
 #[derive(Clone, Default)]
@@ -58,6 +62,19 @@ pub struct Held {
     pub keys: OwnerKeys,
     /// One sentence for each thing that was done on the way (a file moved, a keyring that is not there).
     pub notes: Vec<String>,
+}
+
+/// The control key and what was done to get it.
+pub struct HeldControl {
+    pub keys: azul_crypto::sig::SigningKeys,
+    /// One sentence for each thing that was done on the way (a keyring that is not there).
+    pub notes: Vec<String>,
+}
+
+impl std::fmt::Debug for HeldControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldControl(..)")
+    }
 }
 
 impl std::ops::Deref for Held {
@@ -176,6 +193,69 @@ impl Keychain {
     }
 }
 
+impl Keychain {
+    /// The control key that signs records. With `create` it is made when there is none.
+    ///
+    /// With a keyring it is the entry `control-key` of the service of the owner key. Without one, or on a computer whose
+    /// system has none, it is the file `control.key` of the home folder (mode 0600).
+    ///
+    /// # Errors
+    ///
+    /// A refusal (2) when there is none and `create` is false, (77) when the person declined the keyring's prompt, (78) for a
+    /// key that is damaged or a file that is open to others, (1) or (74) for the keyring and the disk.
+    pub fn control_keys(&self, home: &Home, create: bool) -> Result<HeldControl, Failure> {
+        let file = home.control_key_file();
+        let mut notes = Vec::new();
+        let text = match &self.store {
+            None => control_file_text(&file, create)?,
+            Some(store) => match store.get(CONTROL_ITEM) {
+                Ok(Some(text)) => Zeroizing::new(text),
+                Ok(None) if create => {
+                    let text = new_control_text()?;
+                    store.set(CONTROL_ITEM, &text).map_err(|error| failure(Custody::Shelf(shelf_error(error))))?;
+                    match store.get(CONTROL_ITEM) {
+                        Ok(Some(back)) if back == *text => {}
+                        Ok(_) => return Err(Failure::new(exit::FAILED, "keyring-not-kept", "the keyring took the control key and did not give it back, so it was not kept")),
+                        Err(error) => return Err(failure(Custody::Shelf(shelf_error(error)))),
+                    }
+                    text
+                }
+                Ok(None) => return Err(no_control_key()),
+                Err(KeyringError::Unavailable) => {
+                    notes.push(format!("this computer has no keyring: the control key is kept in {} (readable by you only)", file.display()));
+                    control_file_text(&file, create)?
+                }
+                Err(error) => return Err(failure(Custody::Shelf(shelf_error(error)))),
+            },
+        };
+        let keys = crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key is damaged and was left as it is: {refusal}")))?;
+        Ok(HeldControl { keys, notes })
+    }
+}
+
+fn no_control_key() -> Failure {
+    Failure::new(exit::REFUSED, "no-control-key", "there is no control key on this computer yet: azproxy control-key makes it and prints its public half")
+}
+
+/// The text of a new control key.
+fn new_control_text() -> Result<Zeroizing<String>, Failure> {
+    let (_, secret) = crate::records::generate_control_key(&mut OsRng).map_err(|refusal| Failure::new(exit::FAILED, "entropy", refusal.text))?;
+    Ok(crate::records::secret_text(&secret))
+}
+
+/// The text of the control key file (made when there is none and `create` is true).
+fn control_file_text(path: &Path, create: bool) -> Result<Zeroizing<String>, Failure> {
+    if !path.is_file() {
+        if !create {
+            return Err(no_control_key());
+        }
+        let text = new_control_text()?;
+        perm::write_file(path, text.as_bytes(), 0o600, false)?;
+        return Ok(text);
+    }
+    read_text(path)
+}
+
 /// The entry of the owner's keys in a keyring, as a shelf.
 struct Ring<'a>(&'a dyn KeyringStore);
 
@@ -207,7 +287,7 @@ fn failure(error: Custody) -> Failure {
     match &error {
         Custody::Missing => Failure::new(exit::REFUSED, "no-owner-key", "there is no owner key on this computer yet: it is made when the first page is packaged"),
         Custody::Shelf(ShelfError::Denied) => Failure::new(exit::DENIED, "keyring-denied", "the keyring was not opened: the prompt was declined. Run the command again and accept it"),
-        Custody::Shelf(ShelfError::Deferred) => Failure::new(exit::FAILED, "keyring-closed", "the keyring is closed: this command reaches for the owner key and the program did not open it"),
+        Custody::Shelf(ShelfError::Deferred) => Failure::new(exit::FAILED, "keyring-closed", "the keyring is closed: this command reaches for a key of the owner and the program did not open it"),
         Custody::Shelf(ShelfError::Unavailable) => Failure::new(exit::FAILED, "keyring-unavailable", "this computer has no keyring"),
         Custody::Shelf(ShelfError::Failed(why)) => Failure::new(exit::FAILED, "keyring-failed", format!("the keyring failed: {why}")),
         Custody::Damaged(error) => Failure::config("owner-key", format!("the owner key in the keyring is damaged and was left as it is: {}", error.detail)),

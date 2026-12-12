@@ -180,15 +180,36 @@ The counters are kept in `control/seen.txt`. There is one for the proxy and one 
 for each of two sites is taken whole (the design said one counter for each kind; that would refuse the second site).
 A damaged counter file stops every record. A new empty file would take old records again, so the program never makes one.
 
-Not built yet: the owner's side (making and signing records: `site remove`, `set`; the control key in the keyring), the
-pull of a control link, the key exchange at install (today `trust` sets the key by hand), sealing a record to the key of
-the proxy, the record kind `keys`, the page states `live` and `paused`, and a restart of the proxy after new settings
-(today the person restarts it).
+### The owner's side
+
+The owner makes the records on the computer that installed the proxy.
+
+* `azproxy control-key` prints the public half of the control key, and makes the key at the first run. The secret half is
+  an entry of the keyring (service `io.azlin.azproxy`, item `control-key`) in a build with the `keyring` feature, and the
+  file `control.key` (mode 0600) in the folder of azproxy otherwise, or when the system has no keyring. It is never
+  printed. Give the public half to the server once: `azproxy trust KEYFILE`.
+* `azproxy site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]` signs a removal and sends it. It asks once
+  before it does anything, and not at all with `--yes`. Without a terminal and without `--yes` it does nothing.
+* `azproxy set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--no-restart]` signs the settings and sends them.
+  Each value is checked here as the proxy checks it, and again on the server. The record holds the settings whole: a
+  setting that is not named is at its built-in value. After the settings are applied the service is restarted, unless
+  `--no-restart` is given.
+* `--proxy NAME` sends the bundle over ssh (the host key is checked first, as for every command). The bundle travels in the
+  script on the standard input, so it is in no argument list and no file is made on either computer. The script runs
+  `azproxy apply` as the user the proxy runs as. `--root DIR` applies it to a proxy of this computer. `--out FILE` writes
+  the bundle and sends nothing: give the file to the server by any means and run `azproxy apply FILE` there.
+* The counter of a record is the time now, or one above the last one issued for the same counter, whichever is more. The
+  last ones are in `issued/FINGERPRINT.txt` in the folder of azproxy, written before the bundle leaves.
+
+Not built yet: the pull of a control link, the key exchange at install (today `trust` sets the key by hand, on the
+server), sealing a record to the key of the proxy, the record kind `keys`, the page states `live` and `paused`, a key
+export for the control key (the backup of the owner key has the same gap), and a check that the proxy is healthy after
+the restart.
 
 ## What is not here yet
 
-* The control plane (records of what is installed, limits as settings from the owner's side, uninstall), the exchange of
-  keys at install, and an optimisation of the pages.
+* The rest of the control plane (the pull of a control link, uninstall, the exchange of keys at install), and an
+  optimisation of the pages.
 * Certificates from a certificate authority over ACME (a certificate is a file you give it).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
 * The pinned publisher and the exchange of keys at install: the proxy takes the first publisher it sees unless one is

@@ -105,3 +105,17 @@ fn settings_that_leave_a_site_less_than_its_least_are_refused_with_both_names() 
     limits.set_all(&["sites=256", "memory-mb=256"]).unwrap();
     assert_eq!(limits.site_memory_bytes(), MIN_SITE_MEMORY_BYTES);
 }
+
+#[test]
+fn the_value_of_every_setting_and_cap_is_found_by_its_name_and_a_name_that_is_none_has_none() {
+    let mut limits = Limits::default();
+    for (setting, now) in SETTINGS.iter().zip(limits.values()) {
+        assert_eq!(limits.value_of(setting.name), Some(now), "{}", setting.name);
+    }
+    limits.set_all(&["poll-seconds=30", "container-bytes=8m", "entries=77", "path-bytes=300", "entry-bytes=2k", "manifest-bytes=64k", "refuse-older=0"]).unwrap();
+    assert_eq!(
+        ["poll-seconds", "container-bytes", "entries", "path-bytes", "entry-bytes", "manifest-bytes", "refuse-older"].map(|name| limits.value_of(name)),
+        [Some(30), Some(8 * 1024 * 1024), Some(77), Some(300), Some(2048), Some(64 * 1024), Some(0)]
+    );
+    assert_eq!(limits.value_of("nonsense"), None);
+}

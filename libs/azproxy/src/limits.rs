@@ -175,6 +175,23 @@ impl Limits {
         ]
     }
 
+    /// The value of a setting by its name: a setting of azproxy, or a cap of the container (in bytes or entries). `None` for a name
+    /// that is none.
+    #[must_use]
+    pub fn value_of(&self, name: &str) -> Option<u64> {
+        if let Some(at) = SETTINGS.iter().position(|setting| setting.name == name) {
+            return Some(self.values()[at]);
+        }
+        match name {
+            "container-bytes" => Some(self.sdt.container_bytes),
+            "entries" => Some(self.sdt.entries as u64),
+            "path-bytes" => Some(self.sdt.path_bytes as u64),
+            "entry-bytes" => Some(self.sdt.entry_bytes),
+            "manifest-bytes" => Some(self.sdt.manifest_bytes as u64),
+            _ => None,
+        }
+    }
+
     /// The caps as lines for the help text: the name, the value now, the range, what it caps.
     #[must_use]
     pub fn describe(&self) -> String {
