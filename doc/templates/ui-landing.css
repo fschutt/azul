@@ -118,7 +118,11 @@ body.ui-landing {
     background-color: var(--fl-desk);
     background-image: var(--fl-grain);
 }
-.feature-section h2.feature-title {
+/* The title and the text of a block with a picture or code: the sections of /ui and of the product pages, the GUI builder of /ui
+   and the use cases of the SDK page (storage-pages.css, which loads after this file). */
+.feature-section h2.feature-title,
+.ui-builder h2,
+.sdk-use-case h2.feature-title {
     font-family: var(--font-display);
     /* The scale of every page (flora.css); the half-width intro column takes it as it is. */
     font-size: var(--fl-h2);
@@ -128,12 +132,16 @@ body.ui-landing {
     margin-bottom: 20px;
     color: var(--color-text);
 }
-.feature-section .description {
+.feature-section .description,
+.ui-builder .description,
+.sdk-use-case .description {
     font-family: var(--font-serif);
     font-size: var(--fl-text);
-    font-weight: 400;
     line-height: 1.68;
     color: var(--color-text-light);
+}
+.feature-section .description {
+    font-weight: 400;
     max-width: 700px;
     margin-bottom: 48px;
     text-wrap: balance;
@@ -373,22 +381,7 @@ body.ui-landing {
     gap: 32px 48px;
     align-items: center;
 }
-.ui-builder h2 {
-    font-family: var(--font-display);
-    font-size: var(--fl-h2);
-    font-weight: 500;
-    line-height: 1.12;
-    letter-spacing: 0.015em;
-    margin-bottom: 20px;
-    color: var(--color-text);
-}
-.ui-builder .description {
-    font-family: var(--font-serif);
-    font-size: var(--fl-text);
-    line-height: 1.68;
-    color: var(--color-text-light);
-    margin-bottom: 28px;
-}
+.ui-builder .description { margin-bottom: 28px; }
 .ui-builder .description p { margin-bottom: 14px; }
 .ui-builder .cta-buttons { display: flex; flex-wrap: wrap; gap: 12px; }
 .ui-builder-shot { margin: 0; min-width: 0; }
