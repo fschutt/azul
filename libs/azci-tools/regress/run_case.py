@@ -7,7 +7,7 @@
 AZCI_ENGINE_PATCHED, AZCI_ENGINE_STOCK and AZCI_ENGINE_CANDIDATE. The role of a binary that is not named
 so is patched (--role changes it).
 
-  patched    our build. A failing case is a REGRESSION.
+  patched    our build. A failing case is a REGRESSION (regress-run.sh gives both lines FAILS-ON-BOTH when stock fails the case too).
   stock      the Wasmer release we have patches for, without them.
   candidate  the new Wasmer we want to move to, without our patches (a build that carries them is run with --role patched).
 

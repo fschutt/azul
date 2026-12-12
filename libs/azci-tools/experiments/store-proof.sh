@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # store-proof.sh: the proof of the store commits, on a runner, on the exact commit that is checked out.
 #   scripts/remote.sh run <commit> ubuntu-24.04 'WORKER_SHA=<commit of ci-wip/tools-worker> bash libs/azci-tools/experiments/store-proof.sh'
-# It prints the sha it checked out, runs check.py, `bash -n` of every shell script of libs/azci-tools, upload-test.py (upload.py against a local SQLite
+# It prints the sha it checked out, runs check.py, the selftest of the regress suite, `bash -n` of every shell script of libs/azci-tools, upload-test.py (upload.py against a local SQLite
 # store: migrate of a store from before, upload, recompress, dry run), and then the Node test of the Worker of WORKER_SHA (fetched into a second
 # worktree) against a fake Turso over the store that upload-test.py made. Nothing is uploaded; no Turso, no Cloudflare.
 set -uo pipefail
@@ -11,6 +11,8 @@ echo "checked out: $(git rev-parse HEAD)"
 python3 --version; node --version; zstd --version | head -n 1
 echo "=================== check.py"
 python3 libs/azci-tools/check.py || fail=1
+echo "=================== regress selftest (verdict words, --config order of the cargo helper, the FAILS-ON-BOTH relabel, every case loads)"
+python3 -I libs/azci-tools/regress/selftest.py "${RUNNER_TEMP:-$PWD/.store-proof}/store-proof/selftest" || fail=1
 echo "=================== bash -n"
 for f in $(git ls-files 'libs/azci-tools/*.sh'); do bash -n "$f" || { echo "bash -n FAILED: $f"; fail=1; }; done
 echo "bash -n: $(git ls-files 'libs/azci-tools/*.sh' | wc -l) scripts"
