@@ -1630,7 +1630,7 @@ fn first_named_after(
 }
 
 /// What a restore of the drive could still bring back at `now`, derived the way the restore dialog
-/// derives it (azcloud-kit `restore::file_versions`) and NOT the way [`analyse`] derives its window
+/// derives it (azlin-cloud-kit `restore::file_versions`) and NOT the way [`analyse`] derives its window
 /// (X-DELTA-SYNC2-2): along the drive's own history - the first parent of each commit, newest first -
 /// and by the time each commit says it was made at, not the effective time of the whole graph. A
 /// version is offered while the commit that REPLACED it is inside [`RETENTION`]`.versions` (the
@@ -1644,7 +1644,7 @@ fn first_named_after(
 /// would take a version the dialog still offers. What the two share is the reading of a tree
 /// ([`Walk`]) and the window itself ([`Retention::offers`], X-DELTA-SYNC4-8: the subtraction and the
 /// comparison are written once); the walk of the graph is each one's own, and a pair test
-/// (azcloud-kit `tests/restore.rs`) runs both over one repository.
+/// (azlin-cloud-kit `tests/restore.rs`) runs both over one repository.
 ///
 /// # Errors
 ///

@@ -1,6 +1,6 @@
 //! The customer's OWN Cloudflare account, through the customer's own API token (feature
 //! `encryption`): the one call the apps make there - setting a variable of the customer's mail
-//! Worker (examples/azlin-mail-worker), the drive's drop public key. Azlin is never in between:
+//! Worker (apps/mail-worker), the drive's drop public key. Azlin is never in between:
 //! the token goes from this computer to Cloudflare only and is kept nowhere by the kit.
 //!
 //! The request carries the account id, the Worker's name, the variable and its value (a public

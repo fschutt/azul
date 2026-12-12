@@ -108,7 +108,7 @@ pub enum BucketOp {
 }
 
 /// Every key of an encrypted drive's index starts with this: the manifest, the log entries,
-/// the packs and their indexes, the checkpoints and the leases (azul-storage's drive index).
+/// the packs and their indexes, the checkpoints and the leases (azlin-storage's drive index).
 pub const INDEX_PREFIX: &str = ".azlin/meta/";
 
 /// Whether `key` is one of an encrypted drive's index objects: a key under [`INDEX_PREFIX`]

@@ -1,4 +1,4 @@
-//! AzDrive's command line: the switches every Azlin app understands (azul-appkit's
+//! AzDrive's command line: the switches every Azlin app understands (azlin-appkit's
 //! `--screen`, `--size`, `--theme`, `--mode`, `--shot`, `--sample`, `--data-dir`) with
 //! AzDrive's screens (`this-pc | quick-access | home | settings`), plus its own `--layout <name>`,
 //! `--home <dir>`, `--downloads <dir>`, `--drives <file>`, `--dialogs <window|inline>`,
@@ -7,9 +7,9 @@
 //!
 //! Every setting is a flag; the environment variables of older builds are read only when their
 //! flag is absent ([`Args::with_env_fallbacks`]): `--home` / `$AZDRIVE_HOME`, `--downloads` /
-//! `$AZDRIVE_DOWNLOADS`, `--drives` / `$AZUL_DRIVES` (azul-storage's, shared with AzMail),
+//! `$AZDRIVE_DOWNLOADS`, `--drives` / `$AZUL_DRIVES` (azlin-storage's, shared with AzMail),
 //! `--dialogs` / `$AZDRIVE_DIALOGS`, `--cache-dir` / `$AZDRIVE_CACHE`, `--data-dir` /
-//! `$AZLIN_DATA` (azul-appkit's).
+//! `$AZLIN_DATA` (azlin-appkit's).
 
 use std::path::{Path, PathBuf};
 
@@ -99,7 +99,7 @@ const SCREENS: [(&str, Screen); 4] = [
     ("settings", Screen::Settings),
 ];
 
-/// What azul-appkit is told about AzDrive.
+/// What azlin-appkit is told about AzDrive.
 pub const SPEC: AppSpec = AppSpec {
     name: "AzDrive",
     binary: "AzDrive",
@@ -175,7 +175,7 @@ pub struct Args {
     /// over `--screen`.
     pub open: Option<String>,
     /// `--token-url`: the Azlin token server (over the environment and the shared config;
-    /// azul-appkit's `resolve_endpoints` weighs them).
+    /// azlin-appkit's `resolve_endpoints` weighs them).
     pub token_url: Option<String>,
     /// `--profile`: the Azlin profile whose addresses are the defaults.
     pub profile: Option<String>,
@@ -184,7 +184,7 @@ pub struct Args {
     /// `--pick`: AzDrive answers another app's file request (read from stdin) as its picker,
     /// then ends (`picker`).
     pub pick: bool,
-    /// The switches every Azlin app understands (azul-appkit): `--theme`, `--mode`
+    /// The switches every Azlin app understands (azlin-appkit): `--theme`, `--mode`
     /// (`system` too), `--size`, `--shot`, `--sample`, `--data-dir`.
     pub kit: AppArgs,
 }
@@ -208,7 +208,7 @@ fn path_value(name: &str, what: &str, value: &str) -> Result<PathBuf, String> {
 
 impl Args {
     /// Parses `argv` without the program name: AzDrive's own switches here, the rest by
-    /// azul-appkit. `Err` carries the usage (`-h`) or what was wrong. The environment is not
+    /// azlin-appkit. `Err` carries the usage (`-h`) or what was wrong. The environment is not
     /// read here ([`Args::with_env_fallbacks`]).
     pub fn parse<I, S>(argv: I) -> Result<Args, String>
     where

@@ -1,5 +1,5 @@
 [package]
-name = "azul-workspace-core"
+name = "azlin-workspace-core"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -18,13 +18,13 @@ publish = false
 
 [dependencies]
 # The transport the app sends its HTTPS calls through (the trait only: no libazul).
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../storage" }
 # The company directory the other apps read: the workspace's people and groups implement it.
-azul-directory = { path = "../azul-directory" }
+azlin-directory = { path = "../directory" }
 # The metrics: the series, the store and its ring file, the query, the parsers of a Linux machine (shared with `azdrive monitor`).
-azlin-metrics = { path = "../azlin-metrics" }
+azlin-metrics = { path = "../metrics" }
 # The secret stores (a local file, libsql, Vault) and their keys: the library AzCI uses too. The window reaches it through `secret_stores_library` only.
-azlin-secrets = { path = "../../libs/azlin-secrets" }
+azlin-secrets = { path = "../azlin-secrets" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -32,7 +32,7 @@ getrandom = "0.2"
 # The owner's crate: the DNS queries go through it.
 microdns = "0.2.1"
 # The one crypto crate: hashes by role (the pinned program hashes, the fingerprints) and the Ed25519 pair of an SSH key; core names roles and never a primitive crate.
-azul-crypto = { path = "../azul-crypto", features = ["serde"] }
+azlin-crypto = { path = "../crypto", features = ["serde"] }
 # A secret (a pasted key, a password) is zeroed when it is dropped.
 zeroize = "1"
 
@@ -48,9 +48,9 @@ russh = ["dep:russh", "dep:tokio"]
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
-azul-storage = { path = "../azul-storage", features = ["testing"] }
+azlin-storage = { path = "../storage", features = ["testing"] }
 # The localization check (every key the source names is in both resources).
-azul-appkit = { path = "../azul-appkit" }
+azlin-appkit = { path = "../appkit" }
 
 [lib]
 name = "azworkspace_core"

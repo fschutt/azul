@@ -13,7 +13,7 @@
 //! ```
 //!
 //! No back button (`hidden`): as in Outlook 2010, File is a tab - Home, Send / Receive, Folder,
-//! View, File again or Escape lead back to the mail. The pages are made of azul-appkit's
+//! View, File again or Escape lead back to the mail. The pages are made of azlin-appkit's
 //! backstage pieces (`azul_appkit::backstage`):
 //!
 //! - **Info**: every account as a card (a click shows it), Add Account (the wizard), Account

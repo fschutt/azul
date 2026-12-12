@@ -1,7 +1,7 @@
 //! Test helpers shared by the modules' tests.
 
 /// A folder of its own under the system's temporary folder, removed when dropped (the one
-/// copy, azul-storage's).
+/// copy, azlin-storage's).
 pub use azul_storage::testing::TempDir;
 
 /// AzMail's use of a [`TempDir`].

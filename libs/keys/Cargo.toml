@@ -12,10 +12,10 @@ description = "Azlin keys: typed ids, secrets, entropy and clock seams, key deri
 publish = false
 
 [dependencies]
-azlin-cbor = { path = "../azlin-cbor" }
-# Every primitive (the AEAD, the hashes, the curves, ML-KEM, Argon2id) is a role of azul-crypto: this crate names no
+azlin-cbor = { path = "../cbor" }
+# Every primitive (the AEAD, the hashes, the curves, ML-KEM, Argon2id) is a role of azlin-crypto: this crate names no
 # primitive crate in its code (crypto audit 2026-12-09, rule R2).
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-crypto = { path = "../crypto", default-features = false }
 subtle = "2"
 zeroize = { version = "1.8", features = ["alloc"] }
 getrandom = { version = "0.2", optional = true }
@@ -23,14 +23,14 @@ getrandom = { version = "0.2", optional = true }
 [dev-dependencies]
 # One test oracle is left: sign.rs checks the small-order and no-point cases against ed25519-dalek as the independent
 # control (its permissive `verify` accepts the forged signatures, which shows the vectors are real attacks). Nothing of
-# this crate's code uses it. The other primitives are checked by the known-answer tests of azul-crypto.
+# this crate's code uses it. The other primitives are checked by the known-answer tests of azlin-crypto.
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
 
 [features]
 default = ["os-rng"]
 os-rng = ["dep:getrandom"]
 # Envelope algorithm 2 (X25519 + ML-KEM-768, a suite-2 envelope that is still read and written for a named peer).
-# NOT a default feature (ARCH29 9.13 decision 3). ML-KEM-768 itself is the compatibility helper of azul-crypto, so the
+# NOT a default feature (ARCH29 9.13 decision 3). ML-KEM-768 itself is the compatibility helper of azlin-crypto, so the
 # feature adds no dependency. New writes use the strong suite of `strong`, with or without it.
 pq = []
 # The hardware binding of S15e (an empty module until that lane lands). P-256 was never used here and is gone.

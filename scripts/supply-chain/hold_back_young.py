@@ -18,7 +18,7 @@ the owner approved in scripts/supply-chain/cooldown-approved.toml (those are nev
     python3 scripts/supply-chain/hold_back_young.py            # against origin/master
     python3 scripts/supply-chain/hold_back_young.py --dry-run  # only list the young versions
 
-A crate with a lock of its own is held back the same way: `--manifest-path examples/azul-localai-candle/Cargo.toml`
+A crate with a lock of its own is held back the same way: `--manifest-path libs/localai-candle/Cargo.toml`
 (after `cargo update --manifest-path ...`, or `cargo generate-lockfile` for a lock that is new).
 
 A version that is young and has no older release in its line (a yank replacement, for example) is

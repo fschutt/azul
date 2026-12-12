@@ -4,7 +4,7 @@
 //! optional JSON body) and reads an [`ApiReply`] (status, headers, body). It does not know
 //! which door answered:
 //!
-//! - [`HttpTransport`]: the stored token over HTTPS, through azul-storage's `Transport` (azul's
+//! - [`HttpTransport`]: the stored token over HTTPS, through azlin-storage's `Transport` (azul's
 //!   HTTP client in the apps, a scripted stand-in in the tests).
 //! - [`crate::cli::CliTransport`]: the user's own `gh api` / `glab api`. The CLI keeps the
 //!   credential.
@@ -63,7 +63,7 @@ impl ApiMethod {
 /// How big the answer may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplySize {
-    /// One document (a few KiB): azul-storage's `json` limits (1 MiB).
+    /// One document (a few KiB): azlin-storage's `json` limits (1 MiB).
     Document,
     /// A page of a list, a GraphQL answer, a diff: its `listing` limits (16 MiB).
     Listing,

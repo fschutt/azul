@@ -1,4 +1,4 @@
-//! Where the submission port's mail goes: AzMail's own sending path (azul-mail-core's
+//! Where the submission port's mail goes: AzMail's own sending path (azlin-mail-core's
 //! `send::send_prepared`) - the outbox, a DKIM signature per attempt, direct delivery to the
 //! recipients' mail servers or the account's relay, the per-domain policy list - and the copy
 //! that went out into the drive's Sent mailbox.

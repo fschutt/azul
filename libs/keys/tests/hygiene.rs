@@ -66,7 +66,7 @@ fn c10_crate_hygiene() {
         .collect();
     let expected: BTreeSet<String> = [
         "azlin-cbor",
-        "azul-crypto",
+        "azlin-crypto",
         "subtle",
         "zeroize",
         "getrandom",

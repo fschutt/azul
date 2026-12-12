@@ -108,7 +108,7 @@ impl RestoreSource {
     /// No source, on purpose: `why` (a sentence for a reader of the code) says what has none -
     /// a drive that is not the token server's, a provider that only reads a path, a test. In the
     /// shipped code of the apps a call carries `// gate:restore-none allow: <why> [<id>]`
-    /// (`azul-srcgate`'s `index_profile_gate`).
+    /// (`azlin-srcgate`'s `index_profile_gate`).
     #[must_use]
     pub fn none(why: &'static str) -> Self {
         RestoreSource {

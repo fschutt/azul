@@ -18,7 +18,7 @@
 //! - Events ([`events`]) are AzCalendar's JSON files (`events/<id>.json` and the calendars,
 //!   `calendars/<id>.json`, of AzCalendar's data folder: `calendar/` of the drive, or the folder
 //!   `serve --calendar-folder` names), read and written with AzCalendar's own code
-//!   (azul-calendar-core): an event is served as the iCalendar AzCalendar's export writes and a
+//!   (azlin-calendar-core): an event is served as the iCalendar AzCalendar's export writes and a
 //!   program's iCalendar is read with AzCalendar's import, so a PUT's answer carries no ETag (the
 //!   program fetches what the file became).
 //! - A program names what it makes (`<UUID>.ics`); a name that cannot be the file's own (an
@@ -77,7 +77,7 @@ pub const PRINCIPAL: &str = "/principal/";
 pub const CALENDAR_HOME: &str = "/calendars/";
 /// The address-book home.
 pub const BOOK_HOME: &str = "/addressbooks/";
-/// AzCalendar's data folder in the drive (the grant azul-calendar-core's tests read it through).
+/// AzCalendar's data folder in the drive (the grant azlin-calendar-core's tests read it through).
 pub const CALENDAR_FOLDER: &str = "calendar/";
 /// The one address book's URL segment.
 pub const BOOK: &str = "contacts";

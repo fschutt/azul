@@ -277,7 +277,7 @@ pub struct VideoCut {
     levels_asked: HashSet<u64>,
     playback: Option<Playback>,
     export: ExportState,
-    /// azul-appkit's kit: settings (theme and mode remembered), the
+    /// azlin-appkit's kit: settings (theme and mode remembered), the
     /// settings page, the shortcuts table.
     kit: RefAny,
     about_open: bool,
@@ -1428,7 +1428,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let settings = kit::settings_open(&app.kit);
 
     let main = if settings {
-        // azul-appkit's settings page: Playback, Export, then Appearance
+        // azlin-appkit's settings page: Playback, Export, then Appearance
         // (remembered), Data, Shortcuts, About.
         Dom::create_div()
             .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")

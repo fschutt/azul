@@ -27,7 +27,7 @@ Usage (from the azul repository, after building AzMail with `--features test-hoo
 password and certificate are read by a test build only - and libazul with the debug server and
 the test hooks, `--features build-dll,test-hooks`):
 
-    python3 examples/azul-mail/scripts/sync_e2e.py [--bin target/release/AzMail]
+    python3 apps/mail/scripts/sync_e2e.py [--bin target/release/AzMail]
         [--debug-port 8769] [--timeout 90] [--tls] [--keep-logs]
 
 Also read from the environment: AZMAIL_BIN. Logs and data go to a temporary folder that is

@@ -21,7 +21,7 @@
 //! ```
 //!
 //! The app runs the effects: [`Effect::CreateCheckout`] (`POST /v1/checkout` with the claim key,
-//! azcloud-kit's, and - for a method that asks the app for them - the payer's details, which no
+//! azlin-cloud-kit's, and - for a method that asks the app for them - the payer's details, which no
 //! state keeps), [`Effect::ShowSurface`] (the popover with the web view's `src`),
 //! [`Effect::AllowNavigation`] / [`Effect::CancelNavigation`] (`prevent_default` in the web
 //! view's `WebViewNavigationRequested` callback - exactly one of the two for every

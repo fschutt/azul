@@ -1,6 +1,6 @@
 //! The Cloudflare API, with a token the user pasted: check the token, find the zone of a domain,
 //! read its records and write ours in one batch. Written from the public API documentation
-//! (`developers.cloudflare.com/api`); the test server in `azul-workspace-testbeds` follows the same
+//! (`developers.cloudflare.com/api`); the test server in `azlin-workspace-testbeds` follows the same
 //! text, and its README lists where it may differ from the real service.
 //!
 //! What it does and does not do:

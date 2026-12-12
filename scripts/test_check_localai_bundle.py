@@ -124,17 +124,17 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("azl_kev_ask", problems[0])
 
     def test_the_exports_of_the_ffi_file_are_the_ones_this_check_requires(self):
-        ffi = (ROOT / "examples" / "azul-localai-candle" / "src" / "ffi.rs").read_text(encoding="utf-8")
+        ffi = (ROOT / "libs" / "localai-candle" / "src" / "ffi.rs").read_text(encoding="utf-8")
         exported = set(re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (azl_\w+)', ffi))
         self.assertEqual(exported, set(NAMES))
-        loader = (ROOT / "examples" / "azul-localai" / "src" / "loader.rs").read_text(encoding="utf-8")
+        loader = (ROOT / "libs" / "localai" / "src" / "loader.rs").read_text(encoding="utf-8")
         looked_up = set(re.findall(r'symbol!\(lib, "(azl_\w+)"', loader))
         self.assertEqual(looked_up, set(NAMES))
 
 
 class NamesTest(unittest.TestCase):
     def test_the_file_names_are_the_ones_the_apps_look_for(self):
-        source = (ROOT / "examples" / "azul-localai" / "src" / "local.rs").read_text(encoding="utf-8")
+        source = (ROOT / "libs" / "localai" / "src" / "local.rs").read_text(encoding="utf-8")
         for name in {clb.SO, clb.DYLIB, clb.DLL}:
             self.assertIn(f'"{name}"', source)
         self.assertEqual({clb.SHIPPED_NAME[c] for c in ("linux", "android-arm64", "android-x86_64")}, {clb.SO})
@@ -362,7 +362,7 @@ class BuildScriptTest(unittest.TestCase):
 
     def test_the_runtime_script_builds_the_crate_for_the_target_of_the_column_and_runs_the_check_on_it(self):
         text = (ROOT / "scripts" / "ci" / "localai_runtime.sh").read_text(encoding="utf-8")
-        self.assertIn("cd examples/azul-localai-candle && cargo build --release --lib --locked --target", text)
+        self.assertIn("cd libs/localai-candle && cargo build --release --lib --locked --target", text)
         self.assertIn('python3 "$check" runtime "$out/$staged" --column "$column"', text)
         self.assertTrue(os.access(ROOT / "scripts" / "ci" / "localai_runtime.sh", os.X_OK))
 
@@ -379,7 +379,7 @@ class RuntimeLockTest(unittest.TestCase):
     """The library that ships is built from a lock in git (`cargo build --locked`), never from what crates.io offers that day.
     The script runs here in a copy of the tree with stand-ins for rustup and cargo: no lock, an untracked lock and a tracked lock."""
 
-    LOCK = pathlib.Path("examples") / "azul-localai-candle" / "Cargo.lock"
+    LOCK = pathlib.Path("libs") / "localai-candle" / "Cargo.lock"
     TARGET = "x86_64-unknown-linux-gnu"
 
     def tree(self, d, lock, tracked=None):
@@ -429,7 +429,7 @@ class RuntimeLockTest(unittest.TestCase):
             self.run_script(repo, env)  # it fails after cargo: the stand-in builds no library
             calls = [line for line in log.read_text(encoding="utf-8").splitlines() if " build " in line]
             self.assertEqual(len(calls), 1, calls)
-            self.assertTrue(calls[0].startswith(f"{repo.resolve()}/examples/azul-localai-candle: "), calls[0])
+            self.assertTrue(calls[0].startswith(f"{repo.resolve()}/libs/localai-candle: "), calls[0])
             self.assertIn(f"build --release --lib --locked --target {self.TARGET}", calls[0])
 
     def test_every_cargo_build_of_the_script_is_locked_and_comes_after_the_check_of_the_lock(self):
@@ -453,7 +453,7 @@ class RuntimeLockTest(unittest.TestCase):
         # no job of a workflow builds the crate by itself: it would skip the lock check and `--locked`
         for path in (ROOT / ".github" / "workflows").glob("*.yml"):
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if "azul-localai-candle" in line and re.search(r"\bcargo (build|rustc|install)\b", line):
+                if "localai-candle" in line and re.search(r"\bcargo (build|rustc|install)\b", line):
                     self.assertIn("--locked", line, f"{path.name}:{n}")
 
 

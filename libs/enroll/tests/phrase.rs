@@ -3,7 +3,7 @@
 //! inviter's device confirms the joiner's phrase before the `member_join` takes effect).
 //!
 //! The expected phrase of the known-answer test is derived in the test by an INDEPENDENT
-//! implementation of the documented layout (`Blake3Derive` of azul-crypto directly, bit by bit), not by the
+//! implementation of the documented layout (`Blake3Derive` of azlin-crypto directly, bit by bit), not by the
 //! function under test.
 
 mod common;

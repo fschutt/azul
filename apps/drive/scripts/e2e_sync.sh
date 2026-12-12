@@ -1,14 +1,14 @@
 #!/bin/sh
-# AzDrive's sync scenarios (examples/azul-drive/e2e/sync/*.json, commands in e2e/COMMANDS.md),
+# AzDrive's sync scenarios (apps/drive/e2e/sync/*.json, commands in e2e/COMMANDS.md),
 # run by azul's E2E runner inside a headless AzDrive: one process per scenario file.
 #
-#   examples/azul-drive/scripts/e2e_sync.sh [file-or-folder] [AzDrive binary]
+#   apps/drive/scripts/e2e_sync.sh [file-or-folder] [AzDrive binary]
 #
 # A folder runs every scenario in it and in its subfolders (e2e/sync/catalogue/); a test marked
 # "pending" or "not_applicable" runs no step and is reported as such, never as a failure.
 # Defaults: every scenario in e2e/sync, target/e2e-unwind/AzDrive (the e2e-unwind profile:
 # release with unwinding panics, which the scenarios' crash points need; `cargo build --profile
-# e2e-unwind -p AzDrive --features fake-providers,test-hooks`). libazul must be built with the debug
+# e2e-unwind -p azlin-drive --features fake-providers,test-hooks`). libazul must be built with the debug
 # server (the `debug-server` feature, as for every AZ_E2E run) AND the test hooks:
 # `cargo build --release -p azul-dll --features build-dll,test-hooks`. Without the hooks a libazul
 # ignores AZ_KEYRING_FILE and AZ_BACKEND=headless for its keyring (decision of 2026-11-04: a

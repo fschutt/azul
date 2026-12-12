@@ -47,7 +47,7 @@ impl fmt::Display for AttestationFault {
 /// What can go wrong. Nothing in this crate panics: every input is checked and capped.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EscrowError {
-    /// A failure of `azul-crypto`: an unknown suite, a bad key, a tag that does not verify, a cap.
+    /// A failure of `azlin-crypto`: an unknown suite, a bad key, a tag that does not verify, a cap.
     /// Boxed, so the error stays small.
     #[error("escrow-crypto {0}")]
     Crypto(Box<CryptoError>),
@@ -125,7 +125,7 @@ impl From<RngError> for EscrowError {
 }
 
 impl EscrowError {
-    /// The error of `azul-crypto` inside, if this is one.
+    /// The error of `azlin-crypto` inside, if this is one.
     #[must_use]
     pub fn crypto(&self) -> Option<&CryptoError> {
         match self {

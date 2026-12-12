@@ -1,9 +1,9 @@
-# azul-crypto
+# azlin-crypto
 
 The one crypto crate of the Azul and Azlin code base.
 
 A caller names a role and passes a policy. It never names a primitive and never imports a
-primitive crate. The source gate `examples/azul-srcgate/tests/crypto_gate.rs` fails the build if
+primitive crate. The source gate `libs/srcgate/tests/crypto_gate.rs` fails the build if
 it does. Its allow-list (`tests/crypto_gate/allow.rs`) holds the old sites, each with the ledger
 row of the crypto audit (2026-12-09) that moves it here.
 
@@ -63,7 +63,7 @@ come from `kem::kem_public_len` and `kem::kem_secret_len`, never from a number a
 `compat` holds the one reader of the Azlin member wrap, file version 1 (X25519 and XChaCha20-Poly1305).
 The format is fixed by files that exist. It is read, and it is never written again by a program.
 
-`compat` holds the readers of two more X25519 formats of azul-storage, by name. The AZD1 drop is
+`compat` holds the readers of two more X25519 formats of azlin-storage, by name. The AZD1 drop is
 what a customer's Email Worker seals (`open_azlin_drop_v1`, `azlin_drop_v1_key_id`). The Worker is
 the one writer until WebCrypto has a post-quantum KEM. The AZC1 contact box is a share of a
 recovery code sealed to a contact (`open_azlin_contact_box_v1`). Each has a sealer
@@ -101,7 +101,7 @@ it. The bytes are those of `password_hash`.
 
 `shamir::split` and `shamir::combine` share a secret of up to 4,096 bytes over GF(256), 2 to 255
 shares. A share is the index byte and the `y` bytes. The coefficients are one draw from the `Rng`.
-The bytes are those of `azul-storage` and `azlin-keys`, and the tests pin the same vectors. The two
+The bytes are those of `azlin-storage` and `azlin-keys`, and the tests pin the same vectors. The two
 older copies move onto this module later. `combine` does not know the threshold: the caller checks
 the result against something it knows.
 
@@ -112,7 +112,7 @@ the specification of the mail-to-drive lane. A second implementation of that spe
 A signature set carries one record per component of the suite. Every component must verify.
 The signed bytes name the suite, the domain, and the algorithm, version and key id of every
 component, so a component cannot be stripped and replayed under a weaker suite. The bytes are
-the ones `azul-forge` wrote first.
+the ones `azlin-forge` wrote first.
 
 ## Backends
 
@@ -129,7 +129,7 @@ the ones `azul-forge` wrote first.
 | password hash | `argon2` (RustCrypto) | 0.5.3 | widely used |
 | zeroize, compare | `zeroize`, `subtle` | | widely used |
 
-The classical crates stay on the generation that `azlin-keys` and `azul-storage` already build.
+The classical crates stay on the generation that `azlin-keys` and `azlin-storage` already build.
 The post-quantum crates and P-384 use the new generation. None of the post-quantum crates is
 audited. The crate buys assurance with known-answer tests (below), not with an audit. cargo-vet
 shows every one of them as an exemption.
@@ -151,7 +151,7 @@ The glue puts imports and exports into a module, and a Cloudflare Worker cannot 
 module that has imports it does not supply. A module that is given its random bytes by its caller
 leaves the feature off and builds with `RUSTFLAGS='--cfg getrandom_backend="unsupported"'`, which
 is what the getrandom under `crypto-common` needs without the glue. `azlin-drop-wasm` is such a
-module (`examples/azlin-mail-worker/build-wasm.sh`).
+module (`apps/mail-worker/build-wasm.sh`).
 
 ## Known-answer vectors
 
@@ -199,7 +199,7 @@ fixed answer. Those are tested by verification, by size and by round trip.
 SLH-DSA signing is slow without optimisation. Run the tests with `--release`:
 
 ```
-cargo test --release -p azul-crypto
+cargo test --release -p azlin-crypto
 ```
 
 Tests live in `src/*_test.rs`, next to the file they test.

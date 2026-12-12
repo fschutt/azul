@@ -1,7 +1,7 @@
 //! The bridge's state folder and its settings file.
 //!
 //! `<state>` is `--state-dir`, else `$AZUL_BRIDGE_HOME`, else `<OS config folder>/azul-bridge`.
-//! It is the bridge's own device state (azcloud-kit's [`StateDir`]: `drives.json`, `azlin.json`,
+//! It is the bridge's own device state (azlin-cloud-kit's [`StateDir`]: `drives.json`, `azlin.json`,
 //! `secrets.json` 0600) plus:
 //!
 //! - `bridge.json`: the account's address (the user name the mail programs sign in with), the
@@ -11,7 +11,7 @@
 //! - `dav-swaps/<drive>/`: the record of each replacing WebDAV COPY or MOVE while it runs, for the next
 //!   start to finish or undo when the process was killed inside it ([`crate::dav::SwapRecords`]); empty
 //!   when nothing was cut.
-//! - `index-cache/`: this computer's copy of an encrypted drive's index (azul-mail-core's
+//! - `index-cache/`: this computer's copy of an encrypted drive's index (azlin-mail-core's
 //!   `mail_drive`, as AzMail keeps its own).
 //! - `pim-names.json`: the names calendar and contacts programs gave events and cards whose files
 //!   are named otherwise ([`crate::pim::Names`]).
@@ -24,7 +24,7 @@ use azcloud_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The settings file's name (the apps read it: azcloud-kit's `bridge`, the same names).
+/// The settings file's name (the apps read it: azlin-cloud-kit's `bridge`, the same names).
 pub const CONFIG_FILE: &str = azcloud_kit::bridge::CONFIG_FILE;
 /// Its `format`.
 pub const CONFIG_FORMAT: &str = azcloud_kit::bridge::CONFIG_FORMAT;

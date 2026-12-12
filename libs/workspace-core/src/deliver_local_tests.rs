@@ -338,7 +338,7 @@ fn on_a_real_shell_the_staged_file_is_installed_and_a_wrong_hash_ends_with_the_c
 }
 
 /// The list the programs publish, as it is checked in.
-const CHECKED_IN_LIST: &str = include_str!("../../azlin-deliver/server-binaries.json");
+const CHECKED_IN_LIST: &str = include_str!("../../deliver/server-binaries.json");
 
 #[test]
 fn every_entry_of_the_checked_in_list_passes_the_check_of_the_app_and_installs_for_both_cpus() {

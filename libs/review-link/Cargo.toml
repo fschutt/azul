@@ -1,10 +1,10 @@
 [package]
-name = "azul-review-link"
+name = "azlin-review-link"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = """
-    azul-review-link: what the AzReview phone companion and AzReview say to each other. The wire
+    azlin-review-link: what the AzReview phone companion and AzReview say to each other. The wire
     frames (a versioned, capped, total-decoding binary encoding), the pairing, the link seam (a mock
     for every test; azul's iroh endpoint for the real run, behind the feature `azul`), the host a
     Mac runs and the client a phone runs. No azul types in the default build: the phone app and
@@ -19,7 +19,7 @@ path = "src/lib.rs"
 [dependencies]
 # The pairing's roles: HMAC-SHA256 for the proof of the one-time secret, SHA-256 for the six-digit code and
 # the offer's check, the constant-time comparison, and the operating system's random bytes.
-azul-crypto = { path = "../azul-crypto" }
+azlin-crypto = { path = "../crypto" }
 # The iroh transport (iroh_link.rs): only with the feature `azul`, which the phone app and AzReview turn
 # on; they choose link-dynamic or link-static for azul-dll themselves.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, optional = true }
@@ -29,6 +29,6 @@ default = []
 # The Link over azul's IrohEndpoint (the local network, relay off). The consumer enables link-dynamic or
 # link-static on azul-dll; the default build of this crate stays free of azul.
 azul = ["dep:azul"]
-# `azul` plus the dynamic link to libazul (AZ_LINK_PATH): what `cargo test -p azul-review-link --features link-dynamic` needs to run the
+# `azul` plus the dynamic link to libazul (AZ_LINK_PATH): what `cargo test -p azlin-review-link --features link-dynamic` needs to run the
 # transport tests over the real iroh engine (the phone app and AzReview choose their own link mode).
 link-dynamic = ["azul", "azul/link-dynamic"]

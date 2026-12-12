@@ -8,9 +8,9 @@
 //! - **IMAP4rev1 and IMAP4rev2** (RFC 3501, RFC 9051, with IDLE, UIDPLUS, MOVE, SPECIAL-USE,
 //!   NAMESPACE, ID, UNSELECT, LITERAL+, SASL-IR, CONDSTORE / QRESYNC, ESEARCH, SEARCHRES,
 //!   LIST-STATUS, STATUS=SIZE, BINARY) for Apple Mail, Outlook and Thunderbird: the drive's
-//!   mailbox as AzMail keeps it (`examples/azul-mail/AZLIN_MAIL.md`).
+//!   mailbox as AzMail keeps it (`apps/mail/AZLIN_MAIL.md`).
 //! - **SMTP submission** (RFC 6409): a mail program's message goes out through AzMail's own
-//!   sending path (azul-mail-core's `send::send_prepared`: the outbox, a DKIM signature per
+//!   sending path (azlin-mail-core's `send::send_prepared`: the outbox, a DKIM signature per
 //!   attempt, direct delivery or the relay) and the copy that went out is filed in Sent.
 //! - **WebDAV** class 1 and the minimal class 2 Finder and Windows Explorer need (LOCK /
 //!   UNLOCK) over the drive's files.
@@ -19,7 +19,7 @@
 //!
 //! Where mail and files live is behind two small seams, so the servers do not change when the
 //! storage does: [`store::MailStore`] (today [`store::DriveMailStore`], the plain `.eml` layout;
-//! an encrypted store later) and azul-storage's `Drive` for WebDAV (today the bucket; the
+//! an encrypted store later) and azlin-storage's `Drive` for WebDAV (today the bucket; the
 //! encrypted drive later).
 //!
 //! Security: every listener is bound to 127.0.0.1 and a peer that is not this computer is
@@ -37,13 +37,13 @@
 //! changes while the map lives; UIDVALIDITY is the time the map was made, so a lost map shows
 //! the mail programs a new UIDVALIDITY (they fetch the mailbox again) instead of wrong UIDs.
 //!
-//! The drive ([`account`]): the bridge is a device of its own (azcloud-kit's account in its
+//! The drive ([`account`]): the bridge is a device of its own (azlin-cloud-kit's account in its
 //! state folder, signed up or joined with a code), with its own token family, credentials
 //! renewed before they run out; requests go out through ureq with rustls ([`transport`]).
-//! The password lives in a keyring ([`secrets`]: azul-storage's `KeyringStore` - the OS
+//! The password lives in a keyring ([`secrets`]: azlin-storage's `KeyringStore` - the OS
 //! keyring through azul when the bridge is built with `os-keyring`, else the state folder's
 //! 0600 secrets file). Sending ([`sender`]) is AzMail's own
-//! path, through azul-mail-core. Running it: [`cli`].
+//! path, through azlin-mail-core. Running it: [`cli`].
 //!
 //! Modules: [`imap`], [`smtp`], [`dav`] (+ [`http`]), [`pim`] are the servers; [`store`], [`uids`],
 //! [`mime`], [`sent`] serve mail; [`net`], [`auth`], [`limits`] keep the doors; [`config`],

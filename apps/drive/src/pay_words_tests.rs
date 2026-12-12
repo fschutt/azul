@@ -1,5 +1,5 @@
 //! Buy storage's payment words in the window's language: a tier's size and price, an offer's
-//! price, a method's name, the popover's chip, the checkout machine's notices - azul-pay's
+//! price, a method's name, the popover's chip, the checkout machine's notices - azlin-pay's
 //! English words in English, German ones in German.
 
 use azcloud_kit::{
@@ -331,7 +331,7 @@ fn x_delta_azdrive_money_9_every_currency_is_written_with_its_own_decimals() {
             "{code}"
         );
     }
-    // The slip's amount in words reads the same table (azul-pay's `minor_digits` is the contract's).
+    // The slip's amount in words reads the same table (azlin-pay's `minor_digits` is the contract's).
     for code in none {
         assert_eq!(azul_pay::money::minor_digits(code), 0, "{code}");
     }

@@ -1,4 +1,4 @@
-//! Shamir over GF(256): the field's known answers (FIPS-197), the known splits of `azul-storage`
+//! Shamir over GF(256): the field's known answers (FIPS-197), the known splits of `azlin-storage`
 //! and `azlin-keys` byte for byte (all three copies give the same shares), the properties, the wire
 //! form and the limits.
 
@@ -7,7 +7,7 @@ use crate::error::RngError;
 use crate::rng::testing::SeqRng;
 use crate::vectors::{decode_hex, encode_hex};
 
-/// The coefficients of the known splits of `azul-storage`: bytes from `start`, each the last times
+/// The coefficients of the known splits of `azlin-storage`: bytes from `start`, each the last times
 /// 5 plus 1 (mod 256).
 struct Counter(u8);
 
@@ -102,7 +102,7 @@ fn a_one_byte_split_is_the_line_through_the_secret() {
 
 #[test]
 fn the_known_splits_of_azul_storage_come_out_byte_for_byte() {
-    // azul-storage `tests/shamir.rs`: "Azlin", 2 of 3, coefficients counter(7).
+    // azlin-storage `tests/shamir.rs`: "Azlin", 2 of 3, coefficients counter(7).
     let shares = split(b"Azlin", 2, 3, &mut Counter(7)).unwrap();
     assert_eq!(ys(&shares), ["465ed9e3dd", "4f321d6613", "4816a8eca0"]);
     for pair in [[0, 1], [0, 2], [1, 2]] {
@@ -110,7 +110,7 @@ fn the_known_splits_of_azul_storage_come_out_byte_for_byte() {
         assert_eq!(combine(&picked).unwrap().as_slice(), b"Azlin", "shares {pair:?}");
     }
     // The bytes 0 to 15, 3 of 5, coefficients counter(200): the shares at x = 1 and x = 5 are the
-    // answers azul-storage pins, and the others are the ones azlin-keys pins.
+    // answers azlin-storage pins, and the others are the ones azlin-keys pins.
     let secret: Vec<u8> = (0..16).collect();
     let shares = split(&secret, 3, 5, &mut Counter(200)).unwrap();
     assert_eq!(

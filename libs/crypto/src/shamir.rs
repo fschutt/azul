@@ -11,7 +11,7 @@
 //! by a secret and no branch depends on one.
 //!
 //! The coefficients are ONE draw from the [`Rng`]: `threshold - 1` bytes for each byte of the
-//! secret in turn, the lowest power first. This is the layout of `azul-storage` `crypto/shamir.rs`
+//! secret in turn, the lowest power first. This is the layout of `azlin-storage` `crypto/shamir.rs`
 //! and of `azlin-keys` `recovery/shamir.rs`, so one known answer holds for all three. The two older
 //! copies move onto this module later (ledger row of the crypto audit).
 //!

@@ -4,7 +4,7 @@
 //! C1: the known answers in `tests/vectors/azp2_pack.json`. Every positive vector is a pack of fixed
 //! chunks, a fixed `K_seal` and a fixed nonce, made for each of the three classes under each of the
 //! three paddings (and a few more). Its bytes come from the INDEPENDENT reference of `pack_common`
-//! (the roles of azul-crypto and hand-written CBOR, not the crate's pack code), and the builder is held
+//! (the roles of azlin-crypto and hand-written CBOR, not the crate's pack code), and the builder is held
 //! to them byte for byte; the file is written only under `UPDATE_VECTORS=1`, never when `CI` is set. The
 //! negative vectors give bytes and the typed refusal they get.
 //!

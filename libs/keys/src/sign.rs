@@ -3,7 +3,7 @@
 //! string", section 5.5 "Envelopes carry the signer", section 5.9; build unit S15, lane
 //! W1-S15a).
 //!
-//! The curve is the compatibility helper of azul-crypto (`compat::Ed25519Pair`). This crate names
+//! The curve is the compatibility helper of azlin-crypto (`compat::Ed25519Pair`). This crate names
 //! no signature crate. The strong signatures of the post-quantum suite are in `strong`.
 //!
 //! THE ONE SIGNING RULE (ARCH29 9.13 decision 2, COMMON-W1R R4): the preimage of every signature

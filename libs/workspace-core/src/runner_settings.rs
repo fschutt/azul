@@ -6,14 +6,14 @@
 //! runner by itself: a secret goes for one job, and only to a runner whose document lists the
 //! secret's NAME. The document holds names, never values.
 //!
-//! The signature is made and checked by `azul-crypto`, by role: this module names a domain and
+//! The signature is made and checked by `azlin-crypto`, by role: this module names a domain and
 //! a message, and takes the policy and the keys from its caller. The suite is the one of the
 //! keys; the policy decides which suites are written and accepted. An unknown suite is a refusal
 //! with its number, never skipped.
 //!
 //! The file is a [`SignedSettings`]: a plain header (kind `File`, no secret in it), the document
 //! as base64 (so that the signed bytes are exactly the bytes in the file), and the signature
-//! sets, each in the binary form of `azul-crypto`. A stronger set later goes beside the first.
+//! sets, each in the binary form of `azlin-crypto`. A stronger set later goes beside the first.
 
 use azul_crypto::{
     policy::Policy,

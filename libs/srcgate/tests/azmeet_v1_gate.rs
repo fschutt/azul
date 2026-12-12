@@ -1,6 +1,6 @@
 //! Gate: no program makes an AzMeet identity or a sealed room key of version 1 (CRYPTO-43).
 //!
-//! AzMeet version 2 (`azul-room-core`, `strong.rs`) seals every room key to the member's suite 3 KEM
+//! AzMeet version 2 (`azlin-room-core`, `strong.rs`) seals every room key to the member's suite 3 KEM
 //! key (`azul_crypto::seal::seal_to`) and signs every record with a signature set of Ed25519 and
 //! ML-DSA-87. Version 1 (X25519 and ChaCha20-Poly1305 made from the primitives, Ed25519 only) is READ
 //! for as long as a room holds such a record or a copy sealed that way. It is never written again.
@@ -23,29 +23,29 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
-/// The programs that use `azul-room-core`: the crate, AzMeet, AzChat (the app and its core) and
+/// The programs that use `azlin-room-core`: the crate, AzMeet, AzChat (the app and its core) and
 /// AzCalendar (which includes `invite.rs` by path). Other crates have their own `seal_key` and are
-/// not read. A program that starts to use `azul-room-core` is added here: the second test fails
+/// not read. A program that starts to use `azlin-room-core` is added here: the second test fails
 /// until it is.
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-room-core",
+        dir: "libs/room-core",
         min_files: 10,
     },
     Root {
-        dir: "examples/azul-meet",
+        dir: "apps/meet",
         min_files: 40,
     },
     Root {
-        dir: "examples/azul-calendar",
+        dir: "apps/calendar",
         min_files: 20,
     },
     Root {
-        dir: "examples/azul-chat",
+        dir: "apps/chat",
         min_files: 25,
     },
     Root {
-        dir: "examples/azul-chat-core",
+        dir: "libs/chat-core",
         min_files: 8,
     },
 ];
@@ -56,14 +56,14 @@ const SEALER_V1: &str = "azmeet-room-key-v1-sealer-called";
 /// Where a version 1 identity or copy is made in shipped code today, and why.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-room-core/src/crypto.rs",
+        "libs/room-core/src/crypto.rs",
         IDENTITY_V1,
         1,
         "`from_seed_v2` makes the keys of version 1 first, so that the device id and the old records \
          stay valid, and adds the keys of suite 3 in the next line; the value never leaves the function",
     ),
     Allow::exactly(
-        "examples/azul-room-core/src/chatroom.rs",
+        "libs/room-core/src/chatroom.rs",
         SEALER_V1,
         1,
         "the classic branch of `ChatRoom::key_call`, which only an identity of version 1 reaches; a \
@@ -150,22 +150,25 @@ fn no_shipped_code_makes_an_azmeet_identity_or_a_sealed_room_key_of_version_1() 
     gate(ROOTS, ALLOWED).run();
 }
 
-/// The manifests below `examples` that name `azul-room-core` on a line that is no comment.
+/// The manifests below `examples` that name `azlin-room-core` on a line that is no comment.
 fn users_of_room_core(base: &Path) -> Vec<String> {
     let mut found = Vec::new();
-    let Ok(dirs) = std::fs::read_dir(base.join("examples")) else {
-        return found;
-    };
-    for dir in dirs.flatten() {
+    let mut tops = Vec::new();
+    for top in ["apps", "libs", "examples"] {
+        if let Ok(read) = std::fs::read_dir(base.join(top)) {
+            tops.extend(read.flatten().map(|entry| (top, entry)));
+        }
+    }
+    for (top, dir) in tops {
         let Ok(text) = std::fs::read_to_string(dir.path().join("Cargo.toml")) else {
             continue;
         };
         let names_it = text.lines().any(|line| {
             let line = line.trim_start();
-            !line.starts_with('#') && line.contains("azul-room-core")
+            !line.starts_with('#') && line.contains("azlin-room-core")
         });
         if names_it {
-            found.push(format!("examples/{}", dir.file_name().to_string_lossy()));
+            found.push(format!("{top}/{}", dir.file_name().to_string_lossy()));
         }
     }
     found.sort();
@@ -179,7 +182,7 @@ fn every_program_that_depends_on_azul_room_core_is_read_by_this_gate() {
     for user in &users {
         assert!(
             ROOTS.iter().any(|root| root.dir == user.as_str()),
-            "{user} depends on azul-room-core and is not a root of `azmeet_v1_gate`: add it to ROOTS"
+            "{user} depends on azlin-room-core and is not a root of `azmeet_v1_gate`: add it to ROOTS"
         );
     }
 }
@@ -190,8 +193,8 @@ fn a_planted_dependent_is_found_and_a_comment_that_names_the_crate_is_not() {
     let base = base_with(
         "users",
         &[
-            ("examples/uses/Cargo.toml", "[dependencies]\nazul-room-core = { path = \"../azul-room-core\" }\n"),
-            ("examples/mentions/Cargo.toml", "[dependencies]\n# azul-room-core is not used here\nserde = \"1\"\n"),
+            ("examples/uses/Cargo.toml", "[dependencies]\nazlin-room-core = { path = \"../room-core\" }\n"),
+            ("examples/mentions/Cargo.toml", "[dependencies]\n# azlin-room-core is not used here\nserde = \"1\"\n"),
             ("examples/other/Cargo.toml", "[dependencies]\nserde = \"1\"\n"),
         ],
     );

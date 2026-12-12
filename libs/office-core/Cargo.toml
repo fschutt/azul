@@ -1,5 +1,5 @@
 [package]
-name = "azul-office-core"
+name = "azlin-office-core"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]

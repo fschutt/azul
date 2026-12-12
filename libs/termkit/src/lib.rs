@@ -1,4 +1,4 @@
-//! azul-termkit: the terminal plumbing the Azlin apps share - AzTerm's
+//! azlin-termkit: the terminal plumbing the Azlin apps share - AzTerm's
 //! window of tabs and AzCode's terminal panel run the same code.
 //!
 //! - [`session`]: one shell on a PTY (alacritty_terminal's tty and its event

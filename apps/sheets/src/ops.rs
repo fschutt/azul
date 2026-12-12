@@ -297,7 +297,7 @@ pub fn find_match(engine: &dyn SheetEngine, from: CellAddr, needle: &str, opts: 
     None
 }
 
-/// How the shared matcher (azul-appkit's `find`) reads the options.
+/// How the shared matcher (azlin-appkit's `find`) reads the options.
 const fn how(opts: FindOptions) -> TextMatch {
     TextMatch {
         match_case: opts.match_case,

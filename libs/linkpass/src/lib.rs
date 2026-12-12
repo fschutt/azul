@@ -14,7 +14,7 @@
 //!   The server never sees the fragment. A guess against a stolen record gives the password and
 //!   the export key. It never gives the URL key. So the 256-bit URL key carries the
 //!   confidentiality.
-//! * The password hash of the server record is the `pwhash` role of `azul-crypto`, with its cost
+//! * The password hash of the server record is the `pwhash` role of `azlin-crypto`, with its cost
 //!   stored in the record. Every key derivation is the `kdf` role. This crate names no primitive
 //!   crate, and the source gate enforces it.
 //! * `opaque-ke` is the one protocol crate that stays. It is fixed by the OPAQUE standard

@@ -15,8 +15,8 @@ use crate::metrics::{
     words::{refusal_words, CODES},
 };
 
-const EN: &str = include_str!("../../../azul-workspace/resources/en.ftl");
-const DE: &str = include_str!("../../../azul-workspace/resources/de.ftl");
+const EN: &str = include_str!("../../../../apps/workspace/resources/en.ftl");
+const DE: &str = include_str!("../../../../apps/workspace/resources/de.ftl");
 
 fn both() -> [(&'static str, BTreeSet<String>, &'static str); 2] {
     [("en", ftl_ids(EN).expect("en parses"), EN), ("de", ftl_ids(DE).expect("de parses"), DE)]

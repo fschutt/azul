@@ -157,7 +157,7 @@ contexts! {
     BINDING_KEY_ID = "azlin 2026-11 binding key id v1";
 }
 
-/// The key derived from `key` under `ctx`: BLAKE3 `derive_key` (the KDF role of azul-crypto), one
+/// The key derived from `key` under `ctx`: BLAKE3 `derive_key` (the KDF role of azlin-crypto), one
 /// key for one purpose. The temporary array it returns is wiped; the result lives only in the
 /// returned [`Secret`].
 ///

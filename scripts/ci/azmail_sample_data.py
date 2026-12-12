@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """azmail_sample_data.py OUT [--repo .]: the SAMPLE ACCOUNT of AzMail as files, for a phone.
 
-AzMail's sample account is the kit flag `--sample` (examples/azul-mail/src/sample.rs: the test server's sample mail filed as if it had been
+AzMail's sample account is the kit flag `--sample` (apps/mail/src/sample.rs: the test server's sample mail filed as if it had been
 synced, `ada@example.org`, no network, no account of yours). A phone app has no command line and the phone shells have no `debug.az.args`, so on a
-phone AzMail starts empty. This script writes the same files the flag would, in the formats of examples/azul-mail-core (account.rs, store.rs,
+phone AzMail starts empty. This script writes the same files the flag would, in the formats of libs/mail-core (account.rs, store.rs,
 message.rs), under OUT/azmail-data/ada@example.org/, so that a phone started with AZMAIL_DATA=<that folder> shows the mailbox:
 
     azmail-data/ada@example.org/account.json
     azmail-data/ada@example.org/mail/<folder key>/index.jsonl | state.json | <yyyy>/<mm>/<uid>.eml
 
-It reads the .eml files of examples/azul-mail/scripts/sample_mail/ (the folders INBOX, Sent, Spam, Entwürfe = Drafts, Work/Projects). The formats are
+It reads the .eml files of apps/mail/scripts/sample_mail/ (the folders INBOX, Sent, Spam, Entwürfe = Drafts, Work/Projects). The formats are
 a copy of what the Rust code writes at the commit this was written against; a change there makes the phone show an empty mailbox (the app logs
 `[azmail] left out <path>: <reason>` for a file it cannot read)."""
 import argparse
@@ -58,7 +58,7 @@ def addresses(header_value):
 
 
 def entry_of(uid, raw, flags, path):
-    """The index line of one message (examples/azul-mail-core/src/message.rs index_entry)."""
+    """The index line of one message (libs/mail-core/src/message.rs index_entry)."""
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     when = None
     if msg["Date"]:
@@ -86,7 +86,7 @@ def write(root, relative, data):
 
 def build(repo, out):
     """Writes OUT/azmail-data/<address>/...; -> {folder key: number of messages}."""
-    sample = Path(repo) / "examples" / "azul-mail" / "scripts" / "sample_mail"
+    sample = Path(repo) / "apps" / "mail" / "scripts" / "sample_mail"
     if not sample.is_dir():
         raise SystemExit(f"no sample mail in {sample}")
     account = Path(out) / "azmail-data" / ADDRESS

@@ -3,7 +3,7 @@
 //! side is the library of `azlin-deliver`.
 //!
 //! The sync side watches the spool folder for sealed mail files (`<name>.azx`), uploads each to the team
-//! drive under `.azlin/drop/<name>` with azul-storage (a big file in resumable parts), reads the
+//! drive under `.azlin/drop/<name>` with azlin-storage (a big file in resumable parts), reads the
 //! object back and compares it byte for byte with its own file, and only then writes
 //! `<name>.ack`, the file that lets the deliver side delete the mail from Stalwart. It never
 //! deletes a sealed file and never opens one: it holds no key.

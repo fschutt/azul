@@ -1,4 +1,4 @@
-//! azul-pay: the client half of an Azlin checkout, as a plugin layer - what an app (AzDrive's
+//! azlin-pay: the client half of an Azlin checkout, as a plugin layer - what an app (AzDrive's
 //! Buy storage, the installer, AzMail) needs to take a payment through a provider's own pages
 //! without ever holding a card number or a provider secret.
 //!
@@ -38,7 +38,7 @@
 //!   once a day until the operator activated it.
 //!
 //! The claim of the paid drive (the claim key, the sealed sign-up, the checkouts kept in the
-//! keyring) is azcloud-kit's and unchanged: this crate ends where the poll begins.
+//! keyring) is azlin-cloud-kit's and unchanged: this crate ends where the poll begins.
 //!
 //! Nothing here prints, logs or `Debug`s a client secret, a publishable key, a URL's query or
 //! fragment, or a cardholder's name. No azul types, no network.

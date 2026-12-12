@@ -50,7 +50,7 @@
 //! cannot be used ("Connection settings" opens them).
 //! - The meetings service (the meet Worker): rooms, members, room keys, the schedule, the chat as
 //!   ciphertext and the iroh tickets of a call. `--worker` (this run only), else the one saved
-//!   last time, else the shared Azlin config's (azul-appkit `azlin_config`: `AZMEET_WORKER`, else
+//!   last time, else the shared Azlin config's (azlin-appkit `azlin_config`: `AZMEET_WORKER`, else
 //!   `endpoints.meet` of the config file `AZLIN_CONFIG` names, else of `~/.azlin/config.json`),
 //!   else one built in at build time, else the config profile's (`local`, the default: the local
 //!   stack's `http://127.0.0.1:8790`; `production` names none yet) - and nothing else: with none,
@@ -69,18 +69,18 @@
 //! and plays them back, on the playout thread's own sink. stdout says `AZMEET_SOUND_CHECK
 //! <speakers|recording|playing|ended <outcome>>`.
 //!
-//! Settings: the gear at the top right of every screen (or Mod+,) opens azul-appkit's settings
+//! Settings: the gear at the top right of every screen (or Mod+,) opens azlin-appkit's settings
 //! page, the one every Azlin app shares (AzMail's File > Options): AzMeet's Audio & Video (the
 //! devices, mirror my video, the video quality), Meetings (the name, joining with the microphone
 //! or the camera off) and Recording, then the kit's Appearance, Data, Shortcuts and About.
 //!
-//! Files (see `store.rs`): in the Azlin data tree (azul-appkit's data root: `--data-dir`,
+//! Files (see `store.rs`): in the Azlin data tree (azlin-appkit's data root: `--data-dir`,
 //! `AZLIN_DATA`, else `<data dir>/Azlin`), `meet/settings.json` keeps the app theme and mode and
 //! AzMeet's settings (the kit writes it: `AZMEET_SETTINGS_SAVED`); `meet/rooms.json` the rooms
 //! this device is in (their invite secrets sealed with this device's key); each meeting has a
 //! folder `meet/<meeting>/` with `meeting.json` (its link, server, when this side joined, who was
 //! there) and `chat.jsonl` (the chat as read here, one message per line: the user's own record of
-//! it). Every write runs on an azul Thread through azul-storage's `LocalDrive`; stdout says
+//! it). Every write runs on an azul Thread through azlin-storage's `LocalDrive`; stdout says
 //! `AZMEET_SAVED <key>` for each. The meeting server keeps the chat history only as ciphertext.
 //!
 //! Video (see `video_wire.rs`): each captured camera or screen frame, in every rendition someone
@@ -190,7 +190,7 @@
 //! direct calls (`direct_call.rs`) and chat over the peers (`peer_chat.rs`) are modules of their
 //! own that read this one with `use super::*`.
 
-/// What AzMeet's About says (azul-appkit's facts, azul's AboutDialog shows them).
+/// What AzMeet's About says (azlin-appkit's facts, azul's AboutDialog shows them).
 pub(crate) const ABOUT: azul_appkit::AboutInfo = azul_appkit::AboutInfo {
     name: "AzMeet",
     version: env!("CARGO_PKG_VERSION"),
@@ -211,9 +211,9 @@ mod direct_call;
 mod identity;
 mod ids;
 /// A room's invite key from the invite secret of its link (CRYPTO.md section 4); public, since
-/// AzCalendar's meeting links are made with it too (it includes the file: `azul-room-core`'s).
+/// AzCalendar's meeting links are made with it too (it includes the file: `azlin-room-core`'s).
 pub use azul_room_core::invite;
-// The sealed rooms AzMeet shares with AzChat (`azul-room-core`): the device identity and the room
+// The sealed rooms AzMeet shares with AzChat (`azlin-room-core`): the device identity and the room
 // keys, the room state machine and the records the peers exchange, the message text limit and the
 // list of this device's rooms. The modules keep the names the rest of AzMeet reads them by.
 pub(crate) use azul_room_core::{chatroom, crypto, roomlist};
@@ -941,10 +941,10 @@ struct MeetState {
     /// The battery as the status slot shows it, and when (`now_ms`) it was asked last.
     battery: Option<ui::BatteryView>,
     battery_at_ms: u64,
-    /// This participant's azul-appkit kit (`make_kit`): the settings page (open or not, its
+    /// This participant's azlin-appkit kit (`make_kit`): the settings page (open or not, its
     /// category) and `meet/settings.json` - the one copy of the settings, which the kit writes.
     kit: RefAny,
-    /// The On-device AI page's state (azul-appkit `ai_page`): shown in the settings, kept for the whole run.
+    /// The On-device AI page's state (azlin-appkit `ai_page`): shown in the settings, kept for the whole run.
     ai: RefAny,
     /// AzMeet's settings changed in the kit since they were written last (`save_prefs`).
     prefs_unsaved: bool,
@@ -2821,7 +2821,7 @@ fn server_address(url: &str) -> Option<(String, u16)> {
     Some((host, parsed.effective_port()))
 }
 
-/// Where the Azlin services are for this run, as azul-appkit's shared config resolves them
+/// Where the Azlin services are for this run, as azlin-appkit's shared config resolves them
 /// (`azlin_config::resolve_endpoints`): the profile's addresses (`local`, the default: the local
 /// stack's; `production`: n0's relays, no meeting server yet), under the config file's
 /// `endpoints` (`AZLIN_CONFIG`, else `~/.azlin/config.json`), under the environment
@@ -3096,7 +3096,7 @@ fn run(me: MeetState) {
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.flags.decorations = WindowDecorations::NoTitle;
     window.create_callback = Some(Callback::create(startup)).into();
-    // azul-appkit's `--size WxH`, else 1100 x 720 (a phone's size for the phone's preset).
+    // azlin-appkit's `--size WxH`, else 1100 x 720 (a phone's size for the phone's preset).
     let default_size = if me_form == azul::widgets::FormFactor::Phone { ui_frame::PHONE_WINDOW } else { (1100.0, 720.0) };
     let (width, height) = launch_args().kit.size.unwrap_or(default_size);
     window.window_state.size.dimensions = LogicalSize::create(width, height);

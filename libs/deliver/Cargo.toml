@@ -6,7 +6,7 @@ authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
     azlin-deliver: the deliver side of `azdrive` (the one program on the user's own mail server;
-    the program itself is the crate azdrive-cli). It reads new mail through the server's JMAP
+    the program itself is the crate azlin-drive-cli). It reads new mail through the server's JMAP
     (loopback only), seals each message to the team drive's public drop key (azlin-drop), hands
     the sealed file to the sync side through a spool folder, and, when the user chose so, deletes
     the message from Stalwart after the drive has it and a read-back hash matched. A library only:
@@ -16,7 +16,7 @@ description = """
 publish = false
 
 [dependencies]
-azlin-drop = { path = "../azlin-drop" }
+azlin-drop = { path = "../drop" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"

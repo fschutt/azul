@@ -1,4 +1,4 @@
-//! What one drive leaves on this computer, as the stores azul-storage's `forget_drive` takes it
+//! What one drive leaves on this computer, as the stores azlin-storage's `forget_drive` takes it
 //! off with (ARCH28 RF53 / AR5b-4; LANE-AZ-2).
 //!
 //! "Remove drive" used to delete the drive's session and queue the deletes of its keys, and leave
@@ -1054,7 +1054,7 @@ mod tests {
             }
         }
     }
-    /// ARCH29 C7: the registry of what a drive key touches (azul-storage `keystate::CONSUMERS`) and the
+    /// ARCH29 C7: the registry of what a drive key touches (azlin-storage `keystate::CONSUMERS`) and the
     /// stores of a removal say the same of this side of the computer. The vault of the paid months
     /// goes only with a proof - the consumer that owns the key that opens it goes with a proof too -,
     /// and the index copies and the encryption jobs' states are stores of their own that need none.

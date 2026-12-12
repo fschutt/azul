@@ -72,7 +72,7 @@ read, so every container opens on every device.
 ## Safety
 
 - `#![forbid(unsafe_code)]` here and in `azlin-preflate`; `lepton_jpeg` forbids it too. libzstd
-  (C) is the one non-Rust part, as it already is in azul-storage.
+  (C) is the one non-Rust part, as it already is in azlin-storage.
 - Every decoder checks lengths before it allocates and returns an error on damaged input; the
   property tests (`tests/`) and the fuzz targets (the private repository's fuzz package: `compress_decode`,
   `compress_roundtrip`, `compress_records`, `preflate_recreate`, `preflate_analyze`) are there

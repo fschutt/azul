@@ -1,5 +1,5 @@
 //! The member wrap of file version 1. The two known answers were made on 2026-12-09 by the
-//! program that wrote the format (`MemberWrap::seal` of `azul-storage` before it moved to suite 3),
+//! program that wrote the format (`MemberWrap::seal` of `azlin-storage` before it moved to suite 3),
 //! from secrets and drive keys that count up from a fixed byte. They are test keys, thrown away
 //! and used nowhere. The opener has to read them for as long as a bucket holds a version 1 file.
 

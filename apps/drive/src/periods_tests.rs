@@ -227,7 +227,7 @@ fn azlin_entry(account_url: &str) -> azul_storage::config::DriveEntry {
 
 /// The pair AzDrive's callers look at is the kit's one resolver's answer, as it makes it for the build under
 /// test (the shipped and the test choices are the kit's tests: `x_delta_azdrive_keys_9_*` and
-/// `a_test_build_takes_the_entrys_server_else_the_runs_*` of azcloud-kit's tests/drive.rs - this function
+/// `a_test_build_takes_the_entrys_server_else_the_runs_*` of azlin-cloud-kit's tests/drive.rs - this function
 /// was their second home, the kit's `azlin_target` is the only one now).
 #[test]
 fn the_pair_the_callers_ask_is_the_kits_resolvers_answer() {

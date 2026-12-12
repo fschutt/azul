@@ -42,7 +42,7 @@ pub fn pack_id(name: &PackName) -> PackId {
 /// The key a pack is stored under: `s/<space as 32 hex digits>/p/<first byte of the id as 2 hex
 /// digits>/<id as 32 hex digits>` (planning/architecture.md section 5.4), all lowercase.
 ///
-/// Caller: INT-S14-1 and INT-S14-3 (azul-storage's upload and download of a pack), INT-S14-4 (the
+/// Caller: INT-S14-1 and INT-S14-3 (azlin-storage's upload and download of a pack), INT-S14-4 (the
 /// node's layout of a space's packs).
 pub fn storage_key(space: &SpaceId, id: &PackId) -> String {
     let &[first, ..] = id.as_bytes();

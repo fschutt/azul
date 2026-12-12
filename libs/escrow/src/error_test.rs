@@ -1,4 +1,4 @@
-//! The error type: stable codes, small size, and the conversion from `azul-crypto`.
+//! The error type: stable codes, small size, and the conversion from `azlin-crypto`.
 
 use super::*;
 

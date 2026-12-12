@@ -66,7 +66,7 @@ step scenarios_label_frames env AZ_E2E_SHOT_DIR="$PWD/demo-out/tabs-shots/label-
 # the matrix exits 0 on a FAIL verdict: read them
 step verdicts python3 scripts/ci/tabs_verdicts.py demo-out/e2e-tabs
 # 6. the source gates of the dll (the shells read the window flags this work added)
-step srcgate cargo test -p azul-srcgate --no-fail-fast
+step srcgate cargo test -p azlin-srcgate --no-fail-fast
 
 echo
 bad=0

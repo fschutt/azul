@@ -4,9 +4,9 @@
 //! for.
 //!
 //! The rail anchors the buttons at the bottom, in the order of [`SHOW_QUICK`]: the LAST is the nearest to the thumb of a right-handed
-//! hand holding the phone upright. Their tags are below [`TAG_LIMIT`], the range azul-appkit leaves to the quick buttons of an app.
+//! hand holding the phone upright. Their tags are below [`TAG_LIMIT`], the range azlin-appkit leaves to the quick buttons of an app.
 
-/// The tags of the quick buttons are below this (azul-appkit's `flow_rules::TAG_LIMIT`: a tag of a
+/// The tags of the quick buttons are below this (azlin-appkit's `flow_rules::TAG_LIMIT`: a tag of a
 /// formatting button of the writing apps is below it too).
 pub const TAG_LIMIT: usize = 1000;
 

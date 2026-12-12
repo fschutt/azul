@@ -1,7 +1,7 @@
 //! The files a gate reads: every file a build compiles under the roots it names, each as the
 //! source and as [`crate::code`].
 //!
-//! A root is a crate's `src` directory (`examples/azul-storage/src`), one package (its
+//! A root is a crate's `src` directory (`libs/storage/src`), one package (its
 //! `Cargo.toml` beside `src/`), or a directory of packages (`examples`: each package in it). A
 //! package's files are the module trees of its targets (`lib.rs`, `main.rs`, `bin/*.rs`,
 //! `bin/*/main.rs`, `build.rs`, `examples/*.rs`, and the `path` of a `[lib]` or a `[[bin]]` of its

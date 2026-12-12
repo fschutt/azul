@@ -1,5 +1,5 @@
 [package]
-name = "azul-crypto"
+name = "azlin-crypto"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -28,7 +28,7 @@ serde = ["dep:serde"]
 [dependencies]
 zeroize = { version = "1.8", features = ["alloc"] }
 subtle = "2"
-# Hashes and KDFs. The 0.10 / 0.12 generation: the one azlin-keys and azul-storage already build.
+# Hashes and KDFs. The 0.10 / 0.12 generation: the one azlin-keys and azlin-storage already build.
 sha2 = "0.10"
 sha3 = "0.10"
 # SHA-1 for the one protocol that fixes it: the OVHcloud request signature (compat::ovh_request_signature).
@@ -75,7 +75,7 @@ chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["
 name = "azul_crypto"
 path = "src/lib.rs"
 
-# The timings of every suite (CRYPTO-G4): `cargo run --release -p azul-crypto --example bench`.
+# The timings of every suite (CRYPTO-G4): `cargo run --release -p azlin-crypto --example bench`.
 [[example]]
 name = "bench"
 required-features = ["os-rng"]

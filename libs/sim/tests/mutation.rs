@@ -192,7 +192,7 @@ fn guards_of(crate_dir: &str) -> Vec<String> {
 #[test]
 fn every_guard_of_the_composed_crates_has_a_killer_or_a_waiver() {
     let mut uncovered = Vec::new();
-    for crate_dir in ["azlin-chain", "azlin-policy", "azlin-seams"] {
+    for crate_dir in ["chain", "policy", "seams"] {
         for guard in guards_of(crate_dir) {
             let covered = MUTANT_TABLE.iter().any(|row| row.guard == guard)
                 || WAIVERS.iter().any(|(g, _)| *g == guard);
@@ -209,7 +209,7 @@ fn every_guard_of_the_composed_crates_has_a_killer_or_a_waiver() {
         );
     }
     // Every row names a guard that exists.
-    let all: Vec<String> = ["azlin-chain", "azlin-policy", "azlin-seams"]
+    let all: Vec<String> = ["chain", "policy", "seams"]
         .iter()
         .flat_map(|c| guards_of(c))
         .collect();

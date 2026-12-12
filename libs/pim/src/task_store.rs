@@ -1,4 +1,4 @@
-//! Loading the task store through `azul-storage`'s [`Drive`]: every list, task and the settings
+//! Loading the task store through `azlin-storage`'s [`Drive`]: every list, task and the settings
 //! under `tasks/`, the way AzTasks loads at start and a To-Do bar reads (moved here from AzTasks'
 //! `store.rs`, scripts/DEDUP_EDITORS_2026_10_02.md B12).
 //!

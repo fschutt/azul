@@ -1,7 +1,7 @@
 //! Auth and permissions: the first administrator, the lock after wrong passwords, no password in any
 //! dump, the seeded roles.
 //!
-//! The auth rules are lane L2's (`azul-erp/src/auth.rs`, with `azul-crypto`) and, for the tool layer,
+//! The auth rules are lane L2's (`azul-erp/src/auth.rs`, with `azlin-crypto`) and, for the tool layer,
 //! lane L3c's. They are listed here with the others so that no named test of the design is missing; the
 //! lane that fills one in may move it next to its code.
 //!

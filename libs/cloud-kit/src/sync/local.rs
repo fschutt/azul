@@ -9,7 +9,7 @@
 //! the same time (git's "racy" files); those are read again.
 //!
 //! A JSON-merge file (`config.json` of the `.azlin` folder) is synced as its
-//! object with ONLY the keys that leave the computer (azul-appkit's `SYNCED_KEYS`: the look,
+//! object with ONLY the keys that leave the computer (azlin-appkit's `SYNCED_KEYS`: the look,
 //! `currentTheme` and `mode`; every other key - `endpoints`, `updates`, `trust`, `oauth` with its
 //! client secrets, a section of a later build - is this computer's own), keys sorted,
 //! pretty-printed: its hash is that blob's, so a change of this computer's endpoints or update
@@ -880,7 +880,7 @@ pub fn canonical(v: &Value) -> Value {
 }
 
 /// The bytes of a JSON-merge blob or file: canonical, pretty-printed, with a
-/// final newline (the shape azul-appkit writes the shared config in).
+/// final newline (the shape azlin-appkit writes the shared config in).
 #[must_use]
 pub fn pretty(v: &Value) -> Vec<u8> {
     let mut text = serde_json::to_string_pretty(&canonical(v)).unwrap_or_else(|_| "{}".into());

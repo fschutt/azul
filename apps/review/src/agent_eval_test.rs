@@ -1,6 +1,6 @@
 //! The table of what the agents must do: through the mock (the reference of what a program can know), the
 //! judge that reads a reply against its case, the table of pass rates, and - with the feature `real-claude-tests`
-//! (`AZREVIEW_EVAL_MODEL=haiku AZREVIEW_EVAL_K=5 cargo test -p AzReview --lib --features real-claude-tests -- real_claude --nocapture`),
+//! (`AZREVIEW_EVAL_MODEL=haiku AZREVIEW_EVAL_K=5 cargo test -p azlin-review --lib --features real-claude-tests -- real_claude --nocapture`),
 //! each case several times because a model does not answer twice alike - the table through the real `claude -p`.
 
 use std::path::PathBuf;

@@ -11,7 +11,7 @@
 //!
 //! Every contact is one file, `contacts/<uid>.vcf` (vCard 4.0) in the user's data folder; the files
 //! are read when the window opens and written or deleted after each change, always on an azul
-//! Thread through azul-storage (appkit::ui::spawn_file_jobs). `--sample` fills an empty folder with
+//! Thread through azlin-storage (appkit::ui::spawn_file_jobs). `--sample` fills an empty folder with
 //! the plan's 300 sample contacts (a phone has no command line: the e2e command
 //! `azcontacts_load_sample` does the same, `e2e_ops.rs`); a `.vcf` given on the command line opens
 //! the import preview.
@@ -288,7 +288,7 @@ pub struct ContactsApp {
     /// What the system asked the app to open before the address book was read (the request that started the app): it arrives when the load
     /// answers, the import preview compares the file with the contacts that are there.
     pub(crate) pending_open: Vec<azul_appkit::arrive::Opened>,
-    /// The bar's state: the text, the popup, the history (azul-appkit's `command_bar`).
+    /// The bar's state: the text, the popup, the history (azlin-appkit's `command_bar`).
     pub(crate) bar: azul_appkit::command_bar::BarState,
     /// An action the bar left to run once its own call is over (a PDF renders with the state let go).
     pub(crate) deferred: Option<Action>,

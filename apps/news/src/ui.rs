@@ -11,7 +11,7 @@
 //! - the ARTICLE LIST ([`table`]), the middle of three columns: a card per article (the unread
 //!   dot and the star, the title, the source and the date, its opening lines) under sortable
 //!   column headers (read state, star, title, source, date; a click sorts, again turns it
-//!   round), the selected card in the selection colour, Outlook's date groups (azul-pim's
+//!   round), the selected card in the selection colour, Outlook's date groups (azlin-pim's
 //!   `DateGroup`) while it is sorted by date; a VirtualView, so only the rows in view are built;
 //! - right of it, on a splitter, the READING PANE: azul's `ReadingPane` with the article read
 //!   through azul's HTML5-like parser in the reader stylesheet ([`crate::reader::article`]), its
@@ -21,7 +21,7 @@
 //!   remove).
 //!
 //! Everything durable is a file in the data tree ([`crate::store`]), written on an azul Thread
-//! through azul-storage (`azul_appkit::ui::spawn_file_jobs`); feeds are refreshed on a Thread
+//! through azlin-storage (`azul_appkit::ui::spawn_file_jobs`); feeds are refreshed on a Thread
 //! with ETag / Last-Modified ([`crate::jobs::spawn_refresh`]).
 //!
 //! On stdout, for scripts/aznews_e2e.py: `AZNEWS_LOADED <feeds> <articles>`, `AZNEWS_VIEW <n>`,

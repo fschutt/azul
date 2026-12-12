@@ -2,7 +2,7 @@
 //! a tag stands for, how many rows the list shows, what a row says. Plain Rust (no azul types),
 //! tested without a window; `ui_sidebar` turns it into the sidebar's rows.
 //!
-//! The open decks' rows and their tags are azul-appkit's (`azul_appkit::docs`); the slide rows
+//! The open decks' rows and their tags are azlin-appkit's (`azul_appkit::docs`); the slide rows
 //! start at its `APP_TAG_BASE`, in a range of their own that nothing else uses.
 
 use azul_appkit::docs::{shown_name, APP_TAG_BASE};

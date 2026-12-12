@@ -116,7 +116,7 @@ fn chance(store: &MailStore, uid: u32, rule: &Rule) -> Option<f32> {
 }
 
 /// The proof of the wiring: the whole pass of a sync with the real Kev model. A runner has the runtime library and the files (see
-/// `examples/azul-localai/bench/run.sh apps-proof`): `AZLIN_LOCALAI_PROOF_MODELS` is its models folder and `AZLIN_LOCALAI_RUNTIME`
+/// `libs/localai/bench/run.sh apps-proof`): `AZLIN_LOCALAI_PROOF_MODELS` is its models folder and `AZLIN_LOCALAI_RUNTIME`
 /// the runtime. Four mails the words cannot decide: a bill without the word invoice, a request to pay, an invitation to a call, and a
 /// thank-you note that only has a word in common with an invoice. The request to pay is printed, not asserted: it is a case the model
 /// may call either way (the first run of this test gave it 0.13).

@@ -1,5 +1,5 @@
 [package]
-name = "azul-workspace-signer"
+name = "azlin-workspace-signer"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -15,10 +15,10 @@ publish = false
 
 [dependencies]
 # One source of truth for the templates, the return address and how a link is encoded.
-azul-workspace-core = { path = "../azul-workspace-core" }
+azlin-workspace-core = { path = "../../libs/workspace-core" }
 # RS256 is what Domain Connect providers verify. It is `azul_crypto::compat::Rs256Key` (suite
 # `compat-domainconnect-rs256`); the module `rs256` only adds the text forms and the errors.
-azul-crypto = { path = "../azul-crypto" }
+azlin-crypto = { path = "../../libs/crypto" }
 base64 = "0.22"
 serde_json = "1"
 # The decoded key and its base64 text are wiped after they are read.
@@ -26,7 +26,7 @@ zeroize = "1"
 
 [dev-dependencies]
 # The answer types the app reads, for the tests of the routes.
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../../libs/storage" }
 
 [lib]
 name = "azworkspace_signer"

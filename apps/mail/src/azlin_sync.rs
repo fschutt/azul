@@ -870,7 +870,7 @@ fn follow_into(
 
 // ==== The drive's folders ====
 
-// Listing the drive's mailbox is azul-mail-core's (`azlin.rs`): the Azlin Bridge lists it the
+// Listing the drive's mailbox is azlin-mail-core's (`azlin.rs`): the Azlin Bridge lists it the
 // same way.
 pub use crate::azlin::{list_mailbox, list_states, local_folders, RemoteFolder};
 

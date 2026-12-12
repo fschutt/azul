@@ -1,6 +1,6 @@
 //! What AzMeet's window shows INSIDE the frame (`ui_frame.rs`: azul's `AppFrame` with the sidebar of the
 //! rooms, the tab strip, the Preview): the start page, a room's conversation, the waiting room, the
-//! call (on the S10 `CallShell` of azul's app shells), the direct-call page and the settings (azul-appkit's
+//! call (on the S10 `CallShell` of azul's app shells), the direct-call page and the settings (azlin-appkit's
 //! settings page). The sidebar, the location, the ribbon, the Preview and the phone's sheets have a module
 //! of their own each (`ui_sidebar`, `ui_location`, `ui_ribbon`, `ui_preview`, `ui_sheet`).
 //!
@@ -24,7 +24,7 @@
 //!   active speaker on the shell's stage over a filmstrip, else an even gallery; the devices slot holds
 //!   the level meter; the controls bar: microphone, camera, share, deafen, view, leave. The chat, the
 //!   people and the statistics are the Preview's (the bottom pane on a phone).
-//! - **Settings**: Home > Settings, the sidebar's help row or the location's `...` open azul-appkit's
+//! - **Settings**: Home > Settings, the sidebar's help row or the location's `...` open azlin-appkit's
 //!   settings page (the one AzMail opens from File > Options) as the main view: AzMeet's categories
 //!   first ([`APP_CATEGORIES`]: Audio & Video, Meetings, Recording, On-device AI), then the kit's Appearance, Data,
 //!   Shortcuts and About.
@@ -290,7 +290,7 @@ pub(crate) struct SettingsView {
     pub recordings: String,
     /// This device: its safety code and where its key lives.
     pub identity: String,
-    /// The On-device AI page's state (azul-appkit `ai_page`): the models, their downloads, the two settings.
+    /// The On-device AI page's state (azlin-appkit `ai_page`): the models, their downloads, the two settings.
     pub ai: RefAny,
     /// "Let others transcribe my voice".
     pub transcribe_me: bool,
@@ -2177,7 +2177,7 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
         )
 }
 
-// ==== The settings: azul-appkit's page with AzMeet's own categories ====
+// ==== The settings: azlin-appkit's page with AzMeet's own categories ====
 
 /// AzMeet's categories on the kit's settings page, before the kit's Appearance, Data, Shortcuts
 /// and About: ids, shown as `azmeet-category-<name>` (`crate::l10n::word`).

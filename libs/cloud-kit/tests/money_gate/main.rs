@@ -3,7 +3,7 @@
 //!
 //! The gate reads the shipped code of the contract, the kit, the checkout's client half, the
 //! payment methods' data and AzDrive (comments and test items blanked, as every gate of the
-//! apps reads: `azul-srcgate`) and fails when
+//! apps reads: `azlin-srcgate`) and fails when
 //!
 //! 1. `Settled(` or `SettledBy` stands outside `pending/proof.rs`, or a constructor of the proof
 //!    is called by its path (`Settled::abandoned(..)`) outside `pending/`: a checkout's claim

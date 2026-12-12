@@ -4,7 +4,7 @@ name = "azlin-mail-worker"
 main = "src/entry.js"
 compatibility_date = "2026-01-01"
 
-# The suite 5 module (src/azlin_drop.wasm) is built from examples/azlin-drop-wasm before each
+# The suite 5 module (src/azlin_drop.wasm) is built from libs/drop-wasm before each
 # deploy. It needs Rust with the wasm32-unknown-unknown target.
 [build]
 command = "sh build-wasm.sh"
