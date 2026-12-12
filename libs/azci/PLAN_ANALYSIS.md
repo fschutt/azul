@@ -1307,3 +1307,144 @@ One more thing is built in tests only and is not a command: `Recorder::workaroun
 No run calls it, so `azci explain` of a real run says "ran with no workarounds" until the run of a workflow records the workarounds of each
 step it ran with.
 
+
+## 23. The tools store: the client side
+
+The store keeps the bytes of a tool as they are (`identity`) or packed (`azc1`, the container of azlin-compress, or `zstd`, plain frames). The
+digest of a tool is always the sha384 of its plain bytes. The row says how the bytes are kept: `encoding` (default `identity`), `stored_size`
+(default `size`) and `chunks`, which count the stored bytes. The folder the Worker serves is `index.json` and `blobs/sha384-<hex>`, named by the
+plain digest. A table `artifacts` carries compiled modules (key columns, `digest`, `size`, `stored_size`, `encoding`, `chunks`). The schema and the
+upload are the tools agent's (`libs/azci-tools/upload.py`, learnings note 26.1). This section is the client. The numbers are from run 49002052803
+(commit 25d80c56dc, the same code as this branch before the rebase on master and before the last edit of `fresh_node.sh`; headless build,
+an AMD EPYC 9V45, 4 vCPU).
+
+### 23.1 What is built
+
+- `encoding.rs`: `decode_into` reads a stored stream of any of the three encodings and writes the plain bytes. It stops at 4 GiB of plain bytes
+  (`LARGEST_PLAIN`). A zstd window above 2^27 is refused. A container with a transform is refused ("a container with a transform is not taken for a tool").
+  A stream that is cut off, has bytes after its end, is damaged, or is not of the named encoding is refused with a message. Nothing panics.
+- Every place that takes a tool in checks the sha384 of the plain bytes after the decoding. A store (folder, database) keeps the stored stream and
+  checks it by decoding; a node keeps plain files in `tools/blobs`, whatever the store keeps. `Web::chunk` cuts its ranges over `stored_size`.
+  A row with no usable `chunks` or `stored_size` (none, more than 8192 chunks, over 4 GiB) is refused.
+- Chunk keys in a database: the digest for `identity`, `<encoding>:<digest>` for the others, as the tools agent wrote them, so that a repack is one UPDATE.
+  A fetch that fails keeps the chunks it has (the next try goes on); a fetch whose check fails removes them and tries once more from scratch.
+- `azci tool pack <file> --encoding azc1|zstd|identity --out <file> [--level N] [--window-log N]` writes the packed form and prints one line:
+  `sha384:<hex> <stored size> <encoding>`. It unpacks what it wrote and compares the sha384 before it renames the file into place. It refuses
+  a missing or empty file, a file over 4 GiB, an output equal to the input, and a level or window out of range (zstd levels 1 to 22, azc1 1 to 19,
+  window 10 to 27, zstd only). Default: level 19, window 27. `upload.py` reads the line and takes the program through `AZCI_PACK`.
+- `azci tool replicate` of a whole store copies the blobs of the table `artifacts` as they are kept, and says `copied artifact <module> <compiler> (<target>)`.
+  A copy by name does not touch artifacts.
+- `bring_artifact` (`artifact.rs`, `replicate.rs`) takes the compiled module of one machine: the row whose `module`, `engine`, `patch_set`, `compiler` and
+  `settings` are the ones asked for, whose `target` is the machine's, and whose `cpu` is the best baseline the machine runs. A machine knows its target
+  (`runtime::target`: Linux x86_64, Linux aarch64, Apple silicon) and reads its baselines from the flags of `/proc/cpuinfo`: `x86-64-v3`, `x86-64-v2`, `x86-64`
+  on x86_64, `armv8.2-a` (asimd, crc32, atomics, asimdrdm), `armv8-a` on aarch64; Apple silicon has `armv8.2-a`. A machine that cannot tell has the generic
+  baseline only. An x86_64 node never takes an arm64 artifact and the other way round, and a row for a better CPU than the machine has is not taken. With no
+  store of its own, only the row that is taken is copied from the master into the cache. The plain bytes are laid out as `<folder>/blobs/sha384-<hex>`,
+  checked as every tool is. `azci tool artifact --module M --engine E --compiler C --settings S [--patch-set P] --to FOLDER` calls it and prints the file;
+  no artifact is an error, and the module is compiled here. The names of the baselines are the ones the owner gave (`x86-64-v3`, `armv8.2-a`). `BASELINES` in `artifact.rs` is
+  the one table to change if the tools agent writes others.
+- The address of a store is on no command line and in no message (`location.rs`). `curl` reads `url = "…"` and the range from its stdin (`--config -`),
+  a message names the file (`the tool store (index.json): …`), the text that `curl` or the libsql server answers has the address and the host replaced
+  by "the tool store", and `replicate` does not print an address as the place of a copy. An address with a space, a quote, a backslash, a control
+  character or a user name in it is refused. Tokens already went to `curl` on stdin (`azlin-secrets`). The help text still names the default master.
+- Tests (`encoding_test.rs`, `pack_test.rs`, `artifact_test.rs`, `location_test.rs`, and `replicate_test.rs`) against a folder store of identity, zstd and azc1
+  blobs: a wrong digest, a blob that was cut off, bytes after the end, an unknown encoding, a row that names the wrong encoding, no usable size or
+  chunks, a store that is packed after it was copied, a whole store with its artifacts, the artifact of each machine (x86_64 and arm64, with and without
+  the flags of the better baseline) and none of another, an artifact with wrong bytes, an address that does not appear in a message. Counts: 671 headless before
+  the client, 709 with the decoder and the encoder (run 49002052803), 724 with the artifacts and the address (run 49007573252, Linux x86_64); 729 on Apple silicon
+  (run 49007587762, Darwin arm64, which has five tests more). 0 failed. The warnings of `libs/azci` are the same as before: one, `unused dependency azlin-storage` of the test build.
+- Outside `libs/azci` it needs one line in `Cargo.lock` (the crate depends on `azlin-compress` and `zstd`; both are in the lock already, and the 20
+  crates under azlin-compress are exempted in `supply-chain/config.toml` because azlin-storage links them). It is in a commit of its own.
+
+### 23.2 What is not built
+
+- Nothing in a run takes an artifact. `azci run` and `azci job` do not call `bring_artifact`: that needs the way Wasmer loads a compiled artifact (a file
+  for `wasmer run`, or the folder of its compiled modules) and the tools agent's 26.2, the exact strings of compiler, settings and cpu.
+  The store has no artifact yet either, so the first job of a node (23.4) still compiles its modules.
+- A database that was repacked keeps the chunks of the old key until someone removes them. Nothing reads them.
+- The digest does not use the crypto crate (23.3).
+
+### 23.3 The program that makes the digest
+
+All sha384 checks of tools (the store, the node, the copy over ssh, the Wasmer package) go through one function, `replicate::sha384`. It runs
+`sha384sum`, or `shasum -a 384` on macOS. A missing program is an error ("computing a digest: No such file or directory"), the tool is not taken, and
+nothing is accepted without a check. So it is a risk of availability, not of safety. Where it is missing: busybox and Alpine without the
+`coreutils` package have `sha256sum` and `sha512sum` but no `sha384sum`; Windows has neither program. Debian and Ubuntu servers have it.
+The fallback costs about 20 lines in that one function: azlin-crypto is a dependency of the crate already, and `azul_crypto::hash::Hasher` hashes a
+stream with `update` and `finalize` (the role `HashRole::Content` is sha384 today), so the function would read the file in blocks and need no program.
+The Wasmer download is checked by `sha256sum` or `shasum -a 256` (`runtime.rs`), a separate place with the same two programs.
+This is not changed here.
+
+### 23.4 The first job of a node that has only a store folder
+
+`analysis/fresh_node.sh` makes a store of the three tools that `ingest.sh` proves (coreutils 1.0.27, tar 1.35.0, awk 20261106), once for each
+encoding, copies each into a folder, and runs `azci run --and-wait --tool coreutils --tool tar --tool awk -- 'ls --version; tar --version; awk --version'`
+on an empty home, with `AZCI_TOOLS` naming the folder and an empty cache folder for Wasmer. Three rounds, each in turn, then the same job again.
+
+| the store, the same three tools | bytes in the folder | the first job (wall, 3 rounds) | the job itself | the second job |
+|---|---:|---|---|---|
+| identity | 13 734 786 | 8.2, 5.6, 5.2 s | 3.9 to 4.8 s | 0.7 to 0.9 s |
+| zstd (level 19, window 27) | 3 244 795 | 5.8, 5.2, 5.0 s | 4.1 to 4.6 s | 0.7 to 0.9 s |
+| azc1 | 3 241 644 | 5.1, 5.0, 4.9 s | 4.0 to 4.4 s | 0.8 to 1.0 s |
+
+What the first job does on a node with nothing: it takes 3 files of 13 734 786 plain bytes into `tools/blobs`, whatever the store keeps. Nothing of
+the tools is built from source. Wasmer compiles 10 modules, 65 768 993 bytes of compiled code (the files in its cache folder after the job). The second
+job runs in 0.1 to 0.2 s with those files in the cache folder, so the 4 s of the first are the compile. The wall seconds beyond the job itself are
+0.7 to 1.2 s (4.3 s in the cold first round of identity). They are the same in the three encodings within the spread between rounds (0.5 s), so
+the decoder costs no time that can be seen. What those seconds hold is not split further. The packed store is 24 percent of the plain bytes (3.24 of 13.73 MB). The first round of the identity
+arm (8.2 s) was the first one on a cold runner. In the earlier run 49000609219 the first jobs took 3.9, 5.7 and 4.1 s (identity, zstd, azc1) and the
+second ones 0.5, 0.7 and 0.7 s, so one round says little: the figures above are the three rounds of one run, not a distribution.
+
+The goal "a node with only a store folder compiles nothing" is met for the tools and not for Wasmer: the 4 s are the 10 modules. An artifact that
+a node takes from the store would replace them, and that is what `bring_artifact` is for. It would trade 4 s of compile for 65.8 MB of compiled code,
+before any packing (the packed size of an artifact is not measured), so it pays on a fast link only. The test is the same script, with an artifact in the store.
+
+The encoder, run on the biggest module and on this program (`FRESH PACK`, one run each):
+
+| file | plain bytes | zstd 19 | azc1 19 |
+|---|---:|---|---|
+| coreutils-1.0.27.webc | 12 703 522 | 2 828 188 bytes in 2.8 s | 2 824 728 bytes in 2.5 s |
+| azci (headless, 31.3 MB) | 31 327 664 | 7 807 952 bytes in 10.8 s | 7 940 068 bytes in 8.9 s |
+
+The two encodings give the same size to within 1.7 percent on a module, and zstd (window 2^27, long-distance matching) takes 12 to 21 percent
+longer than azc1 (segments of 16 MiB) in these two runs.
+
+### 23.5 The size of the program
+
+The headless build (`--no-default-features --features metrics-db`, profile e2e-dll) is 31 327 664 bytes (22 850 000 stripped) with the client and
+28 222 520 bytes (20 000 848 stripped) on the commit before it (01ac8eb951, built in the same run). The client costs 3 105 144 bytes (11.0 percent), or
+2 849 152 stripped (14.2 percent). That is `azlin-compress` with the 20 crates it adds to this build, the decoder and the encoder. The default build, which links the window, is not measured for this.
+
+## 24. x64 and arm64: what treats them as equals and what does not
+
+AzCI is built for both. The owner's rule is that no part of it has a default architecture. This is the state of the code (read from the source on
+12 December; nothing of it was run on an arm64 machine).
+
+Equal:
+- The label of a runner becomes an architecture for both (`Platform::from_labels`: `-arm` and `-arm64` labels, macOS by its number or `-intel`), and
+  `runner.arch` is `X64` or `ARM64` from it. A node is Linux on `x86_64` or `aarch64` (`node.rs`), and `plan.rs` reads `x64`, `x86_64`, `amd64`, `arm64`
+  and `aarch64` the same way. The machine itself is read with `std::env::consts::ARCH`.
+- Wasmer is pinned for Linux x86_64 and Linux aarch64 (`runtime.rs`), and the tool store names the target of a Wasmer build
+  (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`). `bring_build` takes the target as an argument, so no target is written into it.
+- The tools of the store are `wasm32-wasix`: one file runs on both. The client has no fixed target or CPU: `bring_artifact` takes both from the machine
+  (23.1), the tests give it x86_64 and arm64 machines, and the copy of a whole store copies every row of `artifacts`, whatever its target and cpu.
+- The tests of the crate ran on Linux x86_64 (724 passed) and on Apple silicon (729 passed, run 49007587762). No run was made on a Linux arm64 machine:
+  `remote.sh` has no such runner.
+- The compile cache of rustc has the host of `rustc -vV` in its key, so an x86_64 entry is never taken by an arm64 node.
+- The cases of `regress` may name `x86_64` and `aarch64` in `needs.arch`.
+
+Not equal, or x64 only:
+- The plan does not look at the architecture of a node when it places a job. `PlanJob` has only the system, and `why_not` compares only the system
+  (`plan.rs`, "it runs only linux jobs"). A native step of a job that runs on an arm64 label can be placed on an x64 node, and the other way round. For jobs
+  in the wasm lane this does not matter. `NodeReport.arch` is printed and sent with a cache entry, and nothing compares it.
+- A node entry of a network file with no `arch` is x64 (`plan.rs`). It should be refused or read from the node.
+- `export.rs` writes `RUNNER_ARCH=X64` into every script it exports, whatever the job runs on.
+- `check --apt --deep` reads `binary-amd64/Packages.gz` and `Contents-amd64.gz` of one mirror (`apt_index.rs`). An arm64 image has other indexes
+  (`binary-arm64`, and the ports mirror).
+- Wasmer for macOS is pinned for Apple silicon only. An Intel Mac needs `AZCI_WASMER`.
+- `ensure` picks a tool by name and takes every row of that name, whatever the target. That is right while every tool is `wasm32-wasix`. A native tool in
+  the store needs a target filter first (`bring_build` has one, `ensure` has not).
+- `step_class.rs` and `check.rs` call a job on a Linux arm64 label "guest possible" (a guest could run its native programs). No x64 job gets that mark.
+  This one is deliberate (the guest is an arm64 Linux machine on an Apple silicon Mac) and is not symmetric.
+- The tools agent's `ingest.sh` downloads the pinned Wasmer and wasixcc for Linux x86_64 only (a Linux arm64 machine needs `WASMER=<path>` and has no wasixcc),
+  and `fresh_node.sh` takes its Wasmer from there. That is the tools agent's file.
