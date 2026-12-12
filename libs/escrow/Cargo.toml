@@ -1,7 +1,7 @@
-# The design is DESIGN.md (CRYPTO-36): Shamir shares of a seed, a suite 4 key pair, `seal_to` and `sign` of `azul-crypto`.
+# The design is DESIGN.md (CRYPTO-36): Shamir shares of a seed, a suite 4 key pair, `seal_to` and `sign` of `azlin-crypto`.
 # No primitive crate is named here. The Ristretto255 design of the first plan is gone.
 # The crate no longer takes azlin-seams or subtle: the random source, the clock and the comparison are
-# the ones of azul-crypto (`Rng`, `Policy::now`, `ct::ct_eq`).
+# the ones of azlin-crypto (`Rng`, `Policy::now`, `ct::ct_eq`).
 # New cryptography: external review before business launch (plan section 12).
 
 [package]
@@ -15,6 +15,6 @@ description = "Azlin escrow: escrow of the member keys of managed members: Shami
 publish = false
 
 [dependencies]
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-crypto = { path = "../crypto", default-features = false }
 zeroize = "1.8"
 thiserror = "2"

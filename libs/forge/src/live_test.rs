@@ -1,6 +1,6 @@
 //! Reads against the real GitHub, through the `gh` of the machine. They need the network and a login
 //! (or a `GH_TOKEN`), so they are ignored; the live step of the CI run starts them with `--ignored`,
-//! and a person with a login runs them with `cargo test -p azul-forge --features real-github-tests`.
+//! and a person with a login runs them with `cargo test -p azlin-forge --features real-github-tests`.
 //! They read one public repository and write nothing.
 //!
 //! What they prove is what the stand-ins cannot say: that the mapping of the provider holds for what

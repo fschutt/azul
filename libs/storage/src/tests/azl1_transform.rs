@@ -14,10 +14,10 @@ use crate::crypto::{
     CryptoError, DriveKey, FileKey, ObjectId,
 };
 
-const BASELINE_JPEG: &[u8] = include_bytes!("../../../azlin-compress/tests/fixtures/baseline.jpg");
+const BASELINE_JPEG: &[u8] = include_bytes!("../../../compress/tests/fixtures/baseline.jpg");
 const PROGRESSIVE_JPEG: &[u8] =
-    include_bytes!("../../../azlin-compress/tests/fixtures/progressive.jpg");
-const EMBEDDED_JPEG: &[u8] = include_bytes!("../../../azlin-compress/tests/fixtures/embedded.jpg");
+    include_bytes!("../../../compress/tests/fixtures/progressive.jpg");
+const EMBEDDED_JPEG: &[u8] = include_bytes!("../../../compress/tests/fixtures/embedded.jpg");
 
 fn never() -> WriteOptions {
     WriteOptions {

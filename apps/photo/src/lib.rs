@@ -19,7 +19,7 @@
 //! `LocalDrive` in the user's data folder (an `S3Drive` later), from an azul
 //! `Thread`. Exports are PNG or JPEG (with a quality).
 //!
-//! On azul-appkit: the switches (`--data-dir`, `--theme`, `--mode`,
+//! On azlin-appkit: the switches (`--data-dir`, `--theme`, `--mode`,
 //! `--screen`, `--sample`, `--shot`, a bare image path), the data root
 //! (`$AZLIN_DATA` or the user's), the settings page (theme and mode
 //! remembered in `photo/settings.json`), the shortcuts table, About.
@@ -105,7 +105,7 @@ pub const SHORTCUTS: [Shortcut; 22] = [
 ];
 
 /// The sample photo (examples/assets): a 1920 x 1080 JPEG.
-const SAMPLE_JPEG: &[u8] = include_bytes!("../../assets/images/cat_image.jpg");
+const SAMPLE_JPEG: &[u8] = include_bytes!("../../../examples/assets/images/cat_image.jpg");
 
 /// Which page the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +191,7 @@ pub struct PhotoApp {
     pub ants_timer: bool,
     /// The last pinch scale (pinches report it cumulatively).
     pub last_pinch: Option<f32>,
-    /// azul-appkit's kit: settings (remembered), the settings page, About.
+    /// azlin-appkit's kit: settings (remembered), the settings page, About.
     pub kit: RefAny,
     /// "Save changes?" is showing (the close guard asks).
     pub closing: bool,

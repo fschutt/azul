@@ -605,7 +605,7 @@ impl Rule {
 
     /// What the rule does, for people - "Weekly on Wednesday", "Every 2 weeks on Monday and
     /// Friday, 10 times", "Monthly on the last Friday, until 31 December 2026" - as messages of
-    /// azul-appkit's resources an app says in the window's language (`l10n::t_said`).
+    /// azlin-appkit's resources an app says in the window's language (`l10n::t_said`).
     #[must_use]
     pub fn description(&self, first: NaiveDate) -> Said {
         let n = i64::from(self.interval.max(1));
@@ -1029,8 +1029,8 @@ mod tests {
         ));
     }
 
-    /// What a rule does, as messages of azul-appkit's resources an app says in the window's
-    /// language (azul-appkit's `l10n_switch_tests` say them in English and German).
+    /// What a rule does, as messages of azlin-appkit's resources an app says in the window's
+    /// language (azlin-appkit's `l10n_switch_tests` say them in English and German).
     #[test]
     fn a_rule_says_what_it_does_as_messages() {
         use crate::said::{Said, SaidArg};

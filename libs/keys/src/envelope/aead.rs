@@ -2,7 +2,7 @@
 //! drawn from the entropy seam, and the associated data the caller passes (planning/architecture.md
 //! section 5.5, "`nonce`, `ct` | XChaCha20-Poly1305"; build unit S15, lane W1-S15b).
 //!
-//! The cipher is the AEAD role of azul-crypto. This crate names no cipher crate.
+//! The cipher is the AEAD role of azlin-crypto. This crate names no cipher crate.
 //!
 //! Algorithms 1 and 2 reach this layer through their own key derivations; lane W1-S15d reuses it
 //! for algorithms 3, 4 and 5 (through `seal_with_key`, which also builds the associated data

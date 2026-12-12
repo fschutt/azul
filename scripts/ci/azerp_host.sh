@@ -9,7 +9,7 @@
 #
 # Steps (AZERP_ONLY names them, comma separated; none named = all of them; a step needs the build before it):
 #   build      desktop_e2e_build.sh linux AzERP (about 25 minutes cold for the library, a cache of the run before makes it less)
-#   scenarios  every examples/azul-erp/e2e/*.json in the app's binary, one process per file: AZ_E2E=<file>, the headless backend; the
+#   scenarios  every apps/erp/e2e/*.json in the app's binary, one process per file: AZ_E2E=<file>, the headless backend; the
 #              engine's frames of each file in demo-out/azerp/scenarios/<file stem>/ (AZ_E2E_SHOT_DIR) and the report in
 #              demo-out/azerp/scenarios/<file stem>.txt. AZERP_FILES names files (stems, space separated) to run only those.
 #   flows      scripts/azerp_e2e.py: the flows with files (new asset, check-out, maintenance, delete, export, reports, run, restart + import)
@@ -52,7 +52,7 @@ scenarios() {
   [ -x "$app" ] || { echo "no $app: the build step has not run"; return 3; }
   local code=0 f stem one
   mkdir -p "$out/scenarios"
-  for f in examples/azul-erp/e2e/*.json; do
+  for f in apps/erp/e2e/*.json; do
     [ -f "$f" ] || continue
     stem="$(basename "$f" .json)"
     if [ -n "${AZERP_FILES:-}" ]; then

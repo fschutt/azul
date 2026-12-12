@@ -79,7 +79,7 @@ pub static SCREENS: [&str; 21] = [
     "mapping-all",
 ];
 
-/// What azul-appkit's switches know about the preview.
+/// What azlin-appkit's switches know about the preview.
 pub static SPEC: AppSpec = AppSpec {
     name: "AzForgePreview",
     binary: "forge-preview",

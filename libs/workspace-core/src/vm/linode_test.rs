@@ -1,7 +1,7 @@
 //! The Linode client against small documents in the shape of its API reference: the catalog with
 //! the prices of the places, the single call of an order with the key inside it, the errors, the
 //! reverse name that needs the address record first, and the delete. The full flow against the
-//! simulator is in `azul-workspace-testbeds` (`vm_linode_tests.rs`).
+//! simulator is in `azlin-workspace-testbeds` (`vm_linode_tests.rs`).
 
 use azul_storage::transport::Method;
 use serde_json::{json, Value};

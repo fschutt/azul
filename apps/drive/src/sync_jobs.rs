@@ -1,4 +1,4 @@
-//! AzDrive's folder sync on worker threads (azcloud-kit's `sync::session`) and what starts it.
+//! AzDrive's folder sync on worker threads (azlin-cloud-kit's `sync::session`) and what starts it.
 //!
 //! - One [`SyncJob`] per azul `Thread`: a PASS of a synced drive (its progress streamed back
 //!   at most ten times a second while it runs), a cloud-only file OPENED (downloaded - and
@@ -10,7 +10,7 @@
 //!   conditional read of the drive (a HEAD of the plain index; an encrypted drive's own
 //!   index polls its manifest) and a scan of the folder.
 //! - A drive's calls go through the drive the window holds: an Azlin drive refreshes its
-//!   credentials under the drive's keyring lock (azcloud-kit's `AzlinAccount`, as
+//!   credentials under the drive's keyring lock (azlin-cloud-kit's `AzlinAccount`, as
 //!   `SharedKeyring::with_drive_token` does), so two AzDrive windows never spend one drive
 //!   token twice. No call here takes the drive token itself.
 //! - Plain drives sync through the plain index and blobs (`DriveStore`); an encrypted drive
@@ -302,11 +302,11 @@ pub(crate) enum SyncJob {
     },
     /// "Send them again": files kept after the drive deleted them elsewhere go up next pass.
     SendKept { work: SyncWork, keys: Vec<String> },
-    /// The read-back of both sides (azcloud-kit's `sync::verify`): damaged copies healed from
+    /// The read-back of both sides (azlin-cloud-kit's `sync::verify`): damaged copies healed from
     /// good ones; its report kept in the state folder.
     Verify { work: SyncWork },
     /// Files moved into the synced folder at `key`: copied now, each source removed once a pass
-    /// committed its copy (azcloud-kit's `sync::movein`).
+    /// committed its copy (azlin-cloud-kit's `sync::movein`).
     MoveIn {
         work: SyncWork,
         from: PathBuf,
@@ -351,7 +351,7 @@ pub(crate) struct PassDone {
     pub conflicts: usize,
     pub cloud_only: usize,
     pub freed: usize,
-    /// The burst guard's pause (azcloud-kit's `guard`): uploads held back, downloads went on.
+    /// The burst guard's pause (azlin-cloud-kit's `guard`): uploads held back, downloads went on.
     pub paused: Option<azcloud_kit::sync::guard::Pause>,
     /// What the drive's index uses that this version does not know (D43).
     pub newer_format: Vec<String>,
@@ -1357,7 +1357,7 @@ pub(crate) fn open_if_synced(
 /// What a pass's guards said, against the states `before` it: a new burst pause or mass delete
 /// is printed (`AZDRIVE_SYNC_BURST <drive> burst|encryption <changes>`, `AZDRIVE_SYNC_MASS_DELETE
 /// <drive> here|there <count>`) and asked once (the next question); a newer drive format is the
-/// drive's problem "Update the app..." (azcloud-kit's table: the status line, one notification).
+/// drive's problem "Update the app..." (azlin-cloud-kit's table: the status line, one notification).
 fn guards_seen(
     info: &mut CallbackInfo,
     s: &mut DriveState,

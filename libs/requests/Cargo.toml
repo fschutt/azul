@@ -11,6 +11,6 @@ description = "Azlin requests: requests and AZD2 drops"
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-policy = { path = "../azlin-policy" }
+azlin-seams = { path = "../seams" }
+azlin-policy = { path = "../policy" }
 thiserror = "2"

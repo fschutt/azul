@@ -1,5 +1,5 @@
 //! CalDAV's events: AzCalendar's files, read and written with AzCalendar's own code
-//! (azul-calendar-core) - one `events/<id>.json` per event and one `calendars/<id>.json` per
+//! (azlin-calendar-core) - one `events/<id>.json` per event and one `calendars/<id>.json` per
 //! calendar in AzCalendar's data folder.
 //!
 //! - Each calendar is a collection, `/calendars/<id>/` (the default calendar, whose id is empty,

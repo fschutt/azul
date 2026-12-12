@@ -20,7 +20,7 @@ e azdrive 400 python3 scripts/azdrive_e2e.py --bin $B/AzDrive --out $L/azdrive-s
 e azdrive_add 400 python3 scripts/azdrive_add_e2e.py --bin $B/AzDrive --out $L/azdrive-add-shots
 e azdrive_add_recovery 400 python3 scripts/azdrive_add_e2e.py --bin $B/AzDrive --recovery --out $L/azdrive-add-rec-shots
 e s3_transfer 300 python3 scripts/s3_transfer_e2e.py --bin $B/examples/s3_transfer
-e azbridge 300 python3 scripts/azbridge_e2e.py --bin $B/azul-bridge --azcloud examples/azcloud-api/target/release/azcloud
+e azbridge 300 python3 scripts/azbridge_e2e.py --bin $B/azul-bridge --azcloud apps/cloud-api/target/release/azcloud
 e azmail 400 python3 scripts/azmail_e2e.py --bin $B/AzMail
 e azmaps 400 python3 scripts/azmaps_e2e.py --bin $B/AzMaps --out $L/azmaps-shots
 e azreader 300 python3 scripts/azreader_e2e.py --bin $B/AzReader --out $L/azreader-shots
@@ -52,8 +52,8 @@ e azterm 240 python3 scripts/azterm_e2e.py --bin $B/AzTerm --out $L/azterm-shots
 e azvideocut 300 python3 scripts/azvideocut_e2e.py --bin $B/AzVideoCut --out $L/azvideocut-shots
 e azdrive_pick 300 python3 scripts/azdrive_pick_e2e.py --bin $B/AzDrive
 # AzDrive's sync under hostile conditions (headless): every scenario but the 100,000 small files and the 50 GB file,
-# then the big file at 4 GB (killed mid-upload, resumed). Needs the azcloud CLI (examples/azcloud-api).
-AZCLOUD=examples/azcloud-api/target/release/azcloud
+# then the big file at 4 GB (killed mid-upload, resumed). Needs the azcloud CLI (apps/cloud-api).
+AZCLOUD=apps/cloud-api/target/release/azcloud
 CHAOS_LIGHT=special-files,names,server-errors,flap-upload,kill-every-step,offline-conflict,delete-vs-edit,rename-storm,changed-during,long-names,clock-skew,quota,revoked,sleep,disk-full,dns,slow-dns,iroh-lane,encrypted-bulk,rotation,ransomware
 e azdrive_chaos 5400 python3 scripts/azdrive_chaos_e2e.py --bin $B/AzDrive --azcloud $AZCLOUD --only $CHAOS_LIGHT
 e azdrive_chaos_big 2400 python3 scripts/azdrive_chaos_e2e.py --bin $B/AzDrive --azcloud $AZCLOUD --only fifty-gb --big-gb 4

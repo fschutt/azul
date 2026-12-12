@@ -1,5 +1,5 @@
 //! The first unlock of a vault file that an earlier build wrote makes it new: the slot that opened
-//! it and the body. The file is the golden file of `azul-password-core` (version 1 of the container,
+//! it and the body. The file is the golden file of `azlin-password-core` (version 1 of the container,
 //! the sample vault, the password "master", the device "Laptop").
 
 use azul_pim::testing::TempDir;
@@ -14,7 +14,7 @@ use azpasswordcore::{
 
 use crate::store::{backup_key, file_key, run, Done, Work};
 
-const SAMPLE_V1: &[u8] = include_bytes!("../../azul-password-core/golden/sample_v1.azvault");
+const SAMPLE_V1: &[u8] = include_bytes!("../../../libs/password-core/golden/sample_v1.azvault");
 const ID: &str = "5d0f8d4e-6b8e-4c1e-9a43-1f4c2b7e9a10";
 const DEVICE_KEY: &str = "e865e385cb014cae5a0a347cf588583fcd8d23ff13c4f052c67e6a46a45d6728";
 const DEVICE_SLOT: &str = "0518414bcbe575ea";

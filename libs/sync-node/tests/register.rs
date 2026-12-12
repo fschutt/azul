@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::sim::Rng;
 use azlin_seams::{ByteCount, Span};
-use azlin_sync::{
+use azlin_sync_node::{
     resolve_lost_cas, CasOutcome, HeadLimits, HeadRecord, HeadRegister, HeadValue, LockTerm,
     LostCas, Requester, RestoreAsOfRefusal, RestoreAuth, ResumeRefusal, Version, Writer, HEAD_MAX,
     HEAD_RECORD_OVERHEAD, HISTORY_PAGE_BYTES, HISTORY_PAGE_MAX,
@@ -827,7 +827,7 @@ fn a_legal_hold_stops_every_prune() {
 // Check 3: the lost reply
 // ---------------------------------------------------------------------------------------------
 
-fn page_from(register: &HeadRegister, from: u64) -> azlin_sync::HistoryPage {
+fn page_from(register: &HeadRegister, from: u64) -> azlin_sync_node::HistoryPage {
     register.history(version(from), HISTORY_PAGE_MAX)
 }
 
@@ -1068,7 +1068,7 @@ fn lost_reply_with_too_short_history_is_unknown_never_not_landed() {
     );
     assert_eq!(got, LostCas::Landed(version(2)));
     // And an empty page cannot say either.
-    let empty = azlin_sync::HistoryPage {
+    let empty = azlin_sync_node::HistoryPage {
         records: Vec::new(),
         next: None,
         oldest: None,
@@ -1113,7 +1113,7 @@ fn a_write_that_expected_the_largest_version_cannot_have_landed() {
         retain_until: None,
         restored_from: None,
     };
-    let page = azlin_sync::HistoryPage {
+    let page = azlin_sync_node::HistoryPage {
         records: vec![head.clone()],
         next: None,
         oldest: Some(last),

@@ -1,4 +1,4 @@
-//! The commands of AzCalendar's search and command bar: row 3 of the Home tab (azul-appkit's `command_bar`).
+//! The commands of AzCalendar's search and command bar: row 3 of the Home tab (azlin-appkit's `command_bar`).
 //!
 //! The bar searches the events: the title, the place, the notes and the people. Enter finds the next one; the view goes to its day and
 //! the Preview shows it. A leading `/` lists the commands. A command runs the same code as the button of the ribbon. What only needs the

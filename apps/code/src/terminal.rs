@@ -3,7 +3,7 @@
 //! Kill Terminal, Close) over azul's `TerminalView` of the shell in front.
 //!
 //! A shell is the user's (`$SHELL`, or `--shell`) on a PTY in the
-//! workspace's folder, through azul-termkit - AzTerm's session and screen,
+//! workspace's folder, through azlin-termkit - AzTerm's session and screen,
 //! the same code. The view is a `VirtualView` scrolled in whole lines (a
 //! scrollback of [`SCROLLBACK`] lines costs what a screen does); its data
 //! callback gives the screen for the grid it has room for (the engine and

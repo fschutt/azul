@@ -17,7 +17,7 @@
 //!   ([`KeyringStore`]) under a versioned header; never in a file, a log or a command line.
 //!
 //! Every module is written from the public documentation of its provider. The simulators in
-//! `azul-workspace-testbeds` follow the same text. Where a real service may differ, the module
+//! `azlin-workspace-testbeds` follow the same text. Where a real service may differ, the module
 //! says so.
 
 use std::time::Duration;

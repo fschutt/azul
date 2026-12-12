@@ -1,4 +1,4 @@
-//! azul-review-link: what the AzReview phone companion and AzReview say to each other.
+//! azlin-review-link: what the AzReview phone companion and AzReview say to each other.
 //!
 //! The phone is the touch surface of a desk with a pen tablet that has no touch: it pans and zooms the Mac's page
 //! around the pen, browses the workspace's files and presses four quick buttons that stand for the user's

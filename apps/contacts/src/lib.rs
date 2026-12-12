@@ -3,7 +3,7 @@
 //! sidebar, the ribbon with the location, the Preview, the phone's drawer and sheets) that works the
 //! same on a phone.
 //!
-//! The model is plain Rust, tested without a window, in azul-contacts-core (so the Azlin Bridge's
+//! The model is plain Rust, tested without a window, in azlin-contacts-core (so the Azlin Bridge's
 //! CardDAV runs the same code); it keeps its module names here (`crate::contact`):
 //! - [`vcard`]: vCard 3.0 / 4.0 content lines - folding, escaping, parameters, multiple values;
 //! - [`contact`]: the contact and its vCard 3.0 / 4.0 form;

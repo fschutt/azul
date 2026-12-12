@@ -3,13 +3,13 @@
 #   gh workflow run server-tools.yml --ref master                     a dry run: tests, builds, lists; uploads nothing
 #   gh workflow run server-tools.yml --ref master -f dry_run=false    also uploads them to the prerelease `server-tools-<version>`
 #
-# This is the one program the AzWorkspace app installs next to Stalwart on the user's mail server (examples/azlin-deliver/CONTRACT.md):
+# This is the one program the AzWorkspace app installs next to Stalwart on the user's mail server (libs/deliver/CONTRACT.md):
 # `azdrive deliver` and `azdrive sync` run from the same file as two units under two users, and `azdrive monitor sample` keeps the history
 # of the server once a minute as a third unit with a timer.
-# The release is its own: a new tag `server-tools-<version>` (the version of the azdrive-cli crate), marked as a prerelease. It is not
+# The release is its own: a new tag `server-tools-<version>` (the version of the azlin-drive-cli crate), marked as a prerelease. It is not
 # an Azul release, it is never the latest release, and it changes no Azul version. A new version of the programs is a new tag.
 #
-# The run writes `server-binaries.json` (examples/azlin-deliver/build-server-binaries.sh): for every file its https address on that
+# The run writes `server-binaries.json` (libs/deliver/build-server-binaries.sh): for every file its https address on that
 # release, its sha256 and its size. A dry run writes it for the local path mode instead: no address, the file name as `local_path`;
 # the artifact `server-tools` is then a folder an app can install from without any publication. The app pins those hashes and refuses a file that differs. So the files of one run and the list of
 # the same run belong together: the list is committed from the run's artifact after the files are on the release. The run downloads
@@ -82,8 +82,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' examples/azdrive-cli/Cargo.toml | head -1)"
-          case "$version" in *[!0-9.]*|'') echo "::error::no version in examples/azdrive-cli/Cargo.toml"; exit 1;; esac
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' apps/drive-cli/Cargo.toml | head -1)"
+          case "$version" in *[!0-9.]*|'') echo "::error::no version in apps/drive-cli/Cargo.toml"; exit 1;; esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=server-tools-$version" >> "$GITHUB_OUTPUT"
           echo "the commit: $(git rev-parse HEAD), the release: server-tools-$version"
@@ -91,7 +91,7 @@ jobs:
       # What is published has passed its own tests, on the machine that builds it.
       - name: The tests of the three crates
         shell: bash
-        run: cargo test --no-fail-fast -p azlin-drop -p azlin-deliver -p azdrive-cli
+        run: cargo test --no-fail-fast -p azlin-drop -p azlin-deliver -p azlin-drive-cli
 
       # A dry run lists the files for the local path mode (no address, `local_path` is the file next to the list); a real run lists
       # their addresses on the release.
@@ -104,7 +104,7 @@ jobs:
           set -euo pipefail
           args=(server-tools)
           [ "$DRY_RUN" = true ] || args+=("https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG")
-          examples/azlin-deliver/build-server-binaries.sh "${args[@]}" | tee build-server-binaries.log
+          libs/deliver/build-server-binaries.sh "${args[@]}" | tee build-server-binaries.log
           file server-tools/* | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l server-tools
           {
@@ -124,7 +124,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          examples/azlin-deliver/check-server-binaries.sh server-tools "$VERSION" build-server-binaries.log | tee -a "$GITHUB_STEP_SUMMARY"
+          libs/deliver/check-server-binaries.sh server-tools "$VERSION" build-server-binaries.log | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The history of a server (`azdrive monitor`): the built program looks at the runner, writes its ring file, prints it back, and the
       # timer is put on the runner with the steps of the app's button "Install the history timer". The unit runs under its own user in its
@@ -136,7 +136,7 @@ jobs:
           {
             echo "#### azdrive monitor on the runner"
             echo '```'
-            examples/azlin-deliver/check-monitor.sh server-tools/azdrive-x86_64-unknown-linux-musl --systemd 2>&1 | tee monitor-check.log
+            libs/deliver/check-monitor.sh server-tools/azdrive-x86_64-unknown-linux-musl --systemd 2>&1 | tee monitor-check.log
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -190,7 +190,7 @@ jobs:
             fi
           done
           if [ "$bad" = 1 ] && [ "$REPLACE" != true ]; then
-            echo "::error::a file of $TAG would change its hash: raise the version of azdrive-cli, or run with replace=true"
+            echo "::error::a file of $TAG would change its hash: raise the version of azlin-drive-cli, or run with replace=true"
             exit 1
           fi
 

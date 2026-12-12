@@ -1,5 +1,5 @@
 //! Where the bridge keeps its secrets: the per-install password, and the mail account's DKIM key
-//! and submission password when it sends. Every store is azul-storage's
+//! and submission password when it sends. Every store is azlin-storage's
 //! [`KeyringStore`] (CLIENT17's trait), and the entries have the OS keyring's names (AzMail's own
 //! for the account's), so AzMail and AzDrive read the same entries the bridge writes:
 //!
@@ -7,12 +7,12 @@
 //!   (`azul_storage_azul::azul_keyring::AzulKeyring`; the bridge built with its `os-keyring` feature,
 //!   which links libazul - what the apps ship with). Keychain on macOS, Credential Manager on
 //!   Windows, the Secret Service on Linux, all under azul's one service name.
-//! - [`KeyringChoice::File`]: azcloud-kit's [`FileSecrets`] - `secrets.json` in the bridge's state
+//! - [`KeyringChoice::File`]: azlin-cloud-kit's [`FileSecrets`] - `secrets.json` in the bridge's state
 //!   folder, readable by this user only (0600), written through a flushed temporary file - for a
 //!   build without libazul (the CI, a server without a desktop session).
 //!
 //! The drive's own session (its credentials and rotating drive token) stays in the state
-//! folder's secrets file: azcloud-kit's device account keeps it there.
+//! folder's secrets file: azlin-cloud-kit's device account keeps it there.
 
 use std::sync::Arc;
 

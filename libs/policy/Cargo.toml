@@ -11,5 +11,5 @@ description = "Azlin policy: the account policy table, inheritance, tightening a
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
+azlin-seams = { path = "../seams" }
 thiserror = "2"

@@ -1,4 +1,4 @@
-//! Gate: the bytes of an Azlin drive are named in azcloud-kit only, and an Azlin drive is opened in one
+//! Gate: the bytes of an Azlin drive are named in azlin-cloud-kit only, and an Azlin drive is opened in one
 //! place (X-DELTA-AZDRIVE-KEYS-4, -9; ARCH29 C6d).
 //!
 //! `AzlinDrive` was the account (lockdown, the count of stored bytes, the session, the node list) AND the
@@ -8,7 +8,7 @@
 //! `get`: what a job holds) and the bytes, `AzlinDrive` of `azcloud-kit/src/drive.rs`, a crate-private
 //! type that `azcloud_kit::open_azlin` hands only to the app's gate. Two rules keep it so:
 //!
-//! - **`azlin-byte-store-named`**: the identifier `AzlinDrive` is written in azcloud-kit and nowhere else
+//! - **`azlin-byte-store-named`**: the identifier `AzlinDrive` is written in azlin-cloud-kit and nowhere else
 //!   in shipped code (the compiler already refuses a path to a private type; this keeps a re-export, a
 //!   same-named type or a doc that points a new caller at it out). Zero outside the crate.
 //! - **`azlin-opened`**: every use of the name `open_azlin` - a call (`open_azlin(`,
@@ -34,7 +34,7 @@
 //!   is the other counted line (`mail_drive::wrap_auto`); a third place is a finding.
 //!
 //! - **`azlin-plain-bucket-opened`**: every use of `open_bucket` but its definition (`AzlinSession::open_bucket` of
-//!   azul-mail-core): where AzMail's and the bridge's code opens the plain BYTES of an Azlin drive from a session. It is
+//!   azlin-mail-core): where AzMail's and the bridge's code opens the plain BYTES of an Azlin drive from a session. It is
 //!   a `PlainBucket`, which is no drive: it is wrapped by `mail_drive::wrap` (the encryption's gate) or handed to
 //!   `pending_code::encrypt_new_drive`, and nothing reads or writes a file through it - but what it was, `open_drive`,
 //!   returned the `S3Drive` itself, and a new function that did `bucket.put(key, mail)` compiled and passed every gate
@@ -48,10 +48,11 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{idents, Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
 
 const BYTE_STORE: &str = "azlin-byte-store-named";
 const OPENED: &str = "azlin-opened";
@@ -208,21 +209,21 @@ fn rules() -> Vec<Rule> {
 /// Where the rules may be broken, and why. TO SHRINK.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         BYTE_STORE,
         9,
         "the bytes of an Azlin drive are azcloud-kit's: `drive.rs` defines them (the struct, its impls, the macro call) and puts \
          them over an account (the two places the `azlin-byte-store-made` rule counts)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         MADE,
         2,
         "`open_azlin` (the bytes it hands to the gate) and `AzlinAccount::unlocked` (the vault's own handle, \
          below the gate on purpose: its bytes go to `UnlockedDrive` and nothing else)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         GATE_MADE,
         1,
         "`gate_over`, called by `open_azlin`: THE one place that makes the encryption's gate over an Azlin drive's \
@@ -230,7 +231,7 @@ const ALLOWED: &[Allow] = &[
          (X-DELTA-STRUCT4-1)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/e2e/",
+        "apps/drive/src/e2e/",
         GATE_MADE,
         2,
         "the E2E commands' encrypted remotes (registered only when AZ_E2E or AZ_DEBUG is set): each device of a scenario \
@@ -238,13 +239,13 @@ const ALLOWED: &[Allow] = &[
          own name, the way two computers would; counted, so a new one there is seen",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/lib.rs",
+        "libs/cloud-kit/src/lib.rs",
         OPENED,
         1,
         "the re-export of `open_azlin` (`pub use drive::{..}`)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/lib.rs",
+        "apps/drive/src/lib.rs",
         OPENED,
         1,
         "Slot::open_azlin_in: the one opener of an Azlin drive in the apps; it gives the opener the parts of the gate \
@@ -253,7 +254,7 @@ const ALLOWED: &[Allow] = &[
          `azlin-plain-bucket-opened`)",
     ),
     Allow::exactly(
-        "examples/azul-mail-core/src/mail_drive.rs",
+        "libs/mail-core/src/mail_drive.rs",
         GATE_MADE,
         1,
         "`mail_drive::wrap_auto`: AzMail's and the bridge's own gate over a bucket they build from a session - an \
@@ -261,7 +262,7 @@ const ALLOWED: &[Allow] = &[
          drive: X-DELTA-STRUCT4-6)",
     ),
     Allow::exactly(
-        "examples/azul-mail-core/src/mail_drive.rs",
+        "libs/mail-core/src/mail_drive.rs",
         PLAIN_OPENED,
         3,
         "`receive_drops` (the drive's key and drop files, read in the plain bucket and filed into the encrypted drive), \
@@ -270,7 +271,7 @@ const ALLOWED: &[Allow] = &[
          under the encryption's gate in the same statement)",
     ),
     Allow::exactly(
-        "examples/azul-mail/src/lib.rs",
+        "apps/mail/src/lib.rs",
         PLAIN_OPENED,
         1,
         "the job that makes a new drive: the plain bucket goes to `pending_code::encrypt_new_drive`, which writes the \
@@ -310,42 +311,42 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
 
 const SMALL: &[Root] = &[
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 1,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 1,
     },
 ];
 
 const LISTED: &[Allow] = &[
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         GATE_MADE,
         1,
         "the planted kit's one gate",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         BYTE_STORE,
         4,
         "the planted kit's drive.rs: the struct, its impl and the two places that put it over an account",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         MADE,
         2,
         "the planted kit's two places that make the bytes",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/lib.rs",
+        "libs/cloud-kit/src/lib.rs",
         OPENED,
         1,
         "the planted kit's re-export",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/lib.rs",
+        "apps/drive/src/lib.rs",
         OPENED,
         1,
         "the planted opener",
@@ -355,37 +356,37 @@ const LISTED: &[Allow] = &[
 /// [`LISTED`] and the one plain bucket a planted job may open.
 const LISTED_PLAIN: &[Allow] = &[
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         GATE_MADE,
         1,
         "the planted kit's one gate",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         BYTE_STORE,
         4,
         "the planted kit's drive.rs: the struct, its impl and the two places that put it over an account",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         MADE,
         2,
         "the planted kit's two places that make the bytes",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/lib.rs",
+        "libs/cloud-kit/src/lib.rs",
         OPENED,
         1,
         "the planted kit's re-export",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/lib.rs",
+        "apps/drive/src/lib.rs",
         OPENED,
         1,
         "the planted opener",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/jobs.rs",
+        "apps/drive/src/jobs.rs",
         PLAIN_OPENED,
         1,
         "the planted job's one plain bucket",
@@ -426,13 +427,13 @@ fn a_planted_job_that_names_the_bytes_and_a_second_opener_are_caught() {
     let base = base_with(
         "planted",
         &[
-            ("examples/azcloud-kit/src/lib.rs", KIT_LIB),
-            ("examples/azcloud-kit/src/drive.rs", KIT_DRIVE),
+            ("libs/cloud-kit/src/lib.rs", KIT_LIB),
+            ("libs/cloud-kit/src/drive.rs", KIT_DRIVE),
             (
-                "examples/azul-drive/src/lib.rs",
+                "apps/drive/src/lib.rs",
                 &format!("mod jobs;\n{drive_lib}"),
             ),
-            ("examples/azul-drive/src/jobs.rs", jobs.as_str()),
+            ("apps/drive/src/jobs.rs", jobs.as_str()),
         ],
     );
     let wrong = check(&base, LISTED).expect_err("the job names the bytes and opens a drive");
@@ -440,25 +441,25 @@ fn a_planted_job_that_names_the_bytes_and_a_second_opener_are_caught() {
     assert!(
         wrong
             .iter()
-            .any(|w| w.starts_with("examples/azul-drive/src/jobs.rs:2") && w.contains(BYTE_STORE)),
+            .any(|w| w.starts_with("apps/drive/src/jobs.rs:2") && w.contains(BYTE_STORE)),
         "{wrong:?}"
     );
     assert!(
         wrong
             .iter()
-            .any(|w| w.starts_with("examples/azul-drive/src/jobs.rs:5") && w.contains(OPENED)),
+            .any(|w| w.starts_with("apps/drive/src/jobs.rs:5") && w.contains(OPENED)),
         "{wrong:?}"
     );
     // Without the job, the listed places are counted and nothing else is found.
     std::fs::write(
-        base.join("examples/azul-drive/src/jobs.rs"),
+        base.join("apps/drive/src/jobs.rs"),
         "pub fn clean() {}\n",
     )
     .unwrap();
     assert_eq!(check(&base, LISTED), Ok(9));
     // A second opener in the listed file is a new site: the count says so.
     std::fs::write(
-        base.join("examples/azul-drive/src/lib.rs"),
+        base.join("apps/drive/src/lib.rs"),
         format!("mod jobs;\n{drive_lib}{drive_lib}"),
     )
     .unwrap();
@@ -498,16 +499,16 @@ fn x_delta_struct3_12_every_spelling_of_the_opener_and_a_new_kit_function_that_m
         "spellings",
         &[
             (
-                "examples/azcloud-kit/src/lib.rs",
+                "libs/cloud-kit/src/lib.rs",
                 &format!("mod bytes;\n{KIT_LIB}"),
             ),
-            ("examples/azcloud-kit/src/bytes.rs", kit_function),
-            ("examples/azcloud-kit/src/drive.rs", KIT_DRIVE),
+            ("libs/cloud-kit/src/bytes.rs", kit_function),
+            ("libs/cloud-kit/src/drive.rs", KIT_DRIVE),
             (
-                "examples/azul-drive/src/lib.rs",
+                "apps/drive/src/lib.rs",
                 &format!("mod jobs;\n{drive_lib}"),
             ),
-            ("examples/azul-drive/src/jobs.rs", spellings.as_str()),
+            ("apps/drive/src/jobs.rs", spellings.as_str()),
         ],
     );
     let wrong = check(&base, LISTED).expect_err("the spellings and the kit function are found");
@@ -517,38 +518,38 @@ fn x_delta_struct3_12_every_spelling_of_the_opener_and_a_new_kit_function_that_m
             .any(|w| w.starts_with(&format!("{file}:{line}:")) && w.contains(rule))
     };
     assert!(
-        at("examples/azul-drive/src/jobs.rs", 2, OPENED),
+        at("apps/drive/src/jobs.rs", 2, OPENED),
         "the path through the module: {wrong:?}"
     );
     assert!(
-        at("examples/azul-drive/src/jobs.rs", 4, OPENED),
+        at("apps/drive/src/jobs.rs", 4, OPENED),
         "an import under another name: {wrong:?}"
     );
     assert!(
-        at("examples/azul-drive/src/jobs.rs", 6, OPENED),
+        at("apps/drive/src/jobs.rs", 6, OPENED),
         "a function value: {wrong:?}"
     );
     assert!(
-        at("examples/azcloud-kit/src/bytes.rs", 2, MADE),
+        at("libs/cloud-kit/src/bytes.rs", 2, MADE),
         "a new kit function that makes the bytes, in a kit file nobody listed: {wrong:?}"
     );
     assert!(
-        at("examples/azcloud-kit/src/bytes.rs", 2, BYTE_STORE),
+        at("libs/cloud-kit/src/bytes.rs", 2, BYTE_STORE),
         "and names them: {wrong:?}"
     );
     // A third place that makes the bytes in `drive.rs` is a new site there.
     std::fs::write(
-        base.join("examples/azcloud-kit/src/drive.rs"),
+        base.join("libs/cloud-kit/src/drive.rs"),
         format!("{KIT_DRIVE}pub fn third(account: A) {{\n    let bytes = AzlinDrive::over(account);\n}}\n"),
     )
     .unwrap();
     std::fs::write(
-        base.join("examples/azcloud-kit/src/bytes.rs"),
+        base.join("libs/cloud-kit/src/bytes.rs"),
         "pub fn clean() {}\n",
     )
     .unwrap();
     std::fs::write(
-        base.join("examples/azul-drive/src/jobs.rs"),
+        base.join("apps/drive/src/jobs.rs"),
         "pub fn clean() {}\n",
     )
     .unwrap();
@@ -586,16 +587,16 @@ fn x_delta_struct4_1_every_place_that_makes_the_encryptions_gate_is_a_counted_li
     let base = base_with(
         "gate-made",
         &[
-            ("examples/azcloud-kit/src/lib.rs", KIT_LIB),
-            ("examples/azcloud-kit/src/drive.rs", KIT_DRIVE),
-            ("examples/azul-drive/src/lib.rs", drive_lib),
-            ("examples/azul-drive/src/jobs.rs", jobs.as_str()),
+            ("libs/cloud-kit/src/lib.rs", KIT_LIB),
+            ("libs/cloud-kit/src/drive.rs", KIT_DRIVE),
+            ("apps/drive/src/lib.rs", drive_lib),
+            ("apps/drive/src/jobs.rs", jobs.as_str()),
         ],
     );
     let wrong = check(&base, LISTED).expect_err("four more places make the gate");
     let at = |line: usize| {
         wrong.iter().any(|w| {
-            w.starts_with(&format!("examples/azul-drive/src/jobs.rs:{line}:"))
+            w.starts_with(&format!("apps/drive/src/jobs.rs:{line}:"))
                 && w.contains(GATE_MADE)
         })
     };
@@ -605,13 +606,13 @@ fn x_delta_struct4_1_every_place_that_makes_the_encryptions_gate_is_a_counted_li
     assert!(at(8), "a function value: {wrong:?}");
     // The kit's one gate is the listed line: without the others the gate holds, with a second one in its file it does not.
     std::fs::write(
-        base.join("examples/azul-drive/src/jobs.rs"),
+        base.join("apps/drive/src/jobs.rs"),
         "pub fn clean() {}\n",
     )
     .unwrap();
     assert_eq!(check(&base, LISTED), Ok(9));
     std::fs::write(
-        base.join("examples/azcloud-kit/src/drive.rs"),
+        base.join("libs/cloud-kit/src/drive.rs"),
         format!("{KIT_DRIVE}pub fn second(b: Arc<dyn Drive>) {{\n    let _ = AutoEncrypted::new(b, \"d_other\", keyring, None);\n}}\n"),
     )
     .unwrap();
@@ -648,10 +649,10 @@ fn x_delta_struct4_6_every_place_that_opens_the_plain_bytes_of_a_drive_is_a_coun
     let base = base_with(
         "plain-bucket",
         &[
-            ("examples/azcloud-kit/src/lib.rs", KIT_LIB),
-            ("examples/azcloud-kit/src/drive.rs", KIT_DRIVE),
-            ("examples/azul-drive/src/lib.rs", drive_lib),
-            ("examples/azul-drive/src/jobs.rs", jobs.as_str()),
+            ("libs/cloud-kit/src/lib.rs", KIT_LIB),
+            ("libs/cloud-kit/src/drive.rs", KIT_DRIVE),
+            ("apps/drive/src/lib.rs", drive_lib),
+            ("apps/drive/src/jobs.rs", jobs.as_str()),
         ],
     );
     // None of them is listed: each is a finding with its line, whatever the spelling.
@@ -659,7 +660,7 @@ fn x_delta_struct4_6_every_place_that_opens_the_plain_bytes_of_a_drive_is_a_coun
         check(&base, LISTED).expect_err("three places open the plain bytes and none is listed");
     let at = |line: usize| {
         wrong.iter().any(|w| {
-            w.starts_with(&format!("examples/azul-drive/src/jobs.rs:{line}:"))
+            w.starts_with(&format!("apps/drive/src/jobs.rs:{line}:"))
                 && w.contains(PLAIN_OPENED)
         })
     };
@@ -677,13 +678,13 @@ fn x_delta_struct4_6_every_place_that_opens_the_plain_bytes_of_a_drive_is_a_coun
     );
     // One call in the listed file holds; a second one is a new site.
     std::fs::write(
-        base.join("examples/azul-drive/src/jobs.rs"),
+        base.join("apps/drive/src/jobs.rs"),
         "pub fn one(s: &AzlinSession, t: Box<dyn Transport>) {\n    let _ = s.open_bucket(None, t);\n}\n",
     )
     .unwrap();
     assert_eq!(check(&base, LISTED_PLAIN), Ok(10));
     std::fs::write(
-        base.join("examples/azul-drive/src/jobs.rs"),
+        base.join("apps/drive/src/jobs.rs"),
         "pub fn two(s: &AzlinSession, t: Box<dyn Transport>, u: Box<dyn Transport>) {\n    let _ = s.open_bucket(None, t);\n    let _ = s.open_bucket(None, u);\n}\n",
     )
     .unwrap();
@@ -696,18 +697,18 @@ fn x_delta_struct4_6_every_place_that_opens_the_plain_bytes_of_a_drive_is_a_coun
     );
     // The same call in a file nobody listed is a finding.
     std::fs::write(
-        base.join("examples/azul-drive/src/jobs.rs"),
+        base.join("apps/drive/src/jobs.rs"),
         "pub fn clean() {}\n",
     )
     .unwrap();
     std::fs::write(
-        base.join("examples/azul-drive/src/other.rs"),
+        base.join("apps/drive/src/other.rs"),
         "pub fn leak(s: &AzlinSession, t: Box<dyn Transport>) {\n    let _ = s.open_bucket(None, t);\n}\n",
     )
     .unwrap();
     // (a file no `mod` names is no file of a build: the gate reads the ones the lib declares)
     std::fs::write(
-        base.join("examples/azul-drive/src/lib.rs"),
+        base.join("apps/drive/src/lib.rs"),
         format!("mod other;\n{drive_lib}"),
     )
     .unwrap();
@@ -715,7 +716,7 @@ fn x_delta_struct4_6_every_place_that_opens_the_plain_bytes_of_a_drive_is_a_coun
     assert!(
         wrong
             .iter()
-            .any(|w| w.starts_with("examples/azul-drive/src/other.rs:2:")
+            .any(|w| w.starts_with("apps/drive/src/other.rs:2:")
                 && w.contains(PLAIN_OPENED)),
         "{wrong:?}"
     );

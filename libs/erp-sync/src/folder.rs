@@ -1,7 +1,7 @@
 //! The synced folder, as the change log sees it (design sections 7.3 and 14.6).
 //!
 //! The log needs three things of a folder: write a file whole, list the files under a prefix, read
-//! a file. The app gives it `azul-storage`; a test gives it [`MemFolder`]. The keys are the paths
+//! a file. The app gives it `azlin-storage`; a test gives it [`MemFolder`]. The keys are the paths
 //! under the data root:
 //!
 //! ```text

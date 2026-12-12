@@ -1,6 +1,6 @@
 //! Mode B in AzMail: the drive's file about its mail server is read after the Send/Receive of the drive, and an Azlin
 //! account that the file concerns sends through the server's submission with the mailbox password. The file's own
-//! format and its reading from a bucket are checked in azul-mail-core's `server_settings_test`.
+//! format and its reading from a bucket are checked in azlin-mail-core's `server_settings_test`.
 
 use crate::{
     account::{Account, AuthKind, AzlinLink, Protocol, Security, Server},

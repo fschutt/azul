@@ -1,4 +1,4 @@
-//! azul-search: the one fast search the Azlin apps share.
+//! azlin-search: the one fast search the Azlin apps share.
 //!
 //! AzDrive's search box and AzCode's find in files each had their own walk: a folder's names
 //! filtered on screen, a breadth-first listing read file by file through the drive. Both run on

@@ -1,8 +1,8 @@
 //! CalDAV's to-do lists: AzTasks' files - the one task store of the Azlin apps, `tasks/<list
-//! id>/list.json` and `tasks/<list id>/<task id>.json` of the drive (azul-pim's task model) -
+//! id>/list.json` and `tasks/<list id>/<task id>.json` of the drive (azlin-pim's task model) -
 //! each list a calendar collection of VTODOs at `/calendars/tasks-<list id>/`, what Apple
 //! Reminders and Thunderbird's tasks show. The VTODOs are AzTasks' own iCalendar code
-//! (azul-pim's `vtodo`):
+//! (azlin-pim's `vtodo`):
 //!
 //! - GET is AzTasks' export of the task: title, notes, due date and time, repeat, priority, tags,
 //!   done or started; its `UID` the one the program gave the to-do (kept in `pim-names.json`),

@@ -11,9 +11,9 @@ description = "Azlin registry vocabulary: ids, time, bytes, enums, anchors, sign
 publish = false
 
 [dependencies]
-azlin-keys = { path = "../azlin-keys", default-features = false }
-azlin-seams = { path = "../azlin-seams" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-keys = { path = "../keys", default-features = false }
+azlin-seams = { path = "../seams" }
+azlin-crypto = { path = "../crypto", default-features = false }
 subtle = "2"
 thiserror = "2"
 zeroize = "1.8"

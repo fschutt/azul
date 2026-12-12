@@ -422,7 +422,7 @@ fn secret_options_round_trip_through_the_keyring_text_and_never_show_in_debug() 
 
 #[test]
 fn an_azlin_session_in_the_keyring_still_reads_as_plain_credentials() {
-    // What azcloud-kit stores for an Azlin drive: the credentials and more.
+    // What azlin-cloud-kit stores for an Azlin drive: the credentials and more.
     let session = r#"{"drive_id":"d_k3f9","drive_token":"dt_f.1.x","access_key_id":"AKID",
         "secret_access_key":"secret","session_token":"st","expires_at":1791450900}"#;
     let credentials = Credentials::from_keyring_secret(session).unwrap();

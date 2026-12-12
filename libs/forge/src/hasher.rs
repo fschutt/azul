@@ -1,4 +1,4 @@
-//! The hash seam of the packs, filled by `azul-crypto`: [`CryptoHasher`] is the [`PackHasher`] an
+//! The hash seam of the packs, filled by `azlin-crypto`: [`CryptoHasher`] is the [`PackHasher`] an
 //! app passes to [`crate::ops::seal`], [`crate::store`] and the rest. It computes every hash of the
 //! registry (SHA-256, SHA-384, SHA-512, SHA3-512, BLAKE3-256) and nothing else.
 
@@ -7,7 +7,7 @@ use azul_crypto::hash::{hash, HashAlg};
 use crate::algs::AlgId;
 use crate::ops::PackHasher;
 
-/// The real hash functions, through `azul-crypto`.
+/// The real hash functions, through `azlin-crypto`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CryptoHasher;
 

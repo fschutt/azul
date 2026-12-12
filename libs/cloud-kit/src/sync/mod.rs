@@ -256,7 +256,7 @@ impl SyncOptions {
 #[derive(Clone, Debug)]
 pub struct LocalRoot {
     pub path: PathBuf,
-    /// The Azlin data root: written through azul-storage's `LocalDrive::new`,
+    /// The Azlin data root: written through azlin-storage's `LocalDrive::new`,
     /// which keeps its `.azlin/cache` manifest right (every app's write goes
     /// through it too).
     pub data_tree: bool,

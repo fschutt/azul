@@ -581,9 +581,9 @@ fn sources_under(dir: &Path, label: &str) -> Vec<(String, String)> {
 fn every_icon_an_app_asks_for_is_a_material_icon_azul_draws() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut apps = Vec::new();
-    for entry in fs::read_dir(&examples).expect("the examples folder").flatten() {
+    for entry in ["apps", "libs", "examples"].iter().flat_map(|top| fs::read_dir(examples.join("..").join(top)).into_iter().flatten()).flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("azul-") && name != "azul-icons-haiku" {
+        if name != "icons-haiku" {
             apps.extend(sources_under(&entry.path().join("src"), &name));
         }
     }

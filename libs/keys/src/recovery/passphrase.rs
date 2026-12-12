@@ -82,7 +82,7 @@ pub struct KdfParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KdfProfile {
     /// Argon2id with 256 MiB, 3 passes and 4 lanes (DRIFT X-DELTA-W1S15D-6: the brief says "as
-    /// azul-storage's `RecoveryKdf`", whose default is 1 lane; the numbers here follow the
+    /// azlin-storage's `RecoveryKdf`", whose default is 1 lane; the numbers here follow the
     /// brief's check C3).
     Production,
     /// Argon2id with 8 MiB, 1 pass and 2 lanes: fast enough for tests. Never for a real wrap: it is
@@ -189,7 +189,7 @@ pub(crate) fn check_limits(params: &KdfParams) -> Result<(), RecoveryError> {
 }
 
 /// The root key of `code`: Argon2id (version 1.3) over the code's bytes, the salt and the cost,
-/// 32 bytes, through the password role of azul-crypto. The memory is taken fallibly (a device that
+/// 32 bytes, through the password role of azlin-crypto. The memory is taken fallibly (a device that
 /// cannot give it gets `Kdf`, not an abort) and wiped afterwards.
 fn derive_root(
     code: &RecoveryCode,

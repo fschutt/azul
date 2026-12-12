@@ -1,7 +1,7 @@
 //! The registrar against a stand-in transport that records every call: the shape of the calls, the
 //! rules of a purchase (one call, never repeated, an intent first, a price asked again), the
 //! journal, the polling and the expiry lines. The simulator of the Registrar, with the whole account
-//! behind it, is in `azul-workspace-testbeds` (`registrar_sim_test.rs`).
+//! behind it, is in `azlin-workspace-testbeds` (`registrar_sim_test.rs`).
 
 use std::sync::Mutex;
 

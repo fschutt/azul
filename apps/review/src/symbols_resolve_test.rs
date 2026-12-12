@@ -20,13 +20,13 @@ fn def(name: &str, kind: Kind, line: u32, lines: u32) -> RawDef {
 /// A small workspace of crates with the names the tests speak about.
 fn index() -> Index {
     let mut idx = Index::new(Caps::default());
-    for dir in ["crates/core", "crates/css", "crates/layout", "crates/speech", "examples/azul-review", "examples/hello"] {
+    for dir in ["crates/core", "crates/css", "crates/layout", "crates/speech", "apps/review", "examples/hello"] {
         idx.note_manifest_dir(dir);
     }
     put(&mut idx, "crates/core/Cargo.toml", vec![RawDef::new("azul-core", Kind::Package, 2)]);
     put(&mut idx, "crates/css/Cargo.toml", vec![RawDef::new("azul-css", Kind::Package, 2), RawDef::new("serde", Kind::Dependency, 9)]);
     put(&mut idx, "crates/layout/Cargo.toml", vec![RawDef::new("azul-layout", Kind::Package, 2), RawDef::new("serde", Kind::Dependency, 7)]);
-    put(&mut idx, "examples/azul-review/Cargo.toml", vec![RawDef::new("AzReview", Kind::Package, 2)]);
+    put(&mut idx, "apps/review/Cargo.toml", vec![RawDef::new("AzReview", Kind::Package, 2)]);
     put(
         &mut idx,
         "crates/core/src/dom.rs",
@@ -68,7 +68,7 @@ fn index() -> Index {
         vec![def("ScrollManager", Kind::Struct, 609, 123), def("scroll_to", Kind::Method, 700, 10).parent("ScrollManager")],
     );
     put(&mut idx, "crates/speech/src/session.rs", vec![def("SpeechSession", Kind::Struct, 12, 40), def("listen", Kind::Method, 60, 10).parent("SpeechSession")]);
-    put(&mut idx, "examples/azul-review/src/lib.rs", vec![def("AppState", Kind::Struct, 5, 30)]);
+    put(&mut idx, "apps/review/src/lib.rs", vec![def("AppState", Kind::Struct, 5, 30)]);
     put(
         &mut idx,
         "examples/hello/src/main.rs",

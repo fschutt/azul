@@ -1,7 +1,7 @@
 //! What the commands do. Every button carries a [`CommandRef`]
 //! ([`on_command`]); keys, menus and the sidebar call [`run`].
 //!
-//! Durable writes (saves, exports, deletes) are azul-appkit file jobs on an
+//! Durable writes (saves, exports, deletes) are azlin-appkit file jobs on an
 //! azul `Thread` against the data tree; their answers arrive in
 //! `crate::on_files_done`.
 

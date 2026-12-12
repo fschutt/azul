@@ -1,4 +1,4 @@
-//! This device's identity (azul-room-core's `identity`, AzMeet's CRYPTO.md section 3): its key from the keyring or the identity
+//! This device's identity (azlin-room-core's `identity`, AzMeet's CRYPTO.md section 3): its key from the keyring or the identity
 //! file (`AZCHAT_IDENTITY_FILE`), made on the first start. With it the store opens and the conversations are read. The key is the
 //! device's own: AzChat does not share one with AzMeet.
 

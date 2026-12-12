@@ -12,11 +12,11 @@ description = "Azlin escalate E5 and E6: commands before sign-in, hostile text a
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-links = { path = "../azlin-links" }
-azlin-linkpass = { path = "../azlin-linkpass" }
-azlin-linkkit = { path = "../azlin-linkkit" }
-azlin-requests = { path = "../azlin-requests" }
-azlin-enroll = { path = "../azlin-enroll" }
-azlin-webauthn = { path = "../azlin-webauthn" }
-azlin-idtoken = { path = "../azlin-idtoken" }
+azlin-seams = { path = "../seams" }
+azlin-links = { path = "../links" }
+azlin-linkpass = { path = "../linkpass" }
+azlin-linkkit = { path = "../linkkit" }
+azlin-requests = { path = "../requests" }
+azlin-enroll = { path = "../enroll" }
+azlin-webauthn = { path = "../webauthn" }
+azlin-idtoken = { path = "../idtoken" }

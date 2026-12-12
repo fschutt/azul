@@ -1,14 +1,14 @@
 //! Cash by post in AzDrive (cash contract v1): Buy storage's "Cash by post" pill makes a cash
-//! checkout (azul-pay's machine: Posted), and AzDrive offers two pages to save or print
+//! checkout (azlin-pay's machine: Posted), and AzDrive offers two pages to save or print
 //! (`paper`):
 //!
 //! - **the buyer's copy**: what was bought, the amount in digits and in words, the checkout id,
 //!   "Keep this; AzDrive picks up your drive once the money arrived.", and the CLAIM CODE
-//!   (azcloud-kit's AZK1: the checkout id and the claim key's secret; AZK2 for a new drive, with
+//!   (azlin-cloud-kit's AZK1: the checkout id and the claim key's secret; AZK2 for a new drive, with
 //!   the id of the drive key made with the order) as text and QR code - what another computer
 //!   picks the drive up with when this one is lost (Add drive > "Pick up a paid drive with a
 //!   claim code": that computer claims a token family of its own with the sealed sign-up's
-//!   ticket, azcloud-kit's `pending::poll`, and takes no other drive key than the one the code
+//!   ticket, azlin-cloud-kit's `pending::poll`, and takes no other drive key than the one the code
 //!   names);
 //! - **the slip** posted with the cash: the operator's address, the amount in words and digits,
 //!   the activation code as text and QR code and "Put this slip and exactly <amount> in cash in

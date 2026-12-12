@@ -22,7 +22,7 @@ use azul_crypto::hash::{sha256_parts, sha384_parts};
 pub const MAX_HASH_LEN: usize = 48;
 
 /// A tree algorithm: the hash that builds a Merkle tree. A small number names it on the wire, like the
-/// suite ids of `azul-crypto`.
+/// suite ids of `azlin-crypto`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum TreeAlg {
     /// Id 1. SHA-256, the tree of RFC 9162 and of the C2SP texts (`tlog-checkpoint`, `tlog-witness`,

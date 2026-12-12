@@ -7,7 +7,7 @@
 //! view): a search can find 20,000 matches.
 //!
 //! The search runs on a Thread over the workspace's folder on disk
-//! ([`crate::storage::search_files`]: azul-search, ripgrep's walker and
+//! ([`crate::storage::search_files`]: azlin-search, ripgrep's walker and
 //! searcher - AzDrive's search box runs on it too); the find bar (Mod+F)
 //! searches the file in front.
 

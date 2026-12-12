@@ -1,10 +1,10 @@
 [package]
-name = "azul-directory"
+name = "azlin-directory"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = """
-    azul-directory: the company directory the Azlin apps read. People, groups and the nested
+    azlin-directory: the company directory the Azlin apps read. People, groups and the nested
     expansion of a group, behind one read-only trait, with a number that only grows and a feed
     of what changed. An empty directory and an in-memory one are here. AzWorkspace and, later,
     the team log implement the trait. Std only, no azul types.

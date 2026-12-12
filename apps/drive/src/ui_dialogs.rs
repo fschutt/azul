@@ -1,7 +1,7 @@
 //! The dialogs (a modal window, or a sheet inside the window for scripts):
 //! Add drive, delete for good, remove a drive, Replace or Skip Files,
 //! Properties (General / Details), Choose location, the transfer queue;
-//! and the backstage (the gear, See more > Options) with the Options (azul-appkit's settings
+//! and the backstage (the gear, See more > Options) with the Options (azlin-appkit's settings
 //! page: View, Navigation and Drives, then the kit's Appearance, Data, Keyboard shortcuts and
 //! About) and azul's About box.
 
@@ -930,7 +930,7 @@ extern "C" fn on_location_done(mut data: RefAny, mut info: CallbackInfo) -> Upda
 // ==== The backstage ====
 
 /// The backstage (the gear, See more > Options / About): the Options, About, Close. The Options
-/// are azul-appkit's settings page (Outlook's Options dialog, the same in every Azlin app): it
+/// are azlin-appkit's settings page (Outlook's Options dialog, the same in every Azlin app): it
 /// covers the window on its own, with its categories on the left, and its OK / Cancel return to
 /// the files.
 pub(crate) fn backstage(s: &DriveState, app: &RefAny, page: usize) -> Dom {
@@ -970,7 +970,7 @@ extern "C" fn on_backstage_back(mut data: RefAny, mut info: CallbackInfo) -> Upd
     with_state(&mut data, &mut info, |_info, _app, s| s.backstage = None)
 }
 
-/// AzDrive's own categories of the Options; azul-appkit adds General, Data, Shortcuts and
+/// AzDrive's own categories of the Options; azlin-appkit adds General, Data, Shortcuts and
 /// About after them. Their names are their ids; the list says `azdrive-category-<name>`.
 pub(crate) const CATEGORIES: [&str; 3] = ["View", "Navigation", "Drives"];
 
@@ -1021,7 +1021,7 @@ fn section(title: &str, content: Dom) -> (String, Dom) {
     (title.to_string(), content)
 }
 
-/// The Options: azul-appkit's settings page with AzDrive's sections (View, Navigation, Drives)
+/// The Options: azlin-appkit's settings page with AzDrive's sections (View, Navigation, Drives)
 /// before the kit's (General, Data, Shortcuts, About); the kit keeps the category and saves
 /// the theme and mode.
 fn options(s: &DriveState, app: &RefAny) -> Dom {

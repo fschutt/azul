@@ -1,6 +1,6 @@
 //! The reference of every command as Markdown, written from the same table as the help, the
 //! completions and the man page. `azdrive help markdown` prints it. The block between the markers in
-//! `examples/azdrive-cli/REFERENCE.md` is this text, and a test fails when the two differ.
+//! `apps/drive-cli/REFERENCE.md` is this text, and a test fails when the two differ.
 
 use super::{
     exit::TABLE,

@@ -4,17 +4,17 @@
     python3 scripts/azerp_views_normalise.py --erp <the old ERP checkout> [--check]
 
 Reads (read only): <erp>/json/ui/ui.*.json (29 files; `ui.assets.json` is AzERP's own corrected
-file, examples/azul-erp/src/views/ui.assets.json, copied as it is), <erp>/json/api/api.*.json and
+file, apps/erp/src/views/ui.assets.json, copied as it is), <erp>/json/api/api.*.json and
 <erp>/json/schema.json (table names only).
 
-Writes, under examples/azul-erp-core/data/ui/:
+Writes, under libs/erp-core/data/ui/:
   ui.<name>.json   the 30 view files in one dialect (see NORMALISATION below), each with a `menu`
                    block: [{"key", "path", "group", "view"}] for the pages of the sidebar;
   menu.json        the 16 groups of the sidebar, in order: {"groups": [{"id", "key", "icon"}]};
   api_index.json   "METHOD /api/path" -> {"permissions", "query", "table", "derived"}: what a view's
                    `api.get` needs to be seen and which registered statement reads it.
-and examples/azul-erp-core/src/data_ui.rs (the include_str! list), and between the markers in
-examples/azul-erp/resources/{en,de}.ftl the words of the sidebar (groups and pages).
+and libs/erp-core/src/data_ui.rs (the include_str! list), and between the markers in
+apps/erp/resources/{en,de}.ftl the words of the sidebar (groups and pages).
 
 NORMALISATION (design section 4.3)
   - a view's `path` may be missing (embedded tables, modals); no `//` comment keys; no
@@ -46,8 +46,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, ".."))
-CORE = os.path.join(REPO, "examples", "azul-erp-core")
-APP = os.path.join(REPO, "examples", "azul-erp")
+CORE = os.path.join(REPO, "libs", "erp-core")
+APP = os.path.join(REPO, "apps", "erp")
 OUT_DIR = os.path.join(CORE, "data", "ui")
 RS_OUT = os.path.join(CORE, "src", "data_ui.rs")
 ASSETS_SRC = os.path.join(APP, "src", "views", "ui.assets.json")
@@ -460,7 +460,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--erp", default=os.environ.get("AZERP_OLD_REPO", "/Users/fschutt/Development/erp"))
     ap.add_argument("--check", action="store_true", help="fail when a file on disk differs from what the script writes")
-    ap.add_argument("--write-rs", action="store_true", help="also write examples/azul-erp-core/src/data_ui.rs (lane L1 owns that file)")
+    ap.add_argument("--write-rs", action="store_true", help="also write libs/erp-core/src/data_ui.rs (lane L1 owns that file)")
     args = ap.parse_args()
 
     with open(os.path.join(args.erp, "json", "schema.json"), encoding="utf-8") as f:

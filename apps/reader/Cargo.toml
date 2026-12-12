@@ -1,5 +1,5 @@
 [package]
-name = "AzReader"
+name = "azlin-reader"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -12,7 +12,7 @@ description = """
     paper (white, sepia, night, or following the mode), one or two pages
     side by side. A library of covers, a table of contents, bookmarks and
     the reading position, kept as files in the user's data folder
-    (reader/books/<uuid>/...) through azul-storage's Drive from an azul
+    (reader/books/<uuid>/...) through azlin-storage's Drive from an azul
     Thread. Plain text and HTML files open too.
 """
 publish = false
@@ -20,16 +20,16 @@ publish = false
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The skeleton the Azlin apps share: args, data root, settings, About, file jobs on a Thread.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The seed of the ids that name the books' folders (azul_storage::ids).
-azul-storage = { path = "../azul-storage" }
-# info.json / state.json (already in the tree through azul-appkit and azul-storage).
+azlin-storage = { path = "../../libs/storage" }
+# info.json / state.json (already in the tree through azlin-appkit and azlin-storage).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
-azul-storage = { path = "../azul-storage", features = ["testing"] }
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 
 # The Android entry (src/lib.rs): the library's constructor starts the app, as in the other phone apps.
 [target.'cfg(target_os = "android")'.dependencies]

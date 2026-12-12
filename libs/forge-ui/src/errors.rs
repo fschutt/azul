@@ -1,4 +1,4 @@
-//! The sentence for each way a call can fail. `azul-forge` returns typed errors with stable codes
+//! The sentence for each way a call can fail. `azlin-forge` returns typed errors with stable codes
 //! ([`ForgeError::code`]); the words belong here. A sentence says what happened and what to do,
 //! in two short sentences at most. It never holds a token, a URL or a server's own text.
 

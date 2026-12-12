@@ -1,7 +1,7 @@
 //! Find and Replace across a deck (the standard Find / Replace dialog,
 //! Mod+F / Mod+H): every text of every slide in reading order - the text
 //! boxes' and shapes' runs, the tables' cells, the charts' titles, inside
-//! groups too - then the slide's notes. The matcher is azul-appkit's (the
+//! groups too - then the slide's notes. The matcher is azlin-appkit's (the
 //! one AzSheets uses). Pure: no azul.
 
 use azul_appkit::find::{self, TextMatch};

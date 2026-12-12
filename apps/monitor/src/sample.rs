@@ -285,7 +285,7 @@ impl SampleMachine {
                 Some(1),
                 "cargo",
                 "user",
-                "cargo build --release -p AzWriter",
+                "cargo build --release -p azlin-writer",
                 20.0,
                 60.0,
                 17.0,

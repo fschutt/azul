@@ -7,11 +7,11 @@
 //!   they end ([`crate::timer::CountdownTimer`]);
 //! - `clock/world.json` - the world clock's cities, in order;
 //! - `clock/stopwatch.json` - the stopwatch, running or not;
-//! - `clock/settings.json` - azul-appkit's settings file (theme, mode, the
+//! - `clock/settings.json` - azlin-appkit's settings file (theme, mode, the
 //!   clock's own settings).
 //!
 //! The window never touches a file: it hands [`load_jobs`] / the writes of
-//! its `azul_pim::write_queue::WriteQueue` to azul-appkit's file thread, which
+//! its `azul_pim::write_queue::WriteQueue` to azlin-appkit's file thread, which
 //! runs them on the data root's `Drive` (a `LocalDrive` today), and reads the
 //! outcomes back with [`read_loaded`].
 

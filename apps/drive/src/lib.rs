@@ -40,7 +40,7 @@
 //! their thumbnails, nothing else.
 //!
 //! The search box turns the leaf into the search view (`find`, `rank`, `ui_find`, on
-//! azul-search: ripgrep's parallel walker and searcher, AzCode's find in files' engine too):
+//! azlin-search: ripgrep's parallel walker and searcher, AzCode's find in files' engine too):
 //! where its scope says (this folder, this drive - the default -, all drives) the names first,
 //! then - "File contents", on by default - the files whose lines hold the text. The results
 //! stream in, ranked by BM25 and grouped by their folder, the best folder first, each row with
@@ -72,9 +72,9 @@
 //! a libazul built with the cargo feature `test-hooks` (E2E and test builds only), in
 //! `AZ_KEYRING_FILE` -, never in the system keychain (`AZ_KEYRING=system` asks for it; a shipped
 //! libazul reads none of these test switches). The Azlin
-//! data tree (azul-appkit's data root: `--data-dir`, `$AZLIN_DATA`, else
+//! data tree (azlin-appkit's data root: `--data-dir`, `$AZLIN_DATA`, else
 //! `<data dir>/Azlin`) is a drive of its own, "Azlin", and holds AzDrive's
-//! files: `drive/settings.json` (the app theme and mode, azul-appkit's) and
+//! files: `drive/settings.json` (the app theme and mode, azlin-appkit's) and
 //! `drive/view.json` (layout, sort, columns, panes, the Quick access pins),
 //! written through the data tree's `LocalDrive` on a Thread.
 //!
@@ -85,7 +85,7 @@
 //!   `<config dir>/azul-storage/drives.json`).
 //! - `--downloads <dir>` (`$AZDRIVE_DOWNLOADS`): where "Download" saves (default: the user's
 //!   Downloads folder).
-//! - `--data-dir <dir>` (`$AZLIN_DATA`): the data root (azul-appkit).
+//! - `--data-dir <dir>` (`$AZLIN_DATA`): the data root (azlin-appkit).
 //! - `--dialogs inline` (`$AZDRIVE_DIALOGS=inline`): show the dialogs as a sheet inside the
 //!   window instead of a modal dialog window (scripts: the debug server drives the main window).
 //! - `--open <path>`: open at a place as the location names it (the dots > New window).
@@ -121,7 +121,7 @@
 //! Add drive (Home > Add drive, Computer > Add drive, the source list's "Add drive...", the
 //! Options' Drives) is a modal dialog - a transient window over the window: Buy storage (Azlin's
 //! tiers from the token server, a test drive on a development server, a checkout paid in the
-//! browser; azcloud-kit) or Connect data source (azul-storage's catalog: S3-compatible storage,
+//! browser; azlin-cloud-kit) or Connect data source (azlin-storage's catalog: S3-compatible storage,
 //! a folder on this computer, OpenDAL's services with the feature `opendal`, PostgreSQL / MySQL /
 //! SQLite browsed as tables with `sql`; a form per source, "Test connection", "Add drive").
 //! `--token-url <url>` / `--profile <name>` name the token server (else `$AZLIN_TOKEN_URL`, the
@@ -129,15 +129,15 @@
 //! stacks): a shipped AzDrive sends a drive token to the live token server and to nothing a file, a
 //! variable or a switch names (`azul_appkit::anchors`).
 //!
-//! A checkout names a claim key of its own (azcloud-kit's `claim`): the token server seals the
+//! A checkout names a claim key of its own (azlin-cloud-kit's `claim`): the token server seals the
 //! paid drive's sign-up to it. The checkout and its key go on the keyring's list of unfinished
 //! checkouts before the payment page opens, so a drive paid after "Stop waiting" joins the
 //! source list in the background, and one paid while AzDrive was closed arrives at the next start
-//! (azcloud-kit's `pending`). An Azlin drive's session is written by worker threads only, under
+//! (azlin-cloud-kit's `pending`). An Azlin drive's session is written by worker threads only, under
 //! the drive's lock every AzDrive window shares: a second window never spends a drive token the
 //! first one has spent (the token server would revoke the device).
 //!
-//! A cloud drive syncs with a folder on this computer (`sync_view`, `sync_jobs`; azcloud-kit's
+//! A cloud drive syncs with a folder on this computer (`sync_view`, `sync_jobs`; azlin-cloud-kit's
 //! `sync::session`): "Sync with a folder..." pairs it (by default `AzDrive/<drive name>` in
 //! Home), the folder's files carry their state (cloud only, downloading, on this device,
 //! pinned, a conflict, an error), cloud-only files are listed and come down when opened,
@@ -446,7 +446,7 @@ use model::{Selection, Settings, TypeAhead};
 
 pub(crate) const USER_AGENT: &str = "AzDrive/0.2";
 /// The view settings' key in the data tree (layout, sort, columns, panes, pins). The app theme
-/// and mode are azul-appkit's `drive/settings.json` beside it.
+/// and mode are azlin-appkit's `drive/settings.json` beside it.
 pub(crate) const SETTINGS_KEY: &str = "drive/view.json";
 /// The last good copy of the settings file, written after it: a settings file cut off or
 /// damaged is read from here, so a pairing's settings (a backup's "keep") are never lost to
@@ -526,7 +526,7 @@ pub(crate) fn save_settings_merged(
 }
 /// The data tree's drive id (the data root, a `LocalDrive` now, the user's bucket later).
 pub(crate) const DATA_ID: &str = "azlin";
-/// What the About page and azul-appkit say about AzDrive.
+/// What the About page and azlin-appkit say about AzDrive.
 pub(crate) const ABOUT: azul_appkit::AboutInfo = azul_appkit::AboutInfo {
     name: "AzDrive",
     version: env!("CARGO_PKG_VERSION"),
@@ -659,12 +659,12 @@ impl Slot {
         self.drive.is_none() && self.secret.is_none() && self.entry.needs_keyring()
     }
 
-    /// The drive, opened on first use: an Azlin drive through azcloud-kit (it refreshes its
+    /// The drive, opened on first use: an Azlin drive through azlin-cloud-kit (it refreshes its
     /// credentials under the drive's lock in `keyring`, which it re-reads first - another window
     /// may have refreshed - and writes before it lets go; every session it switches to lands in
     /// `rotated`; its token server is the one the entry names, else `token_url`; its requests go
     /// over iroh to its nodes first, through `relay`, and over HTTPS as the fallback), every
-    /// other one through azul-storage (HTTPS only).
+    /// other one through azlin-storage (HTTPS only).
     pub fn open(
         &mut self,
         rotated: &RotatedSessions,
@@ -1439,7 +1439,7 @@ pub(crate) struct DriveState {
     pub thumbnails_pending: HashSet<String>,
     /// The preview's sound while it plays (dropping it stops it).
     pub audio: Option<azul::audio::AudioSink>,
-    /// azul-appkit's kit: the data root, the theme and mode saved in `drive/settings.json`, the
+    /// azlin-appkit's kit: the data root, the theme and mode saved in `drive/settings.json`, the
     /// Options' Appearance / Data / Shortcuts / About sections, the `--shot` timer.
     pub kit: RefAny,
     /// The Azlin token server of this run (Buy storage; the refreshes of Azlin drives that
@@ -1528,7 +1528,7 @@ impl DriveState {
         }
     }
 
-    /// The backstage page showing: the Options only while azul-appkit's settings page is open
+    /// The backstage page showing: the Options only while azlin-appkit's settings page is open
     /// (its OK / Cancel close it), About while it is chosen.
     pub fn backstage_shown(&self) -> Option<usize> {
         self.backstage
@@ -2859,7 +2859,7 @@ pub(crate) fn options_opened(s: &mut DriveState, was_open: bool) {
     }
 }
 
-/// Cancel on the Options (azul-appkit's settings page): AzDrive's own settings - the view, the
+/// Cancel on the Options (azlin-appkit's settings page): AzDrive's own settings - the view, the
 /// navigation - come back as the Options found them, and the settings file is written again.
 pub(crate) fn reload_settings(
     app: &mut RefAny,
@@ -4758,7 +4758,7 @@ pub fn start() {
     #[cfg(feature = "encryption")]
     encryption::set_cache_dir(cache_dir.clone());
     // A big upload outlives the app: its state file in the cache, resumed by the next upload of
-    // the same file to the same drive (azul-storage's multipart).
+    // the same file to the same drive (azlin-storage's multipart).
     azul_storage::multipart::set_resume_folder(cache_dir.as_ref().map(|dir| dir.join("uploads")));
     // The drives' node lists beside them: a run with its own cache folder keeps its own.
     if let Some(dir) = &cache_dir {

@@ -2,7 +2,7 @@
 # The test bed of azdrive on a Mac: launchd for real. A user hook is installed into the domain of the user, launchd is asked what it
 # thinks of it and is made to run it, and the hook is taken away again. Run it on a throw-away computer (a CI runner).
 #
-#   AZDRIVE=/path/to/azdrive examples/azdrive-cli/testbeds/macos.sh
+#   AZDRIVE=/path/to/azdrive apps/drive-cli/testbeds/macos.sh
 #
 # It prints `PASS name` or `FAIL name` per check and ends with `TESTBED-RESULT PASS` or `TESTBED-RESULT FAIL`.
 set -uo pipefail

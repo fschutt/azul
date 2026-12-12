@@ -1,7 +1,7 @@
 //! Tests that need a key of a size the signer does not make (1024 bits) or a third key that nobody
 //! published. The keys are fixed here, made once with OpenSSL (`genpkey`, then `pkcs8 -topk8`), as
 //! the base64 of their DER bytes: no PEM markers, like the throw-away keys. The signer makes no
-//! 1024-bit key and `azul-crypto` reads none, so these tests read the bytes of one.
+//! 1024-bit key and `azlin-crypto` reads none, so these tests read the bytes of one.
 
 use crate::{
     dnskey::{parse, DnsKeyError, CHUNK},

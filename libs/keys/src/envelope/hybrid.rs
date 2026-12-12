@@ -10,7 +10,7 @@
 //! `m` is uniformly random: here `m` is a draw from the entropy seam and nothing else (never
 //! derived, never reused: check C9).
 //!
-//! ML-KEM-768 comes from azul-crypto (`compat`), behind the feature `pq` (NOT a default feature:
+//! ML-KEM-768 comes from azlin-crypto (`compat`), behind the feature `pq` (NOT a default feature:
 //! ARCH29 9.13 decision 3). Without the feature the open of an algorithm 2 envelope answers
 //! `Unsupported`, and nothing falls back to algorithm 1: a downgrade is the caller's decision,
 //! never ours. `wrap_hybrid` is built only for the tests of the readers (feature `test-support`):
@@ -67,7 +67,7 @@ impl RecipientHybrid {
     }
 }
 
-/// The ML-KEM-768 calls, with the feature `pq`. They are the compatibility helpers of azul-crypto
+/// The ML-KEM-768 calls, with the feature `pq`. They are the compatibility helpers of azlin-crypto
 /// (`azul_crypto::compat`), which hold the one ML-KEM-768 binding of the code base.
 #[cfg(feature = "pq")]
 pub(crate) mod kem {
@@ -142,7 +142,7 @@ pub(crate) fn public_key_of_seed(_seed: &crate::secret::Secret<64>) -> Option<Ve
 /// without a valid `pq` key ([`WrapError::BadRecipientKey`]), an entropy failure, a recipient
 /// key of low order and an oversize plaintext each return an error and NO envelope.
 ///
-/// Caller: INT-S15-1 (azul-storage wraps), S15c1 (member, group and space wraps for recipients
+/// Caller: INT-S15-1 (azlin-storage wraps), S15c1 (member, group and space wraps for recipients
 /// with an ML-KEM key: P-6, the default whenever the recipient has one), S15d.
 #[cfg(feature = "pq")]
 #[cfg(any(test, feature = "test-support"))]

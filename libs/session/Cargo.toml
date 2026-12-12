@@ -11,10 +11,10 @@ description = "Azlin session: the client's session: spend the token once, persis
 publish = false
 
 [dependencies]
-azlin-regbase = { path = "../azlin-regbase" }
-azlin-creds = { path = "../azlin-creds" }
-azlin-keys = { path = "../azlin-keys", default-features = false }
-azlin-seams = { path = "../azlin-seams" }
-azlin-contract = { path = "../azlin-contract" }
+azlin-regbase = { path = "../regbase" }
+azlin-creds = { path = "../creds" }
+azlin-keys = { path = "../keys", default-features = false }
+azlin-seams = { path = "../seams" }
+azlin-contract = { path = "../contract" }
 thiserror = "2"
 zeroize = "1.8"

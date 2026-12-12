@@ -71,7 +71,7 @@ The static pages (`site/`, with its `_headers`) are also served by the program, 
 azworkspace-signer dev --listen 127.0.0.1:0
 ```
 
-signs with a throw-away key and listens on the loopback only. It prints `LISTEN http://ADDR/domainconnect/sign`. The testbeds start it themselves and also publish its key records into their test DNS server. See `examples/azul-workspace-testbeds/README.md`.
+signs with a throw-away key and listens on the loopback only. It prints `LISTEN http://ADDR/domainconnect/sign`. The testbeds start it themselves and also publish its key records into their test DNS server. See `libs/workspace-testbeds/README.md`.
 
 ## Known limits
 

@@ -156,7 +156,7 @@ pub trait Entropy {
 /// The operating system's random source (`getrandom`), under the feature `os-rng`. An operating
 /// system failure is [`EntropyError::Os`], never zero bytes.
 ///
-/// Caller: the production composition roots (INT-S15-1 in azul-storage, the services); not built
+/// Caller: the production composition roots (INT-S15-1 in azlin-storage, the services); not built
 /// for wasm32 without `getrandom`'s `js` feature, so the browser build uses
 /// `default-features = false` and brings its own `Entropy`.
 #[cfg(feature = "os-rng")]

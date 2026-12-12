@@ -146,7 +146,7 @@ mkdir -p "$WORKSPACE_ROOT/target"
 
 # A bin crate produces an executable Mach-O whose main() runs App::run →
 # UIApplicationMain, so it IS the app. Ask cargo where it put it rather than
-# assuming the file is named after the package: `examples/azul-writer`
+# assuming the file is named after the package: `apps/writer`
 # declares `[[bin]] name = "azwriter"`, so the assumed
 # target/<triple>/release/azul-writer does not exist and this fell through to
 # the azul-dll fallback below — i.e. it would have bundled the LIBRARY as if it

@@ -1,4 +1,4 @@
-//! An Azlin drive encrypted on this device (feature `encryption`): azul-storage's
+//! An Azlin drive encrypted on this device (feature `encryption`): azlin-storage's
 //! `crypto::device` flows for a drive this device holds.
 //!
 //! - [`Account::setup_encryption`]: the first device turns encryption on - a drive key, the
@@ -11,10 +11,10 @@
 //!   deleted, so the code is still live ([`Account::adopt_join_key`] is the same without the word).
 //! - [`Account::recover_key`]: the recovery code opens the drive key on a device that lost it.
 //! - [`Account::open_encrypted`] / [`open_encrypted`]: the drive's files through
-//!   azul-storage's `EncryptedDrive`, the index from an `IndexProvider` (the bucket's
+//!   azlin-storage's `EncryptedDrive`, the index from an `IndexProvider` (the bucket's
 //!   encrypted metadata repository).
 //! - [`Account::rotate_drive_key`]: "I was hacked" - the lockdown, then a new drive key
-//!   (azul-storage's `rotation`); [`Account::reencrypt`]: every file into a new object
+//!   (azlin-storage's `rotation`); [`Account::reencrypt`]: every file into a new object
 //!   afterwards (recommended after a compromise).
 //! - [`Account::serve_git_remote`]: git's remote helper over the drive index in the bucket
 //!   (`git clone azlin::drive://<drive id>`, through `azcloud git-remote`).
@@ -24,10 +24,10 @@
 //!   [`Account::enable_mail_drop`] is the older AZD1 key (X25519 only), for a Worker that does not
 //!   read the record.
 //! - [`Account::enable_server_mail_drop`]: incoming mail for the drive's own mail server - the same
-//!   hybrid drop key (azul-storage's `crypto::hybrid_drop`), whose public half goes into the
+//!   hybrid drop key (azlin-storage's `crypto::hybrid_drop`), whose public half goes into the
 //!   server's `drop.json`.
 //!
-//! `keyring` is the OS keyring in the apps (azul-storage's `AzulKeyring`) and the state
+//! `keyring` is the OS keyring in the apps (azlin-storage's `AzulKeyring`) and the state
 //! folder's secrets file on the command line ([`crate::secrets::FileSecrets`]). Blocking: call
 //! it from an azul `Thread`.
 
@@ -335,9 +335,9 @@ impl Account {
     }
 
     /// git's remote helper over this drive's index (`git clone azlin::drive://<drive id>`:
-    /// azul-storage's `git-remote-azlin` hands the URL to `azcloud git-remote`, which calls
+    /// azlin-storage's `git-remote-azlin` hands the URL to `azcloud git-remote`, which calls
     /// this). It serves git's commands from `input` to `output` over the drive's metadata
-    /// repository in its bucket (azul-storage's `meta::git::serve_bucket`). The S3 requests
+    /// repository in its bucket (azlin-storage's `meta::git::serve_bucket`). The S3 requests
     /// are signed with the account's credentials (no refresh: call [`Account::ensure_fresh`]
     /// first) and sent through its transports, and the repository opens with the drive key
     /// `keyring` keeps. `index_pack` takes each pack into git's repository.
@@ -421,7 +421,7 @@ impl Account {
     }
 
     /// "I was hacked": the drive's lockdown ([`Account::lockdown`]: every other device, key and
-    /// link loses access at once), then a new drive key from this device (azul-storage's
+    /// link loses access at once), then a new drive key from this device (azlin-storage's
     /// `rotation::rotate`: the index rekeyed and re-wrapped, this device re-enrolled with a new
     /// member key, the other devices' wraps and the invites deleted, a new recovery code, a new
     /// drop key, every share revoked). A rotation that stopped resumes with the same call (the

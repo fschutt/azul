@@ -15,7 +15,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 program="${AZWORKSPACE_VMTEST:-}"
 if [ -z "$program" ]; then
-  (cd "$root" && cargo build --release -p azul-workspace-testbeds --bin azworkspace-vmtest)
+  (cd "$root" && cargo build --release -p azlin-workspace-testbeds --bin azworkspace-vmtest)
   program="$root/target/release/azworkspace-vmtest"
 fi
 exec "$program" "$@"

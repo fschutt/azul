@@ -506,7 +506,7 @@ fn x_ar5b_6_a_price_or_a_charge_without_its_amount_or_currency_is_none() {
     }
 }
 
-/// AZ-P2 (azul-pay half): a payer in Poland whose SEPA direct debit takes euros only is offered
+/// AZ-P2 (azlin-pay half): a payer in Poland whose SEPA direct debit takes euros only is offered
 /// the ladder's zloty price AND a euro charge for that method; the offer keeps each method's own
 /// charge, so the pill and the popover can say what the method charges and not the offer's one
 /// price.

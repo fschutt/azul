@@ -1,5 +1,5 @@
 //! CardDAV's contacts: AzContacts' files, one `contacts/<uid>.vcf` per contact in the drive,
-//! read with AzContacts' own code (azul-contacts-core). A program's card is kept byte for byte
+//! read with AzContacts' own code (azlin-contacts-core). A program's card is kept byte for byte
 //! (vCard 3.0 or 4.0: AzContacts reads both and takes the file name as the contact's UID), so a
 //! PUT's answer carries the new ETag. A card is served in vCard 3.0 - what every CardDAV program
 //! reads, Apple's Contacts above all - unless the program asks for 4.0: a 4.0 file (AzContacts

@@ -3,13 +3,13 @@
 //!
 //! The calls in `main` are the surface the C API of the SDK is to have: plain structs and enums, a
 //! result with an error that carries a message, no generics, no traits. Below the line
-//! `the SDK surface` they stand on azcloud-kit, the real sync engine of the Azlin apps: the folder
+//! `the SDK surface` they stand on azlin-cloud-kit, the real sync engine of the Azlin apps: the folder
 //! scan, the index, the three-way merge. The bucket is a store in memory here, so the program
 //! needs no account and no network; `SyncClient::connect` is where the SDK reaches the service.
 //!
 //! Run it from the root of the repository:
 //!
-//!     cargo run -p azcloud-kit --example sync-folder
+//!     cargo run -p azlin-cloud-kit --example sync-folder
 
 use std::{
     collections::BTreeMap,

@@ -5,7 +5,7 @@
 //! `azul::uuid::Uuid::v4` is a process-local counter - the same sequence in
 //! every run - and azul carries no randomness source on purpose, so the id
 //! is `Uuid::from_seed(random_seed())`: azul's mint, seeded from here.
-//! Plain-Rust code that cannot call azul (azul-appkit's plain modules, the
+//! Plain-Rust code that cannot call azul (azlin-appkit's plain modules, the
 //! tests) takes [`new_uuid`]: the same kind of id, 128 random bits from two
 //! seeds.
 

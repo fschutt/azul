@@ -1,5 +1,5 @@
 //! WebDAV (RFC 4918) class 1, and the minimal class 2 (LOCK / UNLOCK) that macOS Finder and
-//! Windows Explorer need to write, over an azul-storage [`Drive`]: the bucket today, the
+//! Windows Explorer need to write, over an azlin-storage [`Drive`]: the bucket today, the
 //! encrypted drive later - the server does not change.
 //!
 //! - OPTIONS, PROPFIND (Depth 0 and 1; `infinity` is refused as RFC 4918 allows) with the

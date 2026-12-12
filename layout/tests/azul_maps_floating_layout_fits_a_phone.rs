@@ -2,7 +2,7 @@
 //! bottom.
 //!
 //! (It replaces the test of the planner sidebar, which was a sheet over the TOP of the map on a phone: the map now has the search
-//! bar and the chips there and the engine's BottomSheet at the bottom, `examples/azul-maps/src/ui.rs`.) The 290 px column that ran
+//! bar and the chips there and the engine's BottomSheet at the bottom, `apps/maps/src/ui.rs`.) The 290 px column that ran
 //! from the title to the bottom of every screen had covered the whole map of a 411 dp phone; what is checked here is that nothing of
 //! the new layout does that again: on the phones the QA runs use (320 x 640 up to 411 x 914 dp, inside the bars' insets) the bar
 //! and the chips stay between 12 px margins whatever the chips hold (the row scrolls sideways, it does not widen the page), the keys
@@ -10,7 +10,7 @@
 //! the screen.
 //!
 //! The app is an example crate this one cannot link, so this reads its SOURCE, the way `azul_widgets_video_card_fits_a_phone.rs`
-//! does: the styles are the constants of `examples/azul-maps/src/ui.rs` and `lib.rs`, the sheet is the engine's own widget with the
+//! does: the styles are the constants of `apps/maps/src/ui.rs` and `lib.rs`, the sheet is the engine's own widget with the
 //! numbers `ui::sheet` gives it, the keys are the engine's buttons, the root is the map's own root inside the bars. The window's
 //! root is inset by the engine (`LayoutWindow::root_insets`), so the bar starts 8 px under the status bar's edge.
 
@@ -36,10 +36,10 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// `examples/azul-maps/src/ui.rs`, `lib.rs` and `flow.rs`, verbatim, at compile time.
-const UI: &str = include_str!("../../examples/azul-maps/src/ui.rs");
-const MAPS: &str = include_str!("../../examples/azul-maps/src/lib.rs");
-const FLOW: &str = include_str!("../../examples/azul-maps/src/flow.rs");
+/// `apps/maps/src/ui.rs`, `lib.rs` and `flow.rs`, verbatim, at compile time.
+const UI: &str = include_str!("../../apps/maps/src/ui.rs");
+const MAPS: &str = include_str!("../../apps/maps/src/lib.rs");
+const FLOW: &str = include_str!("../../apps/maps/src/flow.rs");
 
 /// The value of `const <name>: &str = "...";` in `source` as the compiler reads it: a `\` at the end of a line continues the literal
 /// on the next one without its indentation.

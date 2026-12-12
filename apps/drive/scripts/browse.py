@@ -26,7 +26,7 @@ walk the source list, go Back / Forward / Up.
 
 Usage (from the azul repository, after building libazul with the debug server and AzDrive):
 
-    python3 examples/azul-drive/scripts/browse.py [--bin target/release/AzDrive]
+    python3 apps/drive/scripts/browse.py [--bin target/release/AzDrive]
         [--debug-port 8769] [--timeout 90] [--keep-logs] [--window-dialogs]
 
 `AZDRIVE_BIN` also names the binary. By default the form is AzDrive's in-window sheet
