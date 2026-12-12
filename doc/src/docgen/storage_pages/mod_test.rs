@@ -66,7 +66,7 @@ fn the_sdk_page_has_a_block_for_every_use_case_and_tabs_with_a_panel_only_where_
     let real = sdk::real_examples();
     for case in &snippets.cases {
         assert!(part.contains(&esc(&case.title)), "{}", case.id);
-        assert!(part.contains(&esc(&case.text)), "{}", case.id);
+        assert!(case.text.is_empty() || part.contains(&esc(&case.text)), "{}", case.id);
         let has_program = real.iter().any(|e| e.id == case.id);
         assert_eq!(
             part.contains(&format!("id=\"example-code-{}\"", case.id)),
@@ -92,7 +92,7 @@ fn a_use_case_without_a_real_example_has_no_code_box_and_no_label() {
         sdk_page_with(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[], &[]).unwrap();
     for case in &snippets.cases {
         assert!(html.contains(&esc(&case.title)), "{}", case.id);
-        assert!(html.contains(&esc(&case.text)), "{}", case.id);
+        assert!(case.text.is_empty() || html.contains(&esc(&case.text)), "{}", case.id);
     }
     assert!(!html.contains("Status:"), "no label on a use case");
     assert!(!html.contains("id=\"example-code-"), "no panel");
@@ -159,7 +159,12 @@ fn every_use_case_is_the_words_and_a_code_box_in_one_card_of_the_two_column_maso
             .map(|at| previous + at)
             .unwrap_or_else(|| panic!("{}: no article, or articles out of order", case.id));
         let article = &part[start..start + part[start..].find("</article>").unwrap()];
-        assert!(article.contains(&esc(&case.text)), "{}", case.id);
+        // the sentence under the title for a use case that has one, and no empty description for one that has none
+        if case.text.is_empty() {
+            assert!(!article.contains("class=\"description\"") && !article.contains("<p></p>"), "{}: {article}", case.id);
+        } else {
+            assert!(article.contains(&format!("<div class=\"description\">\n<p>{}</p>\n</div>", esc(&case.text))), "{}", case.id);
+        }
         assert!(real.iter().any(|e| e.id == case.id), "{}: no example", case.id);
         assert!(article.contains("feature-code"), "{}", case.id);
         assert!(article.contains("<pre>"), "{}: no code box", case.id);

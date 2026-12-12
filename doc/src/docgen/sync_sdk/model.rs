@@ -185,6 +185,7 @@ pub enum Stmt {
 pub struct Case {
     pub id: String,
     pub title: String,
+    /// One more sentence under the title, empty for none: the title says what the use case does.
     pub text: String,
     pub steps: Vec<Stmt>,
 }

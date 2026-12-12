@@ -1,7 +1,7 @@
 //! The use case blocks of the Sync SDK page.
 //!
 //! Every use case becomes one feature block of the product page. A use case that has an example is
-//! drawn as the example blocks of /ui are: the title and the sentence on the left, and on the right
+//! drawn as the example blocks of /ui are: the title and the sentence (where it has one) on the left, and on the right
 //! the tabs of all languages with the panel of the code (`docgen::example_block`). A use case
 //! without one is the title and the sentence alone, with no box beside them. Every use case of
 //! `doc/sync_sdk/use_cases.txt` has a program in every language: [`real_examples`] takes them from
@@ -17,6 +17,7 @@ pub const DEFAULT_LANG: &str = "rust";
 #[derive(Debug, Clone)]
 pub struct Block {
     pub name: String,
+    /// The sentence under the name, empty for none.
     pub text: String,
     /// The right column of the block, as HTML. A use case without an example has none.
     pub code: Option<String>,
