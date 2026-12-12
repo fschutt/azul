@@ -22,6 +22,9 @@ unicode-normalization = "0.1"
 # Keys are wiped when they are dropped.
 zeroize = { version = "1.8", features = ["alloc"] }
 
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["testing"] }
+
 [lib]
 name = "azlin_sdt"
 path = "src/lib.rs"

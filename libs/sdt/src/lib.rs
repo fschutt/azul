@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod folder;
 pub mod json;
 pub mod keys;
 pub mod limits;
