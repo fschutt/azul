@@ -1,0 +1,26 @@
+[package]
+name = "azul-erp-glue"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    azul-erp-glue: AzERP's business functions without azul types. The context a tool runs in (the
+    database, the clock, the id source, the session, the outbox and the PDF output), the registry
+    of tools by name, and the ledger (posting and reversing a journal entry, the trial balance, the
+    books' invariants). The functions are small: one transaction of registered statements plus the
+    checks. Plain Rust, no libazul.
+"""
+publish = false
+
+[dependencies]
+azul-erp-core = { path = "../azul-erp-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The date a tool is asked about (`Clock::today`, a reversal's date). The same features azul-layout,
+# AzCalendar and AzERP build chrono with; in Cargo.lock already.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[lib]
+name = "azul_erp_glue"
+path = "src/lib.rs"
