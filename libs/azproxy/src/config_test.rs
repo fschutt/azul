@@ -9,7 +9,7 @@ fn the_defaults_round_trip() {
 
 #[test]
 fn a_changed_config_round_trips() {
-    let config = Config { root: PathBuf::from("/srv/proxy"), bind: "::1".to_string(), port: 9000, poll_seconds: 600 };
+    let config = Config { root: PathBuf::from("/srv/proxy"), bind: "::1".to_string(), port: 9000, poll_seconds: 600, https: None };
     assert_eq!(Config::parse(&config.to_text()).unwrap(), config);
 }
 
@@ -55,7 +55,38 @@ fn plain_http_is_for_this_computer_only() {
     for public in ["0.0.0.0", "::", "203.0.113.7"] {
         let error = check_bind(public, false).unwrap_err();
         assert_eq!((error.exit, error.code.as_str()), (2, "plain-http-public"));
-        assert!(error.message.contains(public) && error.message.contains("TLS front"), "{}", error.message);
+        assert!(error.message.contains(public) && error.message.contains("TLS front") && error.message.contains("--https-bind"), "{}", error.message);
         assert!(check_bind(public, true).is_ok(), "with HTTPS set up the address is the owner's choice");
     }
+}
+
+#[test]
+fn the_https_lines_round_trip() {
+    let config = Config { https: Some(Https { bind: "0.0.0.0".to_string(), port: 443, redirect_port: Some(80), policy: Policy::Hybrid }), ..Config::default() };
+    assert!(config.to_text().ends_with("poll 30\nhttps-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), "{}", config.to_text());
+    assert_eq!(Config::parse(&config.to_text()).unwrap(), config);
+    let strict = Config { https: Some(Https { bind: "::".to_string(), port: 8443, redirect_port: None, policy: Policy::PostQuantumOnly }), ..Config::default() };
+    assert!(strict.to_text().ends_with("https-port 8443\ngroups post-quantum-only\n"), "{}", strict.to_text());
+    assert_eq!(Config::parse(&strict.to_text()).unwrap(), strict);
+}
+
+#[test]
+fn a_config_without_https_lines_is_the_old_one() {
+    let text = "azproxy-config 1\nroot /var/lib/azproxy\nbind 127.0.0.1\nport 8080\npoll 30\n";
+    assert_eq!(Config::parse(text).unwrap().https, None);
+}
+
+#[test]
+fn a_bad_https_line_is_refused() {
+    let good = format!("{}https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\ngroups hybrid\n", Config::default().to_text());
+    Config::parse(&good).unwrap();
+    for (from, to, word) in [("https-bind 0.0.0.0", "https-bind example.org", "https-bind"), ("https-port 443", "https-port 0", "https-port"), ("redirect-port 80", "redirect-port 70000", "redirect-port"), ("groups hybrid", "groups classical", "groups")] {
+        let error = Config::parse(&good.replace(from, to)).unwrap_err();
+        assert_eq!(error.code, "config-bad", "{to}");
+        assert!(error.message.contains(word), "{}", error.message);
+    }
+    let only_port = format!("{}https-port 443\n", Config::default().to_text());
+    assert!(Config::parse(&only_port).is_err(), "https-port without https-bind");
+    let only_redirect = format!("{}redirect-port 80\n", Config::default().to_text());
+    assert!(Config::parse(&only_redirect).is_err(), "redirect-port without https-bind");
 }

@@ -30,10 +30,11 @@ use azworkspace_core::{
 };
 
 use crate::{
-    config::{check_bind, valid_bind, DEFAULT_BIND, DEFAULT_PORT},
+    config::{check_bind, valid_bind, Config, Https, DEFAULT_BIND, DEFAULT_PORT},
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     random::hex_token,
     remote::{pick, state, trust_host, Remote, SCRIPT_SECONDS},
+    tls::Policy,
     unit::{BINARY_PATH, CONFIG_PATH, SERVICE, USER},
 };
 
@@ -50,7 +51,50 @@ pub struct InstallArgs {
     pub binary: Option<PathBuf>,
     pub port: Option<u16>,
     pub bind: Option<String>,
+    /// The address of the HTTPS listener; with it HTTPS is on.
+    pub https_bind: Option<String>,
+    pub https_port: Option<u16>,
+    /// 0 is no redirect listener.
+    pub redirect_port: Option<u16>,
+    pub groups: Option<String>,
     pub host_key: Option<String>,
+}
+
+/// The lines of the settings file for HTTPS, from what `install` was given; empty when it was given nothing about
+/// HTTPS (the server keeps what it has).
+///
+/// # Errors
+///
+/// A usage failure (64) for a flag that has no meaning without `--https-bind`, an address that is none, or a
+/// port that is not 1 to 65535.
+pub fn https_lines(args: &InstallArgs) -> Result<Option<String>, Failure> {
+    let Some(bind) = &args.https_bind else {
+        if args.https_port.is_some() || args.redirect_port.is_some() || args.groups.is_some() {
+            return Err(Failure::usage("--https-port, --redirect-port and --groups need --https-bind"));
+        }
+        return Ok(None);
+    };
+    if !valid_bind(bind) {
+        return Err(Failure::usage(format!("--https-bind {bind:?} is not an IP address (0.0.0.0 is every address of the server)")));
+    }
+    let port = args.https_port.unwrap_or(443);
+    if port == 0 {
+        return Err(Failure::usage("--https-port is from 1 to 65535"));
+    }
+    let redirect = args.redirect_port.unwrap_or(80);
+    let policy = match args.groups.as_deref() {
+        None => Policy::Hybrid,
+        Some(word) => Policy::from_word(word).ok_or_else(|| Failure::usage("--groups is hybrid or post-quantum-only"))?,
+    };
+    let https = Https { bind: bind.clone(), port, redirect_port: (redirect != 0).then_some(redirect), policy };
+    if https.redirect_port == Some(port) {
+        return Err(Failure::usage("--redirect-port and --https-port are the same port"));
+    }
+    let config = Config { https: Some(https), ..Config::default() };
+    let text = config.to_text();
+    // The lines after `poll`: what the server adds to the settings it already has.
+    let at = text.find("https-bind").unwrap_or(text.len());
+    Ok(Some(text[at..].to_string()))
 }
 
 /// `user@host[:port]` as the login and the ssh port.
@@ -154,9 +198,11 @@ pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, triple: &str)
 }
 
 /// The second script: everything that is not a copy. `stage` holds the program; `sha256` is what it must
-/// hash to; `force_config` rewrites the settings with `bind` and `port` (when `--port` or `--bind` was given).
+/// hash to; `force_config` rewrites the settings with `bind` and `port` (when `--port` or `--bind` was given); `https`
+/// is the lines of the settings that turn HTTPS on (when `--https-bind` was given); without it a rewrite keeps the HTTPS
+/// lines the settings have.
 #[must_use]
-pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool) -> String {
+pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool, https: Option<&str>) -> String {
     format!(
         r#"set -eu
 if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
@@ -169,6 +215,8 @@ UNIT=/etc/systemd/system/{SERVICE}
 BIND={bind}
 PORT={port}
 FORCE={force}
+HTTPS={https}
+HTTPS_GIVEN={https_given}
 trap 'rm -rf "$STAGE"' EXIT
 GOT=$(sha256sum "$STAGE/azproxy" | awk '{{ print $1 }}')
 if [ "$GOT" != "$WANT" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi
@@ -196,7 +244,12 @@ if ! $SUDO test -f "$CONF" || [ "$FORCE" = 1 ]; then
     P=$($SUDO sed -n 's/^poll //p' "$CONF" | head -n 1)
     if [ -n "$P" ]; then POLL=$P; fi
   fi
-  printf 'azproxy-config 1\nroot %s\nbind %s\nport %s\npoll %s\n' "$ROOT" "$BIND" "$PORT" "$POLL" > "$STAGE/conf"
+  if [ "$HTTPS_GIVEN" != 1 ] && $SUDO test -f "$CONF"; then
+    HTTPS=$($SUDO sed -n '/^https-bind /,$p' "$CONF")
+    if [ -n "$HTTPS" ]; then HTTPS="$HTTPS
+"; fi
+  fi
+  printf 'azproxy-config 1\nroot %s\nbind %s\nport %s\npoll %s\n%s' "$ROOT" "$BIND" "$PORT" "$POLL" "$HTTPS" > "$STAGE/conf"
   if ! $SUDO test -f "$CONF" || ! $SUDO cmp -s "$STAGE/conf" "$CONF"; then
     $SUDO install -m 0644 "$STAGE/conf" "$CONF"
     CONF_CHANGED=1
@@ -229,6 +282,8 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         sha256 = sh_quote(sha256),
         bind = sh_quote(bind),
         force = u8::from(force_config),
+        https = sh_quote(https.unwrap_or("")),
+        https_given = u8::from(https.is_some()),
     )
 }
 
@@ -255,6 +310,8 @@ done
 echo "BIND=$(sed -n 's/^bind //p' {CONFIG_PATH} | head -n 1)"
 echo "PORT=$PORT"
 echo "HTTP=$CODE"
+if grep -q '^https-bind ' {CONFIG_PATH}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
+if [ -f /var/lib/azproxy/tls/bundle.pem ] || $SUDO test -f /var/lib/azproxy/tls/bundle.pem; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 if [ "$(systemctl is-active {SERVICE} 2>/dev/null || true)" != active ]; then
   $SUDO journalctl -u {SERVICE} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
 fi
@@ -290,6 +347,7 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     if port == 0 {
         return Err(Failure::usage("--port is from 1 to 65535"));
     }
+    let https = https_lines(args)?;
     if let Ok(known) = home.record(&name) {
         if known.login != login || known.ssh_port != ssh_port {
             return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is a proxy on {}:{}; give this one another name with --name", known.login, known.ssh_port)));
@@ -319,7 +377,7 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     remote.copy(&binary, &format!("{stage}/azproxy"))?;
 
     say(err, "[3/4] installing: the user, the folders, the program, the key of the proxy, the service".to_string());
-    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some()), SCRIPT_SECONDS, "installing")?;
+    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some(), https.as_deref()), SCRIPT_SECONDS, "installing")?;
     let bridge_public = pick(&installed, "BRIDGE_PUBLIC").and_then(|text| unhex::<32>(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
     let changed = state(&installed) == StepState::Changed;
@@ -338,7 +396,17 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
 
     let _ = writeln!(out, "{version} is installed on {login} as {name:?} ({})", if changed { "changed" } else { "unchanged: it was as wanted" });
     let _ = writeln!(out, "it answers on port {listening_on} (HTTP {http}{})", if http == "503" { ": no page yet" } else { "" });
-    let _ = writeln!(out, "Next: azproxy connect PLACE-FILE --proxy {name}");
+    let kept = home.record(&name).ok().and_then(|known| known.object);
+    let wants_certificate = pick(&checked, "HTTPS").is_some_and(|word| word == "on") && pick(&checked, "CERTIFICATE").is_none_or(|word| word == "none");
+    if wants_certificate {
+        let _ = writeln!(out, "HTTPS is on, and there is no certificate yet");
+        let _ = writeln!(out, "Next: azproxy cert --proxy {name} --cert FILE --key FILE");
+    } else if let Some(object) = kept {
+        let _ = writeln!(out, "it follows {object}");
+        let _ = writeln!(out, "Next: azproxy status --proxy {name}");
+    } else {
+        let _ = writeln!(out, "Next: azproxy connect PLACE-FILE --proxy {name}");
+    }
     Ok(())
 }
 

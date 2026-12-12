@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod args;
+pub mod certs;
 pub mod cli;
 pub mod clock;
 pub mod commands;

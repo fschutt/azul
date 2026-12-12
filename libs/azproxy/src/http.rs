@@ -30,6 +30,12 @@ pub struct Request {
     /// The decoded path, starting with `/`, without the query. `*` for `OPTIONS *`.
     pub path: String,
     pub if_none_match: Option<String>,
+    /// The `Host` header: lower case, without its port, only letters, digits, `.`, `-` and `_`. `None` when there is none
+    /// or it is not that (an IP address in brackets, a name with a space).
+    pub host: Option<String>,
+    /// The query as it was sent, when it holds only characters that are safe in an address; else `None`. It is used
+    /// for the address of a redirect and for nothing else.
+    pub query: Option<String>,
 }
 
 /// A request that was not.
@@ -108,15 +114,19 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
         "OPTIONS" => Method::Options,
         _ => return Err(Refusal::Method),
     };
+    let mut query = None;
     let path = if *target == "*" && method == Method::Options {
         "*".to_string()
     } else if target.starts_with('/') {
-        let raw = target.split(['?', '#']).next().unwrap_or("");
+        let (before_fragment, _) = target.split_once('#').unwrap_or((target, ""));
+        let (raw, asked) = before_fragment.split_once('?').unwrap_or((before_fragment, ""));
+        query = (!asked.is_empty() && asked.len() <= MAX_QUERY && asked.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~%!$&'()*+,;=:@/?".contains(&b))).then(|| asked.to_string());
         decode_path(raw).map_err(Refusal::Bad)?
     } else {
         return Err(Refusal::Bad("the target is not a path that starts with /"));
     };
     let mut if_none_match = None;
+    let mut host = None;
     let mut count = 0;
     for line in lines {
         count += 1;
@@ -129,9 +139,26 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
         }
         if name.eq_ignore_ascii_case("if-none-match") {
             if_none_match = Some(value.trim().to_string());
+        } else if name.eq_ignore_ascii_case("host") && host.is_none() {
+            host = clean_host(value);
         }
     }
-    Ok(Request { method, path, if_none_match })
+    Ok(Request { method, path, if_none_match, host, query })
+}
+
+/// The longest query that is kept for a redirect.
+pub const MAX_QUERY: usize = 2048;
+
+/// The host of a `Host` header: lower case, without the port, or `None` when it is not a plain name.
+fn clean_host(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    let host = match value.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        Some(_) => return None,
+        None => &value,
+    };
+    let plain = !host.is_empty() && host.len() <= 253 && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b));
+    plain.then(|| host.to_string())
 }
 
 /// The date of a header, `Sun, 06 Nov 1994 08:49:37 GMT`.
@@ -208,10 +235,12 @@ pub fn reason(status: u16) -> &'static str {
         204 => "No Content",
         301 => "Moved Permanently",
         304 => "Not Modified",
+        308 => "Permanent Redirect",
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        421 => "Misdirected Request",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
         _ => "Status",
@@ -233,6 +262,28 @@ pub fn plain(status: u16, text: &str, now: u64) -> Response {
     response.headers.push(("Cache-Control", "no-store".to_string()));
     response.body = Body::Bytes(bytes);
     response
+}
+
+/// The seconds a browser is told to remember that this host speaks HTTPS only: 180 days. It is sent on every answer of
+/// the HTTPS listener and on no other.
+pub const HSTS_SECONDS: u64 = 15_552_000;
+
+/// The answer of the plain listener to a request when HTTPS is on: where the same address is on HTTPS (308, so the
+/// method stays). `host` must be a name of the certificate; the caller checks that.
+#[must_use]
+pub fn redirect_to_https(host: &str, https_port: u16, request: &Request, now: u64) -> Response {
+    let authority = if https_port == 443 { host.to_string() } else { format!("{host}:{https_port}") };
+    let query = request.query.as_deref().map_or_else(String::new, |query| format!("?{query}"));
+    let path = if request.path == "*" { "/".to_string() } else { encode_path(&request.path) };
+    let mut response = plain(308, "this site is on https", now);
+    response.headers.push(("Location", format!("https://{authority}{path}{query}")));
+    response.send_body = request.method == Method::Get;
+    response
+}
+
+/// Adds the header that makes a browser come back by HTTPS only.
+pub fn add_hsts(response: &mut Response) {
+    response.headers.push(("Strict-Transport-Security", format!("max-age={HSTS_SECONDS}")));
 }
 
 /// The answer to a request that was refused.

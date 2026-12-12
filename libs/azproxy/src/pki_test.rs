@@ -112,8 +112,6 @@ pub struct Pki {
     pub chain_pem: Vec<u8>,
     /// The key of the server certificate as a file (PKCS#8).
     pub key_pem: Vec<u8>,
-    /// The key of the server certificate as DER.
-    pub key_der: Vec<u8>,
 }
 
 /// An authority and a server certificate for `hosts`, valid from `valid.0` to `valid.1` (seconds since 1970; years 1950 to
@@ -147,7 +145,7 @@ pub fn make_with(hosts: &[&str], valid: (u64, u64), ca_seed: u8, leaf_seed: u8) 
     let key_der = [&[0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20][..], &seed_bytes[..]].concat();
     let chain_pem = [pem("CERTIFICATE", &leaf_der), pem("CERTIFICATE", &ca_der)].concat().into_bytes();
     let key_pem = pem("PRIVATE KEY", &key_der).into_bytes();
-    Pki { ca_der, leaf_der, chain_pem, key_pem, key_der }
+    Pki { ca_der, leaf_der, chain_pem, key_pem }
 }
 
 /// A client that trusts the authority of `pki` and nothing else, over `provider`.

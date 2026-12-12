@@ -11,8 +11,8 @@
 //! * [`Certificates`] is the certificate that is in use now. [`Certificates::set`] replaces it; a connection that
 //!   is open keeps the one it began with, the next handshake takes the new one, so a rotation drops nothing.
 //! * [`server_config`] is a TLS 1.3 server over that slot. TLS 1.2 is not offered. The key exchange is the
-//!   hybrid post-quantum group (X25519 with ML-KEM-768, then P-384 with ML-KEM-1024) first, with the classical groups
-//!   after it ([`Policy::Hybrid`]), or the hybrid groups alone ([`Policy::PostQuantumOnly`]), where a client that
+//!   hybrid post-quantum groups (P-384 with ML-KEM-1024, then X25519 with ML-KEM-768) first, with the classical groups
+//!   after them ([`Policy::Hybrid`]), or the hybrid groups alone ([`Policy::PostQuantumOnly`]), where a client that
 //!   knows none of them gets no answer. The number of handshakes of each kind is counted and shown by
 //!   `azproxy status`.
 //! * [`TlsStream`] is one connection: the handshake and every read are bounded by a deadline that the caller gives,
@@ -40,7 +40,7 @@ use azdrive_cli::tools::exit::{self, Failure};
 use azul_crypto::{compat::sha256, tls::is_post_quantum};
 use rustls::{
     crypto::CryptoProvider,
-    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, SignatureVerificationAlgorithm},
+    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
     ServerConfig, ServerConnection, SignatureScheme,

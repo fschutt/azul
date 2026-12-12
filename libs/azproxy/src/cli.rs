@@ -15,8 +15,7 @@ use azdrive_cli::{
 
 use crate::{
     args::{self, Parsed},
-    clock,
-    commands,
+    certs, clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
     help,
@@ -28,6 +27,7 @@ use crate::{
     server::{Clock, Shared},
     status::State,
     store::Store,
+    tls::Policy,
     unit::CONFIG_PATH,
 };
 
@@ -101,7 +101,7 @@ fn sync_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
         let _ = writeln!(err, "azproxy: {line}");
     }));
     let opener = S3Opener::default();
-    let pass = Runner { store: &store, limits: &limits, opener: &opener, shared: &shared }.step(env.now);
+    let pass = Runner { store: &store, limits: &limits, opener: &opener, shared: &shared, keeper: None }.step(env.now);
     say(out, &format!("{}: version {}: {}\n", pass.status.state.word(), pass.status.version, pass.status.note))?;
     Ok(match pass.status.state {
         State::Serving | State::Waiting => exit::OK,
@@ -148,6 +148,66 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i3
     Ok(exit::OK)
 }
 
+/// The bytes of a certificate chain and its key from the files that were named.
+fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
+    let cert = parsed.value("cert").ok_or_else(|| Failure::usage("cert: the certificate file is needed: --cert FILE. Try: azproxy help cert"))?;
+    let mut bytes = azdrive_cli::tools::perm::read_capped(Path::new(cert), certs::bundle_cap(limits) as u64)?;
+    match parsed.value("key") {
+        Some(key_file) => {
+            azdrive_cli::tools::perm::check_private(Path::new(key_file), "it holds the private key")?;
+            let key = azdrive_cli::tools::perm::read_capped(Path::new(key_file), limits.key_bytes as u64)?;
+            bytes = certs::join_bundle(&bytes, &key);
+        }
+        None if String::from_utf8_lossy(&bytes).contains("PRIVATE KEY-----") => {
+            azdrive_cli::tools::perm::check_private(Path::new(cert), "it holds the private key")?;
+        }
+        None => return Err(Failure::usage("cert: the certificate file holds no private key: give it with --key FILE")),
+    }
+    Ok(bytes)
+}
+
+fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let mut limits = Limits::default();
+    limits.set_all(&parsed.values("limit"))?;
+    let bytes = bundle_of(parsed, &limits)?;
+    let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now)?;
+    match (parsed.value("proxy"), parsed.value("root")) {
+        (Some(_), Some(_)) => Err(Failure::usage("cert: give --proxy or --root, not both")),
+        (None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
+        (None, Some(root)) => {
+            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            certs::import(&store, &bytes, &limits, Policy::Hybrid, env.now)?;
+            say(out, &format!("certificate for {}: {} days left\nin place: {}; the proxy takes it at its next look\nNext: azproxy status --root {}\n", loaded.facts.names.join(", "), loaded.days_left(env.now), store.bundle_file().display(), store.root().display()))?;
+            Ok(exit::OK)
+        }
+        (Some(name), None) => cert_proxy(name, &bytes, &loaded, env, out, err),
+    }
+}
+
+#[cfg(feature = "install")]
+fn cert_proxy(name: &str, bytes: &[u8], loaded: &crate::tls::Loaded, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    certs::cert_remote(&ssh, &home, name, bytes, loaded, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
+    Ok(exit::OK)
+}
+
+#[cfg(not(feature = "install"))]
+fn cert_proxy(_name: &str, _bytes: &[u8], _loaded: &crate::tls::Loaded, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+fn cert_check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    use std::io::Read as _;
+    let mut limits = Limits::default();
+    limits.set_all(&parsed.values("limit"))?;
+    let cap = certs::bundle_cap(&limits);
+    let mut bytes = Vec::new();
+    std::io::stdin().take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|error| Failure::io("the standard input", &error))?;
+    certs::check_report(&bytes, &limits, env.now, out)?;
+    Ok(exit::OK)
+}
+
 fn list_command(env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let names = home.names();
@@ -185,6 +245,10 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         binary: parsed.value("binary").map(PathBuf::from),
         port: parsed.value("port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--port is from 1 to 65535"))).transpose()?,
         bind: parsed.value("bind").map(str::to_string),
+        https_bind: parsed.value("https-bind").map(str::to_string),
+        https_port: parsed.value("https-port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--https-port is from 1 to 65535"))).transpose()?,
+        redirect_port: parsed.value("redirect-port").map(|port| port.parse::<u16>().ok().ok_or_else(|| Failure::usage("--redirect-port is from 1 to 65535, or 0 for none"))).transpose()?,
+        groups: parsed.value("groups").map(str::to_string),
         host_key: parsed.value("host-key").map(str::to_string),
     };
     let home = home_of(env)?;
@@ -300,6 +364,8 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "install" => install_command(&parsed, env, out, err),
         "connect" => connect_command(&parsed, env, out, err),
         "package" => package_command(&parsed, env, out),
+        "cert" => cert_command(&parsed, env, out, err),
+        "cert-check" => cert_check_command(&parsed, env, out),
         "serve" => serve_command(&parsed, err),
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out),

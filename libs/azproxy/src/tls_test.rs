@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azul_crypto::tls::{X25519, X25519_MLKEM768};
+use azul_crypto::tls::{SECP384R1_MLKEM1024, X25519, X25519_MLKEM768};
 use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, Connection, ServerConfig, StreamOwned};
 
 use super::*;
@@ -37,6 +37,13 @@ fn tls13() -> [&'static rustls::SupportedProtocolVersion; 1] {
 
 fn hybrid_client(pki: &pki::Pki) -> Arc<ClientConfig> {
     pki::client_config(pki, rustls_rustcrypto::provider_hybrid(), &tls13())
+}
+
+/// A client that knows the one hybrid group of X25519 and ML-KEM-768 and no other.
+fn small_hybrid_client(pki: &pki::Pki) -> Arc<ClientConfig> {
+    let mut provider = rustls_rustcrypto::provider();
+    provider.kx_groups = vec![rustls_rustcrypto::kx_hybrid::ALL_HYBRID_KX_GROUPS[1]];
+    pki::client_config(pki, provider, &tls13())
 }
 
 fn classical_client(pki: &pki::Pki) -> Arc<ClientConfig> {
@@ -203,9 +210,11 @@ fn the_policy_words_are_the_words_of_the_config() {
 fn a_client_that_knows_the_hybrid_group_gets_it() {
     let pki = pki_of(&["example.test"]);
     let server = server_config(certificates(&pki), Policy::Hybrid).unwrap();
-    let (client, server) = handshake(hybrid_client(&pki), server).unwrap();
-    assert_eq!(group_of(&client), X25519_MLKEM768);
-    assert_eq!(group_of(&server), X25519_MLKEM768);
+    let (client, server) = handshake(hybrid_client(&pki), Arc::clone(&server)).unwrap();
+    assert_eq!(group_of(&client), SECP384R1_MLKEM1024, "the strongest group both know");
+    assert_eq!(group_of(&server), SECP384R1_MLKEM1024);
+    let (small, _) = handshake(small_hybrid_client(&pki), server).unwrap();
+    assert_eq!(group_of(&small), X25519_MLKEM768, "a client that knows the smaller hybrid group only gets that one");
     assert_eq!(client.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_3));
     assert_eq!(client.alpn_protocol(), Some(&b"http/1.1"[..]));
 }
@@ -226,7 +235,7 @@ fn the_post_quantum_only_policy_refuses_a_classical_client() {
     let server = server_config(certificates(&pki), Policy::PostQuantumOnly).unwrap();
     assert!(handshake(classical_client(&pki), server.clone()).is_err());
     let (client, _) = handshake(hybrid_client(&pki), server).unwrap();
-    assert_eq!(group_of(&client), X25519_MLKEM768);
+    assert!(is_post_quantum(group_of(&client)));
 }
 
 #[test]
@@ -337,7 +346,7 @@ fn a_stream_over_a_socket_serves_one_request_and_counts_the_handshake() {
     let answer = fetch(addr, hybrid_client(&pki)).unwrap();
     assert!(answer.starts_with("HTTP/1.1 200 OK") && answer.ends_with("hi"), "{answer:?}");
     let (group, head) = handle.join().unwrap().unwrap();
-    assert_eq!(group, Some(X25519_MLKEM768));
+    assert_eq!(group, Some(SECP384R1_MLKEM1024));
     assert!(head.starts_with("GET / HTTP/1.1"), "{head:?}");
     assert_eq!(certificates.handshakes(), (1, 0));
 }

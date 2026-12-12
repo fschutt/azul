@@ -1,0 +1,419 @@
+//! The certificate of a proxy: where it is kept, how one is put in place, how it is looked at again, and what
+//! `azproxy status` says about it.
+//!
+//! The source in this version is a file: `tls/bundle.pem` in the state folder (mode 0600), the chain and the private
+//! key in one PEM file, put there by `azproxy cert` (which checks the pair first, so a pair that would not serve is
+//! never written). It is the first of two sources the design has; the second, a certificate authority that is asked
+//! over ACME, comes with the next increment and writes the same file. The file is written whole and renamed into
+//! place, so a look never sees half of one.
+//!
+//! Rotation: every look of the loop that follows the place also reads the file again ([`refresh`]). A bundle that
+//! loads and differs from the one in use is swapped in; the handshakes that follow use it and the connections that
+//! are open keep theirs. A bundle that does not load (it ran out, the key does not match, the file is damaged) is
+//! left where it is: the old certificate keeps serving, and the line of `state/certificate.txt` says why the new one
+//! was not taken. So a bad rotation costs a line in the status, never the site.
+
+use std::sync::Arc;
+
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+};
+use azlin_sdt::text::{hex, unhex};
+
+use crate::{
+    limits::Limits,
+    store::Store,
+    strict::Lines,
+    tls::{self, Certificates, Loaded, Policy},
+};
+
+/// The first line of `state/certificate.txt`.
+pub const HEADER: &str = "azproxy-certificate 1";
+
+/// The most bytes of a bundle: a chain, a key and the lines around them.
+#[must_use]
+pub fn bundle_cap(limits: &Limits) -> usize {
+    limits.chain_bytes.saturating_add(limits.key_bytes)
+}
+
+fn bad(code: &str, message: String) -> Failure {
+    Failure::new(exit::INTEGRITY, code, message)
+}
+
+/// Takes the certificates and the private key out of PEM text, in any order, and says which is which. Blocks of
+/// other kinds (parameters, comments) are left out.
+///
+/// # Errors
+///
+/// An integrity failure (65) for text that is not PEM, a block that is not closed, more than one private key, a key
+/// that is encrypted, or a file over the caps.
+pub fn split_bundle(bytes: &[u8], limits: &Limits) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+    if bytes.len() > bundle_cap(limits) {
+        return Err(bad("certificate-too-big", format!("the certificate and key text is {} bytes; the most is {} (settings chain-bytes and key-bytes)", bytes.len(), bundle_cap(limits))));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| bad("certificate-bad", "the certificate and key file is not text: it is PEM, not DER (openssl x509 -inform der -out cert.pem converts it)".to_string()))?;
+    let (mut chain, mut key) = (String::new(), String::new());
+    let mut rest = text;
+    while let Some(start) = rest.find("-----BEGIN ") {
+        let after = &rest[start + "-----BEGIN ".len()..];
+        let label_end = after.find("-----").ok_or_else(|| bad("certificate-bad", "a line that begins with -----BEGIN does not end with -----".to_string()))?;
+        let label = &after[..label_end];
+        let end_marker = format!("-----END {label}-----");
+        let block_end = rest[start..].find(&end_marker).ok_or_else(|| bad("certificate-bad", format!("the block {label:?} is not closed (no {end_marker})")))? + start + end_marker.len();
+        let block = &rest[start..block_end];
+        match label {
+            "CERTIFICATE" => {
+                chain.push_str(block);
+                chain.push('\n');
+            }
+            "ENCRYPTED PRIVATE KEY" => return Err(bad("certificate-bad", "the private key is encrypted. Take the password off first: openssl pkcs8 -in key.pem -out plain.pem".to_string())),
+            label if label.ends_with("PRIVATE KEY") => {
+                if !key.is_empty() {
+                    return Err(bad("certificate-bad", "the file holds more than one private key".to_string()));
+                }
+                key.push_str(block);
+                key.push('\n');
+            }
+            _ => {}
+        }
+        rest = &rest[block_end..];
+    }
+    if chain.is_empty() {
+        return Err(bad("certificate-bad", "the file holds no certificate (a block that begins with -----BEGIN CERTIFICATE-----)".to_string()));
+    }
+    if key.is_empty() {
+        return Err(bad("certificate-bad", "the file holds no private key (a block that begins with -----BEGIN PRIVATE KEY-----)".to_string()));
+    }
+    Ok((chain.into_bytes(), key.into_bytes()))
+}
+
+/// The bundle as one text: the chain, then the key.
+#[must_use]
+pub fn join_bundle(chain: &[u8], key: &[u8]) -> Vec<u8> {
+    let mut bundle = chain.to_vec();
+    if !bundle.ends_with(b"\n") {
+        bundle.push(b'\n');
+    }
+    bundle.extend_from_slice(key);
+    if !bundle.ends_with(b"\n") {
+        bundle.push(b'\n');
+    }
+    bundle
+}
+
+/// Reads a bundle and checks that the pair would serve.
+///
+/// # Errors
+///
+/// The failures of [`split_bundle`] and [`tls::load`].
+pub fn check(bundle: &[u8], limits: &Limits, policy: Policy, now: u64) -> Result<Loaded, Failure> {
+    let (chain, key) = split_bundle(bundle, limits)?;
+    tls::load(&chain, &key, limits, policy, now)
+}
+
+/// Checks a bundle and puts it in place in the state folder of a proxy on this computer.
+///
+/// # Errors
+///
+/// The failures of [`check`], and an IO failure (74).
+pub fn import(store: &Store, bundle: &[u8], limits: &Limits, policy: Policy, now: u64) -> Result<Loaded, Failure> {
+    let loaded = check(bundle, limits, policy, now)?;
+    let (chain, key) = split_bundle(bundle, limits)?;
+    perm::make_private_dir(&store.tls_dir())?;
+    perm::write_file(&store.bundle_file(), &join_bundle(&chain, &key), 0o600, true)?;
+    Ok(loaded)
+}
+
+/// What the status of the certificate is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// A certificate is in use, and the file says the same.
+    Serving,
+    /// There is none yet: the HTTPS listener has nothing to say a handshake with.
+    None,
+    /// A certificate is in use, and the file holds one that was not taken (its reason is in the note).
+    Kept,
+}
+
+impl State {
+    fn word(self) -> &'static str {
+        match self {
+            State::Serving => "serving",
+            State::None => "none",
+            State::Kept => "kept-old",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<State> {
+        [State::Serving, State::None, State::Kept].into_iter().find(|state| state.word() == word)
+    }
+}
+
+/// `state/certificate.txt`: what the last look at the certificate found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertStatus {
+    /// Seconds since 1970 of the look.
+    pub checked: u64,
+    pub state: State,
+    /// The SHA-256 of the leaf in use.
+    pub sha256: Option<[u8; 32]>,
+    /// Seconds since 1970 at which the leaf in use runs out; 0 when there is none.
+    pub not_after: u64,
+    pub names: Vec<String>,
+    pub policy: Policy,
+    /// Handshakes since the start with a hybrid key exchange, and with a classical one.
+    pub hybrid: u64,
+    pub classical: u64,
+    pub note: String,
+}
+
+impl CertStatus {
+    /// Whole days from `now` until the certificate in use runs out.
+    #[must_use]
+    pub fn days_left(&self, now: u64) -> u64 {
+        self.not_after.saturating_sub(now) / 86_400
+    }
+
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let note: String = self.note.chars().filter(|c| !c.is_control()).take(400).collect();
+        format!(
+            "{HEADER}\nchecked {}\nstate {}\nsha256 {}\nnot-after {}\nnames {}\ngroups {}\nhybrid {}\nclassical {}\nnote {}\n",
+            self.checked,
+            self.state.word(),
+            self.sha256.map_or_else(|| "-".to_string(), |sha| hex(&sha)),
+            self.not_after,
+            if self.names.is_empty() { "-".to_string() } else { self.names.join(",") },
+            self.policy.word(),
+            self.hybrid,
+            self.classical,
+            if note.is_empty() { "-" } else { &note },
+        )
+    }
+
+    /// # Errors
+    ///
+    /// A config failure (78) for a file that is not a certificate status.
+    pub fn parse(text: &str) -> Result<CertStatus, Failure> {
+        let mut lines = Lines::new("the certificate status file", text, HEADER)?;
+        let bad = || Failure::config("file-line", "the certificate status file has a value that is not what its line holds");
+        let checked = lines.line("checked")?.parse().map_err(|_| bad())?;
+        let state = State::from_word(lines.line("state")?).ok_or_else(bad)?;
+        let sha256 = match lines.line("sha256")? {
+            "-" => None,
+            text => Some(unhex::<32>(text).ok_or_else(bad)?),
+        };
+        let not_after = lines.line("not-after")?.parse().map_err(|_| bad())?;
+        let names = match lines.line("names")? {
+            "-" => Vec::new(),
+            text => text.split(',').map(str::to_string).collect(),
+        };
+        let policy = Policy::from_word(lines.line("groups")?).ok_or_else(bad)?;
+        let hybrid = lines.line("hybrid")?.parse().map_err(|_| bad())?;
+        let classical = lines.line("classical")?.parse().map_err(|_| bad())?;
+        let note = match lines.line("note")? {
+            "-" => String::new(),
+            text => text.to_string(),
+        };
+        lines.end()?;
+        Ok(CertStatus { checked, state, sha256, not_after, names, policy, hybrid, classical, note })
+    }
+
+    /// Writes the file (mode 0600, replacing the old one).
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn save(&self, store: &Store) -> Result<(), Failure> {
+        perm::write_file(&store.certificate_file(), self.to_text().as_bytes(), 0o600, true)
+    }
+
+    /// Reads the file; `None` when HTTPS has not been looked at (no file).
+    ///
+    /// # Errors
+    ///
+    /// A config failure (78) for a damaged file.
+    pub fn load(store: &Store) -> Result<Option<CertStatus>, Failure> {
+        let path = store.certificate_file();
+        if !path.is_file() {
+            return Ok(None);
+        }
+        CertStatus::parse(&Store::read_text(&path)?).map(Some)
+    }
+}
+
+/// What `cert-check` prints for a pair that would serve.
+///
+/// # Errors
+///
+/// The failures of [`check`], and an IO failure (74).
+pub fn check_report(bundle: &[u8], limits: &Limits, now: u64, out: &mut dyn std::io::Write) -> Result<(), Failure> {
+    let loaded = check(bundle, limits, Policy::Hybrid, now)?;
+    let text = format!("AZ-CERT-SHA256={}\nAZ-CERT-NAMES={}\nAZ-CERT-NOT-AFTER={}\nAZ-CERT-DAYS={}\n", hex(&loaded.leaf_sha256), loaded.facts.names.join(","), loaded.facts.not_after, loaded.days_left(now));
+    out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
+}
+
+/// What the loop that follows the place needs to look at the certificate again.
+pub struct Keeper {
+    pub certificates: Arc<Certificates>,
+    pub policy: Policy,
+}
+
+impl Keeper {
+    /// One look: reads the bundle, takes it if it loads and differs from the one in use, and writes
+    /// `state/certificate.txt`. Returns the line for the log when something changed.
+    pub fn look(&self, store: &Store, limits: &Limits, now: u64) -> (CertStatus, Option<String>) {
+        let mut log = None;
+        let mut note = String::new();
+        let mut refused = false;
+        match perm::read_capped(&store.bundle_file(), bundle_cap(limits) as u64 + 1) {
+            Ok(bytes) => match check(&bytes, limits, self.policy, now) {
+                Ok(loaded) => {
+                    let in_use = self.certificates.get();
+                    if in_use.as_ref().map(|in_use| in_use.leaf_sha256) != Some(loaded.leaf_sha256) {
+                        log = Some(format!("certificate {} for {} ({} days left)", &hex(&loaded.leaf_sha256)[..16], loaded.facts.names.join(", "), loaded.days_left(now)));
+                        self.certificates.set(loaded);
+                    }
+                }
+                Err(failure) => {
+                    refused = true;
+                    note = failure.message.clone();
+                    log = Some(format!("the certificate file is not taken: {}", failure.message));
+                }
+            },
+            Err(failure) if failure.code == "file-missing" => {}
+            Err(failure) => {
+                refused = true;
+                note = failure.message;
+            }
+        }
+        let in_use = self.certificates.get();
+        let (hybrid, classical) = self.certificates.handshakes();
+        let state = match (&in_use, refused) {
+            (None, _) => State::None,
+            (Some(_), true) => State::Kept,
+            (Some(_), false) => State::Serving,
+        };
+        if state == State::None && note.is_empty() {
+            note = "no certificate yet: put one in place with azproxy cert".to_string();
+        }
+        if let Some(loaded) = &in_use {
+            let days = loaded.days_left(now);
+            if state == State::Serving && days < limits.renew_days {
+                note = if days == 0 { "the certificate has run out: put a new one in place with azproxy cert".to_string() } else { format!("{days} {} left, under renew-days {}: put a new certificate in place with azproxy cert", if days == 1 { "day" } else { "days" }, limits.renew_days) };
+            }
+        }
+        let status = CertStatus {
+            checked: now,
+            state,
+            sha256: in_use.as_ref().map(|loaded| loaded.leaf_sha256),
+            not_after: in_use.as_ref().map_or(0, |loaded| loaded.facts.not_after),
+            names: in_use.as_ref().map(|loaded| loaded.facts.names.clone()).unwrap_or_default(),
+            policy: self.policy,
+            hybrid,
+            classical,
+            note,
+        };
+        let _ = status.save(store);
+        (status, log)
+    }
+}
+
+#[cfg(feature = "install")]
+pub use remote_cert::cert_remote;
+
+#[cfg(feature = "install")]
+pub(crate) mod remote_cert {
+    use std::io::Write;
+
+    use azdrive_cli::tools::exit::Failure;
+    use azul_crypto::Rng;
+    use azworkspace_core::ssh::{SshTransport, Target};
+
+    use super::{hex, Loaded};
+    use crate::{
+        home::{split_login, Home},
+        random::hex_token,
+        remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
+        unit::{BINARY_PATH, SERVICE, USER},
+    };
+
+    /// The seconds the script waits for the proxy to take the certificate: its look is every `poll-seconds`
+    /// (30 by default).
+    pub const TAKE_SECONDS: u64 = 90;
+
+    /// The script: the bundle arrives in the text itself (the standard input of `sh -s`, never an argument), inside a
+    /// here-document whose end marker is a random word that is not in the text. The server checks the pair with its own
+    /// clock before it writes anything.
+    ///
+    /// # Errors
+    ///
+    /// A failure (1) when the random source does not answer.
+    pub fn cert_script(bundle: &[u8], short: &str, rng: &mut dyn Rng) -> Result<String, Failure> {
+        let text = String::from_utf8_lossy(bundle);
+        let marker = loop {
+            let word = format!("AZPROXY_END_{}", hex_token(rng, 8)?.to_ascii_uppercase());
+            if !text.contains(&word) {
+                break word;
+            }
+        };
+        let root = crate::connect::server_root().display().to_string();
+        Ok(format!(
+            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\nTMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
+             if ! \"$BIN\" cert-check < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
+             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/tls\"\n\
+             $SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/bundle\" \"$ROOT/tls/.bundle.new\"\n\
+             $SUDO mv -f \"$ROOT/tls/.bundle.new\" \"$ROOT/tls/bundle.pem\"\n\
+             cat \"$TMP/check\"\n\
+             LINE=''\n\
+             for _ in $(seq 1 {tries}); do\n  LINE=$($SUDO \"$BIN\" status --root \"$ROOT\" | sed -n 's/^certificate  *//p' | head -n 1) || true\n  case \"$LINE\" in *{short}*) break ;; esac\n  sleep 2\ndone\n\
+             case \"$LINE\" in *{short}*) echo 'AZ-TAKEN=yes' ;; *) echo 'AZ-TAKEN=no' ;; esac\n\
+             echo \"AZ-CERTIFICATE=$LINE\"\n\
+             echo 'AZ-STATE=changed'\n",
+            newline = if text.ends_with('\n') { "" } else { "\n" },
+            tries = TAKE_SECONDS / 2,
+        ))
+    }
+
+    /// Puts `bundle` (already checked here as `loaded`) on the proxy `name`.
+    ///
+    /// # Errors
+    ///
+    /// A failure for an unknown proxy (2), a connection that does not work, a host key that is not the one that was
+    /// confirmed (77), a proxy that is not installed, or a pair the server refuses (65, with its reason).
+    #[allow(clippy::too_many_arguments)]
+    pub fn cert_remote(ssh: &dyn SshTransport, home: &Home, name: &str, bundle: &[u8], loaded: &Loaded, now: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+        let record = home.record(name)?;
+        let (user, host) = split_login(&record.login)?;
+        let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
+        let remote = Remote::new(ssh, target);
+        remote.validate()?;
+        let say = |err: &mut dyn Write, line: String| {
+            let _ = writeln!(err, "{line}");
+        };
+        say(err, format!("[1/3] checking the host key of {host}"));
+        let mut never = |_: &azworkspace_core::ssh::HostKey| false;
+        trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
+        let names = loaded.facts.names.join(", ");
+        say(err, format!("[2/3] sending the certificate for {names} to {name}"));
+        let short = hex(&loaded.leaf_sha256)[..16].to_string();
+        let script = cert_script(bundle, &short, rng)?;
+        say(err, format!("[3/3] waiting for {SERVICE} to take it (it looks every 30 s)"));
+        let output = remote.run_ok(&script, SCRIPT_SECONDS + TAKE_SECONDS, "certificate")?;
+        let taken = pick(&output, "AZ-TAKEN").is_some_and(|word| word == "yes");
+        let _ = writeln!(out, "certificate for {names}: {} days left", loaded.days_left(now));
+        if taken {
+            let _ = writeln!(out, "{name} serves it now: {}", pick(&output, "AZ-CERTIFICATE").unwrap_or_default());
+        } else {
+            let _ = writeln!(out, "it is in place; {name} has not taken it yet (its look is every poll-seconds). See: azproxy status --proxy {name}");
+        }
+        let first = loaded.facts.names.first().map_or("", String::as_str);
+        let _ = writeln!(out, "Next: open https://{first}/");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "certs_test.rs"]
+mod tests;

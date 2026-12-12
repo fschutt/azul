@@ -15,6 +15,7 @@ use std::{
 use azdrive_cli::upload::Opener;
 
 use crate::{
+    certs::Keeper,
     drive,
     limits::Limits,
     server::{Clock, Shared},
@@ -29,6 +30,8 @@ pub struct Runner<'a> {
     pub limits: &'a Limits,
     pub opener: &'a dyn Opener,
     pub shared: &'a Shared,
+    /// The certificate to look at again with each look at the place; `None` when HTTPS is not set up.
+    pub keeper: Option<&'a Keeper>,
 }
 
 impl Runner<'_> {
@@ -68,6 +71,11 @@ impl Runner<'_> {
         let mut last: Option<(State, u64, String)> = None;
         while !stop.load(Ordering::SeqCst) {
             let pass = self.step(clock());
+            if let Some(keeper) = self.keeper {
+                if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
+                    log(&line);
+                }
+            }
             let now = (pass.status.state, pass.status.version, pass.status.note.clone());
             if last.as_ref() != Some(&now) {
                 log(&format!("{}: version {}: {}", pass.status.state.word(), pass.status.version, pass.status.note));

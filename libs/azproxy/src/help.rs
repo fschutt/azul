@@ -10,14 +10,26 @@ const ROOT_FLAG: Flag = Flag { name: "root", value: Some("DIR"), help: "the stat
 const CONFIG_FLAG: Flag = Flag { name: "config", value: Some("FILE"), help: "the settings file (default /etc/azproxy/azproxy.conf; the built-in settings when it is not there)" };
 const LIMIT_FLAG: Flag = Flag { name: "limit", value: Some("NAME=VALUE"), help: "raise or lower a cap for this run (see: azproxy help limits); can be given more than once" };
 
-static INSTALL_FLAGS: [Flag; 7] = [
+static INSTALL_FLAGS: [Flag; 11] = [
     Flag { name: "ssh", value: Some("USER@HOST[:PORT]"), help: "the server to install on (required)" },
     Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (required)" },
     Flag { name: "name", value: Some("NAME"), help: "what to call this proxy on this computer (default: the host)" },
     Flag { name: "binary", value: Some("FILE"), help: "the program for the server (default: azproxy-<triple> beside this program)" },
     Flag { name: "port", value: Some("N"), help: "the port the proxy listens on (default 8080); rewrites the settings" },
-    Flag { name: "bind", value: Some("ADDRESS"), help: "the address it listens on: 127.0.0.1 (the default) or ::1, this computer only, until HTTPS exists; rewrites the settings" },
+    Flag { name: "bind", value: Some("ADDRESS"), help: "the address of the plain listener: 127.0.0.1 (the default) or ::1, this computer only; rewrites the settings" },
+    Flag { name: "https-bind", value: Some("ADDRESS"), help: "turn HTTPS on, on this address (0.0.0.0 is every address of the server); rewrites the settings" },
+    Flag { name: "https-port", value: Some("N"), help: "the HTTPS port (default 443)" },
+    Flag { name: "redirect-port", value: Some("N"), help: "the port of plain HTTP that sends visitors to HTTPS (default 80; 0 for none)" },
+    Flag { name: "groups", value: Some("hybrid|post-quantum-only"), help: "the key exchange of HTTPS: hybrid (the default: post-quantum groups first, classical ones after them) or post-quantum-only (a client without them gets no answer)" },
     Flag { name: "host-key", value: Some("SHA256:..."), help: "the fingerprint of the server's host key as your provider shows it; asked on the terminal when it is not given" },
+];
+
+static CERT_FLAGS: [Flag; 5] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy to put the certificate on (made by install)" },
+    Flag { name: "root", value: Some("DIR"), help: "put it in this state folder on this computer instead; run as the user the proxy runs as" },
+    Flag { name: "cert", value: Some("FILE"), help: "the certificate chain, PEM text, the certificate of the site first (required)" },
+    Flag { name: "key", value: Some("FILE"), help: "the private key, PEM text, unencrypted (not needed when --cert holds it); the file must not be readable by others" },
+    LIMIT_FLAG,
 ];
 
 static CONNECT_FLAGS: [Flag; 4] = [
@@ -50,6 +62,8 @@ static STATUS_FLAGS: [Flag; 3] = [Flag { name: "proxy", value: Some("NAME"), hel
 
 static ROOT_ONLY: [Flag; 1] = [ROOT_FLAG];
 
+static CHECK_FLAGS: [Flag; 1] = [LIMIT_FLAG];
+
 static PROBE_FLAGS: [Flag; 3] = [
     Flag { name: "port", value: Some("N"), help: "the port to ask (required)" },
     Flag { name: "host", value: Some("ADDRESS"), help: "the address to ask (default 127.0.0.1)" },
@@ -58,15 +72,15 @@ static PROBE_FLAGS: [Flag; 3] = [
 
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 12] = [
+pub static COMMANDS: [Command; 14] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
-        usage: "install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--binary FILE] [--port N] [--bind ADDRESS] [--host-key SHA256:...]",
-        details: "Runs in four steps: connect (the host key is confirmed first and checked on every later run), copy the program to a private folder, install it (the user azproxy, its folders, the program, the key of the proxy, a systemd service), check that the service is active and answers.\n\nIt can be run again and again. What is as wanted is left alone; a program that changed is replaced and the service restarted; the settings are kept unless --port or --bind is given. The user needs root, or sudo without a password.\n\nThe program for the server is a static Linux binary: build it with --no-default-features and a musl target (the error says the exact command when it is not found).",
+        usage: "install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--binary FILE] [--port N] [--bind ADDRESS] [--https-bind ADDRESS [--https-port N] [--redirect-port N] [--groups WORD]] [--host-key SHA256:...]",
+        details: "Runs in four steps: connect (the host key is confirmed first and checked on every later run), copy the program to a private folder, install it (the user azproxy, its folders, the program, the key of the proxy, a systemd service), check that the service is active and answers.\n\nIt can be run again and again. What is as wanted is left alone; a program that changed is replaced and the service restarted; the settings are kept unless --port, --bind or an HTTPS flag is given. The user needs root, or sudo without a password.\n\nHTTPS is on when --https-bind is given: the proxy then listens on that address for HTTPS (port 443), and on port 80 for a redirect to HTTPS. Plain HTTP is never served on a public address. Put a certificate in place with azproxy cert; until then the HTTPS port refuses handshakes and the redirect answers 503.\n\nThe program for the server is a static Linux binary: build it with --no-default-features and a musl target (the error says the exact command when it is not found).",
         flags: &INSTALL_FLAGS,
         positionals: 0,
-        examples: &["azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --binary target/x86_64-unknown-linux-musl/release/azproxy"],
+        examples: &["azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --binary target/x86_64-unknown-linux-musl/release/azproxy", "azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --https-bind 0.0.0.0"],
     },
     Command {
         name: "connect",
@@ -87,10 +101,19 @@ pub static COMMANDS: [Command; 12] = [
         examples: &["azproxy package ./site --proxy pages --out ./drive/pages/site.sdt"],
     },
     Command {
+        name: "cert",
+        summary: "put a certificate and its key on a proxy, for HTTPS",
+        usage: "cert (--proxy NAME | --root DIR) --cert FILE [--key FILE] [--limit NAME=VALUE]",
+        details: "Reads the certificate chain and the private key (PEM text), checks on this computer that the pair would serve, sends it over ssh, checks it again on the server with the server's clock, and puts it in place. The proxy takes it at its next look (every poll-seconds), without a restart: connections that are open go on with the old one, the next handshake uses the new one.\n\nWhat is checked: the key is the key of the certificate (it signs, and the certificate's public key checks the signature), the certificate has not run out and has begun, it names at least one host, and the chain and the key are inside the caps (chain-bytes, chain-certs, key-bytes). What is not checked: that the chain leads to a root that browsers trust. A chain from the origin authority of a CDN leads to a root that only that CDN knows, and a chain of a public authority is checked by the visitor.\n\nA pair that does not load is never written, and a pair that stops loading later (it ran out) leaves the old one serving: the reason is a line in `azproxy status`. To change a certificate that runs out, run this command again before it does (`azproxy status` says the days left; renew-days is the cap where it starts to say so).\n\nThe TLS is the pure-Rust provider rustls-rustcrypto-azul (the one azdrive uses), TLS 1.3 only. Its README says that it is not audited and that its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not part of this program. The key and the certificate are a file of mode 0600 in the state folder of the proxy until the secrets store takes them over.",
+        flags: &CERT_FLAGS,
+        positionals: 0,
+        examples: &["azproxy cert --proxy pages --cert fullchain.pem --key privkey.pem"],
+    },
+    Command {
         name: "serve",
         summary: "run the proxy: answer requests and follow the place (what the service runs)",
         usage: "serve [--config FILE] [--root DIR] [--bind ADDRESS] [--port N] [--limit NAME=VALUE]",
-        details: "Answers GET, HEAD and OPTIONS for the files of the newest verified version, over plain HTTP: put a TLS front in front of it. It decodes each version once, runs no code, and keeps the old version answering until the new one is verified. It looks at the place every poll-seconds and re-reads the place file and the key each time, so connect needs no restart.\n\nA file that is refused (not for this key, not signed by the publisher, an older version, another site, damaged) is a line in `azproxy status`, never a crash.",
+        details: "Answers GET, HEAD and OPTIONS for the files of the newest verified version. The plain listener (--bind, --port) is on this computer's own address only. When the settings say HTTPS (install --https-bind), the proxy also answers HTTPS on the public address, and on the redirect port sends every request to the same address on HTTPS. It decodes each version once, runs no code, and keeps the old version answering until the new one is verified. It looks at the place every poll-seconds and re-reads the place file and the key each time, so connect needs no restart.\n\nA file that is refused (not for this key, not signed by the publisher, an older version, another site, damaged) is a line in `azproxy status`, never a crash.\n\nHTTPS is TLS 1.3 only. The key exchange offers the post-quantum hybrid groups first (P-384 with ML-KEM-1024, X25519 with ML-KEM-768) and the classical groups after them, so that every client is served; `--groups post-quantum-only` in the settings makes a client without a hybrid group get no answer. `azproxy status` counts the handshakes of each kind. The provider (rustls-rustcrypto-azul) is not audited, and its ML-KEM code is not audited either; ring, the other provider in this code base, has classical groups only and is not used.",
         flags: &SERVE_FLAGS,
         positionals: 0,
         examples: &["azproxy serve --root ./state --port 8080 --bind 127.0.0.1"],
@@ -116,6 +139,7 @@ pub static COMMANDS: [Command; 12] = [
     Command { name: "list", summary: "the proxies installed from this computer", usage: "list", details: "One line for each proxy: its name, its login, its address and what it follows.", flags: &[], positionals: 0, examples: &[] },
     Command { name: "keygen", summary: "make the key of the proxy when there is none, and print its public half", usage: "keygen [--root DIR]", details: "Prints BRIDGE_PUBLIC=<64 hexadecimal digits>, the key a page is sealed to, and AZ-STATE=changed or unchanged. The secret half stays in bridge.key (mode 0600) and is never printed. install runs this; you rarely do.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
     Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
+    Command { name: "cert-check", summary: "check a certificate and key that arrive on the standard input", usage: "cert-check [--limit NAME=VALUE]", details: "Reads PEM text (the chain and the key) from the standard input, checks that the pair would serve, and prints AZ-CERT-SHA256, AZ-CERT-NAMES, AZ-CERT-NOT-AFTER and AZ-CERT-DAYS. Nothing is written. cert runs it on the server before it puts the pair in place.", flags: &CHECK_FLAGS, positionals: 0, examples: &[] },
     Command { name: "probe", summary: "ask a server for a path and print the HTTP status", usage: "probe --port N [--host ADDRESS] [--path PATH]", details: "Prints AZ-HTTP=<status>. Exit status 75 when nothing answers. install uses it to check the service.", flags: &PROBE_FLAGS, positionals: 0, examples: &["azproxy probe --port 8080"] },
     Command { name: "help", summary: "this text, or the text of one command", usage: "help [COMMAND | limits]", details: "`azproxy help limits` prints every cap and how to change it.", flags: &[], positionals: 1, examples: &[] },
     Command { name: "version", summary: "print the version", usage: "version", details: "Prints `azproxy VERSION`.", flags: &[], positionals: 0, examples: &[] },
@@ -128,7 +152,7 @@ pub fn find(name: &str) -> Option<&'static Command> {
 }
 
 /// What this version leaves out.
-pub static LEFT_OUT: &str = "Not in this version:\n  HTTPS and certificates (it listens on 127.0.0.1 or ::1 only; use a TLS front)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root, no share link)\n  a drive link that renews its credentials (connect again to renew)\n  more than one place for a proxy\n  Windows servers";
+pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certificate authority (ACME): a certificate is a file you give it\n  the certificate and key in the secrets store (a 0600 file in the state folder for now)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root, no share link)\n  a drive link that renews its credentials (connect again to renew)\n  more than one place for a proxy\n  Windows servers";
 
 /// The text of `azproxy help`.
 #[must_use]
@@ -137,7 +161,7 @@ pub fn overview() -> String {
     for command in &COMMANDS {
         text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));
     }
-    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy connect PLACE-FILE --proxy NAME\n\n");
+    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy connect PLACE-FILE --proxy NAME\n\n");
     text.push_str(LEFT_OUT);
     text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
     text

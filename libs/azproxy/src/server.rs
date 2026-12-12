@@ -3,9 +3,14 @@
 //! head that is too long, is dropped; one more connection than the cap is answered with a 503 and dropped.
 //! The live version is [`Shared`]: a request takes the version that is live when it starts and keeps it to
 //! its end, so a switch to a newer version never cuts an answer in two.
+//!
+//! A listener has one of three modes ([`Mode`]): plain HTTP (on this computer's own address only), HTTPS
+//! (the handshake runs under the same time cap as the head of the request, and every answer says
+//! `Strict-Transport-Security`), or the redirect (plain HTTP on a public address, which answers every request with
+//! a 308 to the same address on HTTPS, for the hosts of the certificate and for no other).
 
 use std::{
-    io::Read,
+    io::{self, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -17,7 +22,13 @@ use std::{
 
 use azdrive_cli::tools::exit::Failure;
 
-use crate::{http, limits::Limits, site::Site};
+use crate::{
+    http,
+    limits::Limits,
+    site::Site,
+    tls::{Certificates, TlsStream},
+};
+use rustls::ServerConfig;
 
 /// The seconds since 1970, as a function the caller hands in.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -60,9 +71,28 @@ impl Stop {
     }
 }
 
+/// What a listener speaks.
+#[derive(Clone)]
+pub enum Mode {
+    /// Plain HTTP. Only on an address of this computer.
+    Plain,
+    /// HTTPS, with the certificates in use.
+    Tls { config: Arc<ServerConfig>, certificates: Arc<Certificates> },
+    /// Plain HTTP that sends every visitor to HTTPS: to port `https_port` of the same host, if the certificate is for
+    /// that host.
+    Redirect { https_port: u16, certificates: Arc<Certificates> },
+}
+
+impl Mode {
+    fn is_tls(&self) -> bool {
+        matches!(self, Mode::Tls { .. })
+    }
+}
+
 /// A listener that is bound and has not started.
 pub struct Server {
     listener: TcpListener,
+    mode: Mode,
     shared: Arc<Shared>,
     limits: Limits,
     clock: Clock,
@@ -84,7 +114,58 @@ enum HeadError {
     Gone,
 }
 
-fn read_head(stream: &mut TcpStream, limits: &Limits) -> Result<Vec<u8>, HeadError> {
+/// One connection, plain or TLS.
+enum Wire {
+    Plain(TcpStream),
+    Tls(Box<TlsStream>),
+}
+
+impl Wire {
+    /// Reads some bytes, at the latest until `deadline`. `Ok(0)` is the end.
+    fn read_by(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        match self {
+            Wire::Plain(stream) => {
+                let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+                stream.set_read_timeout(Some(left))?;
+                loop {
+                    match io::Read::read(stream, buf) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        other => return other,
+                    }
+                }
+            }
+            Wire::Tls(stream) => stream.read_by(buf, deadline),
+        }
+    }
+
+    /// The end of what is sent: the closing message of TLS, then the end of the stream.
+    fn finish(&mut self) {
+        match self {
+            Wire::Plain(stream) => {
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+            Wire::Tls(stream) => stream.finish(),
+        }
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Wire::Plain(stream) => stream.write(buf),
+            Wire::Tls(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Wire::Plain(stream) => stream.flush(),
+            Wire::Tls(stream) => stream.flush(),
+        }
+    }
+}
+
+fn read_head(wire: &mut Wire, limits: &Limits) -> Result<Vec<u8>, HeadError> {
     let deadline = Instant::now() + Duration::from_secs(limits.read_seconds);
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -99,39 +180,73 @@ fn read_head(stream: &mut TcpStream, limits: &Limits) -> Result<Vec<u8>, HeadErr
         if buffer.len() > limits.header_bytes {
             return Err(HeadError::TooLarge);
         }
-        let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or(HeadError::Gone)?;
-        stream.set_read_timeout(Some(left)).map_err(|_| HeadError::Gone)?;
-        match stream.read(&mut chunk) {
+        match wire.read_by(&mut chunk, deadline) {
             Ok(0) => return Err(HeadError::Gone),
             Ok(count) => buffer.extend_from_slice(&chunk[..count]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return Err(HeadError::Gone),
         }
     }
 }
 
-fn answer(mut stream: TcpStream, shared: &Shared, limits: &Limits, clock: &Clock) {
+/// The answer of the redirect listener to a request that was understood.
+fn redirect(certificates: &Certificates, https_port: u16, request: &http::Request, now: u64) -> http::Response {
+    let Some(loaded) = certificates.get() else {
+        let mut response = http::plain(503, "https is not ready yet: the certificate is not in place", now);
+        response.headers.push(("Retry-After", http::RETRY_SECONDS.to_string()));
+        return response;
+    };
+    match request.host.as_deref().filter(|host| loaded.names_host(host)) {
+        Some(host) => http::redirect_to_https(host, https_port, request, now),
+        None => http::plain(421, "this host is not served here", now),
+    }
+}
+
+fn answer(stream: TcpStream, mode: &Mode, shared: &Shared, limits: &Limits, clock: &Clock) {
     let _ = stream.set_nodelay(true);
     let now = clock();
     let _ = stream.set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
-    let (response, site) = match read_head(&mut stream, limits) {
+    let mut wire = match mode {
+        Mode::Tls { config, certificates } => match TlsStream::accept(Arc::clone(config), certificates, stream, Instant::now() + Duration::from_secs(limits.read_seconds)) {
+            Ok(tls) => {
+                // The handshake used the time that was left of its own; a response gets the full write time.
+                let _ = tls.socket().set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
+                Wire::Tls(Box::new(tls))
+            }
+            Err(_) => return,
+        },
+        _ => Wire::Plain(stream),
+    };
+    let (mut response, site) = match read_head(&mut wire, limits) {
         Err(HeadError::Gone) => return,
         Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
         Ok(head) => match http::parse(&head) {
-            Ok(request) => {
-                let site = shared.get();
-                (http::respond(site.as_deref(), &request, now), site)
-            }
+            Ok(request) => match mode {
+                Mode::Redirect { https_port, certificates } => (redirect(certificates, *https_port, &request, now), None),
+                _ => {
+                    let site = shared.get();
+                    (http::respond(site.as_deref(), &request, now), site)
+                }
+            },
             Err(refusal) => (http::refuse(&refusal, now), None),
         },
     };
-    let mut writer = &stream;
-    let _ = http::write_response(&mut writer, &response, site.as_deref());
-    let _ = stream.shutdown(Shutdown::Write);
+    if mode.is_tls() {
+        http::add_hsts(&mut response);
+    }
+    let _ = http::write_response(&mut wire, &response, site.as_deref());
+    let _ = wire.flush();
+    wire.finish();
     // Whatever else the client sent is read and dropped for a moment, so that closing does not reset the
     // connection under an answer that is still on its way.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-    let _ = std::io::copy(&mut (&stream).take(64 * 1024), &mut std::io::sink());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut left = 64 * 1024usize;
+    let mut sink = [0u8; 4096];
+    while left > 0 {
+        match wire.read_by(&mut sink, deadline) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => left = left.saturating_sub(count),
+        }
+    }
 }
 
 impl Server {
@@ -143,8 +258,18 @@ impl Server {
     /// computer's own (plain HTTP only there: [`crate::config::check_bind`]), an IO failure (74) for a port
     /// that cannot be taken, with what to do about it.
     pub fn bind(bind: &str, port: u16, shared: Arc<Shared>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
+        Server::bind_mode(bind, port, Mode::Plain, shared, limits, clock)
+    }
+
+    /// Binds `bind:port` for a mode. An address that is not this computer's own needs HTTPS or the redirect: plain
+    /// content is never served on it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Server::bind`].
+    pub fn bind_mode(bind: &str, port: u16, mode: Mode, shared: Arc<Shared>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
         let ip: IpAddr = bind.parse().map_err(|_| Failure::config("bind", format!("{bind:?} is not an IP address (127.0.0.1 is this computer)")))?;
-        crate::config::check_bind(bind, false)?;
+        crate::config::check_bind(bind, !matches!(mode, Mode::Plain))?;
         let listener = TcpListener::bind(SocketAddr::new(ip, port)).map_err(|error| {
             let hint = match error.kind() {
                 std::io::ErrorKind::AddrInUse => " (another program listens there: choose another port)",
@@ -153,7 +278,7 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, shared, limits, clock, active: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Server { listener, mode, shared, limits, clock, active: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
     }
 
     /// The address that is bound (the port that was chosen when `port` was 0).
@@ -184,17 +309,20 @@ impl Server {
             let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             let slot = Slot(Arc::clone(&self.active));
             if count > self.limits.connections {
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-                let response = http::plain(503, "too many connections: try again", (self.clock)());
-                let mut writer = &stream;
-                let _ = http::write_response(&mut writer, &response, None);
+                // A TLS client cannot read a plain answer, so over HTTPS the connection is closed and nothing else.
+                if !self.mode.is_tls() {
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                    let response = http::plain(503, "too many connections: try again", (self.clock)());
+                    let mut writer = &stream;
+                    let _ = http::write_response(&mut writer, &response, None);
+                }
                 drop(slot);
                 continue;
             }
-            let (shared, limits, clock) = (Arc::clone(&self.shared), self.limits.clone(), Arc::clone(&self.clock));
+            let (mode, shared, limits, clock) = (self.mode.clone(), Arc::clone(&self.shared), self.limits.clone(), Arc::clone(&self.clock));
             let _ = thread::Builder::new().name("azproxy-connection".to_string()).spawn(move || {
                 let _slot = slot;
-                answer(stream, &shared, &limits, &clock);
+                answer(stream, &mode, &shared, &limits, &clock);
             });
         }
     }
