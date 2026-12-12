@@ -467,21 +467,23 @@ pub fn suite_section_html(
     suite_section_with(suite, app, &screens_of(screens, &suite.slug), version, copy)
 }
 
-/// The name of the app of the suite as the head of its section: a link to its page and the Beta marker.
+/// The name of the app of the suite as the head of its section: plain text and the Beta marker. The head of a
+/// block of the front page is never a link. The button of the block leads to the page of the app, as the
+/// buttons of the cards do ([`app_buttons_html`]).
 fn suite_title_html(suite: &FrontApp) -> String {
     format!(
-        "<h2 class=\"suite-title\"><a href=\"/apps/{slug}\">{name}</a> <span class=\"pill\">Beta</span></h2>\n",
+        "<h2 class=\"suite-title\">{name} <span class=\"pill\">Beta</span></h2>\n",
         name = esc(&suite.name),
-        slug = suite.slug,
     )
 }
 
-/// The section of the front page for the app of the suite, above the section of the apps: the head of
-/// the page of the app, its description, and its feature sections with their pictures. The words are the
-/// copy of the app in api.json and the pictures are the ones of its page (`screens`, the folder of the
-/// screenshot job), so the section says what `/apps/<slug>` says. It has no download list: the hero holds the
-/// button and the page of the app holds the list. Nothing is drawn when the map has no app of the suite or
-/// the demo list does not have its package.
+/// The section of the front page for the app of the suite, above the section of the apps: its name as plain
+/// text, its description, the `Download` button to the page of the app, and its feature sections with their
+/// pictures. The words are the copy of the app in api.json and the pictures are the ones of its page
+/// (`screens`, the folder of the screenshot job), so the section says what `/apps/<slug>` says. It has no
+/// download list: the page of the app holds the list. Like the hero and every card it has a heading that is
+/// no link, a description set in the italic of the site, and a button. Nothing is drawn when the map has no
+/// app of the suite or the demo list does not have its package.
 pub fn suite_front_html(map: &SiteMap, manifest: &Manifest, screens: &Path, copy: Option<&AppCopy>) -> String {
     let Some(suite) = map.suite_app() else {
         return String::new();
@@ -492,9 +494,10 @@ pub fn suite_front_html(map: &SiteMap, manifest: &Manifest, screens: &Path, copy
     let shots = screens_or_placeholders(screens, &suite.slug);
     format!(
         "<section class=\"app-section suite-section first-content-section\" aria-label=\"{name}\">\n<div class=\"container\">\n\
-         {}{}{}</div>\n</section>\n",
+         {}{}{}{}</div>\n</section>\n",
         suite_title_html(suite),
         app_copy::description_html(copy),
+        app_buttons_html(&suite.slug, ""),
         app_copy::sections_html(copy, &suite.slug, &shots),
         name = esc(&suite.name),
     )

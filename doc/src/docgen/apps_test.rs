@@ -1475,17 +1475,23 @@ fn a_map_without_an_app_of_the_suite_draws_no_section_and_no_entry() {
 }
 
 #[test]
-fn the_front_page_section_of_the_suite_has_the_head_the_description_and_the_sections_of_its_page_and_no_list() {
+fn the_front_page_section_of_the_suite_has_the_head_the_description_the_button_and_the_sections_of_its_page_and_no_list() {
     let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
     let c = suite_copy(true);
     let m = manifest();
     let html = suite_front_html(&map, &m, Path::new("/nonexistent"), Some(&c));
     assert!(html.starts_with("<section class=\"app-section suite-section first-content-section\""), "{html}");
-    assert!(
-        html.contains("<h2 class=\"suite-title\"><a href=\"/apps/workspace\">Azlin Workspace</a> <span class=\"pill\">Beta</span></h2>"),
-        "{html}"
-    );
+    // the heading is the name as plain text: the button leads to the page of the app
+    assert!(html.contains("<h2 class=\"suite-title\">Azlin Workspace <span class=\"pill\">Beta</span></h2>"), "{html}");
+    let heading = &html[html.find("<h2").unwrap()..html.find("</h2>").unwrap()];
+    assert!(!heading.contains("<a "), "the heading of a block of the front page is no link: {heading}");
     assert!(html.contains("Install and update the Azlin apps") && html.contains("class=\"app-features\""), "{html}");
+    // the description is the lede of the block, then the Download button, then the sections: the order of a card
+    let button = "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/workspace\">Download</a></p>";
+    assert_eq!(html.matches("class=\"btn ").count(), 1, "one button: {html}");
+    let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("{needle} in {html}"));
+    assert!(at("<div class=\"app-copy app-description\">") < at(button), "{html}");
+    assert!(at(button) < at("class=\"app-features\""), "{html}");
     for absent in ["app-main", "app-links", "id=\"downloads\"", "docs-card", "<script>", "app-web"] {
         assert!(!html.contains(absent), "the front page has no `{absent}`: {html}");
     }
@@ -1504,12 +1510,7 @@ fn the_front_page_section_of_the_suite_has_the_head_the_description_and_the_sect
 fn the_section_of_the_suite_has_the_top_of_an_app_page_the_beta_marker_and_the_full_list_before_the_sections() {
     let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
     let html = suite_section(&map, Some(&suite_copy(true)));
-    assert!(
-        html.contains(
-            "<h2 class=\"suite-title\"><a href=\"/apps/workspace\">Azlin Workspace</a> <span class=\"pill\">Beta</span></h2>"
-        ),
-        "{html}"
-    );
+    assert!(html.contains("<h2 class=\"suite-title\">Azlin Workspace <span class=\"pill\">Beta</span></h2>"), "{html}");
     let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("{needle} in {html}"));
     assert!(at("Install and update the Azlin apps") < at("class=\"btn btn-primary app-main\""), "{html}");
     assert!(at("class=\"btn btn-primary app-main\"") < at("<p class=\"app-links\">"), "{html}");
@@ -1565,7 +1566,7 @@ fn the_web_link_is_there_only_when_the_entry_names_the_web_version() {
 fn the_name_and_the_address_follow_the_one_entry() {
     let map = suite_map(suite_entry("Hub", "hub", None));
     let html = suite_section(&map, Some(&suite_copy(true)));
-    assert!(html.contains("<h2 class=\"suite-title\"><a href=\"/apps/hub\">Hub</a> "), "{html}");
+    assert!(html.contains("<h2 class=\"suite-title\">Hub <span"), "{html}");
     assert!(!html.contains("/apps/workspace") && !html.contains("Azlin Workspace"), "{html}");
     let m = manifest();
     let page = app_html(&map, app(&m, "AzWorkspace"), "0.2.0", &[], Some(&suite_copy(true)));

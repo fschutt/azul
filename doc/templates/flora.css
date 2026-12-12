@@ -4504,7 +4504,7 @@ h1, h2, h3, h4, h5, h6 {
     font-style: italic;
     word-spacing: 0.12em;
 }
-:is(.description, .app-feature-text, .app-card-text) :is(p, li) {
+:is(.description, .app-feature-text, .app-card-text, .app-description) :is(p, li) {
     line-height: 1.36 !important;
     font-style: italic;
     word-spacing: 0.12em;

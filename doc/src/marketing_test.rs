@@ -201,8 +201,12 @@ fn the_home_page_links_the_workspace_app_from_the_hero_and_shows_its_section_abo
         // the section of the app is between the hero and the apps, with the link to its page
         let at = html.find("suite-section").expect("the section of the suite");
         assert!(hero_end < at && at < html.find("id=\"apps\"").unwrap(), "{html}");
-        let title = format!("<h2 class=\"suite-title\"><a href=\"/apps/{}\">{}</a> <span class=\"pill\">Beta</span></h2>", suite.slug, suite.name);
+        // the heading is the name as plain text, the button under the lede leads to the page of the app
+        let title = format!("<h2 class=\"suite-title\">{} <span class=\"pill\">Beta</span></h2>", suite.name);
         assert!(html.contains(&title), "{title}");
+        let button = format!("<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{}\">Download</a></p>", suite.slug);
+        let button_at = html.find(&button).unwrap_or_else(|| panic!("{button}"));
+        assert!(at < button_at && button_at < html.find("id=\"apps\"").unwrap(), "the button is in the section of the suite: {button}");
         // what it shows is what the page of the app shows
         let page = std::fs::read_to_string(dir.path().join(format!("apps/{}.html", suite.slug))).unwrap();
         let block = |h: &str| h.find("<div class=\"app-features\">").map(|i| h[i..].split("</section>").next().unwrap().to_string());
@@ -456,6 +460,126 @@ fn with_the_switch_off_no_file_of_the_site_links_the_reader_and_its_pages_are_st
     let listed: Vec<String> = found.into_iter().filter(|path| !docgen::apps::is_hidden_path(&hidden, path)).collect();
     let xml = docgen::apps::site_map().sitemap_xml(&listed);
     assert!(!xml.contains("/apps/reader") && xml.contains("/apps/player</loc>"), "{xml}");
+}
+
+// ---- the blocks of the front page ----------------------------------------------------------------------------------
+
+/// The sheet of the site with its comments cut out.
+fn flora_without_comments() -> String {
+    let css = include_str!("../templates/flora.css");
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(i) = rest.find("/*") {
+        out.push_str(&rest[..i]);
+        rest = rest[i..].find("*/").map_or("", |j| &rest[i + j + 2..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The selectors of the rules of flora.css that set a text in italic.
+fn italic_selectors() -> Vec<String> {
+    let css = flora_without_comments();
+    css.match_indices("font-style: italic")
+        .filter_map(|(at, _)| {
+            let open = css[..at].rfind('{')?;
+            let from = css[..open].rfind(|c| c == '}' || c == ';').map_or(0, |i| i + 1);
+            Some(css[from..open].trim().to_string())
+        })
+        .collect()
+}
+
+/// The opening tags of the anchors of a piece of html.
+fn anchor_tags(html: &str) -> Vec<&str> {
+    html.match_indices("<a ").map(|(at, _)| &html[at..at + html[at..].find('>').unwrap_or(html.len() - at)]).collect()
+}
+
+/// What is wrong with a block of the front page: its heading is a link, it has no lede in the italic of the site, or it has no
+/// button to the page of its app. `slug` is the address of the app under /apps.
+fn block_problems(name: &str, block: &str, slug: &str, italic: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    match ["<h1", "<h2", "<h3"].iter().filter_map(|h| block.find(h)).min() {
+        None => out.push(format!("{name}: it has no heading")),
+        Some(at) => {
+            let end = block[at..].find("</h").map_or(block.len(), |e| at + e);
+            if block[at..end].contains("<a ") {
+                out.push(format!("{name}: the heading is a link: {}", &block[at..end]));
+            }
+        }
+    }
+    let ledes = [
+        ("hero-subtitle", "<p class=\"hero-subtitle\""),
+        ("app-card-text", "<div class=\"app-copy app-card-text\">"),
+        ("app-description", "<div class=\"app-copy app-description\">"),
+    ];
+    match ledes.iter().find(|(_, tag)| block.contains(tag)) {
+        None => out.push(format!("{name}: it has no lede")),
+        Some((class, tag)) => {
+            let from = block.find(tag).unwrap();
+            let lede = &block[from..block[from..].find("</div>").map_or(block.len(), |e| from + e).max(from + 1)];
+            if !(lede.contains("<p>") || lede.contains("<p ") || lede.contains("<li>")) {
+                out.push(format!("{name}: the lede has no paragraph: {lede}"));
+            }
+            if !italic.iter().any(|sel| sel.contains(&format!(".{class}"))) {
+                out.push(format!("{name}: the sheet sets `.{class}` in no italic"));
+            }
+        }
+    }
+    let want = format!("href=\"/apps/{slug}\"");
+    let is_button = |tag: &&str| tag.contains(&want) && tag.split("class=\"").nth(1).is_some_and(|c| c.split('"').next().unwrap_or("").split_whitespace().any(|k| k == "btn"));
+    if !anchor_tags(block).iter().any(is_button) {
+        out.push(format!("{name}: it has no button to /apps/{slug}"));
+    }
+    out
+}
+
+#[test]
+fn the_check_of_a_block_finds_a_link_in_the_heading_a_lede_out_of_the_italic_and_a_missing_button() {
+    let italic = vec![".hero-subtitle, .tagline".to_string(), ":is(.description, .app-card-text) :is(p, li)".to_string()];
+    let good = "<h3>Drive</h3>\n<div class=\"app-copy app-card-text\">\n<p>Words.</p>\n</div>\n<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/drive\">Download</a></p>";
+    assert_eq!(block_problems("card", good, "drive", &italic), Vec::<String>::new());
+    let linked = good.replace("<h3>Drive</h3>", "<h3><a href=\"/apps/drive\">Drive</a></h3>");
+    assert!(block_problems("card", &linked, "drive", &italic).iter().any(|p| p.contains("heading is a link")));
+    let plain = good.replace("app-card-text", "app-description");
+    assert!(block_problems("card", &plain, "drive", &italic).iter().any(|p| p.contains("no italic")));
+    let bare = good.replace("<div class=\"app-copy app-card-text\">", "<div class=\"app-copy\">");
+    assert!(block_problems("card", &bare, "drive", &italic).iter().any(|p| p.contains("no lede")));
+    let none = good.replace("btn btn-primary", "app-web");
+    assert!(block_problems("card", &none, "drive", &italic).iter().any(|p| p.contains("no button")));
+    let elsewhere = good.replace("/apps/drive\">Download", "/apps/mail\">Download");
+    assert!(block_problems("card", &elsewhere, "drive", &italic).iter().any(|p| p.contains("no button")));
+    // the sheet sets the three ledes of the front page in italic
+    let real = italic_selectors();
+    for class in ["hero-subtitle", "app-card-text", "app-description"] {
+        assert!(real.iter().any(|sel| sel.contains(&format!(".{class}"))), "{class} is in no italic rule: {real:?}");
+    }
+}
+
+#[test]
+fn every_block_of_the_front_page_has_a_plain_heading_a_lede_in_the_italic_and_a_button_to_its_app() {
+    let (dir, _) = written_site();
+    let html = fs::read_to_string(dir.path().join("index.html")).unwrap();
+    let map = docgen::apps::site_map();
+    let suite = map.suite_app().expect("the map names the app of the suite");
+    let italic = italic_selectors();
+    assert!(!italic.is_empty());
+    let until = |from: usize, end: &str| html[from..from + html[from..].find(end).expect(end)].to_string();
+    let mut blocks: Vec<(String, String, String)> = Vec::new();
+    let hero = html.find("<section class=\"hero\"").expect("the hero");
+    blocks.push(("the hero".to_string(), until(hero, "</section>"), suite.slug.clone()));
+    let section = html.find("<section class=\"app-section suite-section").expect("the section of the suite");
+    blocks.push((format!("the section of {}", suite.name), until(section, "</section>"), suite.slug.clone()));
+    for front in map.front_apps.iter().filter(|f| !f.suite) {
+        let card = html
+            .find(&format!("<article class=\"feature-card app-card\" aria-label=\"{}\">", front.name))
+            .unwrap_or_else(|| panic!("the card of {}", front.name));
+        blocks.push((format!("the card of {}", front.name), until(card, "</article>"), front.slug.clone()));
+    }
+    assert!(blocks.len() >= 12, "the check saw {} blocks", blocks.len());
+    let problems: Vec<String> = blocks.iter().flat_map(|(name, block, slug)| block_problems(name, block, slug, &italic)).collect();
+    assert!(problems.is_empty(), "{} defects on the front page:\n{}", problems.len(), problems.join("\n"));
+    // the closing band is asked for once, by the marker the finished site fills
+    assert_eq!(html.matches("<!-- CLOSING_BAND workspace -->").count(), 1);
 }
 
 // ---- no page ends with the name of a product as a link ------------------------------------------------------------
