@@ -208,7 +208,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      a network and the seconds each job took before (--costs).
                                      With no node added it says so, and shows what this
                                      machine alone could do. fake:<file> is a made-up network:
-                                     [[node]] entries with name, count, os, arch, cores,
+                                     [[node]] entries with name, count, os, arch (x64 or
+                                     arm64, a node must say which), cores,
                                      memory_gb, speed, link_mbps, tier, native, tools, pool
                                      (a name or a list), start_delay_s, queue_delay_s, same_os; [pool.x]
                                      slots shared by nodes; [busy] spans in which others

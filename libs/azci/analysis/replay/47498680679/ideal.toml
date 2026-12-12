@@ -4,6 +4,7 @@
 name = "gh-linux"
 count = 60
 os = "linux"
+arch = "x64"
 cores = 4
 memory_gb = 16
 tier = "cloud"
@@ -14,6 +15,7 @@ same_os = true
 name = "gh-windows"
 count = 30
 os = "windows"
+arch = "x64"
 cores = 4
 memory_gb = 16
 tier = "cloud"
@@ -27,6 +29,17 @@ os = "macos"
 arch = "arm64"
 cores = 3
 memory_gb = 7
+tier = "cloud"
+native = true
+same_os = true
+
+[[node]]
+name = "gh-mac-intel"
+count = 30
+os = "macos"
+arch = "x64"
+cores = 4
+memory_gb = 14
 tier = "cloud"
 native = true
 same_os = true

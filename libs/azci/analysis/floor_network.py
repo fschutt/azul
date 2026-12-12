@@ -23,6 +23,7 @@ def main(argv):
             'name = "own-win"\n'
             f"count = {windows[0]}\n"
             'os = "windows"\n'
+            'arch = "x64"\n'
             "cores = 8\n"
             "memory_gb = 32\n"
             'tier = "own"\n'

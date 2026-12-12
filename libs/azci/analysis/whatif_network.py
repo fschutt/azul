@@ -27,6 +27,7 @@ def main(argv):
         'name = "own"\n'
         f"count = {machines}\n"
         'os = "linux"\n'
+        'arch = "x64"\n'
         f"cores = {cores}\n"
         f"memory_gb = {cores * 4}\n"
         'tier = "own"\n'

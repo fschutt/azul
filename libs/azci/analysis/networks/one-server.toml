@@ -3,6 +3,7 @@
 [[node]]
 name = "srv"
 os = "linux"
+arch = "x64"
 cores = 16
 memory_gb = 64
 link_mbps = 1000
