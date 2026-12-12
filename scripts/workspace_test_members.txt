@@ -111,6 +111,9 @@ tested: azlin-routing         # dll_tests (the routing tiles' format and manifes
 tested: azlin-fonts-calmet    # dll_tests (the packed Calmet UI faces unpack into fonts the parser reads; no libazul)
 tested: azlin-codeindex      # "Run azlin-codeindex tests" (the scanners, the index, the queries and the diagnostics parsers; std only, reads the real css/ and core/ files)
 tested: azlin-srcgate        # "Run azlin-srcgate tests (the source gates)" (the gates read the apps' crates and fail when a rule is broken or a counted allowance moved; tests/ci_gate.rs pins the step)
+tested: azlin-azci           # azci_tests, the steps "Run azlin-azci tests (the command line build)" and "(the window build)" (the CI tool: the job and step readers, the planner, the nodes over ssh, the cache, the tool store records; the window build links azul statically)
+tested: azlin-azproxy        # azci_tests, the step "Run azlin-azproxy tests (with install, and the server side alone)" (the mini PageProxy: the verified serve, the sync, the install over a scripted ssh, the link simulator, the limits)
+tested: azlin-sdt            # azci_tests, the step "Run azlin-sdt tests" (the .sdt container: writer and reader, keys, limits, refusals; no libazul)
 
 # ── the Azlin engine's crates (no libazul): the step "Run the Azlin engine crates' tests" of dll_tests
 tested: azlin-cbor           # dll_tests (strict deterministic CBOR, the one codec of the wire and signed formats)
