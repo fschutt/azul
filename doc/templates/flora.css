@@ -1421,6 +1421,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 .btn-primary:active { filter: brightness(0.94); }
 
 /* -- raised paper: the standard command -- */
+.btn-hero-secondary,
 .btn-secondary {
     background: linear-gradient(var(--fl-rT), var(--fl-rB));
     border: 1px solid var(--fl-bd2);
@@ -1436,6 +1437,12 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 .btn-secondary:active {
     background: linear-gradient(var(--fl-pT), var(--fl-pB));
     box-shadow: inset 0 1px 3px rgba(48, 45, 38, 0.18);
+}
+
+/* After the pressed state of the secondary button: a pressed hero button keeps the hover look. */
+.btn-hero-secondary:hover {
+    background: linear-gradient(var(--fl-hT), var(--fl-hB));
+    border-color: var(--fl-bd3);
 }
 
 /* -- metal-edged: the leaf on the border only, the field stays paper -- */
@@ -1470,17 +1477,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 .btn-primary.btn-hero-primary:hover {
     color: var(--fl-on-acc);
     filter: brightness(1.05);
-}
-
-.btn-hero-secondary {
-    background: linear-gradient(var(--fl-rT), var(--fl-rB));
-    border: 1px solid var(--fl-bd2);
-    box-shadow: var(--fl-lip), var(--fl-shadow-1);
-}
-
-.btn-hero-secondary:hover {
-    background: linear-gradient(var(--fl-hT), var(--fl-hB));
-    border-color: var(--fl-bd3);
 }
 
 /* -- quiet: brass ink with a rule under it. Not a stone at all. -- */
