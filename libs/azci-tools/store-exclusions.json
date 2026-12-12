@@ -1,0 +1,9 @@
+{
+  "about": "Artifacts that store-publish.sh prepare leaves out of the list, with the reason. A rule matches when every key of match equals the artifact's value (compiler: the value starts with it). The dry run prints the exclusions by name.",
+  "exclude": [
+    {
+      "match": { "cpu": "armv8-neon", "compiler": "llvm-" },
+      "reason": "The start of rustc.wasm on its LLVM artifact takes 38 s on Arm (run 49022772426, CPU part 0xd84), against 0.36 s on the Cranelift artifact and 0.5 s for an LLVM artifact on x86 (run 49018810775). They stay out of the upload until the load time is understood."
+    }
+  ]
+}

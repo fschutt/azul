@@ -10,8 +10,11 @@ What it proves:
      it never runs ingest.sh and never calls `gh`
   5. the workflow .github/workflows/tools-store.yml (read as text): the secrets are named in one step, the last step of the job `write`; the job `ingest`
      has no environment and no secret; `write` has the environment, needs `ingest` and does not run for dry-run; the actions are pinned to a commit
+  6. store-join.py: the artifact lists of two runs are one list; an entry with the same key as an earlier one is not listed twice; an entry that a rule of the
+     exclusions file matches goes to excluded.json with the reason and is printed by `--show`; the exclusions file of the repository names the Arm LLVM artifacts
 Run: python3 -I libs/azci-tools/experiments/store-publish-test.py <work folder>
 """
+import json
 import os
 import pathlib
 import shutil
@@ -36,6 +39,11 @@ def run(script, args, env_extra=None, path_front=None, cwd=None, drop=()):
         env["PATH"] = str(path_front) + os.pathsep + env["PATH"]
     env.update(env_extra or {})
     p = subprocess.run(["bash", str(script)] + args, env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+def runpy(script, args):
+    p = subprocess.run([sys.executable, "-I", str(script)] + args, capture_output=True, text=True, timeout=60)
     return p.returncode, p.stdout + p.stderr
 
 
@@ -145,6 +153,37 @@ def main():
     (tree / "azci-out" / "ingest.json").unlink()
     code, out = run(s, ["write", "upload"], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
     check("write upload: no folder from the job ingest is an error", code == 1 and "azci-out/ingest.json is missing" in out, "%d %s" % (code, out))
+
+    # 6. store-join.py
+    join = HERE / "store-join.py"
+    jd = work / "join" / "azci-out"
+    for rid, arts in {
+        "11": [("rustc", "x86-64-v3", "llvm-23.1.8", "sha384:aa"), ("gunzip", "x86-64-v3", "llvm-23.1.8", "sha384:bb"), ("zcat", "x86-64-v3", "llvm-23.1.8", "sha384:bb")],
+        "22": [("rustc", "armv8-neon", "llvm-23.1.8", "sha384:aa"), ("gunzip", "armv8-neon", "llvm-23.1.8", "sha384:bb"), ("gunzip", "armv8-neon", "cranelift-1", "sha384:bb")],
+    }.items():
+        d = jd / "from-runs" / rid / "azci-out"
+        d.mkdir(parents=True)
+        (d / "artifacts.json").write_text(
+            json.dumps({"artifacts": [{"module": m, "engine": "7.6.0", "patch_set": "sha384:ps", "compiler": c, "settings": "a=b", "target": "t-" + cpu, "cpu": cpu,
+                                       "file": "artifacts/%s.%s.wasmu" % (n, cpu), "name": n} for n, cpu, c, m in arts]})
+        )
+    rules = work / "join" / "rules.json"
+    rules.write_text(json.dumps({"exclude": [{"match": {"cpu": "armv8-neon", "compiler": "llvm-"}, "reason": "slow on Arm"}]}))
+    code, out = runpy(join, ["--exclusions", str(rules), str(jd)])
+    listed = json.loads((jd / "artifacts.json").read_text())["artifacts"]
+    names = sorted((a["name"], a["cpu"], a["compiler"]) for a in listed)
+    check("store-join: two lists are one, a repeated key is listed once, the Arm LLVM entries are out",
+          code == 0 and names == [("gunzip", "armv8-neon", "cranelift-1"), ("gunzip", "x86-64-v3", "llvm-23.1.8"), ("rustc", "x86-64-v3", "llvm-23.1.8")], "%d %s %s" % (code, out, names))
+    check("store-join: a repeated key is said", "same key as gunzip, not listed again: zcat" in out, out)
+    excluded = json.loads((jd / "excluded.json").read_text())["excluded"]
+    check("store-join: excluded.json names the two Arm LLVM artifacts with the reason", sorted(e["name"] for e in excluded) == ["gunzip", "rustc"] and all(e["reason"] == "slow on Arm" for e in excluded), str(excluded))
+    code, out = runpy(join, [str(jd), "--show"])
+    check("store-join --show: the exclusions are printed by name with the reason", code == 0 and "NOT IN THIS UPLOAD" in out and "excluded: rustc" in out and "reason: slow on Arm" in out, out)
+    code, out = runpy(join, ["--exclusions", str(work / "join" / "no-such-file.json"), str(jd)])
+    check("store-join: without rules nothing is excluded", code == 0 and len(json.loads((jd / "artifacts.json").read_text())["artifacts"]) == 5, out)
+    real = json.loads((HERE.parent / "store-exclusions.json").read_text())["exclude"]
+    check("store-exclusions.json: one rule that names the Arm LLVM artifacts and gives a reason",
+          len(real) == 1 and real[0]["match"] == {"cpu": "armv8-neon", "compiler": "llvm-"} and len(real[0]["reason"]) > 40, str(real))
 
     # 5. the workflow
     wf = HERE.parent.parent.parent / ".github" / "workflows" / "tools-store.yml"

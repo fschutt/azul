@@ -83,38 +83,16 @@ case "$MODE" in
         echo "ingest of run $id: $(ls "$(dirname "$ing")"/files 2>/dev/null | wc -l) files"
       fi
     done
-    python3 -I - azci-out <<'PYX'
-import json, pathlib, sys
-out = pathlib.Path(sys.argv[1])
-own = out / "ingest.json"
-data = json.loads(own.read_text()) if own.is_file() else {"tools": []}
-have = {(t["name"], t["version"], t.get("target")) for t in data["tools"]}
-arts, seen = [], set()
-for f in sorted((out / "from-runs").glob("*/**/ingest.json")):
-    for t in json.loads(f.read_text())["tools"]:
-        k = (t["name"], t["version"], t.get("target"))
-        if k not in have:
-            have.add(k)
-            data["tools"].append(t)
-            print("from another run: %s %s %s" % k)
-for f in sorted((out / "from-runs").glob("*/**/artifacts.json")):
-    for a in json.loads(f.read_text())["artifacts"]:
-        if a["file"] not in seen:
-            seen.add(a["file"])
-            arts.append(a)
-if data["tools"]:
-    own.write_text(json.dumps(data, indent=1))
-if arts:
-    (out / "artifacts.json").write_text(json.dumps({"artifacts": arts}, indent=1))
-    print("artifacts.json: %d artifacts (%s)" % (len(arts), ", ".join(sorted({a["cpu"] for a in arts}))))
-PYX
+    python3 -I libs/azci-tools/experiments/store-join.py azci-out --exclusions libs/azci-tools/store-exclusions.json
     [ "$MODE" = dry-run ] || exit 0
     env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run azci-out
+    python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
     ;;
   list)
     [ -z "${AZCI_TURSO_URL:-}${AZCI_TURSO_TOKEN:-}" ] || { echo "the list runs without the secrets of the store" >&2; exit 3; }
     cd "$REPO" || exit 1
     python3 libs/azci-tools/upload.py --dry-run azci-out
+    python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
     ;;
   write)
     OP="${2:-}"
