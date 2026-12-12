@@ -9080,6 +9080,12 @@ mod scenario_state_tests {
     }
 }
 
+// `setup.app_state`: restored before step 0 through the hooks of the app's root RefAny; a state that cannot be
+// restored fails the setup with the reason, before any step or picture.
+#[cfg(test)]
+#[path = "app_state_setup_tests.rs"]
+mod app_state_setup_tests;
+
 // Text-selection press anchors and drag autoscroll through the real runner.
 #[cfg(test)]
 #[path = "selection_drag_tests.rs"]

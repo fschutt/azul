@@ -270,3 +270,14 @@ fn a_repeated_step_is_unrolled_and_a_repeat_past_the_cap_does_not_load() {
     }));
     assert!(zero.is_err(), "a step repeated 0 times would silently vanish");
 }
+
+#[test]
+fn an_app_state_at_the_cap_passes_and_one_past_it_is_refused() {
+    assert!(check_app_state_size("set_app_state", "state", 0).is_ok());
+    assert!(check_app_state_size("set_app_state", "state", MAX_APP_STATE_BYTES).is_ok());
+
+    let past = check_app_state_size("set_app_state", "state", MAX_APP_STATE_BYTES + 1).unwrap_err();
+    assert!(past.contains("set_app_state") && past.contains("'state'"), "names the op and the field: {past}");
+    assert!(past.contains(&(MAX_APP_STATE_BYTES + 1).to_string()), "names the size: {past}");
+    assert!(past.contains(&MAX_APP_STATE_BYTES.to_string()), "names the cap: {past}");
+}

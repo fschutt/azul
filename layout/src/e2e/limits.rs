@@ -104,6 +104,24 @@ pub const MAX_FRAME_SNAPSHOTS: usize = 256;
 /// one process: 2 GiB. The folder is for a human to look at, not an archive.
 pub const MAX_SHOT_DIR_BYTES: u64 = 2 << 30;
 
+/// The most bytes of JSON one app state may have when a scenario sets it
+/// (`setup.app_state`, the `set_app_state` op, a debug server request): 16 MiB.
+/// A state made for a picture or a test lists a few drives, rows and dialogs, and
+/// a few hundred KiB at most. The restore parses the text and builds the app's
+/// whole state from it, so a larger one is a document, not a state.
+pub const MAX_APP_STATE_BYTES: usize = 16 << 20;
+
+/// An app state of `bytes` bytes of JSON that a scenario sets.
+pub fn check_app_state_size(op: &str, field: &str, bytes: usize) -> Result<(), String> {
+    if bytes > MAX_APP_STATE_BYTES {
+        return Err(format!(
+            "{op}: '{field}' is {bytes} bytes of JSON, over the cap of {MAX_APP_STATE_BYTES} \
+             bytes (16 MiB)"
+        ));
+    }
+    Ok(())
+}
+
 /// A window of `width` x `height` logical px at `dpi`: refused when its DPI or
 /// the physical frame it paints (logical size times `dpi / 96`) is past the caps.
 pub fn check_window_size(
