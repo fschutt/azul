@@ -1,6 +1,6 @@
 //! AzMail's words through azul's localization (doc/guide/en/architecture/localization.md;
-//! azul-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
-//! the source names is in both (`l10n_tests.rs`) - and azcloud-kit's error table with them,
+//! azlin-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
+//! the source names is in both (`l10n_tests.rs`) - and azlin-cloud-kit's error table with them,
 //! given to the engine at the start ([`register`]). The engine's locale picks the language
 //! (the system's, or Options > General > Language).
 
@@ -13,7 +13,7 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 /// AzMail's words in German.
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
-/// AzMail's resources per language: its own words, then azcloud-kit's error table, the Azlin
+/// AzMail's resources per language: its own words, then azlin-cloud-kit's error table, the Azlin
 /// Bridge's settings and a ban's words.
 fn resources() -> Vec<(&'static str, String)> {
     Lang::ALL

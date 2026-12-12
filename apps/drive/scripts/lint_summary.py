@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Summarises the output of `cargo check` / `cargo clippy --message-format json` for one app.
 
-    python3 examples/azul-drive/scripts/lint_summary.py <cargo.json> [path prefix of the app's files]
+    python3 apps/drive/scripts/lint_summary.py <cargo.json> [path prefix of the app's files]
 
-Prints the number of findings that point into the app's own files (default `examples/azul-drive/`), the count per lint, and one
+Prints the number of findings that point into the app's own files (default `apps/drive/`), the count per lint, and one
 line per finding (`file:line:col level code message`), so that a run's log says what to fix without the compiler's long text. Findings in
 other crates (the path dependencies are `--no-deps`) are listed apart, after the app's own. Exit status: 1 when there is a finding in the
 app's files (the lint gate is `-D warnings`), 0 otherwise.
@@ -15,7 +15,7 @@ import sys
 
 def main(argv):
     path = argv[1]
-    root = argv[2] if len(argv) > 2 else "examples/azul-drive/"
+    root = argv[2] if len(argv) > 2 else "apps/drive/"
     own = []
     foreign = []
     with open(path, encoding="utf-8", errors="replace") as handle:

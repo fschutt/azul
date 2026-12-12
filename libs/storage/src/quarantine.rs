@@ -5,7 +5,7 @@
 //! `com.apple.quarantine` on macOS (Gatekeeper), the `Zone.Identifier` stream ("Mark of the Web") on
 //! Windows (SmartScreen). Linux has no such check, so nothing is set there.
 //!
-//! Three callers: the folder sync marks the files other people's devices wrote (azcloud-kit,
+//! Three callers: the folder sync marks the files other people's devices wrote (azlin-cloud-kit,
 //! `sync::quarantine`), and so does the opening of a file that stayed in the cloud (`fetch_file`);
 //! AzDrive's own copies mark what they bring to this disk ([`mark_downloaded`], called by
 //! [`crate::transfer::copy_object_when`] for a Download, a Paste and the rescue copy of a read-only

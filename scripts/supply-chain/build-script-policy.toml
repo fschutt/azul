@@ -2965,7 +2965,7 @@ reviewed = ["0.11.7:2f001172d90ada4e69326691cb8daf53917b48a1d9d583b84349b09f868a
 allow = true
 risk = "high"
 review = "audited"
-reason = "build.rs only warns on the deflate-miniz feature; extraction is zip-slip guarded (used by ext-php-rs on Windows); 9.1.3 has no build.rs at all (the runtime dependency of ironcalc, azul-doc and azul-office-core, scanned by name)"
+reason = "build.rs only warns on the deflate-miniz feature; extraction is zip-slip guarded (used by ext-php-rs on Windows); 9.1.3 has no build.rs at all (the runtime dependency of ironcalc, azul-doc and azlin-office-core, scanned by name)"
 reviewed = ["8.6.0:701aa86c6f603494759a69f6df7a5c9e03987d61665addf9b926282387b8a3b8", "9.8.2:68225308cec6f19a17b8b60361082ac9404c8ad06c20e015d266a7985713ae60"]
 
 [crate."zlib-rs"]  # build-dependency

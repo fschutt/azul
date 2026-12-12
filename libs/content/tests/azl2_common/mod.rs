@@ -361,7 +361,7 @@ pub const MAX: usize = 4_194_304;
 pub const STRICT: u64 = 0xFFFF_FC00_0000_0000;
 pub const LOOSE: u64 = 0xFFFF_C000_0000_0000;
 
-/// A gear table recomputed with the key-derivation role of azul-crypto only: the `derive_key`-mode
+/// A gear table recomputed with the key-derivation role of azlin-crypto only: the `derive_key`-mode
 /// XOF of `context` over `material`, 2,048 bytes read as 256 little-endian `u64`.
 pub fn reference_table(context: &str, material: &[u8]) -> [u64; 256] {
     let mut hasher = Blake3Derive::new(context);
@@ -422,7 +422,7 @@ pub fn reference_cuts(data: &[u8], gear: &[u64; 256]) -> Vec<usize> {
     ends
 }
 
-/// A chunk of the plan (5.7) recomputed with the key-derivation and AEAD roles of azul-crypto only.
+/// A chunk of the plan (5.7) recomputed with the key-derivation and AEAD roles of azlin-crypto only.
 pub struct Sealed {
     pub full: [u8; 32],
     pub id: [u8; 16],

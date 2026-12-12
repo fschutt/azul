@@ -1,5 +1,5 @@
 //! The reader's settings: the type (font, size, line spacing, alignment), the margins, the
-//! paper and how many pages show side by side. Kept as values of azul-appkit's
+//! paper and how many pages show side by side. Kept as values of azlin-appkit's
 //! `reader/settings.json` (beside the app theme and the mode).
 //!
 //! The PAPER is the reading surface's colours - never called a theme (the app theme is flat /

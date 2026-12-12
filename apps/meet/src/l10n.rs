@@ -1,5 +1,5 @@
 //! AzMeet's words through azul's localization (doc/guide/en/architecture/localization.md;
-//! azul-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
+//! azlin-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
 //! the source names is in both (`l10n_tests.rs`) - given to the engine at the start
 //! ([`register`]) after appkit's. The engine's locale picks the language: the system's, or
 //! Settings > General > Language (`--language`).
@@ -7,13 +7,13 @@
 use azul::prelude::AppConfig;
 use azul_appkit::{args::LanguagePref, l10n};
 
-/// AzMeet's words in English: its own resource, then the shared rooms' (`azul-room-core`, the
+/// AzMeet's words in English: its own resource, then the shared rooms' (`azlin-room-core`, the
 /// notices a room says; AzChat adds the same resource to its own).
 pub(crate) const EN: &str =
-    concat!(include_str!("../resources/en.ftl"), "\n", include_str!("../../azul-room-core/resources/en.ftl"));
+    concat!(include_str!("../resources/en.ftl"), "\n", include_str!("../../../libs/room-core/resources/en.ftl"));
 /// AzMeet's words in German.
 pub(crate) const DE: &str =
-    concat!(include_str!("../resources/de.ftl"), "\n", include_str!("../../azul-room-core/resources/de.ftl"));
+    concat!(include_str!("../resources/de.ftl"), "\n", include_str!("../../../libs/room-core/resources/de.ftl"));
 
 /// AzMeet's resources per language.
 const RESOURCES: [(&str, &str); 2] = [("en", EN), ("de", DE)];

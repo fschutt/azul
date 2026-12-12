@@ -1,5 +1,5 @@
 //! The contract between the Azlin apps (AzDrive, AzMail, the `azcloud` command line, through
-//! azcloud-kit) and the Azlin services (the token server, the storage nodes).
+//! azlin-cloud-kit) and the Azlin services (the token server, the storage nodes).
 //!
 //! - [`CONTRACT_VERSION`] and [`ClientHello`]: what every request says it speaks
 //!   (`x-azlin-client: azdrive/0.3.0; contract=4`); [`ClientMinimum`]: the oldest the services

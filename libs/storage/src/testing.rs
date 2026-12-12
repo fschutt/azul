@@ -1,6 +1,6 @@
 //! Tests only (this crate's, and the apps' through the `testing` feature): a folder of its own
-//! under the system's temporary folder, removed when dropped. The one copy: azul-pim
-//! re-exports it, and AzMail, AzDrive, AzReader and azul-appkit had their own
+//! under the system's temporary folder, removed when dropped. The one copy: azlin-pim
+//! re-exports it, and AzMail, AzDrive, AzReader and azlin-appkit had their own
 //! (scripts/waves/wave9/SMALL_FIXES.md 5.6).
 
 use std::path::{Path, PathBuf};

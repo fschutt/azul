@@ -4,8 +4,8 @@
 # replay: cg python3 scripts/mutants.py --patch mutants/X-DELTA-W1S17A-3-late.patch   (from inside the azul checkout; apply: git apply from the repository root; undo: git apply -R)
 # mutant: late_record_check_off
 # guard: a chain whose pinned signed head has `signed_at` above the record's `at` is KEPT (listed in `Reanchored::kept`, its pin untouched) and the floor is raised anyway; the committed guard is `chain_restore_late_record_check_off`. The killer pins a team log at 12 (epoch 1, signed at 600) and a space at 20 (signed at 200), then applies a record stamped 500: the team log must be kept, the space moved.
---- a/examples/azlin-chain/src/restore.rs
-+++ b/examples/azlin-chain/src/restore.rs
+--- a/libs/chain/src/restore.rs
++++ b/libs/chain/src/restore.rs
 @@ -357,7 +357,7 @@
              // A pin whose signed head was signed AFTER this record already follows the restored
              // timeline: a record that arrives late does not take it back behind that progress.

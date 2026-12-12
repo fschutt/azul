@@ -225,7 +225,7 @@ fn statuses(s: &AppState) -> Vec<SidebarStatus> {
 
 // ---- the quick-access buttons ----
 
-/// The rail's buttons: the page's formatting (azul-appkit's flow editor: their state is the caret's;
+/// The rail's buttons: the page's formatting (azlin-appkit's flow editor: their state is the caret's;
 /// all of them wait while no page is open), then AzNotes' own - search and, last, nearest the thumb,
 /// New page.
 fn quick_actions(s: &AppState) -> Vec<SidebarQuickAction> {
@@ -321,7 +321,7 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                 s.sidebar = after_choice(s.sidebar, phone);
             }
             SidebarEventKind::QuickAction => {
-                // the page's formatting (azul-appkit's flow editor), else a button of AzNotes' own
+                // the page's formatting (azlin-appkit's flow editor), else a button of AzNotes' own
                 if let Some(quick) = Quick::of_tag(event.tag) {
                     if s.open.is_none() {
                         return Update::DoNothing;

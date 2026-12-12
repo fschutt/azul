@@ -42,7 +42,7 @@ pub const DEFAULT_AGENTS: usize = 6;
 pub const DEFAULT_MAX_BYTES: u64 = 256 * 1024;
 
 /// Top-level folders whose tracked `.rs` files the pass covers.
-const SCOPE_ROOTS: &[&str] = &["core", "css", "layout", "dll", "doc", "examples"];
+const SCOPE_ROOTS: &[&str] = &["core", "css", "layout", "dll", "doc", "apps", "libs", "examples"];
 /// Folders skipped at any depth: build output, vendored code, and fixtures
 /// and golden files whose exact bytes other tests compare against.
 const SKIP_DIRS: &[&str] = &["target", "vendor", "codegen_goldens", "goldens", "fixtures", "testdata"];

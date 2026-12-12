@@ -1,4 +1,4 @@
-//! azul-pay's tests: no window, no network.
+//! azlin-pay's tests: no window, no network.
 
 mod bridge;
 mod cash;

@@ -1,4 +1,4 @@
-//! The workspace's files through azul-storage's `Drive`, never from a
+//! The workspace's files through azlin-storage's `Drive`, never from a
 //! callback: a folder listed (one level, as the explorer opens it), a file
 //! read, a file written - on an azul `Thread`, the outcomes back on the UI
 //! thread. The drive is a `LocalDrive` at the workspace's folder (without
@@ -7,7 +7,7 @@
 //!
 //! The highlighter's far walks ([`crate::highlight::HighlightJob`]) run on
 //! a Thread the same way, and so does the search over the folder's files
-//! ([`search_files`]): azul-search's engine on the folder on disk, the one
+//! ([`search_files`]): azlin-search's engine on the folder on disk, the one
 //! AzDrive's search box runs on.
 
 use std::{
@@ -255,7 +255,7 @@ pub struct SearchOutcome {
     pub error: Option<String>,
 }
 
-/// The folders and files the search passes over, as azul-search's exclude globs (gitignore
+/// The folders and files the search passes over, as azlin-search's exclude globs (gitignore
 /// syntax): every dot folder, the [`SKIPPED_FOLDERS`] and the [`HIDDEN_ENTRIES`] - what quick
 /// open's index leaves out too.
 fn search_excludes() -> Vec<String> {
@@ -293,7 +293,7 @@ fn depth(key: &str) -> usize {
 }
 
 /// Every match of the job's query in the files of the workspace's `folder` on disk, through
-/// azul-search (ripgrep's parallel walker and searcher - the engine AzDrive's search box runs
+/// azlin-search (ripgrep's parallel walker and searcher - the engine AzDrive's search box runs
 /// on): binary files (a NUL byte; a UTF-16 file too, which the editor could not show), files
 /// over [`SEARCH_MAX_FILE`] and the folders quick open leaves out are passed over; at most
 /// [`SEARCH_MAX_HITS`] matches. The files nearest the folder come first, in name order. A

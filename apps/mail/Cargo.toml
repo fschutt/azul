@@ -1,5 +1,5 @@
 [package]
-name = "AzMail"
+name = "azlin-mail"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -22,25 +22,25 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The PIM logic the Azlin apps share: address lines, search, initials, the task store the
 # To-Do bar shows (plain Rust, no new crates).
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../../libs/pim" }
 # The Azlin apps' skeleton: switches, the data root, settings.json, the settings page, the
 # shortcut table, file jobs on a Thread.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The drive every durable write goes through (LocalDrive today, S3 later) and the id seed; its
 # `azul` feature is AzulTransport, azul's HTTP client under an Azlin account's S3 drive and its
 # token server calls (azlin.rs).
-azul-storage = { path = "../azul-storage" }
-azul-storage-azul = { path = "../azul-storage-azul" }
+azlin-storage = { path = "../../libs/storage" }
+azlin-storage-azul = { path = "../../libs/storage-azul" }
 # The Azlin cloud client the apps share: an Azlin account's token server calls, the drive bundle
 # they answer, the address checks and the credentials' margins (azlin.rs).
-azcloud-kit = { path = "../azcloud-kit" }
+azlin-cloud-kit = { path = "../../libs/cloud-kit" }
 # The mail logic without azul types (accounts, folders, the store's files, the Azlin drive's
 # layout, sending, DKIM, submission), shared with the headless Azlin Bridge; lib.rs re-exports
 # its modules under their old names.
 # Its features come from AzMail's (`encryption` below), so `--no-default-features` is plain.
-azul-mail-core = { path = "../azul-mail-core", default-features = false }
+azlin-mail-core = { path = "../../libs/mail-core", default-features = false }
 # The on-device sorting pass (ai_run.rs): rules, the words first, a model for the rest. No azul types.
-azul-localai = { path = "../azul-localai", features = ["loader"] }
+azlin-localai = { path = "../../libs/localai", features = ["loader"] }
 # The same features azul-layout builds chrono with: UTC dates for the files, local dates for the list.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # A sync IMAP client over any Read + Write stream (it runs on an azul Thread). No TLS feature: the
@@ -53,7 +53,7 @@ imap-proto = "0.16"
 # encoding_rs (already in azul's tree).
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 # The IMAP connection's TLS stream; its configuration (the pure-Rust RustCrypto provider, the
-# app's trusted roots) is azul-mail-core's `tls`, the one its SMTP clients use.
+# app's trusted roots) is azlin-mail-core's `tls`, the one its SMTP clients use.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
 # Sending (send.rs): the MIME builder, DKIM signing (mini-mail-auth) and the SMTP client - direct to
 # the recipients' MX hosts or through one SMTP server, STARTTLS verified against the Mozilla roots
@@ -80,18 +80,18 @@ ctor = "1.0"
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir), and the keyring a test reaches
 # (`azlin_keyring()`): a map of the process, never the owner's system keychain (X-TESTFIX-AZUL2-4).
-# Dev only: azul-srcgate's memory_keyring_gate refuses the name in any other table.
-azul-storage = { path = "../azul-storage", features = ["testing"] }
-azul-storage-azul = { path = "../azul-storage-azul", default-features = false, features = ["memory-keyring"] }
+# Dev only: azlin-srcgate's memory_keyring_gate refuses the name in any other table.
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
+azlin-storage-azul = { path = "../../libs/storage-azul", default-features = false, features = ["memory-keyring"] }
 # A keyring whose locks are in a folder of the test's own (SharedKeyring::with_lock_root): the sync thread's job is
 # built by a test (sync_drive_tests.rs), never with the locks in the user's folder.
-azcloud-kit = { path = "../azcloud-kit", features = ["testing"] }
+azlin-cloud-kit = { path = "../../libs/cloud-kit", features = ["testing"] }
 # The tests' helpers (`testutil`: the temporary folder, the SMTP sink).
-azul-mail-core = { path = "../azul-mail-core", default-features = false, features = ["testing"] }
+azlin-mail-core = { path = "../../libs/mail-core", default-features = false, features = ["testing"] }
 
 [features]
-# The test that needs the on-device AI runtime and the Kev files named in the environment (`examples/azul-localai/bench/run.sh
-# apps-proof` sets them): `cargo test -p AzMail --features bench-inputs`. Without it the test is ignored, and says why.
+# The test that needs the on-device AI runtime and the Kev files named in the environment (`libs/localai/bench/run.sh
+# apps-proof` sets them): `cargo test -p azlin-mail --features bench-inputs`. Without it the test is ignored, and says why.
 bench-inputs = []
 # The tests against a real mail server (Dovecot, aiosmtpd: scripts/ci/mail_server_job.sh), which a person with those
 # servers switches on: `cargo test --features real-server`. Without it they are ignored, and say why.
@@ -101,13 +101,13 @@ real-server = []
 # kit - the local stack's token server and the keyring stand-in file's locks. The E2E builds
 # (scripts/azmail_e2e.py) turn it on together with a libazul built with `--features
 # build-dll,test-hooks`; a release or distribution build has neither.
-test-hooks = ["azcloud-kit/test-hooks"]
+test-hooks = ["azlin-cloud-kit/test-hooks"]
 # "We always encrypt and compress": an Azlin account's mail goes through the drive's encryption
-# (azul-mail-core's mail_drive: AutoEncrypted, the drive index, the drive key from the keyring
+# (azlin-mail-core's mail_drive: AutoEncrypted, the drive index, the drive key from the keyring
 # AzDrive shares, the AZD1 drops filed into the folders). `--no-default-features` builds the
 # plain path only (tests; never shipped).
 default = ["encryption"]
-encryption = ["azul-storage/encryption", "azul-mail-core/encryption"]
+encryption = ["azlin-storage/encryption", "azlin-mail-core/encryption"]
 
 [lib]
 name = "azmail"

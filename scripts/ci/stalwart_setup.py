@@ -31,7 +31,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(REPO, 'examples', 'azul-mail', 'scripts'))
+sys.path.insert(0, os.path.join(REPO, 'apps', 'mail', 'scripts'))
 
 import mail_fixture  # noqa: E402
 from imap_server import encode_mutf7  # noqa: E402

@@ -1,4 +1,4 @@
-//! The forge views' words through azul's localization (azul-appkit's `l10n` has the calls):
+//! The forge views' words through azul's localization (azlin-appkit's `l10n` has the calls):
 //! `resources/en.ftl` and `resources/de.ftl`. Every key the source names is in both
 //! (`l10n_test.rs`). The app that embeds the views gives the engine these resources with its
 //! own, through [`register`] or by adding [`RESOURCES`] to its list.

@@ -40,7 +40,7 @@ use crate::{
 
 /// The list of programs the repository pins: one entry of `azdrive` for each CPU, with its address
 /// and its checksum. The app is built from the same tree, so the list and the sources agree.
-const PINNED_LIST: &str = include_str!("../../azlin-deliver/server-binaries.json");
+const PINNED_LIST: &str = include_str!("../../../libs/deliver/server-binaries.json");
 
 /// The longest bucket name (the storage's own limit is 63).
 const BUCKET_MAX: usize = 63;

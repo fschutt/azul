@@ -7,7 +7,7 @@
 //! document's save, the page count) and the toggle. A phone's rail holds as many quick buttons as
 //! its window's height leaves room for (`azul_appkit::rail_budget`).
 //!
-//! What the rows are and how their tags are told apart is `nav.rs` and azul-appkit's `docs`; this
+//! What the rows are and how their tags are told apart is `nav.rs` and azlin-appkit's `docs`; this
 //! file turns it into widgets and runs what the sidebar reports. UI only for the sync and the
 //! collaboration: the sync kit that would fill them is a TODO.
 

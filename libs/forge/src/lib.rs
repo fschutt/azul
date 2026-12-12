@@ -1,10 +1,10 @@
-//! azul-forge: the forge layer of AzDrive and AzCode, without azul types.
+//! azlin-forge: the forge layer of AzDrive and AzCode, without azul types.
 //!
 //! A forge is a place that keeps repositories, issues, pull requests and CI runs: GitHub, GitLab,
 //! and later Forgejo, Gitea and Bitbucket. This crate holds what the apps share about them:
 //!
 //! - [`transport`]: ONE seam, [`transport::ApiTransport`], and its two implementations. The
-//!   [`transport::HttpTransport`] sends the stored token over HTTPS through azul-storage's
+//!   [`transport::HttpTransport`] sends the stored token over HTTPS through azlin-storage's
 //!   `Transport`. The [`cli::CliTransport`] runs the user's own `gh api` or `glab api`: the CLI
 //!   keeps the credential, this process never sees a token. A provider speaks to the seam and
 //!   does not know which door answered.
@@ -29,8 +29,8 @@
 //! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
 //!   run) that keep what GitHub and GitLab each have without loss.
 //! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
-//! - [`algs`] and [`hasher`]: the algorithm ids (`azul-crypto`'s) and the content id of every hash the
-//!   forge writes; the packs are hashed with `azul-crypto` through one seam. Nothing here names an
+//! - [`algs`] and [`hasher`]: the algorithm ids (`azlin-crypto`'s) and the content id of every hash the
+//!   forge writes; the packs are hashed with `azlin-crypto` through one seam. Nothing here names an
 //!   algorithm in a stored or wire format.
 //! - [`ops`] and [`fold`]: the "azlin-ops" format, the metadata a repository keeps about its own
 //!   issues and pull requests. An op pack is one canonical CBOR record, written once, with an id
@@ -61,7 +61,7 @@
 //!   releases, the GitHub App installations, and the SSH keys of the account.
 //! - [`signing`]: a signature set beside a pack (a sidecar file, so the pack's id never changes), the
 //!   keys and the accept list under `refs/azlin/policy`, and the standing of each pack (unsigned,
-//!   verified, classical only, unverified with a reason). The algorithms are `azul-crypto`'s.
+//!   verified, classical only, unverified with a reason). The algorithms are `azlin-crypto`'s.
 //! - [`sealed`]: a pack kept as a hybrid post-quantum envelope for chosen readers, so a repository
 //!   wider than an issue's readers does not show the title or the text.
 //! - [`remap`], [`local`], [`local_history`] and [`origin`]: where a review comment went after the

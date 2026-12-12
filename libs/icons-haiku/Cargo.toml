@@ -1,5 +1,5 @@
 [package]
-name = "azul-icons-haiku"
+name = "azlin-icons-haiku"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -9,19 +9,19 @@ description = """
     see LICENSE) in HVIF, under the Material names azul's apps ask for - an
     optional icon pack for the flora theme, searched before the Material icons
     while the app theme is flora and not at all under any other theme.
-    azul-appkit registers it when it is built with its `haiku-icons` feature,
+    azlin-appkit registers it when it is built with its `haiku-icons` feature,
     which is off by default.
 """
 publish = false
 
 [dependencies]
-# No link mode: the app's own azul dependency chooses it (as azul-appkit's `look`).
+# No link mode: the app's own azul dependency chooses it (as azlin-appkit's `look`).
 azul = { path = "../../dll", package = "azul-dll", default-features = false, optional = true }
 
 [features]
 default = []
 # `register`: the icons into an azul IconProviderHandle. The tables and their
-# tests need no libazul: `cargo test -p azul-icons-haiku`.
+# tests need no libazul: `cargo test -p azlin-icons-haiku`.
 azul = ["dep:azul"]
 
 [dev-dependencies]

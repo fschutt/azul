@@ -18,12 +18,12 @@ lepton_jpeg = "=0.5.8"
 # Deflate reconstruction (PDF, ZIP and Office, PNG, gzip): preflate-rs 0.7.6 vendored without its
 # LGPL dependency. Its output is stored bytes, so it lives in this repository and changes only
 # with a new transform version.
-azlin-preflate = { path = "../azlin-preflate" }
+azlin-preflate = { path = "../preflate" }
 # The CRC-32 of each PNG IDAT chunk the decoder writes back (already in Cargo.lock).
 crc32fast = "1"
 # The container's end-to-end check of the decoded file: the BLAKE3 of the file, through the hash
-# role of azul-crypto. The bytes of the end record are the ones of every container written so far.
-azul-crypto = { path = "../azul-crypto", default-features = false }
+# role of azlin-crypto. The bytes of the end record are the ones of every container written so far.
+azlin-crypto = { path = "../crypto", default-features = false }
 # Plaintext and buffers derived from it are wiped when dropped (they are the user's file contents).
 zeroize = "1"
 

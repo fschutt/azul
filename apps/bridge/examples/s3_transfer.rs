@@ -1,6 +1,6 @@
-//! A headless S3 client over the code the apps move files with - azul-storage's S3 drive (parts
+//! A headless S3 client over the code the apps move files with - azlin-storage's S3 drive (parts
 //! of 16 MiB four at once, a file's upload resumable after a kill, ranged downloads four at once
-//! that resume) behind azcloud-kit's failover (the block endpoint, a node's hint, the node list,
+//! that resume) behind azlin-cloud-kit's failover (the block endpoint, a node's hint, the node list,
 //! retries by the class of the answer) - over the bridge's HTTP client (ureq + rustls, no
 //! libazul). scripts/s3_transfer_e2e.py runs it against the local S3 test server.
 //!

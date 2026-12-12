@@ -1,4 +1,4 @@
-//! The Add drive dialog's sources in the window's language: azul-storage's catalog says its
+//! The Add drive dialog's sources in the window's language: azlin-storage's catalog says its
 //! groups, sources, fields, form problems and drive kinds in English; AzDrive says them in
 //! German too, and in English as the catalog does.
 

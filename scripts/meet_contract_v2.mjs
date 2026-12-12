@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // One flow against a meetings service, as a transcript of what it answers: the status of each
 // request and the SHAPE of its body (the names and the kinds of the values, never the values).
-// This is the flow of version 2 (examples/azul-meet/CRYPTO.md, section 12); meet_contract.mjs is
+// This is the flow of version 2 (apps/meet/CRYPTO.md, section 12); meet_contract.mjs is
 // the flow of version 1, which a service takes only while it does not require keys of suite 3.
 //
 //   node scripts/meet_contract_v2.mjs http://127.0.0.1:8790 > stand-in.txt
 //   node scripts/meet_contract_v2.mjs http://127.0.0.1:8787 > worker.txt     # the real Worker's dev server
 //   diff stand-in.txt worker.txt                                             # nothing: the stand-in answers like it
 //
-// The flow is the one AzMeet makes (examples/azul-meet/src/service.rs, chatroom.rs): an encrypted
+// The flow is the one AzMeet makes (apps/meet/src/service.rs, chatroom.rs): an encrypted
 // room with an invite key, a member who holds the link, a knock and its admission, the signed iroh
 // announcements, a room key sealed to both, a message, the sync, the leaves; then what a service
 // refuses: no signature, a wrong signature, another device's record, a record of version 1 when the

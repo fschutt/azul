@@ -1,4 +1,4 @@
-//! S1-S12: the strong note types (CRYPTO-38). A strong signature is a signature set of `azul-crypto`: suite 3 signs
+//! S1-S12: the strong note types (CRYPTO-38). A strong signature is a signature set of `azlin-crypto`: suite 3 signs
 //! with Ed25519 and ML-DSA-87 together. The classic types `0x01` and `0x04` keep their own checks (T1-T35). The
 //! randomness here is a seeded SplitMix64 and the keys are throw-away test keys.
 

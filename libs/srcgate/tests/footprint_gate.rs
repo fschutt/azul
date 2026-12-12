@@ -47,43 +47,43 @@ use azul_srcgate::{calls, strings, Allow, Budget, Gate, Located, Orphans, Root, 
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 55,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 55,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 65,
     },
     Root {
-        dir: "examples/azul-appkit/src",
+        dir: "libs/appkit/src",
         min_files: 14,
     },
     Root {
-        dir: "examples/azul-appkit-config/src",
+        dir: "libs/appkit-config/src",
         min_files: 7,
     },
     Root {
-        dir: "examples/azul-bridge/src",
+        dir: "apps/bridge/src",
         min_files: 15,
     },
     Root {
-        dir: "examples/azcloud-api/src",
+        dir: "apps/cloud-api/src",
         min_files: 1,
     },
     Root {
-        dir: "examples/azul-mail-core/src",
+        dir: "libs/mail-core/src",
         min_files: 8,
     },
     Root {
-        dir: "examples/azul-mail/src",
+        dir: "apps/mail/src",
         min_files: 10,
     },
 ];
@@ -116,7 +116,7 @@ const WITNESS_TRAITS: &[&str] = &["RecoveryRecord", "PaidMonths"];
 /// evidence, and the one string that starts like an entry's name and is none. TO SHRINK.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-storage/src/crypto/blob.rs",
+        "libs/storage/src/crypto/blob.rs",
         BY_HAND,
         1,
         "AZ-K13, `AAD_LABEL`: the domain label bound into the associated data of every sealed small \
@@ -125,35 +125,35 @@ const ALLOWED: &[Allow] = &[
          keyring with it",
     ),
     Allow::exactly(
-        "examples/azul-storage-azul/src/azul_keyring.rs",
+        "libs/storage-azul/src/azul_keyring.rs",
         BUILT_BY_HAND,
         2,
         "azlin_keyring_of: the one place (`new` for a keyring that may ask, `quiet` for one that never does), \
          handed out behind a KeyringGate",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/recovery_health.rs",
+        "apps/drive/src/recovery_health.rs",
         WITNESS_BY_HAND,
         1,
         "`impl RecoveryRecord for RecoveryState`: the one record of a drive's recovery code - AzDrive's own \
          settings, which say when the code was typed back right and whether the token server holds its key",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/encryption.rs",
+        "apps/drive/src/encryption.rs",
         WITNESS_BY_HAND,
         1,
         "`impl PaidMonths for VaultCheck`: the one vault witness - it writes what the drive lacks, reads it \
          back and says whether months paid are only on this computer",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/recovery_health.rs",
+        "apps/drive/src/recovery_health.rs",
         EVIDENCE_BY_HAND,
         1,
         "`token_facts`: the record's witness taken from the click - the one place the code's evidence is made \
          (`TokenFacts::no_record` makes none and is not counted)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/encryption.rs",
+        "apps/drive/src/encryption.rs",
         EVIDENCE_BY_HAND,
         2,
         "`removal_proof`: `VaultFacts::of` (the vault's evidence, asked only when it is the one fact missing) and \
@@ -379,7 +379,7 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 const SMALL: &[Root] = &[Root {
-    dir: "examples/azul-storage/src",
+    dir: "libs/storage/src",
     min_files: 1,
 }];
 
@@ -400,7 +400,7 @@ impl KeyringStore for Plain {\n\
 pub fn keyring() -> AzulKeyring {\n\
     AzulKeyring::new(KeyringNamespace::azlin_shared())\n\
 }\n";
-    let base = base_with("planted", &[("examples/azul-storage/src/lib.rs", planted)]);
+    let base = base_with("planted", &[("libs/storage/src/lib.rs", planted)]);
     let wrong = check(&base).expect_err("all three plants are findings");
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!(wrong.len(), 3, "{wrong:?}");
@@ -442,7 +442,7 @@ pub fn proof(permit: Permit) -> Option<RemovalProof> {\n\
     e.vault = VaultFacts::of(&Rich, \"d_1\");\n\
     RemovalProof::from_permit(permit).ok()\n\
 }\n";
-    let base = base_with("liar", &[("examples/azul-storage/src/lib.rs", planted)]);
+    let base = base_with("liar", &[("libs/storage/src/lib.rs", planted)]);
     let wrong = check(&base).expect_err("the lying witness and its calls are findings");
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!(wrong.len(), 5, "{wrong:?}");
@@ -465,7 +465,7 @@ pub fn proof(permit: Permit) -> Option<RemovalProof> {\n\
     let in_tests = format!("#[cfg(test)]\nmod tests {{\n{planted}}}\n");
     let base = base_with(
         "liar-in-tests",
-        &[("examples/azul-storage/src/lib.rs", &in_tests)],
+        &[("libs/storage/src/lib.rs", &in_tests)],
     );
     let checked = check(&base);
     let _ = std::fs::remove_dir_all(&base);

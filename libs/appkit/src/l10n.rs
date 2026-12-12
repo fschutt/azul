@@ -2,7 +2,7 @@
 //!
 //! - **The resources:** [`register`] gives the engine (`AppConfig::fluent_locales`) one Fluent
 //!   resource per language - appkit's own words ([`APPKIT_EN`], [`APPKIT_DE`]), then the app's
-//!   (its `resources/en.ftl`, `resources/de.ftl`) and anything it adds (azcloud-kit's error
+//!   (its `resources/en.ftl`, `resources/de.ftl`) and anything it adds (azlin-cloud-kit's error
 //!   table). The engine's window makes ONE localizer of them and translates the DOM with it.
 //! - **Who says which words:** the kit keeps no state of its own. The words [`t`] says are the
 //!   ones the engine has set for what runs on the thread (`FluentLocalizerHandle::enter_words`
@@ -557,7 +557,7 @@ impl DateStyle {
     }
 }
 
-/// The weekdays' and months' words of the kit's resources (azul-pim names the same ids:
+/// The weekdays' and months' words of the kit's resources (azlin-pim names the same ids:
 /// `dates::weekday_message_id`, `month_message_id`, `month_short_message_id`).
 const WEEKDAYS: [&str; 7] = [
     "monday",
@@ -637,7 +637,7 @@ pub fn spoken_date(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
     date_text(style, day.year(), day.month(), day.day(), day.weekday().num_days_from_monday())
 }
 
-/// Words azul-pim knows to say ([`Said`]: a message of these resources and its arguments, such
+/// Words azlin-pim knows to say ([`Said`]: a message of these resources and its arguments, such
 /// as a repeat rule's description) in the language of the layout pass.
 #[must_use]
 pub fn t_said(said: &Said) -> String {

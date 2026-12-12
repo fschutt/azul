@@ -265,7 +265,7 @@ fn x_delta_struct_keystate_7_a_proof_for_another_drive_handed_to_the_keyring_sto
     assert_eq!(left, keys, "the credentials went, every key stayed");
 }
 
-/// X-DELTA-AZDRIVE-KEYS-32 (a): the device key's entry (azcloud-kit built its name by suffixing
+/// X-DELTA-AZDRIVE-KEYS-32 (a): the device key's entry (azlin-cloud-kit built its name by suffixing
 /// the session's) was in no list of a drive's entries, so a removal never found it. It is a kind of
 /// `KeyEntry`, named below the session's, and it goes with the proof like the keys: it is what
 /// gets a locked drive back to its owner.

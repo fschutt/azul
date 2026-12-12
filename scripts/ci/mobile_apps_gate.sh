@@ -88,8 +88,8 @@ red_layout() {
   git fetch -q --depth=1 origin "$base" || { echo "cannot fetch $base"; return 2; }
   local files=(layout/src/widgets/themes/decl.rs layout/src/widgets/themes/flat.rs layout/src/widgets/themes/flora.rs
                layout/src/widgets/backstage.rs
-               examples/azul-maps/src/lib.rs examples/azul-maps/src/drive_ui.rs examples/azul-widgets/src/video.rs
-               examples/azul-widgets/src/mail.rs examples/azul-paint/src/lib.rs)
+               apps/maps/src/lib.rs apps/maps/src/drive_ui.rs examples/azul-widgets/src/video.rs
+               examples/azul-widgets/src/mail.rs apps/paint/src/lib.rs)
   git checkout -q "$base" -- "${files[@]}" || { echo "cannot take the previous files from $base"; return 2; }
   local out
   out="$(mktemp)"
@@ -114,7 +114,7 @@ run red_layout_on_the_previous_files red_layout
 # 1c. everything that compiles, type-checked without building a library (minutes, not an hour): the dll with its tests, the
 #     apps with theirs (they link nothing in a check)
 run dll_check cargo check -p azul-dll --features build-dll --lib --test headless_safe_area_moved --test localization_headless --test android_language_contract --test menu_rows_are_a_touch_target_on_a_phone --test headless_touch_floor_on_a_phone --test lifecycle_headless
-run apps_check cargo check -p azul-appkit -p AzPaint -p AzMaps -p AzMeet -p AzWriter -p AzWidgets --lib --profile test --features azul-appkit/azul
+run apps_check cargo check -p azlin-appkit -p azlin-paint -p azlin-maps -p azlin-meet -p azlin-writer -p azlin-widgets --lib --profile test --features azlin-appkit/azul
 
 # 1d. RED of the ribbon's tests: the picker without the application button's row and the group list's rows 44 px tall, as they were
 red_ribbon() {
@@ -233,7 +233,7 @@ dll_default_tests() {
 }
 run dll_default_tests dll_default_tests
 srcgate() {
-  cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
+  cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
   local code=${PIPESTATUS[0]}
   ./scripts/zero_test_guard.sh --strict azul-srcgate-tests.txt || code=1
   return "$code"
@@ -252,12 +252,12 @@ if [ -z "$only" ] || [ "${only#*cabi_build}" != "$only" ]; then
   export AZ_LINK_PATH="$cabi_dir"
 fi
 run cabi_exports bash -c '[ "$(nm -D "$AZ_LINK_PATH/libazul.so" | grep -c " T AzU8Vec_delete")" -gt 0 ]'
-run appkit_tests cargo test -p azul-appkit --features azul --no-fail-fast
-run azpaint_tests cargo test -p AzPaint --lib --no-fail-fast
-run azmaps_tests cargo test -p AzMaps --lib --no-fail-fast
-run azmeet_tests cargo test -p AzMeet --lib --no-fail-fast
-run azwriter_tests cargo test -p AzWriter --lib --no-fail-fast
-run azwidgets_tests cargo test -p AzWidgets --lib --no-fail-fast
+run appkit_tests cargo test -p azlin-appkit --features azul --no-fail-fast
+run azpaint_tests cargo test -p azlin-paint --lib --no-fail-fast
+run azmaps_tests cargo test -p azlin-maps --lib --no-fail-fast
+run azmeet_tests cargo test -p azlin-meet --lib --no-fail-fast
+run azwriter_tests cargo test -p azlin-writer --lib --no-fail-fast
+run azwidgets_tests cargo test -p azlin-widgets --lib --no-fail-fast
 
 # 5. the phone shells compile: Android (cargo check for the target) and iOS (the same without an Apple SDK)
 run android_check bash scripts/ci/android_check.sh

@@ -43,7 +43,7 @@ pub struct KdfCost {
 }
 
 /// The cost for a phone-class enrolled device: 512 MiB, 3 passes, 4 lanes. The bench example
-/// (`cargo run --release -p azul-crypto --example bench`) measured 1.0 s on a CI runner, 1.4 s on
+/// (`cargo run --release -p azlin-crypto --example bench`) measured 1.0 s on a CI runner, 1.4 s on
 /// an Apple M1 and 1.7 s on an Intel Mac. The Pixel 8 is measured with `scripts/bench_device.sh`.
 pub const COST_PHONE: KdfCost = KdfCost { memory_kib: 512 * 1024, passes: 3, lanes: 4 };
 /// The cost when every enrolled device is a desktop: 1 GiB, 3 passes, 4 lanes.
@@ -240,7 +240,7 @@ pub const RECORD_MAX_TEXT: usize = 256;
 
 /// What an app stores to check a password later: the suite, the cost, the salt and a tag. The tag
 /// is a keyed-context hash of the Argon2id key (`blake3_derive_key`, context
-/// `azul-crypto password record v1`), so the stored value is not the derived key and the tag of a
+/// `azlin-crypto password record v1`), so the stored value is not the derived key and the tag of a
 /// password is not a key of anything else.
 ///
 /// The text is `azp1.<suite>.<memory_kib>.<passes>.<lanes>.<salt hex>.<tag hex>`, all numbers in

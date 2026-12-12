@@ -13,7 +13,7 @@ use azlin_seams::sim::Rng;
 use azlin_seams::{
     ByteCount, Ed25519Verifier, FakeScheme, SigAlg, SignatureVerifier, VerifyError, VerifyKey,
 };
-use azlin_sync::{
+use azlin_sync_node::{
     record_preimage, sig_max, AccountLogQuota, AppendLog, AppendRefusal, Appended, CompactNotice,
     CompactRefusal, Freed, LogId, LogResumeRefusal, LoggedRecord, PackCovers, ReadPage, Record,
     Seq, SpaceAccess, LOG_CAP, LOG_RECORD_V1, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_MAX,

@@ -4,10 +4,10 @@ that a test over the real engine must notice.
 (file, old text, new text, what the change does). Run by mutate.py on a machine that has libazul (AZ_LINK_PATH, and the library
 path of the system) and the bindings; AZ_REQUIRE_IROH_ENGINE=1 makes a missing engine a failure, not a skipped test."""
 
-F = 'examples/azul-review-link/src/iroh_link.rs'
+F = 'libs/review-link/src/iroh_link.rs'
 
 # the tests that must notice
-TEST = ["cargo", "test", "-p", "azul-review-link", "--lib", "--features", "link-dynamic", "iroh_link"]
+TEST = ["cargo", "test", "-p", "azlin-review-link", "--lib", "--features", "link-dynamic", "iroh_link"]
 ENV = {"AZ_REQUIRE_IROH_ENGINE": "1"}
 
 M = [

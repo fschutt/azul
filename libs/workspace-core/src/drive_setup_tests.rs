@@ -93,7 +93,7 @@ fn the_setup_is_saved_and_read_back_and_an_old_file_without_it_is_empty() {
     assert_eq!(serde_json::from_str::<DriveSetup>(r#"{"bucket":"","region":""}"#).expect("old"), DriveSetup::default());
 }
 
-const CHECKED_IN: &str = include_str!("../../azlin-deliver/server-binaries.json");
+const CHECKED_IN: &str = include_str!("../../deliver/server-binaries.json");
 
 #[test]
 fn the_pinned_list_of_the_repository_is_read_for_both_cpus() {

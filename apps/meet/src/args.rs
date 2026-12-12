@@ -1,4 +1,4 @@
-//! The command line: the switches every Azlin app understands (azul-appkit's `--screen`,
+//! The command line: the switches every Azlin app understands (azlin-appkit's `--screen`,
 //! `--size`, `--theme <flat|flora>`, `--mode <system|light|dark>`, `--shot`, `--sample`,
 //! `--data-dir`) with AzMeet's screens (`lobby | waiting | call | settings`), plus its own
 //! `--name <name>` and one switch per `AZMEET_*` environment variable ([`SWITCHES`]: `--worker`,
@@ -29,7 +29,7 @@ pub enum Screen {
     Settings,
 }
 
-/// What azul-appkit is told about AzMeet.
+/// What azlin-appkit is told about AzMeet.
 pub const SPEC: AppSpec = AppSpec {
     name: "AzMeet",
     binary: "AzMeet",
@@ -223,7 +223,7 @@ pub struct Args {
     /// name).
     pub name: Option<String>,
     pub help: bool,
-    /// The Azlin switches (azul-appkit): `--theme`, `--mode` (`None`: the saved settings
+    /// The Azlin switches (azlin-appkit): `--theme`, `--mode` (`None`: the saved settings
     /// decide), `--size`, `--shot`, `--sample`, `--data-dir`.
     pub kit: AppArgs,
     /// AzMeet's switches given ([`SWITCHES`]), by their variable: `AZMEET_RELAY` -> `off`; a

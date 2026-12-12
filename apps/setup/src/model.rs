@@ -255,7 +255,7 @@ pub enum Frame {
     Side,
 }
 
-/// The names `--screen` takes (azul-appkit's switch): the wizard's steps by
+/// The names `--screen` takes (azlin-appkit's switch): the wizard's steps by
 /// name, then the settings window and the About box. The first is the
 /// default.
 pub const SCREENS: [&str; 10] = [
@@ -285,7 +285,7 @@ pub fn open_on(screen: &str) -> (Screen, Step) {
     }
 }
 
-/// AzSetup's own switches, besides azul-appkit's: `--frame` and `--step`.
+/// AzSetup's own switches, besides azlin-appkit's: `--frame` and `--step`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SetupSwitches {
     pub frame: Frame,
@@ -294,7 +294,7 @@ pub struct SetupSwitches {
 }
 
 /// Takes AzSetup's own switches out of `argv` (without the program name)
-/// and leaves the rest, in order, for azul-appkit's parser.
+/// and leaves the rest, in order, for azlin-appkit's parser.
 ///
 /// # Errors
 /// The reason, for a bad `--frame` or `--step` value.

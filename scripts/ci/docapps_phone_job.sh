@@ -28,7 +28,7 @@ case "$phase" in
   e2e)
     for pair in "AzWriter writer" "AzSheets sheets" "AzShow show"; do
       app="${pair% *}"; stem="${pair#* }"
-      bash scripts/ci/e2e_job.sh "$platform" "$app" "examples/azul-$stem/e2e/${stem}_device.json"
+      bash scripts/ci/e2e_job.sh "$platform" "$app" "apps/$stem/e2e/${stem}_device.json"
       mv demo-out/qa-e2e "demo-out/qa-e2e-$stem"
     done ;;
   *) echo "usage: docapps_phone_job.sh <android|ios> <audit|e2e>"; exit 2 ;;

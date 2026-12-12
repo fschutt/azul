@@ -6,7 +6,7 @@
 //! weaker exchange for that one server ([`PeerRule`]): the rule has a reason, who set it and when,
 //! it ends after 90 days, it is shown next to the server and it is written to the log on every
 //! use. It is never a silent fallback: without a rule the connection stays refused. The rule is
-//! the `PeerRule` of `azul-crypto`; [`peer_rule`] makes one from what the user typed.
+//! the `PeerRule` of `azlin-crypto`; [`peer_rule`] makes one from what the user typed.
 //!
 //! The names are a list in data ([`STRONG_KEX`]), not code: a new exchange is a new line.
 
@@ -45,7 +45,7 @@ fn cut_bytes(text: &str, max: usize) -> String {
 }
 
 /// A rule for the server `peer` that starts at `now` and holds [`RULE_SECONDS`]. The rule is the
-/// type of `azul-crypto`; this function checks the user's words against the limits of the app and
+/// type of `azlin-crypto`; this function checks the user's words against the limits of the app and
 /// says the refusals in the words of the app.
 ///
 /// # Errors

@@ -23,7 +23,7 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// Calmet UI (the `azul-fonts-calmet` crate AzDrive links), registered the
+/// Calmet UI (the `azlin-fonts-calmet` crate AzDrive links), registered the
 /// way an app registers its fonts at startup: `AppConfig::add_font` per
 /// face, then the window's font manager takes them in.
 fn register_calmet(lw: &mut LayoutWindow) {

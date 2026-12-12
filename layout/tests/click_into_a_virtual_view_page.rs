@@ -1,7 +1,7 @@
 //! Clicking a page inside a `VirtualView` must place the caret under the
 //! pointer — AzWriter's document canvas, reduced to its load-bearing shape.
 //!
-//! AzWriter (`examples/azul-writer`) paints its document as a stack of A4
+//! AzWriter (`apps/writer`) paints its document as a stack of A4
 //! sheets inside a `VirtualView`: only a window of pages is materialised, into
 //! a NESTED dom the engine composites at
 //! `host.bounds.origin + (materialized_origin - scroll_offset)`. Each sheet

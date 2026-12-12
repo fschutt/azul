@@ -11,7 +11,7 @@ cargo build --release -p azul-dll --features build-dll 2>&1 | tail -40
 mkdir -p "$RUNNER_TEMP/azul-cabi" out
 cp target/release/libazul.dylib "$RUNNER_TEMP/azul-cabi/" && cp target/release/libazul.dylib out/
 echo "=== AzWidgets (release, linked dynamically)"
-AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo build --release -p AzWidgets 2>&1 | tail -40
+AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo build --release -p azlin-widgets 2>&1 | tail -40
 cp target/release/AzWidgets out/
 cp scripts/ci/startup_measure.py out/
 ls -la out

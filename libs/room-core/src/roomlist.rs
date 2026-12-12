@@ -1,4 +1,4 @@
-//! The rooms this device is in, kept in the data tree as `meet/rooms.json` (azul-appkit's data
+//! The rooms this device is in, kept in the data tree as `meet/rooms.json` (azlin-appkit's data
 //! root, the same key the user's drive has): what brings a chat room back after a restart - its
 //! id, code, kind, meeting server and times, the invite secret sealed with this device's local key
 //! (`Identity::seal_local`, so the file opens on this device only), the newest message read (the

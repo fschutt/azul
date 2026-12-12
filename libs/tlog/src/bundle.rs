@@ -57,7 +57,7 @@ const BUNDLE_FIXED_BYTES: usize = BUNDLE_HEADER.len()
     + 1;
 
 /// The longest bundle text in bytes: the fixed lines and the base64 of the longest note. The note takes up
-/// most of it. Its limit follows the largest signature set of the registry of `azul-crypto`, so a bundle
+/// most of it. Its limit follows the largest signature set of the registry of `azlin-crypto`, so a bundle
 /// with 16 signature lines of suite 3 fits.
 pub fn max_bundle_bytes() -> usize {
     BUNDLE_FIXED_BYTES + max_note_bytes().div_ceil(3) * 4

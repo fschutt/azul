@@ -167,7 +167,7 @@ pub fn manifest_url_for(updates: &UpdatesSection, key: &str, channel: Channel) -
 }
 
 /// Which version text can be a part of a file's name (the anchors need it too, so it is in
-/// azul-appkit-config).
+/// azlin-appkit-config).
 pub use azul_appkit_config::update::safe_version;
 
 /// The seconds since 1970.

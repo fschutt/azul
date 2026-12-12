@@ -2,7 +2,7 @@
 //! 6.4 to 6.7 and 17.2). Plain Rust: nothing here knows a widget or a thread; the window calls it
 //! on a `DbJob`'s thread and shows what it returns.
 //!
-//! - The password is made into a record and checked ONLY through `azul-crypto`
+//! - The password is made into a record and checked ONLY through `azlin-crypto`
 //!   (`password_record_new`, `password_record_verify`: Argon2id, suite 3, a salt per record, the tag
 //!   compared in constant time). The record is the text of the column `users.password_hash`. This
 //!   file holds no hash function of its own.

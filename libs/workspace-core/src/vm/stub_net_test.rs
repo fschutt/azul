@@ -1,6 +1,6 @@
 //! A stand-in transport for the tests of the four providers: it records every call and answers
 //! what the test says. The providers' answers here are small documents written from the public API
-//! descriptions; the full simulators that keep a ledger are in `azul-workspace-testbeds`.
+//! descriptions; the full simulators that keep a ledger are in `azlin-workspace-testbeds`.
 
 use std::sync::Mutex;
 

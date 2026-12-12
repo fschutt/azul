@@ -33,7 +33,7 @@ Each stage runs even when one before it failed (a draft it left open is cancelle
 the run names every stage that failed; "existing" needs the "Standup" event "click" makes.
 
 Usage (from the azul repository, after building AzCalendar and a libazul with the debug server):
-  python3 examples/azul-calendar/scripts/week_interactions.py
+  python3 apps/calendar/scripts/week_interactions.py
       [--bin target/release/AzCalendar] [--port 8769] [--timeout 30] [--keep-logs]
 
 --timeout is how long each wait may take, in seconds. Also read from the environment: AZCAL_BIN.

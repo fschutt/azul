@@ -36,8 +36,8 @@ ignores the root key and `allow_unsigned` of the shared config that this script 
 manager and the AzWriter that it installs with the test hooks, on a libazul that has the debug
 server (`build-dll`, not the shipped `dist`):
 
-    cargo build --release -p AzWorkspace --features test-hooks
-    cargo build --release -p AzWriter --features azul-appkit/test-hooks
+    cargo build --release -p azlin-workspace --features test-hooks
+    cargo build --release -p azlin-writer --features azlin-appkit/test-hooks
 
 Screenshots go to --out. Run ONE app at a time, through the capped runner:
 

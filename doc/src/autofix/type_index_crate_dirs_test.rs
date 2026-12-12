@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::{skipped_in_crate, CRATE_DIRS};
 
-const SDK_SRC: &str = "/work/azul/examples/azul-storage-sdk/src";
+const SDK_SRC: &str = "/work/azul/libs/storage-sdk/src";
 
 #[test]
 fn a_crate_below_the_examples_folder_is_read() {
@@ -31,7 +31,7 @@ fn the_other_crates_are_read_as_before() {
 
 #[test]
 fn the_sdk_crate_is_one_of_the_indexed_crates() {
-    assert!(CRATE_DIRS.contains(&("azul_storage_sdk", "examples/azul-storage-sdk/src")));
+    assert!(CRATE_DIRS.contains(&("azul_storage_sdk", "libs/storage-sdk/src")));
 }
 
 /// The files of the repository itself: a test file is known by the declaration `#[cfg(test)] #[path = ".."] mod ..;` in the

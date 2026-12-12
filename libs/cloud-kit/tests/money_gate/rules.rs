@@ -10,26 +10,26 @@ use azul_srcgate::{
 };
 
 const CONTRACT: Root = Root {
-    dir: "examples/azlin-contract/src",
+    dir: "libs/contract/src",
     min_files: 8,
 };
 
 /// The client side: the kit, the checkout's client half, the payment methods' data and AzDrive.
 pub const CLIENT: &[Root] = &[
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 40,
     },
     Root {
-        dir: "examples/azul-pay/src",
+        dir: "libs/pay/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azul-pay-methods/src",
+        dir: "libs/pay-methods/src",
         min_files: 2,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 60,
     },
 ];
@@ -39,19 +39,19 @@ pub const CLIENT: &[Root] = &[
 pub const WIRE_AND_CLIENT: &[Root] = &[
     CONTRACT,
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 40,
     },
     Root {
-        dir: "examples/azul-pay/src",
+        dir: "libs/pay/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azul-pay-methods/src",
+        dir: "libs/pay-methods/src",
         min_files: 2,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 60,
     },
 ];
@@ -1407,17 +1407,17 @@ pub fn claims_timer_rules() -> Vec<Rule> {
 /// A `Settled` is made in `pending/proof.rs`, from evidence nobody else can construct.
 pub const ALLOWED_SETTLED: &[Allow] = &[
     Allow::rule(
-        "examples/azcloud-kit/src/pending/proof.rs",
+        "libs/cloud-kit/src/pending/proof.rs",
         SETTLED_MADE,
         "the one file that makes a Settled, from evidence that has no public constructor either",
     ),
     Allow::rule(
-        "examples/azcloud-kit/src/pending/proof.rs",
+        "libs/cloud-kit/src/pending/proof.rs",
         SETTLED_BY,
         "the proof's own kinds, named where it is made",
     ),
     Allow::rule(
-        "examples/azcloud-kit/src/pending/mod.rs",
+        "libs/cloud-kit/src/pending/mod.rs",
         SETTLED_PATH,
         "the list asks the proof's constructors, which take the evidence this module has \
          and nobody else can make; the abandon's answer is read here",
@@ -1429,22 +1429,22 @@ pub const ALLOWED_SETTLED: &[Allow] = &[
 pub const ALLOWED_REFUSALS: &[Allow] = &[
     // ---- the decoders: a token server's status and word become a type here, nowhere else ----
     Allow::file(
-        "examples/azcloud-kit/src/token/refusal.rs",
+        "libs/cloud-kit/src/token/refusal.rs",
         "Refusal::decode: the one place a status and a word become a typed refusal",
     ),
     Allow::file(
-        "examples/azcloud-kit/src/answer.rs",
+        "libs/cloud-kit/src/answer.rs",
         "classify: the table that says what each status and word means (pass, wait, stop)",
     ),
     // ---- not decisions ----
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         STATUS_LITERAL,
         1,
         "builds the drive's 401 out of a refused drive token (SignIn): a construction",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/user_errors.rs",
+        "libs/cloud-kit/src/user_errors.rs",
         CODE_WORD,
         7,
         "the errors table's own names (Code::as_str) for the contract's words: keyed by them, \
@@ -1464,7 +1464,7 @@ pub const ALLOWED_REFUSALS: &[Allow] = &[
 /// converted instead (`renewals::show` takes `Cents`, `Tier::of_offer`'s closure is untyped).
 pub const ALLOWED_PAIRS: &[Allow] = &[
     Allow::exactly(
-        "examples/azlin-contract/src/checkout.rs",
+        "libs/contract/src/checkout.rs",
         BARE_AMOUNT,
         8,
         "the wire: the contract's records say what the token server says (CheckoutAnswer.\
@@ -1473,52 +1473,52 @@ pub const ALLOWED_PAIRS: &[Allow] = &[
          the kit reads each with its currency into Cents (token/money.rs, token/checkout.rs)",
     ),
     Allow::exactly(
-        "examples/azlin-contract/src/ids.rs",
+        "libs/contract/src/ids.rs",
         BARE_AMOUNT,
         1,
         "Cents itself: the amount beside its typed currency, the type every other site uses",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/pending/mod.rs",
+        "libs/cloud-kit/src/pending/mod.rs",
         BARE_AMOUNT,
         1,
         "CashKept: the slip as the keyring keeps it (serde); CashKept::charge() reads it as Cents",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/pending/mod.rs",
+        "libs/cloud-kit/src/pending/mod.rs",
         BARE_CURRENCY,
         1,
         "CashKept, as above",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/cash.rs",
+        "libs/cloud-kit/src/cash.rs",
         BARE_AMOUNT,
         1,
         "ActivationCode: the amount as printed on the slip, four bytes of the code (cash contract \
          v1); ActivationCode::check(&Cents) compares it",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/cash.rs",
+        "libs/cloud-kit/src/cash.rs",
         BARE_CURRENCY,
         1,
         "ActivationCode: the code as printed on the slip (cash contract v1); \
          ActivationCode::check(&Cents) compares it",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/jobs.rs",
+        "apps/drive/src/jobs.rs",
         BARE_CURRENCY,
         1,
         "Job::Options: the payer's currency as a request parameter, with no amount",
     ),
     Allow::exactly(
-        "examples/azul-pay/src/offer.rs",
+        "libs/pay/src/offer.rs",
         BARE_CURRENCY,
         1,
         "Offer.currency: the currency the token server priced the offer in, as it wrote it - no \
          amount stands beside it (the price has its own Cents)",
     ),
     Allow::exactly(
-        "examples/azul-pay-methods/src/lib.rs",
+        "libs/pay-methods/src/lib.rs",
         BARE_CURRENCY,
         2,
         "the methods registry's own data (a country's currency, the registry's Amount), parsed \
@@ -1531,7 +1531,7 @@ pub const ALLOWED_DEFAULTS: &[Allow] = &[];
 
 /// Money is written for a person in one place.
 pub const ALLOWED_SHOWN: &[Allow] = &[Allow::exactly(
-    "examples/azul-drive/src/pay_words.rs",
+    "apps/drive/src/pay_words.rs",
     MONEY_SHOWN,
     1,
     "show(&Cents): the one place money is written for a person",
@@ -1588,7 +1588,7 @@ pub fn default_gate() -> Gate<'static> {
 
 /// The v1 order button is one function, in one file.
 pub const ALLOWED_WIRING: &[Allow] = &[Allow::exactly(
-    "examples/azul-drive/src/add_flow.rs",
+    "apps/drive/src/add_flow.rs",
     V1_ORDER_FN,
     1,
     "buy_on_the_payment_page: the one order button of the v1 payment page, which must release a \
@@ -1599,49 +1599,49 @@ pub const ALLOWED_WIRING: &[Allow] = &[Allow::exactly(
 /// three functions it goes through are each one item in one file.
 pub const ALLOWED_CLAIMS_TIMER: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-drive/src/periods.rs",
+        "apps/drive/src/periods.rs",
         CLAIMS_TICK,
         1,
         "on_period_timer: the period timer's tick asks whether the background claims' next run is due",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         CLAIMS_DONE_FN,
         1,
         "claims_done: the one place the end of a run reaches the window's clock",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/lib.rs",
+        "apps/drive/src/lib.rs",
         CLAIMS_DONE_ARM,
         1,
         "the dispatch arm of a run's end: it hands `again_in` to claims_done, which hands it to the clock",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         MONTHS_STOPPED_CALL,
         2,
         "checkout_finished: the arms of `Finished::Stopped` and of `Finished::LocalOnly` say it each",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         CLAIMS_START_FN,
         1,
         "start_claims: the person's way into a run, which opens the keyring's gate first",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         CLAIMS_RUN_FN,
         1,
         "run_claims: the one place a run begins, through the clock",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         CLAIMS_BACKGROUND_FN,
         1,
         "run_claims_in_background: the timer's way into a run, which never opens the keyring's gate",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         CLAIMS_DUE_FN,
         1,
         "claims_if_due: the tick's decision, which asks the clock",
@@ -1652,32 +1652,32 @@ pub const ALLOWED_CLAIMS_TIMER: &[Allow] = &[
 /// one call of it and one read of the drive's period in `add_flow::renewed`.
 pub const ALLOWED_TOAST: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-drive/src/renewals.rs",
+        "apps/drive/src/renewals.rs",
         TOAST_KEY,
         3,
         "bought_text: the three keys of the toast, one for each thing the vault does with the months",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         TOAST_CALL,
         1,
         "renewed: the toast of a claimed renewal says what the vault will do with its months",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         TOAST_FACT,
         1,
         "renewed: reads whether the drive's next month is due at once before it asks for the words",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         TOAST_DECIDES,
         1,
         "renewed: that fact is what decides what the months do (`Takes::of`), not a value made up \
          on the spot",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/add_flow.rs",
+        "apps/drive/src/add_flow.rs",
         TOAST_FOLLOWS,
         1,
         "renewed: the words are asked with the `takes` that fact decided",

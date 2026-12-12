@@ -23,10 +23,11 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{idents, Allow, Budget, Gate, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
 
 /// The rule that reads the recorder's name.
 const CONFIRM_PURGE: &str = "confirm-purge-named";
@@ -82,32 +83,32 @@ fn rules() -> Vec<Rule> {
 /// The modules that may name `confirm_purge`, and why. TO GROW ONLY WITH A JOB: each row names the job.
 const ALLOWED: &[Allow] = &[
     Allow::rule(
-        "examples/azul-storage/src/rotation.rs",
+        "libs/storage/src/rotation.rs",
         CONFIRM_PURGE,
         "the definition of `ReencryptState::confirm_purge`, the record of the user's answer",
     ),
     Allow::rule(
-        "examples/azcloud-api/src/bin/azcloud.rs",
+        "apps/cloud-api/src/bin/azcloud.rs",
         CONFIRM_PURGE,
         "`azcloud reencrypt --erase-old-versions --yes`: the user's own command records the answer",
     ),
     Allow::rule(
-        "examples/azcloud-api/src/bin/azcloud.rs",
+        "apps/cloud-api/src/bin/azcloud.rs",
         ERASE_NAMED,
         "`azcloud reencrypt --erase-old-versions --yes`: the same command erases on it, after the pass",
     ),
     Allow::rule(
-        "examples/azcloud-kit/src/encryption.rs",
+        "libs/cloud-kit/src/encryption.rs",
         ERASE_NAMED,
         "`Account::erase_old_versions`: the one consumer of the licence (`ReencryptState::erase_licence`); it calls the provider",
     ),
     Allow::rule(
-        "examples/azul-storage/src/encrypted.rs",
+        "libs/storage/src/encrypted.rs",
         ERASE_NAMED,
         "the definition of `IndexProvider::purge_confirmed`: the default refuses, nothing is erased",
     ),
     Allow::rule(
-        "examples/azul-storage/src/meta/index.rs",
+        "libs/storage/src/meta/index.rs",
         ERASE_NAMED,
         "the provider that keeps the history runs the confirmed purge (`MetaIndexProvider::purge`)",
     ),

@@ -1,4 +1,4 @@
-//! AzPlayer's command line: the switches every Azlin app understands (azul-appkit's `--screen`,
+//! AzPlayer's command line: the switches every Azlin app understands (azlin-appkit's `--screen`,
 //! `--size`, `--theme`, `--mode`, `--shot`, `--shot-delay-ms`, `--sample`, `--data-dir`) with
 //! AzPlayer's screens, plus its own: the folders the libraries are read from. Every one is a
 //! switch, never an environment variable (user ruling 2026-10-07: "make all the variables cli
@@ -21,7 +21,7 @@ pub const SCREENS: [&str; 9] = [
     "settings",
 ];
 
-/// What azul-appkit is told about AzPlayer.
+/// What azlin-appkit is told about AzPlayer.
 pub const SPEC: AppSpec = AppSpec {
     name: "AzPlayer",
     binary: "AzPlayer",
@@ -50,7 +50,7 @@ pub struct FolderArgs {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Args {
     pub folders: FolderArgs,
-    /// The switches every Azlin app understands (azul-appkit).
+    /// The switches every Azlin app understands (azlin-appkit).
     pub kit: AppArgs,
 }
 
@@ -64,7 +64,7 @@ pub fn usage() -> String {
 
 impl Args {
     /// Parses `argv` without the program name: the folder switches here, the rest by
-    /// azul-appkit. `Err` carries the usage (`-h`) or what was wrong.
+    /// azlin-appkit. `Err` carries the usage (`-h`) or what was wrong.
     pub fn parse<I, S>(argv: I) -> Result<Args, String>
     where
         I: IntoIterator<Item = S>,

@@ -18,12 +18,12 @@ meet/<room id>/transcript.vtt    the same as WebVTT, for a player
 meet/<room id>/summary.md        the summary, as mailed
 ```
 
-Today the folder lives under the local data root through azul-storage's `LocalDrive`
+Today the folder lives under the local data root through azlin-storage's `LocalDrive`
 (`store::save`, one save thread). The Azlin storage is the same keys in the user's bucket: an
-`S3Drive` (azul-storage `s3.rs`) with the user's credentials takes the `LocalDrive`'s place; the
+`S3Drive` (azlin-storage `s3.rs`) with the user's credentials takes the `LocalDrive`'s place; the
 keys do not change, so AzDrive browses a meeting's folder like any other.
 
-- A recording goes up after the meeting, on a Thread, through azul-storage's `transfer.rs` (one
+- A recording goes up after the meeting, on a Thread, through azlin-storage's `transfer.rs` (one
   object between a drive and a local file); the local copy stays until the upload is confirmed.
   Long recordings want a multipart, resumable upload, which `S3Drive` does not have yet.
 - The `meet` Worker gets no recording tables: at most an access link (who may read
@@ -73,7 +73,7 @@ keys do not change, so AzDrive browses a meeting's folder like any other.
 
 ## 4. Mail the summary
 
-- AzMail owns sending: `examples/azul-mail-core/src/send.rs` (`send_mail`: micromail's MIME builder,
+- AzMail owns sending: `libs/mail-core/src/send.rs` (`send_mail`: micromail's MIME builder,
   the outbox `<AzMail folder>/<account>/outbox/<id>.eml` + `<id>.json`, DKIM, the routes, filing
   in Sent).
 - AzMeet hands a message to that outbox (the file contract, as everything else between the
@@ -86,7 +86,7 @@ keys do not change, so AzDrive browses a meeting's folder like any other.
 
 ## Client health (TODO, not built)
 
-azul-appkit's `client_health` (AzDrive uses it already) makes one number from 0 to 100 out of
+azlin-appkit's `client_health` (AzDrive uses it already) makes one number from 0 to 100 out of
 this computer's power, battery, temperature and network (azul's `sensor` module: `PowerState`,
 `BatteryState`, `NetworkState`, which read no identifier at all): 100 a desktop on mains power
 and a free network, lower on battery, in Low Power Mode, hot, on a metered network or a phone's

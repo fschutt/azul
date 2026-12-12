@@ -27,58 +27,58 @@ use azul_srcgate::{files, hits, self_test, workspace, Allow, Budget, Located, Or
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 30,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azlin-compress/src",
+        dir: "libs/compress/src",
         min_files: 10,
     },
 ];
 
 /// The files that read untrusted bytes.
 const PARSERS: &[&str] = &[
-    "examples/azul-storage/src/http1.rs",
-    "examples/azul-storage/src/s3.rs",
-    "examples/azul-storage/src/sharing.rs",
-    "examples/azul-storage/src/packing.rs",
-    "examples/azul-storage/src/encrypted.rs",
-    "examples/azul-storage/src/crypto/azl1.rs",
-    "examples/azul-storage/src/crypto/keys.rs",
-    "examples/azul-storage/src/crypto/device.rs",
-    "examples/azul-storage/src/crypto/drops.rs",
-    "examples/azul-storage/src/crypto/hybrid_drop.rs",
-    "examples/azul-storage/src/crypto/share.rs",
-    "examples/azul-storage/src/crypto/contacts.rs",
-    "examples/azul-storage/src/crypto/mod.rs",
-    "examples/azul-storage/src/crypto/shamir.rs",
-    "examples/azul-storage/src/meta/pack.rs",
-    "examples/azul-storage/src/meta/pointer.rs",
-    "examples/azul-storage/src/meta/wal.rs",
-    "examples/azul-storage/src/meta/repo.rs",
-    "examples/azul-storage/src/meta/index.rs",
-    "examples/azul-storage/src/meta/tree.rs",
-    "examples/azul-storage/src/meta/objects.rs",
-    "examples/azul-storage/src/meta/cache.rs",
-    "examples/azul-storage/src/multipart.rs",
-    "examples/azul-storage/src/ops.rs",
-    "examples/azul-storage/src/oauth.rs",
-    "examples/azul-storage/src/tables.rs",
-    "examples/azul-storage/src/transport.rs",
-    "examples/azul-storage/src/xml.rs",
-    "examples/azlin-compress/src/container.rs",
-    "examples/azlin-compress/src/segment.rs",
-    "examples/azlin-compress/src/member.rs",
-    "examples/azlin-compress/src/transform/records.rs",
-    "examples/azlin-compress/src/transform/mod.rs",
-    "examples/azlin-compress/src/transform/deflate.rs",
-    "examples/azlin-compress/src/transform/jpeg.rs",
-    "examples/azlin-compress/src/transform/lepton.rs",
-    "examples/azlin-compress/src/transform/scan.rs",
+    "libs/storage/src/http1.rs",
+    "libs/storage/src/s3.rs",
+    "libs/storage/src/sharing.rs",
+    "libs/storage/src/packing.rs",
+    "libs/storage/src/encrypted.rs",
+    "libs/storage/src/crypto/azl1.rs",
+    "libs/storage/src/crypto/keys.rs",
+    "libs/storage/src/crypto/device.rs",
+    "libs/storage/src/crypto/drops.rs",
+    "libs/storage/src/crypto/hybrid_drop.rs",
+    "libs/storage/src/crypto/share.rs",
+    "libs/storage/src/crypto/contacts.rs",
+    "libs/storage/src/crypto/mod.rs",
+    "libs/storage/src/crypto/shamir.rs",
+    "libs/storage/src/meta/pack.rs",
+    "libs/storage/src/meta/pointer.rs",
+    "libs/storage/src/meta/wal.rs",
+    "libs/storage/src/meta/repo.rs",
+    "libs/storage/src/meta/index.rs",
+    "libs/storage/src/meta/tree.rs",
+    "libs/storage/src/meta/objects.rs",
+    "libs/storage/src/meta/cache.rs",
+    "libs/storage/src/multipart.rs",
+    "libs/storage/src/ops.rs",
+    "libs/storage/src/oauth.rs",
+    "libs/storage/src/tables.rs",
+    "libs/storage/src/transport.rs",
+    "libs/storage/src/xml.rs",
+    "libs/compress/src/container.rs",
+    "libs/compress/src/segment.rs",
+    "libs/compress/src/member.rs",
+    "libs/compress/src/transform/records.rs",
+    "libs/compress/src/transform/mod.rs",
+    "libs/compress/src/transform/deflate.rs",
+    "libs/compress/src/transform/jpeg.rs",
+    "libs/compress/src/transform/lepton.rs",
+    "libs/compress/src/transform/scan.rs",
 ];
 
 const ALLOC: &str = "alloc-from-an-unchecked-size";
@@ -343,68 +343,68 @@ fn rules() -> Vec<Rule> {
 /// records.rs, none for crypto/mod.rs).
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-storage/src/crypto/azl1.rs",
+        "libs/storage/src/crypto/azl1.rs",
         ALLOC,
         1,
         "the writer's pending segment: segment_size is the option this process writes with, and a \
          header's is checked by check_segment_size (1 KiB to 16 MiB) before an object is read",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/crypto/mod.rs",
+        "libs/storage/src/crypto/mod.rs",
         ALLOC,
         1,
         "read_wiped_from: `room` is `more.min(expected).min(WIPED_ROOM_MAX)` plus the prefix, the \
          line above",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/crypto/shamir.rs",
+        "libs/storage/src/crypto/shamir.rs",
         ALLOC,
         1,
         "combine: `len` is the length of the first share this process holds, and every other \
          share is compared with it on the lines below before the secret is made",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/packing.rs",
+        "libs/storage/src/packing.rs",
         ALLOC,
         1,
         "seal_pack: body_len is the layout of the members THIS process is packing (PACK_MAX), not \
          a header's word",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/encrypted.rs",
+        "libs/storage/src/encrypted.rs",
         ALLOC,
         1,
         "write_large: `count` is `large.len()` of the batch the caller handed in, two lines up",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/ops.rs",
+        "libs/storage/src/ops.rs",
         ALLOC,
         1,
         "the parallel batch: `count` is `items.len()` of the batch the caller handed in",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/multipart.rs",
+        "libs/storage/src/multipart.rs",
         ALLOC,
         3,
         "in_parallel: `count` is the number of jobs the caller handed in (two sites); read_at: \
          `len` is the length of a part this process cut (PART_SIZE), not a word of the bucket",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/meta/cache.rs",
+        "libs/storage/src/meta/cache.rs",
         ALLOC,
         1,
         "rows: the columns of a row of this device's own cache database (a query this process \
          wrote), not bytes of a bucket",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/meta/pack.rs",
+        "libs/storage/src/meta/pack.rs",
         ALLOC,
         2,
         "PackIndex::open ties `count` and `objects` to the index's real length with `expected` \
          BEFORE it reserves: the pattern this gate asks for",
     ),
     Allow::exactly(
-        "examples/azlin-compress/src/container.rs",
+        "libs/compress/src/container.rs",
         ALLOC,
         2,
         "the encoder's pending segment: options.segment_size is checked by check_segment_size at \
@@ -413,28 +413,28 @@ const ALLOWED: &[Allow] = &[
          16 MiB)",
     ),
     Allow::exactly(
-        "examples/azlin-compress/src/segment.rs",
+        "libs/compress/src/segment.rs",
         ALLOC,
         1,
         "decode_segment's brotli arm: `expected` is at most DECODED_MAX (16 MiB), refused at the \
          top of the function before any codec is entered (X-DELTA-AZDRIVE-KEYS-14)",
     ),
     Allow::exactly(
-        "examples/azlin-compress/src/transform/lepton.rs",
+        "libs/compress/src/transform/lepton.rs",
         ALLOC,
         1,
         "decode: `jpeg_len` is held against the cap of the decode (check_len with \
          limits.max_decoded_len) by decode_records before it calls here",
     ),
     Allow::exactly(
-        "examples/azlin-compress/src/transform/records.rs",
+        "libs/compress/src/transform/records.rs",
         ALLOC,
         2,
         "write_records: `len` is the sum of the pieces this process holds; the PNG record's chunk \
          `count` is compared with MAX_IDAT_CHUNKS on the lines above",
     ),
     Allow::exactly(
-        "examples/azlin-compress/src/transform/scan.rs",
+        "libs/compress/src/transform/scan.rs",
         ALLOC,
         1,
         "parse_frame: `components` is one to four, compared on the lines above",

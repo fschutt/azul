@@ -8,7 +8,7 @@
 //! chosen by the 5 % rule through a run-length double, and forced through `seal_stored`).
 //!
 //! The file is written only under `UPDATE_VECTORS=1`, never when `CI` is set. Its values are the ones of
-//! an INDEPENDENT recomputation in this test (`independent_seal`: the key-derivation and AEAD roles of azul-crypto
+//! an INDEPENDENT recomputation in this test (`independent_seal`: the key-derivation and AEAD roles of azlin-crypto
 //! only), and the lane's own functions are held to them: `seal_chunk` and `seal_stored` make the same
 //! bytes, and `open_chunk` opens every blob back to its plaintext, as a member and as a share
 //! recipient. The negative vectors give a blob and the refusal it gets.

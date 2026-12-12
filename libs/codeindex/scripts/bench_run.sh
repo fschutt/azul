@@ -3,7 +3,7 @@
 # (the azul repository). It is run by a runner (scripts/remote.sh), never by hand on the 8 GB Mac.
 # Every step prints `STEP <name> exit <code>`; read those lines, not the conclusion of the run.
 #
-#   bash examples/azul-codeindex/scripts/bench_run.sh [tree] 
+#   bash libs/codeindex/scripts/bench_run.sh [tree] 
 #
 # Output: lines `what=... key=value` of the bench, and the peak memory of each run.
 set -u
@@ -32,7 +32,7 @@ timed() {
   return "$rc"
 }
 echo "runner: $(uname -sm) cpus=$( (nproc 2>/dev/null || sysctl -n hw.ncpu) ) mem=$( (free -m 2>/dev/null | awk '/Mem:/ {print $2 "MB"}') || true )"
-step build_bench cargo build -r -p azul-codeindex --examples
+step build_bench cargo build -r -p azlin-codeindex --examples
 if [ "${BENCH_RUST:-1}" = 1 ]; then
   step scan_azul_rust timed "$BIN/bench" --root "$TREE" --threads 1,2,4,8 --reps 5 --cut
   step index_azul_rust timed "$BIN/bench" --root "$TREE" --index --threads 4 --reps 5 --queries 3000
@@ -45,7 +45,7 @@ if [ "${BENCH_GO:-1}" = 1 ]; then
   mkdir -p "$WORK"
   if [ "$(uname)" = Darwin ]; then step go_install bash -c 'command -v go >/dev/null || brew install go'; fi
   step go_version go version
-  step goast_build bash -c "cd examples/azul-codeindex/scripts/goast && go build -o '$WORK/goast' ."
+  step goast_build bash -c "cd libs/codeindex/scripts/goast && go build -o '$WORK/goast' ."
   for repo in kubernetes/kubernetes etcd-io/etcd; do
     name="$(basename "$repo")"
     step "clone_$name" bash -c "[ -d '$WORK/$name' ] || git clone -q --depth 1 https://github.com/$repo '$WORK/$name'"

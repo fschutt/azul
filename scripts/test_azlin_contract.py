@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Python tools read the contract crate's golden fixtures (examples/azlin-contract/fixtures)
+"""The Python tools read the contract crate's golden fixtures (libs/contract/fixtures)
 instead of keeping copies of their own: the fault proxy's node errors, the mock stack's node
 answers, the idempotency key and the client's hello (stdlib only).
 
@@ -21,7 +21,7 @@ import azlin_client  # noqa: E402
 import azlin_contract  # noqa: E402
 import azlin_mock_stack  # noqa: E402
 
-FIXTURES = os.path.join(HERE, "..", "examples", "azlin-contract", "fixtures")
+FIXTURES = os.path.join(HERE, "..", "libs", "contract", "fixtures")
 
 
 def fixture(name):

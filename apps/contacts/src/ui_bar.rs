@@ -1,4 +1,4 @@
-//! The bar: the one search and command line of every app (azul-appkit's `command_bar`). What the app gives
+//! The bar: the one search and command line of every app (azlin-appkit's `command_bar`). What the app gives
 //! it is here: its commands (`commands.rs`), the search over the contacts, and what a command runs.
 //!
 //! A text typed in the bar searches the contacts: the list narrows to the ones the words match (name,

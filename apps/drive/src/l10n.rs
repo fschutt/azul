@@ -1,6 +1,6 @@
 //! AzDrive's words through azul's localization (doc/guide/en/architecture/localization.md;
-//! azul-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
-//! the source names is in both (`l10n_tests.rs`) - and azcloud-kit's error table with them,
+//! azlin-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
+//! the source names is in both (`l10n_tests.rs`) - and azlin-cloud-kit's error table with them,
 //! given to the engine at the start ([`register`]). The engine's locale picks the language
 //! (the system's, or Options > General > Language).
 //!
@@ -20,7 +20,7 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 /// AzDrive's words in German.
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
-/// AzDrive's resources per language: its own words, then azcloud-kit's error table, the Azlin
+/// AzDrive's resources per language: its own words, then azlin-cloud-kit's error table, the Azlin
 /// Bridge's settings and a ban's words.
 fn resources() -> Vec<(&'static str, String)> {
     Lang::ALL
@@ -90,7 +90,7 @@ fn own_error_text(e: &DriveError) -> Text {
             Phrase::new("azdrive-err-not-found").arg("name", azul_storage::key::last_segment(key))
         }
         // The reason as a word of the resources: said in the window's language when shown (a
-        // worker thread makes this too), azul-storage's English for a reason they lack.
+        // worker thread makes this too), azlin-storage's English for a reason they lack.
         DriveError::InvalidKey { key, reason } => Phrase::new("azdrive-err-invalid-name")
             .arg("name", key.as_str())
             .arg(

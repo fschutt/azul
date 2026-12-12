@@ -33,7 +33,7 @@
 //! virtualised) or the record's page or a form, the Preview shows the selected record (its details
 //! behind (?) buttons), the status line says what is saved. The records are rows of the device's database,
 //! read on an azul `Thread` after the sign-in; a change goes to the database first and then, through
-//! azul-pim's write queue, to the record file (azul-appkit file jobs).
+//! azlin-pim's write queue, to the record file (azlin-appkit file jobs).
 
 /// The app's state without a window: navigation, forms, what changes write.
 pub mod app;
@@ -42,7 +42,7 @@ pub mod app;
 pub mod asset_db;
 /// Who is at the window: the gate in front of the ERP, the session, the sign-in drafts.
 pub mod access;
-/// The first-run set-up, the sign-in, the lock (passwords only through azul-crypto).
+/// The first-run set-up, the sign-in, the lock (passwords only through azlin-crypto).
 pub mod auth;
 /// The 30 view files together: the sidebar's groups and pages, what each endpoint needs.
 pub mod catalog;

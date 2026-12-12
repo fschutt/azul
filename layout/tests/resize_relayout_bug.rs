@@ -2,7 +2,7 @@
 //!
 //! The map widget's tile container is an absolutely-positioned node with
 //! `top/left/right/bottom: 0` inside a `flex-grow:1; position:relative` parent
-//! (see `layout/src/widgets/map.rs` + `examples/azul-maps`). On a window resize
+//! (see `layout/src/widgets/map.rs` + `apps/maps`). On a window resize
 //! / maximize the incremental layout cache reused the cached subtree, so the
 //! out-of-flow container kept its OLD viewport size — tiles rendered only in the
 //! original rect and the newly-exposed area was grey.

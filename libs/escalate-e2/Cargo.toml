@@ -12,6 +12,6 @@ description = "Azlin escalate E2: the recovery-path matrix"
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-policy = { path = "../azlin-policy" }
-azlin-enroll = { path = "../azlin-enroll" }
+azlin-seams = { path = "../seams" }
+azlin-policy = { path = "../policy" }
+azlin-enroll = { path = "../enroll" }

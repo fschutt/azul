@@ -1,5 +1,5 @@
 //! The app's state and its plumbing: the start (switches, the kit, the window), the data in the
-//! data tree (`player/history.json`, `player/library.json`, through the azul-storage Drive on a
+//! data tree (`player/history.json`, `player/library.json`, through the azlin-storage Drive on a
 //! Thread), the library scans and the pictures on their workers (`scan.rs`), the tick (the
 //! video's curtain, the music's queue, the slide show, the chrome that hides itself, the clock).
 //! What plays is `media.rs`, where the focus goes and what a key does is `nav.rs`, the window is

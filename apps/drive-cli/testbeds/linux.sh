@@ -2,11 +2,11 @@
 # The test bed of azdrive on a Linux computer: real databases, a real S3 server, a real systemd and a real cron.
 # Run it on a throw-away computer (a CI runner, a VM): it installs packages, starts services and writes to /etc.
 #
-#   AZDRIVE=/path/to/azdrive examples/azdrive-cli/testbeds/linux.sh [bed ...]
+#   AZDRIVE=/path/to/azdrive apps/drive-cli/testbeds/linux.sh [bed ...]
 #
 # The beds: sqlite postgres sample mysql mariadb mongodb redis systemd cron container. With none named it runs all. It prints one line per check,
 # `PASS name` or `FAIL name`, and ends with `TESTBED-RESULT PASS` or `TESTBED-RESULT FAIL`. The sources of every
-# stand-in and the known deviations from a real deployment are in examples/azdrive-cli/testbeds/README.md.
+# stand-in and the known deviations from a real deployment are in apps/drive-cli/testbeds/README.md.
 set -uo pipefail
 
 AZDRIVE="${AZDRIVE:?set AZDRIVE to the path of the azdrive program}"

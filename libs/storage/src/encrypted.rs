@@ -947,7 +947,7 @@ impl AutoEncrypted {
                 state,
             });
         }
-        // No wildcard arm: a fifth state is a compile error here (the gate in azul-srcgate's
+        // No wildcard arm: a fifth state is a compile error here (the gate in azlin-srcgate's
         // `enc_state_gate` reads for it).
         match state {
             // The drive was opened again meanwhile (an unlock, a setup): nothing says what this

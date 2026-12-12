@@ -5,7 +5,7 @@
 //! to this target; `catch_unwind` around them in azlin-compress is dead under `panic = "abort"`.
 //! The first input byte picks the direction: an even one analyses the rest as a deflate stream, an
 //! odd one cuts the rest (by the byte's own value) into plain text and corrections and rebuilds.
-//! (The unit-test twin: `examples/azlin-preflate/tests/robust.rs`.)
+//! (The unit-test twin: `libs/preflate/tests/robust.rs`.)
 #![no_main]
 
 use azlin_preflate::{

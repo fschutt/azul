@@ -4,14 +4,14 @@
 //! [`DOMAIN`]. The signature SET (`azul_crypto::sig`: a suite and one record per component) is a
 //! sidecar file beside the pack ([`crate::store::Sidecar`]), so the pack's id never changes and a
 //! stronger set can sit beside an older one later. Nothing here knows an algorithm: the suites, the
-//! hybrid rule and the post-quantum parts are `azul-crypto`'s.
+//! hybrid rule and the post-quantum parts are `azlin-crypto`'s.
 //!
 //! WHO COUNTS. `refs/azlin/policy` is a union ref of immutable records in two folders:
 //!
 //! - `k/`: a [`KeyRecord`] says that a public key bundle belongs to an identity, or (a newer record
 //!   of the same key with `revoked`) that it no longer does.
 //! - `r/`: a [`RuleRecord`] is the accept list of suites. The newest one wins. With none, the
-//!   default of `azul-crypto` stands: the recommended suites 3 and 4 only. A weaker suite is read
+//!   default of `azlin-crypto` stands: the recommended suites 3 and 4 only. A weaker suite is read
 //!   only when a rule lists it by number.
 //!
 //! The trust root is the host: whoever may push `refs/azlin/policy` may add keys and rules. That is
@@ -66,7 +66,7 @@ pub fn can_sign_strong() -> bool {
 pub enum SignError {
     /// This build has no signer for the suite the policy asks for; nothing is signed.
     NoSigner,
-    /// `azul-crypto` refused (a suite the policy does not allow for writing, a cap, the random
+    /// `azlin-crypto` refused (a suite the policy does not allow for writing, a cap, the random
     /// source).
     Crypto(CryptoError),
     /// The signature file could not be made.
@@ -306,7 +306,7 @@ impl KeyRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleRecord {
     /// The suites a signature may be made under and still count. Empty means the default of
-    /// `azul-crypto` (the recommended suites).
+    /// `azlin-crypto` (the recommended suites).
     pub accept: Vec<SuiteId>,
     pub set_by: String,
     pub at_ms: u64,
@@ -429,7 +429,7 @@ impl Trust {
         self.keys.len()
     }
 
-    /// The policy to judge with: the default of `azul-crypto`, with the accept list of the newest
+    /// The policy to judge with: the default of `azlin-crypto`, with the accept list of the newest
     /// rule when there is one, at the caller's clock (`now` in seconds, 0 when unknown).
     #[must_use]
     pub fn policy(&self, now: u64) -> Policy {

@@ -116,7 +116,7 @@ pub const WAITING_BACK: AzString = AzString::from_const_str("__azmeet_waiting_ba
 pub const LOCAL_MEETING: AzString = AzString::from_const_str("__azmeet_local_meeting");
 pub const SERVICE_RETRY: AzString = AzString::from_const_str("__azmeet_service_retry");
 
-// ==== AzMeet's settings sections (on azul-appkit's settings page) ====
+// ==== AzMeet's settings sections (on azlin-appkit's settings page) ====
 
 pub const MIRROR: AzString = AzString::from_const_str("__azmeet_mirror");
 pub const JOIN_MUTED: AzString = AzString::from_const_str("__azmeet_join_muted");

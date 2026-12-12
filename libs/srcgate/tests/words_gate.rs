@@ -10,7 +10,7 @@
 //! What is not English words is not found: a key (`app-what-name`), a text with a `/` (a URL, a path, a folder:
 //! placeholders such as `https://` and `Documents/`), a text without a lowercase letter (a code such as
 //! `XXXXX-XXXXX`), and the name of a product (one word that begins with `Az`). Words that have to stay English stand
-//! in the budget with their reason: the sample content of the example frame of azul-appkit, and the widget showcase,
+//! in the budget with their reason: the sample content of the example frame of azlin-appkit, and the widget showcase,
 //! an English page for developers whose demonstrated widgets (field names, button texts, sample content) are the
 //! demo. The page chrome of the showcase (`lib.rs` and the sections that use its `Words`) is said in the language of
 //! the system.
@@ -26,7 +26,7 @@ use azul_srcgate::{Allow, Budget, Gate, Located, Orphans, Root, Rule, Tok};
 macro_rules! app {
     ($name:literal) => {
         Root {
-            dir: concat!("examples/", $name, "/src"),
+            dir: concat!($name, "/src"),
             min_files: 1,
         }
     };
@@ -34,54 +34,54 @@ macro_rules! app {
 
 /// Every app that has resources (`resources/en.ftl`).
 const ROOTS: &[Root] = &[
-    app!("azul-appkit"),
-    app!("azul-calculator"),
-    app!("azul-calendar"),
-    app!("azul-chat"),
-    app!("azul-clock"),
-    app!("azul-code"),
-    app!("azul-companion"),
-    app!("azul-contacts"),
-    app!("azul-dashboard"),
-    app!("azul-drive"),
-    app!("azul-erp"),
-    app!("azul-forge-ui"),
-    app!("azul-mail"),
-    app!("azul-maps"),
-    app!("azul-meet"),
-    app!("azul-monitor"),
-    app!("azul-music"),
-    app!("azul-news"),
-    app!("azul-notes"),
-    app!("azul-paint"),
-    app!("azul-password-manager"),
-    app!("azul-pdf"),
-    app!("azul-photo"),
-    app!("azul-player"),
-    app!("azul-reader"),
-    app!("azul-review"),
-    app!("azul-room-core"),
-    app!("azul-setup"),
-    app!("azul-sheets"),
-    app!("azul-show"),
-    app!("azul-tasks"),
-    app!("azul-term"),
-    app!("azul-videocut"),
-    app!("azul-widgets"),
-    app!("azul-workspace"),
-    app!("azul-writer"),
+    app!("libs/appkit"),
+    app!("apps/calculator"),
+    app!("apps/calendar"),
+    app!("apps/chat"),
+    app!("apps/clock"),
+    app!("apps/code"),
+    app!("apps/companion"),
+    app!("apps/contacts"),
+    app!("apps/dashboard"),
+    app!("apps/drive"),
+    app!("apps/erp"),
+    app!("libs/forge-ui"),
+    app!("apps/mail"),
+    app!("apps/maps"),
+    app!("apps/meet"),
+    app!("apps/monitor"),
+    app!("apps/music"),
+    app!("apps/news"),
+    app!("apps/notes"),
+    app!("apps/paint"),
+    app!("apps/password-manager"),
+    app!("apps/pdf"),
+    app!("apps/photo"),
+    app!("apps/player"),
+    app!("apps/reader"),
+    app!("apps/review"),
+    app!("libs/room-core"),
+    app!("apps/setup"),
+    app!("apps/sheets"),
+    app!("apps/show"),
+    app!("apps/tasks"),
+    app!("apps/term"),
+    app!("apps/videocut"),
+    app!("examples/azul-widgets"),
+    app!("apps/workspace"),
+    app!("apps/writer"),
 ];
 
-/// Why the example frame of azul-appkit keeps English words.
+/// Why the example frame of azlin-appkit keeps English words.
 const FRAME: &str = "the example frame of a small mail client that the apps copy from: its folders, tabs and quick actions are sample content";
 /// Why the widget showcase keeps English words in its sections.
 const SHOWCASE: &str = "the widget showcase is an English page for developers: the words of its demonstrated widgets (field names, button texts, sample content) are the demo";
 
 /// Where English words stand in these calls, and why.
 const BUDGET: &[Allow] = &[
-    Allow::exactly("examples/azul-appkit/src/frame.rs", "label", 1, FRAME),
-    Allow::exactly("examples/azul-appkit/src/frame.rs", "sidebar text", 4, FRAME),
-    Allow::exactly("examples/azul-appkit/src/frame.rs", "title", 1, FRAME),
+    Allow::exactly("libs/appkit/src/frame.rs", "label", 1, FRAME),
+    Allow::exactly("libs/appkit/src/frame.rs", "sidebar text", 4, FRAME),
+    Allow::exactly("libs/appkit/src/frame.rs", "title", 1, FRAME),
     Allow::exactly("examples/azul-widgets/src/blocks.rs", "accessibility name", 5, SHOWCASE),
     Allow::exactly("examples/azul-widgets/src/blocks.rs", "button text", 3, SHOWCASE),
     Allow::exactly("examples/azul-widgets/src/dialogs.rs", "accessibility name", 2, SHOWCASE),
@@ -327,9 +327,9 @@ fn the_gate_reads_the_shipped_files_of_the_apps() {
     let rels: Vec<&str> = read.iter().map(|f| f.rel.as_str()).collect();
     for shipped in [
         "examples/azul-widgets/src/lib.rs",
-        "examples/azul-mail/src/lib.rs",
-        "examples/azul-drive/src/lib.rs",
-        "examples/azul-appkit/src/frame.rs",
+        "apps/mail/src/lib.rs",
+        "apps/drive/src/lib.rs",
+        "libs/appkit/src/frame.rs",
     ] {
         assert!(rels.contains(&shipped), "{shipped} is not read: {} files", rels.len());
     }

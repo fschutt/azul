@@ -20,7 +20,7 @@ run layout_e2e cargo test --release -j $J --no-fail-fast -p azul-layout --featur
 run doc cargo test --release -j $J --no-fail-fast -p azul-doc --bin azul-doc
 cargo build --release -j $J -p azul-dll --features build-dll > $L/suite_dylib.log 2>&1 && mkdir -p target/azul-lib && cp target/release/libazul.dylib target/azul-lib/libazul.dylib.new && mv target/azul-lib/libazul.dylib.new target/azul-lib/libazul.dylib
 echo "dylib exit=$?" >> $L/suites_summary.txt
-P=(); for d in examples/azul-*/; do n=$(grep -m1 '^name' $d/Cargo.toml | sed 's/.*= *"\(.*\)"/\1/'); P+=(-p $n); done
+P=(); for d in apps/*/ libs/*/; do [ -f $d/Cargo.toml ] || continue; n=$(grep -m1 '^name' $d/Cargo.toml | sed 's/.*= *"\(.*\)"/\1/'); P+=(-p $n); done
 AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -j $J --keep-going "${P[@]}" > $L/suite_apps_build.log 2>&1; echo "apps_build exit=$? $(grep -c '^error: could not compile' $L/suite_apps_build.log) crates failed" >> $L/suites_summary.txt
 run apps_lib env AZ_LINK_PATH=$PWD/target/azul-lib DYLD_LIBRARY_PATH=$PWD/target/azul-lib cargo test --release -j $J --no-fail-fast "${P[@]}" --lib
 echo DONE >> $L/suites_summary.txt

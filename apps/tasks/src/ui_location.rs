@@ -5,7 +5,7 @@
 //! bar has no room beside the list, a (?) after the name holds it - the month and the day's tasks -
 //! as one small popover.
 //!
-//! The Home tab shows the band (azul-appkit's `HomeBand`), the same rows as in the other apps:
+//! The Home tab shows the band (azlin-appkit's `HomeBand`), the same rows as in the other apps:
 //!
 //! - the title of the selected task, or the name of the shown list, big (two lines on a phone, the second ending in an ellipsis);
 //! - the bar, which searches the tasks and takes `/commands` (`ui_bar.rs`).

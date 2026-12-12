@@ -28,8 +28,8 @@ for pkg in $apps; do
   echo "=== app $pkg"
   # the kit's words are tested with the feature the apps turn on (`azul`): its localization tests need the library
   extra=""
-  [ "$pkg" = azul-appkit ] && extra="--features azul"
-  cargo test -p "$pkg" --lib --no-fail-fast $extra > "$OUT/$pkg.txt" 2>&1
+  [ "$pkg" = azlin-appkit ] && extra="--features azul"
+  cargo test -p "$(python3 scripts/demo_apps.py cargo-package "$pkg")" --lib --no-fail-fast $extra > "$OUT/$pkg.txt" 2>&1
   code=$?
   failed="$(grep -a -c '^test .* FAILED$' "$OUT/$pkg.txt")"
   echo "APP $pkg exit $code failed $failed"

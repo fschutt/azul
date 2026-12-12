@@ -448,6 +448,6 @@ fn print_help() {
     println!();
     println!("Examples:");
     println!("  azul-doc mobile install android --yes");
-    println!("  azul-doc mobile run android examples/azul-writer/Cargo.toml");
+    println!("  azul-doc mobile run android apps/writer/Cargo.toml");
     println!("  azul-doc mobile run ios AzWriter --e2e e2e/op-focus-blur.json");
 }

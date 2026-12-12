@@ -32,43 +32,43 @@ const MARK: &str = "gate:restore-none allow:";
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 80,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 72,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 88,
     },
     Root {
-        dir: "examples/azul-mail-core/src",
+        dir: "libs/mail-core/src",
         min_files: 8,
     },
     Root {
-        dir: "examples/azul-mail/src",
+        dir: "apps/mail/src",
         min_files: 10,
     },
     Root {
-        dir: "examples/azul-bridge/src",
+        dir: "apps/bridge/src",
         min_files: 15,
     },
     Root {
-        dir: "examples/azul-appkit/src",
+        dir: "libs/appkit/src",
         min_files: 20,
     },
     Root {
-        dir: "examples/azul-appkit-config/src",
+        dir: "libs/appkit-config/src",
         min_files: 7,
     },
     Root {
-        dir: "examples/azcloud-api/src",
+        dir: "apps/cloud-api/src",
         min_files: 1,
     },
 ];
@@ -267,7 +267,7 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 }
 
 const SMALL: &[Root] = &[Root {
-    dir: "examples/azul-mail-core/src",
+    dir: "libs/mail-core/src",
     min_files: 1,
 }];
 
@@ -293,14 +293,14 @@ fn a_planted_none_source_without_its_reason_is_caught_and_an_annotated_one_passe
     let base = base_with(
         "planted",
         &[
-            ("examples/azul-mail-core/src/lib.rs", "mod provider;\n"),
-            ("examples/azul-mail-core/src/provider.rs", planted.as_str()),
+            ("libs/mail-core/src/lib.rs", "mod provider;\n"),
+            ("libs/mail-core/src/provider.rs", planted.as_str()),
         ],
     );
     let wrong = check(&base, SMALL).expect_err("a source that is none, unexplained");
     assert_eq!(wrong.len(), 1, "{wrong:?}");
     assert!(
-        wrong[0].starts_with("examples/azul-mail-core/src/provider.rs:7"),
+        wrong[0].starts_with("libs/mail-core/src/provider.rs:7"),
         "{wrong:?}"
     );
 
@@ -308,7 +308,7 @@ fn a_planted_none_source_without_its_reason_is_caught_and_an_annotated_one_passe
         "        restore: RestoreSource::none(\"later\"),",
         "        // gate:restore-none allow: this provider opens no copy of an index [X-DELTA-AZDRIVE-SYNC-3]\n        restore: RestoreSource::none(\"later\"),",
     );
-    std::fs::write(base.join("examples/azul-mail-core/src/provider.rs"), &above).unwrap();
+    std::fs::write(base.join("libs/mail-core/src/provider.rs"), &above).unwrap();
     assert_eq!(
         check(&base, SMALL),
         Ok(1),
@@ -320,7 +320,7 @@ fn a_planted_none_source_without_its_reason_is_caught_and_an_annotated_one_passe
         "RestoreSource::none(\"later\"), // gate:restore-none allow: a test double [AZ-M4]",
     );
     std::fs::write(
-        base.join("examples/azul-mail-core/src/provider.rs"),
+        base.join("libs/mail-core/src/provider.rs"),
         &same_line,
     )
     .unwrap();
@@ -344,7 +344,7 @@ fn a_planted_none_source_without_its_reason_is_caught_and_an_annotated_one_passe
             "        restore: RestoreSource::none(\"later\"),",
             &format!("        {bad}\n        restore: RestoreSource::none(\"later\"),"),
         );
-        std::fs::write(base.join("examples/azul-mail-core/src/provider.rs"), &text).unwrap();
+        std::fs::write(base.join("libs/mail-core/src/provider.rs"), &text).unwrap();
         let wrong = check(&base, SMALL).expect_err(bad);
         assert!(
             wrong.iter().any(|w| w.contains(why)),
@@ -355,7 +355,7 @@ fn a_planted_none_source_without_its_reason_is_caught_and_an_annotated_one_passe
     // The way out is gone from the code and the annotation stays: it fails, so the reason cannot
     // outlive the call.
     let gone = above.replace("RestoreSource::none(\"later\")", "announced_restore()");
-    std::fs::write(base.join("examples/azul-mail-core/src/provider.rs"), &gone).unwrap();
+    std::fs::write(base.join("libs/mail-core/src/provider.rs"), &gone).unwrap();
     let wrong = check(&base, SMALL).expect_err("an annotation with no call");
     assert!(
         wrong
@@ -391,8 +391,8 @@ fn a_default_source_and_a_test_profile_in_shipped_code_are_caught_and_the_tests_
     let base = base_with(
         "default",
         &[
-            ("examples/azul-mail-core/src/lib.rs", "mod provider;\n"),
-            ("examples/azul-mail-core/src/provider.rs", planted.as_str()),
+            ("libs/mail-core/src/lib.rs", "mod provider;\n"),
+            ("libs/mail-core/src/provider.rs", planted.as_str()),
         ],
     );
     let wrong = check(&base, SMALL).expect_err("two findings");

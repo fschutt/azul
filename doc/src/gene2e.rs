@@ -568,7 +568,7 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // DENY: the app's lifecycle event (paused, resumed, ...) queued into the mailbox. Only the dll's event
     // pass runs the app's handler (`CallbackInfo::set_lifecycle_handler`); the in-crate runner generated tests run
     // in has none, so nothing a generated scenario asserts afterwards can see it. Hand-written AZ_E2E scenarios use
-    // it (examples/azul-writer/e2e/, examples/azul-paint/e2e/).
+    // it (apps/writer/e2e/, apps/paint/e2e/).
     ("simulate_lifecycle",        Some("delivered by the dll's event pass; the in-crate runner has none, \
                                         so the app's handler never runs - red on arrival")),
     ("key_up",                    None),
@@ -633,7 +633,7 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("undo_app_state",            None),
     ("redo_app_state",            None),
     // `CallbackInfo::add_timer` / `remove_timer` — the API every real azul app
-    // schedules work with (examples/azul-maps, azul-gamepad, rust/anim.rs, …).
+    // schedules work with (apps/maps, azul-gamepad, rust/anim.rs, …).
     // A scenario cannot hand over the Rust `TimerCallback` fn pointer a
     // `CallbackChange::AddTimer` carries, so these two ops supply a canned
     // callback (rewrite one text node with the run count appended) and push it

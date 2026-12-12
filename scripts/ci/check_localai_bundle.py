@@ -14,7 +14,7 @@
         every release asset of a run in <dir> (scripts/demo_publish.py assemble writes it), against scripts/demo_apps.toml: the assets
         of an app with `local_ai = true` hold the library, the others hold none. Exit 1 when one does not
 
-The apps look for the library as azul_localai::local::runtime_file_name says (examples/azul-localai/src/local.rs): next to the program,
+The apps look for the library as azul_localai::local::runtime_file_name says (libs/localai/src/local.rs): next to the program,
 in `Frameworks/` of an iOS app, and by its name in the library folder of an Android app. This file names the places a bundle keeps it
 and the tests in scripts/test_check_localai_bundle.py pin both sides to the Rust source.
 
@@ -50,7 +50,7 @@ EXPECTED = {
     "macos-arm64": ("macho", "aarch64"), "macos-intel": ("macho", "x86_64"), "ios-device": ("macho", "aarch64"), "ios-sim": ("macho", "aarch64"),
     "windows": ("pe", "x86_64"),
 }
-# The functions of the C surface (examples/azul-localai-candle/src/ffi.rs) that the loader (azul-localai's loader.rs) looks up.
+# The functions of the C surface (libs/localai-candle/src/ffi.rs) that the loader (azul-localai's loader.rs) looks up.
 REQUIRED_EXPORTS = (
     "azl_abi_version", "azl_cpu_ok", "azl_generator_new", "azl_generator_free", "azl_generate", "azl_kev_new", "azl_kev_free", "azl_kev_ask",
 )

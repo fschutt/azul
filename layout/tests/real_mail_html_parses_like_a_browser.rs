@@ -52,7 +52,7 @@ const CORPUS: &[&str] = &[
     "postmark/invoice",
     "postmark/receipt",
     "postmark/welcome",
-    // AzMail's own sample mails (examples/azul-mail/scripts/sample_mail)
+    // AzMail's own sample mails (apps/mail/scripts/sample_mail)
     "azmail/newsletter",
     "azmail/phishing",
 ];

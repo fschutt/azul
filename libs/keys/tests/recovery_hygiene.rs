@@ -636,7 +636,7 @@ fn c14_every_source_file_cites_the_plan_by_section() {
 
 /// The contexts: the three the registry holds for this lane are the registered strings; the two this
 /// module adds (DRIFT X-DELTA-W1S15D-10) are unique, well formed, `azlin 2026-11 <purpose> v1`, none
-/// is registered or an old azul-storage string, and they are the only context strings in the
+/// is registered or an old azlin-storage string, and they are the only context strings in the
 /// module's sources.
 #[test]
 fn c14_the_local_contexts_are_unique_and_none_is_registered() {

@@ -28,7 +28,7 @@
 //! ```compile_fail,E0451
 //! // A restore authorization cannot be built by hand.
 //! use azlin_seams::{RestoreEpoch, SpaceId, UnixTime};
-//! use azlin_sync::{RestoreAuth, Requester};
+//! use azlin_sync_node::{RestoreAuth, Requester};
 //! let _forged = RestoreAuth {
 //!     space: SpaceId::from_bytes([1; 16]),
 //!     as_of: UnixTime::from_secs(1),
@@ -40,13 +40,13 @@
 //! ```compile_fail,E0277
 //! // And it cannot be copied: one verified request, one authorization.
 //! fn needs_clone<T: Clone>() {}
-//! needs_clone::<azlin_sync::RestoreAuth>();
+//! needs_clone::<azlin_sync_node::RestoreAuth>();
 //! ```
 //!
 //! ```compile_fail,E0308
 //! // A register cannot be restored without the witness.
 //! use azlin_seams::{SpaceId, UnixTime};
-//! use azlin_sync::HeadRegister;
+//! use azlin_sync_node::HeadRegister;
 //! let mut register = HeadRegister::new(SpaceId::from_bytes([1; 16]));
 //! let _ = register.restore_as_of(UnixTime::from_secs(1), UnixTime::from_secs(2), ());
 //! ```

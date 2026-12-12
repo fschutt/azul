@@ -201,7 +201,7 @@ def check_settings(app, out, data_dir):
 # ---- The German window (`--language de`) ----
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RESOURCES = os.path.join(HERE, "..", "examples", "azul-setup", "resources")
+RESOURCES = os.path.join(HERE, "..", "apps", "setup", "resources")
 WIDGETS = os.path.join(HERE, "..", "layout", "src", "widgets")
 
 

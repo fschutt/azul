@@ -2,7 +2,7 @@
 //! repository says it was at a time, as one new commit.
 //!
 //! An encrypted drive's index is a repository that keeps every state of the drive
-//! (azul-storage's `meta`), and it deletes no data object before its retention
+//! (azlin-storage's `meta`), and it deletes no data object before its retention
 //! ([`RETENTION`]: ninety days) is over, so every file version within the retention can come
 //! back. A restore writes the drive's files as they were at the time on top of the current
 //! head: files changed or deleted since come back, files made since go. Nothing in between is

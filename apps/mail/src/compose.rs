@@ -340,7 +340,7 @@ where
     use chrono::Datelike;
     chrono::DateTime::parse_from_rfc3339(rfc3339.trim())
         .map(|date| {
-            // The weekday and the month in the window's language (azul-appkit's words).
+            // The weekday and the month in the window's language (azlin-appkit's words).
             let local = date.with_timezone(tz);
             t_args(
                 "azmail-quote-date",

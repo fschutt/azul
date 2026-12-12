@@ -86,7 +86,7 @@ pub(crate) fn slot_rcpt(alg: Alg, ctx: &Ctx, extra: &[u8]) -> KeyId {
 }
 
 /// BLAKE3 `derive_key` under `context` over the concatenation of `parts` (the KDF role of
-/// azul-crypto): the hasher (it has seen secret material) and the hash are wiped when they drop,
+/// azlin-crypto): the hasher (it has seen secret material) and the hash are wiped when they drop,
 /// and the key lives on only in the `Secret` returned.
 pub(crate) fn kdf(context: &str, parts: &[&[u8]]) -> Secret<32> {
     let mut hasher = Blake3Derive::new(context);

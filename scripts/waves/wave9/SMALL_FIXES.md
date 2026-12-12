@@ -317,10 +317,10 @@ rich_text_editor.rs, rich_text/html.rs, rich_text/doc.rs}, layout/src/widgets/th
     other session: leave it. Source: FOLLOW-UPS (impl_option! hygiene), DEDUP_WIDGETS_API.
 
 ## PKG 5 APPS-A: office / PIM apps + the shared crates (14 items)
-Files: examples/azul-appkit/** (+ its Cargo.toml), examples/azul-storage/**, examples/azul-pim/**,
-examples/azul-contacts/**, examples/azul-mail/**, examples/azul-notes/**, examples/azul-review/**,
-examples/azul-tasks/**, examples/azul-calendar/**, examples/azul-writer/**, examples/azul-show/**,
-examples/azul-sheets/**, examples/azul-drive/**, examples/azul-photo/**, examples/azul-videocut/**;
+Files: libs/appkit/** (+ its Cargo.toml), libs/storage/**, libs/pim/**,
+apps/contacts/**, apps/mail/**, apps/notes/**, apps/review/**,
+apps/tasks/**, apps/calendar/**, apps/writer/**, apps/show/**,
+apps/sheets/**, apps/drive/**, apps/photo/**, apps/videocut/**;
 in the PKG-6 crates ONLY: azul-keys/src/{ui.rs, import.rs}, azul-erp/src/csv_io.rs, azul-reader/src/{ribbon.rs,
 jobs.rs}, azul-code/src/storage.rs; scripts/azmail_e2e.py; Cargo.lock (csv for appkit)
 
@@ -350,7 +350,7 @@ jobs.rs}, azul-code/src/storage.rs; scripts/azmail_e2e.py; Cargo.lock (csv for a
 5.6 DEDUP: one TempDir for tests.
     azul-mail-core/src/testutil.rs:9, azul-drive/src/fileops.rs:848, azul-reader/src/jobs.rs:357, azul-appkit/src/
     files.rs:225 (TestDir) and azul-storage/src/tests/mod.rs:22 all twin `azul_pim::testing::TempDir`. Move it
-    into azul-storage behind a `testing` feature (storage cannot depend on pim); pim re-exports it. Test code
+    into azlin-storage behind a `testing` feature (storage cannot depend on pim); pim re-exports it. Test code
     only. Source: PIM 2026-10-02 wave-6 list.
 5.7 Open with the OS through the engine.
     azul-review/src/lib.rs:572-577 still hand-rolls open / xdg-open / explorer: call
@@ -373,12 +373,12 @@ jobs.rs}, azul-code/src/storage.rs; scripts/azmail_e2e.py; Cargo.lock (csv for a
     (azul-notes/src/ui.rs ~779-900), AzReview `toolbar()` (azul-review/src/ui.rs:255). Source: WIDGETS9A s10
     (DEDUP F30), pause note.
 5.14 Adopt TokenInput: AzTasks tags (azul-tasks/src/detail.rs:514, which says "no TokenInput widget yet");
-    borderline: AzMail To / Cc and AzCalendar attendees (address parsing through azul-pim's mail_address).
+    borderline: AzMail To / Cc and AzCalendar attendees (address parsing through azlin-pim's mail_address).
     Source: pause note WIDGETS9A, PIMDRIVE7.
 
 ## PKG 6 APPS-B: the wave-9 apps (12 items)
-Files: examples/azul-dashboard/**, examples/azul-pdf/**, examples/azul-news/**, examples/azul-monitor/**,
-examples/azul-clock/**, examples/azul-music/**, examples/azul-widgets/src/video.rs; azul-code/src/{ui.rs,
+Files: apps/dashboard/**, apps/pdf/**, apps/news/**, apps/monitor/**,
+apps/clock/**, apps/music/**, examples/azul-widgets/src/video.rs; azul-code/src/{ui.rs,
 commands.rs}; azul-reader/src/{ui_library.rs, content.rs, commands.rs, paginate.rs, position.rs};
 azul-keys/src/ui_item.rs; azul-erp/** except csv_io.rs
 
@@ -548,7 +548,7 @@ P.7 The wave-9 api list after the merge: one `autofix add` round from the packag
 - AzVideoCut: no CloseGuard (it autosaves; a close during a save job is not waited for); meters from
   AudioFileDecoder (per-clip audio decode). (DEDUP_OFFICE, MEDIA9)
 - GlobalHotkey::matches adoption (a CommandTable design). (APIEXPORT)
-- AzNotes / AzTasks date sections vs azul-pim DateGroup: different buckets (a product decision). (NEWS9)
+- AzNotes / AzTasks date sections vs azlin-pim DateGroup: different buckets (a product decision). (NEWS9)
 - AzMail: fetch the listed fonts (needs FONTREG), remote style sheets, an Outbox view, OAuth token refresh. (MAIL9)
 - AzNews: a virtualized list, full-text extraction, podcast playback, magazine mode (IconGrid cards). (NEWS9)
 - AzCode: targeted updates instead of RefreshDom per key (a CodeView API), per-tab close (a DocumentTabs widget),

@@ -1,4 +1,4 @@
-//! azcloud-kit: the Azlin cloud client the desktop apps share (AzDrive, AzMail) and the
+//! azlin-cloud-kit: the Azlin cloud client the desktop apps share (AzDrive, AzMail) and the
 //! `azcloud` command line is built on.
 //!
 //! The token server and what it answers:
@@ -25,14 +25,14 @@
 //! - [`vault`]: where a drive's period tokens and grants are kept - on this computer and in the
 //!   drive itself, encrypted with the drive key, so any device of the drive redeems them.
 //! - [`session`]: what an app keeps in the OS keyring for an Azlin drive (the drive token and
-//!   the current credentials, one JSON text that azul-storage also reads as plain
+//!   the current credentials, one JSON text that azlin-storage also reads as plain
 //!   credentials).
 //! - [`shared`] and [`lock`]: the keyring every process of this user shares and the locks its
 //!   entries change under (an OS file lock per entry: two windows or two apps never spend one
 //!   drive token twice).
-//! - [`endpoints`]: the token server of this run, from azul-appkit's shared config
+//! - [`endpoints`]: the token server of this run, from azlin-appkit's shared config
 //!   (`--token-url`, the environment, `~/.azlin/config.json`'s `endpoints`, the profile).
-//! - [`drive`]: an Azlin drive as an azul-storage `Drive` that refreshes its credentials before
+//! - [`drive`]: an Azlin drive as an azlin-storage `Drive` that refreshes its credentials before
 //!   they run out (and once after the service refuses them) and hands the rotated drive token
 //!   back to the app for its keyring.
 //!
@@ -41,7 +41,7 @@
 //! - [`settings`]: everything a run decides before it talks to anyone, each value with where
 //!   it came from (what `azcloud config` prints).
 //! - [`state`] and [`secrets`]: the state folder of one device - `drives.json` in
-//!   azul-storage's format, the drives' Azlin side, the secrets file (0600) under the OS
+//!   azlin-storage's format, the drives' Azlin side, the secrets file (0600) under the OS
 //!   keyring's entry names, the device id.
 //! - [`bridge`]: the Azlin Bridge as the apps show it - its settings (`bridge.json` of its state
 //!   folder), the rows a mail, file or calendar program is to be told, where its password is.
@@ -53,7 +53,7 @@
 //!
 //! - [`store`]: [`RemoteStore`], what the sync and the shares need of a bucket - the seam
 //!   between them and the network.
-//! - [`bucket`]: [`Bucket`], the built-in one - S3 through azul-storage's SigV4 over the app's
+//! - [`bucket`]: [`Bucket`], the built-in one - S3 through azlin-storage's SigV4 over the app's
 //!   transport, with the drive's endpoint failover, conditional requests, multipart uploads and
 //!   ranged downloads.
 //! - [`failover`]: the failover layers of a drive's requests (the iroh lane, the block
@@ -72,7 +72,7 @@
 //!   token server and the drive's node.
 //! - `encryption` (feature `encryption`): the drive encrypted on this device - its keys in the
 //!   keyring, the join code's key seal for a second device, the recovery code, the files
-//!   through azul-storage's `EncryptedDrive` with the index an `IndexProvider` opens.
+//!   through azlin-storage's `EncryptedDrive` with the index an `IndexProvider` opens.
 //! - [`answer`] and [`policy`]: what every answer of the token server and the nodes means, read
 //!   in one place, and the one policy that asks a request again - only what passes by itself,
 //!   always as the same request (the same token, the same idempotency key), never sooner than
@@ -82,10 +82,10 @@
 //! - [`user_errors`]: the errors users see - one table from the token server's and the
 //!   storage's codes to a class, a behaviour and an English and German text with the error ID.
 //!
-//! Every call blocks and goes through azul-storage's `Transport` (azul's HTTP client in the
+//! Every call blocks and goes through azlin-storage's `Transport` (azul's HTTP client in the
 //! apps, a fake in the tests): call it from an azul `Thread`, never from a UI callback.
 //! Nothing here prints, logs or `Debug`s a secret (a drive token, a secret key, a session
-//! token). No azul types: tested without a window (`cargo test -p azcloud-kit`).
+//! token). No azul types: tested without a window (`cargo test -p azlin-cloud-kit`).
 
 pub mod account;
 pub mod answer;

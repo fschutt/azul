@@ -1,6 +1,6 @@
 //! `azlin-groupkeys`: the key tree of nested groups.
 //!
-//! A group has one key per epoch. The key is a key pair of `azul-crypto` (a KEM key under a
+//! A group has one key per epoch. The key is a key pair of `azlin-crypto` (a KEM key under a
 //! numbered suite, the strongest by default). The secret half is sealed ("wrapped") to the direct
 //! members of the group and to the keys of its child groups:
 //!
@@ -26,7 +26,7 @@
 //! * [`reconcile`] compares shape and tree, makes the keys and wraps that are missing and
 //!   retires what ended. It is all or nothing and takes the random source as a parameter.
 //!
-//! Everything cryptographic goes through `azul-crypto`: key pairs by `kem_keygen`, wraps by
+//! Everything cryptographic goes through `azlin-crypto`: key pairs by `kem_keygen`, wraps by
 //! `seal_to` and `open`. The wraps are the crate's `AZX` envelopes, so the suite is in the header
 //! and a stronger suite is a new epoch. No primitive crate is named here. No I/O, no clock, no
 //! global state. Every input is capped ([`TreeLimits`]).

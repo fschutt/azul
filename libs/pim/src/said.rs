@@ -1,13 +1,13 @@
-//! Words for people as messages of azul-appkit's resources (`kit-rule-weekly`) and their
-//! arguments: azul-pim knows what to say, an app says it in the window's language
-//! (azul-appkit's `l10n::t_said`). No words of any language here.
+//! Words for people as messages of azlin-appkit's resources (`kit-rule-weekly`) and their
+//! arguments: azlin-pim knows what to say, an app says it in the window's language
+//! (azlin-appkit's `l10n::t_said`). No words of any language here.
 
 use chrono::NaiveDate;
 
 /// A message and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
-    /// The message's id in azul-appkit's resources.
+    /// The message's id in azlin-appkit's resources.
     pub id: &'static str,
     /// Its arguments, by name.
     pub args: Vec<(&'static str, SaidArg)>,

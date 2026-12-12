@@ -1,21 +1,21 @@
 [package]
-name = "azul-storage-azul"
+name = "azlin-storage-azul"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    The azul side of azul-storage, for the apps: the system keyring through azul (`AzulKeyring`,
+    The azul side of azlin-storage, for the apps: the system keyring through azul (`AzulKeyring`,
     `azlin_keyring`), the HTTP client (`AzulTransport`), the iroh transport (`IrohTransport`) and
     the granted folders of a phone (`AzulDocuments`). They link libazul, so they live here and not
-    in azul-storage: libazul contains the storage engine (the Sync SDK), and a crate that libazul
+    in azlin-storage: libazul contains the storage engine (the Sync SDK), and a crate that libazul
     depends on must not depend on libazul.
 """
 publish = false
 
 [dependencies]
-azul-storage = { path = "../azul-storage" }
-# Links libazul dynamically: the apps' `azul` dependency, the same line azul-storage had.
+azlin-storage = { path = "../storage" }
+# Links libazul dynamically: the apps' `azul` dependency, the same line azlin-storage had.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"], optional = true }
 
 [features]
@@ -31,7 +31,7 @@ azul = ["dep:azul"]
 # reached `azlin_keyring()` wrote the owner's real keychain. Named in the `[dev-dependencies]` of a crate whose
 # tests reach the keyring (azul-drive, azul-mail, azul-bridge) and NOWHERE else - never in a `[dependencies]` table
 # or the feature list of a build that ships (a shipped AzDrive would lose every drive key at exit):
-# `examples/azul-srcgate/tests/memory_keyring_gate.rs` reads every manifest for it. The manifests are the first
+# `libs/srcgate/tests/memory_keyring_gate.rs` reads every manifest for it. The manifests are the first
 # line of defence: `cargo build --release --all-targets` builds this crate once for every target and turns a
 # dev-dependency's feature on for the binaries that ship, so the artifact is the second - a build with the feature
 # holds the marker `AZLIN-BUILD-MARKER:memory-keyring:` (azul_keyring::MEMORY_KEYRING_MARKER) and

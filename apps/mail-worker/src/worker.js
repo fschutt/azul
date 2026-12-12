@@ -10,10 +10,10 @@
 //     - 64 hex digits: an X25519 key, the message is sealed as AZD1 (src/azd1.js, Web Crypto);
 //     - a JSON key record (what azdrive writes into drop.json): the hybrid X25519 and ML-KEM-1024
 //       key, the message is sealed as azlin-drop's suite 5 (src/azd5.js, a WebAssembly module
-//       built from examples/azlin-drop-wasm). A Worker deployed without that module fails closed.
+//       built from libs/drop-wasm). A Worker deployed without that module fails closed.
 // - A plain bucket (NOT an Azlin drive), only when the configuration says so in so many words
 //   (AZLIN_PLAIN_DRIVE = "yes"): the message's exact bytes go to `mail/Inbox/<stamp>-<hash>.eml`
-//   (or `mail/Spam/`), the names AzMail reads (examples/azul-mail/AZLIN_MAIL.md).
+//   (or `mail/Spam/`), the names AzMail reads (apps/mail/AZLIN_MAIL.md).
 // - Neither: the Worker FAILS CLOSED. A drive whose key was not set yet (the routing rules come
 //   before it in a hurried install), or whose secret was removed, gets no plain message: the
 //   node's operator would read it, and the drive's owner would not see it in the index.

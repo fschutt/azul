@@ -1,5 +1,5 @@
 //! A page of paper with a secret on it, as AzDrive prints it: a title, a line under it, the
-//! text, the secret as text (monospace, in a box) and as a QR code (azul-appkit's `qr`) - laid
+//! text, the secret as text (monospace, in a box) and as a QR code (azlin-appkit's `qr`) - laid
 //! out for A4 and made into a PDF by azul's PDF writer, black on white whatever mode the window
 //! is in. An encrypted drive's emergency kit and a trusted contact's share are pages
 //! (`recovery`, feature `encryption`), and so are cash by post's two (`cash`): the buyer's copy

@@ -13,7 +13,7 @@
 // Defaults: --app target/release/AzBuilder, --lib target/azul-lib (the dylib
 // the app links). Build them with
 //     cargo build --release -p azul-dll --features build-dll   (then stage the dylib)
-//     AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p AzBuilder
+//     AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-builder
 // Needs node >= 21 and a Chrome / Chromium / Edge binary. Exit code 0 = all passed.
 
 import path from 'node:path';

@@ -37,7 +37,7 @@ import azlin_e2e as e2e
 from azlin_e2e import Failure
 
 TAG = "azclock"
-# The app's DOM names carry its prefix (examples/azul-clock/src/ids.rs).
+# The app's DOM names carry its prefix (apps/clock/src/ids.rs).
 P = "__azclock_"
 RING = "--ring" in sys.argv
 if RING:

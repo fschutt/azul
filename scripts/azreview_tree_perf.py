@@ -147,7 +147,7 @@ def main():
     parser.add_argument("--debug-port", type=int, default=8793)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--out")
-    parser.add_argument("--open", nargs="*", default=["layout", "dll", "core", "css", "doc", "examples"])
+    parser.add_argument("--open", nargs="*", default=["layout", "dll", "core", "css", "doc", "apps", "libs", "examples"])
     parser.add_argument("--steps", type=int, default=400)
     parser.add_argument("--per-step", type=int, default=6, help="wheel notches per step")
     parser.add_argument("--window", nargs="?", const="cpu", choices=("cpu", "gpu", "default"),

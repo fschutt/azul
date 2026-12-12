@@ -54,7 +54,7 @@ PLAIN = b"plain text from ShareLab\n"
 BIG_BYTES = 3 * 1024 * 1024
 APP_ACTIVITY = "com.azul.app.AzulActivity"
 
-# What the rows of AzSelfTest write: the script computes the same bytes (examples/azul-selftest/src/probes/files.rs).
+# What the rows of AzSelfTest write: the script computes the same bytes (apps/selftest/src/probes/files.rs).
 def share_one_bytes():
     return b"AzSelfTest share probe\n" + bytes(range(256)) * 4
 

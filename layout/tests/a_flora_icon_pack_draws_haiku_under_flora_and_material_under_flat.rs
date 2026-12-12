@@ -1,5 +1,5 @@
 //! The flora theme's icon pack (`IconProviderHandle::set_pack_condition`),
-//! as azul-icons-haiku registers it: Haiku's icons under the Material names,
+//! as azlin-icons-haiku registers it: Haiku's icons under the Material names,
 //! in a pack ranked first and conditioned on `theme=flora`. Resolving `inbox`
 //! with the default resolver then draws Haiku's HVIF mail folder in a flora
 //! window and Material's glyph in a flat one - and a theme switch between
@@ -20,10 +20,10 @@ use azul_layout::icon::{create_default_icon_provider, register_font_icon, regist
 /// Material's `inbox` codepoint (material-icons 0.3).
 const INBOX_GLYPH: &str = "\u{e156}";
 
-/// Haiku's mail folder, the icon azul-icons-haiku draws `inbox` as.
+/// Haiku's mail folder, the icon azlin-icons-haiku draws `inbox` as.
 fn haiku_mail_folder() -> Vec<u8> {
     let path = format!(
-        "{}/../examples/azul-icons-haiku/icons/Folder_mail.hvif",
+        "{}/../libs/icons-haiku/icons/Folder_mail.hvif",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))

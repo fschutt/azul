@@ -10,7 +10,7 @@
 //! the fallback, for a name without a Haiku icon and for every name under
 //! flat. The condition is evaluated at every lookup against the window's
 //! context, so a theme switch at runtime switches the icons with the next
-//! frame. azul-appkit registers the pack only when it is built with its
+//! frame. azlin-appkit registers the pack only when it is built with its
 //! `haiku-icons` feature. That feature is off by default: every theme then
 //! draws Material icons.
 //!

@@ -27,7 +27,7 @@ fn framed(parts: &[&[u8]]) -> Vec<u8> {
 fn hash32_is_domain_separated_and_displays_lowercase_hex() {
     let parts: [&[u8]; 2] = [b"hello", b"world"];
 
-    // The layout, re-derived with the one-shot `blake3_derive_key` of azul-crypto: the domain is
+    // The layout, re-derived with the one-shot `blake3_derive_key` of azlin-crypto: the domain is
     // the context, the input is the length-framed parts.
     let expected = *blake3_derive_key("azlin-test-v1", &framed(&parts));
     assert_eq!(

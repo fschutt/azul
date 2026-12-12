@@ -13,7 +13,7 @@
 #   BIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
 #   export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$BIN/aarch64-linux-android30-clang
 #   export CC_aarch64_linux_android=$BIN/aarch64-linux-android30-clang AR_aarch64_linux_android=$BIN/llvm-ar
-#   cargo build --locked --release --target aarch64-linux-android -p azul-crypto --example bench
+#   cargo build --locked --release --target aarch64-linux-android -p azlin-crypto --example bench
 #   cp target/aarch64-linux-android/release/examples/bench bench-android-aarch64
 #
 # then `scripts/remote.sh download <id> <dir>`. The script copies the binary to /data/local/tmp of

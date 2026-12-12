@@ -2177,7 +2177,7 @@ fn the_totals_count_stored_bytes_once_and_the_files_original_size() {
 
 // ==== Compression on by default: what the drive stores and what the quota counts ====
 
-const BASELINE_JPEG: &[u8] = include_bytes!("../../../azlin-compress/tests/fixtures/baseline.jpg");
+const BASELINE_JPEG: &[u8] = include_bytes!("../../../compress/tests/fixtures/baseline.jpg");
 
 /// A new drive compresses without being told: a JPEG goes through Lepton, a PDF's text is
 /// compressed (the skip list stored both as they were), and the totals count the stored bytes,

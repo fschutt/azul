@@ -495,7 +495,7 @@ extern "C" fn on_about_closed(mut data: RefAny, _info: CallbackInfo, _state: Mod
 
 /// File > Options' own categories ("Mail" and "On-device AI", before the kit's Appearance, Data,
 /// Shortcuts, About): the View tab's switches as check boxes, as Outlook's Options dialog has its
-/// Mail page, and the models that sort the mail (azul-appkit's `ai_page`). The page is in a window
+/// Mail page, and the models that sort the mail (azlin-appkit's `ai_page`). The page is in a window
 /// of its own (`ui_options.rs`).
 pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::AppSection> {
     let check = |label: &str, on: bool, action: Action, id: AzString| {
@@ -2106,7 +2106,7 @@ extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToD
 /// The write-back tag of the To-Do bar's task files.
 const TAG_TASKS: u64 = 1;
 
-/// Writes `tasks` to their files in the shared task store, on a Thread (azul-appkit's file
+/// Writes `tasks` to their files in the shared task store, on a Thread (azlin-appkit's file
 /// jobs on the data root's drive).
 fn save_tasks(s: &MailApp, info: &mut CallbackInfo, app: RefAny, tasks: &[azul_pim::task::Task]) {
     let jobs: Vec<azul_appkit::FileJob> = tasks.iter().map(crate::todo::put_job).collect();

@@ -122,7 +122,7 @@ pub fn weekday_name(weekday: Weekday) -> &'static str {
     }
 }
 
-/// "Monday"'s message in azul-appkit's resources (`kit-weekday-monday`): an app says it in the
+/// "Monday"'s message in azlin-appkit's resources (`kit-weekday-monday`): an app says it in the
 /// window's language.
 #[must_use]
 pub fn weekday_message_id(weekday: Weekday) -> &'static str {
@@ -137,7 +137,7 @@ pub fn weekday_message_id(weekday: Weekday) -> &'static str {
     }
 }
 
-/// "Mon"'s message in azul-appkit's resources (`kit-weekday-short-mon`).
+/// "Mon"'s message in azlin-appkit's resources (`kit-weekday-short-mon`).
 #[must_use]
 pub fn weekday_short_message_id(weekday: Weekday) -> &'static str {
     match weekday {
@@ -207,7 +207,7 @@ pub fn weekday_from_code(code: &str) -> Option<Weekday> {
         .find(|d| weekday_code(*d).eq_ignore_ascii_case(code))
 }
 
-/// The month's message in azul-appkit's resources (`kit-month-january` for 1); January's for
+/// The month's message in azlin-appkit's resources (`kit-month-january` for 1); January's for
 /// anything else, as [`month_name`].
 #[must_use]
 pub fn month_message_id(month: u32) -> &'static str {
@@ -230,7 +230,7 @@ pub fn month_message_id(month: u32) -> &'static str {
         .unwrap_or(IDS[0])
 }
 
-/// The month's short name's message in azul-appkit's resources (`kit-month-short-sep` for 9:
+/// The month's short name's message in azlin-appkit's resources (`kit-month-short-sep` for 9:
 /// "Sep", "Sept."); January's for anything else.
 #[must_use]
 pub fn month_short_message_id(month: u32) -> &'static str {
@@ -344,7 +344,7 @@ impl DateGroup {
         })
     }
 
-    /// The group header's message in azul-appkit's resources (`kit-date-today`, a weekday's
+    /// The group header's message in azlin-appkit's resources (`kit-date-today`, a weekday's
     /// `kit-weekday-monday`): an app says it in the window's language.
     #[must_use]
     pub fn message_id(self) -> String {
@@ -442,12 +442,12 @@ mod tests {
         })
     }
 
-    /// The date words are azul-appkit's messages (the apps say them in the window's language):
+    /// The date words are azlin-appkit's messages (the apps say them in the window's language):
     /// each message the English the words here have, and a German one.
     #[test]
     fn the_date_words_are_the_kits_messages_in_english_and_german() {
-        let en = include_str!("../../azul-appkit/resources/en.ftl");
-        let de = include_str!("../../azul-appkit/resources/de.ftl");
+        let en = include_str!("../../appkit/resources/en.ftl");
+        let de = include_str!("../../appkit/resources/de.ftl");
         let groups = [
             DateGroup::Today,
             DateGroup::Yesterday,

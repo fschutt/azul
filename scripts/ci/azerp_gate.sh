@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# azerp_gate.sh: the gate of AzERP (examples/azul-erp) on one Ubuntu runner (or the box), every step with its REAL exit code.
+# azerp_gate.sh: the gate of AzERP (apps/erp) on one Ubuntu runner (or the box), every step with its REAL exit code.
 #
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'AZERP_GATE=apps,apps_clippy bash scripts/ci/azerp_gate.sh' --codegen \
 #     --artifacts '*.txt
@@ -7,7 +7,7 @@
 # api.diff'
 #
 # Steps (AZERP_GATE names them, comma separated; none named = all of them):
-#   srcgate      the repository's source rules alone (cargo test -p azul-srcgate): no libazul
+#   srcgate      the repository's source rules alone (cargo test -p azlin-srcgate): no libazul
 #   demo_apps    scripts/demo_apps.py check and scripts/test_demo_apps.py (python only)
 #   engine_tests the DataTable's tests of this branch (the long press, the text size) in azul-layout, with the CI's feature list
 #   engine_clippy the CI's clippy line over azul-core / azul-css / azul-layout (--all-targets, -D warnings), default features and the test set
@@ -58,7 +58,7 @@ run() {
 }
 
 srcgate() {
-  cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
+  cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
   return "${PIPESTATUS[0]}"
 }
 run srcgate srcgate
@@ -177,7 +177,7 @@ apps() {
   for p in $tested; do packages+=(-p "$p"); done
   cargo check "${packages[@]}" --lib --tests || code=1
   for p in $tested; do
-    cargo test -p "$p" --lib --no-fail-fast 2>&1 | tee "$p-tests.txt"
+    cargo test -p "$(python3 scripts/demo_apps.py cargo-package "$p")" --lib --no-fail-fast 2>&1 | tee "$p-tests.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
     ./scripts/zero_test_guard.sh --strict "$p-tests.txt" || code=1
   done

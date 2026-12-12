@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes AzCode's scenario files, examples/azul-code/e2e/*.json, from one description of the steps.
+"""Writes AzCode's scenario files, apps/code/e2e/*.json, from one description of the steps.
 
     python3 scripts/wp_e2_code_scenarios.py [--check]
 
@@ -23,7 +23,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "examples", "azul-code", "e2e")
+OUT = os.path.join(HERE, "..", "apps", "code", "e2e")
 
 PHONES = ["android", "ios"]
 # the desktops by the key their shortcuts take

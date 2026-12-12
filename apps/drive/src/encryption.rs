@@ -1,6 +1,6 @@
 //! Encrypted drives in AzDrive (feature `encryption`, off by default).
 //!
-//! An Azlin drive opens through azul-storage's `AutoEncrypted`: its first call, on a worker
+//! An Azlin drive opens through azlin-storage's `AutoEncrypted`: its first call, on a worker
 //! thread, finds whether the drive is encrypted (this computer keeps its key, or the bucket
 //! holds key files) and then goes through the encryption, the index from
 //! [`restoring_provider`] - the bucket's encrypted metadata repository, browsed without listing
@@ -16,11 +16,11 @@
 //! - "Unlock with the recovery code...": a computer without the drive's key types the code;
 //!   the key is kept in its keyring and the computer gets a wrap of its own.
 //! - "I was hacked: new keys...": a question, then the drive's lockdown (every other computer,
-//!   key and link loses access at once) and a new drive key (azul-storage's `rotation`), then
+//!   key and link loses access at once) and a new drive key (azlin-storage's `rotation`), then
 //!   the recovery sheet of the NEW code, then "Re-encrypt every file?" - recommended after a
 //!   compromise: every file into a new object with a new key, in the background, resumably.
 //!
-//! In the background: the RECOMPRESSION PASS (azul-storage's `recompress`). A timer looks once
+//! In the background: the RECOMPRESSION PASS (azlin-storage's `recompress`). A timer looks once
 //! a minute; when the computer has been idle for five minutes on mains power and on a network
 //! that costs nothing (azul's `PowerState` and `NetworkState`: not metered, not Low Data
 //! Mode), and it is healthy (its client health 85 or more: not in Low Power Mode, not hot -
@@ -31,7 +31,7 @@
 //!
 //! The same timer keeps the drive index small. In such a minute (idle, on mains, on a free
 //! network), before the pass, an encrypted drive whose index was not maintained from this
-//! computer in the last six hours gets one maintenance round (azul-storage's
+//! computer in the last six hours gets one maintenance round (azlin-storage's
 //! `MetaIndexProvider::maintain_drive`). The round runs under the bucket's lease, so only one
 //! computer runs it at a time. It folds the index's packs (into packs of at most 48 MiB, which a
 //! drive the owner has not paid still takes), writes a checkpoint and deletes what was retired a
@@ -95,7 +95,7 @@ use crate::{
 };
 
 /// AzDrive's profile of the provider of encrypted drives' indexes: the drive's encrypted metadata
-/// repository (azul-storage's `meta` module), this computer's copy of it kept in the user's cache
+/// repository (azlin-storage's `meta` module), this computer's copy of it kept in the user's cache
 /// folder between runs (`<cache>/AzDrive/drive-index`), so a drive opens with one conditional read
 /// and browses without listing the bucket. The copies are lazy (C6): opening reads the pack
 /// indexes only, and a folder's objects arrive in ranged chunk reads when it is browsed, so a
@@ -260,7 +260,7 @@ pub(crate) fn wrap_with(
     )
 }
 
-/// What the drives file says of a drive's encryption, as azul-storage's `AutoEncrypted` takes it.
+/// What the drives file says of a drive's encryption, as azlin-storage's `AutoEncrypted` takes it.
 #[cfg(test)]
 fn recorded(record: &EncryptionRecord) -> Recorded {
     // A key id that cannot be read is a damaged record, not "no id" (X-DELTA-AZDRIVE-KEYS-21).
@@ -1792,7 +1792,7 @@ fn resume_wanted(state: Option<EncState>, made_this_run: bool, started: bool) ->
         })
 }
 
-/// A new Azlin drive takes no file until it is encrypted (azul-storage refuses the writes): when
+/// A new Azlin drive takes no file until it is encrypted (azlin-storage refuses the writes): when
 /// a scan ends on one that THIS run made and could not set up at once, or on a setup of this
 /// computer that stopped halfway ([`resume_wanted`]), its setup runs now. Not while this run's
 /// setup of it is under way or done; a failure leaves "Encrypt this drive" in its menu.
@@ -5109,7 +5109,7 @@ mod tests {
     #[test]
     fn a_drives_recovery_key_at_the_token_server_comes_from_its_recovery_code() {
         // The key a lockdown without a drive token is signed with: derived from the code on
-        // the sheet (azcloud-kit's RecoveryKey), the same wherever the code is typed.
+        // the sheet (azlin-cloud-kit's RecoveryKey), the same wherever the code is typed.
         let code = RecoveryCode::from_bytes([0x5A; 16]);
         assert_eq!(
             recovery_key_of(&code, "d_1").public_base64(),

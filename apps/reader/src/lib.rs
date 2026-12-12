@@ -15,8 +15,8 @@
 //! white / sepia / night) is the reader's own. The library is the shelves and a covers grid.
 //!
 //! Every book is a folder in the data tree (`reader/books/<uuid>/` - [`library`]) written
-//! through azul-storage's `Drive` from an azul `Thread` ([`jobs`]); the reading settings are
-//! azul-appkit's settings file. No network request is ever made.
+//! through azlin-storage's `Drive` from an azul `Thread` ([`jobs`]); the reading settings are
+//! azlin-appkit's settings file. No network request is ever made.
 //!
 //! On stdout, for scripts (`scripts/azreader_e2e.py`): `AZREADER_READY` and the lines of
 //! [`commands`].

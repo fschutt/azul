@@ -3,7 +3,7 @@
 
 AzMeet's meetings service is a small Worker (`meet`, outside this repository). A proof run on a
 runner has no copy of it, so this is the same HTTP API written from the API of the Worker as
-`examples/azul-meet/CRYPTO.md` and the client (`examples/azul-meet/src/service.rs`,
+`apps/meet/CRYPTO.md` and the client (`apps/meet/src/service.rs`,
 `chatroom.rs`) state it: rooms and their short codes, the peers of a call with their signed iroh
 tickets and their expiry, the members of an encrypted room with their signed records, knocks and
 admissions, the sealed room keys, the sealed messages, and the one-read `sync`. Like the Worker it
@@ -14,7 +14,7 @@ Ed25519 where it is installed (`pip install cryptography`), and without it nothi
 page, no sweep and no database, and a proof against it says only what the client does against the
 API as written down.
 
-Version 2 of the records (`examples/azul-meet/CRYPTO.md`, section 12): a member record carries `kem` and
+Version 2 of the records (`apps/meet/CRYPTO.md`, section 12): a member record carries `kem` and
 `sig_pk` (suite 3 bundles) in place of `dh`, and every signature a device makes is `<Ed25519 hex>.<signature
 set base64>`. Like the Worker, the stand-in checks the Ed25519 part only, as access control, and says so.
 Records of version 1 are taken too unless the stand-in is started with `--require-kem` (the Worker's
@@ -50,7 +50,7 @@ HEX128_RE = re.compile(r"^[0-9a-f]{128}$")
 CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
 REQUEST_SKEW_MS = 300_000
 MAX_PEERS = 50
-# The Worker's defaults (cf-workers/meet/src/handler.js, DEFAULTS), the numbers of examples/azul-room-core/src/limits.rs.
+# The Worker's defaults (cf-workers/meet/src/handler.js, DEFAULTS), the numbers of libs/room-core/src/limits.rs.
 MAX_MEMBERS = 100
 MAX_BODY_BYTES = 32 * 1024
 MAX_KEY_BODY_BYTES = 1024 * 1024

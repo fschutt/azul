@@ -1,6 +1,6 @@
 //! The files an earlier build wrote, kept as they were written, and what this build does with
 //! them. They are made by the code that was on master before the container moved to the roles of
-//! `azul-crypto` (`golden/`): the container of version 1 (magic `AZVAULT\0`, no AZX header, the
+//! `azlin-crypto` (`golden/`): the container of version 1 (magic `AZVAULT\0`, no AZX header, the
 //! Argon2id output as the key of a slot), a whole vault file of that layout, and the earlier JSON
 //! vault file (`.azkv`). A vault of today must open them, and the first unlock must make them new.
 

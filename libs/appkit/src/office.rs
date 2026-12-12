@@ -1,6 +1,6 @@
 //! What an app says when an Office file comes in: why a file is refused, and what it has that the app does not keep.
 //!
-//! `azul-office-core` finds the facts (a [`Refusal`], a [`Report`]) without any words. The sentences are here, in the kit's two
+//! `azlin-office-core` finds the facts (a [`Refusal`], a [`Report`]) without any words. The sentences are here, in the kit's two
 //! languages (`kit-office-*`), so the three document apps say the same thing the same way.
 
 use azoffice::{

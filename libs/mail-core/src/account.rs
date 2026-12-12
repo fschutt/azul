@@ -474,7 +474,7 @@ pub fn test_secret(backend: Option<&str>, value: Option<&str>) -> Option<Secret>
 
 /// The AzMail folder: `setting` (`AZMAIL_DATA`, for scripts and tests), else AzMail's folder
 /// in the Azlin data root (`<data root>/mail`, the user's bucket later; the root is
-/// azul-appkit's: `--data-dir`, `AZLIN_DATA`, else `Azlin` in the user's data folder).
+/// azlin-appkit's: `--data-dir`, `AZLIN_DATA`, else `Azlin` in the user's data folder).
 pub fn data_root(setting: Option<&str>, azlin_root: &Path) -> PathBuf {
     match setting.map(str::trim).filter(|s| !s.is_empty()) {
         Some(dir) => PathBuf::from(dir),

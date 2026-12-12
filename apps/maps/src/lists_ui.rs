@@ -4,7 +4,7 @@
 //! link), the review of the places an import could not place by itself, and the exports.
 //!
 //! The lists are files of the data tree (`maps/lists/<id>.geojson`, `saved.rs`), read and
-//! written by azul-appkit's file jobs on a thread; an import is read and its unplaced places
+//! written by azlin-appkit's file jobs on a thread; an import is read and its unplaced places
 //! looked up (with the cached search) on an import worker. Nothing touches a file on the UI
 //! thread.
 

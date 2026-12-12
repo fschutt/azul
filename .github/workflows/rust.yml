@@ -1043,7 +1043,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzPaint --lib --no-fail-fast 2>&1 | tee azul-paint-tests.txt
+          cargo test -p azlin-paint --lib --no-fail-fast 2>&1 | tee azul-paint-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-paint-tests.txt
 
       - name: Run AzMaps tests
@@ -1051,7 +1051,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzMaps --lib --no-fail-fast 2>&1 | tee azul-maps-tests.txt
+          cargo test -p azlin-maps --lib --no-fail-fast 2>&1 | tee azul-maps-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-maps-tests.txt
 
       - name: Run AzWriter tests
@@ -1059,7 +1059,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzWriter --lib --no-fail-fast 2>&1 | tee azul-writer-tests.txt
+          cargo test -p azlin-writer --lib --no-fail-fast 2>&1 | tee azul-writer-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-writer-tests.txt
 
       - name: Run AzReview tests
@@ -1067,7 +1067,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzReview --lib --no-fail-fast 2>&1 | tee azul-review-tests.txt
+          cargo test -p azlin-review --lib --no-fail-fast 2>&1 | tee azul-review-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-review-tests.txt
 
       - name: Run AzMeet tests
@@ -1075,13 +1075,13 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzMeet --lib --no-fail-fast 2>&1 | tee azul-meet-tests.txt
+          cargo test -p azlin-meet --lib --no-fail-fast 2>&1 | tee azul-meet-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-meet-tests.txt
 
-      - name: Run azul-review-link tests
+      - name: Run azlin-review-link tests
         run: |
           set -o pipefail
-          cargo test -p azul-review-link --lib --no-fail-fast 2>&1 | tee azul-review-link-tests.txt
+          cargo test -p azlin-review-link --lib --no-fail-fast 2>&1 | tee azul-review-link-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-review-link-tests.txt
 
       - name: Run AzCompanion tests
@@ -1089,7 +1089,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzCompanion --lib --no-fail-fast 2>&1 | tee azul-companion-tests.txt
+          cargo test -p azlin-companion --lib --no-fail-fast 2>&1 | tee azul-companion-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-companion-tests.txt
 
       # The QA self-test app's own tests (the report's numbered parts, the rendered rows): its main.rs has none, so `--lib`.
@@ -1098,33 +1098,33 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzSelfTest --lib --no-fail-fast 2>&1 | tee azul-selftest-tests.txt
+          cargo test -p azlin-selftest --lib --no-fail-fast 2>&1 | tee azul-selftest-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-selftest-tests.txt
 
-      # The transport tests of the phone companion over the REAL iroh engine: a host and a phone client of azul-review-link
+      # The transport tests of the phone companion over the REAL iroh engine: a host and a phone client of azlin-review-link
       # talking through the libazul built above (its shipped feature set carries iroh). With AZ_REQUIRE_IROH_ENGINE=1 a libazul
       # without the engine fails them instead of skipping them.
-      - name: Run azul-review-link transport tests (real iroh engine)
+      - name: Run azlin-review-link transport tests (real iroh engine)
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
           AZ_REQUIRE_IROH_ENGINE: "1"
         run: |
           set -o pipefail
-          cargo test -p azul-review-link --lib --features link-dynamic --no-fail-fast 2>&1 | tee azul-review-link-transport-tests.txt
+          cargo test -p azlin-review-link --lib --features link-dynamic --no-fail-fast 2>&1 | tee azul-review-link-transport-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-review-link-transport-tests.txt
 
-      - name: Run azul-calendar-core tests
+      - name: Run azlin-calendar-core tests
         run: |
           set -o pipefail
-          cargo test -p azul-calendar-core --no-fail-fast 2>&1 | tee azul-calendar-core-tests.txt
+          cargo test -p azlin-calendar-core --no-fail-fast 2>&1 | tee azul-calendar-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-calendar-core-tests.txt
 
       # The Word, Excel and PowerPoint files of AzWriter, AzSheets and AzShow: package limits, the report of what is not kept, the Word and
       # PowerPoint writers and readers, the old binary formats, the password readers and the Excel readers (all features, on here). No libazul.
-      - name: Run azul-office-core tests
+      - name: Run azlin-office-core tests
         run: |
           set -o pipefail
-          cargo test -p azul-office-core --features docx,pptx,legacy,crypto,calamine,odf --no-fail-fast 2>&1 | tee azul-office-core-tests.txt
+          cargo test -p azlin-office-core --features docx,pptx,legacy,crypto,calamine,odf --no-fail-fast 2>&1 | tee azul-office-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-office-core-tests.txt
 
       - name: Run AzCalendar tests
@@ -1132,28 +1132,28 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzCalendar --lib --no-fail-fast 2>&1 | tee azul-calendar-tests.txt
+          cargo test -p azlin-calendar --lib --no-fail-fast 2>&1 | tee azul-calendar-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-calendar-tests.txt
 
-      - name: Run azul-storage tests (and the local S3 test server's)
+      - name: Run azlin-storage tests (and the local S3 test server's)
         run: |
           set -o pipefail
           # With the encryption (AZL1, the keys, the drive index's wiring, drops, shares,
           # rotation): what every app ships. The plain build must still compile.
-          cargo test -p azul-storage --features encryption --no-fail-fast 2>&1 | tee azul-storage-tests.txt
+          cargo test -p azlin-storage --features encryption --no-fail-fast 2>&1 | tee azul-storage-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-storage-tests.txt
-          cargo check -p azul-storage --tests
-          python3 examples/azul-drive/scripts/test_s3_server.py
+          cargo check -p azlin-storage --tests
+          python3 apps/drive/scripts/test_s3_server.py
 
       - name: Run AzDrive tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzDrive --lib --no-fail-fast 2>&1 | tee azul-drive-tests.txt
+          cargo test -p azlin-drive --lib --no-fail-fast 2>&1 | tee azul-drive-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-drive-tests.txt
           # The encryption is a default feature; the build without it must still compile.
-          cargo check -p AzDrive --lib --tests --no-default-features
+          cargo check -p azlin-drive --lib --tests --no-default-features
 
       - name: Check azul-dll (release feature set)
         run: cargo check -p azul-dll --no-default-features --features "link-static,logging,ico,tga,hdr,webp,pnm,gif,png,tiff,bmp,a11y"
@@ -1187,43 +1187,43 @@ jobs:
         with:
           os: ${{ runner.os }}
 
-      - name: Run azul-appkit tests
+      - name: Run azlin-appkit tests
         run: |
           set -o pipefail
-          cargo test -p azul-appkit --no-fail-fast 2>&1 | tee azul-appkit-tests.txt
+          cargo test -p azlin-appkit --no-fail-fast 2>&1 | tee azul-appkit-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-tests.txt
           # The other branch of the anchors: a build with `test-hooks` takes its update anchor and
           # its endpoints from files and switches. Alone, never unified with the run above (the
           # shipped branch's tests are cfg'd out of this one).
-          cargo test -p azul-appkit --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-test-hooks-tests.txt
+          cargo test -p azlin-appkit --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-test-hooks-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-test-hooks-tests.txt
           # The optional icon pack: with `haiku-icons` the About rows credit Haiku's icons.
           # Off in every build for users, so its branch is run here and nowhere else.
-          cargo test -p azul-appkit --features haiku-icons --no-fail-fast 2>&1 | tee azul-appkit-haiku-icons-tests.txt
+          cargo test -p azlin-appkit --features haiku-icons --no-fail-fast 2>&1 | tee azul-appkit-haiku-icons-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-haiku-icons-tests.txt
 
-      - name: Run azul-pim tests
+      - name: Run azlin-pim tests
         run: |
           set -o pipefail
-          cargo test -p azul-pim --no-fail-fast 2>&1 | tee azul-pim-tests.txt
+          cargo test -p azlin-pim --no-fail-fast 2>&1 | tee azul-pim-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pim-tests.txt
 
       # AzERP's three crates without azul types: the registry, the database trait and its
       # in-memory shell, the scene envelope, the ledger shells and the change-log formats. No libazul.
-      - name: Run azul-erp-core, azul-erp-glue and azul-erp-sync tests
+      - name: Run azlin-erp-core, azlin-erp-glue and azlin-erp-sync tests
         run: |
           set -o pipefail
-          cargo test -p azul-erp-core --no-fail-fast 2>&1 | tee azul-erp-core-tests.txt
+          cargo test -p azlin-erp-core --no-fail-fast 2>&1 | tee azul-erp-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-erp-core-tests.txt
-          cargo test -p azul-erp-glue --no-fail-fast 2>&1 | tee azul-erp-glue-tests.txt
+          cargo test -p azlin-erp-glue --no-fail-fast 2>&1 | tee azul-erp-glue-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-erp-glue-tests.txt
-          cargo test -p azul-erp-sync --no-fail-fast 2>&1 | tee azul-erp-sync-tests.txt
+          cargo test -p azlin-erp-sync --no-fail-fast 2>&1 | tee azul-erp-sync-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-erp-sync-tests.txt
 
-      - name: Run azul-icons-haiku tests
+      - name: Run azlin-icons-haiku tests
         run: |
           set -o pipefail
-          cargo test -p azul-icons-haiku --no-fail-fast 2>&1 | tee azul-icons-haiku-tests.txt
+          cargo test -p azlin-icons-haiku --no-fail-fast 2>&1 | tee azul-icons-haiku-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-icons-haiku-tests.txt
 
       - name: Run azlin-contract tests
@@ -1234,43 +1234,43 @@ jobs:
           cargo test -p azlin-contract --test '*' --no-fail-fast 2>&1 | tee azlin-contract-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-contract-tests.txt
 
-      - name: Run azcloud-kit tests
+      - name: Run azlin-cloud-kit tests
         run: |
           set -o pipefail
           # state-db: the sync's SQLite base and the azsync CLI the sync chaos harness drives.
-          cargo test -p azcloud-kit --features encryption,state-db --no-fail-fast 2>&1 | tee azcloud-kit-tests.txt
+          cargo test -p azlin-cloud-kit --features encryption,state-db --no-fail-fast 2>&1 | tee azcloud-kit-tests.txt
           ./scripts/zero_test_guard.sh --strict azcloud-kit-tests.txt
-          cargo check -p azcloud-kit --tests
+          cargo check -p azlin-cloud-kit --tests
 
       # The source gates: each reads the shipped code of the storage, sync and AzDrive crates and
       # fails when a rule is broken where it must not be (the durable write path, the name policy,
       # scratch, the platform probes, the encryption state, ...) or a counted allowance moved.
       # They are tests like the rest: a gate nobody runs asserts nothing (X-DELTA-AZDRIVE-FILES-12).
-      - name: Run azul-srcgate tests (the source gates)
+      - name: Run azlin-srcgate tests (the source gates)
         run: |
           set -o pipefail
-          cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
+          cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-srcgate-tests.txt
 
       # The code index inside AzCode: the scanners of Rust and Go, the persistent index, the
       # queries and the parsers of compiler diagnostics. Std only, no libazul. Its tests also read
       # the real files of css/ and core/ and expect no unclosed group in any of them.
-      - name: Run azul-codeindex tests
+      - name: Run azlin-codeindex tests
         run: |
           set -o pipefail
-          cargo test -p azul-codeindex --no-fail-fast 2>&1 | tee azul-codeindex-tests.txt
+          cargo test -p azlin-codeindex --no-fail-fast 2>&1 | tee azul-codeindex-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-codeindex-tests.txt
 
       # The forge layer of AzDrive and AzCode: the ApiTransport seam (the HTTP door and the gh / glab
       # CLI door, which runs small real children on this runner), rate state, ETag, paging caps and
       # the algorithm ids. No libazul, no network: stand-ins answer.
-      - name: Run azul-forge tests
+      - name: Run azlin-forge tests
         run: |
           set -o pipefail
-          cargo test -p azul-forge --no-fail-fast 2>&1 | tee azul-forge-tests.txt
+          cargo test -p azlin-forge --no-fail-fast 2>&1 | tee azul-forge-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-forge-tests.txt
 
-      # The client-side compression azul-storage seals: deflate rebuilt bit for bit, Lepton,
+      # The client-side compression azlin-storage seals: deflate rebuilt bit for bit, Lepton,
       # the codecs, and the format 1 golden vectors that must decode forever.
       - name: Run azlin-preflate and azlin-compress tests
         run: |
@@ -1279,18 +1279,18 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azlin-compress-tests.txt
 
       # The mail server's side of the team drive: the sealed drop (azlin-drop) and the program next to
-      # Stalwart (azlin-deliver) and the program that uploads the sealed files (azdrive-cli). Plain
+      # Stalwart (azlin-deliver) and the program that uploads the sealed files (azlin-drive-cli). Plain
       # Rust, no libazul, no network: a JMAP stand-in and a bucket stand-in answer on loopback ports.
-      - name: Run azlin-drop, azlin-drop-wasm, azlin-room-wasm, azlin-deliver and azdrive-cli tests
+      - name: Run azlin-drop, azlin-drop-wasm, azlin-room-wasm, azlin-deliver and azlin-drive-cli tests
         run: |
           set -o pipefail
-          cargo test -p azlin-drop -p azlin-drop-wasm -p azlin-room-wasm -p azlin-deliver -p azdrive-cli --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
+          cargo test -p azlin-drop -p azlin-drop-wasm -p azlin-room-wasm -p azlin-deliver -p azlin-drive-cli --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-deliver-tests.txt
 
       # The Email Worker seals a hybrid drive's mail with the Rust code of azlin-drop, built as a
-      # WebAssembly module (examples/azlin-drop-wasm). This builds the module as the Worker's deploy
+      # WebAssembly module (libs/drop-wasm). This builds the module as the Worker's deploy
       # does and runs the Worker's tests under Node: the module must import nothing and must give the
-      # bytes of the known-answer vector of suite 5 (examples/azlin-drop/vectors/suite5.kat).
+      # bytes of the known-answer vector of suite 5 (libs/drop/vectors/suite5.kat).
       - name: Setup Node (the mail Worker's tests)
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1300,10 +1300,10 @@ jobs:
         run: |
           set -o pipefail
           rustup target add wasm32-unknown-unknown
-          sh examples/azlin-mail-worker/build-wasm.sh
+          sh apps/mail-worker/build-wasm.sh
           # A failing test fails this step here, through pipefail. The summary below is only a printout: Node writes
           # `ℹ pass 27` to a terminal and `# pass 27` (TAP) to a pipe, and a grep that finds neither must not fail the step.
-          (cd examples/azlin-mail-worker && npm test) 2>&1 | tee azlin-mail-worker-tests.txt
+          (cd apps/mail-worker && npm test) 2>&1 | tee azlin-mail-worker-tests.txt
           grep -E '^(ℹ|#) (pass|fail)' azlin-mail-worker-tests.txt || true
 
       # The room Worker's signature module (libs/room-wasm, CRYPTO-43b): it checks a signature
@@ -1336,7 +1336,7 @@ jobs:
             -p azlin-merkle -p azlin-teamlog --no-fail-fast 2>&1 | tee azlin-engine-tests.txt
           cargo test -p azlin-enroll -p azlin-escalate-e1 -p azlin-links -p azlin-policy \
             -p azlin-regbase -p azlin-reports -p azlin-seams -p azlin-sim -p azlin-spaces \
-            -p azlin-sync -p azlin-tlog --test '*' --no-fail-fast 2>&1 \
+            -p azlin-sync-node -p azlin-tlog --test '*' --no-fail-fast 2>&1 \
             | tee -a azlin-engine-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-engine-tests.txt
 
@@ -1375,24 +1375,24 @@ jobs:
 
       # The fake providers of the local stacks are a feature (a build without it cannot be
       # pointed at a fake): the tests run with it, so the dev registry is tested too.
-      - name: Run azul-pay tests
+      - name: Run azlin-pay tests
         run: |
           set -o pipefail
-          cargo test -p azul-pay --features fake-providers --no-fail-fast 2>&1 | tee azul-pay-tests.txt
+          cargo test -p azlin-pay --features fake-providers --no-fail-fast 2>&1 | tee azul-pay-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pay-tests.txt
 
       # The methods registry and the payment sandbox, a loopback-only test stand-in for the
       # providers (its rules - loopback only, test data only, never in a release - are tests too).
-      - name: Run azul-pay-methods tests
+      - name: Run azlin-pay-methods tests
         run: |
           set -o pipefail
-          cargo test -p azul-pay-methods --no-fail-fast 2>&1 | tee azul-pay-methods-tests.txt
+          cargo test -p azlin-pay-methods --no-fail-fast 2>&1 | tee azul-pay-methods-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pay-methods-tests.txt
 
       - name: Run azul-pay-sandbox tests
         run: |
           set -o pipefail
-          cargo test -p azul-pay-sandbox --no-fail-fast 2>&1 | tee azul-pay-sandbox-tests.txt
+          cargo test -p azlin-pay-sandbox --no-fail-fast 2>&1 | tee azul-pay-sandbox-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pay-sandbox-tests.txt
 
       # Strong customer authentication (3-D Secure) in the sandbox. The tests cover the
@@ -1402,27 +1402,27 @@ jobs:
       - name: Run azul-pay-sandbox strong customer authentication tests
         run: |
           set -o pipefail
-          cargo test -p azul-pay-sandbox --lib sca_ --no-fail-fast 2>&1 | tee azul-pay-sandbox-sca-tests.txt
+          cargo test -p azlin-pay-sandbox --lib sca_ --no-fail-fast 2>&1 | tee azul-pay-sandbox-sca-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pay-sandbox-sca-tests.txt
 
-      - name: Run azul-search tests
+      - name: Run azlin-search tests
         run: |
           set -o pipefail
-          cargo test -p azul-search --no-fail-fast 2>&1 | tee azul-search-tests.txt
+          cargo test -p azlin-search --no-fail-fast 2>&1 | tee azul-search-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-search-tests.txt
 
-      - name: Run azul-search-index tests
+      - name: Run azlin-search-index tests
         run: |
           set -o pipefail
-          cargo test -p azul-search-index --no-fail-fast 2>&1 | tee azul-search-index-tests.txt
+          cargo test -p azlin-search-index --no-fail-fast 2>&1 | tee azul-search-index-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-search-index-tests.txt
 
-      - name: Run azul-termkit tests
+      - name: Run azlin-termkit tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p azul-termkit --lib --no-fail-fast 2>&1 | tee azul-termkit-tests.txt
+          cargo test -p azlin-termkit --lib --no-fail-fast 2>&1 | tee azul-termkit-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-termkit-tests.txt
 
       - name: Run AzBuilder tests
@@ -1430,7 +1430,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzBuilder --lib --no-fail-fast 2>&1 | tee azul-builder-tests.txt
+          cargo test -p azlin-builder --lib --no-fail-fast 2>&1 | tee azul-builder-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-builder-tests.txt
 
       - name: Run AzWidgets tests
@@ -1438,7 +1438,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzWidgets --lib --no-fail-fast 2>&1 | tee azul-widgets-tests.txt
+          cargo test -p azlin-widgets --lib --no-fail-fast 2>&1 | tee azul-widgets-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-widgets-tests.txt
 
       - name: Run AzCalculator tests
@@ -1446,13 +1446,13 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzCalculator --lib --no-fail-fast 2>&1 | tee azul-calculator-tests.txt
+          cargo test -p azlin-calculator --lib --no-fail-fast 2>&1 | tee azul-calculator-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-calculator-tests.txt
 
-      - name: Run azul-contacts-core tests
+      - name: Run azlin-contacts-core tests
         run: |
           set -o pipefail
-          cargo test -p azul-contacts-core --no-fail-fast 2>&1 | tee azul-contacts-core-tests.txt
+          cargo test -p azlin-contacts-core --no-fail-fast 2>&1 | tee azul-contacts-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-contacts-core-tests.txt
 
       - name: Run AzContacts tests
@@ -1460,7 +1460,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzContacts --lib --no-fail-fast 2>&1 | tee azul-contacts-tests.txt
+          cargo test -p azlin-contacts --lib --no-fail-fast 2>&1 | tee azul-contacts-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-contacts-tests.txt
 
       - name: Run AzSetup tests
@@ -1468,7 +1468,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzSetup --lib --no-fail-fast 2>&1 | tee azul-setup-tests.txt
+          cargo test -p azlin-setup --lib --no-fail-fast 2>&1 | tee azul-setup-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-setup-tests.txt
 
       - name: Run AzNotes tests
@@ -1476,7 +1476,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzNotes --lib --no-fail-fast 2>&1 | tee azul-notes-tests.txt
+          cargo test -p azlin-notes --lib --no-fail-fast 2>&1 | tee azul-notes-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-notes-tests.txt
 
       - name: Run AzVideoCut tests
@@ -1484,7 +1484,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzVideoCut --lib --no-fail-fast 2>&1 | tee azul-videocut-tests.txt
+          cargo test -p azlin-videocut --lib --no-fail-fast 2>&1 | tee azul-videocut-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-videocut-tests.txt
 
       - name: Run AzShow tests
@@ -1492,7 +1492,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzShow --lib --no-fail-fast 2>&1 | tee azul-show-tests.txt
+          cargo test -p azlin-show --lib --no-fail-fast 2>&1 | tee azul-show-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-show-tests.txt
 
       - name: Run AzPhoto tests
@@ -1500,7 +1500,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzPhoto --lib --no-fail-fast 2>&1 | tee azul-photo-tests.txt
+          cargo test -p azlin-photo --lib --no-fail-fast 2>&1 | tee azul-photo-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-photo-tests.txt
 
       - name: Run AzSheets tests
@@ -1508,7 +1508,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test --release -p AzSheets --lib --no-fail-fast 2>&1 | tee azul-sheets-tests.txt
+          cargo test --release -p azlin-sheets --lib --no-fail-fast 2>&1 | tee azul-sheets-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-sheets-tests.txt
 
       - name: Run AzTasks tests
@@ -1516,22 +1516,22 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzTasks --lib --no-fail-fast 2>&1 | tee azul-tasks-tests.txt
+          cargo test -p azlin-tasks --lib --no-fail-fast 2>&1 | tee azul-tasks-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-tasks-tests.txt
 
-      - name: Run azul-mail-core tests
+      - name: Run azlin-mail-core tests
         run: |
           set -o pipefail
           # The encryption is a default feature (the mail drive's encrypted path, its drops); the
           # build without it must still compile.
-          cargo test -p azul-mail-core --no-fail-fast 2>&1 | tee azul-mail-core-tests.txt
+          cargo test -p azlin-mail-core --no-fail-fast 2>&1 | tee azul-mail-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-mail-core-tests.txt
-          cargo check -p azul-mail-core --tests --no-default-features
+          cargo check -p azlin-mail-core --tests --no-default-features
 
-      - name: Run azul-directory tests
+      - name: Run azlin-directory tests
         run: |
           set -o pipefail
-          cargo test -p azul-directory --no-fail-fast 2>&1 | tee azul-directory-tests.txt
+          cargo test -p azlin-directory --no-fail-fast 2>&1 | tee azul-directory-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-directory-tests.txt
 
       - name: Run azlin-groupkeys tests
@@ -1540,14 +1540,14 @@ jobs:
           cargo test -p azlin-groupkeys --no-fail-fast 2>&1 | tee azlin-groupkeys-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-groupkeys-tests.txt
 
-      - name: Run azul-crypto tests
+      - name: Run azlin-crypto tests
         run: |
           set -o pipefail
           # The one crypto crate (roles, numbered suites, versioned envelopes): its tests ran in no job. azlin-groupkeys takes it
           # with the default features off, so that build must compile too.
-          cargo test -p azul-crypto --no-fail-fast 2>&1 | tee azul-crypto-tests.txt
+          cargo test -p azlin-crypto --no-fail-fast 2>&1 | tee azul-crypto-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-crypto-tests.txt
-          cargo check -p azul-crypto --tests --no-default-features
+          cargo check -p azlin-crypto --tests --no-default-features
 
       - name: Run azlin-secrets tests
         run: |
@@ -1570,31 +1570,31 @@ jobs:
           cargo test --release -p azlin-escrow --no-fail-fast 2>&1 | tee azlin-escrow-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-escrow-tests.txt
 
-      - name: Run azul-room-core tests
-        # It takes azul-appkit (plain modules only), which the other app tests link against the libazul of this job.
+      - name: Run azlin-room-core tests
+        # It takes azlin-appkit (plain modules only), which the other app tests link against the libazul of this job.
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
           # The sealed rooms of AzMeet and AzChat in plain Rust: the room state machine, the invite secret, the signed messages.
-          cargo test -p azul-room-core --no-fail-fast 2>&1 | tee azul-room-core-tests.txt
+          cargo test -p azlin-room-core --no-fail-fast 2>&1 | tee azul-room-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-room-core-tests.txt
 
-      - name: Run azul-storage-sdk tests
+      - name: Run azlin-storage-sdk tests
         run: |
           set -o pipefail
           # The facade of the Sync SDK: the repr(C) handles and their layout against a C struct, the conversions from the engine.
-          cargo test -p azul-storage-sdk --no-fail-fast 2>&1 | tee azul-storage-sdk-tests.txt
+          cargo test -p azlin-storage-sdk --no-fail-fast 2>&1 | tee azul-storage-sdk-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-storage-sdk-tests.txt
 
-      - name: Run azul-chat-core tests
-        # It takes azul-room-core, which links against the libazul of this job (see the room-core step).
+      - name: Run azlin-chat-core tests
+        # It takes azlin-room-core, which links against the libazul of this job (see the room-core step).
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
           # The model of AzChat without azul types: the limits, the log of a conversation, the spaces, the sealed store and its backup.
-          cargo test -p azul-chat-core --no-fail-fast 2>&1 | tee azul-chat-core-tests.txt
+          cargo test -p azlin-chat-core --no-fail-fast 2>&1 | tee azul-chat-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-chat-core-tests.txt
 
       - name: Run AzChat tests
@@ -1602,22 +1602,22 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzChat --lib --no-fail-fast 2>&1 | tee azul-chat-tests.txt
+          cargo test -p azlin-chat --lib --no-fail-fast 2>&1 | tee azul-chat-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-chat-tests.txt
 
-      - name: Run azul-appkit-config tests
+      - name: Run azlin-appkit-config tests
         run: |
           set -o pipefail
           # The lean config of the apps. Three builds, each alone: the shipped one, the one with `test-hooks` (the anchors come from
           # files and switches; the shipped branch's tests are cfg'd out of it) and the one with `trust` (the PEM roots).
-          cargo test -p azul-appkit-config --no-fail-fast 2>&1 | tee azul-appkit-config-tests.txt
+          cargo test -p azlin-appkit-config --no-fail-fast 2>&1 | tee azul-appkit-config-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-config-tests.txt
-          cargo test -p azul-appkit-config --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-config-test-hooks-tests.txt
+          cargo test -p azlin-appkit-config --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-config-test-hooks-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-config-test-hooks-tests.txt
-          cargo test -p azul-appkit-config --features trust --no-fail-fast 2>&1 | tee azul-appkit-config-trust-tests.txt
+          cargo test -p azlin-appkit-config --features trust --no-fail-fast 2>&1 | tee azul-appkit-config-trust-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-config-trust-tests.txt
 
-      - name: Run azul-appkit tests with the azul feature
+      - name: Run azlin-appkit tests with the azul feature
         # The shared UI of the apps (the settings page, the Office password dialog, the AI page) is behind `azul`.
         # The run in azlin_tests has no libazul, so it never compiled these tests. A reworded text broke one of them
         # and nothing said so for two days. This job has the libazul.
@@ -1625,67 +1625,67 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p azul-appkit --features azul --no-fail-fast 2>&1 | tee azul-appkit-azul-tests.txt
+          cargo test -p azlin-appkit --features azul --no-fail-fast 2>&1 | tee azul-appkit-azul-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-azul-tests.txt
           # The two switches that change what the shared UI draws: Haiku's icons and the anchors of a test build.
-          cargo test -p azul-appkit --features azul,haiku-icons --no-fail-fast 2>&1 | tee azul-appkit-azul-haiku-tests.txt
+          cargo test -p azlin-appkit --features azul,haiku-icons --no-fail-fast 2>&1 | tee azul-appkit-azul-haiku-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-azul-haiku-tests.txt
-          cargo test -p azul-appkit --features azul,test-hooks --no-fail-fast 2>&1 | tee azul-appkit-azul-test-hooks-tests.txt
+          cargo test -p azlin-appkit --features azul,test-hooks --no-fail-fast 2>&1 | tee azul-appkit-azul-test-hooks-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-azul-test-hooks-tests.txt
 
-      - name: Run azul-storage-azul tests
+      - name: Run azlin-storage-azul tests
         # The adapters are its default feature and link the libazul of this job.
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
           # Its tests are those of the in-memory keyring (`memory-keyring`: the keyring of the tests, a map of the process).
-          cargo test -p azul-storage-azul --lib --features memory-keyring --no-fail-fast 2>&1 | tee azul-storage-azul-tests.txt
+          cargo test -p azlin-storage-azul --lib --features memory-keyring --no-fail-fast 2>&1 | tee azul-storage-azul-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-storage-azul-tests.txt
 
-      - name: Run azul-workspace-core tests
+      - name: Run azlin-workspace-core tests
         run: |
           set -o pipefail
-          cargo test -p azul-workspace-core --no-fail-fast 2>&1 | tee azul-workspace-core-tests.txt
+          cargo test -p azlin-workspace-core --no-fail-fast 2>&1 | tee azul-workspace-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-workspace-core-tests.txt
 
-      - name: Run azul-localai tests
+      - name: Run azlin-localai tests
         run: |
           set -o pipefail
           # The on-device AI layer without azul types: the model catalog and store (a stand-in transport), the limits, the Kev
           # layout, the mail sorter, the meeting summary, the windowed download (a stand-in server).
-          cargo test -p azul-localai --no-fail-fast 2>&1 | tee azul-localai-tests.txt
+          cargo test -p azlin-localai --no-fail-fast 2>&1 | tee azul-localai-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-localai-tests.txt
           # The loader and the picking of the runtime and the models (feature `loader`: the code the apps link). The tests that need
           # the built runtime and model files are ignored here; bench/run.sh apps-proof runs them.
-          cargo test -p azul-localai --features loader --no-fail-fast 2>&1 | tee azul-localai-loader-tests.txt
+          cargo test -p azlin-localai --features loader --no-fail-fast 2>&1 | tee azul-localai-loader-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-localai-loader-tests.txt
 
-      - name: Run azul-workspace-testbeds tests
+      - name: Run azlin-workspace-testbeds tests
         run: |
           set -o pipefail
-          cargo test -p azul-workspace-testbeds --no-fail-fast 2>&1 | tee azul-workspace-testbeds-tests.txt
+          cargo test -p azlin-workspace-testbeds --no-fail-fast 2>&1 | tee azul-workspace-testbeds-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-workspace-testbeds-tests.txt
 
       - name: Run azul-bridge tests
         run: |
           set -o pipefail
           # The bin is the entry point and has no tests; the lib is the test surface.
-          cargo test -p azul-bridge --lib --no-fail-fast 2>&1 | tee azul-bridge-tests.txt
+          cargo test -p azlin-bridge --lib --no-fail-fast 2>&1 | tee azul-bridge-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-bridge-tests.txt
-          cargo check -p azul-bridge --tests --no-default-features
-          AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo test -p azul-bridge --features os-keyring --no-fail-fast 2>&1 | tee azul-bridge-os-keyring-tests.txt
+          cargo check -p azlin-bridge --tests --no-default-features
+          AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo test -p azlin-bridge --features os-keyring --no-fail-fast 2>&1 | tee azul-bridge-os-keyring-tests.txt
 
-      # A binary made with the cargo feature `test-hooks` holds a marker (azul-appkit's
+      # A binary made with the cargo feature `test-hooks` holds a marker (azlin-appkit's
       # anchors::TEST_HOOKS_MARKER): cargo unifies features across one build, so a binary built
       # beside the tests can be a test build by accident, and nothing signed may be one. The shipped
       # bridge holds none, the test build holds it (the second check is the negative control: a
       # check that cannot fail checks nothing). X-DELTA-AZDRIVE-KEYS-37.
       - name: The shipped binary holds no test-hooks marker
         run: |
-          cargo build --release -p azul-bridge --bin azul-bridge
+          cargo build --release -p azlin-bridge --bin azul-bridge
           python3 scripts/check_no_test_hooks.py target/release/azul-bridge
-          cargo build -p azul-bridge --features test-hooks --bin azul-bridge
+          cargo build -p azlin-bridge --features test-hooks --bin azul-bridge
           python3 scripts/check_no_test_hooks.py --expect-marker target/debug/azul-bridge
 
       - name: Run AzMail tests (and the local IMAP test server's)
@@ -1693,18 +1693,18 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzMail --lib --no-fail-fast 2>&1 | tee azul-mail-tests.txt
+          cargo test -p azlin-mail --lib --no-fail-fast 2>&1 | tee azul-mail-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-mail-tests.txt
           # The encryption is a default feature; the build without it must still compile.
-          cargo check -p AzMail --lib --tests --no-default-features
-          python3 examples/azul-mail/scripts/test_imap_server.py
+          cargo check -p azlin-mail --lib --tests --no-default-features
+          python3 apps/mail/scripts/test_imap_server.py
 
       - name: Run AzDashboard tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzDashboard --lib --no-fail-fast 2>&1 | tee azul-dashboard-tests.txt
+          cargo test -p azlin-dashboard --lib --no-fail-fast 2>&1 | tee azul-dashboard-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-dashboard-tests.txt
 
       - name: Run AzTerm tests
@@ -1712,7 +1712,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzTerm --lib --no-fail-fast 2>&1 | tee azul-term-tests.txt
+          cargo test -p azlin-term --lib --no-fail-fast 2>&1 | tee azul-term-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-term-tests.txt
 
       - name: Run AzPdf tests
@@ -1720,7 +1720,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzPdf --lib --no-fail-fast 2>&1 | tee azul-pdf-tests.txt
+          cargo test -p azlin-pdf --lib --no-fail-fast 2>&1 | tee azul-pdf-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pdf-tests.txt
 
       - name: Run AzClock tests
@@ -1728,7 +1728,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzClock --lib --no-fail-fast 2>&1 | tee azul-clock-tests.txt
+          cargo test -p azlin-clock --lib --no-fail-fast 2>&1 | tee azul-clock-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-clock-tests.txt
 
       - name: Run AzReader tests
@@ -1736,7 +1736,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzReader --lib --no-fail-fast 2>&1 | tee azul-reader-tests.txt
+          cargo test -p azlin-reader --lib --no-fail-fast 2>&1 | tee azul-reader-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-reader-tests.txt
 
       - name: Run AzMusic tests
@@ -1744,7 +1744,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzMusic --lib --no-fail-fast 2>&1 | tee azul-music-tests.txt
+          cargo test -p azlin-music --lib --no-fail-fast 2>&1 | tee azul-music-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-music-tests.txt
 
       - name: Run AzPlayer tests
@@ -1752,7 +1752,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzPlayer --lib --no-fail-fast 2>&1 | tee azul-player-tests.txt
+          cargo test -p azlin-player --lib --no-fail-fast 2>&1 | tee azul-player-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-player-tests.txt
 
       - name: Run AzCode tests
@@ -1760,13 +1760,13 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzCode --lib --no-fail-fast 2>&1 | tee azul-code-tests.txt
+          cargo test -p azlin-code --lib --no-fail-fast 2>&1 | tee azul-code-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-code-tests.txt
 
-      - name: Run azul-password-core tests
+      - name: Run azlin-password-core tests
         run: |
           set -o pipefail
-          cargo test -p azul-password-core --no-fail-fast 2>&1 | tee azul-password-core-tests.txt
+          cargo test -p azlin-password-core --no-fail-fast 2>&1 | tee azul-password-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-password-core-tests.txt
 
       - name: Run AzPasswordManager tests
@@ -1774,7 +1774,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzPasswordManager --lib --no-fail-fast 2>&1 | tee azul-password-manager-tests.txt
+          cargo test -p azlin-password-manager --lib --no-fail-fast 2>&1 | tee azul-password-manager-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-password-manager-tests.txt
 
       - name: Run AzMonitor tests
@@ -1782,7 +1782,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzMonitor --lib --no-fail-fast 2>&1 | tee azul-monitor-tests.txt
+          cargo test -p azlin-monitor --lib --no-fail-fast 2>&1 | tee azul-monitor-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-monitor-tests.txt
 
       - name: Run AzNews tests (and the local feed server's)
@@ -1790,16 +1790,16 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzNews --lib --no-fail-fast 2>&1 | tee azul-news-tests.txt
+          cargo test -p azlin-news --lib --no-fail-fast 2>&1 | tee azul-news-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-news-tests.txt
-          python3 examples/azul-news/scripts/test_feed_server.py
+          python3 apps/news/scripts/test_feed_server.py
 
       - name: Run AzERP tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzERP --lib --no-fail-fast 2>&1 | tee azul-erp-tests.txt
+          cargo test -p azlin-erp --lib --no-fail-fast 2>&1 | tee azul-erp-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-erp-tests.txt
 
       - name: Run AzWorkspace tests
@@ -1807,27 +1807,27 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p AzWorkspace --lib --no-fail-fast 2>&1 | tee azul-workspace-tests.txt
+          cargo test -p azlin-workspace --lib --no-fail-fast 2>&1 | tee azul-workspace-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-workspace-tests.txt
 
-      - name: Run azul-forge-ui tests
+      - name: Run azlin-forge-ui tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p azul-forge-ui --lib --no-fail-fast 2>&1 | tee azul-forge-ui-tests.txt
+          cargo test -p azlin-forge-ui --lib --no-fail-fast 2>&1 | tee azul-forge-ui-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-forge-ui-tests.txt
 
-      - name: Run azul-routing tests
+      - name: Run azlin-routing tests
         run: |
           set -o pipefail
-          cargo test -p azul-routing --features http --no-fail-fast 2>&1 | tee azul-routing-tests.txt
+          cargo test -p azlin-routing --features http --no-fail-fast 2>&1 | tee azul-routing-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-routing-tests.txt
 
-      - name: Run azul-fonts-calmet tests
+      - name: Run azlin-fonts-calmet tests
         run: |
           set -o pipefail
-          cargo test -p azul-fonts-calmet --no-fail-fast 2>&1 | tee azul-fonts-calmet-tests.txt
+          cargo test -p azlin-fonts-calmet --no-fail-fast 2>&1 | tee azul-fonts-calmet-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-fonts-calmet-tests.txt
 
   double_drop:
@@ -1897,11 +1897,11 @@ jobs:
       - name: Tests of the core, the signing service and the simulators
         run: |
           set -o pipefail
-          cargo test -p azul-workspace-core -p azul-workspace-signer -p azul-workspace-testbeds --no-fail-fast 2>&1 | tee workspace-testbeds-tests.txt
+          cargo test -p azlin-workspace-core -p azlin-workspace-signer -p azlin-workspace-testbeds --no-fail-fast 2>&1 | tee workspace-testbeds-tests.txt
           ./scripts/zero_test_guard.sh --strict workspace-testbeds-tests.txt
 
       - name: Build the binaries
-        run: cargo build --release -p azul-workspace-signer -p azul-workspace-testbeds --bins
+        run: cargo build --release -p azlin-workspace-signer -p azlin-workspace-testbeds --bins
 
       - name: The signing service starts and refuses a link that is not ours
         run: |
@@ -2025,7 +2025,7 @@ jobs:
   azdrive_testbeds:
     # The azdrive program against real systems: an S3 server (versitygw), PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite, and the
     # schedulers of the computer (systemd and cron on Linux, launchd on macOS). The unit tests of azdrive use fakes; these beds do
-    # not. The sources of the stand-ins and their known deviations are in examples/azdrive-cli/testbeds/README.md. The size of the
+    # not. The sources of the stand-ins and their known deviations are in apps/drive-cli/testbeds/README.md. The size of the
     # program is printed in the step "Build the program", so a jump shows in the log.
     name: azdrive test beds (${{ matrix.name }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
@@ -2056,7 +2056,7 @@ jobs:
       - name: Build the program
         run: |
           set -eu
-          cargo build --release -p azdrive-cli --bin azdrive
+          cargo build --release -p azlin-drive-cli --bin azdrive
           ls -l target/release/azdrive
           echo "azdrive binary size: $(wc -c < target/release/azdrive) bytes"
 
@@ -2066,7 +2066,7 @@ jobs:
         run: |
           set -uo pipefail
           code=0
-          AZDRIVE="$PWD/target/release/azdrive" bash "examples/azdrive-cli/testbeds/${{ matrix.bed }}" > azdrive-testbed.txt 2>&1 || code=$?
+          AZDRIVE="$PWD/target/release/azdrive" bash "apps/drive-cli/testbeds/${{ matrix.bed }}" > azdrive-testbed.txt 2>&1 || code=$?
           cat azdrive-testbed.txt
           if [ "$code" -ne 0 ]; then echo "::error::the test bed exited with $code"; exit 1; fi
           if ! grep -qx 'TESTBED-RESULT PASS' azdrive-testbed.txt; then echo "::error::the test bed printed no TESTBED-RESULT PASS line"; exit 1; fi
@@ -2171,15 +2171,15 @@ jobs:
 
   windows_storage_check:
     # The storage layer and the sync kit of AzDrive built for Windows, tests included (ARCH28 RF49
-    # / AR5a-9; AZ-W3, AZ-W6, AZ-W11, AZ-W14): the Windows half of azul-storage's beneath.rs and
+    # / AR5a-9; AZ-W3, AZ-W6, AZ-W11, AZ-W14): the Windows half of azlin-storage's beneath.rs and
     # win.rs and the kit's watcher, lock probe and quarantine mark are `cfg(windows)` code no other
     # job compiles, and a use that only Windows misses (a cfg'd import, a unix-only dependency) is
     # found in a user's build otherwise. Neither crate links libazul (the `azul` feature is off), so
     # no bindings are needed. Any warning of a crate of this tree fails the job: a helper that only
     # one target leaves unused is a defect there too. REQUIRED: the native end-to-end stage and the
     # deploy wait for it. It builds, it does not run: the tests of these crates on a real Windows
-    # machine are the owner's to run (`cargo test -p azul-storage --features encryption`).
-    name: Windows check (azul-storage, azcloud-kit)
+    # machine are the owner's to run (`cargo test -p azlin-storage --features encryption`).
+    name: Windows check (azlin-storage, azlin-cloud-kit)
     needs: [supply_chain_preflight]
     timeout-minutes: 60
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
@@ -2195,16 +2195,16 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - name: cargo check azul-storage and azcloud-kit (every target, no warning)
+      - name: cargo check azlin-storage and azlin-cloud-kit (every target, no warning)
         shell: bash
         run: |
           set -o pipefail
-          cargo check -p azul-storage -p azcloud-kit --all-targets \
-            --features azul-storage/encryption,azcloud-kit/encryption,azcloud-kit/state-db 2>&1 | tee windows-check.txt
+          cargo check -p azlin-storage -p azlin-cloud-kit --all-targets \
+            --features azlin-storage/encryption,azlin-cloud-kit/encryption,azlin-cloud-kit/state-db 2>&1 | tee windows-check.txt
           # `cargo check` prints the warnings of the crates of this tree only (a registry crate's
-          # are capped); each of ours points into the tree (`--> examples\azul-storage\src\...`).
+          # are capped); each of ours points into the tree (`--> examples\azlin-storage\src\...`).
           if grep -E '^[[:space:]]+--> (examples|core|css|layout|dll)[/\\]' windows-check.txt; then
-            echo "::error::the Windows build of azul-storage / azcloud-kit has warnings (listed above)."
+            echo "::error::the Windows build of azlin-storage / azlin-cloud-kit has warnings (listed above)."
             exit 1
           fi
 
@@ -2448,7 +2448,7 @@ jobs:
           path: |
             target/${{ matrix.target }}/prod-release
             target/codegen
-          key: cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'libs/storage-sdk/**', 'libs/storage/**', 'libs/cloud-kit/**', 'libs/appkit-config/**', 'libs/contract/**', 'libs/compress/**', 'libs/drop/**', 'libs/preflate/**', 'libs/crypto/**', 'libs/srcgate/**', 'libs/fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-${{ hashFiles('Cargo.lock') }}-
             cross-build-${{ env.CACHE_BUST }}-${{ matrix.target }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}-
@@ -3146,7 +3146,7 @@ jobs:
           cargo build --release -p azul-dll --features build-dll,debug-server 2>&1 | tail -3
           mkdir -p target/azul-lib
           cp target/release/libazul.so target/azul-lib/
-          AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p AzMail --bin AzMail --bin azmail-sanitize 2>&1 | tail -3
+          AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-mail --bin AzMail --bin azmail-sanitize 2>&1 | tail -3
 
       - name: Compare the corpus
         env:
@@ -3545,7 +3545,7 @@ jobs:
         with:
           path: |
             target/prod-release
-          key: build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'libs/storage-sdk/**', 'libs/storage/**', 'libs/cloud-kit/**', 'libs/appkit-config/**', 'libs/contract/**', 'libs/compress/**', 'libs/drop/**', 'libs/preflate/**', 'libs/crypto/**', 'libs/srcgate/**', 'libs/fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-lib-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -3801,7 +3801,7 @@ jobs:
         with:
           path: |
             target/azuldbg/prod-release
-          key: build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'libs/storage-sdk/**', 'libs/storage/**', 'libs/cloud-kit/**', 'libs/appkit-config/**', 'libs/contract/**', 'libs/compress/**', 'libs/drop/**', 'libs/preflate/**', 'libs/crypto/**', 'libs/srcgate/**', 'libs/fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-dbg-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -3920,7 +3920,7 @@ jobs:
         with:
           path: |
             target/pyext/pyext
-          key: build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'libs/storage-sdk/**', 'libs/storage/**', 'libs/cloud-kit/**', 'libs/appkit-config/**', 'libs/contract/**', 'libs/compress/**', 'libs/drop/**', 'libs/preflate/**', 'libs/crypto/**', 'libs/srcgate/**', 'libs/fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -4346,7 +4346,7 @@ jobs:
           path: |
             target/e2e-dll
             target/pyext-e2e/pyext-e2e
-          key: e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'libs/storage-sdk/**', 'libs/storage/**', 'libs/cloud-kit/**', 'libs/appkit-config/**', 'libs/contract/**', 'libs/compress/**', 'libs/drop/**', 'libs/preflate/**', 'libs/crypto/**', 'libs/srcgate/**', 'libs/fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'dll/Cargo.toml') }}-
             e2e-dll2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
@@ -5480,7 +5480,7 @@ jobs:
         with:
           path: |
             target/${{ matrix.target }}/prod-release
-          key: mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'examples/azul-storage-sdk/**', 'examples/azul-storage/**', 'examples/azcloud-kit/**', 'examples/azul-appkit-config/**', 'examples/azlin-contract/**', 'examples/azlin-compress/**', 'examples/azlin-drop/**', 'examples/azlin-preflate/**', 'examples/azul-crypto/**', 'examples/azul-srcgate/**', 'examples/azul-fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/**', 'core/**', 'layout/**', 'dll/src/**', 'dll/build.rs', 'dll/build_link.rs', 'dll/Cargo.toml', 'webrender/**', 'libs/storage-sdk/**', 'libs/storage/**', 'libs/cloud-kit/**', 'libs/appkit-config/**', 'libs/contract/**', 'libs/compress/**', 'libs/drop/**', 'libs/preflate/**', 'libs/crypto/**', 'libs/srcgate/**', 'libs/fonts-calmet/**', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-${{ hashFiles('Cargo.lock') }}-
             mobile-build-${{ env.CACHE_BUST }}-${{ matrix.label }}-
@@ -5968,7 +5968,7 @@ jobs:
             target/debug/deps
             target/debug/build
             target/debug/.fingerprint
-          key: site-shots-${{ env.CACHE_BUST }}-ubuntu-22.04-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs', 'examples/azul-writer/**', 'examples/azul-sheets/**', 'examples/azul-show/**', 'examples/azul-appkit/**') }}
+          key: site-shots-${{ env.CACHE_BUST }}-ubuntu-22.04-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('css/src/**/*.rs', 'core/src/**/*.rs', 'layout/src/**/*.rs', 'dll/src/**/*.rs', 'dll/build.rs', 'apps/writer/**', 'apps/sheets/**', 'apps/show/**', 'libs/appkit/**') }}
           restore-keys: |
             site-shots-${{ env.CACHE_BUST }}-ubuntu-22.04-${{ hashFiles('Cargo.lock') }}-
             site-shots-${{ env.CACHE_BUST }}-ubuntu-22.04-
@@ -7739,10 +7739,10 @@ jobs:
             --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/e2e-json,azul-layout/updater \
             -- -D warnings 2>&1 | tee clippy-features.txt
 
-      # azul-storage, azlin-compress and azlin-preflate deny the panic family outside tests
+      # azlin-storage, azlin-compress and azlin-preflate deny the panic family outside tests
       # (`#![cfg_attr(not(test), deny(clippy::unwrap_used, ..))]`, kept in place by the source gate
-      # lint_gate) and azcloud-kit reads what the token server and the nodes answer. The three
-      # crates of AzERP (azul-erp-core, azul-erp-glue, azul-erp-sync) deny it too: they read
+      # lint_gate) and azlin-cloud-kit reads what the token server and the nodes answer. The three
+      # crates of AzERP (azlin-erp-core, azlin-erp-glue, azlin-erp-sync) deny it too: they read
       # a database, a scene and the change files other devices wrote. The deny is
       # clippy's: `cargo build` and `cargo test` never see it, so before this step it bit nobody
       # (X-DELTA-AZDRIVE-KEYS-16). The style lints of the default groups are allowed here - about a
@@ -7752,9 +7752,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy -p azul-storage -p azlin-compress -p azlin-preflate -p azcloud-kit \
-            -p azul-erp-core -p azul-erp-glue -p azul-erp-sync \
-            --features azul-storage/encryption,azcloud-kit/encryption,azcloud-kit/state-db \
+          cargo clippy -p azlin-storage -p azlin-compress -p azlin-preflate -p azlin-cloud-kit \
+            -p azlin-erp-core -p azlin-erp-glue -p azlin-erp-sync \
+            --features azlin-storage/encryption,azlin-cloud-kit/encryption,azlin-cloud-kit/state-db \
             --all-targets -- -A clippy::all -D warnings 2>&1 | tee clippy-panic-family.txt
 
       - name: clippy summary
@@ -7846,7 +7846,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   fuzz_build:
-    # The fuzz targets of the crates that read bytes other people wrote (azul-storage, azcloud-kit, azlin-cbor,
+    # The fuzz targets of the crates that read bytes other people wrote (azlin-storage, azlin-cloud-kit, azlin-cbor,
     # azlin-content, azlin-keys) are BUILT, so a target that stopped compiling is a red job and not a corpus nobody runs
     # (X-DELTA-AZDRIVE-KEYS-42). A run is for a machine with hours to spend
     # (`cargo +nightly fuzz run <target>`, from the crate's fuzz folder); a CI job can afford a build.
@@ -7877,7 +7877,7 @@ jobs:
       - name: Build the fuzz targets
         run: |
           set -euo pipefail
-          for crate in examples/azul-storage examples/azcloud-kit examples/azlin-cbor examples/azlin-content examples/azlin-keys; do
+          for crate in libs/storage libs/cloud-kit libs/cbor libs/content libs/keys; do
             echo "=== cargo fuzz build in $crate ==="
             # A fuzz project is no member of the workspace and its Cargo.lock is not committed: start
             # from the workspace's, so the targets build against the versions the tests run on.

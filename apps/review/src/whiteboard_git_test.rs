@@ -366,12 +366,12 @@ fn git_remote_v_is_run_once_with_no_prompt_and_its_words_are_taken_and_a_slow_or
 fn a_folder_inside_the_repository_knows_where_it_lies_and_the_repository_s_own_folder_is_empty() {
     let root = repo("prefix");
     assert_eq!(read(&root, None).expect("a repository").prefix, "");
-    let deep = root.join("examples/azul-review");
+    let deep = root.join("apps/review");
     fs::create_dir_all(&deep).expect("made");
-    assert_eq!(read(&deep, None).expect("a repository").prefix, "examples/azul-review");
+    assert_eq!(read(&deep, None).expect("a repository").prefix, "apps/review");
     // A file of the folder: the folder it is in.
     write(&deep.join("src/lib.rs"), "fn main() {}\n");
-    assert_eq!(read(&deep.join("src/lib.rs"), None).expect("a repository").prefix, "examples/azul-review/src");
+    assert_eq!(read(&deep.join("src/lib.rs"), None).expect("a repository").prefix, "apps/review/src");
     assert_eq!(prefix_of(Path::new("/elsewhere/else"), &root), "", "outside the root: nothing is made up");
     done(&root);
 }

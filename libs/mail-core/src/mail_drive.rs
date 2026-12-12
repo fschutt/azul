@@ -2,7 +2,7 @@
 //! so the mail objects (`mail/<Folder>/<name>.eml`, the markers under `mail/.state/`) go through
 //! the encryption when the drive is encrypted. Plain Rust, no azul types: the keyring comes in.
 //!
-//! With the feature `encryption` the bucket is wrapped in azul-storage's `AutoEncrypted`: the
+//! With the feature `encryption` the bucket is wrapped in azlin-storage's `AutoEncrypted`: the
 //! first call decides whether the drive is encrypted (this computer keeps its key - AzDrive's
 //! entry for the same drive id, the keyring is shared - or the bucket holds key files); an
 //! encrypted one then goes through the drive index (the bucket's encrypted metadata
@@ -12,7 +12,7 @@
 //! bare bucket would hand the mail and the WebDAV files to the storage in the clear.
 //!
 //! Incoming mail of an encrypted drive arrives as DROPS: the customer's Cloudflare Email Worker
-//! seals each message to the drive's drop key (azul-storage's `crypto::drops`, AZD1) and puts it
+//! seals each message to the drive's drop key (azlin-storage's `crypto::drops`, AZD1) and puts it
 //! at `.azlin/drop/<random>`. [`receive_drops`] (AzMail's Send/Receive, before the folders
 //! sync) and [`receive_drops_into`] (the bridge, before it lists a folder) file them into the
 //! drive's encrypted `mail/<Folder>/` under their stable names and delete them; both are
@@ -51,7 +51,7 @@ static DEVICE_NAME: Mutex<Option<String>> = Mutex::new(None);
 pub const DEFAULT_DEVICE_NAME: &str = "AzMail";
 
 /// The provider of encrypted drives' indexes: the drive's encrypted metadata repository
-/// (azul-storage's `meta` module), this computer's copy of it under the cache root. `restore` is
+/// (azlin-storage's `meta` module), this computer's copy of it under the cache root. `restore` is
 /// where the drive's restore announcement comes from (the token server's word, as the session's
 /// last sign-in answered it): a copy that is kept between runs and has no source refuses a drive
 /// the operator restored, for good (X-DELTA-AZDRIVE-SYNC-3: AzMail, the bridge and the command line

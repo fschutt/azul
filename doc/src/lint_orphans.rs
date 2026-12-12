@@ -75,6 +75,8 @@ fn haystack(root: &Path) -> String {
         "core/src",
         "css/src",
         "doc/src",
+        "apps",
+        "libs",
         "examples",
     ] {
         let mut files = Vec::new();

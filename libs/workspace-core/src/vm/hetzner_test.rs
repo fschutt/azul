@@ -1,6 +1,6 @@
 //! The Hetzner client against small documents in the shape of the API description: the catalog,
 //! the two calls of an order, the errors, the reverse name and the delete. The full flow against
-//! the simulator with a ledger is in `azul-workspace-testbeds` (`vm_hetzner_tests.rs`).
+//! the simulator with a ledger is in `azlin-workspace-testbeds` (`vm_hetzner_tests.rs`).
 
 use azul_storage::transport::Method;
 use serde_json::{json, Value};

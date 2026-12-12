@@ -1,6 +1,6 @@
 //! What an app keeps in the OS keyring for an Azlin drive: the drive token (a refresh token, a
 //! new one with every refresh) and the S3 credentials of the last refresh. ONE JSON text under
-//! azul-storage's `config::keyring_key(<drive id>)` - the entry an S3 drive's credentials have,
+//! azlin-storage's `config::keyring_key(<drive id>)` - the entry an S3 drive's credentials have,
 //! and readable as them (`Credentials::from_keyring_secret` takes the fields it knows), so an
 //! app without this kit still opens the drive until the credentials run out. Where the drive
 //! is (endpoint, bucket) is its drives-file entry's, not the session's.

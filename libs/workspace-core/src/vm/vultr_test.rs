@@ -1,6 +1,6 @@
 //! The Vultr client against small documents in the shape of its API description (a mirror of the
 //! OpenAPI file: Vultr's own pages did not answer the reading tool). The full flow against the
-//! simulator is in `azul-workspace-testbeds` (`vm_vultr_tests.rs`).
+//! simulator is in `azlin-workspace-testbeds` (`vm_vultr_tests.rs`).
 
 use azul_storage::transport::Method;
 use serde_json::{json, Value};

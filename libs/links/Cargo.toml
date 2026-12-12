@@ -11,7 +11,7 @@ description = "Azlin links: the server side of links: options, bounds, resolving
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-policy = { path = "../azlin-policy" }
+azlin-seams = { path = "../seams" }
+azlin-policy = { path = "../policy" }
 subtle = "2"
 thiserror = "2"

@@ -4,7 +4,7 @@
 //!
 //! The tests with a name from the table of section 10.1 (`gl_posted_entries_balance`,
 //! `gl_trial_balance_is_zero`, `gl_balance_sheet_equation`, `inv_stock_equals_movements`) check
-//! the fixture itself; the posting tests that need the ledger are the stubs of `azul-erp-glue`'s
+//! the fixture itself; the posting tests that need the ledger are the stubs of `azlin-erp-glue`'s
 //! `tests/rules_*.rs`. `rules_db.rs` runs the same files through the database once it is built.
 //!
 //! lane L5: owns this file.

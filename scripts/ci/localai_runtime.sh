@@ -7,11 +7,11 @@
 #   out-dir  gets localai-runtime-<column>.<so|dylib|dll> (the file the apps look for, under the name the jobs stage it) and
 #            localai-runtime-<column>.info.json {column, target, git, seconds, size, sha256}
 #
-# The library is the cdylib of examples/azul-localai-candle (pure Rust on candle, its own workspace). The apps open it by name when the
+# The library is the cdylib of libs/localai-candle (pure Rust on candle, its own workspace). The apps open it by name when the
 # person asks a downloaded model (azul-localai's local.rs); it is NOT linked into them. The bundles carry it (demos.yml, the steps of
 # the apps_* jobs: next to the program in the .tar.gz of a desktop app, lib/<abi>/ of an APK, Frameworks/ of an iOS .app).
 #
-# The x86-64 builds need AVX2 and FMA (examples/azul-localai-candle/.cargo/config.toml: target-cpu=x86-64-v3): candle picks its kernels at
+# The x86-64 builds need AVX2 and FMA (libs/localai-candle/.cargo/config.toml: target-cpu=x86-64-v3): candle picks its kernels at
 # compile time. The library tells a CPU without them (azl_cpu_ok), the app says so.
 #
 # scripts/ci/check_localai_bundle.py runtime reads what was built: the right kind of file, the right processor, every function exported.
@@ -52,7 +52,7 @@ fi
 
 # The library that ships is built from the lock in git and from nothing else: every supply-chain gate (the 14-day floor, cargo-vet, the
 # justifications) reads that lock. A missing or stale lock stops the build here, it never resolves against crates.io on the day.
-lock="examples/azul-localai-candle/Cargo.lock"
+lock="libs/localai-candle/Cargo.lock"
 [ -f "$lock" ] || { echo "::error::$lock is missing: the runtime library is built from a tracked lock (cargo build --locked)"; exit 1; }
 if [ -e .git ] && ! git ls-files --error-unmatch "$lock" >/dev/null 2>&1; then
   echo "::error::$lock is not tracked by git: a lock that is not committed is no lock (see the exception in .gitignore)"; exit 1
@@ -60,8 +60,8 @@ fi
 
 # its own workspace and its own target folder: the cargo config of the folder and of the repository above it both apply (the 16 KiB
 # page alignment of the Android targets, the AVX2 build of x86-64)
-(cd examples/azul-localai-candle && cargo build --release --lib --locked --target "$target")
-built="examples/azul-localai-candle/target/$target/release/$file"
+(cd libs/localai-candle && cargo build --release --lib --locked --target "$target")
+built="libs/localai-candle/target/$target/release/$file"
 [ -f "$built" ] || { echo "::error::cargo built no $built"; exit 1; }
 
 mkdir -p "$out"

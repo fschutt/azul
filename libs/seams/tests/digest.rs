@@ -76,7 +76,7 @@ fn version_1_is_hash32_and_reads_as_before() {
     assert_eq!(made.as_hash32(), Some(old));
     assert_eq!(Digest::from(old), made);
     assert_eq!(made.to_string(), old.to_string());
-    // The same layout as the oracle of azul-crypto, byte for byte.
+    // The same layout as the oracle of azlin-crypto, byte for byte.
     assert_eq!(
         made.as_bytes(),
         blake3_derive_key("azlin-test-v1", &framed(&parts)).as_slice()
@@ -104,7 +104,7 @@ fn version_2_is_sha_384_of_a_layout_that_names_its_domain() {
         digest(HashVersion::V2, "", &[b""]).to_string(),
         "01dca44fbae6ec71e25fafb37630ddf50d7f1c1cfd31fb6df0d7dfce75d6115a395ccab9ef21f99556d0a308f7d60964"
     );
-    // And the same through the hash role of azul-crypto, over the layout written out.
+    // And the same through the hash role of azlin-crypto, over the layout written out.
     let expected = hash_role(HashRole::Id, &v2_input("azlin-test-v1", &framed(&parts)));
     assert_eq!(made.as_bytes(), expected.bytes.as_slice());
     // A version 2 digest is no hash32.

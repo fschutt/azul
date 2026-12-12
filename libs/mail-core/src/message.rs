@@ -5,7 +5,7 @@ use mail_parser::{Address, Message, MessageParser, MimeHeaders};
 
 use crate::store::IndexEntry;
 
-/// `secs` since 1970 as RFC 3339 in UTC (`2026-09-30T08:42:00Z`), written by azul-storage's
+/// `secs` since 1970 as RFC 3339 in UTC (`2026-09-30T08:42:00Z`), written by azlin-storage's
 /// one formatter (the dates of every app's files, DEDUP_EDITORS B4); empty before 1970 and past
 /// the year 9999.
 pub fn rfc3339_utc(secs: i64) -> String {
@@ -383,7 +383,7 @@ Content-Type: text/html; charset=utf-8\r\n\
         assert_eq!(year_month(946_684_799), (1999, 12));
         assert_eq!(year_month(i64::MAX), (0, 0));
         assert_eq!(rfc3339_utc(i64::MAX), "");
-        // The formatter is azul-storage's, the one the apps' files are dated with (DEDUP_EDITORS
+        // The formatter is azlin-storage's, the one the apps' files are dated with (DEDUP_EDITORS
         // B4): the same text for every date it can write; before 1970 there is none.
         for secs in [0_u64, 1_790_757_720, 951_782_400, 253_402_300_799] {
             assert_eq!(rfc3339_utc(secs as i64), azul_storage::time::iso8601(secs));

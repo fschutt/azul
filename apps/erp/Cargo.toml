@@ -1,5 +1,5 @@
 [package]
-name = "AzERP"
+name = "azlin-erp"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -13,7 +13,7 @@ description = """
     wizard views) through the app's interpreter, in azul's widget family
     (AppFrame: sidebar, tab ribbon, the DataTable, the Preview, the Chart
     widget), one window for a desktop and a phone. Records are files: one
-    JSON per record under erp/ in the data tree, through azul-storage's Drive.
+    JSON per record under erp/ in the data tree, through azlin-storage's Drive.
 """
 publish = false
 
@@ -21,17 +21,17 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The Azlin app skeleton: the common switches, the data root, the settings page (Appearance,
 # Data, Shortcuts, About), the --shot timer, the file jobs on an azul Thread.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
-azul-storage = { path = "../azul-storage" }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+azlin-storage = { path = "../../libs/storage" }
 # The write-behind queue every Azlin app's durable writes go through (one batch in flight).
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../../libs/pim" }
 # The data layer, the business functions and the one crypto crate (passwords: Argon2id, suite 3).
 # Plain Rust, no libazul: the app sees the database only through the `ErpDb` trait.
-azul-erp-core = { path = "../azul-erp-core" }
-azul-erp-glue = { path = "../azul-erp-glue" }
+azlin-erp-core = { path = "../../libs/erp-core" }
+azlin-erp-glue = { path = "../../libs/erp-glue" }
 # The move of the old asset files into the database, and the sample register's way in (plain Rust).
-azul-erp-sync = { path = "../azul-erp-sync" }
-azul-crypto = { path = "../azul-crypto" }
+azlin-erp-sync = { path = "../../libs/erp-sync" }
+azlin-crypto = { path = "../../libs/crypto" }
 # The view JSON and the record files.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,7 +46,7 @@ ctor = "1.0"
 
 [dev-dependencies]
 # The shared temporary folder for tests (azul_pim::testing::TempDir).
-azul-pim = { path = "../azul-pim", features = ["test-util"] }
+azlin-pim = { path = "../../libs/pim", features = ["test-util"] }
 
 [lib]
 name = "azerp"

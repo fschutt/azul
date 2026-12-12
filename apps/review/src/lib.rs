@@ -5,7 +5,7 @@
 //! switch, the five meanings and the nib; the page rail (the page numbers,
 //! record, save, settings) and the sheets are under it, and the files fly out
 //! over the sheets. The app theme and the dark mode come from
-//! `ShellThemeScope` (the pages stay paper). azul-appkit gives the switches (`AzReview [FOLDER]`,
+//! `ShellThemeScope` (the pages stay paper). azlin-appkit gives the switches (`AzReview [FOLDER]`,
 //! `--theme`, `--mode`, `--size`, `--shot`, `--data-dir`), the settings page
 //! (Mod+,) and About. Every session is an archive in the data tree,
 //! `review/<file>.azreview.zip`, written on a Thread (one writer).
@@ -206,7 +206,7 @@ mod whiteboard_flow_test;
 
 use model::{Finding, Note, Semantic, Stroke, Tool, VoiceClip};
 
-/// What azul-appkit's switches know about AzReview.
+/// What azlin-appkit's switches know about AzReview.
 pub const SPEC: AppSpec = AppSpec {
     name: "AzReview",
     binary: "AzReview",
@@ -397,7 +397,7 @@ pub struct AppState {
     /// not written, an archive folder that would not open.
     pub problem: Option<String>,
     pub last_pad_keys: u32,
-    /// azul-appkit's kit and the data root the session archives go to.
+    /// azlin-appkit's kit and the data root the session archives go to.
     pub kit: RefAny,
     pub data_root: PathBuf,
     /// A session write is in flight; another one waits for it (one writer).
@@ -417,7 +417,7 @@ pub struct AppState {
 
 impl AppState {
     /// AzReview on `files` held in memory (the tests'), the first open and the file tree beside the pages; `kit` and
-    /// `data_root` are azul-appkit's. The app of a folder on a disk is [`Self::on_disk`].
+    /// `data_root` are azlin-appkit's. The app of a folder on a disk is [`Self::on_disk`].
     #[must_use]
     pub fn create(root: PathBuf, files: Vec<code::SourceFile>, kit: RefAny, data_root: PathBuf) -> Self {
         let (source, tree) = memory_workspace(&files);
@@ -1589,7 +1589,7 @@ fn kit_of(data: &mut RefAny) -> Option<RefAny> {
     data.downcast_ref::<AppState>().map(|s| s.kit.clone())
 }
 
-/// The window exists: azul-appkit's `--shot` timer.
+/// The window exists: azlin-appkit's `--shot` timer.
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if let Some(kit_ref) = kit_of(&mut data) {
         kit::on_window_created(&kit_ref, &mut info);
@@ -2123,7 +2123,7 @@ pub extern "C" fn on_dismiss_problem(mut data: RefAny, _info: CallbackInfo) -> U
     Update::RefreshDom
 }
 
-/// The rail's gear: azul-appkit's settings page.
+/// The rail's gear: azlin-appkit's settings page.
 pub extern "C" fn on_settings_open(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(kit_ref) = kit_of(&mut data) {
         kit::open_settings(&kit_ref, None);

@@ -1,5 +1,5 @@
 [package]
-name = "azul-password-core"
+name = "azlin-password-core"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -17,20 +17,20 @@ publish = false
 
 [dependencies]
 # The base64 the vault file's header uses, search folding, the CSV reader of the apps.
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../pim" }
 # The Drive trait (the vault file is read and written through it), the ids every Azlin app mints.
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The crypto roles of the Azlin apps: the Argon2id of the master password, the AEAD of the body and
 # of the slots, the key derivation of the slot keys, SHA-256 of the digests and of the fingerprint,
 # the AZX header of the file, the OS random source (salts, nonces, the data key, the device keys).
-azul-crypto = { path = "../azul-crypto" }
+azlin-crypto = { path = "../crypto" }
 # Wiping keys, the master password and decrypted bytes.
 zeroize = { version = "1.8", features = ["alloc"] }
 
 # The SQLite the vault runs on: turso, pure Rust, in memory: the same published fork the dll's `Db`
-# and azul-storage's index cache use (`turso-azul` 0.7.4, default features off: no mimalloc, no FTS, no
+# and azlin-storage's index cache use (`turso-azul` 0.7.4, default features off: no mimalloc, no FTS, no
 # io_uring), `turso_core` (the fork's `turso-core-azul`, the engine `turso-azul` runs on) for its in-memory IO (the database image goes in and out as bytes; no
 # plaintext file is ever written). Like the dll's database, this crate does not build for 32-bit
 # Linux: turso's sync engine does not compile there (`pos as i64` into a 32-bit `off_t`). All three
@@ -41,12 +41,12 @@ zeroize = { version = "1.8", features = ["alloc"] }
 turso = { package = "turso-azul", version = "0.7.4", default-features = false }
 turso_core = { package = "turso-core-azul", version = "0.7.4", default-features = false }
 # turso pulls aegis, whose build.rs compiles C AES with `cc`; `pure-rust` skips the C build (the
-# dll and azul-storage name it the same way, so feature unification turns it on wherever turso is).
+# dll and azlin-storage name it the same way, so feature unification turns it on wherever turso is).
 aegis = { version = "0.9", features = ["pure-rust"] }
 
 [dev-dependencies]
 # The shared temporary folder for tests (azul_pim::testing::TempDir).
-azul-pim = { path = "../azul-pim", features = ["test-util"] }
+azlin-pim = { path = "../pim", features = ["test-util"] }
 
 [lib]
 name = "azpasswordcore"

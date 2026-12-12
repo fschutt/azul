@@ -1,5 +1,5 @@
 [package]
-name = "AzContacts"
+name = "azlin-contacts"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -12,21 +12,21 @@ description = """
     company, notes, custom fields), vCard 3.0 / 4.0 import and export, a
     duplicates finder with merge. One .vcf FILE per contact under
     contacts/<uuid>.vcf in the user's data folder, written on an azul Thread
-    through azul-storage (a LocalDrive today, the user's S3 bucket later).
-    Built on azul's S4 PimShell with the shared skeleton of azul-appkit.
+    through azlin-storage (a LocalDrive today, the user's S3 bucket later).
+    Built on azul's S4 PimShell with the shared skeleton of azlin-appkit.
 """
 publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The PIM logic the Azlin apps share: addresses, vCard content lines, search, initials (plain Rust).
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../../libs/pim" }
 # The seed of the ids that name files (azul_storage::ids::random_seed).
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../../libs/storage" }
 # The address book without azul types (vCard, the contact, the list, duplicates, CSV, the files),
 # shared with the Azlin Bridge's CardDAV.
-azul-contacts-core = { path = "../azul-contacts-core" }
+azlin-contacts-core = { path = "../../libs/contacts-core" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The entry point of a phone app (the activity loads the library, the constructor starts the app).

@@ -45,7 +45,7 @@ fn a_recovery_key_is_the_same_for_the_same_code_and_drive_and_another_for_anothe
 
 /// Known answers that no code of the kit made: HKDF-SHA256 (RFC 5869) and Ed25519 (RFC 8032
 /// section 6) written out in Python's standard library, as scripts/azlin_ed25519.py does. The key
-/// bytes did not change when the keys moved to the compat module of azul-crypto.
+/// bytes did not change when the keys moved to the compat module of azlin-crypto.
 #[test]
 fn a_recovery_key_and_a_device_key_give_the_known_answers_of_hkdf_and_ed25519() {
     let code = b"correct horse battery staple";

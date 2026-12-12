@@ -10,7 +10,7 @@ same moment (scripts/ci/layout_audit.py: boxes over the window's edges, tappable
 edge) as `phone-fit.md`. A step that fails is written down (`audit-steps.txt`) and the walk goes on: the audit is
 about what the pictures show, a missing control is a finding, not a stop.
 
-The same walk is what the scenario files of the refactor (examples/azul-maps/e2e, examples/azul-code/e2e) shoot
+The same walk is what the scenario files of the refactor (apps/maps/e2e, apps/code/e2e) shoot
 again after it, as the AFTER side of each pair; the sizes are the acceptance sizes of the brief (section 4).
 """
 

@@ -18,10 +18,11 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{calls, Allow, Budget, Gate, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
 
 /// The rule's name.
 const FOREIGN: &str = "foreign-transport";
@@ -29,51 +30,51 @@ const FOREIGN: &str = "foreign-transport";
 /// Where a foreign transport is made today, and why it is not Azlin's.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-drive/src/jobs.rs",
+        "apps/drive/src/jobs.rs",
         FOREIGN,
         2,
         "the test connection of a data source the user typed, and the OAuth code exchange of a \
          provider's sign-in",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/actions.rs",
+        "apps/drive/src/actions.rs",
         FOREIGN,
         1,
         "the public link of an S3 drive: signed on this computer, never sent",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/lib.rs",
+        "apps/drive/src/lib.rs",
         FOREIGN,
         1,
         "the drive of an entry that is not an Azlin drive (a data source, a bucket of the user's)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/encryption.rs",
+        "apps/drive/src/encryption.rs",
         FOREIGN,
         1,
         "the end of a provider's sign-in when its drive is removed",
     ),
     Allow::exactly(
-        "examples/azul-mail/src/lib.rs",
+        "apps/mail/src/lib.rs",
         FOREIGN,
         2,
         "the OAuth refresh of an IMAP account at its provider, and the discovery of a new account's \
          servers: the autoconfig files of the address's own domain (the wizard, once per address)",
     ),
     Allow::exactly(
-        "examples/azul-mail/src/sources.rs",
+        "apps/mail/src/sources.rs",
         FOREIGN,
         1,
         "the JMAP server of an account: the host the user typed, with the account's own sign-in",
     ),
     Allow::exactly(
-        "examples/azul-news/src/jobs.rs",
+        "apps/news/src/jobs.rs",
         FOREIGN,
         4,
         "a feed, an article and its pictures are anybody's",
     ),
     Allow::exactly(
-        "examples/azul-appkit/src/ai_remote.rs",
+        "libs/appkit/src/ai_remote.rs",
         FOREIGN,
         1,
         "a request to the provider the person chose and pasted their own key for, only for the use they allowed (sorting mail, \
@@ -83,14 +84,14 @@ const ALLOWED: &[Allow] = &[
          in the keyring and sent in one header",
     ),
     Allow::exactly(
-        "examples/azul-appkit/src/ai_page.rs",
+        "libs/appkit/src/ai_page.rs",
         FOREIGN,
         1,
         "the download of a model file the person asked for, from the host the catalog names (a public \
          model host, never an Azlin service); nothing of the person's is sent",
     ),
     Allow::exactly(
-        "examples/azul-workspace/src/ws.rs",
+        "apps/workspace/src/ws.rs",
         FOREIGN,
         1,
         "the DNS provider and the registry of the user's domain: the Domain Connect settings and \
@@ -100,7 +101,7 @@ const ALLOWED: &[Allow] = &[
          host; the one transport of the app's services, nothing of Azlin's is sent",
     ),
     Allow::exactly(
-        "examples/azul-code/src/repo.rs",
+        "apps/code/src/repo.rs",
         FOREIGN,
         1,
         "the forge doors of the repository page: the HTTPS API of the git host that the remote of the folder names (GitHub, GitLab, \
@@ -108,7 +109,7 @@ const ALLOWED: &[Allow] = &[
          Azlin's is sent",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/forge_place.rs",
+        "apps/drive/src/forge_place.rs",
         FOREIGN,
         1,
         "the forge doors of the repository page of a folder: the HTTPS API of the git host that the remote of the folder names \

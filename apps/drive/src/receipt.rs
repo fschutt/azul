@@ -2,7 +2,7 @@
 //! everything this computer paid - for the drives in the list and for the ones removed or lapsed
 //! since - and saves a page as a PDF.
 //!
-//! The token server books each sale and answers it with the checkout's approval; azcloud-kit
+//! The token server books each sale and answers it with the checkout's approval; azlin-cloud-kit
 //! keeps the booked sale as a [`PaidRecord`] before the checkout leaves its list. The page is
 //! made from that record - the amount, the VAT rate, the day, the country, the payment scheme
 //! the token server booked, the order and the drive - never from today's tier list. A token

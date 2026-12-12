@@ -1,5 +1,5 @@
 [package]
-name = "AzPasswordManager"
+name = "azlin-password-manager"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -10,7 +10,7 @@ description = """
     database sealed in one container (Argon2id wraps the data key under the master
     password, a device key in the system keychain wraps it for the device,
     XChaCha20-Poly1305 seals the database), written on an azul Thread through
-    azul-storage (a LocalDrive today, the user's S3 bucket later) and carried
+    azlin-storage (a LocalDrive today, the user's S3 bucket later) and carried
     between devices by AzDrive's folder sync, two devices' edits merged entry by
     entry. No network request. Master password, or the
     OS keyring with biometrics after a first password unlock; logins,
@@ -18,7 +18,7 @@ description = """
     favourites, one-time codes (RFC 6238 TOTP), a password generator,
     search, copy with clipboard auto-clear, auto-lock, CSV (browsers,
     Bitwarden, 1Password, KeePassXC, LastPass) and Bitwarden JSON import.
-    Built on azul's S4 PimShell with the shared skeleton of azul-appkit.
+    Built on azul's S4 PimShell with the shared skeleton of azlin-appkit.
 """
 publish = false
 
@@ -26,34 +26,34 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The Azlin app skeleton: the switches, the data root, the settings file and page, About, shortcuts,
 # file jobs on a Thread.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The PIM logic the Azlin apps share: the search (diacritics folded), initials, base64.
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../../libs/pim" }
 # The drive every durable write goes through (LocalDrive today, S3Drive later), the file ids.
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../../libs/storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The vault file, its SQLite database, the key slots, the merge and the keychain seam (no libazul;
-# its own tests run without one). The vault's cipher, key derivation and hashes are roles of azul-crypto there.
-azul-password-core = { path = "../azul-password-core" }
+# its own tests run without one). The vault's cipher, key derivation and hashes are roles of azlin-crypto there.
+azlin-password-core = { path = "../../libs/password-core" }
 # The hash role: the clipboard guard's digest of a copied value.
-azul-crypto = { path = "../azul-crypto" }
+azlin-crypto = { path = "../../libs/crypto" }
 # The free memory of the device, asked before the key derivation of a vault runs (the same crate and
-# features as azul-appkit and azul-monitor).
+# features as azlin-appkit and azul-monitor).
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # ---- crypto (KEYS9 decision, scripts/KEYS9_2026_10_03.md "Crypto") ----
 # In Cargo.lock: wiping keys, the master password and decrypted bytes.
 zeroize = { version = "1.8", features = ["alloc"] }
 # In Cargo.lock: the OS random source (salts, nonces, the vault key, the generator).
 getrandom = "0.2"
-# In Cargo.lock (azul-storage, zip, tungstenite): HMAC-SHA1 / SHA-256 / SHA-512 for TOTP (RFC 6238).
+# In Cargo.lock (azlin-storage, zip, tungstenite): HMAC-SHA1 / SHA-256 / SHA-512 for TOTP (RFC 6238).
 hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
 
 [dev-dependencies]
 # The shared temporary folder for tests (azul_pim::testing::TempDir).
-azul-pim = { path = "../azul-pim", features = ["test-util"] }
+azlin-pim = { path = "../../libs/pim", features = ["test-util"] }
 
 [lib]
 name = "azpasswordmanager"

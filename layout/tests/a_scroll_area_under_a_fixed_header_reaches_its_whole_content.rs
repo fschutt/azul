@@ -1,7 +1,7 @@
 //! A scroll area that fills what a fixed header leaves of a flex column reaches all of its
 //! content.
 //!
-//! The shape is AzCalendar's week view (`examples/azul-calendar`): a window-high flex column
+//! The shape is AzCalendar's week view (`apps/calendar`): a window-high flex column
 //! (toolbar, the week, a footer), the week a flex row item holding a flex column of a fixed
 //! day-header row and a scroll area, and in the scroll area the whole day, 24 hours at 48 px.
 //! The header row stays where it is; the scroll area takes the rest of the column

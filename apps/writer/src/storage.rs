@@ -1,7 +1,7 @@
 //! Where AzWriter's files live in the data tree (user ruling, the S3
 //! split): `writer/<uuid>.md` per document, `writer/exports/<title>.pdf`
-//! (and `.md`) for exports. Every read and write is an azul-appkit file job
-//! on an azul `Thread` against the data root's azul-storage drive (a
+//! (and `.md`) for exports. Every read and write is an azlin-appkit file job
+//! on an azul `Thread` against the data root's azlin-storage drive (a
 //! `LocalDrive` today, the user's bucket later) - never from a callback.
 
 use azul_appkit::FileJob;

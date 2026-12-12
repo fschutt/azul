@@ -40,7 +40,7 @@ cargo build --release -p azul-dll --features build-dll > out/engine-build-lib.lo
   || { tail -30 out/engine-build-lib.log; echo "the library did not build"; exit 3; }
 cp target/release/libazul.so "$cabi/"
 for app in $apps; do
-  AZ_LINK_PATH="$cabi" cargo build --release -p "$app" > "out/engine-build-$app.log" 2>&1 \
+  AZ_LINK_PATH="$cabi" cargo build --release -p "$(python3 scripts/demo_apps.py cargo-package "$app")" > "out/engine-build-$app.log" 2>&1 \
     || { tail -30 "out/engine-build-$app.log"; echo "$app did not build"; exit 3; }
 done
 

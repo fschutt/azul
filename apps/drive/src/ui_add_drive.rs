@@ -665,7 +665,7 @@ fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
         children.push(note("azdrive-add-paying-happens-payment-page"));
     }
     children.push(buttons(row));
-    // A voucher is never a pill: a line of its own (azul-pay's pills).
+    // A voucher is never a pill: a line of its own (azlin-pay's pills).
     if !d.paying() {
         children.push(buttons(vec![button(
             app,

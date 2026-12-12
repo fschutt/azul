@@ -15,9 +15,9 @@ asks for the list to be lowered, so the list only shrinks.
 What it is not: a proof of reach. A panic that nothing hostile can trigger is counted like one
 that anything can; the lint set (`clippy::unwrap_used`, `expect_used`, `panic`, `unreachable`,
 `todo`, `unimplemented`, denied outside tests in azlin-preflate and azlin-compress and, module by
-module, in the parsing modules of azul-storage - `examples/azul-srcgate/tests/lint_gate.rs` keeps
-the attributes there) and the fuzz targets (`examples/azul-storage/fuzz`,
-`examples/azcloud-kit/fuzz`) are what keep the count honest.
+module, in the parsing modules of azul-storage - `libs/srcgate/tests/lint_gate.rs` keeps
+the attributes there) and the fuzz targets (`libs/storage/fuzz`,
+`libs/cloud-kit/fuzz`) are what keep the count honest.
 """
 
 import json
@@ -30,10 +30,10 @@ LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "panic_surface.j
 
 # The crates, and under each the folders and files that are read (relative to the crate's src).
 CRATES = {
-    "azlin-preflate": ("examples/azlin-preflate/src", None),
-    "azlin-compress": ("examples/azlin-compress/src", None),
+    "azlin-preflate": ("libs/preflate/src", None),
+    "azlin-compress": ("libs/compress/src", None),
     "azul-storage": (
-        "examples/azul-storage/src",
+        "libs/storage/src",
         [
             "http1.rs",
             "s3.rs",

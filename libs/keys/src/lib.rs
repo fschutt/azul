@@ -18,11 +18,11 @@
 //! | `envelope` | envelope v2: the wrap format, algorithms 1 and 2, the signer, the key-less shape and signature checks | S15b |
 //! | `member`, `group`, `space` | the key hierarchy: member and device key bundles, group keys, space keys per epoch (`K_seal`, `K_chunk`), the epoch chain, the history modes | S15c1 |
 //! | `epoch`, `reg_wrap`, `rekey`, `recovery`, `binding` | stubs: `//! owned by lane W1-S15x` | S15c2 to S15e |
-//! | [`strong`] | the envelope and the signature set of suite 3, the key hierarchy, the epoch chain and the recovery paths (a 256-bit code, shares for contacts) on the roles of `azul-crypto` | crypto audit 2026-12-09 (CRYPTO-30 to 34, 13b) |
+//! | [`strong`] | the envelope and the signature set of suite 3, the key hierarchy, the epoch chain and the recovery paths (a 256-bit code, shares for contacts) on the roles of `azlin-crypto` | crypto audit 2026-12-09 (CRYPTO-30 to 34, 13b) |
 //!
 //! Features: `os-rng` (default: `OsEntropy` over `getrandom`), `pq` (envelope algorithm 2, X25519
 //! and ML-KEM-768, which is suite 2: it is still read, and written only for a named peer; it adds
-//! no dependency, the ML-KEM-768 code is a helper of `azul-crypto`), `binding` (the hardware
+//! no dependency, the ML-KEM-768 code is a helper of `azlin-crypto`), `binding` (the hardware
 //! binding, S15e) and `test-support` (`SeededEntropy`, `FailingEntropy`, `ManualClock`,
 //! `MapDirectory`, `MapChainView`: test doubles, never in a production build).
 //! Every dependent uses this crate with `default-features = false`.

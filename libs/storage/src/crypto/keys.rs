@@ -3,7 +3,7 @@
 //! clear; a share never holds it at all (a [`super::ShareKey`] wraps file keys only).
 //!
 //! A MEMBER is a device or a person with a key pair ([`MemberKey`]). The secret stays in that
-//! member's OS keyring. The member wrap is FILE VERSION 2 (`azul-crypto`, suite 3, strong-1024:
+//! member's OS keyring. The member wrap is FILE VERSION 2 (`azlin-crypto`, suite 3, strong-1024:
 //! P-384 and ML-KEM-1024). The drive key is sealed to the member's public key with `seal_to`, and
 //! the result is an AZX envelope. The context of the envelope binds the drive, the member and the
 //! drive key's id. The key file is JSON, so a reader dispatches on `version`. The envelope is in
@@ -11,13 +11,13 @@
 //!
 //! FILE VERSION 1 (until 2026-12) sealed the drive key to an X25519 key, from the primitives of
 //! the crates. A bucket may hold such a file until its member unlocks. The file is READ through
-//! the legacy opener of `azul-crypto` ([`azul_crypto::compat::open_azlin_member_wrap_v1`]). It is
+//! the legacy opener of `azlin-crypto` ([`azul_crypto::compat::open_azlin_member_wrap_v1`]). It is
 //! NEVER WRITTEN. A device rewraps its own file on the first unlock
 //! ([`super::device::unlock_reporting`]). The gate `tests/member_wrap_gate.rs` of the source gate
 //! fails the build when a function outside the tests makes a version 1 file.
 //!
 //! The RECOVERY CODE ([`RecoveryCode`]) is 256 random bits, written as 52 Crockford base32
-//! symbols in groups of four. The password-hash role of `azul-crypto` (Argon2id) turns it into a
+//! symbols in groups of four. The password-hash role of `azlin-crypto` (Argon2id) turns it into a
 //! root key. It uses 512 MiB, 3 passes and 4 lanes by default, and the cost and the salt are stored
 //! with the wrap. The key-derivation role turns the root key into the wrapping key, and the AEAD role seals
 //! the drive key with it. Other keys, like the lockdown signing key, can come from the same root
@@ -271,7 +271,7 @@ impl fmt::Debug for MemberPublic {
     }
 }
 
-/// An `azul-crypto` error as this module's error. A wrong key stays a wrong key. A suite this
+/// An `azlin-crypto` error as this module's error. A wrong key stays a wrong key. A suite this
 /// build does not know, or its policy refuses, stays visible as `Unsupported`, with the code and
 /// the number. Bytes that are not what their format says are `Damaged`.
 fn suite_error(e: SuiteError) -> CryptoError {
@@ -565,7 +565,7 @@ impl WrapKey for MemberSecret {
 }
 
 /// The suite a member wrap is sealed under: suite 3, strong-1024 (P-384 and ML-KEM-1024). It is
-/// the default of `azul-crypto`. The policy that writes it is [`Policy::strongest`].
+/// the default of `azlin-crypto`. The policy that writes it is [`Policy::strongest`].
 const MEMBER_SUITE: SuiteId = SUITE_STRONG_1024;
 
 /// The most bytes the envelope of a member wrap may have: 30 KiB. Its hex text and the rest of the
@@ -584,7 +584,7 @@ fn member_envelope_context(drive: &str, member: &str, drive_key_id: &KeyId) -> V
 }
 
 /// The drive key sealed to one member's key: `.azlin/keys/<member>.key`. File version 2 holds an
-/// AZX envelope of `azul-crypto` (suite 3). The fields `ephemeral`, `nonce` and `sealed` are those
+/// AZX envelope of `azlin-crypto` (suite 3). The fields `ephemeral`, `nonce` and `sealed` are those
 /// of file version 1, which is only read. They are zero in a wrap of version 2. `envelope` is
 /// `None` in a wrap of version 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -693,7 +693,7 @@ impl MemberWrap {
         })
     }
 
-    /// The file version of this wrap. Version 2 holds an envelope of `azul-crypto`. Version 1 holds
+    /// The file version of this wrap. Version 2 holds an envelope of `azlin-crypto`. Version 1 holds
     /// the X25519 fields.
     #[must_use]
     pub fn version(&self) -> u32 {
@@ -1058,7 +1058,7 @@ pub struct RecoveryKdf {
 }
 
 impl RecoveryKdf {
-    /// The cost of a new recovery wrap: the phone cost of the cost registry of `azul-crypto`
+    /// The cost of a new recovery wrap: the phone cost of the cost registry of `azlin-crypto`
     /// (`COST_PHONE`: 512 MiB, 3 passes, 4 lanes). It takes about a second, once per recovery.
     /// The code itself has 256 bits, the cost is the margin. It is the floor of a new slot
     /// (`Limits::min_new_kdf_memory_kib`). A wrap of before (256 MiB, 3 passes, 1 lane) still
@@ -1132,7 +1132,7 @@ impl RecoveryKdf {
     }
 
     /// The root key of `code`: Argon2id over the code's bytes (16 or 32) and the salt, through the
-    /// password-hash role of `azul-crypto`. The cost is checked against this crate's maxima and
+    /// password-hash role of `azlin-crypto`. The cost is checked against this crate's maxima and
     /// the caps of the policy before any memory is taken, and the memory is wiped afterwards.
     fn root(&self, code: &RecoveryCode) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
         self.check()?;

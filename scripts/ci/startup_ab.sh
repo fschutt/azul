@@ -60,7 +60,7 @@ build() {
     mkdir -p "$RUNNER_TEMP/cabi-$2"
     cp "target/release/$lib" "$RUNNER_TEMP/cabi-$2/" && cp "target/release/$lib" "out/$2/"
     for app in $apps; do
-        AZ_LINK_PATH="$RUNNER_TEMP/cabi-$2" cargo build --release -p "$app" > "out/build-$2-$app.log" 2>&1 \
+        AZ_LINK_PATH="$RUNNER_TEMP/cabi-$2" cargo build --release -p "$(python3 scripts/demo_apps.py cargo-package "$app")" > "out/build-$2-$app.log" 2>&1 \
             || { tail -40 "out/build-$2-$app.log"; echo "BUILD $2: $app did not build"; exit 3; }
         tail -1 "out/build-$2-$app.log"
         cp "target/release/$app" "out/$2/"

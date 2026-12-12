@@ -12,7 +12,7 @@ mkdir -p "$RUNNER_TEMP/azul-cabi" out
 cp target/release/azul.dll target/release/azul.dll.lib "$RUNNER_TEMP/azul-cabi/"
 cp target/release/azul.dll out/
 echo "=== AzWidgets (release, linked dynamically)"
-AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo build --release -p AzWidgets 2>&1 | tail -40
+AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo build --release -p azlin-widgets 2>&1 | tail -40
 cp target/release/AzWidgets.exe out/
 cp scripts/ci/startup_measure.py out/
 ls -la out

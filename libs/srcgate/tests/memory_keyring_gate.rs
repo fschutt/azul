@@ -1,4 +1,4 @@
-//! Gate: the cargo feature `memory-keyring` of azul-storage-azul is named in `[dev-dependencies]` tables
+//! Gate: the cargo feature `memory-keyring` of azlin-storage-azul is named in `[dev-dependencies]` tables
 //! only (X-TESTFIX-AZUL2-4).
 //!
 //! The feature makes `azul_keyring::azlin_keyring_of()` (which `azlin_keyring()` goes through) - the ONE place the Azlin apps' keyring is built -
@@ -8,15 +8,15 @@
 //! their drives' keys there and a rebuilt test binary then blocked on the keychain's access prompt). In
 //! a build that SHIPS it would keep every drive key in memory only - an encrypted drive locked at the
 //! next start for good. A `[dependencies]` entry turns a feature on in the build that ships, and so does
-//! a feature list (`e2e = ["azul-storage/memory-keyring"]`, `default = [..]`) that a release build
+//! a feature list (`e2e = ["azlin-storage/memory-keyring"]`, `default = [..]`) that a release build
 //! enables: so the name stands in `[dev-dependencies]` tables (a test build's), and in its own
-//! definition - the key `memory-keyring = []` of azul-storage-azul's `[features]` - and nowhere else.
+//! definition - the key `memory-keyring = []` of azlin-storage-azul's `[features]` - and nowhere else.
 //!
 //! What it reads: every `Cargo.toml` of the workspace's own crates (not `target`, not `third_party`),
 //! as text. A line belongs to the table whose `[header]` was the last above it; a comment is not
 //! read; a name in a key, a string or an array element counts alike. A table is a dev table when one
 //! of the names of its header is `dev-dependencies` (`[dev-dependencies]`,
-//! `[target.'cfg(unix)'.dev-dependencies]`, `[dev-dependencies.azul-storage]`).
+//! `[target.'cfg(unix)'.dev-dependencies]`, `[dev-dependencies.azlin-storage]`).
 //!
 //! Second rule (X-DELTA-STRUCT3-5): the root manifest's `[workspace]` names `resolver = "2"` (or
 //! `"3"`, which resolves features the same way). That is what leaves a dev-dependency's features out
@@ -35,7 +35,7 @@ use azul_srcgate::workspace;
 const FEATURE: &str = "memory-keyring";
 
 /// The manifest that defines the feature, and the one line it does it in (spaces ignored).
-const DEFINED_IN: &str = "examples/azul-storage-azul/Cargo.toml";
+const DEFINED_IN: &str = "libs/storage-azul/Cargo.toml";
 const DEFINITION: &str = "memory-keyring=[]";
 
 /// The crates whose tests reach `azlin_keyring()` - AzDrive, AzMail and, with its `os-keyring`
@@ -43,9 +43,9 @@ const DEFINITION: &str = "memory-keyring=[]";
 /// each of them assert the keyring they reach is a map, and this keeps the gate from passing over a
 /// tree where nobody names it any more.
 const NAMING: &[&str] = &[
-    "examples/azul-drive/Cargo.toml",
-    "examples/azul-mail/Cargo.toml",
-    "examples/azul-bridge/Cargo.toml",
+    "apps/drive/Cargo.toml",
+    "apps/mail/Cargo.toml",
+    "apps/bridge/Cargo.toml",
 ];
 
 /// Folders whose manifests are not the workspace's own crates, or that hold no crate.
@@ -61,7 +61,7 @@ const NOT_READ: &[&str] = &[
     "docker",
 ];
 
-/// How deep below the workspace's root a manifest is looked for (`examples/azul-storage/fuzz/`).
+/// How deep below the workspace's root a manifest is looked for (`libs/storage/fuzz/`).
 const DEPTH: usize = 4;
 
 /// One place a manifest names the feature.
@@ -310,20 +310,20 @@ fn a_planted_name_outside_a_dev_dependencies_table_is_caught_and_the_dev_ones_ar
                 concat!(
                     "[package]\nname = \"shipped\"\n",
                     "[dependencies]\n",
-                    "azul-storage = { path = \"../azul-storage\", features = [\"azul\", \"memory-keyring\"] }\n",
+                    "azlin-storage = { path = \"../storage\", features = [\"azul\", \"memory-keyring\"] }\n",
                     "[target.'cfg(unix)'.dependencies]\n",
-                    "azul-storage = { path = \"../azul-storage\", features = [\"memory-keyring\"] }\n",
+                    "azlin-storage = { path = \"../storage\", features = [\"memory-keyring\"] }\n",
                     "[build-dependencies]\n",
-                    "azul-storage = { path = \"../azul-storage\", features = [\"memory-keyring\"] }\n",
+                    "azlin-storage = { path = \"../storage\", features = [\"memory-keyring\"] }\n",
                     "[features]\n",
-                    "e2e = [\"azul-storage/memory-keyring\"]\n",
+                    "e2e = [\"azlin-storage/memory-keyring\"]\n",
                 ),
             ),
             (
                 "examples/own-table/Cargo.toml",
                 concat!(
-                    "[dependencies.azul-storage]\n",
-                    "path = \"../azul-storage\"\n",
+                    "[dependencies.azlin-storage]\n",
+                    "path = \"../storage\"\n",
                     "features = [\n",
                     "    \"azul\",\n",
                     "    \"memory-keyring\",\n",
@@ -331,7 +331,7 @@ fn a_planted_name_outside_a_dev_dependencies_table_is_caught_and_the_dev_ones_ar
                 ),
             ),
             (
-                "examples/azul-storage-azul/Cargo.toml",
+                "libs/storage-azul/Cargo.toml",
                 concat!(
                     "[features]\n",
                     "default = [\"memory-keyring\"]\n",
@@ -341,17 +341,17 @@ fn a_planted_name_outside_a_dev_dependencies_table_is_caught_and_the_dev_ones_ar
             ),
             (
                 "Cargo.toml",
-                "[workspace.dependencies]\nazul-storage = { features = [\"memory-keyring\"] }\n",
+                "[workspace.dependencies]\nazlin-storage = { features = [\"memory-keyring\"] }\n",
             ),
             (
                 "examples/tests-only/Cargo.toml",
                 concat!(
                     "[dev-dependencies]\n",
-                    "azul-storage = { path = \"../azul-storage\", features = [\"testing\", \"memory-keyring\"] }\n",
+                    "azlin-storage = { path = \"../storage\", features = [\"testing\", \"memory-keyring\"] }\n",
                     "[target.'cfg(unix)'.dev-dependencies]\n",
-                    "azul-storage = { path = \"../azul-storage\", features = [\"memory-keyring\"] } # a comment\n",
-                    "[dev-dependencies.azul-storage]\n",
-                    "path = \"../azul-storage\"\n",
+                    "azlin-storage = { path = \"../storage\", features = [\"memory-keyring\"] } # a comment\n",
+                    "[dev-dependencies.azlin-storage]\n",
+                    "path = \"../storage\"\n",
                     "features = [\"memory-keyring\"]\n",
                 ),
             ),
@@ -386,11 +386,11 @@ fn a_planted_name_outside_a_dev_dependencies_table_is_caught_and_the_dev_ones_ar
         "[dependencies.x]: {wrong:#?}"
     );
     assert!(
-        at("examples/azul-storage-azul/Cargo.toml", 2),
+        at("libs/storage-azul/Cargo.toml", 2),
         "a default list: {wrong:#?}"
     );
     assert!(at("Cargo.toml", 2), "[workspace.dependencies]: {wrong:#?}");
-    // The definition (line 4 of azul-storage's manifest), the three dev tables, the comment.
+    // The definition (line 4 of azlin-storage's manifest), the three dev tables, the comment.
     assert_eq!(wrong.len(), 7, "{wrong:#?}");
     assert!(
         named
@@ -419,7 +419,7 @@ fn a_definition_that_lists_something_or_stands_in_another_manifest_is_a_finding(
     let listing = base_with(
         "listing",
         &[(
-            "examples/azul-storage-azul/Cargo.toml",
+            "libs/storage-azul/Cargo.toml",
             "[features]\nmemory-keyring = [\"azul\"]\n",
         )],
     );
@@ -441,7 +441,7 @@ fn a_definition_that_lists_something_or_stands_in_another_manifest_is_a_finding(
     let right = base_with(
         "right",
         &[(
-            "examples/azul-storage-azul/Cargo.toml",
+            "libs/storage-azul/Cargo.toml",
             "[features]\nmemory-keyring = [] # tests only\n",
         )],
     );

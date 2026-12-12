@@ -4,7 +4,7 @@
 //! `wire_*` functions and `Review::handle` are the part AzReview writes for itself, in the order of the document. The network is the
 //! mock one so that this runs anywhere; in AzReview `MockLink` is `IrohLink` (feature `azul`) and nothing else changes.
 //!
-//! Run it: `cargo run -p azul-review-link --example host_wiring`. It pairs a phone, drags the page, presses a button and lets the
+//! Run it: `cargo run -p azlin-review-link --example host_wiring`. It pairs a phone, drags the page, presses a button and lets the
 //! agent finish, and asserts what AzReview saw at each step (so the example fails when the API stops matching the document).
 
 use azul_review_link::access::{ScreenId, ScreenInfo, TrustRecord};

@@ -14,7 +14,7 @@ straight line between start and destination, the panel its great-circle distance
 worker's estimate (step 1), and the map frames both ends. `AZMAPS_TRAVEL <mode> <from> <to>` goes to
 stdout on every change.
 
-Steps 1 to 4 are built: `examples/azul-routing` (no azul types) has the tile math, the corridor,
+Steps 1 to 4 are built: `libs/routing` (no azul types) has the tile math, the corridor,
 the routable-tiles reader and writer, the road graph, A* and the widening, the parallel fetch with
 its memory and disk cache, and the `routing-tiles` generator that cuts an OpenStreetMap extract
 into zoom 8 / 11 / 14 tiles. AzMaps' route worker uses it when it is given tiles
@@ -60,8 +60,8 @@ the "level change" A* uses.
 
 The tiles are Valhalla's road graph as gzipped protobuf at `tiles/<z>/<x>/<y>.pbf`, next to a
 `manifest.json` that names the coverage, the tile URL template, the licence and attribution and how
-many days each zoom may be kept (azul-routing's `manifest`, `format`). The azul-routing-tiles project
-builds and publishes them from a Valhalla build; where there is none, azul-routing's `routing-tiles`
+many days each zoom may be kept (azlin-routing's `manifest`, `format`). The azul-routing-tiles project
+builds and publishes them from a Valhalla build; where there is none, azlin-routing's `routing-tiles`
 binary cuts an OpenStreetMap extract into the same tiles with the same manifest. AzMaps' `--routing`
 takes the manifest's URL, a `manifest.json` or the folder holding it (a bare `{z}/{x}/{y}` template
 still works). The manifest's attribution ("© OpenStreetMap contributors", ODbL) is shown next to
@@ -140,7 +140,7 @@ all in their own tiles, it says that instead. Every fetched tile stays cached:
   second route through the same area costs no network. Each zoom is kept as long as the manifest
   suggests (8 / 11 / 14: 56 / 28 / 14 days by default), or as Settings > Navigation > Routing
   tiles says (`routing_tiles_keep_days` in settings.json); without a network an old tile still
-  routes. Offline areas (azul-routing's `offline`) are kept apart from the cap.
+  routes. Offline areas (azlin-routing's `offline`) are kept apart from the cap.
 
 Settings > Navigation > Offline areas keeps the area framed on the map under a name
 (`offline_ui.rs`): the hosting's tile list (`tiles.txt`, named by the manifest; a copy is kept
@@ -152,7 +152,7 @@ keeps the tiles it has shown in its own disk cache.
 
 ## 5. Refinements: public transport (bahn.de and friends)
 
-What is built: azul-routing's `transit` has the `TransitProvider` trait and Transitous behind it
+What is built: azlin-routing's `transit` has the `TransitProvider` trait and Transitous behind it
 (MOTIS `/api/v6/plan`, `/api/v1/geocode`, `/api/v1/reverse-geocode`). The travel panel's transit
 mode lists its journeys (legs, lines, platforms, live delays and platform changes where the
 feeds have them, earlier / later pages, leave now / depart at / arrive by) and draws the picked
@@ -235,7 +235,7 @@ route has hundreds of segments, so it wants a polyline layer inside `MapWidget` 
 
 ## 7. Caching, offline, navigation
 
-Every online answer goes through azul-routing's `fetch`: one cache in memory and in the data
+Every online answer goes through azlin-routing's `fetch`: one cache in memory and in the data
 folder (`maps/cache/`, 128 MB, least recently used first), keyed by the question with places
 rounded to about 10 m and times in five-minute buckets, so a repeated or nearby question is
 answered without the network; a stale answer is revalidated where the service gave an `ETag` or
@@ -244,7 +244,7 @@ answered without the network; a stale answer is revalidated where the service ga
 week, journeys for five minutes, places and addresses for thirty days. The routing tiles have
 their own cache (`maps/routing/`); their URLs carry the build, so they are never revalidated.
 
-Navigation (`navigate.rs`, azul-routing's `navigation`) follows the road route from the position
+Navigation (`navigate.rs`, azlin-routing's `navigation`) follows the road route from the position
 fixes: snapped to the route, heading and speed smoothed, the next maneuver counted down and said
 (500 / 200 m in town, 2 km / 500 m on fast roads), a new route asked for after four seconds more
 than 40 m (or the fix's uncertainty) off it - at once, then at least 10 s apart, doubling after

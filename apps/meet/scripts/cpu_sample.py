@@ -4,7 +4,7 @@
 Used by `two-clients.mjs --cpu` while two AzMeet clients are in a call, and
 usable on its own:
 
-    python3 examples/azul-meet/scripts/cpu_sample.py --pid Ada=1234 --pid Ben=1235 \
+    python3 apps/meet/scripts/cpu_sample.py --pid Ada=1234 --pid Ben=1235 \
         [--seconds 15] [--interval 1] [--json]
 
 Prints one line per process with the mean and the max %CPU over the samples

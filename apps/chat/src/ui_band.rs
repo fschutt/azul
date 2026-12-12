@@ -2,7 +2,7 @@
 //! view shows (a conversation, or the screen that replaced it) big and bold under it. File's old items are behind the `...` beside the
 //! name: the storage and the settings.
 //!
-//! The Home tab shows the band (azul-appkit's `HomeBand`), the same rows as in the other apps:
+//! The Home tab shows the band (azlin-appkit's `HomeBand`), the same rows as in the other apps:
 //!
 //! - the small line: what the conversation is ("Channel, 5 people");
 //! - the big line: its name (`#general`, the person of a direct message), or the name of the screen;

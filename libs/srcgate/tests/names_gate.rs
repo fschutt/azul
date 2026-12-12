@@ -86,27 +86,27 @@ const MAKE_CHILD: &str = "make-child-call";
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 80,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 72,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 88,
     },
     Root {
-        dir: "examples/azul-appkit/src",
+        dir: "libs/appkit/src",
         min_files: 20,
     },
     Root {
-        dir: "examples/azul-appkit-config/src",
+        dir: "libs/appkit-config/src",
         min_files: 7,
     },
 ];
@@ -520,19 +520,19 @@ fn rules() -> Vec<Rule> {
 const ALLOWED: &[Allow] = &[
     // ---- the one place the engine's own names are spelled; the deleted walks are held at zero here too ----
     Allow::exactly(
-        "examples/azul-storage/src/names.rs",
+        "libs/storage/src/names.rs",
         BOOKKEEPING_NAME,
         5,
         "the one place: BOOKKEEPING, SYNC_DIR, TRASH_DIR, SPOOL_DIR, RECORD_FILE",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/names.rs",
+        "libs/storage/src/names.rs",
         VCS_NAME,
         3,
         "VCS_FOLDERS and the metadata names of Protected: the one table of the protected names",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/local.rs",
+        "libs/storage/src/local.rs",
         ON_DISK_KEY,
         1,
         "existing_key: the contained LocalDrive's key of a walk to what is there (a read, a delete, \
@@ -540,20 +540,20 @@ const ALLOWED: &[Allow] = &[
          (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/movein.rs",
+        "libs/cloud-kit/src/sync/movein.rs",
         ON_DISK_KEY,
         1,
         "move_in's look at the destination the user typed: is it taken? (a look, no folder made) \
          (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/movein.rs",
+        "libs/cloud-kit/src/sync/movein.rs",
         PARENT_OF_EXISTING,
         1,
         "move_in's look at the destination: walked to, never made (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/movein.rs",
+        "libs/cloud-kit/src/sync/movein.rs",
         PARENT_OF_NEW,
         1,
         "copy_one: the folders of each copy, made after Policy::admit for a name of the user's own folder \
@@ -561,7 +561,7 @@ const ALLOWED: &[Allow] = &[
          X-DELTA-STRUCT-DRIVE-2: a key that was only checked makes no folder)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/local.rs",
+        "libs/storage/src/local.rs",
         PARENT_OF_EXISTING,
         3,
         "the contained LocalDrive's walks to what is there: contained_parent_existing, \
@@ -569,7 +569,7 @@ const ALLOWED: &[Allow] = &[
          X-DELTA-STRUCT4-7)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/local.rs",
+        "libs/storage/src/local.rs",
         PARENT_OF_NEW,
         3,
         "the contained LocalDrive's walks that make a folder, each after Policy::admit for a copy's rows \
@@ -577,14 +577,14 @@ const ALLOWED: &[Allow] = &[
          C6c; X-DELTA-STRUCT-DRIVE-2)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/local.rs",
+        "libs/storage/src/local.rs",
         MAKE_CHILD,
         1,
         "contained_make_folder: the last folder of a name a person chose, made after `new_key` (an \
          `Admitted` key) made its parents (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/beneath.rs",
+        "libs/storage/src/beneath.rs",
         MAKE_CHILD,
         4,
         "the four walks that make - `Root::dir_new` and `parent_of_new` (an `Admitted` key), `own_dir` \
@@ -592,7 +592,7 @@ const ALLOWED: &[Allow] = &[
          (ARCH29 C6c; X-DELTA-STRUCT-DRIVE-1)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/testing.rs",
+        "libs/storage/src/testing.rs",
         MAKE_CHILD,
         1,
         "make_folder_chain: a test's tree of folders too deep for a path (the support of the apps' tests \
@@ -600,117 +600,117 @@ const ALLOWED: &[Allow] = &[
     ),
     // ---- who chooses which purpose a name is admitted for (`Policy::admit`): one counted line each ----
     Allow::exactly(
-        "examples/azul-storage/src/local.rs",
+        "libs/storage/src/local.rs",
         ADMIT_CALL,
         1,
         "new_key: the contained LocalDrive's key of a name that is made (a write, a folder, the target of \
          a rename): Purpose::Copy (a key that was only checked makes no folder)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/xfer/plan.rs",
+        "libs/storage/src/xfer/plan.rs",
         ADMIT_CALL,
         1,
         "NameCheck::refuses: the names a transfer writes into a folder of this computer (Purpose::Copy; a \
          download and a paste are copies)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/fileops.rs",
+        "apps/drive/src/fileops.rs",
         ADMIT_CALL,
         1,
         "check_name_on: a name a person typed for a new folder or a rename (Purpose::UserTyped); the name \
          is only checked here, no folder is made from the answer",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/archive.rs",
+        "apps/drive/src/archive.rs",
         ADMIT_CALL,
         1,
         "target_of_on: a name of the rescue copy of a locked drive (Purpose::Rescue: a path under the \
          rescue folder, which the copy makes itself)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/names.rs",
+        "libs/cloud-kit/src/sync/names.rs",
         ADMIT_CALL,
         1,
         "make_parent_of: the sync's one create (Purpose::Sync, the rows of a synced name)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/mod.rs",
+        "libs/cloud-kit/src/sync/mod.rs",
         ADMIT_CALL,
         1,
         "apply_folders: a folder the plan makes here (Purpose::Sync)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/mod.rs",
+        "libs/cloud-kit/src/sync/mod.rs",
         DIR_NEW,
         1,
         "apply_folders: the folder of an `Admitted` key (Purpose::Sync), made without a link and on the \
          folder's own disk (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/session.rs",
+        "libs/cloud-kit/src/sync/session.rs",
         ADMIT_CALL,
         2,
         "the folders of cloud-only files (Purpose::Sync: no folder of a protected name is made for a name \
          of the drive) and decrypt's name of an opened copy (Purpose::Open)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/session.rs",
+        "libs/cloud-kit/src/sync/session.rs",
         DIR_NEW,
         1,
         "the folders of cloud-only files, made for a key the rows of a synced name admitted \
          (X-DELTA-STRUCT-DRIVE-1: it was `tree.dir(folder, true)` for the keys of the drive's index)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/movein.rs",
+        "libs/cloud-kit/src/sync/movein.rs",
         ADMIT_CALL,
         2,
         "copy_one and copy_tree: the names of the user's own folder that moves in (Purpose::Copy: a \
          repository keeps its `.git`, a spelling a disk would merge into one is refused)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/movein.rs",
+        "libs/cloud-kit/src/sync/movein.rs",
         DIR_NEW,
         1,
         "copy_tree: the folder of a folder that moves in, made after the rows of a name a person chose \
          (X-DELTA-STRUCT-DRIVE-1: it was `tree.dir(key, true)`)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/root.rs",
+        "libs/cloud-kit/src/sync/root.rs",
         ON_DISK_KEY,
         1,
         "trash_target: the key of a file that goes into the trash is a record of this device's, whose own \
          folders are copied under the pass's trash folder",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/root.rs",
+        "libs/cloud-kit/src/sync/root.rs",
         OWN_DIR,
         3,
         "the engine's own folders, from literals: the marker's (write_marker), the spool (spool) and the \
          probe's (probe_volume)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/root.rs",
+        "libs/cloud-kit/src/sync/root.rs",
         TRASH_DIR_CALL,
         1,
         "trash_target: the trash folder of a pass and the folders of the file that goes into it, under \
          `.azlin/sync/trash/<stamp>/` (X-DELTA-STRUCT-DRIVE-1)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/migrate.rs",
+        "libs/storage/src/migrate.rs",
         BOOKKEEPING_NAME,
         1,
         "is_plaintext_key: a bucket key under `.azlin/` is no plaintext file of the drive: Z30-R3 \
          (Protected::is_bookkeeping)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/meta/index.rs",
+        "libs/storage/src/meta/index.rs",
         BOOKKEEPING_NAME,
         1,
         "SYNC_BOOKKEEPING: the sync's `.azlin/sync/` under the drive index's reserved names: \
          Z30-R3 (names::SYNC_DIR)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/rules.rs",
+        "libs/cloud-kit/src/sync/rules.rs",
         VCS_NAME,
         3,
         "the scan exclusions `.git/`, `.hg/`, `.svn/`: they keep the files out of uploads and \
@@ -718,41 +718,41 @@ const ALLOWED: &[Allow] = &[
          drive in any spelling",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/git_repo.rs",
+        "apps/drive/src/git_repo.rs",
         VCS_NAME,
         1,
         "the branch chip looks for a repository's own `.git` folder: it reads a repository on \
          this computer, it does not make a path from a drive's name",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/ui_git.rs",
+        "apps/drive/src/ui_git.rs",
         VCS_NAME,
         2,
         "the git view reads a repository's own `.git/objects` and `.git/logs`",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/rules.rs",
+        "libs/cloud-kit/src/sync/rules.rs",
         BOOKKEEPING_NAME,
         1,
         "the scan exclusion `/.azlin/`: it keeps the files out of uploads and gives the report \
          its reason, while Protected (through admit) is what refuses a name from the drive",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/settings.rs",
+        "libs/cloud-kit/src/settings.rs",
         BOOKKEEPING_NAME,
         1,
         "the text `~/.azlin/config.json` a settings row shows: the user's config folder, no \
          synced folder's bookkeeping",
     ),
     Allow::exactly(
-        "examples/azul-appkit-config/src/azlin_config.rs",
+        "libs/appkit-config/src/azlin_config.rs",
         BOOKKEEPING_NAME,
         1,
         "CONFIG_DIR: the user's `~/.azlin` config folder, a different thing from a synced \
          folder's bookkeeping",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/local.rs",
+        "libs/cloud-kit/src/sync/local.rs",
         ON_DISK_KEY,
         2,
         "stat_now (the lstat of a key the engine knows: a scan's entry, a base entry) and \
@@ -760,26 +760,26 @@ const ALLOWED: &[Allow] = &[
          looked at, never made (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/local.rs",
+        "libs/cloud-kit/src/sync/local.rs",
         PARENT_OF_EXISTING,
         2,
         "the walks of stat_now and prune_empty_parents: to what is there, no folder made (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/session.rs",
+        "libs/cloud-kit/src/sync/session.rs",
         ON_DISK_KEY,
         1,
         "keep_in_trash: the conflict's key is the engine's own record of a file here, read for the \
          copy the trash keeps (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/session.rs",
+        "libs/cloud-kit/src/sync/session.rs",
         PARENT_OF_EXISTING,
         1,
         "keep_in_trash's walk to the file: no folder made (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/mod.rs",
+        "libs/cloud-kit/src/sync/mod.rs",
         WALK_EXISTING,
         8,
         "the pass's walks to a name that is on the disk: four a scan's entry (open_found, move_here's \
@@ -789,7 +789,7 @@ const ALLOWED: &[Allow] = &[
          which takes it aside in its folder, walk by an admitted key now)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/mod.rs",
+        "libs/cloud-kit/src/sync/mod.rs",
         WALK_ADMITTED,
         3,
         "the pass's walks to a name that is on the disk and passed the rows of a synced name, for a name \
@@ -797,39 +797,39 @@ const ALLOWED: &[Allow] = &[
          file taken aside by \"Free up space\" (evict_file) (X-DELTA-STRUCT4-7)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/mod.rs",
+        "libs/cloud-kit/src/sync/mod.rs",
         MAKE_PARENT_OF,
         5,
         "the pass's creates, each after the rows of a name from the drive: move_here's target, \
          write_download, write_link, fetch_one and move_folders_here's target (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/names.rs",
+        "libs/cloud-kit/src/sync/names.rs",
         ON_DISK_KEY,
         2,
         "walk_entry and walk_record: the one place of the sync that says where an OnDisk key came \
          from (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/names.rs",
+        "libs/cloud-kit/src/sync/names.rs",
         PARENT_OF_EXISTING,
         2,
         "walk_entry and walk_record walk to what is there (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/names.rs",
+        "libs/cloud-kit/src/sync/names.rs",
         PARENT_OF_NEW,
         1,
         "make_parent_of: the sync's one create, after Policy::admitted (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/names.rs",
+        "libs/cloud-kit/src/sync/names.rs",
         PARENT_OF_ADMITTED,
         1,
         "walk_admitted: the walk to a name that is there and passed the rows of a synced name (X-DELTA-STRUCT4-7)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/journal.rs",
+        "libs/cloud-kit/src/sync/journal.rs",
         WALK_EXISTING,
         1,
         "looked_at: the journal's names a recovery only looks at, removes or moves OUT of their folder (the file a \
@@ -837,7 +837,7 @@ const ALLOWED: &[Allow] = &[
          `Existing` folder (ARCH29 C6c; X-DELTA-STRUCT4-7)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/journal.rs",
+        "libs/cloud-kit/src/sync/journal.rs",
         WALK_ADMITTED,
         1,
         "put_into: the journal's names a recovery PUTS something under (the copy a conflict keeps, the name of a \
@@ -845,34 +845,34 @@ const ALLOWED: &[Allow] = &[
          name again (ARCH29 C6c; X-DELTA-STRUCT4-7)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/verify.rs",
+        "libs/cloud-kit/src/sync/verify.rs",
         WALK_ADMITTED,
         1,
         "restore: the base's key of a damaged copy walked to for the replacement, which puts a new file in \
          its place: the name passes the rows of a synced name (X-DELTA-STRUCT4-7)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/trash.rs",
+        "libs/cloud-kit/src/sync/trash.rs",
         WALK_EXISTING,
         2,
         "already_back (the oplog's key of a trashed file, a record) and untrash's source (an entry of \
          the trash's folders): walked to, never made (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/trash.rs",
+        "libs/cloud-kit/src/sync/trash.rs",
         MAKE_PARENT_OF,
         1,
         "untrash's target: the folders of the name a file goes back to, made after the rows of a \
          synced name (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/guard.rs",
+        "libs/cloud-kit/src/sync/guard.rs",
         WALK_EXISTING,
         1,
         "sample: a key of the scan or of an action of the pass, looked at for its first bytes, never made (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/e2e/",
+        "apps/drive/src/e2e/",
         BOOKKEEPING_NAME,
         9,
         "the E2E commands look at the disk by name on purpose (the bookkeeping is what some of \
@@ -923,12 +923,12 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 const SMALL: &[Root] = &[Root {
-    dir: "examples/azcloud-kit/src",
+    dir: "libs/cloud-kit/src",
     min_files: 1,
 }];
 
 const LISTED: &[Allow] = &[Allow::exactly(
-    "examples/azcloud-kit/src/trashing.rs",
+    "libs/cloud-kit/src/trashing.rs",
     "bookkeeping-name",
     1,
     "the planted literal",
@@ -958,11 +958,11 @@ fn a_planted_bookkeeping_literal_and_a_parent_of_call_in_an_unlisted_file_are_ca
         "planted",
         &[
             (
-                "examples/azcloud-kit/src/lib.rs",
+                "libs/cloud-kit/src/lib.rs",
                 "mod trashing;\nmod walking;\n",
             ),
-            ("examples/azcloud-kit/src/trashing.rs", trashing.as_str()),
-            ("examples/azcloud-kit/src/walking.rs", walking.as_str()),
+            ("libs/cloud-kit/src/trashing.rs", trashing.as_str()),
+            ("libs/cloud-kit/src/walking.rs", walking.as_str()),
         ],
     );
     let wrong = check(&base, &[]).expect_err("both are findings");
@@ -970,14 +970,14 @@ fn a_planted_bookkeeping_literal_and_a_parent_of_call_in_an_unlisted_file_are_ca
     assert!(
         wrong
             .iter()
-            .any(|w| w.starts_with("examples/azcloud-kit/src/trashing.rs:2")
+            .any(|w| w.starts_with("libs/cloud-kit/src/trashing.rs:2")
                 && w.contains("bookkeeping-name")),
         "{wrong:?}"
     );
     assert!(
         wrong
             .iter()
-            .any(|w| w.starts_with("examples/azcloud-kit/src/walking.rs:2")
+            .any(|w| w.starts_with("libs/cloud-kit/src/walking.rs:2")
                 && w.contains("parent-of-call")),
         "{wrong:?}"
     );
@@ -990,25 +990,25 @@ fn a_planted_bookkeeping_literal_and_a_parent_of_call_in_an_unlisted_file_are_ca
 
 const LISTED_WALKS: &[Allow] = &[
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         WALK_LOCAL,
         1,
         "the planted walk",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         ON_DISK_KEY,
         1,
         "the planted key",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         PARENT_OF_EXISTING,
         1,
         "the planted walk to what is there",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         PARENT_OF_NEW,
         1,
         "the planted walk that makes",
@@ -1034,8 +1034,8 @@ fn a_planted_walk_local_an_on_disk_key_and_the_two_new_walks_are_caught_and_coun
     let base = base_with(
         "walks",
         &[
-            ("examples/azcloud-kit/src/lib.rs", "mod walking;\n"),
-            ("examples/azcloud-kit/src/walking.rs", walking.as_str()),
+            ("libs/cloud-kit/src/lib.rs", "mod walking;\n"),
+            ("libs/cloud-kit/src/walking.rs", walking.as_str()),
         ],
     );
     let wrong = check(&base, &[]).expect_err("four sites, none listed");
@@ -1048,7 +1048,7 @@ fn a_planted_walk_local_an_on_disk_key_and_the_two_new_walks_are_caught_and_coun
     ] {
         assert!(
             wrong.iter().any(|w| w
-                .starts_with(&format!("examples/azcloud-kit/src/walking.rs:{line}"))
+                .starts_with(&format!("libs/cloud-kit/src/walking.rs:{line}"))
                 && w.contains(rule)),
             "{rule} at line {line} in {wrong:?}"
         );
@@ -1056,7 +1056,7 @@ fn a_planted_walk_local_an_on_disk_key_and_the_two_new_walks_are_caught_and_coun
     assert_eq!(check(&base, LISTED_WALKS), Ok(4));
     // a second walk_local in the listed file is a new site: the count says so.
     std::fs::write(
-        base.join("examples/azcloud-kit/src/walking.rs"),
+        base.join("libs/cloud-kit/src/walking.rs"),
         format!("{walking}pub fn more(tree: &Root) {{\n    let _ = names::walk_local(tree, \"k\", false);\n}}\n"),
     )
     .unwrap();
@@ -1077,7 +1077,7 @@ fn a_planted_walk_local_an_on_disk_key_and_the_two_new_walks_are_caught_and_coun
         "",
     ]
     .join("\n");
-    std::fs::write(base.join("examples/azcloud-kit/src/walking.rs"), converted).unwrap();
+    std::fs::write(base.join("libs/cloud-kit/src/walking.rs"), converted).unwrap();
     let wrong = check(&base, LISTED_WALKS).expect_err("fewer walks than the list says");
     assert!(
         wrong
@@ -1109,7 +1109,7 @@ fn the_drives_protocol_keys_urls_and_messages_are_no_bookkeeping_name() {
     .join("\n");
     let base = base_with(
         "quiet",
-        &[("examples/azcloud-kit/src/lib.rs", quiet.as_str())],
+        &[("libs/cloud-kit/src/lib.rs", quiet.as_str())],
     );
     assert_eq!(check(&base, &[]), Ok(0));
     let _ = std::fs::remove_dir_all(base);
@@ -1117,31 +1117,31 @@ fn the_drives_protocol_keys_urls_and_messages_are_no_bookkeeping_name() {
 
 const LISTED_MAKERS: &[Allow] = &[
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         ADMIT_CALL,
         1,
         "the planted admission",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         DIR_NEW,
         1,
         "the planted folder of an admitted key",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         OWN_DIR,
         1,
         "the planted own folder",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         TRASH_DIR_CALL,
         1,
         "the planted trash folder",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/walking.rs",
+        "libs/cloud-kit/src/walking.rs",
         MAKE_CHILD,
         1,
         "the planted child",
@@ -1169,8 +1169,8 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
     let base = base_with(
         "makers",
         &[
-            ("examples/azcloud-kit/src/lib.rs", "mod walking;\n"),
-            ("examples/azcloud-kit/src/walking.rs", makers.as_str()),
+            ("libs/cloud-kit/src/lib.rs", "mod walking;\n"),
+            ("libs/cloud-kit/src/walking.rs", makers.as_str()),
         ],
     );
     let wrong = check(&base, &[]).expect_err("five makers, none listed");
@@ -1184,7 +1184,7 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
     ] {
         assert!(
             wrong.iter().any(|w| w
-                .starts_with(&format!("examples/azcloud-kit/src/walking.rs:{line}"))
+                .starts_with(&format!("libs/cloud-kit/src/walking.rs:{line}"))
                 && w.contains(rule)),
             "{rule} at line {line} in {wrong:?}"
         );
@@ -1192,7 +1192,7 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
     assert_eq!(check(&base, LISTED_MAKERS), Ok(5));
     // A second admission is a new site (a purpose chosen somewhere new): the count says so.
     std::fs::write(
-        base.join("examples/azcloud-kit/src/walking.rs"),
+        base.join("libs/cloud-kit/src/walking.rs"),
         format!("{makers}pub fn more(policy: &Policy) {{\n    let _ = policy.admit(\"k\", Purpose::UserTyped);\n}}\n"),
     )
     .unwrap();
@@ -1215,7 +1215,7 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
         "",
     ]
     .join("\n");
-    std::fs::write(base.join("examples/azcloud-kit/src/walking.rs"), deleted).unwrap();
+    std::fs::write(base.join("libs/cloud-kit/src/walking.rs"), deleted).unwrap();
     let wrong = check(&base, LISTED_MAKERS).expect_err("the deleted forms are no site anyone owns");
     for (line, rule) in [
         (2, "policy-walk-call"),
@@ -1226,7 +1226,7 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
     ] {
         assert!(
             wrong.iter().any(|w| w
-                .starts_with(&format!("examples/azcloud-kit/src/walking.rs:{line}"))
+                .starts_with(&format!("libs/cloud-kit/src/walking.rs:{line}"))
                 && w.contains(rule)),
             "{rule} at line {line} in {wrong:?}"
         );
@@ -1245,14 +1245,14 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
         "",
     ]
     .join("\n");
-    std::fs::write(base.join("examples/azcloud-kit/src/walking.rs"), clean).unwrap();
+    std::fs::write(base.join("libs/cloud-kit/src/walking.rs"), clean).unwrap();
     assert_eq!(check(&base, &[]), Ok(0));
     let _ = std::fs::remove_dir_all(base);
 }
 
-// ==== Every crate that depends on azul-storage, at count zero (X-DELTA-STRUCT3-18) ====
+// ==== Every crate that depends on azlin-storage, at count zero (X-DELTA-STRUCT3-18) ====
 //
-// `names` and `beneath` are `pub mod`s of azul-storage, and the gate read azul-storage and three of the 30
+// `names` and `beneath` are `pub mod`s of azlin-storage, and the gate read azlin-storage and three of the 30
 // crates that depend on it: a new call in the bridge, mail or contacts crates such as
 // `let k = policy.admit(&drive_key, Purpose::UserTyped)?; Root::dir_new(&tree, &k)?` moved no gate line and made
 // an exact `.git` or `.azlin` folder from a drive's name. The list of crates is read from the manifests when the
@@ -1260,32 +1260,31 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
 // admits or makes a name (the text rules about the engine's own spelling stay with the four crates that own the
 // bookkeeping). A crate that needs one of these is a new line in the list above, with its reason.
 
-/// The crates the allowances above are written for. azul-appkit-config is the part of azul-appkit that holds the
+/// The crates the allowances above are written for. azlin-appkit-config is the part of azlin-appkit that holds the
 /// config file and the data layout.
-const OWNERS: &[&str] = &["azul-storage", "azcloud-kit", "azul-drive", "azul-appkit", "azul-appkit-config"];
+const OWNERS: &[&str] = &["storage", "cloud-kit", "drive", "appkit", "appkit-config"];
 
-/// Whether the manifest `text` names azul-storage as a dependency of any table (`azul-storage = ..`,
-/// `azul-storage.workspace = true`, `[dependencies.azul-storage]`).
+/// Whether the manifest `text` names azlin-storage as a dependency of any table (`azlin-storage = ..`,
+/// `azlin-storage.workspace = true`, `[dependencies.azlin-storage]`).
 fn depends_on_storage(text: &str) -> bool {
     text.lines().any(|line| {
         let line = line.trim();
-        line.strip_prefix("azul-storage")
+        line.strip_prefix("azlin-storage")
             .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
-            || (line.starts_with('[') && line.ends_with("dependencies.azul-storage]"))
+            || (line.starts_with('[') && line.ends_with("dependencies.azlin-storage]"))
     })
 }
 
-/// Every package of `examples/` that depends on azul-storage and is none of [`OWNERS`], as the roots a gate
+/// Every package of `examples/` that depends on azlin-storage and is none of [`OWNERS`], as the roots a gate
 /// reads: from the manifests, at run time.
 fn dependents() -> &'static [Root] {
     static FOUND: std::sync::OnceLock<Vec<Root>> = std::sync::OnceLock::new();
     FOUND.get_or_init(|| {
-        let base = azul_srcgate::workspace().join("examples");
         let mut found = Vec::new();
-        for entry in std::fs::read_dir(&base)
-            .unwrap_or_else(|e| panic!("{}: {e}", base.display()))
-            .flatten()
-        {
+        for (top, entry) in ["apps", "libs", "examples"].into_iter().flat_map(|top| {
+            let base = azul_srcgate::workspace().join(top);
+            std::fs::read_dir(&base).unwrap_or_else(|e| panic!("{}: {e}", base.display())).flatten().map(move |entry| (top, entry))
+        }) {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(manifest) = std::fs::read_to_string(entry.path().join("Cargo.toml")) else {
                 continue;
@@ -1294,14 +1293,14 @@ fn dependents() -> &'static [Root] {
                 continue;
             }
             found.push(Root {
-                dir: Box::leak(format!("examples/{name}").into_boxed_str()),
+                dir: Box::leak(format!("{top}/{name}").into_boxed_str()),
                 min_files: 1,
             });
         }
         found.sort_by_key(|root| root.dir);
         assert!(
             found.len() >= 20,
-            "the manifests of the crates that depend on azul-storage were read in the wrong place: {found:?}"
+            "the manifests of the crates that depend on azlin-storage were read in the wrong place: {found:?}"
         );
         found
     })
@@ -1329,21 +1328,21 @@ fn x_delta_struct3_18_no_other_crate_that_depends_on_azul_storage_admits_or_make
 }
 
 /// The manifests are read as the gate reads them: the three spellings of a dependency, nothing for a crate that
-/// does not name azul-storage (and one that only has a longer name).
+/// does not name azlin-storage (and one that only has a longer name).
 #[test]
 fn x_delta_struct3_18_the_dependency_is_found_in_every_spelling_of_a_manifest() {
     assert!(depends_on_storage(
-        "[dependencies]\nazul-storage = { path = \"../azul-storage\" }\n"
+        "[dependencies]\nazlin-storage = { path = \"../storage\" }\n"
     ));
-    assert!(depends_on_storage("[dev-dependencies]\nazul-storage = { path = \"../azul-storage\", features = [\"testing\"] }\n"));
+    assert!(depends_on_storage("[dev-dependencies]\nazlin-storage = { path = \"../storage\", features = [\"testing\"] }\n"));
     assert!(depends_on_storage(
-        "[dependencies]\nazul-storage.workspace = true\n"
+        "[dependencies]\nazlin-storage.workspace = true\n"
     ));
     assert!(depends_on_storage(
-        "[dependencies.azul-storage]\npath = \"../azul-storage\"\n"
+        "[dependencies.azlin-storage]\npath = \"../storage\"\n"
     ));
     assert!(!depends_on_storage(
-        "[dependencies]\nazul-storage-extras = \"1\"\n# azul-storage = 1\n"
+        "[dependencies]\nazul-storage-extras = \"1\"\n# azlin-storage = 1\n"
     ));
     assert!(!depends_on_storage(
         "[package]\nname = \"azul-storage-tool\"\n"
@@ -1369,12 +1368,12 @@ fn x_delta_struct3_18_a_path_call_and_a_purpose_in_a_variable_are_caught_in_a_cr
     let base = base_with(
         "other-crate",
         &[
-            ("examples/azul-bridge/src/lib.rs", "mod names;\n"),
-            ("examples/azul-bridge/src/names.rs", planted.as_str()),
+            ("apps/bridge/src/lib.rs", "mod names;\n"),
+            ("apps/bridge/src/names.rs", planted.as_str()),
         ],
     );
     const OTHER: &[Root] = &[Root {
-        dir: "examples/azul-bridge/src",
+        dir: "apps/bridge/src",
         min_files: 1,
     }];
     let wrong = Gate {
@@ -1388,7 +1387,7 @@ fn x_delta_struct3_18_a_path_call_and_a_purpose_in_a_variable_are_caught_in_a_cr
     .expect_err("a crate nobody listed admits and makes names");
     let at = |line: usize, rule: &str| {
         wrong.iter().any(|w| {
-            w.starts_with(&format!("examples/azul-bridge/src/names.rs:{line}:")) && w.contains(rule)
+            w.starts_with(&format!("apps/bridge/src/names.rs:{line}:")) && w.contains(rule)
         })
     };
     assert!(at(2, ADMIT_CALL), "the path call: {wrong:?}");
@@ -1426,8 +1425,8 @@ fn x_delta_struct4_7_a_bare_call_an_alias_and_a_function_value_of_the_walks_are_
     let base = base_with(
         "bare-walks",
         &[
-            ("examples/azcloud-kit/src/lib.rs", "mod sneaky;\n"),
-            ("examples/azcloud-kit/src/sneaky.rs", sneaky.as_str()),
+            ("libs/cloud-kit/src/lib.rs", "mod sneaky;\n"),
+            ("libs/cloud-kit/src/sneaky.rs", sneaky.as_str()),
         ],
     );
     let wrong = check(&base, &[]).expect_err("every spelling is a site, none is listed");
@@ -1441,7 +1440,7 @@ fn x_delta_struct4_7_a_bare_call_an_alias_and_a_function_value_of_the_walks_are_
     ] {
         assert!(
             wrong.iter().any(|w| w
-                .starts_with(&format!("examples/azcloud-kit/src/sneaky.rs:{line}:"))
+                .starts_with(&format!("libs/cloud-kit/src/sneaky.rs:{line}:"))
                 && w.contains(rule)),
             "{rule} at line {line}: {wrong:?}"
         );
@@ -1468,7 +1467,7 @@ fn x_delta_struct4_7_a_bare_call_an_alias_and_a_function_value_of_the_walks_are_
         "",
     ]
     .join("\n");
-    std::fs::write(base.join("examples/azcloud-kit/src/sneaky.rs"), quiet).unwrap();
+    std::fs::write(base.join("libs/cloud-kit/src/sneaky.rs"), quiet).unwrap();
     assert_eq!(check(&base, &[]), Ok(0));
     let _ = std::fs::remove_dir_all(base);
 }

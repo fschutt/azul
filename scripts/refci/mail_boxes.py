@@ -7,8 +7,8 @@
 
 Every mail of the corpus (tests/mail_corpus/, see SOURCES.tsv) is
 1. sanitized the way AzMail shows it: `azmail-sanitize` (AzMail's
-   examples/azul-mail/src/html.rs as a filter; build it with
-   `AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p AzMail --bin azmail-sanitize`),
+   apps/mail/src/html.rs as a filter; build it with
+   `AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-mail --bin azmail-sanitize`),
    or `--sanitizer normalize` (scripts/refci/htmlnorm.py: well-formed, styles
    kept, nothing removed) or `none` (the raw bytes);
 2. given a class `azr-<n>` on every element, so the two engines' boxes pair up;
@@ -76,7 +76,7 @@ def sanitize(raw, mode, sanitizer_bin, lib_dir):
         return p.stdout.decode("utf-8"), "azmail"
     if mode == "azmail":
         raise RuntimeError(
-            "no %s; build it: AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p AzMail "
+            "no %s; build it: AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-mail "
             "--bin azmail-sanitize (or pass --sanitizer normalize)" % sanitizer_bin)
     if mode == "none":
         return raw, "none"

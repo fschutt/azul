@@ -189,6 +189,8 @@ GRCOV_FILTERS=(
   --ignore "*/.rustup/*"
   --ignore "*/tests/*"
   --ignore "*/examples/*"
+  --ignore "*/apps/*"
+  --ignore "*/libs/*"
 
   # Drop the generated test suites from the MEASURED SOURCE.
   #

@@ -9,7 +9,7 @@
 //! with an `n` that was read. This gate keeps the attributes from being deleted or forgotten on a
 //! new parser: the lints are the compiler's, the presence is the gate's.
 //! (`scripts/panic_surface.py` counts what is written; the fuzz targets of
-//! `examples/azul-storage/fuzz` look for what is left.)
+//! `libs/storage/fuzz` look for what is left.)
 //!
 //! It reads attributes as tokens ([`azul_srcgate::lex`]), as the other gates read calls: an
 //! attribute is found by its identifiers, not parsed. The cases at the end show what it relies on.
@@ -37,29 +37,29 @@ const PANIC_FAMILY: &[&str] = &[
 ];
 
 /// The modules whose shipped code denies the panic family (a `mod.rs` covers its folder, a crate's
-/// `lib.rs` the crate): the formats and the transports of azul-storage that read what a bucket, a
+/// `lib.rs` the crate): the formats and the transports of azlin-storage that read what a bucket, a
 /// key file or an index holds, and the two crates below it that decode what a member of the drive
-/// wrote (azlin-compress, azlin-preflate). The three crates of AzERP are here too (azul-erp-core,
-/// azul-erp-glue, azul-erp-sync): they read a scene and the change files other devices wrote. A module
+/// wrote (azlin-compress, azlin-preflate). The three crates of AzERP are here too (azlin-erp-core,
+/// azlin-erp-glue, azlin-erp-sync): they read a scene and the change files other devices wrote. A module
 /// that reads bytes of that kind is added here with its attribute.
 const MODULES: &[&str] = &[
-    "examples/azlin-compress/src/lib.rs",
-    "examples/azlin-preflate/src/lib.rs",
-    "examples/azul-erp-core/src/lib.rs",
-    "examples/azul-erp-glue/src/lib.rs",
-    "examples/azul-erp-sync/src/lib.rs",
-    "examples/azul-storage/src/crypto/mod.rs",
-    "examples/azul-storage/src/meta/mod.rs",
-    "examples/azul-storage/src/http1.rs",
-    "examples/azul-storage/src/s3.rs",
-    "examples/azul-storage/src/sharing.rs",
-    "examples/azul-storage/src/packing.rs",
-    "examples/azul-storage/src/encrypted.rs",
-    "examples/azul-storage/src/encrypted_upload.rs",
-    "examples/azul-storage/src/rotation.rs",
-    "examples/azul-storage/src/migrate.rs",
-    "examples/azul-storage/src/recompress.rs",
-    "examples/azul-storage/src/xml.rs",
+    "libs/compress/src/lib.rs",
+    "libs/preflate/src/lib.rs",
+    "libs/erp-core/src/lib.rs",
+    "libs/erp-glue/src/lib.rs",
+    "libs/erp-sync/src/lib.rs",
+    "libs/storage/src/crypto/mod.rs",
+    "libs/storage/src/meta/mod.rs",
+    "libs/storage/src/http1.rs",
+    "libs/storage/src/s3.rs",
+    "libs/storage/src/sharing.rs",
+    "libs/storage/src/packing.rs",
+    "libs/storage/src/encrypted.rs",
+    "libs/storage/src/encrypted_upload.rs",
+    "libs/storage/src/rotation.rs",
+    "libs/storage/src/migrate.rs",
+    "libs/storage/src/recompress.rs",
+    "libs/storage/src/xml.rs",
 ];
 
 /// Files whose every function of a given name denies `clippy::indexing_slicing`: the readers of an
@@ -70,27 +70,27 @@ const MODULES: &[&str] = &[
 /// call it).
 const NO_INDEXING: &[(&str, Where, &[&str])] = &[
     (
-        "examples/azul-storage/src/crypto/azl1.rs",
+        "libs/storage/src/crypto/azl1.rs",
         Where::Anywhere,
         &["parse", "segment_offsets"],
     ),
     (
-        "examples/azul-storage/src/crypto/azl1.rs",
+        "libs/storage/src/crypto/azl1.rs",
         Where::Free,
         &["array_at", "field", "byte"],
     ),
     (
-        "examples/azul-storage/src/crypto/keys.rs",
+        "libs/storage/src/crypto/keys.rs",
         Where::Anywhere,
         &["parse"],
     ),
     (
-        "examples/azul-storage/src/crypto/keys.rs",
+        "libs/storage/src/crypto/keys.rs",
         Where::Free,
         &["crockford_value"],
     ),
     (
-        "examples/azul-storage/src/crypto/mod.rs",
+        "libs/storage/src/crypto/mod.rs",
         Where::Free,
         &["from_hex", "hex_array"],
     ),
@@ -106,7 +106,7 @@ enum Where {
 }
 
 /// Files that deny `clippy::indexing_slicing` as a whole.
-const NO_INDEXING_FILES: &[&str] = &["examples/azul-storage/src/http1.rs"];
+const NO_INDEXING_FILES: &[&str] = &["libs/storage/src/http1.rs"];
 
 fn read(rel: &str) -> String {
     let path = workspace().join(rel);
@@ -272,31 +272,31 @@ fn lowering_rules() -> Vec<Rule> {
 /// The crates whose shipped code denies the panic family, read whole.
 const CRATES: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 60,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azlin-compress/src",
+        dir: "libs/compress/src",
         min_files: 12,
     },
     Root {
-        dir: "examples/azlin-preflate/src",
+        dir: "libs/preflate/src",
         min_files: 25,
     },
     Root {
-        dir: "examples/azul-erp-core/src",
+        dir: "libs/erp-core/src",
         min_files: 8,
     },
     Root {
-        dir: "examples/azul-erp-glue/src",
+        dir: "libs/erp-glue/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azul-erp-sync/src",
+        dir: "libs/erp-sync/src",
         min_files: 6,
     },
 ];
@@ -305,7 +305,7 @@ const CRATES: &[Root] = &[
 /// reason).
 const LOWERED_ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azlin-preflate/src/deflate/deflate_constants.rs",
+        "libs/preflate/src/deflate/deflate_constants.rs",
         LOWERED,
         1,
         "`into_array` is a `const fn`: its `unwrap` runs at compile time, where a table out of \
@@ -496,7 +496,7 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 }
 
 const SMALL: &[Root] = &[Root {
-    dir: "examples/azul-storage/src",
+    dir: "libs/storage/src",
     min_files: 1,
 }];
 
@@ -517,7 +517,7 @@ fn a_later_allow_a_function_s_allow_and_an_expect_are_found_with_their_lines() {
          \x20   #![allow(clippy::unwrap_used)]\n\
          }}\n"
     );
-    let base = base_with("planted", &[("examples/azul-storage/src/lib.rs", &planted)]);
+    let base = base_with("planted", &[("libs/storage/src/lib.rs", &planted)]);
     let wrong = lowering_gate(SMALL, &[])
         .check(&base)
         .expect_err("three lowerings are findings");
@@ -537,7 +537,7 @@ fn a_later_allow_a_function_s_allow_and_an_expect_are_found_with_their_lines() {
 #[test]
 fn a_counted_site_is_counted_and_one_more_is_a_new_site() {
     static ONE: &[Allow] = &[Allow::exactly(
-        "examples/azul-storage/src/lib.rs",
+        "libs/storage/src/lib.rs",
         LOWERED,
         1,
         "the planted site",
@@ -545,9 +545,9 @@ fn a_counted_site_is_counted_and_one_more_is_a_new_site() {
     let one = "#[allow(clippy::unwrap_used)]\nconst fn f() {}\n";
     let two =
         "#[allow(clippy::unwrap_used)]\nconst fn f() {}\n#[allow(clippy::panic)]\nfn g() {}\n";
-    let base = base_with("counted", &[("examples/azul-storage/src/lib.rs", one)]);
+    let base = base_with("counted", &[("libs/storage/src/lib.rs", one)]);
     assert!(lowering_gate(SMALL, ONE).check(&base).is_ok());
-    std::fs::write(base.join("examples/azul-storage/src/lib.rs"), two).unwrap();
+    std::fs::write(base.join("libs/storage/src/lib.rs"), two).unwrap();
     let wrong = lowering_gate(SMALL, ONE)
         .check(&base)
         .expect_err("a second site");

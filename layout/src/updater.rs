@@ -2426,7 +2426,7 @@ pub fn parse_signing_key_statement(statement: &str) -> Result<SigningKeyStatemen
 /// end a staged rollout early or keep a signed fix back. What bounds that today: a client takes no
 /// release that was not signed for its app and platform, none older than the version it has
 /// verified (`UpdateState::highest_seen`), a first install none that is not newer than the compiled
-/// floor of its app (azul-appkit `anchors::RELEASE_FLOORS`), and a key statement lives for its
+/// floor of its app (azlin-appkit `anchors::RELEASE_FLOORS`), and a key statement lives for its
 /// `expires`. Closing the rest needs a decision of the owner: a statement with a channel and a
 /// rollout (a new statement version: the signer, this parser, `Expect` and the C API move
 /// together), and the vendor's re-signing cadence for a freshness date. The guide says it too
@@ -3829,7 +3829,7 @@ extern "C" fn update_check_writeback(
     callback.invoke(user_data, info, check)
 }
 
-// two attributes, not `cfg(all(test, not(..)))`: azul-srcgate blanks an item whose attribute is
+// two attributes, not `cfg(all(test, not(..)))`: azlin-srcgate blanks an item whose attribute is
 // `cfg(test)` and reads one whose cfg says `not`, so these tests would count as shipped code
 #[cfg(test)]
 #[cfg(not(any(target_os = "ios", target_os = "android", feature = "store_app")))]

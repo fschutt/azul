@@ -1,5 +1,5 @@
 [package]
-name = "azul-mail-core"
+name = "azlin-mail-core"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -19,14 +19,14 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Address lines, the shared PIM helpers (account.rs's address checks).
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../pim" }
 # AzMail's switches and About facts (args.rs); plain Rust without the `azul` feature.
-azul-appkit = { path = "../azul-appkit" }
+azlin-appkit = { path = "../appkit" }
 # The drive every durable write goes through (LocalDrive, S3Drive) and SigV4's helpers (azlin.rs
 # names, store.rs); without the `azul` feature: no libazul.
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../storage" }
 # The Azlin token server's API and its address checks (azlin.rs).
-azcloud-kit = { path = "../azcloud-kit" }
+azlin-cloud-kit = { path = "../cloud-kit" }
 # UTC dates for the files, local dates for the list (message.rs).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # MIME parsing for the index lines (message.rs).
@@ -56,20 +56,20 @@ real-server = []
 default = ["encryption"]
 # `testutil` (a temporary folder, a one-connection SMTP sink) for the tests of AzMail's other
 # modules (a dev-dependency turns it on).
-testing = ["azul-storage/testing"]
+testing = ["azlin-storage/testing"]
 # An Azlin account's mail through the encryption when its drive is encrypted (mail_drive.rs:
-# azul-storage's AutoEncrypted and the drive index; AZD1 drops filed into the mail folders).
-encryption = ["azul-storage/encryption"]
+# azlin-storage's AutoEncrypted and the drive index; AZD1 drops filed into the mail folders).
+encryption = ["azlin-storage/encryption"]
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
-azul-storage = { path = "../azul-storage", features = ["testing"] }
+azlin-storage = { path = "../storage", features = ["testing"] }
 # Keyrings whose locks are in the test's folder (SharedKeyring::with_lock_root).
-azcloud-kit = { path = "../azcloud-kit", features = ["testing"] }
+azlin-cloud-kit = { path = "../cloud-kit", features = ["testing"] }
 # The drops of the drive's own mail server, sealed the way azlin-deliver seals them (mail_drive.rs' tests).
-azlin-drop = { path = "../azlin-drop" }
+azlin-drop = { path = "../drop" }
 # The settings file of the mail server as the Workspace app writes it (server_settings_test.rs): the drift test reads its bytes.
-azul-workspace-core = { path = "../azul-workspace-core" }
+azlin-workspace-core = { path = "../workspace-core" }
 # Throwaway roots and a loopback TLS server speaking SMTP (tls.rs' tests): azul-core's
 # tls_testing, the harness of every TLS client's trust tests; and its `MailTls`, which the sending
 # policy (send.rs `TlsPolicy`) must stay the twin of. Tests only: an app that links the prebuilt

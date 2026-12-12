@@ -18,7 +18,7 @@
 //! Four types are built. `0x01` (Ed25519) and `0x04` (timestamped cosignature) stay readable and writable.
 //!
 //! The strong types ([`SigKind::StrongLog`], [`SigKind::StrongCosignature`]) carry a signature set of
-//! `azul-crypto` (CRYPTO-38). Suite 3 signs with Ed25519 and ML-DSA-87 together. A signature verifies only
+//! `azlin-crypto` (CRYPTO-38). Suite 3 signs with Ed25519 and ML-DSA-87 together. A signature verifies only
 //! when both verify. The payload is the binary signature set. Its length is the one
 //! `azul_crypto::sig::sigset_len` gives for the suite.
 //!
@@ -89,7 +89,7 @@ const TIME_BYTES: usize = 8;
 
 /// The longest signature payload in bytes (the bytes after the 4-byte key hash): the time of a cosignature
 /// and the longest signature set that an ordinary record may carry (4,765 bytes for suite 3). The number
-/// comes from the registry of `azul-crypto`, never from a constant of this crate.
+/// comes from the registry of `azlin-crypto`, never from a constant of this crate.
 pub fn max_sig_payload() -> usize {
     // A classic cosignature is 8 + 64 bytes: the floor keeps it in even if the registry were empty.
     TIME_BYTES + sigset_len_max().max(64)
@@ -580,7 +580,7 @@ pub trait NoteSigner {
 
 /// A signing key held in memory, made from a 32-byte seed: for tests and for tools that hold a key of their
 /// own. It implements [`NoteSigner`] (type `0x01`) and [`Cosigner`](crate::Cosigner) (type `0x04`); one
-/// seed under one name has two key hashes (T9). The seed lives in the Ed25519 key pair of `azul-crypto`,
+/// seed under one name has two key hashes (T9). The seed lives in the Ed25519 key pair of `azlin-crypto`,
 /// which wipes it on drop; `Debug` prints the name and nothing secret; the type is not `Clone`, has no
 /// `Default` and no `From` (planning/architecture.md section 1.4: secrets only in witness types). The strong
 /// types are [`StrongKey`]'s.
@@ -652,7 +652,7 @@ impl NoteSigner for MemoryKey {
     }
 }
 
-/// What a failed signature of `azul-crypto` means for a signer: no randomness is a signer that cannot be
+/// What a failed signature of `azlin-crypto` means for a signer: no randomness is a signer that cannot be
 /// reached, everything else (a suite the policy refuses, a cap) is a refusal.
 fn sign_error(error: &CryptoError) -> SignError {
     match error {
@@ -958,7 +958,7 @@ fn verify_set(keys: &VerifyKeys, domain: &str, message: &[u8], bytes: &[u8]) -> 
 }
 
 /// Whether the records of the set are the components of its suite, one each, in the order of the suite. The
-/// check of `azul-crypto` finds a record by its algorithm, so it does not see the order. A relay that swaps
+/// check of `azlin-crypto` finds a record by its algorithm, so it does not see the order. A relay that swaps
 /// the halves would make a second byte string for one signature. Here the swap is refused, so one signature
 /// has one form.
 fn records_in_suite_order(set: &SigSet) -> bool {

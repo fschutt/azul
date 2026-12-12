@@ -1,5 +1,5 @@
 [package]
-name = "AzDashboard"
+name = "azlin-dashboard"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -20,7 +20,7 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The Azlin app skeleton: the common switches, the data root, the settings page (Appearance,
 # Data, Shortcuts, About), the --shot timer.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The same features azul-layout and AzCalendar build chrono with (the order dates).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 

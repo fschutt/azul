@@ -173,7 +173,7 @@ fn full_is_key_material_and_keeps_to_the_rules_of_a_secret() {
 
 #[test]
 fn identity_is_keyed_blake3_and_the_id_of_that_hash() {
-    // Recomputed here with the key-derivation role of azul-crypto only, not with the lane's function.
+    // Recomputed here with the key-derivation role of azlin-crypto only, not with the lane's function.
     let k = [9u8; 32];
     for plaintext in [&b""[..], b"x", b"hello chunk", &[0u8; 10_000][..]] {
         let (full, id) = identity(&k_chunk(9), plaintext);

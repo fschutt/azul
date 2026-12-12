@@ -9,7 +9,7 @@
 //! - `keys/backups/<vault-uuid>.azvault` - the file as it was before the last save or password
 //!   change;
 //! - `keys/exports/audit-<date>.txt` - an exported audit report (no secrets);
-//! - `keys/settings.json` - azul-appkit's settings file (theme, mode, AzPasswordManager's values).
+//! - `keys/settings.json` - azlin-appkit's settings file (theme, mode, AzPasswordManager's values).
 //!
 //! The work on them - list, create, unlock (Argon2id: about a second), save, change the master
 //! password, turn a device's unlock on or off - is [`run`] on a drive, called from an azul `Thread`

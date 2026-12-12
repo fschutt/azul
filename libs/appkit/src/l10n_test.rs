@@ -7,7 +7,7 @@
 //! that has neither. The engine's side (the words are set for every callback and every layout
 //! pass of its window) is `dll/tests/a_callback_says_its_windows_words.rs` and
 //! `dll/tests/a_layout_pass_says_its_windows_words.rs`; the whole path through AzTasks is its
-//! scenario `examples/azul-tasks/e2e/tasks_first_start_says_no_raw_key.json`.
+//! scenario `apps/tasks/e2e/tasks_first_start_says_no_raw_key.json`.
 //!
 //! The words said at the start of an app, before any window or callback, are the system's
 //! language ([`register`]); each app's own start sites are tested in its `l10n_tests.rs`.

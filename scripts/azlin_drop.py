@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """AZD1, one incoming message sealed to an encrypted Azlin drive's DROP KEY, in Python's
-standard library only: the reference the Cloudflare Email Worker (examples/azlin-mail-worker,
+standard library only: the reference the Cloudflare Email Worker (apps/mail-worker,
 Web Crypto) and azul-storage's `crypto::drops` (Rust) are checked against.
 
     bytes   0   4  magic "AZD1"
@@ -20,7 +20,7 @@ X25519 (RFC 7748) and HKDF (RFC 5869) come from scripts/azlin_claim.py; AES-256 
 GCM (SP 800-38D) are written out below and checked against their published vectors:
 
     python3 scripts/azlin_drop.py            # FIPS / GCM vectors, a seal / open round trip
-    python3 scripts/azlin_drop.py --vector   # examples/azlin-mail-worker/test/azd1-vector.json
+    python3 scripts/azlin_drop.py --vector   # apps/mail-worker/test/azd1-vector.json
     python3 scripts/azlin_drop.py --open FILE --secret HEX --drive ID --key .azlin/drop/...
 
 For tests only: nothing here is constant-time, and it is no general-purpose crypto library.
@@ -46,7 +46,7 @@ HKDF_INFO = b'Azlin AZD1 drop v1'
 FOLDERS = ('Inbox', 'Spam')
 VECTOR_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
-    '..', 'examples', 'azlin-mail-worker', 'test', 'azd1-vector.json')
+    '..', 'apps', 'mail-worker', 'test', 'azd1-vector.json')
 
 # ---- AES-256 (FIPS 197) ----
 

@@ -5,7 +5,7 @@
 //! the bottom, then the status slot (the shown workbook's save) and the toggle. A phone's rail holds as many quick buttons as its
 //! window's height leaves room for (`azul_appkit::rail_budget`).
 //!
-//! What the rows are and how their tags are told apart is azul-appkit's `docs` and the tags below; this file turns it into widgets and
+//! What the rows are and how their tags are told apart is azlin-appkit's `docs` and the tags below; this file turns it into widgets and
 //! runs what the sidebar reports. UI only for the sync and the collaboration: the sync kit that would fill them is a TODO.
 
 use azul::{

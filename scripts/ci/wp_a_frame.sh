@@ -39,15 +39,15 @@ clippy_code=0; engine_tests=0; engine_video=0; engine_clippy=0; engine_clippy_fe
 if [ -z "$fast" ]; then
   stub=$(mktemp -d)
   : > "$stub/libazul.so"
-  AZ_LINK_PATH="$stub" cargo clippy -p AzCalendar -p AzMeet --tests --no-deps -- -D warnings > "$out/clippy.txt" 2>&1
+  AZ_LINK_PATH="$stub" cargo clippy -p azlin-calendar -p azlin-meet --tests --no-deps -- -D warnings > "$out/clippy.txt" 2>&1
   clippy_code=$?
   echo "=== clippy exit $clippy_code ($(grep -c '^error' "$out/clippy.txt") errors)"
   awk '/^(error|warning)/ {msg=$0} /^ *--> examples\// {print msg " @ " $2}' "$out/clippy.txt" | head -400
   if [ "$clippy_code" != 0 ]; then
-    AZ_LINK_PATH="$stub" cargo clippy --fix --allow-dirty --allow-no-vcs -p AzCalendar -p AzMeet --tests --no-deps > "$out/clippy-fix.txt" 2>&1
-    git diff -- examples/azul-meet examples/azul-calendar > "$out/clippy-fix.patch"
+    AZ_LINK_PATH="$stub" cargo clippy --fix --allow-dirty --allow-no-vcs -p azlin-calendar -p azlin-meet --tests --no-deps > "$out/clippy-fix.txt" 2>&1
+    git diff -- apps/meet apps/calendar > "$out/clippy-fix.patch"
     echo "=== clippy --fix: $(grep -c '^diff --git' "$out/clippy-fix.patch") files, $(wc -c < "$out/clippy-fix.patch") bytes of patch"
-    git checkout -- examples/azul-meet examples/azul-calendar
+    git checkout -- apps/meet apps/calendar
   fi
 
   # E. the engine files this work touches (layout/src/widgets/shells: the CallShell's gallery cells): the shells' tests of the
@@ -86,7 +86,7 @@ cargo build -p azul-dll --features "${AZ_DLL_FEATURES:-build-dll,test-hooks}" 2>
 link=$(mktemp -d)
 cp target/debug/libazul.so "$link/"
 export AZ_LINK_PATH="$link"
-cargo build -p AzCalendar -p AzMeet 2>&1 | grep -E "^(error|warning: unused)|-->|Finished" | head -80
+cargo build -p azlin-calendar -p azlin-meet 2>&1 | grep -E "^(error|warning: unused)|-->|Finished" | head -80
 # the binaries find the library in the folder the build was pointed at
 export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
@@ -100,13 +100,13 @@ status=0
 # one library build serves them and the scenarios.
 tests_code=0
 if [ -z "$fast" ]; then
-  cargo test -p AzCalendar -p AzMeet --lib --no-fail-fast > "$out/unit-tests.txt" 2>&1
+  cargo test -p azlin-calendar -p azlin-meet --lib --no-fail-fast > "$out/unit-tests.txt" 2>&1
   tests_code=$?
   echo "=== unit tests exit $tests_code"
   awk '/^error/ {p=1} p' "$out/unit-tests.txt" | head -200
   grep -E '^test result|FAILED|panicked|^failures:' "$out/unit-tests.txt" | head -120
   # the kit's command bar (azul-appkit): the rules of the bar and the table checks the apps' commands pass
-  cargo test -p azul-appkit --lib command_bar > "$out/appkit-tests.txt" 2>&1
+  cargo test -p azlin-appkit --lib command_bar > "$out/appkit-tests.txt" 2>&1
   appkit_code=$?
   echo "=== azul-appkit command_bar tests exit $appkit_code"
   grep -E '^test result|FAILED|panicked|^failures:' "$out/appkit-tests.txt" | head -40
@@ -183,8 +183,8 @@ run_file() {
 for app in AzCalendar AzMeet; do
   [ -z "$only" ] || [ "$only" = "$app" ] || continue
   case "$app" in
-    AzCalendar) dir=examples/azul-calendar/e2e ;;
-    AzMeet) dir=examples/azul-meet/e2e ;;
+    AzCalendar) dir=apps/calendar/e2e ;;
+    AzMeet) dir=apps/meet/e2e ;;
   esac
   for path in "$dir"/*_desktop.json; do
     [ -f "$path" ] && run_file "$app" "$path" desktop

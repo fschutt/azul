@@ -1,5 +1,5 @@
 //! The data sources an app offers in its "Add drive" dialog, each with the form it asks for:
-//! S3-compatible storage and a folder on this computer in every build (azul-storage's own
+//! S3-compatible storage and a folder on this computer in every build (azlin-storage's own
 //! `S3Drive` and `LocalDrive`), the services Apache OpenDAL reaches with the feature
 //! `opendal`, the databases browsed as tables with the feature `sql`.
 //!
@@ -60,7 +60,7 @@ impl ServiceGroup {
 /// What opens a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
-    /// azul-storage's own S3 client: `DriveLocation::S3`.
+    /// azlin-storage's own S3 client: `DriveLocation::S3`.
     S3,
     /// A folder on this computer: `DriveLocation::Local`.
     Local,

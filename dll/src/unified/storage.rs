@@ -1,7 +1,7 @@
 //! Unified `azul.storage` (the Sync SDK).
 //!
 //! The classes (`SyncClient`, `StorageDrive`, `StorageSpace`, `SyncFolder`, `StorageCancel`,
-//! `StorageLog`) and their data types are in the crate `azul-storage-sdk`; `api.json` names them
+//! `StorageLog`) and their data types are in the crate `azlin-storage-sdk`; `api.json` names them
 //! by their path there. This module has what a host that only knows a string cannot give them:
 //! the constructors that make the seams (where the sync state lives, the device name) and hand
 //! them to the engine.

@@ -1,6 +1,6 @@
 //! The DigitalOcean client against small documents in the shape of its API reference: the catalog
 //! with its stock, the two calls of an order, the errors, the reverse name by renaming and the
-//! delete. The full flow against the simulator is in `azul-workspace-testbeds`
+//! delete. The full flow against the simulator is in `azlin-workspace-testbeds`
 //! (`vm_digitalocean_tests.rs`).
 
 use azul_storage::transport::Method;

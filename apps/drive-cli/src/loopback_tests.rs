@@ -1,4 +1,4 @@
-//! The uploader with the real bucket client (azul-storage's S3Drive, signed requests) and the
+//! The uploader with the real bucket client (azlin-storage's S3Drive, signed requests) and the
 //! real HTTP client against a bucket on a loopback port.
 
 use std::fs;

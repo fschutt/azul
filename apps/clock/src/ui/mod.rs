@@ -2,7 +2,7 @@
 //! S11 `MobileShell` with the four places in its bottom bar (Alarm, Clock, Timer, Stopwatch),
 //! the screens ([`views`]), the alarm editor and the add-city search (pages of the shell: Back
 //! and Save stay in its top bar, the body of the editor is the scroll container the keyboard's
-//! reveal scrolls), the ringing page, and azul-appkit's settings page.
+//! reveal scrolls), the ringing page, and azlin-appkit's settings page.
 //!
 //! Time: one azul `Timer` ticks every second (the alarms that are due, a ring that goes on),
 //! but the window is built again only when something on screen changes: the minute of the big
@@ -23,8 +23,8 @@
 //! what rang.
 //!
 //! Files: `store.rs` (one JSON per alarm and timer), read when the window
-//! opens and written after every change through azul-pim's write-behind
-//! queue on azul-appkit's file thread.
+//! opens and written after every change through azlin-pim's write-behind
+//! queue on azlin-appkit's file thread.
 //!
 //! On stdout, for scripts/azclock_e2e.py: `AZCLOCK_SCREEN <name>`,
 //! `AZCLOCK_LOADED <alarms> <timers> <cities>`, `AZCLOCK_SAVED <n>`,

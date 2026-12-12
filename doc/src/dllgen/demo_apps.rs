@@ -203,8 +203,12 @@ pub fn web_heading() -> String {
 /// ignored, never an error.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct App {
-    /// The cargo package. Package, `[[bin]]` and the stem of every asset are this one string.
+    /// The identity of the app. `[[bin]]` and the stem of every asset are this one string. The cargo package is it too,
+    /// unless `cargo_package` names another.
     pub package: String,
+    /// The cargo package, when it is not the identity (`azlin-notes` for `AzNotes`).
+    #[serde(default)]
+    pub cargo_package: Option<String>,
     /// The crate's directory, relative to the repository root.
     pub dir: String,
     /// What the page calls the app (the package when the manifest names none).

@@ -1,4 +1,4 @@
-//! Where the token server of this run is, as azul-appkit's shared config resolves it
+//! Where the token server of this run is, as azlin-appkit's shared config resolves it
 //! ([`azul_appkit_config::azlin_config::resolve_endpoints`], lowest layer first): the profile's
 //! built-in address (`local` - the local stack - unless something names another profile), the
 //! shared config file's `endpoints` section (`$AZLIN_CONFIG`, else `~/.azlin/config.json`;

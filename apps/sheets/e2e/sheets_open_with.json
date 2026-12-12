@@ -38,7 +38,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-sheets/e2e_files/open_me.csv"
+          "apps/sheets/e2e_files/open_me.csv"
         ]
       },
       {

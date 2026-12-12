@@ -76,7 +76,7 @@ fn hand_to_azcloud(remote: &str, url: &str, drive: &str) -> Result<(), String> {
         .map_err(|e| {
             format!(
                 "an Azlin drive is reached through the azcloud command line (azcloud git-remote, \
-                 examples/azcloud-api built with the feature `encryption`), which did not start: \
+                 apps/cloud-api built with the feature `encryption`), which did not start: \
                  {e}"
             )
         })?;

@@ -3,7 +3,7 @@
 //! The tool reads the process environment ONCE, at the start of `main`
 //! ([`crate::process_env::read_settings`]), into a [`ToolSettings`] that the commands take as an
 //! argument or carry in their configuration. Nothing else in the crate calls `std::env::var`; the
-//! gate `examples/azul-srcgate/tests/env_gate.rs` counts the reads per file.
+//! gate `libs/srcgate/tests/env_gate.rs` counts the reads per file.
 //!
 //! [`ToolSettings::from_lookup`] is pure: it asks an [`EnvSource`] for the names below, so a test
 //! hands it a `MapEnv` and `ToolSettings::default()` is what an EMPTY environment gives. The names

@@ -1,11 +1,11 @@
 //! AzWorkspace's model without azul types: the apps it offers, the steps of the first-run
 //! wizard, what installing, updating, reverting and uninstalling do on disk, the shortcuts each
 //! platform gets and the package managers it points to. The update engine's calls go through
-//! azul-appkit's `UpdateEngine` (a fake in the tests). Tested without a window.
+//! azlin-appkit's `UpdateEngine` (a fake in the tests). Tested without a window.
 //!
 //! On disk an app is `<install_dir>/<key>/current/<program>` with its `release.json` beside it,
 //! the version before in `prev/` (one is kept), and its registry folder
-//! `<azlin>/apps/<key>/` (azul-appkit's `update` module). Nothing here asks for administrator
+//! `<azlin>/apps/<key>/` (azlin-appkit's `update` module). Nothing here asks for administrator
 //! rights: a folder the user cannot write to is an error that names the package manager instead.
 
 use std::path::{Path, PathBuf};
@@ -1618,7 +1618,7 @@ pub fn installed(engine: &dyn UpdateEngine, places: &Places, updates: &UpdatesSe
         .collect()
 }
 
-/// The background round of an installed app (azul-appkit's [`background_round`]), under the
+/// The background round of an installed app (azlin-appkit's [`background_round`]), under the
 /// app's choices and the machine's cohort.
 ///
 /// # Errors
@@ -1865,7 +1865,7 @@ pub fn civil_date(unix: u64) -> (i32, u32, u32, u32) {
 }
 
 /// Takes the manager's own switch out of `argv` (without the program name): `--apply <key>`,
-/// an app's "Update now" (the app's key, `azwriter`). The rest, in order, is azul-appkit's.
+/// an app's "Update now" (the app's key, `azwriter`). The rest, in order, is azlin-appkit's.
 ///
 /// # Errors
 ///

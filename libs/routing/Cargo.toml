@@ -1,11 +1,11 @@
 [package]
-name = "azul-routing"
+name = "azlin-routing"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schütt <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    AzMaps' road routing without azul types (examples/azul-maps/ROUTING.md):
+    AzMaps' road routing without azul types (apps/maps/ROUTING.md):
     the static routing tiles (Valhalla's road graph as gzipped protobuf at
     zoom 8 / 11 / 14) with their manifest, cache and offline areas, an
     edge-based A* that reads the tiles as the search reaches them, and the

@@ -14,7 +14,7 @@ audit is about what the pictures show, a missing control is a finding, not a sto
 `--label before` walks the apps as the refactor found them (the ids of their old windows), `--label after` the refactored ones
 (the ids of the widget family's frame); a step whose control is not there says so in the step list.
 
-The same walk is what the scenario files of the refactor (examples/azul-notes/e2e, azul-contacts/e2e, azul-tasks/e2e) shoot again
+The same walk is what the scenario files of the refactor (apps/notes/e2e, azul-contacts/e2e, azul-tasks/e2e) shoot again
 after it, as the AFTER side of each pair.
 """
 

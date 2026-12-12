@@ -78,7 +78,7 @@ def parse_demo_manifest(text: str) -> list[dict]:
         if not in_app_table:
             continue
         m = STRING_KEY.match(line)
-        if m and m.group("key") in ("package", "dir"):
+        if m and m.group("key") in ("package", "dir", "cargo_package"):
             apps[-1][m.group("key")] = m.group("value")
         elif line.startswith("known_failing"):
             apps[-1]["pending"] = True  # the inline form: known_failing = { android = "why" }
@@ -132,10 +132,10 @@ def check_demo_naming() -> None:
             fail("demo-naming", f"{pkg}: {d}/Cargo.toml is missing")
             continue
         package, bins = cargo_names(cargo.read_text(encoding="utf-8"))
-        if package != pkg:
+        if package != app.get("cargo_package", pkg):
             fail(
                 "demo-naming",
-                f"{d} declares package '{package or '?'}', {DEMO_MANIFEST} says '{pkg}'",
+                f"{d} declares package '{package or '?'}', {DEMO_MANIFEST} says '{app.get('cargo_package', pkg)}'",
             )
         # the staged binary must be the one the page links: one [[bin]] is named after the package
         # (an app whose build is a known failure says why in the manifest and is not held to it)

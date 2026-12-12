@@ -1,6 +1,6 @@
 //! A meeting's times as people say them, in the window's language: when it is ("Fri 9 Oct
 //! 2026, 14:00-15:00") and where it stands now ("starts in 25 min"). These need the kit's
-//! words, so they live here and not in `rooms.rs`, which azul-calendar-core compiles without
+//! words, so they live here and not in `rooms.rs`, which azlin-calendar-core compiles without
 //! the kit.
 
 /// `starts` to `ends` (seconds since 1970) in the time zone `offset_secs` east of UTC: "Thu 9 Oct

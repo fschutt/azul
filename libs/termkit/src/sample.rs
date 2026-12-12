@@ -29,7 +29,7 @@ const CRATES: [&str; 12] = [
 pub fn build_session() -> Vec<u8> {
     let mut s = String::new();
     s.push_str(PROMPT);
-    s.push_str("cargo run -p AzWriter\r\n");
+    s.push_str("cargo run -p azlin-writer\r\n");
     for name in CRATES {
         s.push_str(&format!("\x1b[1;32m   Compiling\x1b[0m {name} v0.1.0\r\n"));
     }

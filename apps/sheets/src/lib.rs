@@ -19,8 +19,8 @@
 //!
 //! FILES (the S3 split): a workbook is `sheets/<uuid>.xlsx` plus
 //! `sheets/<uuid>.json` (title, zoom, sheet, cursor) in the data folder,
-//! written and read through the app's ONE azul-storage `Drive` (a
-//! `LocalDrive` on azul-appkit's data root: `--data-dir`, `AZLIN_DATA`, the
+//! written and read through the app's ONE azlin-storage `Drive` (a
+//! `LocalDrive` on azlin-appkit's data root: `--data-dir`, `AZLIN_DATA`, the
 //! user's data folder) from an azul `Thread`. Exports go to
 //! `sheets/exports/` through the same drive.
 //!
@@ -133,7 +133,7 @@ const CHROME_HEIGHT: f32 = 236.0;
 /// The suggestions the formula bar offers at most.
 const SUGGESTIONS: usize = 6;
 
-// ==== The app's facts (azul-appkit) ====
+// ==== The app's facts (azlin-appkit) ====
 
 /// What the About box and the settings page say.
 pub const ABOUT: AboutInfo = AboutInfo {
@@ -366,7 +366,7 @@ pub struct AppState {
     /// on `data_root` today, an `S3Drive` later with no other change
     /// (DEDUP_OFFICE D21: a fresh drive per job was an S3 blocker).
     pub drive: Arc<dyn Drive>,
-    /// azul-appkit's kit (settings, data root, shortcuts, About); `None` in
+    /// azlin-appkit's kit (settings, data root, shortcuts, About); `None` in
     /// the unit tests.
     pub kit: Option<RefAny>,
     /// The workbooks in the data folder (the backstage's Open list).
@@ -1965,7 +1965,7 @@ struct ActionRef {
     action: Action,
 }
 
-/// Every ribbon button runs an [`Action`] through `on_action` (azul-appkit's ribbon
+/// Every ribbon button runs an [`Action`] through `on_action` (azlin-appkit's ribbon
 /// builder).
 impl RibbonCommand for Action {
     fn click_data(self, app: &RefAny) -> RefAny {
@@ -4272,7 +4272,7 @@ fn kit_data_root(kit_ref: &RefAny) -> PathBuf {
         .map_or_else(|| PathBuf::from(azul_appkit::data::ROOT_DIR), |k| k.data_root.clone())
 }
 
-/// Starts AzSheets on azul-appkit: the kit reads the settings file (the
+/// Starts AzSheets on azlin-appkit: the kit reads the settings file (the
 /// app theme and the mode the user picked last time), the data root and
 /// the switches; the window is the kit's (`NoTitle`, `--size`, a minimum).
 pub fn start(args: Args) {

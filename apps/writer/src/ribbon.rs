@@ -5,7 +5,7 @@
 //! editor's `is_current_format` / `is_current_kind`), not a flag of their own.
 //!
 //! The tab row is the window's title bar (no title row): on a phone it is a strip of icon squares
-//! in the status bar's band beside the camera cutout (azul-appkit's `shell`), on a desktop
+//! in the status bar's band beside the camera cutout (azlin-appkit's `shell`), on a desktop
 //! the tabs' text. A button shows EITHER its words OR its icon: words on a desktop, icons on a
 //! phone (the words are its name and its tooltip there); the formatting toggles of Font and
 //! Paragraph have no words, only icons, as in Word.
@@ -40,7 +40,7 @@ fn s(text: &str) -> AzString {
     azul_appkit::l10n::label(text)
 }
 
-/// Every ribbon button runs a [`Command`] through [`on_command`] (azul-appkit's ribbon
+/// Every ribbon button runs a [`Command`] through [`on_command`] (azlin-appkit's ribbon
 /// builder).
 impl RibbonCommand for Command {
     fn click_data(self, app: &RefAny) -> RefAny {

@@ -4,10 +4,10 @@
 //! 1. The provider's OAuth client comes from the settings ([`SignInSettings`]): the environment
 //!    (`AZDRIVE_GOOGLE_CLIENT_ID`, `AZDRIVE_DROPBOX_CLIENT_ID`, `AZDRIVE_ONEDRIVE_CLIENT_ID`, and
 //!    `_CLIENT_SECRET`, `_REDIRECT_URI`) over the shared Azlin config's `oauth.<provider>` section
-//!    (azul-appkit's `oauth_clients`). No client id is built into AzDrive; without one the button
+//!    (azlin-appkit's `oauth_clients`). No client id is built into AzDrive; without one the button
 //!    says which setting is missing ([`missing_client`]). The provider's ENDPOINTS are not
 //!    settings: the authorization code, the PKCE verifier and the client secret go to the token
-//!    endpoint, so a shipped AzDrive uses azul-storage's provider table and ignores
+//!    endpoint, so a shipped AzDrive uses azlin-storage's provider table and ignores
 //!    `_AUTHORIZE_URL`, `_TOKEN_URL` and `_SCOPE` (and a redirect that leaves this computer); a
 //!    test build (`--features test-hooks`) takes them from the same places (REVIEW X-AR5b-23).
 //! 2. A [`SignInPlan`]: the authorize endpoint, the client, the scope, the redirect URI (a
@@ -16,11 +16,11 @@
 //! 3. azul's PKCE pair and state (`AuthPkce::create`), azul's `AuthSession` (the system browser
 //!    and a loopback listener on the desktops, the platform's sign-in sheet for a custom-scheme
 //!    redirect), the redirect read with `AuthPkce::read_redirect` (the state first).
-//! 4. The code exchanged for tokens on a worker thread (azul-storage's `oauth::exchange_code`
+//! 4. The code exchanged for tokens on a worker thread (azlin-storage's `oauth::exchange_code`
 //!    through `AzulTransport`: azul's HTTP client, to the provider's token endpoint only).
 //! 5. [`form_settings`]: the refresh token into the form's secrets (the drive's keyring entry on
 //!    Add drive, `azul-storage/s3/<drive id>` like every source's secrets), the client id into
-//!    its settings; the drive refreshes its access token itself from then on (azul-storage's
+//!    its settings; the drive refreshes its access token itself from then on (azlin-storage's
 //!    `RefreshingTransport`: before the first request and on a 401).
 
 use std::{fmt, path::Path};

@@ -2,7 +2,7 @@
 //! a [`Stat`], what a reparse point makes of an entry, the cap of FAT, the errors that say "busy" -
 //! runs here on every host with Windows' own numbers, as the name policy does with
 //! `System::Windows`. The tests named `windows_` call the system and run on a Windows machine only:
-//! `cargo test -p azul-storage --features encryption windows_`.
+//! `cargo test -p azlin-storage --features encryption windows_`.
 
 use crate::{
     beneath::{self, Fingerprint, Kind, Tri},

@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use azlin_compress::{decode, encode, Options};
 
-/// The magic numbers AZL1's skip list matches today (azul-storage `crypto/codec.rs`).
+/// The magic numbers AZL1's skip list matches today (azlin-storage `crypto/codec.rs`).
 fn skipped_today(start: &[u8]) -> bool {
     const MAGIC: &[&[u8]] = &[
         b"\xFF\xD8\xFF", b"\x89PNG\r\n\x1A\n", b"GIF87a", b"GIF89a", b"PK\x03\x04", b"PK\x05\x06",

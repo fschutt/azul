@@ -105,14 +105,14 @@ fn a_table_whose_path_names_no_file_is_no_target() {
 
 #[test]
 fn the_tray_binary_of_the_bridge_is_read_by_the_gates_that_read_the_bridge() {
-    for dir in ["examples/azul-bridge/src", "examples"] {
-        let min_files = if dir == "examples" { 500 } else { 15 };
+    for dir in ["apps/bridge/src", "apps"] {
+        let min_files = if dir == "apps" { 150 } else { 15 };
         let roots = [Root { dir, min_files }];
         let read = files(&workspace(), &roots, Orphans::Ignore)
             .unwrap_or_else(|wrong| panic!("{wrong:#?}"));
         assert!(
             read.iter()
-                .any(|f| f.rel == "examples/azul-bridge/src/tray_main.rs"),
+                .any(|f| f.rel == "apps/bridge/src/tray_main.rs"),
             "{dir}: tray_main.rs (a [[bin]] path) is among the compiled files"
         );
     }

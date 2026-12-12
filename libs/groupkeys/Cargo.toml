@@ -7,7 +7,7 @@ description = """
     The key tree of nested groups. A group has one key per epoch. The key is wrapped to the
     direct members of the group and to the keys of its child groups, so a member of a child
     opens the parent without a wrap per person. A removal makes a new epoch for the group and
-    for every group above it. All sealing goes through azul-crypto. No I/O, no clock, no global
+    for every group above it. All sealing goes through azlin-crypto. No I/O, no clock, no global
     state.
 """
 publish = false
@@ -17,4 +17,4 @@ name = "azlin_groupkeys"
 path = "src/lib.rs"
 
 [dependencies]
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-crypto = { path = "../crypto", default-features = false }

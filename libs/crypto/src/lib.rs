@@ -1,4 +1,4 @@
-//! `azul-crypto`: the one crypto crate of the Azul and Azlin code base.
+//! `azlin-crypto`: the one crypto crate of the Azul and Azlin code base.
 //!
 //! Callers name a ROLE and pass a POLICY. They never name a primitive and never import a
 //! primitive crate (a source gate fails the build if they do):

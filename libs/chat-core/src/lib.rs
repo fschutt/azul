@@ -5,13 +5,13 @@
 //! - [`log`]: the records of one conversation folded into what the window shows (edits, deletes, reactions, threads,
 //!   mentions, unread, search);
 //! - [`space`]: the conversations of a device (channels, direct messages, groups), their read markers and states;
-//! - [`seal`]: a blob sealed at rest through azul-crypto's roles;
+//! - [`seal`]: a blob sealed at rest through azlin-crypto's roles;
 //! - [`store`]: a conversation kept on this device, as sealed segments written once;
 //! - [`backup`]: the same segments in a team drive, one folder per writing device, and the restore from there;
 //! - [`people`]: the company directory as AzChat reads it;
 //! - [`sample`]: the people and conversations the scenes and `--sample` show.
 //!
-//! The wire, the room keys and the membership are azul-room-core's (the rooms AzMeet shares).
+//! The wire, the room keys and the membership are azlin-room-core's (the rooms AzMeet shares).
 
 pub mod backup;
 pub mod limits;

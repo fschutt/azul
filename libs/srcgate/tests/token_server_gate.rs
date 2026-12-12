@@ -34,10 +34,11 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{idents, Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
 
 /// The rule's name.
 const READ: &str = "account-url";
@@ -64,14 +65,14 @@ fn choices(t: &[Located]) -> Vec<usize> {
 const ALLOWED: &[Allow] = &[
     // ---- The data: the entry's field, and where it is made ----
     Allow::exactly(
-        "examples/azul-storage/src/config.rs",
+        "libs/storage/src/config.rs",
         READ,
         1,
         "DriveAuth::Azlin's field: `DriveEntry::azlin()` hands out the drive's id and no address any more \
          (X-DELTA-STRUCT3-11; it was 3: the field, and the pattern and the value of that accessor)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/bundle.rs",
+        "libs/cloud-kit/src/bundle.rs",
         READ,
         3,
         "DriveBundle::entry_named fills an empty address with the server the drive came from \
@@ -80,7 +81,7 @@ const ALLOWED: &[Allow] = &[
     ),
     // ---- The choice: where the address becomes a destination ----
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         READ,
         2,
         "azlin_target_choice: THE resolver - the one place of the apps that reads the entry's address and \
@@ -89,7 +90,7 @@ const ALLOWED: &[Allow] = &[
     ),
     // ---- The choice: who asks the anchors which server an address becomes ----
     Allow::exactly(
-        "examples/azcloud-kit/src/drive.rs",
+        "libs/cloud-kit/src/drive.rs",
         CHOICE,
         2,
         "azlin_target_choice's one call of the anchors, and `azlin_target`'s one call of azlin_target_choice (the \
@@ -97,7 +98,7 @@ const ALLOWED: &[Allow] = &[
          `AzlinAccount::new` no longer chooses again (X-DELTA-STRUCT3-11, X-DELTA-STRUCT4-5)",
     ),
     Allow::exactly(
-        "examples/azul-mail-core/src/azlin.rs",
+        "libs/mail-core/src/azlin.rs",
         CHOICE,
         1,
         "Endpoints::token_url_for_with: AzMail's account has no drive entry; a test build asks the same function \

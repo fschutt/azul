@@ -1,11 +1,11 @@
 [package]
-name = "azul-erp-glue"
+name = "azlin-erp-glue"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    azul-erp-glue: AzERP's business functions without azul types. The context a tool runs in (the
+    azlin-erp-glue: AzERP's business functions without azul types. The context a tool runs in (the
     database, the clock, the id source, the session, the outbox and the PDF output), the registry
     of tools by name, and the ledger (posting and reversing a journal entry, the trial balance, the
     books' invariants). The functions are small: one transaction of registered statements plus the
@@ -14,7 +14,7 @@ description = """
 publish = false
 
 [dependencies]
-azul-erp-core = { path = "../azul-erp-core" }
+azlin-erp-core = { path = "../erp-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The date a tool is asked about (`Clock::today`, a reversal's date). The same features azul-layout,

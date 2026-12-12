@@ -313,7 +313,7 @@ def self_signed(out_dir):
     """The IMAP test server's self-signed certificate recipe (one recipe for both test servers):
     P-256, 127.0.0.1 and localhost, its own trust anchor for the client (`--ca`)."""
     here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, os.path.join(here, '..', 'examples', 'azul-mail', 'scripts'))
+    sys.path.insert(0, os.path.join(here, '..', 'apps', 'mail', 'scripts'))
     from imap_server import make_self_signed_cert  # noqa: E402
     return make_self_signed_cert(out_dir)
 

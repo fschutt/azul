@@ -1,4 +1,4 @@
-//! The commands of AzMeet's search and command bar: row 3 of the Home tab (azul-appkit's `command_bar`).
+//! The commands of AzMeet's search and command bar: row 3 of the Home tab (azlin-appkit's `command_bar`).
 //!
 //! A leading `/` in the bar lists these commands. A command runs through the app's own action: the same callback as the button
 //! of the ribbon, so the two cannot drift apart. The bar calls [`BarHost::run`] while the window's state is borrowed, and the callbacks

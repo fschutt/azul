@@ -1,4 +1,4 @@
-//! The client of the signing service (the crate `azul-workspace-signer`): the app sends the query
+//! The client of the signing service (the crate `azlin-workspace-signer`): the app sends the query
 //! of an apply link, and gets back one signature per key of the service. The private key is
 //! never in this app: a key in a program the user downloads can be taken out, and then anyone
 //! could show users a consent page that says "Azlin" and points the mail at a stranger's server.

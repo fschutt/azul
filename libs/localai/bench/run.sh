@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# run.sh <mode>: the measurements of the on-device AI design, on a GitHub runner (scripts/remote.sh run <ref> ubuntu-22.04 'bash examples/azul-localai/bench/run.sh <mode>').
+# run.sh <mode>: the measurements of the on-device AI design, on a GitHub runner (scripts/remote.sh run <ref> ubuntu-22.04 'bash libs/localai/bench/run.sh <mode>').
 # Modes: tokenizer | candle-parity | candle-kev | kev-checks | kev-layers | apps-proof | runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
-# Each STEP prints "STEP <name> exit <code>"; read those, not the workflow conclusion. Results are in examples/azul-localai/bench/out.
+# Each STEP prints "STEP <name> exit <code>"; read those, not the workflow conclusion. Results are in libs/localai/bench/out.
 set -u
 B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="$B/out"; M="$B/models"; mkdir -p "$OUT" "$M"
@@ -72,14 +72,14 @@ tokenizer)
   step prep python3 -I "$B/py/meet_prep.py" "$M/ami.zip" 12 "$M/ami"
   step ref_kev python3 "$B/py/tok_ref.py" "$M/kevtok/tokenizer.json" "$OUT/tok_ref_kev.json" --mails "$OUT/mail_synth.jsonl" --ami "$M/ami"
   step ref_qwen python3 "$B/py/tok_ref.py" "$M/qwen3/tokenizer.json" "$OUT/tok_ref_qwen.json" --mails "$OUT/mail_synth.jsonl" --ami "$M/ami"
-  step parity_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/kevtok/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_kev.json' cargo test -p azul-localai --features bench-inputs --release --lib tokenizer_parity -- --nocapture 2>&1 | tail -60"
-  step parity_qwen bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/qwen3/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_qwen.json' cargo test -p azul-localai --features bench-inputs --release --lib tokenizer_parity -- --nocapture 2>&1 | tail -60"
+  step parity_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/kevtok/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_kev.json' cargo test -p azlin-localai --features bench-inputs --release --lib tokenizer_parity -- --nocapture 2>&1 | tail -60"
+  step parity_qwen bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/qwen3/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_qwen.json' cargo test -p azlin-localai --features bench-inputs --release --lib tokenizer_parity -- --nocapture 2>&1 | tail -60"
   ;;
 candle-parity)
-  # LAI-4: the candle Generator (examples/azul-localai-candle) against llama.cpp on 20 prompts, then its speed and memory.
+  # LAI-4: the candle Generator (libs/localai-candle) against llama.cpp on 20 prompts, then its speed and memory.
   cpuinfo
   REPO="$(cd "$B/../../.." && pwd)"
-  CT="$REPO/examples/azul-localai-candle"
+  CT="$REPO/libs/localai-candle"
   step unit bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo test --release 2>&1 | tail -80"
   step clippy bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo clippy --release --all-targets -- -D warnings 2>&1 | tail -80"
   step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -60"
@@ -96,10 +96,10 @@ candle-parity)
   step prompts python3 "$B/py/gen_ref.py" prompts "$M/qwen3/tokenizer.json" "$OUT/mail_synth.jsonl" "$M/ami" "$OUT/parity_prompts.json"
   CB="$CT/target/release/parity_gen"
   step lib bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --lib 2>&1 | tail -20; ls -l '$CT/target/release/libazul_localai_candle.so'"
-  step unit_loader bash -c "set -o pipefail; cd '$REPO' && cargo test -p azul-localai --features loader --release --lib loader 2>&1 | tail -30"
+  step unit_loader bash -c "set -o pipefail; cd '$REPO' && cargo test -p azlin-localai --features loader --release --lib loader 2>&1 | tail -30"
   # the loader's own lints (a lint in another module's test file is not this check's business)
-  step clippy_loader bash -c "cd '$REPO' && cargo clippy -p azul-localai --features loader --all-targets --no-deps -- -D warnings > '$OUT/clippy_loader.txt' 2>&1; tail -5 '$OUT/clippy_loader.txt'; ! grep -n 'loader' '$OUT/clippy_loader.txt'"
-  step loader_real bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_GGUF='$M/gguf/Qwen3-0.6B-Q4_K_M.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/qwen3/tokenizer.json' cargo test -p azul-localai --features loader,bench-inputs --release --lib loader_real -- --nocapture 2>&1 | tail -40"
+  step clippy_loader bash -c "cd '$REPO' && cargo clippy -p azlin-localai --features loader --all-targets --no-deps -- -D warnings > '$OUT/clippy_loader.txt' 2>&1; tail -5 '$OUT/clippy_loader.txt'; ! grep -n 'loader' '$OUT/clippy_loader.txt'"
+  step loader_real bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_GGUF='$M/gguf/Qwen3-0.6B-Q4_K_M.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/qwen3/tokenizer.json' cargo test -p azlin-localai --features loader,bench-inputs --release --lib loader_real -- --nocapture 2>&1 | tail -40"
   for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M; do
     step "ref $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_$g.json"
     step "candle $g" env RAYON_NUM_THREADS=4 "$CB" parity "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" 32 "$OUT/cand_$g.json" 1.0
@@ -131,7 +131,7 @@ candle-kev)
   # size and SHA-384 of the files, measures the speed, then the AUC per rule on the 360 mails against the onnxruntime numbers.
   cpuinfo
   REPO="$(cd "$B/../../.." && pwd)"
-  CT="$REPO/examples/azul-localai-candle"
+  CT="$REPO/libs/localai-candle"
   RULES="$B/data/mail_rules.json"
   step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -60"
   CB="$CT/target/release/parity_gen"
@@ -156,7 +156,7 @@ candle-kev)
     step "cmp $v" python3 "$B/py/kev_cmp.py" scores "$OUT/kev_ref.json" "$OUT/kev_cand_$v.json" "$v"
   done
   step lib bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --lib 2>&1 | tail -20"
-  step loader_real_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_KEV='$M/kevgguf/kev-q4k.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/kevsrc/tokenizer.json' cargo test -p azul-localai --features loader,bench-inputs --release --lib loader_real -- --nocapture 2>&1 | tail -40"
+  step loader_real_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_KEV='$M/kevgguf/kev-q4k.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/kevsrc/tokenizer.json' cargo test -p azlin-localai --features loader,bench-inputs --release --lib loader_real -- --nocapture 2>&1 | tail -40"
   for v in q4k q8_0; do
     step "speed $v" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' kev-speed '$M/kevgguf/kev-$v.gguf' '$M/kevsrc/tokenizer.json' '$OUT/mail_synth.jsonl' '$RULES' 8 2 | tee '$OUT/kev_speed_$v.jsonl'"
   done
@@ -174,7 +174,7 @@ kev-checks)
   # weights move a score by about 0.04). Hugging Face's float32 run is printed next to it. No onnxruntime, no ONNX file. `kev-checks exact-only` stops after that check.
   cpuinfo
   REPO="$(cd "$B/../../.." && pwd)"
-  CT="$REPO/examples/azul-localai-candle"
+  CT="$REPO/libs/localai-candle"
   RULES="$B/data/mail_rules.json"
   step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -30"
   CB="$CT/target/release/parity_gen"
@@ -211,7 +211,7 @@ kev-layers)
   # py/kev_layers.py prints the distance to the float64 run per stage. The stage where candle leaves the noise of float32 is the answer.
   cpuinfo
   REPO="$(cd "$B/../../.." && pwd)"
-  CT="$REPO/examples/azul-localai-candle"
+  CT="$REPO/libs/localai-candle"
   RULES="$B/data/mail_rules.json"
   step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -30"
   CB="$CT/target/release/parity_gen"
@@ -241,13 +241,13 @@ apps-proof)
   # link the real libazul. Read the STEP lines and the "test result:" lines, not the workflow conclusion.
   cpuinfo
   REPO="$(cd "$B/../../.." && pwd)"
-  CT="$REPO/examples/azul-localai-candle"
+  CT="$REPO/libs/localai-candle"
   S="$M/proofsrc"; STORE="$M/proofstore"
-  step unit_localai bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azul-localai 2>&1 | tail -12"
-  step unit_localai_loader bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azul-localai --features loader 2>&1 | tail -12"
-  step clippy_localai bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azul-localai --all-targets --no-deps -- -D warnings 2>&1 | tail -30"
-  step clippy_localai_loader bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azul-localai --features loader --all-targets --no-deps -- -D warnings > '$OUT/clippy_localai_loader.txt' 2>&1; echo \"clippy exit \$?\"; tail -25 '$OUT/clippy_localai_loader.txt'"
-  step check_appkit bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo check -p azul-appkit --features azul --tests 2>&1 | tail -30"
+  step unit_localai bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azlin-localai 2>&1 | tail -12"
+  step unit_localai_loader bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azlin-localai --features loader 2>&1 | tail -12"
+  step clippy_localai bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azlin-localai --all-targets --no-deps -- -D warnings 2>&1 | tail -30"
+  step clippy_localai_loader bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azlin-localai --features loader --all-targets --no-deps -- -D warnings > '$OUT/clippy_localai_loader.txt' 2>&1; echo \"clippy exit \$?\"; tail -25 '$OUT/clippy_localai_loader.txt'"
+  step check_appkit bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo check -p azlin-appkit --features azul --tests 2>&1 | tail -30"
   step build_pack bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -20"
   CB="$CT/target/release/parity_gen"
   step build_runtime bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --lib 2>&1 | tail -20; ls -l '$CT/target/release/libazul_localai_candle.so'"
@@ -276,18 +276,18 @@ apps-proof)
   )
   step layout proof_layout
   export AZLIN_PROOF_SOURCE="$S" AZLIN_LOCALAI_PROOF_MODELS="$STORE" AZLIN_LOCALAI_RUNTIME="$CT/target/release/libazul_localai_candle.so"
-  step install bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azul-localai --features loader --release --lib proof_install -- --ignored --nocapture 2>&1 | tail -30"
+  step install bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azlin-localai --features loader --release --lib proof_install -- --ignored --nocapture 2>&1 | tail -30"
   step store_listing bash -c "ls -lR '$STORE' | head -40"
   step libazul bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo build -p azul-dll --features build-dll 2>&1 | tail -15"
   export AZ_LINK_PATH="$REPO/target/debug" LD_LIBRARY_PATH="$REPO/target/debug"
-  step mail_test bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p AzMail --lib > '$OUT/mail.txt' 2>&1; c=\$?; tail -6 '$OUT/mail.txt'; grep -E '^test .* FAILED|panicked|^error' -A4 '$OUT/mail.txt' | head -60; exit \$c"
-  step mail_proof bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p AzMail --lib the_kev_model_sorts -- --ignored --nocapture > '$OUT/mail_proof.txt' 2>&1; c=\$?; sed -n '/^running /,\$p' '$OUT/mail_proof.txt' | head -80; exit \$c"
-  step meet_test bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p AzMeet --lib > '$OUT/meet.txt' 2>&1; c=\$?; tail -6 '$OUT/meet.txt'; grep -E '^test .* FAILED|panicked|^error' -A4 '$OUT/meet.txt' | head -60; exit \$c"
-  step meet_proof bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p AzMeet --lib write_notes_local_test -- --ignored --nocapture --test-threads=1 > '$OUT/meet_proof.txt' 2>&1; c=\$?; sed -n '/^running /,\$p' '$OUT/meet_proof.txt' | head -150; exit \$c"
+  step mail_test bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azlin-mail --lib > '$OUT/mail.txt' 2>&1; c=\$?; tail -6 '$OUT/mail.txt'; grep -E '^test .* FAILED|panicked|^error' -A4 '$OUT/mail.txt' | head -60; exit \$c"
+  step mail_proof bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azlin-mail --lib the_kev_model_sorts -- --ignored --nocapture > '$OUT/mail_proof.txt' 2>&1; c=\$?; sed -n '/^running /,\$p' '$OUT/mail_proof.txt' | head -80; exit \$c"
+  step meet_test bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azlin-meet --lib > '$OUT/meet.txt' 2>&1; c=\$?; tail -6 '$OUT/meet.txt'; grep -E '^test .* FAILED|panicked|^error' -A4 '$OUT/meet.txt' | head -60; exit \$c"
+  step meet_proof bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azlin-meet --lib write_notes_local_test -- --ignored --nocapture --test-threads=1 > '$OUT/meet_proof.txt' 2>&1; c=\$?; sed -n '/^running /,\$p' '$OUT/meet_proof.txt' | head -150; exit \$c"
   MINE='ai_page\.rs|ai_remote\.rs|local\.rs|local_test\.rs|fetch\.rs|copy_fetch_test\.rs|ai_local_test\.rs|write_notes|azul-mail/src/lib\.rs'
-  step clippy_appkit bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azul-appkit --features azul --all-targets --no-deps -- -D warnings > '$OUT/clippy_appkit.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_appkit.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_appkit.txt' | head -20"
-  step clippy_mail bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p AzMail --all-targets --no-deps -- -D warnings > '$OUT/clippy_mail.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_mail.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_mail.txt' | head -20"
-  step clippy_meet bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p AzMeet --all-targets --no-deps -- -D warnings > '$OUT/clippy_meet.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_meet.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_meet.txt' | head -20"
+  step clippy_appkit bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azlin-appkit --features azul --all-targets --no-deps -- -D warnings > '$OUT/clippy_appkit.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_appkit.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_appkit.txt' | head -20"
+  step clippy_mail bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azlin-mail --all-targets --no-deps -- -D warnings > '$OUT/clippy_mail.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_mail.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_mail.txt' | head -20"
+  step clippy_meet bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azlin-meet --all-targets --no-deps -- -D warnings > '$OUT/clippy_meet.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_meet.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_meet.txt' | head -20"
   ;;
 pins)
   cpuinfo

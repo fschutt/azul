@@ -6,7 +6,7 @@
 //   node scripts/meet_contract.mjs http://127.0.0.1:8787 > worker.txt     # the real Worker's dev server
 //   diff stand-in.txt worker.txt                                          # nothing: the stand-in answers like it
 //
-// The flow is the one AzMeet makes (examples/azul-meet/src/service.rs, chatroom.rs): an encrypted
+// The flow is the one AzMeet makes (apps/meet/src/service.rs, chatroom.rs): an encrypted
 // room with an invite key, a member who holds the link, a knock and its admission, the signed iroh
 // announcements, a room key sealed to both, a message, the sync, the leaves; then what a service
 // refuses: no signature, a wrong signature, another device's record, a room that is not there. The

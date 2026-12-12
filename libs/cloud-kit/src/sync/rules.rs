@@ -16,7 +16,7 @@
 //! Every sync has [`BASE_RULES`]: temporary and lock files, the operating
 //! system's bookkeeping, database journals (a database syncs closed, as its
 //! file), version-control internals (a repository syncs through git, never
-//! file by file) and `.azlin/` at the root (azul-storage's
+//! file by file) and `.azlin/` at the root (azlin-storage's
 //! bookkeeping, the data tree's manifest). The Azlin tree adds
 //! [`AZLIN_RULES`]: caches, logs and anything shaped like a secret (secrets
 //! live in the OS keyring; this is the second line of defence). A folder's

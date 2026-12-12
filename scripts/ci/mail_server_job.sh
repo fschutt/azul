@@ -28,14 +28,14 @@ trap stop_servers EXIT
 core=1 smtp=1 unit=1 imap=1 setup=1 srcgate=1 lint_app=1 lint_core=1 check_shared=1 pop3=1 stalwart_setup=1 stalwart=1
 
 echo "##### srcgate (the source rules of the repository)"
-cargo test -p azul-srcgate --no-fail-fast > "$work/srcgate.log" 2>&1
+cargo test -p azlin-srcgate --no-fail-fast > "$work/srcgate.log" 2>&1
 srcgate=$?
 grep -E "^test result: FAILED|FAILED|^error" "$work/srcgate.log" | head -10
 sed -n '/finding(s)/,+14p' "$work/srcgate.log" | cut -c1-240
 echo "##### clippy of azul-mail-core (-D warnings), and a check of the crates that share DriveError"
-cargo clippy -p azul-mail-core --all-targets --no-deps -- -D warnings 2>&1 | grep -E "^(error|warning)|-->|could not compile" | head -40
+cargo clippy -p azlin-mail-core --all-targets --no-deps -- -D warnings 2>&1 | grep -E "^(error|warning)|-->|could not compile" | head -40
 lint_core=${PIPESTATUS[0]}
-cargo check -p azul-storage -p azcloud-kit -p azul-bridge -p azul-mail-core --all-targets 2>&1 | grep -E "^error|-->|could not compile" | head -40
+cargo check -p azlin-storage -p azlin-cloud-kit -p azlin-bridge -p azlin-mail-core --all-targets 2>&1 | grep -E "^error|-->|could not compile" | head -40
 check_shared=${PIPESTATUS[0]}
 
 echo "##### servers"
@@ -77,23 +77,23 @@ PY
 fi
 
 echo "##### core: unit tests, then submission against aiosmtpd"
-cargo test -p azul-mail-core --lib --no-run 2>&1 | tail -3
-timeout 600 cargo test -p azul-mail-core --lib 2>&1 | grep -E "^test result|FAILED|panicked|^error|failed" | head -30
+cargo test -p azlin-mail-core --lib --no-run 2>&1 | tail -3
+timeout 600 cargo test -p azlin-mail-core --lib 2>&1 | grep -E "^test result|FAILED|panicked|^error|failed" | head -30
 core=${PIPESTATUS[0]}
-timeout 600 cargo test -p azul-mail-core --features real-server --lib real_smtp_test -- --test-threads 1 --nocapture 2>&1 | tail -60
+timeout 600 cargo test -p azlin-mail-core --features real-server --lib real_smtp_test -- --test-threads 1 --nocapture 2>&1 | tail -60
 smtp=${PIPESTATUS[0]}
 
 export MAIL_WORK="$work"
 echo "##### AzMail over the stub: unit tests of the sync, the actions, the clock; then IMAP against Dovecot"
-bash scripts/ci/api_stub_check.sh AzMail --no-clippy AzMail \
-  --then 'cargo test -p AzMail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p AzMail --lib -- sync:: imap_actions ui_tick sample:: mailto a_new_imap_account_sends_through_its_own_server pop3_source local_actions jmap_source sources:: migrate rules_run sieve_run event_stream spam_run writes::writes_test chips::chips_test categorize --skip azlin_sync --skip ui_migrate > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; echo "=== azmail unit tests: exit $(cat $MAIL_WORK/unit.exit)"; grep -aE "test result|FAILED|panicked|error" "$MAIL_WORK/unit.log" | cut -c1-240 | head -40; tail -12 "$MAIL_WORK/unit.log" | cut -c1-240; timeout 900 cargo test -p AzMail --features real-server --lib real_server_test -- --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"; timeout 600 cargo test -p AzMail --features real-server --lib real_pop3_test -- --test-threads 2 --nocapture > "$MAIL_WORK/pop3.log" 2>&1; echo $? > "$MAIL_WORK/pop3.exit"; tail -60 "$MAIL_WORK/pop3.log"; if [ -n "${AZMAIL_STALWART_HOST:-}" ]; then timeout 1500 cargo test -p AzMail --features real-server --lib real_stalwart_test -- --test-threads 3 --nocapture > "$MAIL_WORK/stalwart.log" 2>&1; echo $? > "$MAIL_WORK/stalwart.exit"; tail -150 "$MAIL_WORK/stalwart.log"; fi' 2>&1 | tail -330
+bash scripts/ci/api_stub_check.sh azlin-mail --no-clippy azlin-mail \
+  --then 'cargo test -p azlin-mail --lib --no-run 2>&1 | tail -3; timeout 600 cargo test -p azlin-mail --lib -- sync:: imap_actions ui_tick sample:: mailto a_new_imap_account_sends_through_its_own_server pop3_source local_actions jmap_source sources:: migrate rules_run sieve_run event_stream spam_run writes::writes_test chips::chips_test categorize --skip azlin_sync --skip ui_migrate > "$MAIL_WORK/unit.log" 2>&1; echo $? > "$MAIL_WORK/unit.exit"; echo "=== azmail unit tests: exit $(cat $MAIL_WORK/unit.exit)"; grep -aE "test result|FAILED|panicked|error" "$MAIL_WORK/unit.log" | cut -c1-240 | head -40; tail -12 "$MAIL_WORK/unit.log" | cut -c1-240; timeout 900 cargo test -p azlin-mail --features real-server --lib real_server_test -- --test-threads 4 --nocapture > "$MAIL_WORK/imap.log" 2>&1; echo $? > "$MAIL_WORK/imap.exit"; tail -120 "$MAIL_WORK/imap.log"; timeout 600 cargo test -p azlin-mail --features real-server --lib real_pop3_test -- --test-threads 2 --nocapture > "$MAIL_WORK/pop3.log" 2>&1; echo $? > "$MAIL_WORK/pop3.exit"; tail -60 "$MAIL_WORK/pop3.log"; if [ -n "${AZMAIL_STALWART_HOST:-}" ]; then timeout 1500 cargo test -p azlin-mail --features real-server --lib real_stalwart_test -- --test-threads 3 --nocapture > "$MAIL_WORK/stalwart.log" 2>&1; echo $? > "$MAIL_WORK/stalwart.exit"; tail -150 "$MAIL_WORK/stalwart.log"; fi' 2>&1 | tail -330
 unit=$(cat "$work/unit.exit" 2>/dev/null || echo 1)
 imap=$(cat "$work/imap.exit" 2>/dev/null || echo 1)
 pop3=$(cat "$work/pop3.exit" 2>/dev/null || echo 1)
 stalwart=$(cat "$work/stalwart.exit" 2>/dev/null || echo 1)
 
 echo "##### check and clippy of AzMail over the stub (-D warnings)"
-bash scripts/ci/api_stub_check.sh azul-appkit AzMail AzDrive --no-clippy azul-appkit --no-clippy AzDrive 2>&1 | grep -E "^STUB " | head -40
+bash scripts/ci/api_stub_check.sh azlin-appkit azlin-mail azlin-drive --no-clippy azlin-appkit --no-clippy azlin-drive 2>&1 | grep -E "^STUB " | head -40
 lint_app=${PIPESTATUS[0]}
 
 echo "##### server logs (the end)"

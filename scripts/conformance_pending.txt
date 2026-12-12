@@ -14,7 +14,7 @@
 # binding has neither a program nor a line here, when a line names a language that has a program
 # now (it goes in the commit that adds the program: the renderer in doc/src/codegen/v2/conformance/
 # and the conf_<lang> function of the script come together) or one that is not shipped, and when a
-# program fails. The ledger never excuses a program. examples/azul-srcgate/tests/conformance_gate.rs
+# program fails. The ledger never excuses a program. libs/srcgate/tests/conformance_gate.rs
 # holds the rules and reads this file too.
 #
 # FORMAT. One lower-case language name per line, as in SHIPPED_LANGS; `#` starts a comment.

@@ -742,7 +742,7 @@ impl Frontmatter {
 /// The algorithm stays SHA-256. The format of `source_hash` is fixed:
 /// `doc/README.md` names 64 hex digits of SHA-256, and a page that was
 /// translated by hand carries such a value. The hash is computed by the
-/// hash role of `azul-crypto`.
+/// hash role of `azlin-crypto`.
 pub fn hash_body(body: &str) -> String {
     let digest = hash(HashAlg::Sha256, body.as_bytes());
     let mut hex = String::with_capacity(64);

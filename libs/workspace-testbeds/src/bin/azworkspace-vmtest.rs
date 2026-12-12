@@ -182,7 +182,7 @@ fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits, l
 
 /// The list the programs publish, as it is checked in. The vmtest is built from it, so the test
 /// installs the programs the app would install.
-const PUBLISHED_LIST: &str = include_str!("../../../azlin-deliver/server-binaries.json");
+const PUBLISHED_LIST: &str = include_str!("../../../deliver/server-binaries.json");
 
 fn published_list() -> Result<Vec<ServerBinary>, String> {
     let file: serde_json::Value = serde_json::from_str(PUBLISHED_LIST).map_err(|e| format!("the list of server programs: {e}"))?;

@@ -5,7 +5,7 @@
 //! refused; [`crate::task_store`] migrates them.
 //!
 //! Durable data is files in the per-user layout the S3 bucket will have (the azlin cloud
-//! storage split), written through `azul-storage`'s `Drive`:
+//! storage split), written through `azlin-storage`'s `Drive`:
 //!
 //! ```text
 //! tasks/settings.json                         the task settings
@@ -122,7 +122,7 @@ impl Priority {
         }
     }
 
-    /// Its word in azul-appkit's resources (`kit-task-priority-high`): an app says it in the
+    /// Its word in azlin-appkit's resources (`kit-task-priority-high`): an app says it in the
     /// window's language.
     #[must_use]
     pub fn message_id(self) -> &'static str {
@@ -448,7 +448,7 @@ impl ListColor {
         }
     }
 
-    /// Its word in azul-appkit's resources (`kit-task-color-teal`).
+    /// Its word in azlin-appkit's resources (`kit-task-color-teal`).
     #[must_use]
     pub fn message_id(self) -> &'static str {
         match self {
@@ -570,7 +570,7 @@ impl SortMode {
         }
     }
 
-    /// Its word in azul-appkit's resources (`kit-task-sort-due`).
+    /// Its word in azlin-appkit's resources (`kit-task-sort-due`).
     #[must_use]
     pub fn message_id(self) -> &'static str {
         match self {
@@ -1326,7 +1326,7 @@ pub fn default_list(lists: &[TaskList], settings: &Settings) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A priority's, a list colour's and a sort's words are messages of azul-appkit's
+    /// A priority's, a list colour's and a sort's words are messages of azlin-appkit's
     /// resources (an app says them in the window's language), one each.
     #[test]
     fn the_words_of_a_priority_a_colour_and_a_sort_are_messages_of_the_kit() {

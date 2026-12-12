@@ -14,7 +14,7 @@ cabi="${RUNNER_TEMP:-$PWD/out}/azul-cabi"
 mkdir -p "$cabi"
 cp target/release/libazul.so "$cabi/" || { echo "NO libazul.so"; ls target/release | head -30; }
 echo "=== AzWidgets (release, linked dynamically)"
-AZ_LINK_PATH="$cabi" cargo build -p AzWidgets --release 2>&1 | tail -4
+AZ_LINK_PATH="$cabi" cargo build -p azlin-widgets --release 2>&1 | tail -4
 ls -la target/release/AzWidgets
 Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
 sleep 2

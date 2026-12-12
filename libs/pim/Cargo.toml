@@ -1,5 +1,5 @@
 [package]
-name = "azul-pim"
+name = "azlin-pim"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -11,28 +11,28 @@ description = """
     completion), iCalendar / vCard content lines (folding, escaping,
     parameters), e-mail address lines and attendees, search with diacritics
     folded, avatar initials, and the one task store every app reads and
-    writes (tasks/<list>/<task-uuid>.json through azul-storage's Drive).
-    Plain Rust, no azul dependency, like azul-storage: the unit tests need
+    writes (tasks/<list>/<task-uuid>.json through azlin-storage's Drive).
+    Plain Rust, no azul dependency, like azlin-storage: the unit tests need
     no libazul.
 """
 publish = false
 
 [dependencies]
 # No new crates in the tree: chrono with the features azul-layout, AzCalendar
-# and AzTasks build it with; serde / serde_json and azul-storage as AzTasks has them.
+# and AzTasks build it with; serde / serde_json and azlin-storage as AzTasks has them.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../storage" }
 
 [features]
 default = []
-# `testing::TempDir` for the apps' tests (a dev-dependency turns it on): azul-storage's.
-test-util = ["azul-storage/testing"]
+# `testing::TempDir` for the apps' tests (a dev-dependency turns it on): azlin-storage's.
+test-util = ["azlin-storage/testing"]
 
 [dev-dependencies]
 # This crate's own tests use the same TempDir.
-azul-storage = { path = "../azul-storage", features = ["testing"] }
+azlin-storage = { path = "../storage", features = ["testing"] }
 
 [lib]
 name = "azul_pim"

@@ -3557,6 +3557,8 @@ fn is_concurrent_agent_path(path: &str) -> bool {
     p.starts_with("doc/src/codegen/ir/lang_")
         || p.starts_with("doc/src/codegen/v2/lang_")
         || p.starts_with("examples/")
+        || p.starts_with("apps/")
+        || p.starts_with("libs/")
 }
 
 /// Parse a `git status --porcelain` line into (status_codes, path), normalising

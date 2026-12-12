@@ -17,7 +17,7 @@ import tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, '..', '..', 'examples', 'azul-mail', 'scripts'))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'apps', 'mail', 'scripts'))
 
 import stalwart_setup as S  # noqa: E402
 

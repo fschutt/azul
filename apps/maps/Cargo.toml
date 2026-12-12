@@ -1,5 +1,5 @@
 [package]
-name = "AzMaps"
+name = "azlin-maps"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schütt <felix.schuett@maps4print.com>"]
@@ -18,11 +18,11 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic", "map-tiles"] }
 # The shared app skeleton (switches, data root, settings.json, About, file jobs on a Thread)
 # and the pins file's JSON (both already in the tree).
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 serde_json = "1"
 # The road routing on static tiles (ROUTING.md): the corridor, the tiles' download and cache,
 # A*. No azul types; its `http` feature is the ureq and rustls azul-layout builds already.
-azul-routing = { path = "../azul-routing", features = ["http"] }
+azlin-routing = { path = "../../libs/routing", features = ["http"] }
 # Imports of places (src/import): GPX and KML are XML, a KMZ a zip, Google's saved lists CSV;
 # the times of journeys are shown in the local time. All four are the versions other crates of
 # the tree build already, so no crate enters Cargo.lock.

@@ -159,7 +159,7 @@ impl ContentContext {
     /// The key derived from `key` under this context: BLAKE3 `derive_key`, one key for one
     /// purpose. The 32 bytes are written straight into the returned [`Secret`], so no unwiped
     /// copy of the key is made on the way. The state of the hasher is wiped when it drops: the
-    /// key-derivation role of azul-crypto has the `zeroize` feature of blake3 on (it closes DRIFT
+    /// key-derivation role of azlin-crypto has the `zeroize` feature of blake3 on (it closes DRIFT
     /// X-DELTA-W1S14B-9).
     ///
     /// Caller: `Full::chunk_key` (the chunk key), S14c (the trailer key and the padding key of a

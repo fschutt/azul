@@ -9,13 +9,13 @@
 //! backstage under the app-drawn `Titlebar`. All of it sits inside a `ShellThemeScope`, behind a
 //! `CloseGuard` that asks "Save changes?"; it follows the app theme (flat / flora) and the OS mode.
 //! The text is azul's shared rich-text editor (`RichTextEditor` +
-//! `RichTextDoc`, the one AzNotes and AzMail's compose window use, wrapped by azul-appkit's flow
+//! `RichTextDoc`, the one AzNotes and AzMail's compose window use, wrapped by azlin-appkit's flow
 //! module): the open documents each have ONE undo history (Ctrl/Cmd+Z included), formats from the
 //! engine, one editing host per page of the page layout (`RichTextEditor::page_doms`, the
 //! pages from the engine's pagination). Documents are Markdown files in the
 //! data tree, `writer/<uuid>.md`, exports in `writer/exports/`, written
-//! through azul-storage from a `Thread` (azul-appkit's file jobs); args,
-//! settings, About and the shortcuts are azul-appkit's, and so is the update banner
+//! through azlin-storage from a `Thread` (azlin-appkit's file jobs); args,
+//! settings, About and the shortcuts are azlin-appkit's, and so is the update banner
 //! ("A new version of AzWriter is available"; AzWorkspace installs it).
 //!
 //! On stdout, for scripts (`scripts/azwriter_e2e.py`): `AZWRITER_READY`,

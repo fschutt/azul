@@ -3,7 +3,7 @@
 //!
 //! The keychain of the system asks the person (a prompt on macOS, a dialog on Linux) the first
 //! time a program reads an entry. A start of AzDrive did that before the person did anything. The
-//! rule now: every keyring of an app stands behind a `KeyringGate` (azul-storage `keyring.rs`),
+//! rule now: every keyring of an app stands behind a `KeyringGate` (azlin-storage `keyring.rs`),
 //! which is closed at the start and opens when the person acts; the factory
 //! (`azul-storage-azul/src/azul_keyring.rs`) is the only code that reaches the system's keyring,
 //! and an `AzulKeyring` cannot be made outside it (`footprint_gate.rs`). Three rules keep it so:
@@ -28,10 +28,11 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{calls, method_calls, Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
 
 const BUILT: &str = "keyring-built-by-an-app";
 const ASKED: &str = "keyring-asked-by-hand";
@@ -89,118 +90,118 @@ fn opened(t: &[Located]) -> Vec<usize> {
 const ALLOWED: &[Allow] = &[
     // ---- keyrings built: the app's root makes them, behind a gate that is closed ----
     Allow::rule(
-        "examples/azul-drive/src/keyrings.rs",
+        "apps/drive/src/keyrings.rs",
         BUILT,
         "Keyrings::new: AzDrive's two keyrings (the person's, which opens the gate, and the background \
          one, which never does) over the gate of DriveState; nothing is asked until a job or a click \
          opens it (`lifecycle.rs`)",
     ),
     Allow::rule(
-        "examples/azul-workspace/src/ws.rs",
+        "apps/workspace/src/ws.rs",
         BUILT,
         "Services::real: the person's keyring (opens the gate), the timers' keyring (never does) and the \
          secrets library's keyring, over one closed gate; the page says the saved keys are not read yet \
          until the person reads them or acts",
     ),
     Allow::rule(
-        "examples/azul-mail/src/lib.rs",
+        "apps/mail/src/lib.rs",
         BUILT,
         "MailApp::new: `AppKeyrings::closed`; the first Send / Receive of the person opens the gate, the \
          status bar says the passwords are not fetched until then",
     ),
     Allow::rule(
-        "examples/azul-meet/src/lib.rs",
+        "apps/meet/src/lib.rs",
         BUILT,
         "MeetState::new: `AppKeyrings::closed`; the device's key is read when the person presses Unlock or \
          starts a meeting, joins one or opens a link",
     ),
     Allow::rule(
-        "examples/azul-erp/src/ui/mod.rs",
+        "apps/erp/src/ui/mod.rs",
         BUILT,
         "Erp::new: `AppKeyrings::closed`, built once at the start and never asked; the person's click on \"keep me \
          signed in on this device\" (not built yet) is what opens the gate",
     ),
     Allow::rule(
-        "examples/azul-bridge/src/secrets.rs",
+        "apps/bridge/src/secrets.rs",
         BUILT,
         "the bridge is a command line program and a service: every run of it is one command the person \
          typed or started, so its gate is open from the start (`AppKeyrings::opened_for`). The tray starts \
          idle and runs no such command until \"Start serving\"",
     ),
     Allow::rule(
-        "examples/azul-code/src/repo.rs",
+        "apps/code/src/repo.rs",
         BUILT,
         "make_env: the repository page's grants, made when that page runs a command of the person (never at \
          the start of the editor)",
     ),
     Allow::rule(
-        "examples/azul-forge/src/bin/git-credential-azlin.rs",
+        "libs/forge/src/bin/git-credential-azlin.rs",
         BUILT,
         "git's credential helper: git starts it for one request, so its gate is open (`AppKeyrings::opened_for`)",
     ),
     // ---- keyrings asked by hand: behind a gate, or from a click of the person ----
     Allow::rule(
-        "examples/azul-storage-azul/src/azul_keyring.rs",
+        "libs/storage-azul/src/azul_keyring.rs",
         ASKED,
         "AzulKeyring: the factory's own keyring over azul's blocking calls; every handle of it stands behind a \
          GatedKeyring (the gate refuses before this code runs)",
     ),
     Allow::rule(
-        "examples/azul-drive/src/lib.rs",
+        "apps/drive/src/lib.rs",
         ASKED,
         "issue: the window's keyring call, made only after `ui_namespace` handed a namespace (the gate was open \
          or the call opened it)",
     ),
     Allow::rule(
-        "examples/azul-mail/src/lib.rs",
+        "apps/mail/src/lib.rs",
         ASKED,
         "keyring_next: the window's keyring call, made only after `AppKeyrings::ui_namespace_for` handed a namespace",
     ),
     Allow::rule(
-        "examples/azul-meet/src/device_identity.rs",
+        "apps/meet/src/device_identity.rs",
         ASKED,
         "the device's key: asked only after `gate.admit` (the person's Unlock or a step that needs the key opened the gate)",
     ),
     Allow::rule(
-        "examples/azul-chat/src/identity.rs",
+        "apps/chat/src/identity.rs",
         ASKED,
         "the device's key and the history key: asked only after `gate.admit` (the person's Unlock opened the gate)",
     ),
     Allow::rule(
-        "examples/azul-chat/src/actions.rs",
+        "apps/chat/src/actions.rs",
         ASKED,
         "keeping the history key: after `gate.admit`, from the person's choice on the storage screen",
     ),
     Allow::rule(
-        "examples/azul-password-manager/src/jobs.rs",
+        "apps/password-manager/src/jobs.rs",
         ASKED,
         "a device key of a vault: read, kept or removed only from the person's click (Unlock with the device, \
          Turn on / off device unlock, the unlock that follows a typed master password); the start asks nothing",
     ),
     Allow::rule(
-        "examples/azul-pdf/src/lib.rs",
+        "apps/pdf/src/lib.rs",
         ASKED,
         "the saved signature drawing: read when the person opens the signature pad, kept when they keep it",
     ),
     Allow::rule(
-        "examples/azul-review/src/agent_azul.rs",
+        "apps/review/src/agent_azul.rs",
         ASKED,
         "AzulKeychain: an agent run names a key reference; the worker thread of that run reads it. No run, no read",
     ),
     Allow::rule(
-        "examples/azul-selftest/src/probes/security.rs",
+        "apps/selftest/src/probes/security.rs",
         ASKED,
         "the self-test's keyring probe: runs only when the person starts the self-test",
     ),
     // ---- gates open at construction ----
     Allow::rule(
-        "examples/azul-storage-azul/src/azul_keyring.rs",
+        "libs/storage-azul/src/azul_keyring.rs",
         OPEN,
         "AppKeyrings::opened_for: the constructor for a command line program (the bridge, git's helper) that the \
          person's command started",
     ),
     Allow::rule(
-        "examples/azul-workspace/src/ws.rs",
+        "apps/workspace/src/ws.rs",
         OPEN,
         "Services::sample: a sample run holds a map in memory, no OS keyring",
     ),

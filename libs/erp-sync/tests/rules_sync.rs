@@ -1,4 +1,4 @@
-//! Sync (`azul-erp-sync`): two devices that post offline, the last writer, the terminal posted state,
+//! Sync (`azlin-erp-sync`): two devices that post offline, the last writer, the terminal posted state,
 //! gaps, checkpoints, the posting device.
 //!
 //! Lane L4 fills these in with `publish` and `replay` over a `MemFolder` and two `MemDb`s.

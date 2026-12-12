@@ -11,10 +11,10 @@ description = "Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, signed p
 publish = false
 
 [dependencies]
-azlin-keys = { path = "../azlin-keys", default-features = false }
-azlin-cbor = { path = "../azlin-cbor" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-keys = { path = "../keys", default-features = false }
+azlin-cbor = { path = "../cbor" }
+azlin-crypto = { path = "../crypto", default-features = false }
 zeroize = { version = "1.8", features = ["alloc"] }
 
 [dev-dependencies]
-azlin-keys = { path = "../azlin-keys", default-features = false, features = ["test-support"] }
+azlin-keys = { path = "../keys", default-features = false, features = ["test-support"] }

@@ -8,7 +8,7 @@ the design; `src/crypto.rs` implements the primitives, `src/chatroom.rs` the rul
 checks the signatures it can check (`cf-workers/meet/src/auth.js`).
 
 Sections 1 to 11 describe version 1, which a device still reads. Section 12 describes version 2,
-which a device writes: keys of suite 3 (`azul-crypto`), signature sets and 256-bit safety codes.
+which a device writes: keys of suite 3 (`azlin-crypto`), signature sets and 256-bit safety codes.
 Where the two differ, section 12 says so.
 
 ## 1. Threat model
@@ -219,7 +219,7 @@ next sync; one that fails a check is dropped and counted ("1 message could not b
 On the device:
 
 - The keyring holds the seed (section 3); nothing else secret is stored in the clear.
-- `meet/rooms.json` (the data tree, azul-appkit's data root) lists this device's rooms: id, code,
+- `meet/rooms.json` (the data tree, azlin-appkit's data root) lists this device's rooms: id, code,
   kind, server, times, the last message read (unread counts), and the invite secret sealed with
   `local` (`seal(local, nonce, s, "azmeet/v1/local\n{room}")`). A different device (a new seed)
   cannot open them and asks for the link again.
@@ -278,8 +278,8 @@ back).
 
 ## 12. Version 2: keys of suite 3
 
-Version 2 moves every key and every signature that a device checks to suite 3 of `azul-crypto`
-(`examples/azul-crypto`, the one crypto crate). `src/strong.rs` has the constructions and
+Version 2 moves every key and every signature that a device checks to suite 3 of `azlin-crypto`
+(`libs/crypto`, the one crypto crate). `src/strong.rs` has the constructions and
 `src/limits.rs` the sizes. A device of version 1 is refused with a clear answer. It is not
 downgraded to.
 
@@ -487,7 +487,7 @@ notice that the service is too old. It does not ask again.
 
 Nothing in shipped code makes a version 1 identity or a version 1 copy of a room key, except the
 two places that the source gate `azmeet_v1_gate` lists. The primitive crates (`ed25519-dalek`,
-`x25519-dalek`, `chacha20poly1305`, `hkdf`, `sha2`) are not dependencies of `azul-room-core` any
+`x25519-dalek`, `chacha20poly1305`, `hkdf`, `sha2`) are not dependencies of `azlin-room-core` any
 more. What it still needs of them comes from `azul_crypto::compat`, the fixed-protocol reader.
 
 ## 13. Limits and what is not done

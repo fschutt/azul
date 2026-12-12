@@ -20,7 +20,7 @@
 //! token or an authorization code goes to the address a run resolves; if that address came from a
 //! file, a variable or a switch, whoever can write one of them chooses where the secret goes.
 //! A shipped build therefore resolves them from constants ([`TOKEN_SERVER`], the providers'
-//! table in azul-storage) and starts from the LIVE profile ([`DEFAULT_PROFILE`]), not from the
+//! table in azlin-storage) and starts from the LIVE profile ([`DEFAULT_PROFILE`]), not from the
 //! local stack; a `test-hooks` build keeps the layers (the profile's local stack, the file, the
 //! environment, the switches) as before.
 //!
@@ -83,7 +83,7 @@ pub const fn layers_honoured() -> bool {
 /// it - a build under test has appkit's `test-hooks` on, so only an explicit choice reaches the
 /// shipped branch.
 ///
-/// THE one function that chooses (X-DELTA-STRUCT3-11): azcloud-kit's `azlin_target_choice` asks it for
+/// THE one function that chooses (X-DELTA-STRUCT3-11): azlin-cloud-kit's `azlin_target_choice` asks it for
 /// a drive's entry (`open_azlin` builds the account over its answer) and AzMail's account, which has
 /// no entry, asks it for its own rule; `token_server_gate` counts every use, so a third place that
 /// chooses is a finding. Its twin `token_server_for`, which the account's constructor asked

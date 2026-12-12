@@ -11,10 +11,10 @@ description = "Azlin team log: ops, roles, groups, the permission check (admit) 
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-chain = { path = "../azlin-chain" }
-azlin-policy = { path = "../azlin-policy" }
-azul-directory = { path = "../azul-directory" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-seams = { path = "../seams" }
+azlin-chain = { path = "../chain" }
+azlin-policy = { path = "../policy" }
+azlin-directory = { path = "../directory" }
+azlin-crypto = { path = "../crypto", default-features = false }
 zeroize = "1.8"
 thiserror = "2"

@@ -50,7 +50,7 @@
 //!
 //! ```
 //! use azlin_seams::{DeviceId, SpaceId, UnixTime};
-//! use azlin_sync::{CasOutcome, HeadRegister, HeadValue, LockTerm, Version};
+//! use azlin_sync_node::{CasOutcome, HeadRegister, HeadValue, LockTerm, Version};
 //!
 //! let mut register = HeadRegister::new(SpaceId::from_bytes([1; 16]));
 //! let device = DeviceId::from_bytes([2; 16]);

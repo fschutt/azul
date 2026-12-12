@@ -18,7 +18,7 @@ use super::*;
 use crate::chatroom::{ChatHave, ChatRecord, Changes};
 
 // Which connections a record goes to, and which room a connection carries: pure, shared with
-// AzChat (`azul-room-core`'s `routing.rs`).
+// AzChat (`azlin-room-core`'s `routing.rs`).
 pub(crate) use azul_room_core::routing::{room_of_conn, targets_of};
 
 /// The handles of `s`'s call participants and chat connections, for [`targets_of`].

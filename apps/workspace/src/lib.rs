@@ -147,7 +147,7 @@ use crate::{
 /// update settings.
 pub const SCREENS: [&str; 5] = ["auto", "workspace", "wizard", "apps", "settings"];
 
-/// What azul-appkit's switches know about AzWorkspace.
+/// What azlin-appkit's switches know about AzWorkspace.
 pub const SPEC: AppSpec = AppSpec {
     name: "AzWorkspace",
     binary: "AzWorkspace",
@@ -222,7 +222,7 @@ pub(crate) fn choose_screen(name: Option<&str>, started_before: bool, any_app: b
 
 /// Everything the window shows.
 pub(crate) struct Manager {
-    /// azul-appkit's kit: the switches, the data root, settings.json.
+    /// azlin-appkit's kit: the switches, the data root, settings.json.
     pub(crate) kit: RefAny,
     /// Where the manager reads and writes.
     pub(crate) places: Places,

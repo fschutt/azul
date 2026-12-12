@@ -20,7 +20,7 @@
 //! The `git-remote-azlin` binary uses it for a bucket in a folder (`folder://<path>`). An
 //! Azlin drive (`drive://<drive id>`) lives in an S3 bucket, so the binary hands that URL to
 //! `azcloud git-remote`: the azcloud command line holds the account's credentials, signs the
-//! S3 requests and sends them through its own HTTPS transport (azcloud-kit's
+//! S3 requests and sends them through its own HTTPS transport (azlin-cloud-kit's
 //! `Account::serve_git_remote`), with the drive key it keeps.
 
 use std::{

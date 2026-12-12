@@ -186,7 +186,7 @@ fn domains_are_unique_and_ascii_without_nul() {
 
     // The same three strings are in the contract's registry (S5's `signed.rs`), where the units
     // propose them (DRIFT W1S15A-2). Skipped when that file is not next to this crate.
-    let signed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../azlin-contract/src/signed.rs");
+    let signed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../contract/src/signed.rs");
     match fs::read_to_string(&signed) {
         Ok(text) => {
             for d in ALL_DOMAINS {

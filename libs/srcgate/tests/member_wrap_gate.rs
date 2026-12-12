@@ -1,11 +1,11 @@
 //! Gate: no program writes a member wrap of file version 1 (CRYPTO-13).
 //!
-//! The member wrap of the drive key is sealed to a member's suite 3 key (`azul-crypto`, file version
+//! The member wrap of the drive key is sealed to a member's suite 3 key (`azlin-crypto`, file version
 //! 2). Version 1 (X25519 and XChaCha20-Poly1305, made from the primitives) is READ for as long as a
-//! bucket holds such a file, through the legacy opener of `azul-crypto::compat`, and a device
+//! bucket holds such a file, through the legacy opener of `azlin-crypto::compat`, and a device
 //! rewraps its own file at its first unlock. It is never written again. Two things could write it:
 //!
-//! - the legacy sealer `legacy_seal_azlin_member_wrap_v1` of `azul-crypto::compat`, which is there
+//! - the legacy sealer `legacy_seal_azlin_member_wrap_v1` of `azlin-crypto::compat`, which is there
 //!   so that the tests of the reader can make the files an old program made. Any mention of it
 //!   outside a test item and its own definition is a finding.
 //! - a `MemberWrap` made by hand with no envelope (`envelope: None`, the mark of version 1), which
@@ -18,17 +18,18 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{Allow, Budget, Gate, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
 
 const LEGACY_SEALER: &str = "member-wrap-v1-sealer-called";
 const NO_ENVELOPE: &str = "member-wrap-v1-made-by-hand";
 
 /// Where a mark of version 1 is written in shipped code today, and why.
 const ALLOWED: &[Allow] = &[Allow::exactly(
-    "examples/azul-storage/src/crypto/keys.rs",
+    "libs/storage/src/crypto/keys.rs",
     NO_ENVELOPE,
     2,
     "the key file's own record in `to_bytes` (the field is absent in a file of version 2) and the \

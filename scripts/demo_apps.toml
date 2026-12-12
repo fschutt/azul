@@ -25,10 +25,10 @@
 #   <Name>-android-arm64.apk  <Name>-android-x86_64.apk
 #   <Name>-ios-device.app.zip  <Name>-ios-sim.app.zip
 #
-# ON-DEVICE AI (`local_ai = true`): the app opens the runtime library of the on-device AI (examples/azul-localai-candle, a cdylib that carries
+# ON-DEVICE AI (`local_ai = true`): the app opens the runtime library of the on-device AI (libs/localai-candle, a cdylib that carries
 # candle) when the person asks a downloaded model. The library is part of the app's bundle, built once per column (scripts/ci/localai_runtime.sh,
 # the runtime_* jobs of demos.yml): next to the program in the .tar.gz of a desktop app, in lib/<abi>/ of an Android app and in Frameworks/ of
-# an iOS app. `demo_apps.py check` holds the flag to the app's Cargo.toml (a dependency on azul-localai with the feature `loader`), and
+# an iOS app. `demo_apps.py check` holds the flag to the app's Cargo.toml (a dependency on azlin-localai with the feature `loader`), and
 # scripts/ci/check_localai_bundle.py holds every bundle to the flag: the library is in the bundle of an app that says true and in none other.
 #
 # QA-ONLY APPS (`qa_only = true`, AzSelfTest: every device capability, one probe each): an app that exists only as a QA build. It is
@@ -67,7 +67,7 @@ targets = ["linux", "macos-arm64", "macos-intel", "windows"]
 # one standalone file that opens its editor with no environment variable, no flag and no terminal. Nothing else links it: `demo_apps.py check`
 # refuses any other app that names a library with `debug-server` (DEBUG_SERVER_APPS), the shared `desktop` library and the DLL stay without
 # the server (dll/tests/run_mode_gate.rs), and the library carries no test hooks (scripts/check_no_test_hooks.py runs on it as on every shipped one).
-# The server answers only requests that carry the key of the run, on 127.0.0.1, on a port the system picks (examples/azul-builder/src/lib.rs).
+# The server answers only requests that carry the key of the run, on 127.0.0.1, on a port the system picks (apps/builder/src/lib.rs).
 # COST (measured on Linux, 2026-12-07; the status table of a run measures it again, "What a library adds to the one without it"):
 # one more library build per desktop target, 4 builds of about 12 minutes, only when AzBuilder is part of the run.
 # The archive is 320 MB against 304 MB for the shared one. AzBuilder's executable is 52.7 MB stripped (21.7 MB gzip) against 43.9 MB
@@ -141,6 +141,7 @@ reason = "the engine's debug server for the E2E runs of the desktop apps (never 
 
 [[app]]
 package = "AzWidgets"
+cargo_package = "azlin-widgets"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
 dir = "examples/azul-widgets"
 description = "every built-in widget in one window"
@@ -152,8 +153,9 @@ e2e = true   # also built against [lib.mobile-e2e] (phones) and [lib.desktop-e2e
 
 [[app]]
 package = "AzMaps"
+cargo_package = "azlin-maps"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-maps"
+dir = "apps/maps"
 description = "a maps app: search, places and routes on OpenStreetMap vector tiles; a panel on a desktop, a sheet on a phone"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -207,8 +209,9 @@ schemes = ["geo"]
 
 [[app]]
 package = "AzPaint"
+cargo_package = "azlin-paint"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-paint"
+dir = "apps/paint"
 description = "a small paint app - canvas drawing"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
@@ -218,8 +221,9 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzMeet"
+cargo_package = "azlin-meet"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-meet"
+dir = "apps/meet"
 description = "screenshare, video and audio capture and playback"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -248,7 +252,7 @@ NSMicrophoneUsageDescription = "AzMeet sends your voice to the other people in t
 
 # What AzMeet opens: the links of a room (azlin://meet/<room>#<secret>) in a mail, a message or an invitation of AzCalendar. The scheme is
 # shared with the other Azlin apps (azlin://drive/...): `hosts` narrows Android's filter to the `meet` host, and on iOS (no host filter for a
-# custom scheme) the open handler (examples/azul-meet/src/share.rs `room_link_of`) leaves the other hosts alone. AzMeet opens no files: a
+# custom scheme) the open handler (apps/meet/src/share.rs `room_link_of`) leaves the other hosts alone. AzMeet opens no files: a
 # chat has no attachments yet, so there is no document type.
 [app.links]
 schemes = ["azlin"]
@@ -256,12 +260,13 @@ hosts = ["meet"]
 
 [[app]]
 package = "AzChat"
+cargo_package = "azlin-chat"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-chat"
+dir = "apps/chat"
 description = "team chat: channels, direct messages and groups, end-to-end encrypted, peer to peer"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
-# AzChat's rooms are AzMeet's (azul-room-core) and its peers connect over azul.iroh: the same library as AzMeet's.
+# AzChat's rooms are AzMeet's (azlin-room-core) and its peers connect over azul.iroh: the same library as AzMeet's.
 mobile_lib = "mobile-iroh"
 e2e = true   # the QA variants too: the scenario files and the audit pictures of the phone and the desktop layouts (artifacts, never shipped)
 e2e_lib = "mobile-e2e-iroh"
@@ -285,8 +290,9 @@ hosts = ["chat"]
 
 [[app]]
 package = "AzWriter"
+cargo_package = "azlin-writer"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-writer"
+dir = "apps/writer"
 description = "a document editor - a full application"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -354,8 +360,9 @@ mime = ["application/vnd.oasis.opendocument.text-template"]
 
 [[app]]
 package = "AzCompanion"
+cargo_package = "azlin-companion"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-companion"
+dir = "apps/companion"
 name = "AzReview Companion"
 description = "the phone remote control of AzReview: pan and zoom the review from your phone"
 # Desktop and phone, like every app that has both (the owner, 2026-12-08: "for consistency we should ship desktop + mobile always"). The
@@ -365,7 +372,7 @@ platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
 bundle_id = "com.azul.azreview_companion"
 mobile_lib = "mobile-iroh"
-# azul.iroh through the link crate (examples/azul-review-link, feature `azul`), not in the app's own sources: the check reads only those,
+# azul.iroh through the link crate (libs/review-link, feature `azul`), not in the app's own sources: the check reads only those,
 # so the app says it (an app that uses the iroh API in its own sources needs no such line)
 iroh = true
 e2e = true   # the QA variant too (with the debug server the press of its keys can be scripted): the iroh twin of the QA library
@@ -410,8 +417,9 @@ NSCameraUsageDescription = "AzReview Companion liest den Kopplungscode, den AzRe
 
 [[app]]
 package = "AzBuilder"
+cargo_package = "azlin-builder"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-builder"
+dir = "apps/builder"
 description = "the drag-and-drop GUI builder - opens its editor in your browser"
 # Desktop only: it drives its window from a browser tab on the same machine.
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
@@ -423,16 +431,18 @@ needs = []
 
 [[app]]
 package = "AzReview"
+cargo_package = "azlin-review"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-review"
+dir = "apps/review"
 description = "ink-first code review for a pen tablet"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
 
 [[app]]
 package = "AzCalculator"
+cargo_package = "azlin-calculator"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-calculator"
+dir = "apps/calculator"
 description = "Standard, Scientific, Programmer, Date and Convert calculators"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
@@ -441,8 +451,9 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzCalendar"
+cargo_package = "azlin-calendar"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-calendar"
+dir = "apps/calendar"
 description = "a calendar with a week view and event files; it mints AzMeet links"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -450,7 +461,7 @@ mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
 # What AzCalendar opens: an iCalendar file (a calendar invitation in a mail, a download, "Open with"). A viewer: the file is read INTO the
-# calendars (examples/azul-calendar/src/share.rs `open_file`, capped at 8 MiB and 5000 events) and never written back to where it came from.
+# calendars (apps/calendar/src/share.rs `open_file`, capped at 8 MiB and 5000 events) and never written back to where it came from.
 # The type is one the system knows (public.calendar-event), so it declares nothing of its own.
 [[app.documents]]
 name = "iCalendar file"
@@ -461,8 +472,9 @@ uti = "public.calendar-event"
 
 [[app]]
 package = "AzClock"
+cargo_package = "azlin-clock"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-clock"
+dir = "apps/clock"
 description = "alarms, timers, a stopwatch and a world clock"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -471,8 +483,9 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 
 [[app]]
 package = "AzCode"
+cargo_package = "azlin-code"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-code"
+dir = "apps/code"
 description = "a code editor: file tree, tabs, syntax colours, find, git, run tasks, a terminal; on a phone too"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 3
@@ -481,8 +494,9 @@ e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e
 
 [[app]]
 package = "AzContacts"
+cargo_package = "azlin-contacts"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-contacts"
+dir = "apps/contacts"
 description = "an address book, one vCard file per contact"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -491,7 +505,7 @@ e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e
 
 # What AzContacts opens (a viewer: a vCard opens as the import preview - the people in it are added only when Import is pressed, the file is never
 # written back): the system's "Open with" and "Share to" lists offer the app for vCards, and its open handler (`set_open_handler`,
-# examples/azul-contacts/src/ui.rs) opens the preview. A CSV is NOT declared: it is a generic type every spreadsheet shares, and claiming it would put
+# apps/contacts/src/ui.rs) opens the preview. A CSV is NOT declared: it is a generic type every spreadsheet shares, and claiming it would put
 # the address book into the list of every table the person opens; a CSV comes in through File's Import (the picker) and a drop on the desktop.
 [[app.documents]]
 name = "vCard contact file"
@@ -502,26 +516,29 @@ uti = "public.vcard"
 
 [[app]]
 package = "AzDashboard"
+cargo_package = "azlin-dashboard"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-dashboard"
+dir = "apps/dashboard"
 description = "500,000 orders in a sortable, filterable table, with charts"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
 
 [[app]]
 package = "AzDrive"
+cargo_package = "azlin-drive"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-drive"
+dir = "apps/drive"
 description = "an Explorer-like file browser for local folders and S3 drives"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 3
 mobile_lib = "mobile"
-e2e = true   # the QA variant too (desktop-e2e: linux, macos-arm64): the scenarios of examples/azul-drive/e2e/redesign*.json run in it (examples/azul-drive/scripts/e2e_redesign.sh); the phone QA libraries too
+e2e = true   # the QA variant too (desktop-e2e: linux, macos-arm64): the scenarios of apps/drive/e2e/redesign*.json run in it (apps/drive/scripts/e2e_redesign.sh); the phone QA libraries too
 
 [[app]]
 package = "AzERP"
+cargo_package = "azlin-erp"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-erp"
+dir = "apps/erp"
 description = "asset management: records, depreciation schedules and a maintenance log"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -529,7 +546,7 @@ mobile_lib = "mobile"
 e2e = true   # the QA variant too (desktop and phones): the audit pictures and the scenario files of the UI refactor (an artifact, never shipped)
 
 # The one way records come into AzERP from outside is a CSV (the register's own export, a list from a spreadsheet or a mail): the system offers the app for
-# these files and its open handler (`set_open_handler`, examples/azul-erp/src/ui/share.rs) starts the import page with the preview. A viewer: the app
+# these files and its open handler (`set_open_handler`, apps/erp/src/ui/share.rs) starts the import page with the preview. A viewer: the app
 # reads the file and never writes back into the origin.
 [[app.documents]]
 name = "CSV list"
@@ -540,48 +557,50 @@ uti = "public.comma-separated-values-text"
 
 [[app]]
 package = "AzWorkspace"
+cargo_package = "azlin-workspace"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-workspace"
+dir = "apps/workspace"
 description = "sets up your own domain and mail server, and keeps the Azlin apps up to date"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
 # The phones get the manager too (every app is built for the desktop and the phone). The lean phone library is enough: the app has no
-# database of its own and no iroh. The SSH client of the phones is the pure-Rust russh that azul-workspace-core brings (a phone has no `ssh`
+# database of its own and no iroh. The SSH client of the phones is the pure-Rust russh that azlin-workspace-core brings (a phone has no `ssh`
 # program); it is a dependency of the app on every platform, not a feature of the build, so no build key of this list names it. The Android
 # entry is the constructor `azul_android_init` of src/lib.rs, an iPhone starts the binary.
 mobile_lib = "mobile"
-e2e = true   # the QA variant too: the scripted scenarios of examples/azul-workspace/e2e with their pictures (scripts/ci/azworkspace_pictures.sh), an artifact, never shipped; the phone QA libraries too
+e2e = true   # the QA variant too: the scripted scenarios of apps/workspace/e2e with their pictures (scripts/ci/azworkspace_pictures.sh), an artifact, never shipped; the phone QA libraries too
 
 [[app]]
 package = "AzMail"
+cargo_package = "azlin-mail"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-mail"
+dir = "apps/mail"
 description = "a mail client: IMAP sync to plain files, folders and messages"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 3
 local_ai = true   # it opens the runtime library of the on-device AI: the bundles carry it (see the header)
-# The lean phone library has the HTTP client (map-tiles brings it) that azul-storage's transport uses; the TLS of IMAP and SMTP is the
+# The lean phone library has the HTTP client (map-tiles brings it) that azlin-storage's transport uses; the TLS of IMAP and SMTP is the
 # app's own pure-Rust rustls, the keyring of an Azlin account is the OS's.
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 needs = ["an IMAP account"]
-# A mailto: link opens a message window with its recipients, subject and body (examples/azul-mail/src/ui_open.rs, mailto.rs). No [[app.documents]]
+# A mailto: link opens a message window with its recipients, subject and body (apps/mail/src/ui_open.rs, mailto.rs). No [[app.documents]]
 # is declared: a .eml file has no window of its own to open in yet, and what an app declares it has to handle (the ledger of AzMail, G8).
 [app.links]
 schemes = ["mailto"]
 # AzMail compiled azul-core on every desktop platform (the full run of 2026-11-28 refused it on macOS arm64: "engine crates compiled: azul-core,
 # azul-css"; the earlier "built on macOS Intel with no engine crate" came from an experiment ref that allowed it, and ld64 tolerates the
-# duplicates that rust-lld and link.exe refuse): azul-mail-core used `azul_core::tls::MailTls` (the connection policy of every mail client of the tree,
-# shared with the Azlin Bridge, which runs without libazul), azul-icons-haiku depends on azul-core unconditionally and azul-appkit with
+# duplicates that rust-lld and link.exe refuse): azlin-mail-core used `azul_core::tls::MailTls` (the connection policy of every mail client of the tree,
+# shared with the Azlin Bridge, which runs without libazul), azlin-icons-haiku depends on azul-core unconditionally and azlin-appkit with
 # its `trust` feature. azul-core defines the C ABI functions of libazul (`#[no_mangle] AzApp_*`), so an app that compiles it and links
 # the prebuilt libazul has each of them twice: the link of the first Linux leg (2026-11-28) stopped in rust-lld with 12 duplicate symbols,
 # and the engine gate would refuse the build even where a linker lets it pass (two copies of the engine's statics). The old exception
 # ("the one engine crate an app may compile") is gone for that reason. The type belongs in the facade or in a crate of its own, and the
 # icons crate must not depend on azul-core: ledger row. Until then the page says it, and the build is still tried on every run.
-# UPDATE 2026-11-28 05:20: the CODE of that fix is on master (azul-mail-core's own `TlsPolicy`, azul-core a dev-dependency there: `cargo tree -i
-# azul-core -p AzMail` finds nothing; the Android link of AzMail passes, run 46103694882). The PHONE platforms are listed now (the Android link
+# UPDATE 2026-11-28 05:20: the CODE of that fix is on master (azlin-mail-core's own `TlsPolicy`, azul-core a dev-dependency there: `cargo tree -i
+# azul-core -p azlin-mail` finds nothing; the Android link of AzMail passes, run 46103694882). The PHONE platforms are listed now (the Android link
 # passes and QA has AzMail on both phones); the known failures of linux and windows below change when a demos run has shown the desktop links.
-# (azul-icons-haiku has azul-core as a dev-dependency only and azul-appkit behind `trust`, which AzMail does not use: the list above of who
+# (azlin-icons-haiku has azul-core as a dev-dependency only and azlin-appkit behind `trust`, which AzMail does not use: the list above of who
 # pulled it was too long.)
 [app.known_failing]
 linux = "AzMail compiles azul-core (the mail connection policy type), whose C ABI symbols are also in the prebuilt libazul: the link fails with duplicate symbols"
@@ -589,32 +608,36 @@ windows = "AzMail compiles azul-core (the mail connection policy type), whose C 
 
 [[app]]
 package = "AzMonitor"
+cargo_package = "azlin-monitor"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-monitor"
+dir = "apps/monitor"
 description = "processes in a table and CPU, memory, disk and network history"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
 
 [[app]]
 package = "AzMusic"
+cargo_package = "azlin-music"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-music"
+dir = "apps/music"
 description = "a music player: a library from a folder, album covers, gapless playback"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
 
 [[app]]
 package = "AzNews"
+cargo_package = "azlin-news"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-news"
+dir = "apps/news"
 description = "an RSS, Atom and JSON Feed reader with OPML import"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
 
 [[app]]
 package = "AzNotes"
+cargo_package = "azlin-notes"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-notes"
+dir = "apps/notes"
 description = "notes as Markdown files in notebooks, with tags and a rich-text editor"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -622,7 +645,7 @@ mobile_lib = "mobile"
 e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e2e_build.sh, the phone libraries mobile-e2e): the audit pictures and the scenario files of the UI refactor (artifacts, never shipped)
 
 # What AzNotes opens (a viewer: a file or a shared text becomes a page of its own, a copy - the file it came from is never written back): the
-# system's "Open with" and "Share to" lists offer the app for these, and its open handler (`set_open_handler`, examples/azul-notes/src/jobs.rs)
+# system's "Open with" and "Share to" lists offer the app for these, and its open handler (`set_open_handler`, apps/notes/src/jobs.rs)
 # makes pages of them. Plain text is declared because "share this text to my notes" is what a notes app is for.
 [[app.documents]]
 name = "Markdown document"
@@ -640,40 +663,45 @@ uti = "public.plain-text"
 
 [[app]]
 package = "AzPasswordManager"
+cargo_package = "azlin-password-manager"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-password-manager"
+dir = "apps/password-manager"
 description = "a password manager: encrypted vault files, TOTP and a generator"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 3
 
 [[app]]
 package = "AzPdf"
+cargo_package = "azlin-pdf"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-pdf"
+dir = "apps/pdf"
 description = "a PDF viewer with thumbnails, an outline, zoom and search"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
 
 [[app]]
 package = "AzPhoto"
+cargo_package = "azlin-photo"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-photo"
+dir = "apps/photo"
 description = "a photo editor on a tiled raster core with layers and blend modes"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
 
 [[app]]
 package = "AzPlayer"
+cargo_package = "azlin-player"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-player"
+dir = "apps/player"
 description = "a media center: music, pictures and video with a resume point"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
 
 [[app]]
 package = "AzReader"
+cargo_package = "azlin-reader"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-reader"
+dir = "apps/reader"
 description = "an EPUB reader with a library, a table of contents and bookmarks"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -681,7 +709,7 @@ mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
 # What AzReader opens (the books `library::Format` reads; a viewer: it never writes a book back): the system's "Open with" and "Share to" lists
-# offer it for these files, and its open handler (`set_open_handler`, examples/azul-reader/src/lib.rs) puts them in the library.
+# offer it for these files, and its open handler (`set_open_handler`, apps/reader/src/lib.rs) puts them in the library.
 [[app.documents]]
 name = "EPUB book"
 role = "viewer"
@@ -705,21 +733,23 @@ uti = "public.html"
 
 [[app]]
 package = "AzSetup"
+cargo_package = "azlin-setup"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-setup"
+dir = "apps/setup"
 description = "a fake installer: wizard pages, a settings dialog and the standard dialogs"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
 
 [[app]]
 package = "AzSheets"
+cargo_package = "azlin-sheets"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-sheets"
+dir = "apps/sheets"
 description = "a spreadsheet: open workbooks, a range and formula band and a dotted cell grid on the IronCalc engine"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 3
 mobile_lib = "mobile"
-e2e = true   # the QA variant too: the scenario files of examples/azul-sheets/e2e run in the host e2e (the desktop build) and on the phones
+e2e = true   # the QA variant too: the scenario files of apps/sheets/e2e run in the host e2e (the desktop build) and on the phones
 
 # What AzSheets opens ("Open with", "Share to"): an Excel workbook. A viewer type: the app reads a COPY of the file and saves the workbook
 # into its own folder (sheets/<id>.xlsx). A file the system hands over is never written back, so the app does not claim to edit it; only a file the
@@ -788,13 +818,14 @@ uti = "public.comma-separated-values-text"
 
 [[app]]
 package = "AzShow"
+cargo_package = "azlin-show"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-show"
+dir = "apps/show"
 description = "a presentation editor: open decks, thumbnails beside the slide, notes on demand, a presenter view"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
 mobile_lib = "mobile"
-e2e = true   # the QA variant too: the scenario files of examples/azul-show/e2e run in the host e2e (the desktop build) and on the phones
+e2e = true   # the QA variant too: the scenario files of apps/show/e2e run in the host e2e (the desktop build) and on the phones
 
 # What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside), and a PowerPoint file. A viewer
 # type: the app reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin; a deck leaves as a
@@ -874,8 +905,9 @@ mime = ["application/vnd.oasis.opendocument.presentation-template"]
 
 [[app]]
 package = "AzTasks"
+cargo_package = "azlin-tasks"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-tasks"
+dir = "apps/tasks"
 description = "to-dos and reminders with smart lists and tags"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
@@ -884,24 +916,27 @@ e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e
 
 [[app]]
 package = "AzTerm"
+cargo_package = "azlin-term"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-term"
+dir = "apps/term"
 description = "a terminal emulator with tabs of shells on a PTY"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 3
 
 [[app]]
 package = "AzVideoCut"
+cargo_package = "azlin-videocut"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-videocut"
+dir = "apps/videocut"
 description = "a video editor: media bin, monitors, a timeline and an MP4 export"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
 
 [[app]]
 package = "AzSelfTest"
+cargo_package = "azlin-selftest"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
-dir = "examples/azul-selftest"
+dir = "apps/selftest"
 description = "every device capability, one probe each, on the phone"
 platforms = ["android", "ios"]
 weight = 1

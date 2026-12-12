@@ -4,7 +4,7 @@
 //! libazul (`AZ_LINK_PATH`):
 //!
 //! ```text
-//! cargo build --release -p azul-bridge --features tray --bin azul-bridge-tray
+//! cargo build --release -p azlin-bridge --features tray --bin azul-bridge-tray
 //! azul-bridge-tray [--state-dir DIR] [--keyring os|file] [serve's options]
 //! ```
 //!

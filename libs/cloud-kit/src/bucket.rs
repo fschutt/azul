@@ -1,5 +1,5 @@
 //! One bucket of an Azlin drive as the sync and the shares reach it: the built-in
-//! [`RemoteStore`], S3 through azul-storage - its SigV4 ([`S3Drive::send_raw`]) and the app's
+//! [`RemoteStore`], S3 through azlin-storage - its SigV4 ([`S3Drive::send_raw`]) and the app's
 //! [`azul_storage::Transport`] (azul's HTTP client in the apps, a fake in the tests, whatever
 //! the `azcloud` command line plugs in).
 //!
@@ -12,7 +12,7 @@
 //! - Conditional writes (`If-Match`, `If-None-Match: *`; a 412 says another writer won) and
 //!   conditional reads (`If-None-Match`; a 304 says nothing changed): the sync's
 //!   compare-and-swap.
-//! - An object above twice the part size goes up as a multipart upload (azul-storage's: parts of
+//! - An object above twice the part size goes up as a multipart upload (azlin-storage's: parts of
 //!   16 MiB, four at once, each failing over on its own); one above the part size comes down in
 //!   ranges, several at once; a file goes up resumably ([`Bucket::put_file`]) and comes down
 //!   into a file ([`Bucket::download_to`]) without the object in memory.
@@ -42,7 +42,7 @@ use crate::{
     store::{Conditional, RemoteObject, RemoteStore, BIG_BLOB},
 };
 
-/// The part size of a multipart upload and of a ranged download (azul-storage's).
+/// The part size of a multipart upload and of a ranged download (azlin-storage's).
 pub const PART_SIZE: usize = azul_storage::s3::PART_SIZE;
 /// Parts or ranges of one object in flight at once.
 pub const PARALLEL: usize = azul_storage::s3::PARALLEL_PARTS;
@@ -73,7 +73,7 @@ pub struct Bucket {
     part_size: usize,
     clock: Option<Clock>,
     /// Where the state files of resumable uploads go instead of the app's resume folder
-    /// (azul-storage's `set_resume_folder`); `None`: the app's.
+    /// (azlin-storage's `set_resume_folder`); `None`: the app's.
     resume_dir: Option<PathBuf>,
 }
 
@@ -255,7 +255,7 @@ impl Bucket {
         self.failover.alternatives()
     }
 
-    /// The bucket as an azul-storage drive (its requests through the failover).
+    /// The bucket as an azlin-storage drive (its requests through the failover).
     #[must_use]
     pub fn drive(&self) -> &S3Drive {
         &self.drive
@@ -318,7 +318,7 @@ impl Bucket {
     }
 
     /// PUT of the local file `path`: its parts several at once, resumable after the app was
-    /// killed (azul-storage's resume folder); the bytes sent. `ctl` hears the bytes sent so far,
+    /// killed (azlin-storage's resume folder); the bytes sent. `ctl` hears the bytes sent so far,
     /// from the parts' threads, and stops the upload (aborted, its state forgotten) when it says
     /// so.
     pub fn put_file(&self, key: &str, path: &Path, ctl: &dyn Ctl) -> CloudResult<u64> {

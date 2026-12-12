@@ -32,7 +32,7 @@
 //! ([`crate::config`]). The token server: a shipped bridge talks to the live one
 //! ([`azul_appkit::anchors::TOKEN_SERVER`]) and ignores `--token-url`, `--s3-url`,
 //! `$AZLIN_TOKEN_URL` and the shared config's endpoints; only a TEST build (cargo feature
-//! `test-hooks`, the E2E stacks) takes the address from them, in that order (azcloud-kit's
+//! `test-hooks`, the E2E stacks) takes the address from them, in that order (azlin-cloud-kit's
 //! settings, as the `azcloud` command line resolves it). The secrets
 //! (`--keyring`): `os`, the OS keyring (a build with the `os-keyring` feature, the default
 //! there), or `file`, the state folder's 0600 file; `init` records the choice in `bridge.json`.
@@ -235,7 +235,7 @@ fn root_certs(options: &Options) -> Result<ureq::tls::RootCerts, String> {
     crate::transport::root_certs(&trusted_roots(options)?)
 }
 
-/// The settings of this run, as azcloud-kit resolves them.
+/// The settings of this run, as azlin-cloud-kit resolves them.
 fn settings(options: &Options) -> azcloud_kit::Settings {
     let flags = azcloud_kit::Flags {
         endpoints: EndpointFlags {
@@ -253,7 +253,7 @@ fn settings(options: &Options) -> azcloud_kit::Settings {
     azcloud_kit::Settings::from_process(&flags, &os)
 }
 
-/// The token server and an S3 override, as azcloud-kit's settings resolve them.
+/// The token server and an S3 override, as azlin-cloud-kit's settings resolve them.
 fn endpoints(options: &Options) -> (Option<String>, Option<String>) {
     let settings = settings(options);
     (
@@ -761,7 +761,7 @@ fn serve(
         Backing::Azlin { id, .. } => Some(id.clone()),
         Backing::Local(_) => None,
     };
-    // An Azlin drive goes through the encryption, as AzMail's does (azul-mail-core's mail_drive:
+    // An Azlin drive goes through the encryption, as AzMail's does (azlin-mail-core's mail_drive:
     // AutoEncrypted with the drive index, its copy in the state folder; the drive key from the
     // bridge's keyring; a drive that is not encrypted is neither read nor written), and the drops
     // the mail Worker leaves are filed before a folder is listed. IMAP, SMTP, WebDAV, CalDAV and
@@ -896,7 +896,7 @@ mod tests {
     /// Every drive is encrypted as it is made: the bridge's own development drive too, and a
     /// plaintext one is refused with why.
     /// X-DELTA-KEYS2-4: `signup --recovery-out F` names the file the code goes into; the file is made
-    /// before the drive is (see azcloud-kit's `OutFile`).
+    /// before the drive is (see azlin-cloud-kit's `OutFile`).
     #[test]
     fn x_delta_keys2_4_signup_takes_a_file_for_the_recovery_code() {
         let options = parse_args(&args("signup --recovery-out /tmp/code.txt")).unwrap();

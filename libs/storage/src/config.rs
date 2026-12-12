@@ -2,7 +2,7 @@
 //! exports to one): `<config dir>/azul-storage/drives.json`, WITHOUT secrets.
 //! Each drive's secrets are one OS keyring entry, [`keyring_key`]: an S3
 //! drive's [`Credentials::to_keyring_secret`], an Azlin drive's session
-//! (azcloud-kit's; it reads as credentials too), a data source's
+//! (azlin-cloud-kit's; it reads as credentials too), a data source's
 //! [`SecretOptions`].
 //!
 //! ```json
@@ -62,7 +62,7 @@ pub enum DriveAuth {
     },
     /// An Azlin cloud drive, as the token server's bundle describes it: temporary S3
     /// credentials (12 h) and a drive token that rotates on every refresh, both in the keyring
-    /// entry [`keyring_key`] as azcloud-kit's session text. azcloud-kit opens it and refreshes
+    /// entry [`keyring_key`] as azlin-cloud-kit's session text. azlin-cloud-kit opens it and refreshes
     /// the credentials at `account_url` (the token server the drive came from; empty: the one
     /// the app is configured with). [`DriveEntry::open_with_secret`] opens it with the
     /// credentials the session holds, without refreshing them.
@@ -152,7 +152,7 @@ pub enum DriveLocation {
         #[serde(default)]
         auth: DriveAuth,
     },
-    /// A data source Apache OpenDAL reaches (azul-storage's feature `opendal`): `scheme` names
+    /// A data source Apache OpenDAL reaches (azlin-storage's feature `opendal`): `scheme` names
     /// the service (`webdav`, `gdrive`, `ftp`, ... - [`crate::catalog`] lists them), `options`
     /// holds its PLAIN settings (an endpoint, a user name, a folder); the secret ones
     /// (passwords, tokens, keys) are the keyring entry [`keyring_key`] as [`SecretOptions`]
@@ -378,7 +378,7 @@ impl DriveEntry {
 
     /// The drive this entry describes, with the text of its keyring entry (`None`: there is
     /// none): an S3 drive's credentials, an Azlin drive's session (its credentials are used as
-    /// they are - azcloud-kit's drive refreshes them), a data source's [`SecretOptions`]. A
+    /// they are - azlin-cloud-kit's drive refreshes them), a data source's [`SecretOptions`]. A
     /// local folder needs nothing. Sends nothing: an OpenDAL source or a database checks its
     /// settings here and connects on its first call.
     pub fn open_with_secret(
@@ -577,7 +577,7 @@ impl DriveEntry {
 
     /// The Azlin drive's id at the token server, for an Azlin drive. The address the entry carries
     /// (`account_url`) is not handed out here: the token server a drive's credentials are SENT to is chosen
-    /// by azcloud-kit's `azlin_target` and by no other function (X-DELTA-STRUCT3-11; this accessor gave the
+    /// by azlin-cloud-kit's `azlin_target` and by no other function (X-DELTA-STRUCT3-11; this accessor gave the
     /// address to eight places, and `drives.json` is a file any process of the user can write):
     ///
     /// ```compile_fail,E0308

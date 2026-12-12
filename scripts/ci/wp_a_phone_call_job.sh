@@ -33,7 +33,7 @@ case "$(uname -s)" in
   *) cp target/release/libazul.so "$link/" ;;
 esac
 export AZ_LINK_PATH="$link"
-cargo build --release -p AzMeet 2>&1 | grep -E "^(error|warning: unused)|-->|Finished" | head -40
+cargo build --release -p azlin-meet 2>&1 | grep -E "^(error|warning: unused)|-->|Finished" | head -40
 export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export DYLD_LIBRARY_PATH="$link${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
 bin="$PWD/target/release/AzMeet"
@@ -54,7 +54,7 @@ echo "=== STEP phone proof script tests: exit $tests_code"
 tail -4 "$out/phone-proof-tests.txt"
 
 # 3b. AzMeet's own tests of the connection settings (the page the phone's first run goes through)
-cargo test --release -p AzMeet --lib -- connection > "$out/azmeet-connection-tests.txt" 2>&1
+cargo test --release -p azlin-meet --lib -- connection > "$out/azmeet-connection-tests.txt" 2>&1
 echo "=== STEP AzMeet connection tests: exit $?"
 grep -E "^test result|FAILED|panicked|^error" "$out/azmeet-connection-tests.txt" | head -8
 

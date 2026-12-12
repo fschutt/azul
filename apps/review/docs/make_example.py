@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes azboard-1.example.json: a board of the Azul tree with two snapshots, made the way AzReview would make it.
 
-    python3 examples/azul-review/docs/make_example.py <repository> <first rev> <second rev> > examples/azul-review/docs/azboard-1.example.json
+    python3 apps/review/docs/make_example.py <repository> <first rev> <second rev> > apps/review/docs/azboard-1.example.json
 
 For each cutout the lines are read from the repository at the revision of the snapshot (`git show <rev>:<path>`), so the code,
 the SHA-256 of the lines, the revisions and the permalinks are real, and so are the dates of the revisions; the reasons are

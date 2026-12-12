@@ -1,10 +1,10 @@
 //! The search box's search, as plain data: the open folder and every folder below it searched
-//! by azul-search (ripgrep's walker and searcher - AzCode's find in files runs on it too) - the
+//! by azlin-search (ripgrep's walker and searcher - AzCode's find in files runs on it too) - the
 //! names first, then, with "File contents" on, the files whose lines hold the text - or, on a
 //! cloud drive, the names of a recursive listing (slower; no contents: the files would have to
 //! be downloaded) - its folders listed side by side, its last full listing kept in the cache
 //! folder ([`CachedListing`]) and shown at once by the next search while the fresh one comes.
-//! A drive on this computer may have a full-text index ([`IndexAsk`], azul-search-index): its
+//! A drive on this computer may have a full-text index ([`IndexAsk`], azlin-search-index): its
 //! contents are asked from it first, the files it has not read as they are now read after.
 //! The results stream in as rows ([`FindState`]): the folder view shows them in the Details
 //! layout with their folder and the line they matched on.
@@ -197,7 +197,7 @@ fn result_row(
     }
 }
 
-/// A name azul-search found below the folder `prefix` (the drive's key of the searched folder).
+/// A name azlin-search found below the folder `prefix` (the drive's key of the searched folder).
 #[must_use]
 pub fn found_name(prefix: &str, hit: NameHit) -> Found {
     Found {
@@ -212,7 +212,7 @@ pub fn found_name(prefix: &str, hit: NameHit) -> Found {
     }
 }
 
-/// A file azul-search found by its contents below the folder `prefix`: its row and its first
+/// A file azlin-search found by its contents below the folder `prefix`: its row and its first
 /// matching line.
 #[must_use]
 pub fn found_content(prefix: &str, hit: ContentHit) -> Found {
@@ -539,7 +539,7 @@ impl Refines {
         *self == Refines::default()
     }
 
-    /// azul-search's refine: the kind's extensions, the size bucket, the date range at `now`.
+    /// azlin-search's refine: the kind's extensions, the size bucket, the date range at `now`.
     #[must_use]
     pub fn to_refine<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Refine {
         let (min_size, max_size) = self.size.range();

@@ -5,7 +5,7 @@
 //!
 //! THE OBJECT is deterministic CBOR, `{1: 1, 2: [chunk reference, ...]}` (key 1 the object's version, key
 //! 2 the references in file order, each `[full, raw_len, pack, offset, stored_len]` as in the pointer),
-//! sealed by the repository's sealer ([`ObjectSealer`]; INT-S14-1 adapts azul-storage's `meta::Sealer`,
+//! sealed by the repository's sealer ([`ObjectSealer`]; INT-S14-1 adapts azlin-storage's `meta::Sealer`,
 //! XChaCha20-Poly1305 under a subkey of `K_seal`) with the context
 //! `"azlin 2026-11 chunk list seal v1" || space_id`, so an object of one space does not open in another.
 //! The pointer names it by [`ChunkListRef`]: `name` is the BLAKE3 hash of the sealed bytes (the name the
@@ -46,7 +46,7 @@ pub const LIST_VERSION: u64 = 1;
 /// The most bytes a sealer may add to a plaintext: 1 KiB (a key id, a nonce and a tag are about 60). A
 /// sealed object longer than its list plus this is refused before it is hashed or opened.
 ///
-/// Caller: INT-S14-1 (the adapter of azul-storage's `Sealer` stays within it), `decode_chunk_list`.
+/// Caller: INT-S14-1 (the adapter of azlin-storage's `Sealer` stays within it), `decode_chunk_list`.
 pub const MAX_SEAL_OVERHEAD: usize = 1024;
 
 /// The most bytes one chunk reference takes encoded: the array head (1), `full` (2 + 32), `raw_len`
@@ -58,7 +58,7 @@ const MAX_REF_BYTES: u64 = 67;
 const HEADER_BYTES: u64 = 16;
 
 /// The seam to the repository's sealer: authenticated encryption of one object under the space's key, with
-/// a context that is authenticated and not stored (INT-S14-1 adapts azul-storage's `meta::Sealer`, whose
+/// a context that is authenticated and not stored (INT-S14-1 adapts azlin-storage's `meta::Sealer`, whose
 /// `seal` and `open` have this shape).
 ///
 /// The contract (DRIFT X-DELTA-W1S14D-14): `open(context, sealed)` returns the plaintext of what `seal(context, plaintext)` made, and

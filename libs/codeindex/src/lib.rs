@@ -1,4 +1,4 @@
-//! azul-codeindex: the code index inside AzCode. Std only. It reads Rust and Go source with an
+//! azlin-codeindex: the code index inside AzCode. Std only. It reads Rust and Go source with an
 //! error-tolerant token scanner (half-typed code keeps working), keeps the items of every file in
 //! a persistent index, and answers name-based queries: no type inference, no process spawned.
 //!

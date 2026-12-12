@@ -1304,7 +1304,7 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
         alt: m.alt,
         control: m.ctrl,
     };
-    // azul-appkit's keys first: Mod+, opens the Options, F1 at the keyboard shortcuts, Escape
+    // azlin-appkit's keys first: Mod+, opens the Options, F1 at the keyboard shortcuts, Escape
     // closes them.
     let kit = data.downcast_ref::<DriveState>().map(|s| s.kit.clone());
     if let Some(kit) = kit {
@@ -1472,7 +1472,7 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Seconds since 1970 (azul-storage's clock, DEDUP_OFFICE D23).
+/// Seconds since 1970 (azlin-storage's clock, DEDUP_OFFICE D23).
 pub(crate) fn now_secs() -> u64 {
     azul_storage::time::now_unix()
 }

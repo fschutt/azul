@@ -998,7 +998,7 @@ fn rename_font_families(declarations: &mut [(String, String)], fonts: &[WebFont]
 }
 
 /// The rules of `css` (a sheet, or the inside of an `@media` block when `nested`), made safe
-/// into `out`: the policy over azul-appkit's style-sheet reader (`azul_appkit::css`).
+/// into `out`: the policy over azlin-appkit's style-sheet reader (`azul_appkit::css`).
 fn sanitize_rules(
     css: &str,
     out: &mut String,
@@ -1131,7 +1131,7 @@ fn rename_classes(selector: &str, prefix: &str) -> String {
 }
 
 /// The safe declarations of a `style` attribute, property names in lower case, `!important`
-/// dropped (read by azul-appkit's `parse_declarations`: a `;` in quotes or parentheses ends
+/// dropped (read by azlin-appkit's `parse_declarations`: a `;` in quotes or parentheses ends
 /// nothing).
 fn parse_style(style: &str) -> Vec<(String, String)> {
     safe_declarations(sheet::parse_declarations(style))

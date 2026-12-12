@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A local web of feeds for AzNews' end-to-end test (scripts/aznews_e2e.py).
 
-    python3 examples/azul-news/scripts/feed_server.py [--port N]   (default: a free port, printed)
+    python3 apps/news/scripts/feed_server.py [--port N]   (default: a free port, printed)
 
 Serves, on 127.0.0.1 only:
 

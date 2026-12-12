@@ -4,7 +4,7 @@
 # verbs. The log of the build must show the size line for each file. A binary that is missing a verb is a binary that would send a
 # user to a command the download does not have.
 #
-#   examples/azlin-deliver/check-server-binaries.sh <out-dir> <version> [<build-log>]
+#   libs/deliver/check-server-binaries.sh <out-dir> <version> [<build-log>]
 set -euo pipefail
 out="${1:?usage: check-server-binaries.sh <out-dir> <version> [<build-log>]}"
 version="${2:?usage: check-server-binaries.sh <out-dir> <version> [<build-log>]}"

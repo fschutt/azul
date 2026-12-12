@@ -1,5 +1,5 @@
 [package]
-name = "AzReview"
+name = "azlin-review"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schütt <felix.schuett@maps4print.com>"]
@@ -10,20 +10,20 @@ publish = false
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The shared app skeleton: switches, data root, settings.json, About, file jobs on a Thread.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
-# serde (derive) and serde_json: both are in Cargo.lock already through azul-appkit, the same specs. The
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# serde (derive) and serde_json: both are in Cargo.lock already through azlin-appkit, the same specs. The
 # recorder's manifest, transcript and events are strict JSON schemas (recorder_manifest.rs,
 # recorder_events.rs); the agents' JSON is a small facade over serde_json (agent_json.rs: the CLIs'
 # envelopes, the APIs' bodies, the model's own reply).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # SHA-256 of the lines a code reference of a whiteboard covers, so that a published board can be checked against the file at
-# its revision (whiteboard_hash.rs): the hash role of azul-crypto.
-azul-crypto = { path = "../azul-crypto" }
+# its revision (whiteboard_hash.rs): the hash role of azlin-crypto.
+azlin-crypto = { path = "../../libs/crypto" }
 # What AzReview and the phone companion say to each other (the host a Mac runs, the pairing, the iroh link behind the feature
 # `azul`): a workspace crate, so Cargo.lock gains the edge from AzReview to it and no external crate. Nothing listens until
 # the user turns the companion on (companion_plug.rs).
-azul-review-link = { path = "../azul-review-link", features = ["azul"] }
+azlin-review-link = { path = "../../libs/review-link", features = ["azul"] }
 
 [lib]
 name = "azul_review"
@@ -52,8 +52,8 @@ usage = [
 [features]
 # Tests that need what a CI runner does not have are ignored unless their feature is on (OFF by default, in no workflow):
 # the real `claude -p` and its account (the evaluation of the agents through the real program, several calls a case):
-#   AZREVIEW_EVAL_MODEL=haiku AZREVIEW_EVAL_K=5 cargo test -p AzReview --lib --features real-claude-tests -- real_claude --nocapture
+#   AZREVIEW_EVAL_MODEL=haiku AZREVIEW_EVAL_K=5 cargo test -p azlin-review --lib --features real-claude-tests -- real_claude --nocapture
 real-claude-tests = []
 # the keychain of the machine the test runs on (a locked login keychain asks its owner for a password):
-#   cargo test -p AzReview --lib --features real-keychain-tests -- reading_an_item
+#   cargo test -p azlin-review --lib --features real-keychain-tests -- reading_an_item
 real-keychain-tests = []

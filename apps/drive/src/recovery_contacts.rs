@@ -1,5 +1,5 @@
 //! Trusted contacts in AzDrive (feature `encryption`; D51): the recovery code of a drive split
-//! 2-of-3 to three people (azul-storage's `crypto::contacts`), and both sides of it.
+//! 2-of-3 to three people (azlin-storage's `crypto::contacts`), and both sides of it.
 //!
 //! - THE OWNER, Options > Drives > the drive's recovery: "Trusted contacts: Add..." - the code
 //!   typed from the kit (checked against the drive's recovery key), three people, each with the

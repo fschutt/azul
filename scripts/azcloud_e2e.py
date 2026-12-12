@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""End-to-end run of the `azcloud` CLI (examples/azcloud-api) against a running local Azlin
+"""End-to-end run of the `azcloud` CLI (apps/cloud-api) against a running local Azlin
 cluster: `azctl dev up --processes` (or `--vms`) of azul-apps/iso.
 
-    cd examples/azcloud-api && cargo build --release --features test-hooks   # the azcloud binary
+    cd apps/cloud-api && cargo build --release --features test-hooks   # the azcloud binary
     # (test-hooks: a shipped azcloud talks to the live token server and ignores --token-url,
     #  AZLIN_TOKEN_URL and the shared config's endpoints; this run points it at the local stack)
     AZLIN_TOKEN_URL=http://127.0.0.1:8081 python3 scripts/azcloud_e2e.py
@@ -34,7 +34,7 @@ data root are never read or written):
 
 Nothing is hard-coded without a way around it: the token server is --token-url, else
 AZLIN_TOKEN_URL, else AZLIN_TOKEN_SERVER, else http://127.0.0.1:8081 (printed as a DEFAULT);
-the binary is --bin, else AZCLOUD_BIN, else examples/azcloud-api/target/release/azcloud of this
+the binary is --bin, else AZCLOUD_BIN, else apps/cloud-api/target/release/azcloud of this
 checkout or the main one. Exit code 0 when every step passed (skipped steps say why).
 """
 
@@ -89,12 +89,12 @@ def find_binary(explicit):
         candidates.append(os.environ["AZCLOUD_BIN"])
     for root in repo_roots():
         for sub in ("release", "debug"):
-            candidates.append(os.path.join(root, "examples", "azcloud-api", "target", sub,
+            candidates.append(os.path.join(root, "apps", "cloud-api", "target", sub,
                                            "azcloud"))
     for c in candidates:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
-    raise Failure("no azcloud binary: `cd examples/azcloud-api && cargo build --release --features test-hooks`, "
+    raise Failure("no azcloud binary: `cd apps/cloud-api && cargo build --release --features test-hooks`, "
                   "or pass --bin / AZCLOUD_BIN (tried %s)" % candidates)
 
 

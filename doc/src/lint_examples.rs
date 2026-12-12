@@ -164,7 +164,7 @@ const APP_SIDE: &[&str] = &[
     // `ComponentDataModel::get_default_string` a Rust `render_fn` reads.
     "check_translations",
     "get_default_string",
-    // The dashboard tutorial walks through examples/azul-dashboard, whose
+    // The dashboard tutorial walks through apps/dashboard, whose
     // `Charts` answers the bar the user picked.
     "picked_category",
 ];
@@ -644,7 +644,7 @@ pub fn run(project_root: &Path, api: &ApiData) -> Result<Vec<Finding>, String> {
     let tracked = tracked_files(project_root)?;
 
     let mut findings = Vec::new();
-    for root in ["examples", "tests/e2e", "doc/guide"] {
+    for root in ["apps", "libs", "examples", "tests/e2e", "doc/guide"] {
         let dir = project_root.join(root);
         if !dir.is_dir() {
             continue;

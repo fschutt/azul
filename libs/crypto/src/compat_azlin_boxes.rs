@@ -1,4 +1,4 @@
-//! The two X25519 boxes of azul-storage from before suite 3. One is the AZD1 drop that the
+//! The two X25519 boxes of azlin-storage from before suite 3. One is the AZD1 drop that the
 //! customer's Email Worker seals. The other is the AZC1 contact box: a share of the recovery code,
 //! sealed to a trusted contact. Each has a named reader here. The files and mails that exist stay
 //! readable through it.

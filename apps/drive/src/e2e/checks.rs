@@ -279,7 +279,7 @@ fn trash_dirs(h: &Harness, args: &Args) -> Result<Vec<std::path::PathBuf>, Strin
         root.join(".azdrive-trash"),
         root.join(".azsync").join("trash"),
         root.join(".azlin").join("trash"),
-        // The sync engine's own trash (azcloud-kit's root::TRASH_DIR).
+        // The sync engine's own trash (azlin-cloud-kit's root::TRASH_DIR).
         root.join(azcloud_kit::sync::root::TRASH_DIR),
     ])
 }

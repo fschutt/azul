@@ -4,7 +4,7 @@
 //! `main` calls [`read_settings`] once; every command takes the [`ToolSettings`] it returns, so a
 //! change of the environment after the start is not seen and no command asks the process itself.
 //! (azul-doc does not link azul-dll, so it has its own small reader beside `azul_dll::env`.)
-//! The gate `examples/azul-srcgate/tests/env_gate.rs` counts the calls of this file: two reads
+//! The gate `libs/srcgate/tests/env_gate.rs` counts the calls of this file: two reads
 //! and the one temp-dir lookup.
 
 use azul_css::env::EnvSource;

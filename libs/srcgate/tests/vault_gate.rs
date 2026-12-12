@@ -14,17 +14,18 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{calls, Allow, Budget, Gate, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
 
 /// The rule's name.
 const PLAIN: &str = "plain-period-store";
 
 /// Where a plain store is made today, and why.
 const ALLOWED: &[Allow] = &[Allow::exactly(
-    "examples/azul-drive/src/lib.rs",
+    "apps/drive/src/lib.rs",
     PLAIN,
     1,
     "the build without the encryption feature (`--no-default-features`: the tests of the plain \

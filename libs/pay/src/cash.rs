@@ -1,7 +1,7 @@
 //! Cash by post (cash contract v1): the checkout the token server makes for `method: "cash"`
 //! and what the app prints of it. Nothing opens - no web view, no browser: the buyer prints two
 //! pages, keeps one and posts the other with the cash; the operator activates the checkout when
-//! the letter arrived, and the drive follows by the claim (claim contract v1, azcloud-kit).
+//! the letter arrived, and the drive follows by the claim (claim contract v1, azlin-cloud-kit).
 //!
 //! ```json
 //! {"checkout_id": "ck_...", "status": "awaiting_cash", "amount_cents": 990,
@@ -12,7 +12,7 @@
 //! The activation code is `AZC1-` and the RFC 4648 base32 (upper case, no padding, blocks of
 //! four joined by `-`) of the checkout id's 16 random bytes (the base32 behind `ck_`), the amount
 //! (u32, big endian), the currency (three ASCII letters) and ten bytes of the token server's MAC
-//! over them - 33 bytes, 53 characters: the operator's AzCtl reads the slip back and checks it. This crate checks its shape only (azcloud-kit reads it); the
+//! over them - 33 bytes, 53 characters: the operator's AzCtl reads the slip back and checks it. This crate checks its shape only (azlin-cloud-kit reads it); the
 //! slip holds no secret of the drive.
 
 use std::fmt::Write as _;

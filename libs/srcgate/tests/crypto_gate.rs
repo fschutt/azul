@@ -1,4 +1,4 @@
-//! Gate: no code outside `azul-crypto` names a primitive crate (the crypto audit of 2026-12-09,
+//! Gate: no code outside `azlin-crypto` names a primitive crate (the crypto audit of 2026-12-09,
 //! section 0.7, rule R2).
 //!
 //! Every system must be able to exchange its algorithm. That works only if one crate owns the
@@ -18,7 +18,7 @@
 //!
 //! The allow-list is `crypto_gate/allow.rs`. Each line has a file, a rule (the crate, or
 //! `dep:<crate>` for a manifest), an exact count and the ledger row of the audit that moves the
-//! site into `azul-crypto`. The counts only go down.
+//! site into `azlin-crypto`. The counts only go down.
 
 use std::path::{Path, PathBuf};
 
@@ -78,8 +78,10 @@ static NEEDLES: [&str; 46] = [
 ];
 
 /// Where the gate reads: the shipped code of every package of the workspace.
-static ROOTS: [Root; 5] = [
-    Root { dir: "examples", min_files: 500 },
+static ROOTS: [Root; 7] = [
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
     Root { dir: "core", min_files: 15 },
     Root { dir: "css", min_files: 15 },
     Root { dir: "layout", min_files: 15 },
@@ -232,12 +234,14 @@ fn manifests(base: &Path) -> Vec<(String, PathBuf)> {
     for dir in PACKAGE_DIRS {
         found.push((format!("{dir}/Cargo.toml"), base.join(dir).join("Cargo.toml")));
     }
-    if let Ok(read) = std::fs::read_dir(base.join("examples")) {
+    for top in ["apps", "libs", "examples"] {
+    if let Ok(read) = std::fs::read_dir(base.join(top)) {
         let mut names: Vec<String> = read.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
         names.sort();
         for name in names {
-            found.push((format!("examples/{name}/Cargo.toml"), base.join("examples").join(&name).join("Cargo.toml")));
+            found.push((format!("{top}/{name}/Cargo.toml"), base.join(top).join(&name).join("Cargo.toml")));
         }
+    }
     }
     found.retain(|(_, path)| path.is_file());
     found
@@ -304,7 +308,7 @@ fn check(base: &Path, roots: &[Root], allowed: &[Allow]) -> Result<Vec<Hit>, Vec
 #[test]
 fn a_primitive_crate_is_named_in_azul_crypto_and_the_counted_allowances_only() {
     if let Err(wrong) = check(&azul_srcgate::workspace(), &ROOTS, &allow::ALLOWED) {
-        panic!("a primitive crate is named outside azul-crypto: {} finding(s):\n{}", wrong.len(), wrong.join("\n"));
+        panic!("a primitive crate is named outside azlin-crypto: {} finding(s):\n{}", wrong.len(), wrong.join("\n"));
     }
 }
 
@@ -334,10 +338,10 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
     base
 }
 
-static SMALL: [Root; 1] = [Root { dir: "examples/azul-drive/src", min_files: 1 }];
+static SMALL: [Root; 1] = [Root { dir: "apps/drive/src", min_files: 1 }];
 
 fn listed(count: usize) -> [Allow; 1] {
-    [Allow::exactly("examples/azul-drive/src/opening.rs", "sha2", count, "CRYPTO-37: the planted uses")]
+    [Allow::exactly("apps/drive/src/opening.rs", "sha2", count, "CRYPTO-37: the planted uses")]
 }
 
 #[test]
@@ -353,18 +357,18 @@ fn a_planted_use_in_an_unlisted_file_is_caught_and_a_listed_one_is_counted() {
         "",
     ]
     .join("\n");
-    let base = base_with("planted", &[("examples/azul-drive/src/lib.rs", "mod opening;\n"), ("examples/azul-drive/src/opening.rs", planted.as_str())]);
+    let base = base_with("planted", &[("apps/drive/src/lib.rs", "mod opening;\n"), ("apps/drive/src/opening.rs", planted.as_str())]);
     let wrong = check(&base, &SMALL, &[]).expect_err("an unlisted use is a finding");
     assert_eq!(wrong.len(), 2, "{wrong:?}");
-    assert!(wrong.iter().any(|w| w.starts_with("examples/azul-drive/src/opening.rs:1:")), "{wrong:?}");
-    assert!(wrong.iter().any(|w| w.starts_with("examples/azul-drive/src/opening.rs:6:")), "{wrong:?}");
+    assert!(wrong.iter().any(|w| w.starts_with("apps/drive/src/opening.rs:1:")), "{wrong:?}");
+    assert!(wrong.iter().any(|w| w.starts_with("apps/drive/src/opening.rs:6:")), "{wrong:?}");
     assert_eq!(check(&base, &SMALL, &listed(2)).map(|found| found.len()), Ok(2));
     // A third use in the listed file is a new site.
-    std::fs::write(base.join("examples/azul-drive/src/opening.rs"), format!("{planted}pub fn more() {{\n    let _ = sha2::Sha384::new();\n}}\n")).unwrap();
+    std::fs::write(base.join("apps/drive/src/opening.rs"), format!("{planted}pub fn more() {{\n    let _ = sha2::Sha384::new();\n}}\n")).unwrap();
     let wrong = check(&base, &SMALL, &listed(2)).expect_err("one more use than the list says");
     assert!(wrong.iter().any(|w| w.contains("holds 3 x sha2 where its allowance says 2")), "{wrong:?}");
     // A migrated site leaves a stale count: the list shrinks with the code.
-    std::fs::write(base.join("examples/azul-drive/src/opening.rs"), "pub fn id() {}\n").unwrap();
+    std::fs::write(base.join("apps/drive/src/opening.rs"), "pub fn id() {}\n").unwrap();
     let wrong = check(&base, &SMALL, &listed(2)).expect_err("fewer uses than the list says");
     assert!(wrong.iter().any(|w| w.contains("holds 0 x sha2 where its allowance says 2")), "{wrong:?}");
     let _ = std::fs::remove_dir_all(base);
@@ -373,7 +377,7 @@ fn a_planted_use_in_an_unlisted_file_is_caught_and_a_listed_one_is_counted() {
 #[test]
 fn a_local_a_nested_module_a_comment_a_string_and_a_test_are_no_use() {
     let quiet = [
-        "// use sha2::Sha256; the hash comes from azul-crypto",
+        "// use sha2::Sha256; the hash comes from azlin-crypto",
         "pub fn a(sha2: &[u8]) -> usize {",
         "    println!(\"sha2::Sha256\");",
         "    crate::hash::sha2::digest(sha2).len()",
@@ -387,7 +391,7 @@ fn a_local_a_nested_module_a_comment_a_string_and_a_test_are_no_use() {
         "",
     ]
     .join("\n");
-    let base = base_with("quiet", &[("examples/azul-drive/src/lib.rs", quiet.as_str())]);
+    let base = base_with("quiet", &[("apps/drive/src/lib.rs", quiet.as_str())]);
     assert_eq!(check(&base, &SMALL, &[]).map(|found| found.len()), Ok(0));
     let _ = std::fs::remove_dir_all(base);
 }
@@ -440,14 +444,14 @@ fn a_manifest_hit_is_judged_with_the_code_by_the_same_list() {
     let base = base_with(
         "manifest",
         &[
-            ("examples/azul-drive/src/lib.rs", "pub fn a() {}\n"),
-            ("examples/azul-drive/Cargo.toml", "[dependencies]\nsha2 = \"0.10\"\n[dev-dependencies]\nsha2 = \"0.10\"\n"),
+            ("apps/drive/src/lib.rs", "pub fn a() {}\n"),
+            ("apps/drive/Cargo.toml", "[dependencies]\nsha2 = \"0.10\"\n[dev-dependencies]\nsha2 = \"0.10\"\n"),
         ],
     );
     let wrong = check(&base, &SMALL, &[]).expect_err("an unlisted dependency is a finding");
     assert_eq!(wrong.len(), 2, "{wrong:?}");
     assert!(wrong.iter().all(|w| w.contains("(dep:sha2)")), "{wrong:?}");
-    let taken = [Allow::exactly("examples/azul-drive/Cargo.toml", "dep:sha2", 2, "CRYPTO-37: the planted dependencies")];
+    let taken = [Allow::exactly("apps/drive/Cargo.toml", "dep:sha2", 2, "CRYPTO-37: the planted dependencies")];
     assert_eq!(check(&base, &SMALL, &taken).map(|found| found.len()), Ok(2));
     let _ = std::fs::remove_dir_all(base);
 }
@@ -458,13 +462,14 @@ fn azul_crypto_may_name_every_primitive() {
     let base = base_with(
         "own",
         &[
-            ("examples/azul-crypto/src/lib.rs", "pub fn a() {\n    let _ = sha2::Sha256::new();\n}\n"),
-            ("examples/azul-crypto/Cargo.toml", "[dependencies]\nsha2 = \"0.10\"\n"),
-            ("examples/azul-drive/src/lib.rs", "pub fn a() {}\n"),
+            ("libs/crypto/src/lib.rs", "pub fn a() {\n    let _ = sha2::Sha256::new();\n}\n"),
+            ("libs/crypto/Cargo.toml", "[dependencies]\nsha2 = \"0.10\"\n"),
+            ("apps/drive/src/lib.rs", "pub fn a() {}\n"),
+            ("apps/drive/Cargo.toml", "[dependencies]\n"),
         ],
     );
-    let roots = [Root { dir: "examples", min_files: 1 }];
-    let own = [Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives")];
+    let roots = [Root { dir: "apps", min_files: 1 }, Root { dir: "libs", min_files: 1 }];
+    let own = [Allow::file("libs/crypto/", "CRYPTO-G1: the crate that wraps the primitives")];
     assert_eq!(check(&base, &roots, &own).map(|found| found.len()), Ok(2));
     let _ = std::fs::remove_dir_all(base);
 }

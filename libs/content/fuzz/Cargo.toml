@@ -2,8 +2,8 @@
 # fuzz target"): bytes that other devices, other people and the network wrote. `panic = "abort"`
 # is the shipped profile, so every panic these find is an abort of the app.
 #
-# cargo-fuzz project of its own (its own workspace and lock, like examples/azul-storage/fuzz and
-# examples/azlin-cbor/fuzz): `cargo install cargo-fuzz`, then from this folder
+# cargo-fuzz project of its own (its own workspace and lock, like libs/storage/fuzz and
+# libs/cbor/fuzz): `cargo install cargo-fuzz`, then from this folder
 #
 #     cargo +nightly fuzz build                   # what CI does; it never runs them
 #     cargo +nightly fuzz run chunk_open          # an hour on a quiet machine
@@ -35,8 +35,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 azlin-content = { path = ".." }
-azlin-cbor = { path = "../../azlin-cbor" }
-azlin-keys = { path = "../../azlin-keys", default-features = false, features = ["test-support"] }
+azlin-cbor = { path = "../../cbor" }
+azlin-keys = { path = "../../keys", default-features = false, features = ["test-support"] }
 zeroize = { version = "1.8", features = ["alloc"] }
 
 # Not a member of azul's workspace: it needs nightly and libfuzzer, and keeps both out of the

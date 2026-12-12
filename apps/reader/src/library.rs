@@ -1,5 +1,5 @@
 //! The library: every book is a folder of files in the data tree (user ruling, the S3 split),
-//! written through azul-storage's `Drive` from an azul `Thread`:
+//! written through azlin-storage's `Drive` from an azul `Thread`:
 //!
 //! ```text
 //! reader/books/<uuid>/book.epub    the imported file as it was (book.txt / book.html)

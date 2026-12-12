@@ -1,5 +1,5 @@
 //! One bridge per user: `serve` holds a lock in the state folder for as long as it runs
-//! (azcloud-kit's [`LockDir`]: the OS's own file lock, dropped with its process, so a crash
+//! (azlin-cloud-kit's [`LockDir`]: the OS's own file lock, dropped with its process, so a crash
 //! leaves nothing to clear) and writes who it is and on which ports into `running.json`; a
 //! second `serve` of the same state folder - a login item and a hand-started one, two terminals
 //! - is refused and names the process that serves.

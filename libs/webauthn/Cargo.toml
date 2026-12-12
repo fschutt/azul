@@ -14,8 +14,8 @@ description = "Azlin WebAuthn: passkey assertion verification (authenticator dat
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-seams = { path = "../seams" }
+azlin-crypto = { path = "../crypto", default-features = false }
 serde_json = "1"
 base64 = "0.22"
 thiserror = "2"

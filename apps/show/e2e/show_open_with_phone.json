@@ -45,7 +45,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-show/e2e_files/open_me.show"
+          "apps/show/e2e_files/open_me.show"
         ]
       },
       {

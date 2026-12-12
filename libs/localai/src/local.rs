@@ -4,7 +4,7 @@
 //! What has to be on the disk, and where it comes from:
 //!
 //! * The runtime, one library: `libazul_localai_candle.so` (Linux, Android), `libazul_localai_candle.dylib` (macOS, iOS) or
-//!   `azul_localai_candle.dll` (Windows). It is built from `examples/azul-localai-candle` (`scripts/ci/localai_runtime.sh`) and ships
+//!   `azul_localai_candle.dll` (Windows). It is built from `libs/localai-candle` (`scripts/ci/localai_runtime.sh`) and ships
 //!   with the app: in the archive of a desktop app next to the program, in `lib/<abi>/` of an Android app, in `Frameworks/` of an iOS app.
 //!   It is looked for in the variable [`RUNTIME_VAR`], next to the executable, in `Frameworks/` next to the executable, in `runtime/` of
 //!   the models folder and, on Android, in the library folder of the app (the loader finds it by its name).

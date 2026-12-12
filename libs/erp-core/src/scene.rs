@@ -17,14 +17,14 @@
 //!
 //! Every type says `#[serde(deny_unknown_fields)]`: a field this build does not know is a failure
 //! with its name. The text is capped at [`crate::limits::MAX_SCENE_BYTES`] (16 MiB) before it is
-//! parsed. The envelope, the versions and the cap are `azul-appkit`'s `app_state`.
+//! parsed. The envelope, the versions and the cap are `azlin-appkit`'s `app_state`.
 //!
 //! The scene types are plain data, so they live here and a test reads and writes them without a
 //! window. The root state of the app (`Erp`, in `azul-erp`) implements `SceneState` with
 //! `type Scene = ErpScene`, and its `from_scene` makes the in-memory database, loads
 //! [`ErpScene::tables`] with [`crate::scene_tables::load_tables`] and checks the books.
 //!
-//! lane L2: owns the app side (`examples/azul-erp/src/scene.rs`). This file is L0's; a change of a
+//! lane L2: owns the app side (`apps/erp/src/scene.rs`). This file is L0's; a change of a
 //! field goes through main, because L5's scene files and L2's state both read it.
 
 use std::collections::BTreeMap;

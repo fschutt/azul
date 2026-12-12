@@ -232,7 +232,7 @@ fn contacts_are_azcontacts_files_served_and_written_as_they_are() {
 
 /// AzContacts writes vCard 4.0; Apple's Contacts reads 3.0. A card is served in 3.0 unless the
 /// program asks for 4.0 (`Accept`, or address-data's `version` in a REPORT), written by
-/// AzContacts' own model (azul-contacts-core) with the file's UID; a 3.0 card a program put is
+/// AzContacts' own model (azlin-contacts-core) with the file's UID; a 3.0 card a program put is
 /// served as it came.
 #[test]
 fn a_vcard_4_file_is_served_as_3_0_unless_the_program_asks_for_4_0() {

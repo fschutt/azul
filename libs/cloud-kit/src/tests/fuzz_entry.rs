@@ -1,4 +1,4 @@
-//! The entry points the fuzz targets of `examples/azcloud-kit/fuzz` call (ARCH28 RF50 / AR5b-5),
+//! The entry points the fuzz targets of `libs/cloud-kit/fuzz` call (ARCH28 RF50 / AR5b-5),
 //! run here on inputs that need no fuzzer: empty and short ones, a few hundred of a fixed
 //! pseudo-random sequence, text that looks like what the parsers read, and valid samples with a
 //! byte changed. What a token server seals into a paid drive's sign-up and what the other devices

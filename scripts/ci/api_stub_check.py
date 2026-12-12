@@ -12,10 +12,10 @@ the one api.json says) costs that hour each time it is found, and the apps are w
   3. `cargo check --lib --tests` and `cargo clippy --all-targets --no-deps -- -D warnings` (the gate's own commands) run for every package named on the command line:
      the REAL appkit, storage, pim and the apps, against the stub. Nothing links, nothing of the engine is built.
 
-    scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/api_stub_check.sh azul-appkit AzNotes AzContacts AzTasks'
+    scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/api_stub_check.sh azlin-appkit azlin-notes azlin-contacts azlin-tasks'
     python3 scripts/ci/api_stub_check.py gen <out dir> azul-appkit AzNotes     # the stub crate alone, to read (no build, no swap)
 
-A package is `name` or `name:feature,feature` (`azul-appkit` means `azul-appkit:azul`); `--no-clippy PACKAGE` checks a package without linting it (a crate with lints of its
+A package is `name` or `name:feature,feature` (`azlin-appkit` means `azlin-appkit:azul`); `--no-clippy PACKAGE` checks a package without linting it (a crate with lints of its
 own that are not this work's). Every enum variant has its function and every Default its `create_default`, as the generated bindings have them. What this proves: the names, the arity, the types and the lints of the code as
 api.json describes the engine. What it does not: the engine's behaviour, hand-written parts of the real bindings that api.json does not list (a gap of the stub shows as an
 error that names an item api.json has: add it to EXTRA_RS), and a platform the runner is not (`--target` checks one more).
@@ -711,7 +711,7 @@ def generate(api, scan_paths, extra=(), extra_rs_more=''):
 SKIP_DIRS = {'target', '.git', 'node_modules', 'third_party', 'experiments', '.claude-agents'}
 DEP_TABLES = ('dependencies', 'dev-dependencies', 'build-dependencies')
 # what a package named without features is checked with: the shared UI of the apps is behind this feature
-DEFAULT_FEATURES = {'azul-appkit': 'azul'}
+DEFAULT_FEATURES = {'azlin-appkit': 'azul'}
 
 
 def read_toml(path):

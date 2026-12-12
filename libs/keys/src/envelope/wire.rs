@@ -395,7 +395,7 @@ impl Params {
 /// writes nothing that [`Envelope::from_cbor`] refuses, and `open` and `verify_signature` refuse
 /// a hand-built envelope that breaks them.
 ///
-/// Caller: INT-S15-1 (azul-storage wraps and unwraps), INT-S15-2 (s3d/meta validates stored
+/// Caller: INT-S15-1 (azlin-storage wraps and unwraps), INT-S15-2 (s3d/meta validates stored
 /// wraps), S15c1, S15c2, S15d (this crate).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Envelope {

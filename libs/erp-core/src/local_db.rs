@@ -23,7 +23,7 @@
 //!
 //! One connection serves all callers: a `Mutex` runs one call at a time, a whole transaction
 //! included. Turso's futures complete without a reactor, so they are driven by a busy-polling
-//! `block_on`, as the vault and the query cache of azul-storage do. A panic of the engine is an
+//! `block_on`, as the vault and the query cache of azlin-storage do. A panic of the engine is an
 //! error of the call.
 //!
 //! The error of a refused write names the constraint or the trigger and never holds a value.

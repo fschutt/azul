@@ -1,7 +1,7 @@
 //! An encrypted drive's recovery methods in AzDrive (feature `encryption`; D51, milestone C14).
 //!
 //! The EMERGENCY KIT: the recovery code on paper - a short explanation, the drive's name (never
-//! its id or its bucket), the code in groups and as a QR code (azul-appkit's `qr`) - made as a
+//! its id or its bucket), the code in groups and as a QR code (azlin-appkit's `qr`) - made as a
 //! PDF by azul's PDF writer from a DOM laid out for A4 paper (`paper`). The recovery sheet offers it
 //! three ways: Print (the PDF opens in the system's viewer from a private copy in the run's
 //! cache folder, deleted when the sheet closes and at the next start), Save as PDF (the

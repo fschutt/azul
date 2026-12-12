@@ -4,7 +4,7 @@
 //!   folder, one feed, one topic of a feed (its own categories: a forum's subforum, a blog's
 //!   category - [`Library::topics`]), the feeds that failed;
 //! - the list: the view's articles newest first, filtered by the search box (every word, in any
-//!   case, diacritics folded: azul-pim's one search), in Outlook's date groups (azul-pim's
+//!   case, diacritics folded: azlin-pim's one search), in Outlook's date groups (azlin-pim's
 //!   [`DateGroup`]), or in the order of the table's column the user clicked ([`Sort`]);
 //! - the unread counts the source list shows; a feed the user stopped following
 //!   ([`Subscription::paused`]) is kept but left out of "All articles", "Unread" and their counts;

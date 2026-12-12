@@ -34,7 +34,7 @@
 //!   keeps them ([`RecoveryRecord`], [`PaidMonths`], [`TokenFacts::of`], [`VaultFacts::of`]).
 //! - [`CONSUMERS`], what a drive key touches, each with its reseal and its forget - which are what
 //!   `rotate` ([`Consumer::reseal_for`]) and the removal's keyring store ([`forget`]) RUN, so there is no
-//!   second copy of a step - and `tests/key_consumers_gate.rs` of azul-srcgate, which fails when a function
+//!   second copy of a step - and `tests/key_consumers_gate.rs` of azlin-srcgate, which fails when a function
 //!   that seals or opens with the drive key is not listed.
 //!
 //! Decisions of this module, each a cell or a fact the key review did not settle (the table's own
@@ -1594,7 +1594,7 @@ pub struct Consumer {
     pub reseal: Reseal,
     pub forget: Forget,
     /// The functions that seal or open with the drive key for this consumer, each
-    /// `<file from the workspace root>#<function>`. The gate `key_consumers_gate` of azul-srcgate
+    /// `<file from the workspace root>#<function>`. The gate `key_consumers_gate` of azlin-srcgate
     /// reads this list from the source: a function that uses the drive key and is not here (or in the
     /// gate's own data path) fails it, and so does an entry that names no such function.
     pub functions: &'static [&'static str],
@@ -1786,9 +1786,9 @@ pub const INDEX: Consumer = Consumer {
          app's stores (azul-drive footprint::Places::of)",
     ),
     functions: &[
-        "examples/azul-storage/src/meta/seal.rs#seal_with_nonce",
-        "examples/azul-storage/src/meta/seal.rs#open",
-        "examples/azul-storage/src/meta/seal.rs#name_hash",
+        "libs/storage/src/meta/seal.rs#seal_with_nonce",
+        "libs/storage/src/meta/seal.rs#open",
+        "libs/storage/src/meta/seal.rs#name_hash",
     ],
 };
 
@@ -1801,7 +1801,7 @@ pub const FILE_KEYS: Consumer = Consumer {
     entries: &[],
     reseal: Reseal::Fn(reseal_file_keys),
     forget: Forget::Nothing("the file keys are in the index, which is in the bucket"),
-    functions: &["examples/azul-storage/src/rotation.rs#rewrap_index_with"],
+    functions: &["libs/storage/src/rotation.rs#rewrap_index_with"],
 };
 
 /// This device's member key and wrap, and every other member's wrap and invite.
@@ -1811,8 +1811,8 @@ pub const MEMBERS: Consumer = Consumer {
     reseal: Reseal::Fn(reseal_members),
     forget: Forget::Fn(forget_member_key),
     functions: &[
-        "examples/azul-storage/src/crypto/device.rs#enroll",
-        "examples/azul-storage/src/crypto/device.rs#seal_invite",
+        "libs/storage/src/crypto/device.rs#enroll",
+        "libs/storage/src/crypto/device.rs#seal_invite",
     ],
 };
 
@@ -1824,9 +1824,9 @@ pub const RECOVERY_WRAP: Consumer = Consumer {
     reseal: Reseal::Fn(reseal_recovery_wrap),
     forget: Forget::Fn(forget_request_key),
     functions: &[
-        "examples/azul-storage/src/crypto/device.rs#setup_new_drive_reporting",
-        "examples/azul-storage/src/crypto/keystate.rs#reseal_recovery_wrap",
-        "examples/azul-drive/src/encryption.rs#new_code_job",
+        "libs/storage/src/crypto/device.rs#setup_new_drive_reporting",
+        "libs/storage/src/crypto/keystate.rs#reseal_recovery_wrap",
+        "apps/drive/src/encryption.rs#new_code_job",
     ],
 };
 
@@ -1839,7 +1839,7 @@ pub const KITS: Consumer = Consumer {
         "the kits' wraps are in the bucket; this computer's record of them is the recovery settings \
          (azul-drive recovery_health::RecoveryState::extra_codes)",
     ),
-    functions: &["examples/azul-storage/src/crypto/device.rs#add_recovery_code_named"],
+    functions: &["libs/storage/src/crypto/device.rs#add_recovery_code_named"],
 };
 
 /// The links to the drive's files: share manifests sealed under a share key, the file keys the
@@ -1850,11 +1850,11 @@ pub const SHARES: Consumer = Consumer {
     reseal: Reseal::Fn(reseal_shares),
     forget: Forget::Nothing("the shares are in the bucket; nothing of them is on this computer"),
     functions: &[
-        "examples/azul-storage/src/crypto/share.rs#seal",
-        "examples/azul-storage/src/crypto/share.rs#open",
-        "examples/azul-storage/src/sharing.rs#open_shared_entry",
-        "examples/azul-storage/src/encrypted.rs#share_file",
-        "examples/azul-storage/src/encrypted.rs#read_shared",
+        "libs/storage/src/crypto/share.rs#seal",
+        "libs/storage/src/crypto/share.rs#open",
+        "libs/storage/src/sharing.rs#open_shared_entry",
+        "libs/storage/src/encrypted.rs#share_file",
+        "libs/storage/src/encrypted.rs#read_shared",
     ],
 };
 
@@ -1870,8 +1870,8 @@ pub const PERIOD_VAULT: Consumer = Consumer {
     ),
     forget: Forget::Fn(forget_vault_key),
     functions: &[
-        "examples/azcloud-kit/src/vault.rs#open",
-        "examples/azcloud-kit/src/vault.rs#seal",
+        "libs/cloud-kit/src/vault.rs#open",
+        "libs/cloud-kit/src/vault.rs#seal",
     ],
 };
 
@@ -1882,19 +1882,19 @@ pub const DROPS: Consumer = Consumer {
     reseal: Reseal::Fn(reseal_drops),
     forget: Forget::Nothing("the drop keys are in the bucket; nothing of them is on this computer"),
     functions: &[
-        "examples/azul-storage/src/crypto/drops.rs#seal",
-        "examples/azul-storage/src/crypto/drops.rs#open",
-        "examples/azul-storage/src/crypto/drops.rs#rotate_drop_key",
-        "examples/azul-storage/src/crypto/drops.rs#replace_drop_key",
-        "examples/azul-storage/src/crypto/drops.rs#enable_drop",
-        "examples/azul-storage/src/crypto/drops.rs#disable_drop",
+        "libs/storage/src/crypto/drops.rs#seal",
+        "libs/storage/src/crypto/drops.rs#open",
+        "libs/storage/src/crypto/drops.rs#rotate_drop_key",
+        "libs/storage/src/crypto/drops.rs#replace_drop_key",
+        "libs/storage/src/crypto/drops.rs#enable_drop",
+        "libs/storage/src/crypto/drops.rs#disable_drop",
         // The drive's own mail server's drop key (`_drop-hybrid.key`): sealed under a key derived from the
         // drive key, made and removed by these, and changed with the drive key by `rotate` (a step of
         // `drops::rotate_drop_key`).
-        "examples/azul-storage/src/crypto/hybrid_drop.rs#wrapping_key",
-        "examples/azul-storage/src/crypto/hybrid_drop.rs#enable",
-        "examples/azul-storage/src/crypto/hybrid_drop.rs#disable",
-        "examples/azul-storage/src/crypto/hybrid_drop.rs#rotate",
+        "libs/storage/src/crypto/hybrid_drop.rs#wrapping_key",
+        "libs/storage/src/crypto/hybrid_drop.rs#enable",
+        "libs/storage/src/crypto/hybrid_drop.rs#disable",
+        "libs/storage/src/crypto/hybrid_drop.rs#rotate",
     ],
 };
 
@@ -1921,10 +1921,10 @@ pub const CHAIN: Consumer = Consumer {
     reseal: Reseal::Fn(reseal_chain),
     forget: Forget::Nothing("the chain and the journal are in the bucket"),
     functions: &[
-        "examples/azul-storage/src/crypto/keys.rs#add",
-        "examples/azul-storage/src/crypto/keys.rs#open",
-        "examples/azul-storage/src/rotation.rs#chain_old_key",
-        "examples/azul-storage/src/rotation.rs#mac_of",
+        "libs/storage/src/crypto/keys.rs#add",
+        "libs/storage/src/crypto/keys.rs#open",
+        "libs/storage/src/rotation.rs#chain_old_key",
+        "libs/storage/src/rotation.rs#mac_of",
     ],
 };
 

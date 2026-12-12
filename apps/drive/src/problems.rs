@@ -1,4 +1,4 @@
-//! What AzDrive shows of a drive's errors (C11, D33): azcloud-kit's table
+//! What AzDrive shows of a drive's errors (C11, D33): azlin-cloud-kit's table
 //! ([`azcloud_kit::user_errors`]), said by the engine in the window's language
 //! ([`crate::l10n::error_text`]), with the request ID as the error ID. A storage error reads as the table's text wherever
 //! AzDrive words it (a listing, a transfer); the drive in view keeps its problem in the status

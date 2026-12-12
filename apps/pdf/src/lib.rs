@@ -6,14 +6,14 @@
 //! thumbnail a picture azul's SVG renderer draws. The window is the document
 //! shell: the thumbnails and the outline in the navigation pane, the toolbar
 //! and the pages in the document (a vertical VirtualView: only the pages in
-//! view exist), the search hits in the side pane, the status bar under it. azul-appkit gives the switches
+//! view exist), the search hits in the side pane, the status bar under it. azlin-appkit gives the switches
 //! (`AzPdf [FILE.pdf]`, `--theme`, `--mode`, `--size`, `--shot`,
 //! `--sample`, `--data-dir`), the settings page (Mod+,) and About.
 //!
 //! Data: a PDF stays where it is; the data tree holds the recent documents
 //! (`pdf/recent.json`, with the page each was left at) and, with `--sample`,
 //! the sample document (`pdf/samples/AzPdf sample.pdf`), written through
-//! azul-storage's drive on a Thread.
+//! azlin-storage's drive on a Thread.
 //!
 //! Without a window: `AzPdf --export-png OUT.png [--page N] [--width W]
 //! FILE.pdf` draws one page through the viewer's own render path,
@@ -91,7 +91,7 @@ use model::{
     FormValues, Hit, PageCache, Recent, RecentDoc, Strip, ViewMemo, ViewSize, Zoom,
 };
 
-/// What azul-appkit's switches know about AzPdf.
+/// What azlin-appkit's switches know about AzPdf.
 pub const SPEC: AppSpec = AppSpec {
     name: "AzPdf",
     binary: "AzPdf",
@@ -1624,7 +1624,7 @@ pub extern "C" fn on_signature_remove(mut data: RefAny, _info: CallbackInfo) -> 
     Update::RefreshDom
 }
 
-/// The toolbar's gear: azul-appkit's settings page.
+/// The toolbar's gear: azlin-appkit's settings page.
 pub extern "C" fn on_settings_open(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(kit_ref) = kit_of(&mut data) {
         kit::open_settings(&kit_ref, None);

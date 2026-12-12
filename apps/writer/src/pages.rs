@@ -1,6 +1,6 @@
 //! The document area and the status bar.
 //!
-//! The text FLOWS by default (the flow editor of azul-appkit: one column of a comfortable measure
+//! The text FLOWS by default (the flow editor of azlin-appkit: one column of a comfortable measure
 //! on the window's own ground, like a mobile Markdown editor): one editing host with every block.
 //! The page layout is a View option: the A4 sheets on the canvas, each sheet ONE page of the
 //! shared editor (`RichTextEditor::page_doms_at`; a paragraph a page cuts shows its head on one

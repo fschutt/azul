@@ -10,7 +10,7 @@ EB Garamond faces azul bundles. Their coverage needs no table: the engine reads
 each registered face's cmap.
 
 Needs brotli (pip install brotli). Run from the repo root:
-python3 examples/azul-fonts-calmet/make_fonts.py <dir with CalmetUI-Regular.ttf and
+python3 libs/fonts-calmet/make_fonts.py <dir with CalmetUI-Regular.ttf and
 CalmetUI-Italic.ttf>
 """
 
@@ -20,7 +20,7 @@ import sys
 
 import brotli
 
-OUT = "examples/azul-fonts-calmet/fonts"
+OUT = "libs/fonts-calmet/fonts"
 
 PINNED = {
     "CalmetUI-Regular.ttf": "f0b2073d03df53aa30b099c5d55b3ec5bee1792c30ae33dae6ab059eba6eadac",

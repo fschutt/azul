@@ -118,7 +118,7 @@ impl<S: Sealer + ?Sized> Sealer for Box<S> {
     }
 }
 
-/// HMAC-SHA256 of the parts, one after the other (the mac role of `azul-crypto`).
+/// HMAC-SHA256 of the parts, one after the other (the mac role of `azlin-crypto`).
 fn hmac_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let data: Vec<u8> = parts.concat();
     // The MAC takes a key of any length: the role call cannot refuse a 32-byte key.
@@ -128,7 +128,7 @@ fn hmac_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 /// The test double of the drive key's [`Sealer`]: NOT a production cipher.
 ///
 /// Construction (encrypt-then-MAC, every key separated by HMAC labels):
-/// - subkeys: `enc = HMAC(key, "azul-storage meta TestSealer v1: encryption")`,
+/// - subkeys: `enc = HMAC(key, "azlin-storage meta TestSealer v1: encryption")`,
 ///   `mac = HMAC(key, "... v1: authentication")`, `names = HMAC(key, "... v1: names")`;
 /// - nonce: 16 bytes, `HMAC(names, "nonce" || salt || counter)` truncated, where the salt
 ///   is random per sealer and the counter counts its calls: never repeats under one

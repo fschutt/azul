@@ -58,7 +58,7 @@ pub const LOG_RECORD_V1: Domain = Domain::new("azlin-log-record-v1");
 pub const RECORD_MAX: ByteCount = ByteCount::kib(64);
 
 /// The largest signature a record may carry: the cap of a chain signature, from the registry of
-/// azul-crypto (`azlin_seams::max_sig_len`, 8 KiB today). A signature of the strongest suite, which
+/// azlin-crypto (`azlin_seams::max_sig_len`, 8 KiB today). A signature of the strongest suite, which
 /// is Ed25519 and ML-DSA-87 together, is 4,765 bytes and fits.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 and section 5.13.

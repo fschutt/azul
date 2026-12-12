@@ -1,9 +1,9 @@
 //! The data tree (`store.rs`): the settings, each meeting's record and chat in its folder, the room
-//! list, written through azul-appkit's file jobs.
+//! list, written through azlin-appkit's file jobs.
 
 use super::*;
 
-/// The data root this run keeps its files in: azul-appkit's (`--data-dir`, `AZLIN_DATA`, else
+/// The data root this run keeps its files in: azlin-appkit's (`--data-dir`, `AZLIN_DATA`, else
 /// `<data dir>/Azlin`). `None` in a headless run that was given none: a test never touches the
 /// user's files.
 pub(crate) fn files_root() -> Option<&'static std::path::Path> {
@@ -23,7 +23,7 @@ pub(crate) fn saved_settings() -> &'static azul_appkit::AppSettings {
     SAVED.get_or_init(|| files_root().map(store::load_settings).unwrap_or_default())
 }
 
-/// A participant's azul-appkit kit: the settings page and `meet/settings.json` (the kit reads it
+/// A participant's azlin-appkit kit: the settings page and `meet/settings.json` (the kit reads it
 /// now and writes it on every change). A headless run without a data root of its own
 /// (`files_root` is `None`) gives the kit an empty folder of this process in the temp folder, so
 /// a test never reads or writes the user's settings.

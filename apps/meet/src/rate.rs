@@ -1,4 +1,4 @@
-//! The sender's rate control, free of azul types so `cargo test -p AzMeet` checks it without a
+//! The sender's rate control, free of azul types so `cargo test -p azlin-meet` checks it without a
 //! network or an encoder: how many kilobits a second each rendition's H.264 encoder may spend.
 //!
 //! # Why

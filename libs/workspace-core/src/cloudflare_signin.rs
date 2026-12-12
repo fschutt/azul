@@ -25,7 +25,7 @@
 //! The browser part (the system browser sheet, the redirect back, the loopback address) is azul's
 //! `AuthSession`. This module makes the address to open ([`SignInSetup::begin`]) and takes the
 //! address that comes back ([`SignInSetup::finish`]). The code is traded at the token endpoint by
-//! the OAuth layer of `azul-storage`. The refresh token is kept in the key store as a versioned
+//! the OAuth layer of `azlin-storage`. The refresh token is kept in the key store as a versioned
 //! record ([`CloudflareLogin`]); the access token is kept in memory only and is never written
 //! anywhere.
 

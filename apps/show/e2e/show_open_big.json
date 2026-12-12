@@ -41,7 +41,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-show/e2e_files/big_300.pptx"
+          "apps/show/e2e_files/big_300.pptx"
         ]
       },
       {

@@ -188,7 +188,7 @@ pub(super) fn network(s: &mut DriveState, args: &Args) -> Answer {
 }
 
 /// `drive_status` as the shared command answers it, plus `unsynced_for_s`: how long the oldest
-/// change kept from the drive has waited, by the device's sync clock (azcloud-kit's
+/// change kept from the drive has waited, by the device's sync clock (azlin-cloud-kit's
 /// `ProblemList::unsynced_since`; `null` when nothing waits) - the "not backed up since" alarm.
 pub(super) fn status(s: &DriveState, args: &Args) -> Answer {
     let mut answer = super::status(s, args)?;

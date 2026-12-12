@@ -116,7 +116,7 @@ fn results_merge_names_first_and_a_content_match_joins_its_row() {
     assert!(find.entry("Docs/other.txt").is_none());
 }
 
-/// A name hit and a content hit of azul-search become rows with the drive's keys: the searched
+/// A name hit and a content hit of azlin-search become rows with the drive's keys: the searched
 /// folder's prefix and the path below it; a folder's key ends in `/`; a content hit carries its
 /// first line and the match in it.
 #[test]
@@ -385,7 +385,7 @@ fn a_date_refine_is_a_range_of_whole_days_in_the_users_zone() {
     assert_eq!(range(DateRefine::LastYear), Some((midnight(2025, 1, 1), midnight(2026, 1, 1))));
 }
 
-/// Kind and Size become azul-search's refine: a kind is its extensions, a size Explorer's
+/// Kind and Size become azlin-search's refine: a kind is its extensions, a size Explorer's
 /// buckets; with a date they all hold at once. "Any" of each lets everything through.
 #[test]
 fn the_refines_become_the_searchs_kinds_sizes_and_dates() {

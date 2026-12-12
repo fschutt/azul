@@ -2,8 +2,8 @@
 """OBSOLETE since AzDrive stands on the sidebar widget family (2026-12): this tool measures the numbers of the
 Office-style prototype's SPEC (the address row's round buttons and crumbs field, the navigation pane's own
 rows, the pies' hit areas), and none of those exists any more - the location, the sidebar and the Preview are the
-widgets', with their own tests. The pictures of the new design are the scenarios' (examples/azul-drive/e2e/
-redesign*.json, run by examples/azul-drive/scripts/e2e_redesign.sh, the pictures in briefs/sidebar_pictures/azdrive);
+widgets', with their own tests. The pictures of the new design are the scenarios' (apps/drive/e2e/
+redesign*.json, run by apps/drive/scripts/e2e_redesign.sh, the pictures in briefs/sidebar_pictures/azdrive);
 this file stays for its history and refuses to run.
 
 AzDrive beside its design: the states of the HTML prototype (azul-apps
@@ -252,8 +252,8 @@ def run_mode(args, logs, mode, numbers):
 
 def main(argv=None):
     print("azdrive_visual_pairs.py is obsolete: the numbers it measures are the old chrome's (see its docstring); "
-          "the new design's pictures are examples/azul-drive/e2e/redesign*.json run by "
-          "examples/azul-drive/scripts/e2e_redesign.sh")
+          "the new design's pictures are apps/drive/e2e/redesign*.json run by "
+          "apps/drive/scripts/e2e_redesign.sh")
     sys.exit(2)
 
 

@@ -2,12 +2,12 @@
 
 (file, old text, new text, what the change does). run by mutate.py; the tests are the crate's own, with no engine."""
 
-C = 'examples/azul-review-link/src/client.rs'
-ST = 'examples/azul-review-link/src/store.rs'
-DI = 'examples/azul-review-link/src/discovery.rs'
+C = 'libs/review-link/src/client.rs'
+ST = 'libs/review-link/src/store.rs'
+DI = 'libs/review-link/src/discovery.rs'
 
 # the tests that must notice
-TEST = ["cargo", "test", "-p", "azul-review-link", "--lib"]
+TEST = ["cargo", "test", "-p", "azlin-review-link", "--lib"]
 ENV = {}
 
 M = [

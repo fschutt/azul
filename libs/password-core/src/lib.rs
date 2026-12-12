@@ -3,7 +3,7 @@
 //!
 //! ONE vault is ONE file, `keys/vaults/<uuid>.azvault`, and that file holds ONE SQLite database,
 //! encrypted at rest:
-//! - [`container`]: the file. The AZX header of `azul-crypto` (kind, layout, suite, key id), a header
+//! - [`container`]: the file. The AZX header of `azlin-crypto` (kind, layout, suite, key id), a header
 //!   anyone can read (the vault's name, the Argon2id cost, the key slots), a body sealed with
 //!   XChaCha20-Poly1305 around the database image. A random data key seals the body; the master
 //!   password (through Argon2id) and, per device, a key in the system keychain each seal that data

@@ -1,6 +1,6 @@
-//! azul-calendar-core: AzCalendar's events without azul types.
+//! azlin-calendar-core: AzCalendar's events without azul types.
 //!
-//! AzCalendar (examples/azul-calendar) links libazul for its windows; these modules run without
+//! AzCalendar (apps/calendar) links libazul for its windows; these modules run without
 //! it, so a headless process - the Azlin Bridge's CalDAV - reads and writes the same files with
 //! the same code. AzCalendar re-exports them under the names it always had (`crate::event`).
 //!
@@ -17,7 +17,7 @@ pub use azul_pim::rrule;
 
 /// AzMeet's meeting links and room keys: AzMeet's own `rooms.rs`, compiled in here too, so the
 /// apps read links the same way.
-#[path = "../../azul-meet/src/rooms.rs"]
+#[path = "../../../apps/meet/src/rooms.rs"]
 pub mod meet_rooms;
 
 // A temporary folder for tests (the one the PIM apps share).

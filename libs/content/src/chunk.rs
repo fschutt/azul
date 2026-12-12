@@ -334,7 +334,7 @@ pub fn seal_stored(
 /// synthetic). A plaintext of no bytes is `EmptyChunk` (an empty file has an empty chunk list), one of
 /// more than [`MAX_CHUNK`] bytes is `TooLong`; a compressor that fails stops the seal.
 ///
-/// Caller: INT-S14-1 (azul-storage's upload pipeline and azcloud-kit's sync engine).
+/// Caller: INT-S14-1 (azlin-storage's upload pipeline and azlin-cloud-kit's sync engine).
 pub fn seal_chunk(
     space: &SpaceId,
     k: &KChunk,
@@ -405,7 +405,7 @@ pub fn seal_chunk(
 /// The plaintext comes back in a `Zeroizing` buffer of exactly `raw_len` bytes; every buffer that held
 /// stored bytes or plaintext is wiped on every path.
 ///
-/// Caller: INT-S14-1 (azul-storage's download pipeline and azcloud-kit's sync engine), S16 (a share
+/// Caller: INT-S14-1 (azlin-storage's download pipeline and azlin-cloud-kit's sync engine), S16 (a share
 /// recipient opens with `OpenAs::Share`).
 pub fn open_chunk(
     space: &SpaceId,

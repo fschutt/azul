@@ -17,7 +17,7 @@
 #   selftest_check  AzSelfTest against the bindings of this api.json: cargo check (its lib, binary and tests)
 #   selftest_tests  the host tests of AzSelfTest, linked against the real library (a debug build of azul-dll)
 #   selftest_clippy  clippy -D warnings of AzSelfTest alone (--no-deps)
-#   storage    SafDrive (examples/azul-storage/src/saf.rs): its unit tests and the drive census, the CI's clippy line of the storage crates,
+#   storage    SafDrive (libs/storage/src/saf.rs): its unit tests and the drive census, the CI's clippy line of the storage crates,
 #              the adapter over azul's Documents against the bindings
 #   contracts  the dll/tests source contracts of the work (they read the Java and Rust sources as text; cargo builds the crate first)
 #   python     scripts/test_documents_manifest.py (the filters and the plist generated from the app declarations) and the demo manifest checks
@@ -222,7 +222,7 @@ dll_check() {
   # the bindings of the api.json as it stands NOW (after the autofix step): azul-dll does not build without them
   cargo run -r -p azul-doc -- codegen all || return 1
   cargo check -p azul-dll || code=1
-  cargo test -p azul-srcgate --no-fail-fast || code=1
+  cargo test -p azlin-srcgate --no-fail-fast || code=1
   return "$code"
 }
 run dll_check dll_check
@@ -249,7 +249,7 @@ selftest_check() {
   local stub
   stub="$(mktemp -d)"
   : > "$stub/libazul.so"
-  AZ_LINK_PATH="$stub/libazul.so" cargo check -p AzSelfTest --lib --bins --tests
+  AZ_LINK_PATH="$stub/libazul.so" cargo check -p azlin-selftest --lib --bins --tests
 }
 run selftest_check selftest_check
 
@@ -259,7 +259,7 @@ selftest_clippy() {
   local stub
   stub="$(mktemp -d)"
   : > "$stub/libazul.so"
-  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p AzSelfTest --all-targets --no-deps -- -D warnings 2>&1 | tee selftest-clippy.txt
+  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p azlin-selftest --all-targets --no-deps -- -D warnings 2>&1 | tee selftest-clippy.txt
   return "${PIPESTATUS[0]}"
 }
 run selftest_clippy selftest_clippy
@@ -273,7 +273,7 @@ selftest_tests() {
   cp target/debug/libazul.so "$cabi/"
   export AZ_LINK_PATH="$cabi"
   export LD_LIBRARY_PATH="$cabi:${LD_LIBRARY_PATH:-}"
-  cargo test -p AzSelfTest --lib --no-fail-fast 2>&1 | tee selftest-tests.txt
+  cargo test -p azlin-selftest --lib --no-fail-fast 2>&1 | tee selftest-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   return "$code"
 }
@@ -284,17 +284,17 @@ storage() {
   # the classification of every shipped Drive (drive_coverage), the CI's third clippy invocation (rustc's warnings are errors in the
   # storage crates, the panic family denied where bytes of others are read), the adapter against the bindings of this api.json
   local code=0
-  cargo test -p azul-storage --lib --no-fail-fast -- saf drive_coverage 2>&1 | tee storage-tests.txt
+  cargo test -p azlin-storage --lib --no-fail-fast -- saf drive_coverage 2>&1 | tee storage-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  cargo clippy -p azul-storage -p azlin-compress -p azlin-preflate -p azcloud-kit \
-    --features azul-storage/encryption,azcloud-kit/encryption,azcloud-kit/state-db \
+  cargo clippy -p azlin-storage -p azlin-compress -p azlin-preflate -p azlin-cloud-kit \
+    --features azlin-storage/encryption,azlin-cloud-kit/encryption,azlin-cloud-kit/state-db \
     --all-targets -- -A clippy::all -D warnings 2>&1 | tee storage-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   cargo run -r -p azul-doc -- codegen all || return 1
   local stub
   stub="$(mktemp -d)"
   : > "$stub/libazul.so"
-  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p azul-storage --features azul --all-targets --no-deps -- -A clippy::all -D warnings 2>&1 | tee storage-azul-clippy.txt
+  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p azlin-storage --features azul --all-targets --no-deps -- -A clippy::all -D warnings 2>&1 | tee storage-azul-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   return "$code"
 }

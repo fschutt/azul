@@ -1,5 +1,5 @@
 [package]
-name = "AzWorkspace"
+name = "azlin-workspace"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -14,7 +14,7 @@ description = """
     (installed and available version, channel, size, last update) with
     Update / Revert / Uninstall, Update All and Check for updates under the
     machine's rollout cohort; a background check stages updates for the
-    banner the apps show (azul-appkit's `update` module).
+    banner the apps show (azlin-appkit's `update` module).
 """
 publish = false
 
@@ -22,8 +22,8 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The shared app skeleton (switches, data root, settings, About) and the update protocol the apps
 # and the manager share (`update`: current.json, staged.json, request.json, the engine calls).
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
-# Already in the tree (azul-appkit, azul-storage): the registry and request files.
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# Already in the tree (azlin-appkit, azlin-storage): the registry and request files.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # What the workspace does for a company, without azul types: DNS, Domain Connect, SSH, the Stalwart
@@ -31,17 +31,17 @@ serde_json = "1"
 # `russh`: the pure-Rust SSH client. A private key lives in the key store and in memory, never in a
 # file; the phones have no `ssh` program, and a computer with no `ssh-agent` (Windows) cannot hand the
 # key to OpenSSH without a file. Both reach their servers through it (`ws_keystore::StoreSsh`).
-azul-workspace-core = { path = "../azul-workspace-core", features = ["russh"] }
+azlin-workspace-core = { path = "../../libs/workspace-core", features = ["russh"] }
 # The library part of the copy program on the server: the types of its status and its log, which the
 # Sync tab of Mail reads (no libazul, nothing of it runs in the window).
-azlin-deliver = { path = "../azlin-deliver" }
+azlin-deliver = { path = "../../libs/deliver" }
 # The transport the discovery of a DNS provider sends its HTTPS calls through (azul's client; a worker
 # thread only).
-azul-storage = { path = "../azul-storage" }
-azul-storage-azul = { path = "../azul-storage-azul" }
+azlin-storage = { path = "../../libs/storage" }
+azlin-storage-azul = { path = "../../libs/storage-azul" }
 # The stand-in services of a `--sample` run and of the pictures: the Cloudflare API on a virtual network, written from the
 # public documentation. A run for users never calls them (`ws_fakes`); the crate has no libazul and no socket.
-azul-workspace-testbeds = { path = "../azul-workspace-testbeds" }
+azlin-workspace-testbeds = { path = "../../libs/workspace-testbeds" }
 
 # The Android entry (`azul_android_init` in src/lib.rs): the library is loaded by the activity and its constructor starts the app.
 [target.'cfg(target_os = "android")'.dependencies]
@@ -52,14 +52,14 @@ default = []
 # A TEST build of the manager (the E2E scripts): the update root key, the allow-unsigned choice and
 # the endpoints may come from the shared config as well as from the build's constants. A build for
 # users never has it: it believes what is compiled into it ([`azul_appkit::anchors`]).
-test-hooks = ["azul-appkit/test-hooks"]
+test-hooks = ["azlin-appkit/test-hooks"]
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
-azul-storage = { path = "../azul-storage", features = ["testing"] }
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 # The unit tests run a manager whose config spells the update choice (a fake engine proves
 # nothing); a build for users takes its root key from its constants alone.
-azul-appkit = { path = "../azul-appkit", features = ["azul", "test-hooks"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul", "test-hooks"] }
 # The test that changes a signed groups file by hand reads and writes its base64 document.
 base64 = "0.22"
 

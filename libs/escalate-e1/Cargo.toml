@@ -12,7 +12,7 @@ description = "Azlin escalate E1: the independent reference model of the team lo
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-policy = { path = "../azlin-policy" }
-azlin-chain = { path = "../azlin-chain" }
-azlin-teamlog = { path = "../azlin-teamlog" }
+azlin-seams = { path = "../seams" }
+azlin-policy = { path = "../policy" }
+azlin-chain = { path = "../chain" }
+azlin-teamlog = { path = "../teamlog" }

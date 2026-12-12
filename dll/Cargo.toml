@@ -33,9 +33,9 @@ azul-layout = { path = "../layout", version = "0.0.22", default-features = false
 # The Sync SDK (api.json's `storage` module): its repr(C) types and handles, over the storage engine.
 # It comes with azul-core (`engine`, `_internal_deps`, `web`), so the generated C API has the same
 # classes on every target: without the feature `storage` every method answers `Unsupported`; the
-# feature turns on the engine (`azul-storage-sdk/engine`). Not in `link-dynamic`, which has no
+# feature turns on the engine (`azlin-storage-sdk/engine`). Not in `link-dynamic`, which has no
 # azul-core either. A path dependency while the DLL is not published (SDK plan, question 4).
-azul-storage-sdk = { path = "../examples/azul-storage-sdk", default-features = false, features = ["std"], optional = true }
+azlin-storage-sdk = { path = "../libs/storage-sdk", default-features = false, features = ["std"], optional = true }
 
 # Logging
 log = { version = "0.4.17", default-features = false, optional = true }
@@ -84,7 +84,7 @@ serde_json = { version = "1.0", optional = true }
 postcard = { version = "1.0", features = ["use-std"], optional = true }
 # The OS's random source for a sign-in's PKCE verifier and state (`AuthPkce::create`,
 # desktop/extra/auth_session). getrandom 0.2.17 is in Cargo.lock already (this crate's wasm
-# section, azul-storage, the rustls crypto stack); no build script.
+# section, azlin-storage, the rustls crypto stack); no build script.
 getrandom = "0.2"
 
 # Accessibility
@@ -871,13 +871,13 @@ iroh = ["dep:iroh", "dep:iroh-tickets", "dep:iroh-mdns-address-lookup", "dep:n0-
 # `SyncFolder`). The classes are always present; without the feature each method answers
 # `Unsupported` ("built without the storage module"). Not in `link-static`, the mobile gate:
 # the engine is not built for phones yet.
-storage = ["dep:azul-storage-sdk", "azul-storage-sdk/engine"]
+storage = ["dep:azlin-storage-sdk", "azlin-storage-sdk/engine"]
 # The iroh endpoint asks the router for a port: UPnP, NAT-PMP and PCP (iroh's `portmapper`, whose default
 # is on once the feature is). Off by default: it changes the user's router, it starts with an SSDP
 # multicast, relays and hole punching already cover the internet, and on iOS it is more multicast.
 iroh-portmapper = ["iroh", "iroh?/portmapper"]
 # Full-text indexes in the SQL of the `Db` API (turso's `fts`, which brings tantivy). Off by default:
-# `azul-search-index` is the engine's full-text search, and the Db API promises SQL, not a search engine.
+# `azlin-search-index` is the engine's full-text search, and the Db API promises SQL, not a search engine.
 db-fts = ["db-sqlite", "turso?/fts"]
 
 # -----------------------------------------------------------------------------
@@ -919,7 +919,7 @@ engine = [
     "azul-core",
     "azul-css",
     "azul-layout",
-    "dep:azul-storage-sdk",
+    "dep:azlin-storage-sdk",
     "cpurender",
     "font_loading",
     "text_layout",
@@ -949,7 +949,7 @@ _internal_deps = [
     "azul-core",
     "azul-css",
     "azul-layout",
-    "dep:azul-storage-sdk",
+    "dep:azlin-storage-sdk",
     # AZ_PROFILE=cpu per-phase timings — per-span overhead is tiny
     # (Instant::now + thread-local Vec push on Drop). Always-on in the
     # DLL so live apps can opt into profiling at run time, no rebuild.
@@ -1119,7 +1119,7 @@ web = [
     "azul-core",
     "azul-css",
     "azul-layout",
-    "dep:azul-storage-sdk",
+    "dep:azlin-storage-sdk",
     "rust-fontconfig",
     "serde",
     "serde_json",

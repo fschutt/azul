@@ -136,7 +136,7 @@ impl fmt::Display for Origin {
 /// The types `0x01` and `0x04` stay readable and writable. A log and witnesses that exist today keep
 /// working.
 ///
-/// The two strong types are new. They carry a signature set of `azul-crypto`. Suite 3 signs with Ed25519
+/// The two strong types are new. They carry a signature set of `azlin-crypto`. Suite 3 signs with Ed25519
 /// and ML-DSA-87 together, and both must verify. C2SP has no byte for them. They use the byte `0xFF`, which
 /// `signed-note` reserves for "signature types without an identifier byte assigned". A longer identifier
 /// "unlikely to collide" follows the byte: `azlin.io/signed-note/suite-<n>/log` or
@@ -270,7 +270,7 @@ impl SigKind {
     }
 
     /// Whether the suite of a strong type may sign a note: a suite that signs, that is not for roots only
-    /// (its signature set must fit a note line) and that the strongest policy of `azul-crypto` accepts. The
+    /// (its signature set must fit a note line) and that the strongest policy of `azlin-crypto` accepts. The
     /// classic types have no suite and are always fine here.
     pub fn suite_usable(self) -> bool {
         match self.suite() {

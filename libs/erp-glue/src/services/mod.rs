@@ -5,7 +5,7 @@
 //!
 //! lane L3c: owns this folder (`services/**`). The mail tools put a mail in the context's
 //! [`crate::ctx::Outbox`], the PDF tools render through [`crate::ctx::PdfOut`], and auth uses
-//! `azul-crypto` for every password and key (a password record, never a hash written by hand).
+//! `azlin-crypto` for every password and key (a password record, never a hash written by hand).
 
 use crate::ctx::ToolRegistry;
 

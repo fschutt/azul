@@ -119,7 +119,7 @@ fn proof_models() -> std::path::PathBuf {
 }
 
 /// The proof of the wiring: the notes of a small meeting written by the real writer model. A runner has the runtime library and the
-/// files (`examples/azul-localai/bench/run.sh apps-proof`): `AZLIN_LOCALAI_PROOF_MODELS` is its models folder, `AZLIN_LOCALAI_RUNTIME`
+/// files (`libs/localai/bench/run.sh apps-proof`): `AZLIN_LOCALAI_PROOF_MODELS` is its models folder, `AZLIN_LOCALAI_RUNTIME`
 /// the runtime. With enough free memory the largest installed writer is used.
 #[test]
 #[cfg_attr(not(feature = "bench-inputs"), ignore = "needs the runtime library and the writer files (feature bench-inputs, bench/run.sh apps-proof sets AZLIN_LOCALAI_PROOF_MODELS and AZLIN_LOCALAI_RUNTIME)")]

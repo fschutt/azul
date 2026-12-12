@@ -16,7 +16,7 @@
 //!   object, ascending by id, `id (32) | chunk (u32) | offset of its record in the
 //!   chunk (u32) | body length (u32) | kind (u8)`; little-endian, sealed whole with the
 //!   context `"<idx key>"`.
-//! - **Name:** 64 hex digits of the sealer's keyed hash of `"azul-storage meta pack v1"`
+//! - **Name:** 64 hex digits of the sealer's keyed hash of `"azlin-storage meta pack v1"`
 //!   and the sorted ids: the same objects make the same name on every device holding
 //!   the key, and the name says nothing about them to anyone else.
 //!

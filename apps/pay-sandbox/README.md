@@ -59,7 +59,7 @@ is collected and then disputed (the full list is in `src/testdata.rs`).
 ### Local payment methods
 
 The Stripe shape also takes the local methods the payment methods registry
-(`azul-pay-methods`, `data/methods.toml`) has Stripe's documented test data for: iDEAL | Wero,
+(`azlin-pay-methods`, `data/methods.toml`) has Stripe's documented test data for: iDEAL | Wero,
 Wero, Bancontact, EPS, Przelewy24, BLIK, TWINT, Swish, MobilePay, Vipps, MB WAY, Multibanco,
 Bizum, Satispay, Revolut Pay, Amazon Pay, Pay by Bank, UPI, Pix, Alipay, WeChat Pay, the Korean
 methods, Konbini, PayPay, OXXO, PayNow, PromptPay, FPX and GrabPay. Name one in

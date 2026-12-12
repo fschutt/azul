@@ -77,7 +77,7 @@ pub fn hotp(secret: &[u8], counter: u64, digits: u32, algorithm: Algorithm) -> u
     binary % 10u32.pow(digits.clamp(1, 9))
 }
 
-/// RFC 4648 base32, any case on the way in (azul-storage's, which the Azlin cash codes use
+/// RFC 4648 base32, any case on the way in (azlin-storage's, which the Azlin cash codes use
 /// too).
 pub use azul_storage::base32::{decode as base32_decode, encode as base32_encode};
 

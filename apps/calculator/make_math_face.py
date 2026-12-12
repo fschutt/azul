@@ -17,10 +17,10 @@ domain; the licence text sits next to the face as fonts/LICENSE-DejaVu.txt (a sh
 names the source, then the release's LICENSE unchanged). The family is renamed to `AzCalc Math`,
 as the licence asks of a modified face: no name of the face holds "Bitstream" or "Vera".
 
-Output: examples/azul-calculator/fonts/CalcMath-Regular.ttf, unhinted, no layout tables.
+Output: apps/calculator/fonts/CalcMath-Regular.ttf, unhinted, no layout tables.
 
 Needs fontTools (pip install fonttools). Run from the repo root:
-python3 examples/azul-calculator/make_math_face.py <DejaVuSans.ttf>
+python3 apps/calculator/make_math_face.py <DejaVuSans.ttf>
 """
 
 import hashlib
@@ -30,7 +30,7 @@ import sys
 from fontTools import subset
 from fontTools.ttLib import TTFont
 
-OUT = "examples/azul-calculator/fonts/CalcMath-Regular.ttf"
+OUT = "apps/calculator/fonts/CalcMath-Regular.ttf"
 FAMILY = "AzCalc Math"
 DESCRIPTION = (
     "AzCalc Math is derived from DejaVu Sans 2.37: thirteen characters of it, renamed. "

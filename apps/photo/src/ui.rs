@@ -1222,7 +1222,7 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         a.theme = theme;
     }
     let p = if dark { &DARK } else { &LIGHT };
-    // azul-appkit's settings page (Appearance - remembered -, Data,
+    // azlin-appkit's settings page (Appearance - remembered -, Data,
     // Shortcuts, About) takes the window while it is open.
     let content = if kit::settings_open(&a.kit) {
         column("flex-grow: 1; min-height: 0px;").with_child(kit::settings_page(&a.kit, Vec::new()))

@@ -145,7 +145,7 @@ pub struct SimMac {
 
 /// The files and folders of the workspace the simulator browses (a folder's name ends with `/`).
 const FIXTURE: &[(&str, &[&str])] = &[
-    ("", &["core/", "css/", "dll/", "doc/", "examples/", "layout/", "scripts/", "tests/", "Cargo.toml", "README.md", "api.json", "LICENSE", "rust-toolchain.toml"]),
+    ("", &["apps/", "core/", "css/", "dll/", "doc/", "layout/", "libs/", "scripts/", "tests/", "Cargo.toml", "README.md", "api.json", "LICENSE", "rust-toolchain.toml"]),
     ("core", &["src/", "tests/", "Cargo.toml"]),
     ("core/src", &["callbacks.rs", "dom.rs", "events.rs", "gl.rs", "id.rs", "lib.rs", "resources.rs", "styled_dom.rs", "window.rs", "xml.rs"]),
     ("core/tests", &["events.rs", "hit_test.rs"]),
@@ -158,9 +158,10 @@ const FIXTURE: &[(&str, &[&str])] = &[
     ("dll/src/desktop/extra", &["iroh/", "pdf/", "mod.rs"]),
     ("dll/src/desktop/shell2", &["android/", "ios/", "linux/", "macos/", "windows/", "run.rs"]),
     ("doc", &["guide/", "src/", "Cargo.toml"]),
-    ("examples", &["azul-companion/", "azul-maps/", "azul-meet/", "azul-paint/", "azul-review/", "azul-review-link/"]),
-    ("examples/azul-review", &["resources/", "src/", "Cargo.toml", "FLOW.md", "RECORDER.md"]),
-    ("examples/azul-review/src", &["column.rs", "ink.rs", "layout.rs", "lib.rs", "model.rs", "pens.rs", "ui.rs"]),
+    ("apps", &["companion/", "maps/", "meet/", "paint/", "review/"]),
+    ("libs", &["review-link/"]),
+    ("apps/review", &["resources/", "src/", "Cargo.toml", "FLOW.md", "RECORDER.md"]),
+    ("apps/review/src", &["column.rs", "ink.rs", "layout.rs", "lib.rs", "model.rs", "pens.rs", "ui.rs"]),
     ("layout", &["src/", "tests/", "Cargo.toml"]),
     ("layout/src", &["managers/", "solver3/", "text3/", "widgets/", "callbacks.rs", "cpurender.rs", "window.rs"]),
     ("layout/src/managers", &["focus.rs", "gesture.rs", "scroll.rs"]),

@@ -106,7 +106,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(demo_gate.package_name(CORE), "azul-core")
         self.assertEqual(demo_gate.package_name("registry+https://github.com/rust-lang/crates.io-index#azul-css@0.0.21"), "azul-css")
         # cargo drops the name when the directory is named after the package
-        self.assertEqual(demo_gate.package_name("path+file:///w/examples/azul-writer#0.1.0"), "azul-writer")
+        self.assertEqual(demo_gate.package_name("path+file:///w/apps/sample#0.1.0"), "sample")
 
     def test_the_facade_alone_passes(self):
         log = self.write(cargo_json((FACADE, ["link-dynamic", "cabi_external", "rust_api"], "lib", None), (APP, [], "bin", "/t/AzWidgets")))
@@ -592,7 +592,7 @@ class DesktopE2eTest(unittest.TestCase):
             def fake_cargo(cmd, env, tag):
                 envs.append(dict(env))
                 jpath, epath = job.logs / f"{tag}.json", job.logs / f"{tag}.stderr.txt"
-                jpath.write_text(cargo_json((APP, [], "bin", str(exe))))
+                jpath.write_text(cargo_json((APP.replace("#AzWidgets@", "#azlin-widgets@"), [], "bin", str(exe))))
                 epath.write_text("")
                 return 0, jpath, epath
 
@@ -1302,14 +1302,14 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("name: demoapps-ios-sim", jobs["smoke_ios"])
 
     def test_the_transport_test_step_of_the_companion_names_a_feature_the_crate_has(self):
-        # `cargo test -p azul-review-link --features <f>` fails with "the package does not have that feature" when it has none: the
+        # `cargo test -p azlin-review-link --features <f>` fails with "the package does not have that feature" when it has none: the
         # step may only land together with (or after) the feature, which the companion agent's commit adds
         rust = (demo_apps.ROOT / ".github" / "workflows" / "rust.yml").read_text(encoding="utf-8")
-        steps = re.findall(r"cargo test -p azul-review-link --lib --features (\S+)", rust)
+        steps = re.findall(r"cargo test -p azlin-review-link --lib --features (\S+)", rust)
         self.assertEqual(len(steps), 1, "the dll_tests job runs the transport tests of the companion once")
-        crate = tomllib_loads((demo_apps.ROOT / "examples" / "azul-review-link" / "Cargo.toml").read_text(encoding="utf-8"))
+        crate = tomllib_loads((demo_apps.ROOT / "libs" / "review-link" / "Cargo.toml").read_text(encoding="utf-8"))
         self.assertIn(steps[0], crate["features"])
-        step = rust[rust.index("Run azul-review-link transport tests"):]
+        step = rust[rust.index("Run azlin-review-link transport tests"):]
         step = step[:step.index("\n      - name:")]
         self.assertIn("AZ_REQUIRE_IROH_ENGINE: \"1\"", step)               # a libazul without the engine fails the tests, it does not skip them
         self.assertIn("AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi", step)   # the libazul the job builds for the other link-dynamic tests
@@ -1541,18 +1541,18 @@ class IrohLibraryTest(unittest.TestCase):
             self.assertEqual(self.app(name)["e2e_lib"], "mobile-e2e", name)
 
     def test_the_sources_of_azmeet_use_the_iroh_api_and_those_of_the_lean_apps_do_not(self):
-        self.assertIn("examples/azul-meet/src/", demo_apps.iroh_use(self.app("AzMeet")))
+        self.assertIn("apps/meet/src/", demo_apps.iroh_use(self.app("AzMeet")))
         for name in ("AzWidgets", "AzMaps", "AzPaint", "AzWriter"):
             self.assertIsNone(demo_apps.iroh_use(self.app(name)), name)
         # AzCompanion reaches iroh through the link crate, not in its own sources: it says so
-        self.assertIsNone(demo_apps.iroh_use_in("examples/azul-companion"))
+        self.assertIsNone(demo_apps.iroh_use_in("apps/companion"))
         self.assertEqual(demo_apps.iroh_use(self.app("AzCompanion")), "scripts/demo_apps.toml (iroh = true)")
 
     def test_an_app_that_uses_iroh_and_links_the_lean_library_fails_the_check_and_names_the_file(self):
         self.app("AzMeet")["mobile_lib"] = "mobile"
         errors = self.errors("AzMeet", "iroh", "mobile_lib")
         self.assertEqual(len(errors), 1, errors)
-        self.assertIn("examples/azul-meet/src/", errors[0])
+        self.assertIn("apps/meet/src/", errors[0])
         self.assertIn("bind_failure", errors[0])
         self.assertIn("mobile-iroh", errors[0])
 
@@ -1659,7 +1659,7 @@ class WorkspacePhoneBuildTest(unittest.TestCase):
 
     def test_the_android_entry_is_there_and_an_app_without_it_fails_the_check(self):
         self.assertEqual(demo_apps.android_entry_missing(self.app), "")
-        broken = dict(self.app, dir="examples/azul-monitor")           # a desktop app: no ctor function and no dependency
+        broken = dict(self.app, dir="apps/monitor")           # a desktop app: no ctor function and no dependency
         why = demo_apps.android_entry_missing(broken)
         self.assertIn("#[ctor::ctor]", why)
         self.assertIn("`ctor` dependency", why)

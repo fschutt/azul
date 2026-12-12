@@ -141,7 +141,7 @@ pub(crate) extern "C" fn on_name_blur(
     Update::DoNothing
 }
 
-/// The gear (and Mod+, through the kit's keys): azul-appkit's settings page.
+/// The gear (and Mod+, through the kit's keys): azlin-appkit's settings page.
 pub(crate) extern "C" fn on_settings_open(mut data: RefAny, _info: CallbackInfo) -> Update {
     let Some(kit_ref) = data.downcast_ref::<MeetState>().map(|s| s.kit.clone()) else {
         return Update::DoNothing;

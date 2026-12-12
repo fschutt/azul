@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AzMail end to end: add an account, receive, read, reply in a second window, send, find it in Sent.
 
-1. starts the IMAP test server (examples/azul-mail/scripts/imap_server.py) over a copy of the
+1. starts the IMAP test server (apps/mail/scripts/imap_server.py) over a copy of the
    sample mail, and SEND's SMTP sink (scripts/azmail_smtp_sink.py) on a free port;
 2. starts AzMail headless (AZ_BACKEND=headless, the debug server on --debug-port) with an empty
    AZMAIL_DATA and the server's password in AZMAIL_TEST_PASSWORD (a headless run never touches
@@ -54,7 +54,7 @@ switch hides the main window's To-Do bar at once, and Escape (Cancel) brings it 
 settings.json too, the remembered From line kept.
 
 The azlin phase (`--phase azlin`, or `--azlin`; AZMAIL15) is an Azlin account: the mailbox is
-files in the user's Azlin drive (examples/azul-mail/AZLIN_MAIL.md). With `--azlin-stack mock` (the
+files in the user's Azlin drive (apps/mail/AZLIN_MAIL.md). With `--azlin-stack mock` (the
 default) scripts/azlin_mock_stack.py stands in for the token server and the S3 balancer on free
 ports; with `--azlin-stack local` the running stack is used (`azctl dev up --processes` in
 azul-apps iso/: --azlin-token-url, else $AZLIN_TOKEN_URL, else the shared Azlin config's
@@ -120,7 +120,7 @@ import azmail_seed_azlin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..'))
-MAIL_SCRIPTS = os.path.join(REPO, 'examples', 'azul-mail', 'scripts')
+MAIL_SCRIPTS = os.path.join(REPO, 'apps', 'mail', 'scripts')
 
 USER = 'ada@example.org'
 NAME = 'Ada Lovelace'
@@ -163,11 +163,11 @@ def find_azcloud(explicit):
     exe = 'azcloud.exe' if os.name == 'nt' else 'azcloud'
     for c in (explicit, os.environ.get('AZCLOUD_BIN'),
               os.path.join(REPO, 'target', 'release', exe),
-              os.path.join(REPO, 'examples', 'azcloud-api', 'target', 'release', exe)):
+              os.path.join(REPO, 'apps', 'cloud-api', 'target', 'release', exe)):
         if c and os.path.isfile(c):
             return os.path.abspath(c)
     raise SystemExit('no azcloud binary: cargo build --release --features test-hooks in '
-                     'examples/azcloud-api (a shipped azcloud ignores AZLIN_TOKEN_URL) '
+                     'apps/cloud-api (a shipped azcloud ignores AZLIN_TOKEN_URL) '
                      '(or --azcloud PATH, or --azlin-plaintext)')
 
 

@@ -12,7 +12,7 @@
 //! Every secret key is a seed (Ed25519 32 bytes, ML-DSA 32, SLH-DSA-SHAKE-256s 96). Signing is
 //! hedged: ML-DSA and SLH-DSA take 32 fresh random bytes from the [`Rng`].
 //!
-//! The preimage is byte for byte the one `azul-forge` wrote first (`AZXSIG`, format 1).
+//! The preimage is byte for byte the one `azlin-forge` wrote first (`AZXSIG`, format 1).
 
 use ed25519_dalek::Signer as _;
 use zeroize::Zeroizing;

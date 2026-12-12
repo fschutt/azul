@@ -29,7 +29,7 @@ The Cloudflare API on the virtual network or on a port of `127.0.0.1`. The modul
 
 ## Tests that use it
 
-- `cloudflare_sim_tests.rs`: the simulator through the app's own client (`Cloudflare` in `azul-workspace-core`).
+- `cloudflare_sim_tests.rs`: the simulator through the app's own client (`Cloudflare` in `azlin-workspace-core`).
 - `stack_tests.rs`: the same client over real sockets, next to the Domain Connect side of the same host.
 
 ## What it does not prove

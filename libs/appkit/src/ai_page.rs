@@ -1,4 +1,4 @@
-//! The "On-device AI" page: the models of `azul-localai` as rows (name, what it does, size, state, buttons), a download that runs on a
+//! The "On-device AI" page: the models of `azlin-localai` as rows (name, what it does, size, state, buttons), a download that runs on a
 //! thread, and the two settings. One page, the same words in every app. An app that uses on-device AI adds one category to its settings
 //! and puts [`content`] in it:
 //!

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # azerp_pictures.sh: the scenario files of AzERP in one job, with their pictures: the desktop QA build (the shipped library plus the
-# debug server and the e2e executor, scripts/ci/desktop_e2e_build.sh), then every file of examples/azul-erp/e2e (desktop and phone
+# debug server and the e2e executor, scripts/ci/desktop_e2e_build.sh), then every file of apps/erp/e2e (desktop and phone
 # presets, fake data only) in that build, and the verdicts. take_screenshot is a CPU render of the window at rest, numbered in capture
 # order from 1, one folder for each scenario file.
 #
@@ -35,7 +35,7 @@ step build bash scripts/ci/desktop_e2e_build.sh linux AzERP
 export AZERP_TODAY=2026-10-03
 matrix="python3 scripts/ci/e2e_matrix.py desktop --repo . --bin AzERP=demo-out/apps/AzERP-e2e-linux"
 mkdir -p demo-out/azerp-shots demo-out/e2e-azerp
-for file in examples/azul-erp/e2e/*.json; do
+for file in apps/erp/e2e/*.json; do
   stem="$(basename "$file" .json)"
   if [ -n "${AZERP_FILES:-}" ]; then
     case " $AZERP_FILES " in
