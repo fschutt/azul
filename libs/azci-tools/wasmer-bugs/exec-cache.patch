@@ -1,45 +1,71 @@
+Every spawn of a host executable read the whole file and hashed it, and only then asked the module cache with
+that hash. For a module of 116 MB that is about 160 ms, at every spawn of the same file. The hash is now remembered
+together with the identity of the file: device, inode, length, time of the last modification and time of the last
+change of the inode. A later spawn that finds the same identity asks the module cache with the remembered hash and
+does not read the file. A file that changed less than two seconds ago is not remembered.
+Branch perf/wasix-exec-cache of https://github.com/fschutt/wasmer.git at c3f3f8b507, without its tests.
+Applies to wasmer v7.6.0 (5684dea91d).
+
 diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
-index 0b99c49..2fc524f 100644
+index 8d2b7fd..f1ef58a 100644
 --- a/lib/virtual-fs/src/host_fs.rs
 +++ b/lib/virtual-fs/src/host_fs.rs
-@@ -444,6 +444,26 @@ impl VirtualFile for File {
+@@ -435,6 +435,21 @@ impl VirtualFile for File {
          self.metadata().len()
      }
  
-+    fn host_identity(&self) -> Option<[u64; 5]> {
-+        #[cfg(unix)]
-+        {
-+            use std::os::unix::fs::MetadataExt;
-+            let m = self.inner_std.metadata().ok()?;
-+            let ns = |secs: i64, nanos: i64| (secs as u64).wrapping_mul(1_000_000_000).wrapping_add(nanos as u64);
-+            Some([
-+                m.dev(),
-+                m.ino(),
-+                m.len(),
-+                ns(m.mtime(), m.mtime_nsec()),
-+                ns(m.ctime(), m.ctime_nsec()),
-+            ])
-+        }
-+        #[cfg(not(unix))]
-+        {
-+            None
-+        }
++    #[cfg(unix)]
++    fn host_identity(&self) -> Option<crate::HostFileIdentity> {
++        use std::os::unix::fs::MetadataExt;
++
++        let meta = self.inner_std.metadata().ok()?;
++        let nanos = |secs: i64, nsec: i64| i128::from(secs) * 1_000_000_000 + i128::from(nsec);
++        Some(crate::HostFileIdentity {
++            device: meta.dev(),
++            inode: meta.ino(),
++            len: meta.len(),
++            modified_ns: nanos(meta.mtime(), meta.mtime_nsec()),
++            changed_ns: nanos(meta.ctime(), meta.ctime_nsec()),
++        })
 +    }
 +
      fn set_len(&mut self, new_size: u64) -> crate::Result<()> {
          fs::File::set_len(&self.inner_std, new_size).map_err(Into::into)
      }
 diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
-index 4207c9c..2175758 100644
+index 5336a0c..0934a43 100644
 --- a/lib/virtual-fs/src/lib.rs
 +++ b/lib/virtual-fs/src/lib.rs
-@@ -367,6 +367,12 @@ pub trait VirtualFile:
+@@ -341,6 +341,22 @@ impl<'a> OpenOptions<'a> {
+     }
+ }
+ 
++/// What names the contents of a file on the host at one moment.
++///
++/// Two equal identities mean the same bytes, unless the file was written twice within one tick of
++/// the clock of the file system. The change time cannot be set by a program, so a file that is
++/// written in place has another identity even when its modification time is put back.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct HostFileIdentity {
++    pub device: u64,
++    pub inode: u64,
++    pub len: u64,
++    /// Time of the last modification, in nanoseconds since the Unix epoch.
++    pub modified_ns: i128,
++    /// Time of the last change of the inode, in nanoseconds since the Unix epoch.
++    pub changed_ns: i128,
++}
++
+ /// This trait relies on your file closing when it goes out of scope via `Drop`
+ pub trait VirtualFile:
+     fmt::Debug + AsyncRead + AsyncWrite + AsyncSeek + Unpin + Upcastable + Send
+@@ -363,6 +379,12 @@ pub trait VirtualFile:
      /// the size of the file in bytes
      fn size(&self) -> u64;
  
-+    /// What names the file on the host, if it is a host file: device, inode, size, time of the last modification and time of
-+    /// the last change of the inode, both in nanoseconds. A file that is not a host file answers `None`.
-+    fn host_identity(&self) -> Option<[u64; 5]> {
++    /// The identity of the file on the host, or `None` for a file that is not a host file.
++    /// Only the host file system on Unix answers.
++    fn host_identity(&self) -> Option<HostFileIdentity> {
 +        None
 +    }
 +
@@ -47,53 +73,48 @@ index 4207c9c..2175758 100644
      /// the extra bytes will be allocated and zeroed
      fn set_len(&mut self, new_size: u64) -> Result<()>;
 diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
-index 05adb29..58e00e3 100644
+index 05adb29..c312446 100644
 --- a/lib/wasix/src/bin_factory/mod.rs
 +++ b/lib/wasix/src/bin_factory/mod.rs
-@@ -31,7 +31,7 @@ use crate::{
-         command::{Commands, VirtualCommand},
-         task::TaskJoinHandle,
-     },
--    runtime::module_cache::HashedModuleData,
-+    runtime::module_cache::{HashedModuleData, ModuleCache},
- };
+@@ -10,9 +10,10 @@ use std::{
  
- #[derive(Debug, Clone)]
-@@ -39,6 +39,16 @@ pub struct BinFactory {
+ use anyhow::Context;
+ use shared_buffer::OwnedBuffer;
+-use virtual_fs::{AsyncReadExt, FileSystem};
+-use wasmer::FunctionEnvMut;
++use virtual_fs::{AsyncReadExt, FileSystem, HostFileIdentity};
++use wasmer::{FunctionEnvMut, Module};
+ use wasmer_package::utils::from_bytes;
++use wasmer_types::ModuleHash;
+ 
+ mod binary_package;
+ mod exec;
+@@ -39,6 +40,7 @@ pub struct BinFactory {
      pub(crate) commands: Commands,
      runtime: Arc<dyn Runtime + Send + Sync + 'static>,
      pub(crate) local: Arc<RwLock<HashMap<String, Option<CommandBinaryPackage>>>>,
-+    /// What a spawn remembers about an executable, by its path: the identity of the file at that spawn (device, inode, size, time of the
-+    /// last modification and time of the last change, the times in nanoseconds) and the hash of its bytes.
-+    /// A hit means that the path and the identity are the same as at the last spawn, so the file holds the same bytes: the module cache is
-+    /// asked with the remembered hash and the file is neither read nor hashed again. A miss does what was done before: read, hash, load.
-+    /// Why a hit is safe when a program overwrites an executable (a build that replaces a tool): the identity is taken before the bytes are
-+    /// read, so a change in between leaves an old identity with new bytes, which the next spawn does not match. A file that is replaced by a
-+    /// rename or by a new file has another inode. A file that is written in place gets a new change time, which a program cannot set, so
-+    /// putting the old modification time back does not hide it. A file changed less than two seconds ago is not remembered at all: the clock
-+    /// of a file system ticks in steps, and a second change within the same step would leave the same times.
-+    exec_hashes: Arc<RwLock<HashMap<String, ([u64; 5], wasmer_types::ModuleHash)>>>,
++    known_executables: Arc<RwLock<KnownExecutables>>,
  }
  
  impl BinFactory {
-@@ -47,6 +57,7 @@ impl BinFactory {
+@@ -47,6 +49,7 @@ impl BinFactory {
              commands: Commands::new_with_builtins(runtime.clone()),
              runtime,
              local: Arc::new(RwLock::new(HashMap::new())),
-+            exec_hashes: Arc::new(RwLock::new(HashMap::new())),
++            known_executables: Arc::new(RwLock::new(KnownExecutables::default())),
          }
      }
  
-@@ -102,7 +113,7 @@ impl BinFactory {
+@@ -102,7 +105,7 @@ impl BinFactory {
          self.get_executable(name, fs)
              .await
              .and_then(|executable| match executable {
 -                Executable::Wasm(_) | Executable::Script(_) => None,
-+                Executable::Wasm(_) | Executable::KnownWasm(_) | Executable::Script(_) => None,
++                Executable::Wasm(_) | Executable::Module(_) | Executable::Script(_) => None,
                  Executable::BinaryPackage(pkg) => Some(pkg),
              })
      }
-@@ -141,7 +152,7 @@ impl BinFactory {
+@@ -141,7 +144,7 @@ impl BinFactory {
              // is a filesystem lookup: see this method's docs for why a builtin
              // interpreter is out of reach.
              for _ in 0..MAX_SHEBANG_DEPTH {
@@ -102,55 +123,48 @@ index 05adb29..58e00e3 100644
                      .get_executable_for_spawn(name.as_str(), &env)
                      .await?
                      .ok_or_else(|| SpawnError::BinaryNotFound {
-@@ -152,9 +163,38 @@ impl BinFactory {
+@@ -152,9 +155,20 @@ impl BinFactory {
                  match executable {
                      Executable::Wasm(bytes) => {
                          let data = HashedModuleData::new(bytes.clone());
 +                        if let Some(identity) = identity {
-+                            // A file that was changed only a moment ago can be changed again within the same tick of the
-+                            // clock of the file system, with the same times. Such a file is not remembered; the spawns that
-+                            // come later than that find it unchanged or read it again.
-+                            let now = std::time::SystemTime::now()
-+                                .duration_since(std::time::UNIX_EPOCH)
-+                                .map_or(0, |d| d.as_nanos() as u64);
-+                            if now.saturating_sub(identity[3].max(identity[4])) > 2_000_000_000 {
-+                                self.exec_hashes
-+                                    .write()
-+                                    .unwrap()
-+                                    .insert(name.clone(), (identity, *data.hash()));
-+                            }
++                            self.known_executables.write().unwrap().remember(
++                                identity,
++                                *data.hash(),
++                                unix_now_ns(),
++                            );
 +                        }
                          commit_script_args(&env, rewritten_args);
                          return spawn_exec_wasm(data, name.as_str(), env, &self.runtime).await;
                      }
-+                    Executable::KnownWasm(hash) => {
-+                        // The file is the one that was hashed before: the module cache is asked with that hash. If it
-+                        // does not hold the module, forget the file and take the way of a file not seen before.
-+                        let engine = self.runtime.engine();
-+                        match self.runtime.module_cache().load(hash, &engine).await {
-+                            Ok(module) => {
-+                                commit_script_args(&env, rewritten_args);
-+                                return spawn_exec_module(module, env, &self.runtime);
-+                            }
-+                            Err(_) => {
-+                                self.exec_hashes.write().unwrap().remove(name.as_str());
-+                                continue;
-+                            }
-+                        }
++                    Executable::Module(module) => {
++                        commit_script_args(&env, rewritten_args);
++                        return spawn_exec_module(module, env, &self.runtime);
 +                    }
                      Executable::BinaryPackage(pkg) => {
                          {
                              // Resolve the command first: a package without this
-@@ -259,7 +299,7 @@ impl BinFactory {
+@@ -232,8 +246,8 @@ impl BinFactory {
+         if name.starts_with('/')
+             && let Some(fs) = fs
+         {
+-            match load_executable_from_filesystem(fs, name.as_ref(), self.runtime()).await {
+-                Ok(executable) => {
++            match load_executable_from_filesystem(fs, name.as_ref(), self.runtime(), None).await {
++                Ok((executable, _)) => {
+                     if let Executable::BinaryPackage(pkg) = &executable {
+                         cache.insert(name, Some(pkg.clone()));
+                     }
+@@ -259,7 +273,7 @@ impl BinFactory {
          &self,
          name: &str,
          env: &WasiEnv,
 -    ) -> Result<Option<(String, Executable)>, SpawnError> {
-+    ) -> Result<Option<(String, Executable, Option<[u64; 5]>)>, SpawnError> {
++    ) -> Result<Option<(String, Executable, Option<HostFileIdentity>)>, SpawnError> {
          if name.contains('/') {
              let name = if name.starts_with('/') {
                  name.to_string()
-@@ -267,7 +307,7 @@ impl BinFactory {
+@@ -267,7 +281,7 @@ impl BinFactory {
                  env.state.fs.relative_path_to_absolute(name.to_string())
              };
              let executable = self.get_executable_from_wasi_fs(&name, env).await?;
@@ -159,40 +173,38 @@ index 05adb29..58e00e3 100644
          }
  
          for directory in executable_search_path(env) {
-@@ -281,8 +321,8 @@ impl BinFactory {
+@@ -281,8 +295,10 @@ impl BinFactory {
              } else {
                  env.state.fs.relative_path_to_absolute(path)
              };
 -            if let Some(executable) = self.get_executable_from_wasi_fs(&path, env).await? {
 -                return Ok(Some((path, executable)));
-+            if let Some((executable, identity)) = self.get_executable_from_wasi_fs(&path, env).await? {
++            if let Some((executable, identity)) =
++                self.get_executable_from_wasi_fs(&path, env).await?
++            {
 +                return Ok(Some((path, executable, identity)));
              }
          }
  
-@@ -293,9 +333,19 @@ impl BinFactory {
+@@ -293,20 +309,21 @@ impl BinFactory {
          &self,
          path: &str,
          env: &WasiEnv,
 -    ) -> Result<Option<Executable>, SpawnError> {
-+    ) -> Result<Option<(Executable, Option<[u64; 5]>)>, SpawnError> {
++    ) -> Result<Option<(Executable, Option<HostFileIdentity>)>, SpawnError> {
          if let Some(binary) = self.local.read().unwrap().get(path).cloned().flatten() {
 -            return Ok(Some(Executable::BinaryPackage(binary)));
 +            return Ok(Some((Executable::BinaryPackage(binary), None)));
-+        }
-+        // The identity of the file is taken before its bytes are read, never after.
-+        let identity = executable_identity(env, path);
-+        if let Some(identity) = identity {
-+            let known = self.exec_hashes.read().unwrap().get(path).copied();
-+            if let Some((remembered, hash)) = known {
-+                if remembered == identity {
-+                    return Ok(Some((Executable::KnownWasm(hash), Some(identity))));
-+                }
-+            }
          }
  
-         match load_executable_from_wasi_fs(env, Path::new(path), self.runtime()).await {
-@@ -306,7 +356,7 @@ impl BinFactory {
+-        match load_executable_from_wasi_fs(env, Path::new(path), self.runtime()).await {
+-            Ok(executable) => {
++        let known = Some(&*self.known_executables);
++        match load_executable_from_wasi_fs(env, Path::new(path), self.runtime(), known).await {
++            Ok((executable, identity)) => {
+                 if let Executable::BinaryPackage(package) = &executable {
+                     self.local
+                         .write()
                          .unwrap()
                          .insert(path.to_string(), Some(package.clone()));
                  }
@@ -201,45 +213,157 @@ index 05adb29..58e00e3 100644
              }
              // A script whose shebang cannot be used is not a missing file, and
              // continuing the PATH walk would report the wrong error.
-@@ -343,6 +393,8 @@ fn executable_search_path(env: &WasiEnv) -> Vec<String> {
+@@ -343,6 +360,8 @@ fn executable_search_path(env: &WasiEnv) -> Vec<String> {
  
  pub enum Executable {
      Wasm(OwnedBuffer),
-+    /// A file whose bytes were hashed at an earlier spawn and have not changed since: only the hash.
-+    KnownWasm(wasmer_types::ModuleHash),
++    /// The module of a host file that was spawned before and has not changed since. The file was not read.
++    Module(Module),
      BinaryPackage(CommandBinaryPackage),
      Script(Shebang),
  }
-@@ -462,6 +514,32 @@ async fn load_executable_from_filesystem(
-     }
+@@ -440,11 +459,16 @@ fn script_command(
+     (script.interpreter, args)
  }
  
-+/// What names the file behind `path` on the host: device, inode, size, modification time and change time (see `VirtualFile::host_identity`).
-+/// The file is opened the way `load_executable_from_wasi_fs` finds it. `None` when it is not a host file or cannot be opened.
-+fn executable_identity(env: &WasiEnv, path: &str) -> Option<[u64; 5]> {
-+    let backing = match env
-+        .state
-+        .fs
-+        .get_inode_at_path(&env.state.inodes, VIRTUAL_ROOT_FD, path, true)
-+    {
-+        Ok(inode) => {
-+            let kind = inode.read();
-+            match &*kind {
-+                Kind::File { path, .. } => path.clone(),
-+                _ => return None,
-+            }
-+        }
-+        Err(_) => std::path::PathBuf::from(path),
-+    };
-+    let file = env
-+        .fs_root()
-+        .new_open_options()
-+        .read(true)
-+        .open(&backing)
-+        .ok()?;
-+    file.host_identity()
-+}
++/// Also returns the identity of the host file that was read, if it is one.
++///
++/// If `known` holds this file under the same identity, the file is not read and the module comes
++/// from the module cache.
+ async fn load_executable_from_filesystem(
+     fs: &dyn FileSystem,
+     path: &Path,
+     rt: &(dyn Runtime + Send + Sync),
+-) -> Result<Executable, anyhow::Error> {
++    known: Option<&RwLock<KnownExecutables>>,
++) -> Result<(Executable, Option<HostFileIdentity>), anyhow::Error> {
+     let mut f = fs
+         .new_open_options()
+         .read(true)
+@@ -454,19 +478,30 @@ async fn load_executable_from_filesystem(
+     // Fast path if the file is fully available in memory. This prevents a
+     // redundant copy and keeps executable classification in one place.
+     if let Some(buf) = f.as_owned_buffer() {
+-        load_executable_from_buffer(buf, rt).await
+-    } else {
+-        let mut data = Vec::with_capacity(f.size() as usize);
+-        f.read_to_end(&mut data).await.context("Read failed")?;
+-        load_executable_from_buffer(OwnedBuffer::from_bytes(data), rt).await
++        return Ok((load_executable_from_buffer(buf, rt).await?, None));
++    }
 +
++    // Taken from the file that is read below and before it is read, so a change in between leaves
++    // an identity that no later spawn matches.
++    let identity = f.host_identity();
++    if let (Some(identity), Some(known)) = (&identity, known)
++        && let Some(module) = known_module(known, identity, rt).await
++    {
++        return Ok((Executable::Module(module), Some(*identity)));
+     }
++
++    let mut data = Vec::with_capacity(f.size() as usize);
++    f.read_to_end(&mut data).await.context("Read failed")?;
++    let executable = load_executable_from_buffer(OwnedBuffer::from_bytes(data), rt).await?;
++    Ok((executable, identity))
+ }
+ 
  async fn load_executable_from_wasi_fs(
      env: &WasiEnv,
      path: &Path,
+     rt: &(dyn Runtime + Send + Sync),
+-) -> Result<Executable, anyhow::Error> {
++    known: Option<&RwLock<KnownExecutables>>,
++) -> Result<(Executable, Option<HostFileIdentity>), anyhow::Error> {
+     // Resolving through the inode tree follows symlinks and reaches a file that
+     // only exists in memory, but it sees only what a preopen covers. Without a
+     // matching one the virtual root has nothing to offer, so fall back to
+@@ -485,7 +520,7 @@ async fn load_executable_from_wasi_fs(
+                 path = path.to_string_lossy().as_ref(),
+                 "Unable to resolve executable through the preopens",
+             );
+-            return load_executable_from_filesystem(env.fs_root(), path, rt).await;
++            return load_executable_from_filesystem(env.fs_root(), path, rt, known).await;
+         }
+     };
+ 
+@@ -503,9 +538,9 @@ async fn load_executable_from_wasi_fs(
+     };
+ 
+     if let Some(buffer) = buffer {
+-        load_executable_from_buffer(buffer, rt).await
++        Ok((load_executable_from_buffer(buffer, rt).await?, None))
+     } else {
+-        load_executable_from_filesystem(&env.state.fs.root_fs, &backing_path, rt).await
++        load_executable_from_filesystem(&env.state.fs.root_fs, &backing_path, rt, known).await
+     }
+ }
+ 
+@@ -530,6 +565,68 @@ async fn load_executable_from_buffer(
+     }
+ }
+ 
++/// The hash of the bytes of each host executable at its last spawn, with the identity of the file
++/// they were read from.
++///
++/// A file that is spawned again with the same identity holds the same bytes. Its module is then
++/// asked of the module cache by the remembered hash, and the file is neither read nor hashed again.
++#[derive(Debug, Default)]
++struct KnownExecutables {
++    by_file: HashMap<(u64, u64), (HostFileIdentity, ModuleHash)>,
++}
++
++impl KnownExecutables {
++    /// A file that changed less than this long ago is not remembered. The clock of a file system
++    /// ticks in steps, and a second change within the same step would leave the identity as it was.
++    const SETTLE_NS: i128 = 2_000_000_000;
++
++    /// Bounds the memory of an embedder that runs for a long time.
++    const MAX_FILES: usize = 1024;
++
++    fn lookup(&self, identity: &HostFileIdentity) -> Option<ModuleHash> {
++        let (known, hash) = self.by_file.get(&(identity.device, identity.inode))?;
++        (known == identity).then_some(*hash)
++    }
++
++    fn remember(&mut self, identity: HostFileIdentity, hash: ModuleHash, now_ns: i128) {
++        if now_ns - identity.modified_ns.max(identity.changed_ns) <= Self::SETTLE_NS {
++            return;
++        }
++        let key = (identity.device, identity.inode);
++        if self.by_file.len() >= Self::MAX_FILES && !self.by_file.contains_key(&key) {
++            self.by_file.clear();
++        }
++        self.by_file.insert(key, (identity, hash));
++    }
++
++    fn forget(&mut self, identity: &HostFileIdentity) {
++        self.by_file.remove(&(identity.device, identity.inode));
++    }
++}
++
++/// The module of a file that was spawned before and has not changed since, if the module cache
++/// still holds it.
++async fn known_module(
++    known: &RwLock<KnownExecutables>,
++    identity: &HostFileIdentity,
++    rt: &(dyn Runtime + Send + Sync),
++) -> Option<Module> {
++    let hash = known.read().unwrap().lookup(identity)?;
++    match rt.module_cache().load(hash, &rt.engine()).await {
++        Ok(module) => Some(module),
++        Err(_) => {
++            known.write().unwrap().forget(identity);
++            None
++        }
++    }
++}
++
++fn unix_now_ns() -> i128 {
++    std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |elapsed| elapsed.as_nanos() as i128)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use std::{path::Path, sync::Arc};
