@@ -16,7 +16,7 @@ get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
 sudo apt-get install -y -qq lld >/dev/null
 cargo install cargo-wasix --version 0.1.34 --locked >/dev/null 2>&1
 cargo wasix download-toolchain "v2026-09-18.1+rust-1.97" >/dev/null 2>&1
-get "$T/wasixcc.tar.gz" https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz
+get "$T/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $T/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$T/wasixcc.tar.gz" -C "$T/wasixcc/dl"
 "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin" >/dev/null
@@ -56,7 +56,7 @@ WASM="$(find "$REPO/target/wasm32-wasmer-wasi/release" -maxdepth 4 -name 'azul-d
 ls -l "$WASM"
 
 echo "=== run"
-get "$T/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer"
 unset GITHUB_TOKEN GH_TOKEN

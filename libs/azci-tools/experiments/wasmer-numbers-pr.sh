@@ -23,7 +23,7 @@ echo "=================== the machine"
 echo "$(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}'), $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2}')"
 
 echo "=================== stock Wasmer 7.6.0 and the branch"
-get "$T/stock.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+get "$T/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/stock.tar.gz" -C "$T/stock"
 cp "$T/stock/bin/wasmer" "$T/bin/wasmer-stock"
 git clone -q --depth 1 --branch "$BRANCH" "$FORK" "$T/src" 2>&1 | tail -n 2

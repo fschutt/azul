@@ -17,7 +17,7 @@ store_setup e2e
 NINE="$W"
 echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')"
 [ -n "${WASMER_RUN:-}" ] || { echo "RESULT | e2e | WASMER_RUN is not set: no engine with nine patches"; exit 0; }
-get "$T/dl/stock.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+get "$T/dl/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 mkdir -p "$T/stock" && tar -xzf "$T/dl/stock.tar.gz" -C "$T/stock"
 STOCK="$T/stock/bin/wasmer"
 GH_TOKEN="$KEEP_TOKEN" gh run download "$OLD_RUN" --repo fschutt/azul -n remote-Linux -D "$T/eight" >/dev/null 2>&1

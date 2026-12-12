@@ -56,6 +56,20 @@ for t in tools["tools"]:
         if p.get("sha384") and hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
             fail(f"tools.json {t['name']}: sha384 of {p['file']} differs")
 print(f"tools.json: {n} patch files exist with the sha384 they carry")
+# the downloads of wasmer and wasixcc per machine (pins.sh reads them): every <key>_url has a <key>_sha256 of 64 hex characters, and the three keys
+# of pins.sh are there for both (Wasmer 7.6.0 has no macOS x86_64 build, so there is no darwin_amd64 key: the known gap)
+for section in ("wasmer", "wasixcc"):
+    pins = tools[section]
+    for key in ("linux_amd64", "linux_aarch64", "darwin_arm64"):
+        url, sha = pins.get(key + "_url"), pins.get(key + "_sha256", "")
+        if not url or not url.startswith("https://github.com/"):
+            fail(f"tools.json {section}: {key}_url is missing")
+        elif len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+            fail(f"tools.json {section}: {key}_sha256 is not 64 lower-case hex characters")
+    for k in pins:
+        if k.endswith("_url") and k[:-4] + "_sha256" not in pins:
+            fail(f"tools.json {section}: {k} has no sha256")
+print("tools.json: wasmer and wasixcc have a pin with a sha256 for linux_amd64, linux_aarch64 and darwin_arm64")
 ids = {p["id"] for p in patches["patches"]}
 for p in patches["patches"]:
     for key in ("engine_patch", "repro"):

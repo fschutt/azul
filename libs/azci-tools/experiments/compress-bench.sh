@@ -31,7 +31,7 @@ done < "$T/webc.list"
 if [ -n "${WASMER_RUN:-}" ] && GH_TOKEN="$KEEP_TOKEN" gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/dl/patched" >/dev/null 2>&1; then
   W="$(find "$T/dl/patched" -type f -name 'wasmer-7.6.0-*' | head -n 1)"; chmod +x "$W"; ln -sf "$W" "$O/wasmer-x86_64-patched"
 fi
-[ -x "${W:-}" ] || { get "$T/dl/stock.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz; mkdir -p "$T/dl/stock"; tar -xzf "$T/dl/stock.tar.gz" -C "$T/dl/stock"; W="$T/dl/stock/bin/wasmer"; }
+[ -x "${W:-}" ] || { get "$T/dl/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"; mkdir -p "$T/dl/stock"; tar -xzf "$T/dl/stock.tar.gz" -C "$T/dl/stock"; W="$T/dl/stock/bin/wasmer"; }
 get "$T/dl/arm.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-aarch64.tar.gz && mkdir -p "$T/dl/arm" && tar -xzf "$T/dl/arm.tar.gz" -C "$T/dl/arm" && ln -sf "$T/dl/arm/bin/wasmer" "$O/wasmer-aarch64-release"
 "$W" --version
 echo "=================== the Cranelift artifacts the engine writes (a fresh cache folder; rustc compiles once, about a minute)"

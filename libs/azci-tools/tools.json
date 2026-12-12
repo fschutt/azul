@@ -2,7 +2,11 @@
   "wasmer": {
     "version": "7.6.0",
     "linux_amd64_url": "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz",
-    "linux_amd64_sha256": "82f7efcd2af16a79498d2edde4ea1b6588440c88e7ec82560feea92f6fd5c417"
+    "linux_amd64_sha256": "82f7efcd2af16a79498d2edde4ea1b6588440c88e7ec82560feea92f6fd5c417",
+    "linux_aarch64_url": "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-aarch64.tar.gz",
+    "linux_aarch64_sha256": "e9371a45b30661c78810119b2a130f76762b52562f5a50881d1096e6eb3f0f10",
+    "darwin_arm64_url": "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-darwin-arm64.tar.gz",
+    "darwin_arm64_sha256": "d3f071b3c09cf0ba847d0a734ee8da50fe37d4c97d2cea36a7230cf93cbe227a"
   },
   "wasix_build": {
     "cargo_wasix": "0.1.34",
@@ -10,7 +14,11 @@
   },
   "wasixcc": {
     "linux_amd64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz",
-    "linux_amd64_sha256": "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f"
+    "linux_amd64_sha256": "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f",
+    "linux_aarch64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-aarch64-unknown-linux-gnu.tar.gz",
+    "linux_aarch64_sha256": "b4cf06f3ce00a0b2bdc376de24324bac2c963f4672914bf9a1ba99000a4866a7",
+    "darwin_arm64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-aarch64-apple-darwin.tar.gz",
+    "darwin_arm64_sha256": "23a422875195814aae5ac42036baa6a1c3d7f3a6413c7d59afa47705e62013a8"
   },
   "tools": [
     {

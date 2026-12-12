@@ -14,7 +14,7 @@ get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -
 if [ -n "${WASMER_RUN:-}" ] && gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$S/patched" >/dev/null 2>&1; then
   W="$(find "$S/patched" -type f -name 'wasmer-7.6.0-*' | head -n 1)"; chmod +x "$W"
 else
-  get "$S/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+  get "$S/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
   mkdir -p "$S/wasmer" && tar -xzf "$S/wasmer.tar.gz" -C "$S/wasmer"; W="$S/wasmer/bin/wasmer"
 fi
 unset GH_TOKEN GITHUB_TOKEN

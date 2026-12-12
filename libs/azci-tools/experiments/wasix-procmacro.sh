@@ -17,7 +17,7 @@ mkdir -p "$S"
 wx_setup "$S" || { echo "setup failed"; exit 1; }
 PW="$W"
 mkdir -p "$S/stock-dl"
-wx_get "$S/stock.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+wx_get "$S/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$S/stock.tar.gz" -C "$S/stock-dl"
 SW="$S/stock-dl/bin/wasmer"
 TAG='v2026-09-18.1+rust-1.97'

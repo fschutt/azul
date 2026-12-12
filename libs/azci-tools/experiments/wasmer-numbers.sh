@@ -20,7 +20,7 @@ echo "$(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}'), $(lsc
 echo "sha extensions: $(grep -o -w -E 'sha_ni|avx2|avx512f' /proc/cpuinfo | sort -u | tr '\n' ' ')"
 
 echo "=================== stock Wasmer 7.6.0 and the two builds from the same sources"
-get "$T/stock.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+get "$T/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/stock.tar.gz" -C "$T/stock"
 cp "$T/stock/bin/wasmer" "$T/bin/wasmer-stock"
 git clone -q --depth 1 --branch v7.6.0 https://github.com/wasmerio/wasmer.git "$T/src" 2>&1 | tail -n 2
@@ -122,7 +122,7 @@ PY
 
 echo "=================== readdir-big.c (a directory of n files listed once), seconds"
 export GITHUB_TOKEN="$KEEP_TOKEN"
-get "$T/wasixcc.tar.gz" https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz
+get "$T/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $T/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$T/wasixcc.tar.gz" -C "$T/dl"
 "$(find "$T/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/bin" >/dev/null

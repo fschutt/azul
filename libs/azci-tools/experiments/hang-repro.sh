@@ -8,7 +8,7 @@ REPO="$PWD"
 T="$REPO/azci-out/hang"
 mkdir -p "$T/wasmer" "$T/tmp" "$T/probe/src"
 export GITHUB_TOKEN="${GH_TOKEN:-}"
-curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer" PATH="$T/wasmer/bin:$PATH"
 cargo install cargo-wasix --version 0.1.34 --locked >/dev/null 2>&1
