@@ -335,3 +335,13 @@ fn a_data_set_that_does_not_fit_fails_with_the_name_of_the_file() {
         other => panic!("an undeclared parameter was expected to fail, got {:?}", other.map(|r| r.tables().count())),
     }
 }
+
+#[test]
+fn the_columns_that_lock_a_row_are_known() {
+    let reg = registry();
+    let locked = reg.locked_columns();
+    assert_eq!(locked.len(), 1);
+    assert_eq!(locked[0].table, "journal_entries");
+    assert_eq!(locked[0].column, "status");
+    assert_eq!(locked[0].locked, ["POSTED", "REVERSED"]);
+}

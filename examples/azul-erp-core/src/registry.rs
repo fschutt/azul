@@ -297,12 +297,26 @@ pub struct DdlObject {
     pub sql: String,
 }
 
+/// A column that locks a row: `data/immutable.json` makes a row of `table` unchangeable once its
+/// `column` holds one of the `locked` values. The loader of a scene holds the column back while it
+/// writes the rows that depend on the row (design section 8.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockedColumn {
+    /// The table.
+    pub table: String,
+    /// The column that locks the row (`status`).
+    pub column: String,
+    /// The values that lock it (`POSTED`, `REVERSED`).
+    pub locked: Vec<String>,
+}
+
 /// The tables and the statements.
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     tables: BTreeMap<String, TableDef>,
     statements: BTreeMap<String, Statement>,
     triggers: Vec<DdlObject>,
+    locked: Vec<LockedColumn>,
     create_order: Vec<String>,
     tenant_tables: Vec<String>,
     templates: Vec<String>,
@@ -351,6 +365,7 @@ impl Registry {
             tables: schema.tables,
             statements,
             triggers: schema.triggers,
+            locked: schema.locked,
             create_order,
             tenant_tables: schema.tenant_tables,
             templates: loaded.templates.into_keys().collect(),
@@ -389,7 +404,7 @@ impl Registry {
             all.insert(statement.name.clone(), statement);
         }
         let create_order = schema::create_order(&tables);
-        Registry { tables, statements: all, triggers: Vec::new(), create_order, tenant_tables: Vec::new(), templates: Vec::new() }
+        Registry { tables, statements: all, triggers: Vec::new(), locked: Vec::new(), create_order, tenant_tables: Vec::new(), templates: Vec::new() }
     }
 
     /// The table called `name`.
@@ -446,6 +461,12 @@ impl Registry {
     /// Every statement, by name.
     pub fn statements(&self) -> impl Iterator<Item = &Statement> {
         self.statements.values()
+    }
+
+    /// The columns that lock a row of a table once they hold a locked value.
+    #[must_use]
+    pub fn locked_columns(&self) -> &[LockedColumn] {
+        &self.locked
     }
 
     /// The names of the tables in the order they are created: a table after the tables its foreign
