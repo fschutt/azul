@@ -42,6 +42,15 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024;
 pub const HOST_MAX: usize = 253;
 /// The most proxies this module lists.
 pub const MAX_PROXIES: usize = 256;
+/// The longest name of an object of a drive.
+pub const OBJECT_MAX: usize = 1024;
+
+/// Whether `object` is a plain name of an object of a drive: from 1 to [`OBJECT_MAX`] bytes, names between `/`, no empty
+/// part, no `.` or `..`, no control character, not in the folder the drive keeps for itself (`.azlin/`).
+#[must_use]
+pub fn plain_object(object: &str) -> bool {
+    !object.is_empty() && object.len() <= OBJECT_MAX && !object.starts_with('/') && !object.starts_with(".azlin/") && !object.chars().any(char::is_control) && !object.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+}
 
 /// Whether `name` can name a proxy: letters, digits, `.`, `_`, `-`; not first a dot or a dash.
 #[must_use]
@@ -175,6 +184,13 @@ pub fn read_target(name: &str, text: &str) -> Result<Target> {
     let bridge_public = unhex::<KEY_BYTES>(lines.line("bridge-public")?).ok_or_else(|| bad("bridge-public"))?;
     lines.line("version")?;
     let object = lines.optional("object")?.map(str::to_string);
+    if let Some(object) = &object {
+        // What the proxy follows: the address of a public link, or a plain name in a drive. A caller puts the second one under a
+        // folder of its own, so a name that climbs out of it is refused here.
+        if !(object.starts_with("https://") || object.starts_with("http://") || plain_object(object)) {
+            return Err(bad("object"));
+        }
+    }
     let publisher = lines.optional("publisher")?.map(|text| unhex::<KEY_BYTES>(text).ok_or_else(|| bad("publisher"))).transpose()?;
     lines.end()?;
     Ok(Target { name: name.to_string(), login, port, bridge_public, object, publisher })

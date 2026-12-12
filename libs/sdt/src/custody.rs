@@ -15,7 +15,7 @@
 use std::{any::Any, fmt};
 
 use azul_crypto::rng::Rng;
-use zeroize::Zeroizing;
+pub use zeroize::Zeroizing;
 
 use crate::{error::SdtError, keys::OwnerKeys, suite::Suite};
 

@@ -36,6 +36,21 @@ fn a_name_is_plain_and_short_and_a_host_is_lower_case() {
 }
 
 #[test]
+fn an_object_is_a_plain_name_in_a_drive_and_a_record_with_another_is_refused() {
+    for good in ["site.sdt", "pages/site.sdt", "a b/c.sdt", &"x".repeat(OBJECT_MAX)] {
+        assert!(plain_object(good), "{good:?}");
+    }
+    for bad in ["", "/site.sdt", "a//b", "./a", "a/../b", "../a", "a/.", ".azlin/x", "a\u{7}b", &"x".repeat(OBJECT_MAX + 1)] {
+        assert!(!plain_object(bad), "{bad:?}");
+    }
+    for bad in ["../../etc/passwd", "/abs/path", "a//b"] {
+        let error = read_target("web", &record(Some(bad), None)).unwrap_err();
+        assert_eq!(error.code, "sdt-record", "{bad}");
+        assert!(error.detail.contains("bad object"), "{}", error.detail);
+    }
+}
+
+#[test]
 fn the_home_is_the_variable_then_the_config_folder_then_the_user_home() {
     assert_eq!(home_dir(Some("/h"), Some("/x"), Some("/u")), Some(PathBuf::from("/h")));
     assert_eq!(home_dir(None, Some("/x"), Some("/u")), Some(PathBuf::from("/x/azproxy")));
