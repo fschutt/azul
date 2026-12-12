@@ -3,488 +3,6 @@
 version = 4
 
 [[package]]
-name = "AzBuilder"
-version = "0.1.0"
-dependencies = [
- "azul-dll",
- "ctor",
-]
-
-[[package]]
-name = "AzCalculator"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "bigdecimal",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzCalendar"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-calendar-core",
- "azul-crypto",
- "azul-dll",
- "azul-pim",
- "azul-storage",
- "chrono",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzChat"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-chat-core",
- "azul-directory",
- "azul-dll",
- "azul-pim",
- "azul-room-core",
- "azul-storage",
- "chrono",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzClock"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-pim",
- "azul-storage",
- "chrono",
- "chrono-tz",
- "ctor",
- "iana-time-zone",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzCode"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-codeindex",
- "azul-dll",
- "azul-forge",
- "azul-forge-ui",
- "azul-search",
- "azul-storage",
- "azul-storage-azul",
- "azul-termkit",
- "ctor",
- "serde",
- "serde_json",
- "syntect",
-]
-
-[[package]]
-name = "AzCompanion"
-version = "0.1.0"
-dependencies = [
- "azul-dll",
- "azul-review-link",
- "ctor",
-]
-
-[[package]]
-name = "AzContacts"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-contacts-core",
- "azul-dll",
- "azul-pim",
- "azul-storage",
- "ctor",
-]
-
-[[package]]
-name = "AzDashboard"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "chrono",
-]
-
-[[package]]
-name = "AzDrive"
-version = "0.1.0"
-dependencies = [
- "azcloud-kit",
- "azul-appkit",
- "azul-dll",
- "azul-fonts-calmet",
- "azul-forge",
- "azul-forge-ui",
- "azul-pay",
- "azul-search",
- "azul-search-index",
- "azul-storage",
- "azul-storage-azul",
- "azul-termkit",
- "chrono",
- "ctor",
- "gix",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzERP"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-crypto",
- "azul-dll",
- "azul-erp-core",
- "azul-erp-glue",
- "azul-erp-sync",
- "azul-pim",
- "azul-storage",
- "chrono",
- "csv",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzMail"
-version = "0.1.0"
-dependencies = [
- "azcloud-kit",
- "azul-appkit",
- "azul-dll",
- "azul-localai",
- "azul-mail-core",
- "azul-pim",
- "azul-storage",
- "azul-storage-azul",
- "base64 0.22.1",
- "chrono",
- "ctor",
- "imap",
- "imap-proto",
- "lettre",
- "mail-parser",
- "microdns 0.2.1",
- "micromail",
- "rsa 0.9.10",
- "rustls",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzMaps"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-routing",
- "chrono",
- "csv",
- "ctor",
- "roxmltree 0.21.2",
- "serde_json",
- "zip 9.8.2",
-]
-
-[[package]]
-name = "AzMeet"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-localai",
- "azul-pim",
- "azul-room-core",
- "azul-storage",
- "chrono",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzMonitor"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "chrono",
- "sysinfo",
-]
-
-[[package]]
-name = "AzMusic"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-storage",
- "azul-storage-azul",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzNews"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-pim",
- "azul-storage",
- "azul-storage-azul",
- "chrono",
- "encoding_rs",
- "quick-xml 0.42.0",
- "serde",
- "serde_json",
- "url",
-]
-
-[[package]]
-name = "AzNotes"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-pim",
- "azul-storage",
- "chrono",
- "ctor",
-]
-
-[[package]]
-name = "AzPaint"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "ctor",
-]
-
-[[package]]
-name = "AzPasswordManager"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-crypto",
- "azul-dll",
- "azul-password-core",
- "azul-pim",
- "azul-storage",
- "getrandom 0.2.17",
- "hmac 0.12.1",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "sysinfo",
- "zeroize",
-]
-
-[[package]]
-name = "AzPdf"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzPhoto"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-storage",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzPlayer"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-storage",
- "azul-storage-azul",
- "chrono",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzReader"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-storage",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzReview"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-crypto",
- "azul-dll",
- "azul-review-link",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzSelfTest"
-version = "0.1.0"
-dependencies = [
- "azul-dll",
- "ctor",
-]
-
-[[package]]
-name = "AzSetup"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
-]
-
-[[package]]
-name = "AzSheets"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-office-core",
- "azul-storage",
- "csv",
- "ctor",
- "ironcalc",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzShow"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-office-core",
- "azul-storage",
- "azul-storage-azul",
- "base64 0.22.1",
- "ctor",
- "pulldown-cmark",
- "serde",
- "serde_json",
- "zip 9.8.2",
-]
-
-[[package]]
-name = "AzTasks"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-pim",
- "azul-storage",
- "chrono",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzTerm"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "azul-appkit",
- "azul-dll",
- "azul-storage",
- "azul-termkit",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzVideoCut"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-pim",
- "azul-storage",
- "azul-storage-azul",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzWidgets"
-version = "0.1.0"
-dependencies = [
- "azul-dll",
- "ctor",
-]
-
-[[package]]
-name = "AzWorkspace"
-version = "0.1.0"
-dependencies = [
- "azlin-deliver",
- "azul-appkit",
- "azul-dll",
- "azul-storage",
- "azul-storage-azul",
- "azul-workspace-core",
- "azul-workspace-testbeds",
- "base64 0.22.1",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "AzWriter"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-office-core",
- "azul-storage",
- "ctor",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1257,44 +775,110 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "azcloud-kit"
+name = "azlin-appkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-appkit-config",
  "azlin-contract",
- "azul-appkit-config",
- "azul-crypto",
- "azul-srcgate",
- "azul-storage",
- "base64 0.22.1",
- "ed25519-dalek 2.2.0",
+ "azlin-icons-haiku",
+ "azlin-localai",
+ "azlin-office-core",
+ "azlin-pim",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "chrono",
+ "csv",
  "fluent-syntax",
- "getrandom 0.2.17",
- "libc",
- "miniz_oxide 0.8.9",
- "num-bigint-dig",
- "rsa 0.9.10",
+ "material-icons",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "turso-azul",
- "unicode-normalization",
- "zeroize",
+ "sysinfo",
 ]
 
 [[package]]
-name = "azdrive-cli"
-version = "0.4.0"
+name = "azlin-appkit-config"
+version = "0.1.0"
 dependencies = [
- "azlin-deliver",
- "azlin-drop",
- "azlin-metrics",
+ "azlin-storage",
  "azul-core",
- "azul-storage",
+ "azul-css",
+ "minisign-verify",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-bridge"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-calendar-core",
+ "azlin-cloud-kit",
+ "azlin-contacts-core",
+ "azlin-mail-core",
+ "azlin-pim",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-core",
+ "azul-dll",
+ "base64 0.22.1",
+ "chrono",
+ "dirs",
+ "getrandom 0.2.17",
+ "md-5 0.11.0",
+ "roxmltree 0.21.2",
  "rustls-rustcrypto-azul",
  "serde",
  "serde_json",
  "ureq",
- "zeroize",
+]
+
+[[package]]
+name = "azlin-builder"
+version = "0.1.0"
+dependencies = [
+ "azul-dll",
+ "ctor",
+]
+
+[[package]]
+name = "azlin-calculator"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azul-dll",
+ "bigdecimal",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-calendar"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-calendar-core",
+ "azlin-crypto",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-calendar-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-pim",
+ "azlin-storage",
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1315,11 +899,116 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-chat"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-chat-core",
+ "azlin-directory",
+ "azlin-pim",
+ "azlin-room-core",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-chat-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-directory",
+ "azlin-room-core",
+ "azlin-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-clock"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "chrono-tz",
+ "ctor",
+ "iana-time-zone",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-cloud-kit"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit-config",
+ "azlin-contract",
+ "azlin-crypto",
+ "azlin-srcgate",
+ "azlin-storage",
+ "base64 0.22.1",
+ "ed25519-dalek 2.2.0",
+ "fluent-syntax",
+ "getrandom 0.2.17",
+ "libc",
+ "miniz_oxide 0.8.9",
+ "num-bigint-dig",
+ "rsa 0.9.10",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "turso-azul",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-code"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-codeindex",
+ "azlin-forge",
+ "azlin-forge-ui",
+ "azlin-search",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azlin-termkit",
+ "azul-dll",
+ "ctor",
+ "serde",
+ "serde_json",
+ "syntect",
+]
+
+[[package]]
+name = "azlin-codeindex"
+version = "0.1.0"
+dependencies = [
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "azlin-companion"
+version = "0.1.0"
+dependencies = [
+ "azlin-review-link",
+ "azul-dll",
+ "ctor",
+]
+
+[[package]]
 name = "azlin-compress"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-preflate",
- "azul-crypto",
  "brotli",
  "crc32fast",
  "flate2",
@@ -1329,12 +1018,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-contacts"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-contacts-core",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "ctor",
+]
+
+[[package]]
+name = "azlin-contacts-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-pim",
+ "azlin-storage",
+]
+
+[[package]]
 name = "azlin-content"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-crypto",
  "azlin-keys",
- "azul-crypto",
  "zeroize",
 ]
 
@@ -1360,452 +1070,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-deliver"
-version = "0.2.0"
-dependencies = [
- "azlin-drop",
- "base64 0.22.1",
- "libc",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "azlin-drop"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
- "base64 0.22.1",
- "miniz_oxide 0.8.9",
- "serde",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-drop-wasm"
-version = "0.1.0"
-dependencies = [
- "azlin-drop",
- "serde_json",
-]
-
-[[package]]
-name = "azlin-enroll"
-version = "0.1.0"
-dependencies = [
- "azlin-policy",
- "azlin-seams",
- "azul-crypto",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-escalate-e1"
-version = "0.1.0"
-dependencies = [
- "azlin-chain",
- "azlin-policy",
- "azlin-seams",
- "azlin-teamlog",
-]
-
-[[package]]
-name = "azlin-escalate-e2"
-version = "0.1.0"
-dependencies = [
- "azlin-enroll",
- "azlin-policy",
- "azlin-seams",
-]
-
-[[package]]
-name = "azlin-escalate-e34"
-version = "0.1.0"
-dependencies = [
- "azlin-chain",
- "azlin-escrow",
- "azlin-idtoken",
- "azlin-seams",
- "azlin-sync",
- "azul-crypto",
- "base64 0.22.1",
- "serde_json",
-]
-
-[[package]]
-name = "azlin-escalate-e56"
-version = "0.1.0"
-dependencies = [
- "azlin-enroll",
- "azlin-idtoken",
- "azlin-linkkit",
- "azlin-linkpass",
- "azlin-links",
- "azlin-requests",
- "azlin-seams",
- "azlin-webauthn",
-]
-
-[[package]]
-name = "azlin-escrow"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-groupkeys"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
-]
-
-[[package]]
-name = "azlin-idtoken"
-version = "0.1.0"
-dependencies = [
- "azlin-seams",
- "azul-crypto",
- "base64 0.22.1",
- "serde",
- "serde_json",
- "subtle",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-keys"
-version = "0.1.0"
-dependencies = [
- "azlin-cbor",
- "azul-crypto",
- "ed25519-dalek 2.2.0",
- "getrandom 0.2.17",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-linkkit"
-version = "0.1.0"
-dependencies = [
- "azlin-links",
- "azlin-seams",
- "base64 0.22.1",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-linkpass"
-version = "0.1.0"
-dependencies = [
- "azlin-seams",
- "azul-crypto",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-links"
-version = "0.1.0"
-dependencies = [
- "azlin-policy",
- "azlin-seams",
- "subtle",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-merkle"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
-]
-
-[[package]]
-name = "azlin-metrics"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "azlin-policy"
-version = "0.1.0"
-dependencies = [
- "azlin-seams",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-preflate"
-version = "0.1.0"
-dependencies = [
- "byteorder",
- "default-boxed",
- "deranged",
- "flate2",
-]
-
-[[package]]
-name = "azlin-regbase"
-version = "0.1.0"
-dependencies = [
- "azlin-keys",
- "azlin-seams",
- "azul-crypto",
- "subtle",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-reports"
-version = "0.1.0"
-dependencies = [
- "azlin-cbor",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-requests"
-version = "0.1.0"
-dependencies = [
- "azlin-policy",
- "azlin-seams",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-room-wasm"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
-]
-
-[[package]]
-name = "azlin-seams"
-version = "0.1.0"
-dependencies = [
- "azlin-keys",
- "azul-crypto",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-secrets"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-session"
-version = "0.1.0"
-dependencies = [
- "azlin-contract",
- "azlin-creds",
- "azlin-keys",
- "azlin-regbase",
- "azlin-seams",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-sim"
-version = "0.1.0"
-dependencies = [
- "azlin-chain",
- "azlin-keys",
- "azlin-policy",
- "azlin-seams",
-]
-
-[[package]]
-name = "azlin-spaces"
-version = "0.1.0"
-dependencies = [
- "azlin-chain",
- "azlin-keys",
- "azlin-policy",
- "azlin-seams",
- "azul-crypto",
- "subtle",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-sync"
-version = "0.1.0"
-dependencies = [
- "azlin-chain",
- "azlin-seams",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-teamlog"
-version = "0.1.0"
-dependencies = [
- "azlin-chain",
- "azlin-policy",
- "azlin-seams",
- "azul-crypto",
- "azul-directory",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-tlog"
-version = "0.1.0"
-dependencies = [
- "azlin-merkle",
- "azul-crypto",
- "base64 0.22.1",
-]
-
-[[package]]
-name = "azlin-webauthn"
-version = "0.1.0"
-dependencies = [
- "azlin-seams",
- "azul-crypto",
- "base64 0.22.1",
- "serde_json",
- "subtle",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azul-appkit"
-version = "0.1.0"
-dependencies = [
- "azlin-contract",
- "azul-appkit-config",
- "azul-dll",
- "azul-icons-haiku",
- "azul-localai",
- "azul-office-core",
- "azul-pim",
- "azul-storage",
- "azul-storage-azul",
- "chrono",
- "csv",
- "fluent-syntax",
- "material-icons",
- "serde",
- "serde_json",
- "sysinfo",
-]
-
-[[package]]
-name = "azul-appkit-config"
-version = "0.1.0"
-dependencies = [
- "azul-core",
- "azul-css",
- "azul-storage",
- "minisign-verify",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "azul-bridge"
-version = "0.1.0"
-dependencies = [
- "azcloud-kit",
- "azul-appkit",
- "azul-calendar-core",
- "azul-contacts-core",
- "azul-core",
- "azul-dll",
- "azul-mail-core",
- "azul-pim",
- "azul-storage",
- "azul-storage-azul",
- "base64 0.22.1",
- "chrono",
- "dirs",
- "getrandom 0.2.17",
- "md-5 0.11.0",
- "roxmltree 0.21.2",
- "rustls-rustcrypto-azul",
- "serde",
- "serde_json",
- "ureq",
-]
-
-[[package]]
-name = "azul-calendar-core"
-version = "0.1.0"
-dependencies = [
- "azul-pim",
- "azul-storage",
- "chrono",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "azul-chat-core"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
- "azul-directory",
- "azul-room-core",
- "azul-storage",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "azul-codeindex"
-version = "0.1.0"
-dependencies = [
- "syn 2.0.119",
-]
-
-[[package]]
-name = "azul-contacts-core"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-pim",
- "azul-storage",
-]
-
-[[package]]
-name = "azul-core"
-version = "0.0.22"
-dependencies = [
- "azul-css",
- "gl-context-loader",
- "libm",
- "proptest",
- "rust-fontconfig",
- "rustls",
- "rustls-pki-types",
- "rustls-rustcrypto-azul",
- "rustls-webpki",
- "serde",
- "serde_json",
- "url",
- "webpki-root-certs",
-]
-
-[[package]]
-name = "azul-crypto"
+name = "azlin-crypto"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
@@ -1835,16 +1100,1096 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-dashboard"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azul-dll",
+ "chrono",
+]
+
+[[package]]
+name = "azlin-deliver"
+version = "0.2.0"
+dependencies = [
+ "azlin-drop",
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-directory"
+version = "0.1.0"
+
+[[package]]
+name = "azlin-drive"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-cloud-kit",
+ "azlin-fonts-calmet",
+ "azlin-forge",
+ "azlin-forge-ui",
+ "azlin-pay",
+ "azlin-search",
+ "azlin-search-index",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azlin-termkit",
+ "azul-dll",
+ "chrono",
+ "ctor",
+ "gix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-drive-cli"
+version = "0.4.0"
+dependencies = [
+ "azlin-deliver",
+ "azlin-drop",
+ "azlin-metrics",
+ "azlin-storage",
+ "azul-core",
+ "rustls-rustcrypto-azul",
+ "serde",
+ "serde_json",
+ "ureq",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-drop"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-drop-wasm"
+version = "0.1.0"
+dependencies = [
+ "azlin-drop",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-enroll"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-policy",
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-erp"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-crypto",
+ "azlin-erp-core",
+ "azlin-erp-glue",
+ "azlin-erp-sync",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "csv",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-erp-core"
+version = "0.1.0"
+dependencies = [
+ "aegis",
+ "azlin-appkit",
+ "serde",
+ "serde_json",
+ "turso-azul",
+]
+
+[[package]]
+name = "azlin-erp-glue"
+version = "0.1.0"
+dependencies = [
+ "azlin-erp-core",
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-erp-sync"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-erp-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-escalate-e1"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-policy",
+ "azlin-seams",
+ "azlin-teamlog",
+]
+
+[[package]]
+name = "azlin-escalate-e2"
+version = "0.1.0"
+dependencies = [
+ "azlin-enroll",
+ "azlin-policy",
+ "azlin-seams",
+]
+
+[[package]]
+name = "azlin-escalate-e34"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-crypto",
+ "azlin-escrow",
+ "azlin-idtoken",
+ "azlin-seams",
+ "azlin-sync-node",
+ "base64 0.22.1",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-escalate-e56"
+version = "0.1.0"
+dependencies = [
+ "azlin-enroll",
+ "azlin-idtoken",
+ "azlin-linkkit",
+ "azlin-linkpass",
+ "azlin-links",
+ "azlin-requests",
+ "azlin-seams",
+ "azlin-webauthn",
+]
+
+[[package]]
+name = "azlin-escrow"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-fonts-calmet"
+version = "0.1.0"
+dependencies = [
+ "azul-dll",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "azlin-forge"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-crypto",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "azlin-forge-ui"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-forge",
+ "azul-dll",
+ "material-icons",
+]
+
+[[package]]
+name = "azlin-groupkeys"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+]
+
+[[package]]
+name = "azlin-icons-haiku"
+version = "0.1.0"
+dependencies = [
+ "azul-core",
+ "azul-dll",
+ "material-icons",
+]
+
+[[package]]
+name = "azlin-idtoken"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-keys"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-crypto",
+ "ed25519-dalek 2.2.0",
+ "getrandom 0.2.17",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-linkkit"
+version = "0.1.0"
+dependencies = [
+ "azlin-links",
+ "azlin-seams",
+ "base64 0.22.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-linkpass"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-seams",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-links"
+version = "0.1.0"
+dependencies = [
+ "azlin-policy",
+ "azlin-seams",
+ "subtle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-localai"
+version = "0.1.0"
+dependencies = [
+ "azlin-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-mail"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-cloud-kit",
+ "azlin-localai",
+ "azlin-mail-core",
+ "azlin-pim",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "base64 0.22.1",
+ "chrono",
+ "ctor",
+ "imap",
+ "imap-proto",
+ "lettre",
+ "mail-parser",
+ "microdns 0.2.1",
+ "micromail",
+ "rsa 0.9.10",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-mail-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-cloud-kit",
+ "azlin-drop",
+ "azlin-pim",
+ "azlin-storage",
+ "azlin-workspace-core",
+ "azul-core",
+ "base64 0.22.1",
+ "chrono",
+ "lettre",
+ "mail-parser",
+ "microdns 0.2.1",
+ "micromail",
+ "rsa 0.9.10",
+ "rustls",
+ "rustls-rustcrypto-azul",
+ "serde",
+ "serde_json",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "azlin-maps"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-routing",
+ "azul-dll",
+ "chrono",
+ "csv",
+ "ctor",
+ "roxmltree 0.21.2",
+ "serde_json",
+ "zip 9.8.2",
+]
+
+[[package]]
+name = "azlin-meet"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-localai",
+ "azlin-pim",
+ "azlin-room-core",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-merkle"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+]
+
+[[package]]
+name = "azlin-metrics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-monitor"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azul-dll",
+ "chrono",
+ "sysinfo",
+]
+
+[[package]]
+name = "azlin-music"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-news"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-pim",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "chrono",
+ "encoding_rs",
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "azlin-notes"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "ctor",
+]
+
+[[package]]
+name = "azlin-office-core"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "md-5 0.10.6",
+ "office-crypto",
+ "office_oxide",
+ "pptx-model",
+ "pptx-parser",
+ "roxmltree 0.21.2",
+ "sha1 0.10.7",
+ "zip 9.8.2",
+]
+
+[[package]]
+name = "azlin-paint"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azul-dll",
+ "ctor",
+]
+
+[[package]]
+name = "azlin-password-core"
+version = "0.1.0"
+dependencies = [
+ "aegis",
+ "azlin-crypto",
+ "azlin-pim",
+ "azlin-storage",
+ "serde",
+ "serde_json",
+ "turso-azul",
+ "turso-core-azul",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-password-manager"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-crypto",
+ "azlin-password-core",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "getrandom 0.2.17",
+ "hmac 0.12.1",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "sysinfo",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-pay"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-pay-methods"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "azlin-pay-sandbox"
+version = "0.1.0"
+dependencies = [
+ "azlin-pay-methods",
+ "hmac 0.12.1",
+ "rsa 0.9.10",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "azlin-pdf"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azul-dll",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-photo"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-storage",
+ "azul-dll",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-pim"
+version = "0.1.0"
+dependencies = [
+ "azlin-storage",
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-player"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-policy"
+version = "0.1.0"
+dependencies = [
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-preflate"
+version = "0.1.0"
+dependencies = [
+ "byteorder",
+ "default-boxed",
+ "deranged",
+ "flate2",
+]
+
+[[package]]
+name = "azlin-reader"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-storage",
+ "azul-dll",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-regbase"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-seams",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-reports"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-requests"
+version = "0.1.0"
+dependencies = [
+ "azlin-policy",
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-review"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-crypto",
+ "azlin-review-link",
+ "azul-dll",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-review-link"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azul-dll",
+]
+
+[[package]]
+name = "azlin-room-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-crypto",
+ "azlin-pim",
+ "azlin-storage",
+ "chrono",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-room-wasm"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+]
+
+[[package]]
+name = "azlin-routing"
+version = "0.1.0"
+dependencies = [
+ "azul-core",
+ "chrono",
+ "flate2",
+ "rustls-rustcrypto-azul",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "azlin-seams"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-search"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+]
+
+[[package]]
+name = "azlin-search-index"
+version = "0.1.0"
+dependencies = [
+ "azlin-search",
+ "mail-parser",
+ "roxmltree 0.21.2",
+ "tantivy",
+ "zip 9.8.2",
+]
+
+[[package]]
+name = "azlin-secrets"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-selftest"
+version = "0.1.0"
+dependencies = [
+ "azul-dll",
+ "ctor",
+]
+
+[[package]]
+name = "azlin-session"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-setup"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azul-dll",
+]
+
+[[package]]
+name = "azlin-sheets"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-office-core",
+ "azlin-storage",
+ "azul-dll",
+ "csv",
+ "ctor",
+ "ironcalc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-show"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-office-core",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "base64 0.22.1",
+ "ctor",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "zip 9.8.2",
+]
+
+[[package]]
+name = "azlin-sim"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-keys",
+ "azlin-policy",
+ "azlin-seams",
+]
+
+[[package]]
+name = "azlin-spaces"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-policy",
+ "azlin-seams",
+ "subtle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-srcgate"
+version = "0.1.0"
+
+[[package]]
+name = "azlin-storage"
+version = "0.1.0"
+dependencies = [
+ "aegis",
+ "azlin-compress",
+ "azlin-contract",
+ "azlin-crypto",
+ "azlin-drop",
+ "azlin-srcgate",
+ "base64 0.22.1",
+ "crc32fast",
+ "flate2",
+ "futures",
+ "getrandom 0.2.17",
+ "hmac 0.12.1",
+ "http",
+ "libc",
+ "md-5 0.11.0",
+ "opendal",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "turso-azul",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-storage-azul"
+version = "0.1.0"
+dependencies = [
+ "azlin-storage",
+ "azul-dll",
+]
+
+[[package]]
+name = "azlin-storage-sdk"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit-config",
+ "azlin-cloud-kit",
+ "azlin-storage",
+ "azul-core",
+ "azul-css",
+]
+
+[[package]]
+name = "azlin-sync-node"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-tasks"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-teamlog"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-crypto",
+ "azlin-directory",
+ "azlin-policy",
+ "azlin-seams",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-term"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "azlin-appkit",
+ "azlin-storage",
+ "azlin-termkit",
+ "azul-dll",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-termkit"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "azul-dll",
+]
+
+[[package]]
+name = "azlin-tlog"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-merkle",
+ "base64 0.22.1",
+]
+
+[[package]]
+name = "azlin-videocut"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-pim",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-webauthn"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-widgets"
+version = "0.1.0"
+dependencies = [
+ "azul-dll",
+ "ctor",
+]
+
+[[package]]
+name = "azlin-workspace"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-deliver",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azlin-workspace-core",
+ "azlin-workspace-testbeds",
+ "azul-dll",
+ "base64 0.22.1",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-workspace-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-crypto",
+ "azlin-directory",
+ "azlin-metrics",
+ "azlin-secrets",
+ "azlin-storage",
+ "base64 0.22.1",
+ "getrandom 0.2.17",
+ "microdns 0.2.1",
+ "russh",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-workspace-signer"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-storage",
+ "azlin-workspace-core",
+ "base64 0.22.1",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-workspace-testbeds"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-deliver",
+ "azlin-drive-cli",
+ "azlin-drop",
+ "azlin-storage",
+ "azlin-workspace-core",
+ "azlin-workspace-signer",
+ "base64 0.22.1",
+ "microdns 0.2.1",
+ "russh",
+ "rustls",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "azlin-writer"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-office-core",
+ "azlin-storage",
+ "azul-dll",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azul-core"
+version = "0.0.22"
+dependencies = [
+ "azul-css",
+ "gl-context-loader",
+ "libm",
+ "proptest",
+ "rust-fontconfig",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-rustcrypto-azul",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "url",
+ "webpki-root-certs",
+]
+
+[[package]]
 name = "azul-css"
 version = "0.0.22"
 dependencies = [
  "azul-simplecss",
  "libm",
 ]
-
-[[package]]
-name = "azul-directory"
-version = "0.1.0"
 
 [[package]]
 name = "azul-dll"
@@ -1857,10 +2202,10 @@ dependencies = [
  "aegis",
  "android-activity",
  "android_logger",
+ "azlin-storage-sdk",
  "azul-core",
  "azul-css",
  "azul-layout",
- "azul-storage-sdk",
  "backtrace",
  "block2 0.6.2",
  "brotli",
@@ -1944,8 +2289,8 @@ name = "azul-doc"
 version = "0.0.8"
 dependencies = [
  "anyhow",
+ "azlin-crypto",
  "azul-core",
- "azul-crypto",
  "azul-css",
  "azul-layout",
  "base64 0.22.1",
@@ -1990,37 +2335,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azul-erp-core"
-version = "0.1.0"
-dependencies = [
- "aegis",
- "azul-appkit",
- "serde",
- "serde_json",
- "turso-azul",
-]
-
-[[package]]
-name = "azul-erp-glue"
-version = "0.1.0"
-dependencies = [
- "azul-erp-core",
- "chrono",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "azul-erp-sync"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-erp-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "azul-examples"
 version = "0.0.1"
 dependencies = [
@@ -2032,46 +2346,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azul-fonts-calmet"
-version = "0.1.0"
-dependencies = [
- "azul-dll",
- "brotli-decompressor",
-]
-
-[[package]]
-name = "azul-forge"
-version = "0.1.0"
-dependencies = [
- "azlin-cbor",
- "azul-crypto",
- "azul-storage",
- "azul-storage-azul",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "azul-forge-ui"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
- "azul-forge",
- "material-icons",
-]
-
-[[package]]
-name = "azul-icons-haiku"
-version = "0.1.0"
-dependencies = [
- "azul-core",
- "azul-dll",
- "material-icons",
-]
-
-[[package]]
 name = "azul-layout"
 version = "0.0.22"
 dependencies = [
@@ -2079,9 +2353,9 @@ dependencies = [
  "accesskit_consumer",
  "agg-rust-azul",
  "allsorts-azul",
+ "azlin-fonts-calmet",
  "azul-core",
  "azul-css",
- "azul-fonts-calmet",
  "base64 0.22.1",
  "brotli",
  "brotli-decompressor",
@@ -2139,284 +2413,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "azul-localai"
-version = "0.1.0"
-dependencies = [
- "azul-storage",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "azul-mail-core"
-version = "0.1.0"
-dependencies = [
- "azcloud-kit",
- "azlin-drop",
- "azul-appkit",
- "azul-core",
- "azul-pim",
- "azul-storage",
- "azul-workspace-core",
- "base64 0.22.1",
- "chrono",
- "lettre",
- "mail-parser",
- "microdns 0.2.1",
- "micromail",
- "rsa 0.9.10",
- "rustls",
- "rustls-rustcrypto-azul",
- "serde",
- "serde_json",
- "webpki-roots 1.0.12",
-]
-
-[[package]]
-name = "azul-office-core"
-version = "0.1.0"
-dependencies = [
- "calamine",
- "md-5 0.10.6",
- "office-crypto",
- "office_oxide",
- "pptx-model",
- "pptx-parser",
- "roxmltree 0.21.2",
- "sha1 0.10.7",
- "zip 9.8.2",
-]
-
-[[package]]
-name = "azul-password-core"
-version = "0.1.0"
-dependencies = [
- "aegis",
- "azul-crypto",
- "azul-pim",
- "azul-storage",
- "serde",
- "serde_json",
- "turso-azul",
- "turso-core-azul",
- "zeroize",
-]
-
-[[package]]
-name = "azul-pay"
-version = "0.1.0"
-dependencies = [
- "azlin-contract",
- "serde_json",
-]
-
-[[package]]
-name = "azul-pay-methods"
-version = "0.1.0"
-dependencies = [
- "azlin-contract",
- "serde",
- "toml 1.2.3+spec-1.1.0",
-]
-
-[[package]]
-name = "azul-pay-sandbox"
-version = "0.1.0"
-dependencies = [
- "azul-pay-methods",
- "hmac 0.12.1",
- "rsa 0.9.10",
- "serde_json",
- "sha1 0.10.7",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "azul-pim"
-version = "0.1.0"
-dependencies = [
- "azul-storage",
- "chrono",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "azul-review-link"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
- "azul-dll",
-]
-
-[[package]]
-name = "azul-room-core"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-crypto",
- "azul-pim",
- "azul-storage",
- "chrono",
- "serde",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "azul-routing"
-version = "0.1.0"
-dependencies = [
- "azul-core",
- "chrono",
- "flate2",
- "rustls-rustcrypto-azul",
- "serde_json",
- "ureq",
-]
-
-[[package]]
-name = "azul-search"
-version = "0.1.0"
-dependencies = [
- "globset",
- "grep-matcher",
- "grep-regex",
- "grep-searcher",
- "ignore",
-]
-
-[[package]]
-name = "azul-search-index"
-version = "0.1.0"
-dependencies = [
- "azul-search",
- "mail-parser",
- "roxmltree 0.21.2",
- "tantivy",
- "zip 9.8.2",
-]
-
-[[package]]
 name = "azul-simplecss"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "beea02de84f7d4c090ccf9a2bddcd0595105b35c2ed0c9a0ed66aca4b79559bd"
-
-[[package]]
-name = "azul-srcgate"
-version = "0.1.0"
-
-[[package]]
-name = "azul-storage"
-version = "0.1.0"
-dependencies = [
- "aegis",
- "azlin-compress",
- "azlin-contract",
- "azlin-drop",
- "azul-crypto",
- "azul-srcgate",
- "base64 0.22.1",
- "crc32fast",
- "flate2",
- "futures",
- "getrandom 0.2.17",
- "hmac 0.12.1",
- "http",
- "libc",
- "md-5 0.11.0",
- "opendal",
- "roxmltree 0.21.2",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tokio",
- "toml 1.2.3+spec-1.1.0",
- "turso-azul",
- "unicode-normalization",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "azul-storage-azul"
-version = "0.1.0"
-dependencies = [
- "azul-dll",
- "azul-storage",
-]
-
-[[package]]
-name = "azul-storage-sdk"
-version = "0.1.0"
-dependencies = [
- "azcloud-kit",
- "azul-appkit-config",
- "azul-core",
- "azul-css",
- "azul-storage",
-]
-
-[[package]]
-name = "azul-termkit"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "azul-dll",
-]
-
-[[package]]
-name = "azul-workspace-core"
-version = "0.1.0"
-dependencies = [
- "azlin-metrics",
- "azlin-secrets",
- "azul-appkit",
- "azul-crypto",
- "azul-directory",
- "azul-storage",
- "base64 0.22.1",
- "getrandom 0.2.17",
- "microdns 0.2.1",
- "russh",
- "serde",
- "serde_json",
- "tokio",
- "zeroize",
-]
-
-[[package]]
-name = "azul-workspace-signer"
-version = "0.1.0"
-dependencies = [
- "azul-crypto",
- "azul-storage",
- "azul-workspace-core",
- "base64 0.22.1",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "azul-workspace-testbeds"
-version = "0.1.0"
-dependencies = [
- "azdrive-cli",
- "azlin-deliver",
- "azlin-drop",
- "azul-crypto",
- "azul-storage",
- "azul-workspace-core",
- "azul-workspace-signer",
- "base64 0.22.1",
- "microdns 0.2.1",
- "russh",
- "rustls",
- "serde_json",
- "tokio",
-]
 
 [[package]]
 name = "backon"

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """End-to-end run of the apps' S3 transfers against the local S3 test server
-(examples/azul-drive/scripts/s3_server.py) - no cloud, no token server.
+(apps/drive/scripts/s3_server.py) - no cloud, no token server.
 
-The client is `s3_transfer` (examples/azul-bridge/examples/s3_transfer.rs): azul-storage's S3
+The client is `s3_transfer` (apps/bridge/examples/s3_transfer.rs): azul-storage's S3
 drive (parts of 16 MiB four at once, a file's upload resumable after a kill, ranged downloads
 four at once that resume) behind azcloud-kit's failover, over the bridge's HTTP client.
 
-    cargo build -p azul-bridge --example s3_transfer
+    cargo build -p azlin-bridge --example s3_transfer
     python3 scripts/s3_transfer_e2e.py [--bin PATH] [--size-mib 64] [--keep]
 
 Steps (each on servers of its own, under one temporary folder):
@@ -47,7 +47,7 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SERVER_DIR = os.path.join(HERE, "..", "examples", "azul-drive", "scripts")
+SERVER_DIR = os.path.join(HERE, "..", "apps", "drive", "scripts")
 sys.path.insert(0, SERVER_DIR)
 
 import s3_server  # noqa: E402
@@ -391,7 +391,7 @@ def main():
     args = parser.parse_args()
     binary = find_binary(args.bin)
     if binary is None:
-        print("FAIL  no s3_transfer binary: cargo build -p azul-bridge --example s3_transfer "
+        print("FAIL  no s3_transfer binary: cargo build -p azlin-bridge --example s3_transfer "
               "(or --bin / S3_TRANSFER_BIN)")
         return 2
     print("client %s" % binary)

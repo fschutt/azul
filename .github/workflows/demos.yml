@@ -489,7 +489,7 @@ jobs:
           path: demos-results
           retention-days: 30
           if-no-files-found: warn
-      # The runtime library of the on-device AI (examples/azul-localai-candle), built once per leg in the job of the first group that holds an
+      # The runtime library of the on-device AI (libs/localai-candle), built once per leg in the job of the first group that holds an
       # app which opens it (`local_ai = true` in scripts/demo_apps.toml). The publish job packs it next to the program of every such app.
       - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
         if: ${{ matrix.runtime_column != '' }}
@@ -606,7 +606,7 @@ jobs:
           path: demos-results
           retention-days: 30
           if-no-files-found: warn
-      # The runtime library of the on-device AI (examples/azul-localai-candle), built once per leg in the job of the first group that holds an
+      # The runtime library of the on-device AI (libs/localai-candle), built once per leg in the job of the first group that holds an
       # app which opens it (`local_ai = true` in scripts/demo_apps.toml). The publish job packs it next to the program of every such app.
       - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
         if: ${{ matrix.runtime_column != '' }}
@@ -693,7 +693,7 @@ jobs:
           path: demos-results
           retention-days: 30
           if-no-files-found: warn
-      # The runtime library of the on-device AI (examples/azul-localai-candle), built once per leg in the job of the first group that holds an
+      # The runtime library of the on-device AI (libs/localai-candle), built once per leg in the job of the first group that holds an
       # app which opens it (`local_ai = true` in scripts/demo_apps.toml). The publish job packs it next to the program of every such app.
       - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
         if: ${{ matrix.runtime_column != '' }}
@@ -754,7 +754,7 @@ jobs:
         with:
           pattern: demolib-${{ matrix.leg }}-*
           path: demo-libs
-      # The runtime library of the on-device AI (examples/azul-localai-candle) for this column, when an app of the job opens it
+      # The runtime library of the on-device AI (libs/localai-candle) for this column, when an app of the job opens it
       # (`local_ai = true` in scripts/demo_apps.toml): it goes into the app. A build that fails leaves the apps that need it failed
       # (scripts/demo_build.py says why) and the others built.
       - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
@@ -822,7 +822,7 @@ jobs:
         with:
           pattern: demolib-${{ matrix.leg }}-*
           path: demo-libs
-      # The runtime library of the on-device AI (examples/azul-localai-candle) for this column, when an app of the job opens it
+      # The runtime library of the on-device AI (libs/localai-candle) for this column, when an app of the job opens it
       # (`local_ai = true` in scripts/demo_apps.toml): it goes into the app. A build that fails leaves the apps that need it failed
       # (scripts/demo_build.py says why) and the others built.
       - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})

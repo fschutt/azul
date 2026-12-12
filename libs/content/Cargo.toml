@@ -1,0 +1,20 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+
+[package]
+name = "azlin-content"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = "Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index, dedup and client prune"
+publish = false
+
+[dependencies]
+azlin-keys = { path = "../keys", default-features = false }
+azlin-cbor = { path = "../cbor" }
+azlin-crypto = { path = "../crypto", default-features = false }
+zeroize = { version = "1.8", features = ["alloc"] }
+
+[dev-dependencies]
+azlin-keys = { path = "../keys", default-features = false, features = ["test-support"] }

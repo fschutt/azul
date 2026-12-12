@@ -1,0 +1,51 @@
+[package]
+name = "azlin-tasks"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    AzTasks - to-dos and reminders on the public azul API, a heavy app on azul's
+    app frame: a sidebar of smart lists (Today, Upcoming, Scheduled, Flagged,
+    All, Completed), lists in groups and tags with their counts, the tasks with
+    check boxes and a quick-add line that reads "Pay rent tomorrow 9am #home
+    !high", the task in the Preview with its schedule, steps, notes and files
+    behind (?) buttons, a ribbon with the views, the sorting, the sharing and
+    the recurring rules, File as the location. One code base for a desktop and
+    a phone (an 18 px rail, a pushed drawer, a bottom pane, a quick-action
+    sheet). One JSON file per task (tasks/<list>/<task>.json, the layout of the
+    user's S3 bucket), written through azlin-storage's LocalDrive from an azul
+    Thread; repeating tasks spawn their next occurrence; reminders show in the
+    window and as an OS notification.
+"""
+publish = false
+
+[dependencies]
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+azlin-storage = { path = "../../libs/storage" }
+# The PIM logic the Azlin apps share: dates, repeats, the task files (plain Rust, no new crates).
+azlin-pim = { path = "../../libs/pim" }
+# The appearance settings file every Azlin app keeps (theme, mode), and (feature `azul`) the
+# ribbon-button builder the office apps share.
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The same features azul-layout and AzCalendar build chrono with (dates, the local time).
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The entry point of a phone app (the activity loads the library, the constructor starts the app).
+ctor = "1.0"
+
+[dev-dependencies]
+# The shared temporary folder for tests (azul_pim::testing::TempDir).
+azlin-pim = { path = "../../libs/pim", features = ["test-util"] }
+
+[lib]
+name = "aztasks"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "AzTasks"
+path = "src/main.rs"

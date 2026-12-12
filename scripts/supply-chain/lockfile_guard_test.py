@@ -29,7 +29,7 @@ import lockfile_guard as lg  # noqa: E402
 import sc_common as sc  # noqa: E402
 
 ROOT = HERE.parents[1]
-RUNTIME_LOCK = Path("examples/azul-localai-candle/Cargo.lock")
+RUNTIME_LOCK = Path("libs/localai-candle/Cargo.lock")
 
 SUM = "a" * 64
 OTHER_SUM = "b" * 64
