@@ -22,6 +22,8 @@ pub struct Request<'a> {
     pub out: &'a Path,
     /// The proxy the file is for: its public key and its site id.
     pub proxy: &'a str,
+    /// The site of the proxy the file is for, when it has more than one: each has its own site id.
+    pub site: Option<&'a str>,
     /// The version. `None`: the time now in seconds since 1970, which rises with every build.
     pub version: Option<u64>,
     /// The name of the page. `None`: the name of the folder.
@@ -59,7 +61,7 @@ fn failure(error: &SdtError) -> Failure {
 pub fn package(home: &Home, request: &Request<'_>, limits: &SdtLimits, rng: &mut dyn Rng) -> Result<Packaged, Failure> {
     let record = home.record(request.proxy)?;
     let owner = home.owner_keys(true)?;
-    let site_id = home.site_id(request.proxy, rng)?;
+    let site_id = home.site_id(request.proxy, request.site, rng)?;
     let inputs = folder::inputs(request.folder, limits).map_err(|error| failure(&error))?;
     let name = request.name.map(str::to_string).or_else(|| request.folder.file_name().map(|name| name.to_string_lossy().to_string())).filter(|name| !name.is_empty()).unwrap_or_else(|| request.proxy.to_string());
     let mut container_id = [0u8; 16];

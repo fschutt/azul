@@ -1,5 +1,11 @@
-//! `azproxy serve`: the listeners and the loop that follows the place, in one process. The live version at
-//! the start is the one `state/current` names, so a restart answers at once with what was verified before.
+//! `azproxy serve`: the listeners and the loops that follow the places, in one process. The live version of a
+//! site at the start is the one its `state/current` names, so a restart answers at once with what was verified before.
+//!
+//! A proxy serves many sites, each in its own folder `sites/<host>/`. The folders are looked at once a second: a folder
+//! that appears is a new site (its live version, its certificate and its follower start), a folder that goes is a site
+//! that stops. Every site has its own thread that follows its place, with its own waits and its own status, so a link
+//! that is down or a file that is refused for one site changes nothing for the others. Beyond the setting `sites` a
+//! folder is left alone and said once in the log.
 //!
 //! The listeners: the plain one on this computer's own address, always; and, when the config says HTTPS, the HTTPS
 //! listener on the public address and, if there is a redirect port, a plain listener there that sends every visitor
@@ -7,24 +13,132 @@
 //! listener that is missing.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
-    sync::{atomic::AtomicBool, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
-use azdrive_cli::{tools::exit::Failure, upload::Opener};
+use azdrive_cli::{
+    tools::{exit::Failure, perm},
+    upload::Opener,
+};
 use azul_storage::Transport;
 
 use crate::{
     certs::Keeper,
     config::Config,
     limits::Limits,
+    migrate,
     runner::Runner,
     server::{Clock, Mode, Server, Shared, Stop},
     site::Site,
+    sites::Sites,
     store::Store,
-    tls::{self, Certificates},
+    tls::{self, Certificates, Policy},
 };
+
+/// One site that runs: its folder, the live version and the look at its certificate.
+pub struct SiteRun {
+    pub host: String,
+    pub store: Store,
+    pub shared: Arc<Shared>,
+    /// The look at the certificate of this site; `None` without HTTPS.
+    pub keeper: Option<Keeper>,
+}
+
+/// The sites of a proxy that run, and what is needed to start another: the folders are scanned with [`Fleet::scan`].
+pub struct Fleet {
+    proxy: Store,
+    limits: Limits,
+    policy: Option<Policy>,
+    clock: Clock,
+    pub sites: Arc<Sites>,
+    /// The certificates in use, one for each site; `None` without HTTPS.
+    pub certificates: Option<Arc<Certificates>>,
+    pub runs: BTreeMap<String, Arc<SiteRun>>,
+    /// The folders that were left alone because there is no room, so that the log says it once.
+    noted: BTreeSet<String>,
+}
+
+impl Fleet {
+    fn new(proxy: &Store, config: &Config, limits: &Limits, clock: &Clock) -> Fleet {
+        Fleet {
+            proxy: proxy.clone(),
+            limits: limits.clone(),
+            policy: config.https.as_ref().map(|https| https.policy),
+            clock: Arc::clone(clock),
+            sites: Arc::new(Sites::new()),
+            certificates: config.https.as_ref().map(|_| Arc::new(Certificates::new())),
+            runs: BTreeMap::new(),
+            noted: BTreeSet::new(),
+        }
+    }
+
+    fn open(&self, host: &str, log: &mut dyn FnMut(&str)) -> Option<Arc<SiteRun>> {
+        let store = self.proxy.site(host).ok()?;
+        if let Err(failure) = store.ensure() {
+            log(&format!("{host}: not served: {}", failure.message));
+            return None;
+        }
+        let site = load_current(&store, &mut |line| log(&format!("{host}: {line}")));
+        match &site {
+            Some(site) => log(&format!("{host}: live at the start: version {} ({} files)", site.version, site.files().len())),
+            None => log(&format!("{host}: no live version at the start")),
+        }
+        let shared = Arc::new(Shared::new(site));
+        let keeper = self.certificates.as_ref().zip(self.policy).map(|(certificates, policy)| Keeper { certificates: Arc::clone(certificates), policy, host: host.to_string() });
+        if let Some(keeper) = &keeper {
+            if let (_, Some(line)) = keeper.look(&store, &self.limits, (self.clock)()) {
+                log(&format!("{host}: {line}"));
+            }
+        }
+        self.sites.add(host, Arc::clone(&shared));
+        Some(Arc::new(SiteRun { host: host.to_string(), store, shared, keeper }))
+    }
+
+    /// Looks at the folders: a new one is started, one that is gone is taken out. Returns the sites that were added and
+    /// the ones that went.
+    pub fn scan(&mut self, log: &mut dyn FnMut(&str)) -> (Vec<Arc<SiteRun>>, Vec<Arc<SiteRun>>) {
+        let names = self.proxy.site_names();
+        let mut gone = Vec::new();
+        for host in self.runs.keys().filter(|host| !names.contains(host)).cloned().collect::<Vec<_>>() {
+            if let Some(run) = self.runs.remove(&host) {
+                self.sites.remove(&host);
+                if let Some(certificates) = &self.certificates {
+                    certificates.remove(&host);
+                }
+                log(&format!("{host}: the folder of the site is gone: it is not served any more"));
+                gone.push(run);
+            }
+        }
+        let mut added = Vec::new();
+        for host in names.iter().filter(|host| !self.runs.contains_key(*host)) {
+            if self.runs.len() >= self.limits.sites {
+                if self.noted.insert(host.clone()) {
+                    log(&format!("{host}: not served: the proxy serves {} sites already, the most it takes (setting sites)", self.runs.len()));
+                }
+                continue;
+            }
+            self.noted.remove(host);
+            if let Some(run) = self.open(host, log) {
+                self.runs.insert(host.clone(), Arc::clone(&run));
+                added.push(run);
+            }
+        }
+        (added, gone)
+    }
+
+    /// The site of a host that runs.
+    #[must_use]
+    pub fn run(&self, host: &str) -> Option<Arc<SiteRun>> {
+        self.runs.get(host).cloned()
+    }
+}
 
 /// Listeners that run, each in its own thread.
 pub struct Started {
@@ -34,9 +148,7 @@ pub struct Started {
     pub https_addr: Option<SocketAddr>,
     /// The listener that redirects to HTTPS, when the config has one.
     pub redirect_addr: Option<SocketAddr>,
-    pub shared: Arc<Shared>,
-    /// The certificate in use and the look at it; `None` without HTTPS.
-    pub keeper: Option<Keeper>,
+    pub fleet: Fleet,
     stops: Vec<Stop>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -72,61 +184,101 @@ pub fn load_current(store: &Store, log: &mut dyn FnMut(&str)) -> Option<Site> {
     }
 }
 
-/// Makes the folders, loads the live version and the certificate, and starts listening.
+/// Makes the folders, moves the files of the first version into the folder of their site, loads the live versions and
+/// the certificates of the sites there are, and starts listening.
 ///
 /// # Errors
 ///
 /// A failure of the folders (74) or of an address (78, 74, 2 for a plain address that is public).
 pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str)) -> Result<Started, Failure> {
-    store.ensure()?;
-    let site = load_current(store, log);
-    match &site {
-        Some(site) => log(&format!("live at the start: version {} ({} files)", site.version, site.files().len())),
-        None => log("no live version at the start"),
+    // Only the folder itself: the folders of the files of a site are made in the folder of the site.
+    perm::make_private_dir(store.root())?;
+    if let Some(done) = migrate::run(store)? {
+        log(&format!("the files of the first version are now the site {}: moved {}{}", done.host, done.moved.join(", "), if done.left.is_empty() { String::new() } else { format!("; left where they were because the site has them already: {}", done.left.join(", ")) }));
     }
-    let shared = Arc::new(Shared::new(site));
+    let mut fleet = Fleet::new(store, config, limits, clock);
+    let _ = fleet.scan(log);
+    if fleet.runs.is_empty() {
+        log("no site yet: run azproxy follow LINK --site HOST");
+    }
     let mut servers = Vec::new();
-    let plain = Server::bind(&config.bind, config.port, Arc::clone(&shared), limits.clone(), Arc::clone(clock))?;
+    let plain = Server::bind(&config.bind, config.port, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
     let addr = plain.addr();
     log(&format!("listening on http://{addr}/ (this computer only)"));
     servers.push(plain);
-    let (mut https_addr, mut redirect_addr, mut keeper) = (None, None, None);
-    if let Some(https) = &config.https {
-        let certificates = Arc::new(Certificates::new());
-        let held = Keeper { certificates: Arc::clone(&certificates), policy: https.policy };
-        if let (_, Some(line)) = held.look(store, limits, clock()) {
-            log(&line);
-        }
-        let tls_config = tls::server_config(Arc::clone(&certificates), https.policy)?;
-        let secure = Server::bind_mode(&https.bind, https.port, Mode::Tls { config: tls_config, certificates: Arc::clone(&certificates) }, Arc::clone(&shared), limits.clone(), Arc::clone(clock))?;
+    let (mut https_addr, mut redirect_addr) = (None, None);
+    if let (Some(https), Some(certificates)) = (&config.https, &fleet.certificates) {
+        let tls_config = tls::server_config(Arc::clone(certificates), https.policy)?;
+        let secure = Server::bind_mode(&https.bind, https.port, Mode::Tls { config: tls_config, certificates: Arc::clone(certificates) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
         let secure_port = secure.addr().port();
         https_addr = Some(secure.addr());
         log(&format!("listening on https://{}/ (key exchange: {})", secure.addr(), https.policy.word()));
         servers.push(secure);
         if let Some(port) = https.redirect_port {
-            let redirect = Server::bind_mode(&https.bind, port, Mode::Redirect { https_port: secure_port, certificates: Arc::clone(&certificates) }, Arc::clone(&shared), limits.clone(), Arc::clone(clock))?;
+            let redirect = Server::bind_mode(&https.bind, port, Mode::Redirect { https_port: secure_port, certificates: Arc::clone(certificates) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
             redirect_addr = Some(redirect.addr());
             log(&format!("listening on http://{}/ (sends every request to https)", redirect.addr()));
             servers.push(redirect);
         }
-        keeper = Some(held);
     }
     let stops: Vec<Stop> = servers.iter().map(Server::stop_handle).collect();
     let mut threads = Vec::new();
     for server in servers {
         threads.push(thread::Builder::new().name("azproxy-listener".to_string()).spawn(move || server.run()).map_err(|error| Failure::io("the listener thread", &error))?);
     }
-    Ok(Started { addr, https_addr, redirect_addr, shared, keeper, stops, threads })
+    Ok(Started { addr, https_addr, redirect_addr, fleet, stops, threads })
 }
 
-/// Serves until `stop` is set: the listener in a thread, the look at the place on this one.
+/// Serves until `stop` is set: the listeners in threads, one thread for each site that follows its place, and this
+/// one, which looks at the folders of the sites once a second and says what the sites say.
 ///
 /// # Errors
 ///
 /// As [`start`].
-pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &dyn Opener, transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
-    let started = start(store, config, limits, clock, log)?;
-    Runner { store, limits, opener, transport, shared: &started.shared, keeper: started.keeper.as_ref() }.run(clock, stop, log);
+pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
+    let mut started = start(store, config, limits, clock, log)?;
+    let (tx, rx) = mpsc::channel::<String>();
+    thread::scope(|scope| {
+        let mut flags: BTreeMap<String, Arc<AtomicBool>> = BTreeMap::new();
+        let mut pending: Vec<Arc<SiteRun>> = started.fleet.runs.values().cloned().collect();
+        let mut ticks = 0u32;
+        loop {
+            for run in pending.drain(..) {
+                let flag = Arc::new(AtomicBool::new(false));
+                flags.insert(run.host.clone(), Arc::clone(&flag));
+                let tx = tx.clone();
+                scope.spawn(move || {
+                    let runner = Runner { store: &run.store, limits, opener, transport, shared: &run.shared, keeper: run.keeper.as_ref() };
+                    runner.run(clock, &flag, &mut |line| {
+                        let _ = tx.send(format!("{}: {line}", run.host));
+                    });
+                });
+            }
+            while let Ok(line) = rx.try_recv() {
+                log(&line);
+            }
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+            ticks = ticks.wrapping_add(1);
+            if ticks % 10 == 0 {
+                let (added, gone) = started.fleet.scan(log);
+                for run in gone {
+                    if let Some(flag) = flags.remove(&run.host) {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                }
+                pending.extend(added);
+            }
+        }
+        for flag in flags.values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    });
+    while let Ok(line) = rx.try_recv() {
+        log(&line);
+    }
     started.stop();
     Ok(())
 }

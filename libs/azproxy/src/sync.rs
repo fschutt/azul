@@ -50,8 +50,9 @@ pub enum Outcome {
     Switched(Site),
     /// The file was refused: the sentence says why.
     Refused(String),
-    /// The link answered that the page is gone (404 or 410): the status of the answer.
-    Gone(u16),
+    /// The link answered that the page is gone (404 or 410): the status of the answer and the words the server wrote in
+    /// its body (shown, never acted on).
+    Gone(u16, String),
 }
 
 /// What a pass leaves behind.
@@ -89,7 +90,14 @@ pub fn pass_of(store: &Store, now: u64, current: Option<&Site>, result: Result<O
     let (status, switched) = match result {
         Ok(Outcome::Switched(site)) => (Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live ({} files)", site.version, site.files().len()) }, Some(site)),
         Ok(Outcome::Missing) => (serving(if current.is_some() { "the place has no file now; the live version still answers".to_string() } else { nothing_yet.to_string() }), None),
-        Ok(Outcome::Gone(code)) => (serving(format!("the link answered {code}: the page is gone or the link is paused; {}", if current.is_some() { "the live version still answers" } else { "nothing is live yet" })), None),
+        Ok(Outcome::Gone(code, said)) => (
+            serving(format!(
+                "the link answered {code}: the page is gone or the link is paused{}; {}",
+                if said.is_empty() { String::new() } else { format!(" (the server says: \"{said}\")") },
+                if current.is_some() { "the live version still answers" } else { "nothing is live yet" }
+            )),
+            None,
+        ),
         Ok(Outcome::Unchanged) => match before {
             Some(before) if before.state == State::Refused && live.0 == before.version => (Status { checked: now, ..before }, None),
             _ => (serving(current.map_or_else(|| "nothing is live yet".to_string(), |site| format!("version {} is live", site.version))), None),

@@ -95,10 +95,10 @@ fn an_object_that_changes_while_it_is_read_is_not_taken() {
 #[test]
 fn a_link_that_is_gone_is_said_to_be_gone() {
     let setup = setup();
-    assert_eq!(setup.fetch(None).unwrap(), Fetched::Gone(404), "an id the server does not hold");
+    assert!(matches!(setup.fetch(None).unwrap(), Fetched::Gone(404, _)), "an id the server does not hold");
     setup.sim.put(ID, b"x");
     setup.sim.fault(ID, Fault::Status(410));
-    assert_eq!(setup.fetch(None).unwrap(), Fetched::Gone(410));
+    assert!(matches!(setup.fetch(None).unwrap(), Fetched::Gone(410, _)));
 }
 
 #[test]
@@ -112,6 +112,25 @@ fn the_statuses_that_end_the_look_are_failures_with_the_code_and_the_exit_that_s
         assert!(failure.message.contains("sim.test"), "{}", failure.message);
     }
     assert!(!setup.part().exists());
+}
+
+#[test]
+fn the_words_of_a_refusing_server_are_shown_cleaned_and_capped() {
+    let setup = setup();
+    setup.sim.put(ID, b"x");
+    setup.sim.fault(ID, Fault::StatusText(403, "This link is not for you yet.\n\u{1b}[31m  Ask the owner.".to_string()));
+    let failure = setup.fetch(None).unwrap_err();
+    assert_eq!((failure.code.as_str(), failure.exit), ("link-denied", 77));
+    assert!(failure.message.contains("The server says: \"This link is not for you yet. [31m Ask the owner.\""), "{}", failure.message);
+    setup.sim.fault(ID, Fault::StatusText(410, "paused by the owner".to_string()));
+    assert_eq!(setup.fetch(None).unwrap(), Fetched::Gone(410, "paused by the owner".to_string()));
+    setup.sim.fault(ID, Fault::Status(403));
+    assert!(!setup.fetch(None).unwrap_err().message.contains("The server says"), "no words, no sentence about them");
+    let long = HttpReply { status: 403, headers: Vec::new(), body: "word ".repeat(5000).into_bytes() };
+    let said = server_text(&long);
+    assert!(!said.is_empty() && said.len() <= SERVER_TEXT_MAX && said.starts_with("word word"), "{said:?}");
+    let binary = HttpReply { status: 403, headers: Vec::new(), body: vec![0, 1, 2, 0xff, 0xfe, 10, 13] };
+    assert!(!server_text(&binary).chars().any(char::is_control));
 }
 
 #[test]

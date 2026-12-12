@@ -19,6 +19,7 @@ use azul_crypto::rng::OsRng;
 use crate::{
     certs::{CertStatus, State as CertState},
     config::Config,
+    limits::Limits,
     place::Source,
     status::{Status, State},
     store::Store,
@@ -92,13 +93,12 @@ pub fn ago(now: u64, then: u64) -> String {
     }
 }
 
-/// The lines about HTTPS: what is set, the certificate in use and the days it has left, the handshakes by kind.
+/// The lines about the certificate of a site (when HTTPS is on): the one in use and the days it has left, the handshakes
+/// by kind.
 fn certificate_lines(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
-    let Some(https) = &config.https else {
-        return say(out, "https         off: plain HTTP on this computer only (install --https-bind turns it on)");
-    };
-    let redirect = https.redirect_port.map_or_else(String::new, |port| format!(", port {port} sends visitors to https"));
-    say(out, &format!("https         {}:{}{redirect}; key exchange {}", https.bind, https.port, https.policy.word()))?;
+    if config.https.is_none() {
+        return Ok(());
+    }
     match CertStatus::load(store)? {
         None => say(out, "certificate   not looked at yet: the proxy has not run since HTTPS was turned on"),
         Some(cert) => {
@@ -123,15 +123,9 @@ fn certificate_lines(store: &Store, config: &Config, now: u64, out: &mut dyn Wri
     }
 }
 
-/// What this proxy is and what it does now. It prints no secret: not the key, not the credentials.
-///
-/// # Errors
-///
-/// A config failure (78) for a state file that is damaged.
-pub fn status(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
-    say(out, &format!("azproxy {}", env!("CARGO_PKG_VERSION")))?;
-    say(out, &format!("folder        {}", store.root().display()))?;
-    say(out, &format!("listens on    {}:{} (plain HTTP, this computer only)", config.bind, config.port))?;
+/// The lines about one site: what it follows, its certificate, what its last look found.
+fn site_lines(store: &Store, config: &Config, host: &str, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
+    say(out, &format!("site          {host}"))?;
     certificate_lines(store, config, now, out)?;
     match store.place() {
         Ok(place) => {
@@ -144,7 +138,7 @@ pub fn status(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> 
                 say(out, &format!("publisher     {} (from the place file)", hex(&publisher)))?;
             }
         }
-        Err(failure) if failure.code == "not-connected" => say(out, "connected to  nothing yet: run azproxy follow LINK")?,
+        Err(failure) if failure.code == "not-connected" => say(out, &format!("connected to  nothing yet: run azproxy follow LINK --site {host}"))?,
         Err(failure) => say(out, &format!("connected to  the place file is damaged: {}", failure.message))?,
     }
     if let Some(publisher) = crate::status::load_publisher(store)? {
@@ -166,6 +160,41 @@ pub fn status(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> 
         None => say(out, "state         no look yet")?,
     }
     say(out, &format!("versions      {} on disk", store.versions().len()))
+}
+
+/// What this proxy is and what it does now: where it listens, how many sites it serves and the memory each has, then
+/// one block for each site (or for `only`, when a site is named). It prints no secret: not the key, not the
+/// credentials.
+///
+/// # Errors
+///
+/// A config failure (78) for a state file that is damaged, a usage failure (64) for a site that does not exist.
+pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: Option<&str>, out: &mut dyn Write) -> Result<(), Failure> {
+    say(out, &format!("azproxy {}", env!("CARGO_PKG_VERSION")))?;
+    say(out, &format!("folder        {}", proxy.root().display()))?;
+    say(out, &format!("listens on    {}:{} (plain HTTP, this computer only)", config.bind, config.port))?;
+    if let Some(https) = &config.https {
+        let redirect = https.redirect_port.map_or_else(String::new, |port| format!(", port {port} sends visitors to https"));
+        say(out, &format!("https         {}:{}{redirect}; key exchange {}", https.bind, https.port, https.policy.word()))?;
+    } else {
+        say(out, "https         off: plain HTTP on this computer only (install --https-bind turns it on)")?;
+    }
+    let names = proxy.site_names();
+    say(out, &format!("sites         {} (at most {}, setting sites); memory for the pages {} MiB, {} KiB for each site at most (setting memory-mb)", names.len(), limits.sites, limits.memory_mb, limits.site_memory_bytes() / 1024))?;
+    if crate::migrate::has_old_layout(proxy) {
+        say(out, "old layout    this folder has the files of the first version: the proxy moves them into sites/<host of the certificate> when it starts")?;
+    }
+    if let Some(host) = only {
+        if !names.iter().any(|name| name == host) {
+            return Err(Failure::usage(format!("this proxy has no site {host}{}", if names.is_empty() { String::new() } else { format!(" (it has: {})", names.join(", ")) })));
+        }
+    } else if names.is_empty() {
+        say(out, "site          none yet: run azproxy follow LINK --site HOST")?;
+    }
+    for host in names.iter().filter(|name| only.is_none_or(|only| only == name.as_str())) {
+        site_lines(&proxy.site(host)?, config, host, now, out)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -43,6 +43,8 @@ use azul_storage::{HttpCall, HttpReply, Transport};
 pub enum Fault {
     /// Answers this status to every request (with `Retry-After: 1` for 429 and 503).
     Status(u16),
+    /// The same, with these words as the body (a real server says why: a plan limit, a link that is not for you yet).
+    StatusText(u16, String),
     /// Answers `302` with a `Location`.
     Redirect,
     /// Leaves the `ETag` out.
@@ -181,6 +183,11 @@ impl LinkSim {
                 if matches!(status, 429 | 503) {
                     reply.headers.push(("Retry-After".to_string(), "1".to_string()));
                 }
+                return reply;
+            }
+            Some(Fault::StatusText(status, text)) => {
+                let mut reply = plain(*status);
+                reply.body = text.clone().into_bytes();
                 return reply;
             }
             Some(Fault::Redirect) => {

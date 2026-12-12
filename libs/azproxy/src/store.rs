@@ -2,22 +2,27 @@
 //! to the user `azproxy`; nothing in it is read from a request. The layout:
 //!
 //! ```text
-//! bridge.key            the proxy's key (mode 0600), made by `azproxy keygen`
-//! place.txt             which object of which drive to follow (`connect` writes it)
-//! drive.json            how to sign in to the drive (mode 0600; `connect` writes it)
-//! state/status.txt      what the last look found
-//! state/seen.txt        the object as the last look saw it (size, tag, date), so a refused file is not fetched again
-//! state/publisher.txt   the public key that signed the first version taken (every later one must match)
-//! state/current         the folder of the live version
-//! state/certificate.txt what the last look at the certificate found
-//! tls/bundle.pem        the certificate chain and the private key in one PEM file (mode 0600; `azproxy cert` writes it)
-//! incoming/             the file being downloaded
-//! versions/<n>-<root>/  a decoded version: site.idx and f/<number> for every file
+//! bridge.key                        the proxy's key (mode 0600), made by `azproxy keygen`
+//! sites/<host>/                     one site: everything below is the folder of one site, named by its host
+//!   place.txt                       which link or object to follow (`follow` and `connect` write it)
+//!   drive.json                      how to sign in to the drive (mode 0600; `connect` writes it)
+//!   state/status.txt                what the last look found
+//!   state/seen.txt                  the object as the last look saw it (size, tag, date), so a refused file is not fetched again
+//!   state/publisher.txt             the public key that signed the first version taken (every later one must match)
+//!   state/current                   the folder of the live version
+//!   state/certificate.txt           what the last look at the certificate found
+//!   tls/bundle.pem                  the certificate chain and the private key in one PEM file (mode 0600; `azproxy cert` writes it)
+//!   incoming/                       the file being downloaded
+//!   versions/<n>-<root>/            a decoded version: site.idx and f/<number> for every file
 //! ```
+//!
+//! A proxy of the first version had one site and kept these files in the folder itself, without `sites/<host>/`.
+//! [`crate::migrate`] moves them into the folder of the host of the certificate.
 
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use azdrive_cli::tools::{exit::Failure, perm};
@@ -34,12 +39,24 @@ pub const MAX_TEXT_BYTES: u64 = 64 * 1024;
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+    /// The folder of the proxy's key: the folder of the proxy itself, for the store of a site too.
+    keys: PathBuf,
 }
+
+/// How old a half-decoded folder must be before a pruning removes it: a decode that is still running in another
+/// process (a push while the proxy looks at its link) must not lose its folder. A decode takes seconds.
+pub const PARTIAL_GRACE: Duration = Duration::from_secs(600);
 
 /// The name of the folder of a decoded version. It sorts by version, so the oldest sorts first.
 #[must_use]
 pub fn version_name(version: u64, root: &[u8; 32]) -> String {
     format!("{version:020}-{}", hex(root))
+}
+
+/// Whether `name` can be the name of a site: a host name in lower case, without a port.
+#[must_use]
+pub fn valid_site_name(name: &str) -> bool {
+    !name.starts_with('[') && crate::link::valid_host(name)
 }
 
 /// Whether `name` is a folder of a decoded version.
@@ -52,7 +69,52 @@ pub fn is_version_name(name: &str) -> bool {
 impl Store {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Store {
-        Store { root: root.into() }
+        let root = root.into();
+        Store { keys: root.clone(), root }
+    }
+
+    /// The folder that holds the sites.
+    #[must_use]
+    pub fn sites_dir(&self) -> PathBuf {
+        self.keys.join("sites")
+    }
+
+    /// The store of one site of this proxy, with the key of the proxy. The folder is not made; see [`Store::ensure_site`].
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a name that is not a host name (lower case letters, digits, `-` and `.`).
+    pub fn site(&self, host: &str) -> Result<Store, Failure> {
+        if !valid_site_name(host) {
+            return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+        }
+        Ok(Store { root: self.sites_dir().join(host), keys: self.keys.clone() })
+    }
+
+    /// Makes the folders of one site, and the folder of the sites.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::site`], and an IO failure (74).
+    pub fn ensure_site(&self, host: &str) -> Result<Store, Failure> {
+        let site = self.site(host)?;
+        perm::make_private_dir(&self.sites_dir())?;
+        site.ensure()?;
+        Ok(site)
+    }
+
+    /// The names of the sites that have a folder, sorted. A folder whose name is not a host name is not a site.
+    #[must_use]
+    pub fn site_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.sites_dir()).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()).filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| valid_site_name(name)).collect();
+        names.sort();
+        names
+    }
+
+    /// The name of this store's site: the last part of its folder, when it is the folder of a site.
+    #[must_use]
+    pub fn site_name(&self) -> Option<String> {
+        (self.root != self.keys && self.root.parent() == Some(self.sites_dir().as_path())).then(|| self.root.file_name().map(|name| name.to_string_lossy().to_string())).flatten()
     }
 
     #[must_use]
@@ -62,7 +124,7 @@ impl Store {
 
     #[must_use]
     pub fn bridge_key_file(&self) -> PathBuf {
-        self.root.join("bridge.key")
+        self.keys.join("bridge.key")
     }
 
     #[must_use]
@@ -171,7 +233,7 @@ impl Store {
     pub fn place(&self) -> Result<Place, Failure> {
         let path = self.place_file();
         if !path.is_file() {
-            return Err(Failure::new(2, "not-connected", format!("{} is not there: nothing is connected to this proxy. Run: azproxy follow LINK (or, for a test, azproxy connect PLACE-FILE)", path.display())));
+            return Err(Failure::new(2, "not-connected", format!("{} is not there: nothing is connected to this site. Run: azproxy follow LINK --site HOST (or, for a test, azproxy connect PLACE-FILE --site HOST)", path.display())));
         }
         Place::parse(&Store::read_text(&path)?)
     }
@@ -215,16 +277,25 @@ impl Store {
         names
     }
 
-    /// Removes the versions past the newest `keep`, never the live one, and every half-decoded folder
-    /// (what a run that stopped left). Only folders of this store's `versions` are touched.
+    /// Removes the versions past the newest `keep`, never the live one and never the one `state/current` names (another
+    /// process may have put that one in place), and every half-decoded folder that is older than [`PARTIAL_GRACE`]
+    /// (what a run that stopped left; a younger one may be a decode that is still running in another process). Only
+    /// folders of this store's `versions` are touched.
     pub fn prune(&self, keep: usize, live: &str) {
+        self.prune_with(keep, live, PARTIAL_GRACE);
+    }
+
+    /// [`Store::prune`] with the age a half-decoded folder must have to be removed.
+    pub fn prune_with(&self, keep: usize, live: &str, grace: Duration) {
+        let named = self.current().ok().flatten().and_then(|dir| dir.file_name().map(|name| name.to_string_lossy().to_string()));
         let names = self.versions();
         let surplus = names.len().saturating_sub(keep.max(1));
-        for name in names.iter().take(surplus).filter(|name| name.as_str() != live) {
+        for name in names.iter().take(surplus).filter(|name| name.as_str() != live && Some(name.as_str()) != named.as_deref()) {
             let _ = fs::remove_dir_all(self.versions_dir().join(name));
         }
         for entry in fs::read_dir(self.versions_dir()).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().ends_with(".partial") {
+            let old_enough = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age >= grace);
+            if old_enough && entry.file_name().to_string_lossy().ends_with(".partial") {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }

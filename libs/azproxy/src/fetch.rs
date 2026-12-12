@@ -14,9 +14,14 @@
 //! | `200` | the whole file, when it is at most one range long (a server that ignores `Range`) |
 //! | `412` | `If-Match` failed: the file changed while it was read, so nothing is taken and the next look starts again |
 //! | `404`, `410` | the link is gone, revoked or paused: the live page keeps answering and the status says so |
-//! | `401`, `403` | the link is not public: a failure that says so |
+//! | `401`, `403` | the link is not public, or not for this reader yet, or over a plan limit: a failure that says what the server said |
 //! | `429`, `5xx` | try later (the wait doubles up to `backoff-seconds`) |
 //! | `3xx` | refused: a redirect is never followed |
+//!
+//! The body of a 401, 403, 404 or 410 is read as words, at most [`SERVER_TEXT_MAX`] bytes, control characters made into
+//! spaces, and shown in the failure and in `azproxy status`. It is only shown: the proxy never acts on what a server
+//! writes there, because a 403 can mean a link that is not public, a link that is not for this reader yet, or a plan
+//! limit, and the status code alone does not say which.
 //!
 //! The ETag must be strong (no `W/`) and at most 256 bytes of printable ASCII. A file of more than `container-bytes`
 //! is refused after the first answer, with the setting that raises it. The body is never kept in memory beyond one
@@ -35,6 +40,36 @@ pub const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 /// The longest ETag the proxy keeps and sends back.
 pub const ETAG_MAX: usize = 256;
 
+/// The most bytes of the body of a refusing answer that are kept to be shown.
+pub const SERVER_TEXT_MAX: usize = 200;
+
+/// What a server wrote in the body of an answer, as one short line to show: at most [`SERVER_TEXT_MAX`] bytes, a control
+/// character is a space, spaces in a row are one. Empty when the body holds no words.
+#[must_use]
+pub fn server_text(reply: &HttpReply) -> String {
+    let text = String::from_utf8_lossy(&reply.body[..reply.body.len().min(4 * SERVER_TEXT_MAX)]).into_owned();
+    let words: Vec<&str> = text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|word| !word.is_empty()).collect();
+    let mut line = String::new();
+    for word in words {
+        if line.len() + word.len() + 1 > SERVER_TEXT_MAX {
+            break;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    line
+}
+
+fn said(text: &str) -> String {
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!(" The server says: \"{text}\".")
+    }
+}
+
 /// What one fetch found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fetched {
@@ -46,8 +81,8 @@ pub enum Fetched {
     TooBig { etag: String, size: u64 },
     /// The file changed while it was read.
     Changed,
-    /// The link answered 404 or 410.
-    Gone(u16),
+    /// The link answered 404 or 410, with these words in the body (they may be empty).
+    Gone(u16, String),
 }
 
 enum Condition<'a> {
@@ -105,11 +140,12 @@ impl LinkFetch<'_> {
     }
 
     /// The failure a status that ends the fetch stands for; `None` for the statuses the caller reads.
-    fn refusal(&self, status: u16) -> Option<Failure> {
+    fn refusal(&self, reply: &HttpReply) -> Option<Failure> {
         let host = self.link.host();
+        let status = reply.status;
         match status {
             200 | 206 | 304 | 404 | 410 | 412 => None,
-            401 | 403 => Some(fail("link-denied", exit::DENIED, format!("{host} answered {status}: the link is not public. A link for azproxy is a link that anyone with the address may read"))),
+            401 | 403 => Some(fail("link-denied", exit::DENIED, format!("{host} answered {status}: the link is not public, or not for this reader. A link for azproxy is a link that anyone with the address may read.{}", said(&server_text(reply))))),
             300..=399 => Some(fail("link-redirect", exit::REFUSED, format!("{host} answered {status}, a redirect: redirects are never followed. Use the address the server redirects to"))),
             429 | 500..=599 => Some(fail("link-busy", exit::TRY_LATER, format!("{host} answered {status}: try later"))),
             other => Some(fail("link-status", exit::FAILED, format!("{host} answered {other}, which the proxy does not know what to do with"))),
@@ -125,13 +161,13 @@ impl LinkFetch<'_> {
     pub fn fetch(&self, known: Option<&str>, part: &Path) -> Result<Fetched, Failure> {
         let condition = known.map_or(Condition::None, Condition::IfNoneMatch);
         let first = self.call(0, CHUNK_BYTES - 1, &condition)?;
-        if let Some(failure) = self.refusal(first.status) {
+        if let Some(failure) = self.refusal(&first) {
             return Err(failure);
         }
         match first.status {
             304 if known.is_some() => return Ok(Fetched::NotModified),
             304 => return Err(fail("link-status", exit::FAILED, "the link server answered 304 to a request that had no ETag".to_string())),
-            404 | 410 => return Ok(Fetched::Gone(first.status)),
+            404 | 410 => return Ok(Fetched::Gone(first.status, server_text(&first))),
             412 => return Err(fail("link-status", exit::FAILED, "the link server answered 412 to a request that had no If-Match".to_string())),
             _ => {}
         }
@@ -155,7 +191,7 @@ impl LinkFetch<'_> {
         while have < total {
             let last = (have + CHUNK_BYTES).min(total) - 1;
             let reply = self.call(have, last, &Condition::IfMatch(&etag))?;
-            if let Some(failure) = self.refusal(reply.status) {
+            if let Some(failure) = self.refusal(&reply) {
                 return Err(failure);
             }
             match reply.status {

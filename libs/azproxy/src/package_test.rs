@@ -25,7 +25,7 @@ fn bench() -> Bench {
 }
 
 fn request<'a>(bench: &'a Bench, out: &'a Path) -> Request<'a> {
-    Request { folder: &bench.folder, out, proxy: "web", version: Some(3), name: None, allow: Vec::new(), now: 1_800_000_000 }
+    Request { folder: &bench.folder, out, proxy: "web", site: None, version: Some(3), name: None, allow: Vec::new(), now: 1_800_000_000 }
 }
 
 fn open(bench: &Bench, path: &Path) -> Container<Vec<u8>> {
@@ -64,6 +64,20 @@ fn the_site_id_and_the_owner_stay_the_same_and_the_default_version_is_the_time()
     let container = open(&bench, &out);
     assert_eq!(container.manifest().name, "Front page");
     assert_eq!(container.version(), 1_800_000_000);
+}
+
+#[test]
+fn a_package_for_a_named_site_carries_the_id_of_that_site_and_a_bad_name_makes_none() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let plain = package(&bench.home, &request(&bench, &out), &SdtLimits::default(), &mut OsRng).unwrap();
+    let named = package(&bench.home, &Request { site: Some("a.test"), ..request(&bench, &out) }, &SdtLimits::default(), &mut OsRng).unwrap();
+    let other = package(&bench.home, &Request { site: Some("b.test"), ..request(&bench, &out) }, &SdtLimits::default(), &mut OsRng).unwrap();
+    let again = package(&bench.home, &Request { site: Some("a.test"), ..request(&bench, &out) }, &SdtLimits::default(), &mut OsRng).unwrap();
+    assert!(named.site_id != plain.site_id && named.site_id != other.site_id);
+    assert_eq!(named.site_id, again.site_id);
+    let error = package(&bench.home, &Request { site: Some("A B"), ..request(&bench, &out) }, &SdtLimits::default(), &mut OsRng).unwrap_err();
+    assert_eq!(error.exit, 64);
 }
 
 #[test]

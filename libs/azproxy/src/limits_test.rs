@@ -77,3 +77,31 @@ fn the_polling_and_version_settings_are_set_and_checked() {
         assert_eq!(limits.set(name, value).unwrap_err().exit, 64, "{name}={value}");
     }
 }
+
+#[test]
+fn the_site_and_memory_settings_are_set_and_the_shares_never_pass_the_total() {
+    let mut limits = Limits::default();
+    assert_eq!((limits.sites, limits.memory_mb), (16, 256));
+    limits.set_all(&["sites=4", "memory-mb=64"]).unwrap();
+    assert_eq!((limits.sites, limits.memory_mb, limits.site_memory_bytes()), (4, 64, 16 * 1024 * 1024));
+    for (name, value) in [("sites", "0"), ("sites", "257"), ("memory-mb", "15"), ("memory-mb", "65537"), ("sites", "many")] {
+        assert_eq!(limits.set(name, value).unwrap_err().exit, 64, "{name}={value}");
+    }
+    // The shares of every possible number of sites add up to at most the total.
+    for sites in [1usize, 2, 3, 7, 16, 100, 256] {
+        for memory_mb in [16u64, 17, 100, 256, 1000, 65_536] {
+            let limits = Limits { sites, memory_mb, ..Limits::default() };
+            assert!(limits.site_memory_bytes() * sites as u64 <= memory_mb * 1024 * 1024, "{sites} sites, {memory_mb} MiB");
+        }
+    }
+}
+
+#[test]
+fn settings_that_leave_a_site_less_than_its_least_are_refused_with_both_names() {
+    let mut limits = Limits::default();
+    let error = limits.set_all(&["sites=256", "memory-mb=100"]).unwrap_err();
+    assert_eq!(error.exit, 64);
+    assert!(error.message.contains("sites=256") && error.message.contains("memory-mb=100") && error.message.contains("raise memory-mb"), "{}", error.message);
+    limits.set_all(&["sites=256", "memory-mb=256"]).unwrap();
+    assert_eq!(limits.site_memory_bytes(), MIN_SITE_MEMORY_BYTES);
+}

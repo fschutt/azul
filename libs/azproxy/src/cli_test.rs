@@ -59,7 +59,7 @@ fn keygen_print_unit_and_status_work_on_a_state_folder() {
     assert!(unit.contains(&format!("ReadWritePaths={}\n", root.display())), "{unit}");
     let (code, status, _) = go(&env, &format!("status --root {}", root.display()));
     assert_eq!(code, 0);
-    assert!(status.contains("nothing yet: run azproxy follow LINK") && status.contains("no look yet"), "{status}");
+    assert!(status.contains("none yet: run azproxy follow LINK --site HOST") && status.contains("sites         0 (at most 16"), "{status}");
 }
 
 #[test]
@@ -72,9 +72,12 @@ fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_
     go(&env, &format!("keygen --root {}", root.display()));
     let place = dir.path().join("place.txt");
     std::fs::write(&place, format!("azproxy-place 1\nfolder {}\nobject pages/site.sdt\nfollow latest\n", drive.display())).unwrap();
-    let (code, out, err) = go(&env, &format!("connect {} --root {}", place.display(), root.display()));
+    let (code, _, err) = go(&env, &format!("connect {} --root {}", place.display(), root.display()));
+    assert_eq!(code, 64, "a site is made only when it is named: {err}");
+    assert!(err.contains("--site HOST") && !root.join("sites").exists(), "{err}");
+    let (code, out, err) = go(&env, &format!("connect {} --root {} --site pages.test", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("connected") && out.contains("pages/site.sdt on a folder") && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
+    assert!(out.contains("connected") && out.contains("pages/site.sdt on a folder") && root.join("sites").join("pages.test").join("place.txt").is_file() && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
 
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
     assert_eq!((code, out.as_str()), (0, "waiting: version 0: the place has no file yet\n"));
@@ -120,7 +123,7 @@ fn package_makes_the_file_for_a_proxy_and_the_proxy_takes_it() {
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with("packaged ") && out.contains("1 files") && out.contains("version 7"), "{out}");
     assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy push {} --proxy web", file.display()));
-    let (code, _, err) = go(&env, &format!("connect {} --root {} --pin-owner", place.display(), root.display()));
+    let (code, _, err) = go(&env, &format!("connect {} --root {} --pin-owner --site pages.test", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
     assert_eq!((code, out.as_str()), (0, "serving: version 7: version 7 is live (1 files)\n"));
@@ -163,7 +166,7 @@ fn follow_ties_a_proxy_to_a_link_and_sync_takes_the_file_the_link_serves() {
     let bridge = Store::new(&root).bridge_key().unwrap();
     let keys = Keyset { owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge };
     let link = format!("{}#pk={}", server.link("abcdefghijkl"), azlin_sdt::text::hex(&keys.owner.signer_public()));
-    let (code, out, err) = go(&env, &format!("follow {link} --root {}", root.display()));
+    let (code, out, err) = go(&env, &format!("follow {link} --root {} --site pages.test", root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("connected") && out.contains("(a public link), publisher ") && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
@@ -218,7 +221,7 @@ fn push_and_accept_put_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2()
     let (code, out, err) = go(&env, &format!("package {} --proxy web --out {} --version 7", site.display(), file.display()));
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy push {} --proxy web", file.display()));
-    let (code, out, err) = go(&env, &format!("push {} --root {}", file.display(), root.display()));
+    let (code, out, err) = go(&env, &format!("push {} --root {} --site pages.test", file.display(), root.display()));
     assert_eq!((code, out.as_str()), (0, "accepted: version 7 is live (1 files)\n"), "{err}");
     let (code, out, _) = go(&env, &format!("accept {} --root {}", file.display(), root.display()));
     assert_eq!((code, out.as_str()), (0, "accepted: version 7 is the live version already\n"));
@@ -236,6 +239,41 @@ fn push_and_accept_put_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2()
     for line in ["push", "push x", "push x --proxy a --root b", "accept", "accept x --limit nonsense"] {
         assert_eq!(go(&env, line).0, 64, "{line}");
     }
+}
+
+#[test]
+fn two_sites_in_one_state_folder_are_told_apart_by_the_site_flag() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    go(&env, &format!("keygen --root {}", root.display()));
+    let drive = dir.path().join("drive");
+    std::fs::create_dir_all(&drive).unwrap();
+    let place = dir.path().join("place.txt");
+    std::fs::write(&place, format!("azproxy-place 1\nfolder {}\nobject pages/site.sdt\nfollow latest\n", drive.display())).unwrap();
+    for host in ["a.test", "b.test"] {
+        let (code, _, err) = go(&env, &format!("connect {} --root {} --site {host}", place.display(), root.display()));
+        assert_eq!(code, 0, "{host}: {err}");
+    }
+    let (code, _, err) = go(&env, &format!("sync --root {}", root.display()));
+    assert_eq!(code, 64, "{err}");
+    assert!(err.contains("2 sites (a.test, b.test)") && err.contains("--site HOST"), "{err}");
+    let (code, out, _) = go(&env, &format!("sync --root {} --site b.test", root.display()));
+    assert_eq!((code, out.as_str()), (0, "waiting: version 0: the place has no file yet\n"));
+    let (code, _, err) = go(&env, &format!("sync --root {} --site c.test", root.display()));
+    assert_eq!(code, 64, "{err}");
+    assert!(err.contains("no site c.test") && err.contains("it has: a.test, b.test"), "{err}");
+    let (code, status, _) = go(&env, &format!("status --root {}", root.display()));
+    assert_eq!(code, 0);
+    assert!(status.contains("site          a.test") && status.contains("site          b.test") && status.contains("sites         2 (at most 16"), "{status}");
+    let (_, one, _) = go(&env, &format!("status --root {} --site a.test", root.display()));
+    assert!(one.contains("site          a.test") && !one.contains("site          b.test"), "{one}");
+    assert_eq!(go(&env, &format!("status --root {} --site c.test", root.display())).0, 64);
+    // The setting that caps the sites is the same one everywhere.
+    let (code, _, err) = go(&env, &format!("push x.sdt --root {} --site c.test --limit sites=2", root.display()));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("sites-full") || err.contains("setting sites"), "{err}");
+    assert!(!root.join("sites").join("c.test").exists());
 }
 
 #[test]
@@ -322,12 +360,31 @@ mod cert {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         let (cert, key) = files(&dir, &pki);
         let root = dir.path().join("lib");
-        let (code, out, err) = go(&env, &format!("cert --root {} --cert {} --key {}", root.display(), cert.display(), key.display()));
+        let (code, out, err) = go(&env, &format!("cert --root {} --cert {} --key {} --site example.test", root.display(), cert.display(), key.display()));
         assert_eq!(code, 0, "{err}");
         assert!(out.starts_with("certificate for example.test: "), "{out}");
         assert!(out.lines().last().unwrap().starts_with("Next: azproxy status --root "), "{out}");
-        let written = std::fs::read(Store::new(&root).bundle_file()).unwrap();
+        let written = std::fs::read(Store::new(&root).site("example.test").unwrap().bundle_file()).unwrap();
         assert_eq!(written, certs::join_bundle(&pki.chain_pem, &pki.key_pem));
+    }
+
+    #[test]
+    fn a_certificate_for_another_host_is_refused_for_the_site_and_without_a_site_nothing_is_put_anywhere() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let pki = pki::make(&["example.test"], pki::LONG, 1);
+        let (cert, key) = files(&dir, &pki);
+        let root = dir.path().join("lib");
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --key {} --site other.test", root.display(), cert.display(), key.display()));
+        assert_eq!(code, 65, "{err}");
+        assert!(err.contains("the certificate is for example.test and not for other.test"), "{err}");
+        assert!(!root.exists(), "no folder was made for the site that was refused");
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --key {}", root.display(), cert.display(), key.display()));
+        assert_eq!(code, 64, "{err}");
+        assert!(err.contains("--site HOST") && !root.exists(), "{err}");
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --key {} --site Example.Test", root.display(), cert.display(), key.display()));
+        assert_eq!(code, 64, "{err}");
+        assert!(!root.exists());
     }
 
     #[test]
@@ -337,7 +394,7 @@ mod cert {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         let both = dir.path().join("both.pem");
         azdrive_cli::tools::perm::write_file(&both, &certs::join_bundle(&pki.chain_pem, &pki.key_pem), 0o600, true).unwrap();
-        let (code, _, err) = go(&env, &format!("cert --root {} --cert {}", dir.path().join("lib").display(), both.display()));
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --site example.test", dir.path().join("lib").display(), both.display()));
         assert_eq!(code, 0, "{err}");
     }
 
@@ -365,7 +422,7 @@ mod cert {
             assert_eq!(code, 78, "{err}");
             assert!(err.contains("private key") || err.contains("readable"), "{err}");
         }
-        assert!(!Store::new(&root).bundle_file().exists(), "nothing was written");
+        assert!(!root.exists(), "nothing was written, not even a folder");
     }
 
     #[test]
@@ -385,7 +442,7 @@ mod cert {
         let env = env(&dir);
         let old = pki::make(&["example.test"], (1_577_836_800, 1_580_515_200), 1);
         let (cert, key) = files(&dir, &old);
-        let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --key {}", dir.path().join("lib").display(), cert.display(), key.display()));
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --key {} --site example.test", dir.path().join("lib").display(), cert.display(), key.display()));
         assert_eq!(code, 65);
         assert!(err.contains("ran out"), "{err}");
     }

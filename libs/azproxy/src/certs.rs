@@ -1,9 +1,11 @@
-//! The certificate of a proxy: where it is kept, how one is put in place, how it is looked at again, and what
+//! The certificate of a site: where it is kept, how one is put in place, how it is looked at again, and what
 //! `azproxy status` says about it.
 //!
-//! The source in this version is a file: `tls/bundle.pem` in the state folder (mode 0600), the chain and the private
-//! key in one PEM file, put there by `azproxy cert` (which checks the pair first, so a pair that would not serve is
-//! never written). It is the first of two sources the design has; the second, a certificate authority that is asked
+//! The source in this version is a file: `sites/<host>/tls/bundle.pem` in the state folder (mode 0600), the chain and
+//! the private key in one PEM file, put there by `azproxy cert` (which checks the pair first, so a pair that would not
+//! serve is never written). A certificate belongs to one site and is only served for a host it names: a pair that does
+//! not name the host of its site is refused ([`check`], code `certificate-host`), also when it is a good certificate of
+//! another host. A certificate for several sites (a wildcard) is put in place once for each site. It is the first of two sources the design has; the second, a certificate authority that is asked
 //! over ACME, comes with the next increment and writes the same file. The file is written whole and renamed into
 //! place, so a look never sees half of one.
 //!
@@ -102,23 +104,30 @@ pub fn join_bundle(chain: &[u8], key: &[u8]) -> Vec<u8> {
     bundle
 }
 
-/// Reads a bundle and checks that the pair would serve.
+/// Reads a bundle and checks that the pair would serve, and, when `host` is given, that the certificate names that
+/// host (a name of the certificate, or a wildcard that covers it).
 ///
 /// # Errors
 ///
-/// The failures of [`split_bundle`] and [`tls::load`].
-pub fn check(bundle: &[u8], limits: &Limits, policy: Policy, now: u64) -> Result<Loaded, Failure> {
+/// The failures of [`split_bundle`] and [`tls::load`], and an integrity failure (65) `certificate-host` for a
+/// certificate that does not name `host`.
+pub fn check(bundle: &[u8], limits: &Limits, policy: Policy, now: u64, host: Option<&str>) -> Result<Loaded, Failure> {
     let (chain, key) = split_bundle(bundle, limits)?;
-    tls::load(&chain, &key, limits, policy, now)
+    let loaded = tls::load(&chain, &key, limits, policy, now)?;
+    match host {
+        Some(host) if !loaded.names_host(host) => Err(bad("certificate-host", format!("the certificate is for {} and not for {host}: a certificate is only served for a host it names", loaded.facts.names.join(", ")))),
+        _ => Ok(loaded),
+    }
 }
 
-/// Checks a bundle and puts it in place in the state folder of a proxy on this computer.
+/// Checks a bundle against the host of a site and puts it in place in the folder of that site.
 ///
 /// # Errors
 ///
-/// The failures of [`check`], and an IO failure (74).
+/// The failures of [`check`], a usage failure (64) for a store that is not the store of a site, and an IO failure (74).
 pub fn import(store: &Store, bundle: &[u8], limits: &Limits, policy: Policy, now: u64) -> Result<Loaded, Failure> {
-    let loaded = check(bundle, limits, policy, now)?;
+    let host = store.site_name().ok_or_else(|| Failure::usage("a certificate belongs to a site: name it with --site HOST"))?;
+    let loaded = check(bundle, limits, policy, now, Some(&host))?;
     let (chain, key) = split_bundle(bundle, limits)?;
     perm::make_private_dir(&store.tls_dir())?;
     perm::write_file(&store.bundle_file(), &join_bundle(&chain, &key), 0o600, true)?;
@@ -243,37 +252,39 @@ impl CertStatus {
     }
 }
 
-/// What `cert-check` prints for a pair that would serve.
+/// What `cert-check` prints for a pair that would serve (for `host`, when it is given).
 ///
 /// # Errors
 ///
 /// The failures of [`check`], and an IO failure (74).
-pub fn check_report(bundle: &[u8], limits: &Limits, now: u64, out: &mut dyn std::io::Write) -> Result<(), Failure> {
-    let loaded = check(bundle, limits, Policy::Hybrid, now)?;
+pub fn check_report(bundle: &[u8], limits: &Limits, now: u64, host: Option<&str>, out: &mut dyn std::io::Write) -> Result<(), Failure> {
+    let loaded = check(bundle, limits, Policy::Hybrid, now, host)?;
     let text = format!("AZ-CERT-SHA256={}\nAZ-CERT-NAMES={}\nAZ-CERT-NOT-AFTER={}\nAZ-CERT-DAYS={}\n", hex(&loaded.leaf_sha256), loaded.facts.names.join(","), loaded.facts.not_after, loaded.days_left(now));
     out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
 
-/// What the loop that follows the place needs to look at the certificate again.
+/// What the loop that follows the place of one site needs to look at its certificate again.
 pub struct Keeper {
     pub certificates: Arc<Certificates>,
     pub policy: Policy,
+    /// The host of the site: the name its certificate must carry and the entry of the table it replaces.
+    pub host: String,
 }
 
 impl Keeper {
-    /// One look: reads the bundle, takes it if it loads and differs from the one in use, and writes
-    /// `state/certificate.txt`. Returns the line for the log when something changed.
+    /// One look: reads the bundle of the site, takes it if it loads, names the host and differs from the one in use, and
+    /// writes `state/certificate.txt`. Returns the line for the log when something changed.
     pub fn look(&self, store: &Store, limits: &Limits, now: u64) -> (CertStatus, Option<String>) {
         let mut log = None;
         let mut note = String::new();
         let mut refused = false;
         match perm::read_capped(&store.bundle_file(), bundle_cap(limits) as u64 + 1) {
-            Ok(bytes) => match check(&bytes, limits, self.policy, now) {
+            Ok(bytes) => match check(&bytes, limits, self.policy, now, Some(&self.host)) {
                 Ok(loaded) => {
-                    let in_use = self.certificates.get();
+                    let in_use = self.certificates.get(&self.host);
                     if in_use.as_ref().map(|in_use| in_use.leaf_sha256) != Some(loaded.leaf_sha256) {
                         log = Some(format!("certificate {} for {} ({} days left)", &hex(&loaded.leaf_sha256)[..16], loaded.facts.names.join(", "), loaded.days_left(now)));
-                        self.certificates.set(loaded);
+                        self.certificates.set(&self.host, loaded);
                     }
                 }
                 Err(failure) => {
@@ -288,15 +299,15 @@ impl Keeper {
                 note = failure.message;
             }
         }
-        let in_use = self.certificates.get();
-        let (hybrid, classical) = self.certificates.handshakes();
+        let in_use = self.certificates.get(&self.host);
+        let (hybrid, classical) = self.certificates.handshakes(&self.host);
         let state = match (&in_use, refused) {
             (None, _) => State::None,
             (Some(_), true) => State::Kept,
             (Some(_), false) => State::Serving,
         };
         if state == State::None && note.is_empty() {
-            note = "no certificate yet: put one in place with azproxy cert".to_string();
+            note = format!("no certificate yet: put one in place with azproxy cert --site {}", self.host);
         }
         if let Some(loaded) = &in_use {
             let days = loaded.days_left(now);
@@ -335,7 +346,7 @@ pub(crate) mod remote_cert {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
+        remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
         unit::{BINARY_PATH, SERVICE, USER},
     };
 
@@ -349,8 +360,8 @@ pub(crate) mod remote_cert {
     ///
     /// # Errors
     ///
-    /// A failure (1) when the random source does not answer.
-    pub fn cert_script(bundle: &[u8], short: &str, rng: &mut dyn Rng) -> Result<String, Failure> {
+    /// A failure (1) when the random source does not answer, a usage failure (64) for a site that is no host name.
+    pub fn cert_script(bundle: &[u8], short: &str, site: Option<&str>, rng: &mut dyn Rng) -> Result<String, Failure> {
         let text = String::from_utf8_lossy(bundle);
         let marker = loop {
             let word = format!("AZPROXY_END_{}", hex_token(rng, 8)?.to_ascii_uppercase());
@@ -359,17 +370,19 @@ pub(crate) mod remote_cert {
             }
         };
         let root = crate::connect::server_root().display().to_string();
+        let chosen = site_fragment(site)?;
         Ok(format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\nTMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
-             if ! \"$BIN\" cert-check < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
-             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/tls\"\n\
-             $SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/bundle\" \"$ROOT/tls/.bundle.new\"\n\
-             $SUDO mv -f \"$ROOT/tls/.bundle.new\" \"$ROOT/tls/bundle.pem\"\n\
+            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
+             if ! \"$BIN\" cert-check --site \"$SITE\" < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
+             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
+             $SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/bundle\" \"$ROOT/sites/$SITE/tls/.bundle.new\"\n\
+             $SUDO mv -f \"$ROOT/sites/$SITE/tls/.bundle.new\" \"$ROOT/sites/$SITE/tls/bundle.pem\"\n\
              cat \"$TMP/check\"\n\
              LINE=''\n\
-             for _ in $(seq 1 {tries}); do\n  LINE=$($SUDO \"$BIN\" status --root \"$ROOT\" | sed -n 's/^certificate  *//p' | head -n 1) || true\n  case \"$LINE\" in *{short}*) break ;; esac\n  sleep 2\ndone\n\
+             for _ in $(seq 1 {tries}); do\n  LINE=$($SUDO \"$BIN\" status --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^certificate  *//p' | head -n 1) || true\n  case \"$LINE\" in *{short}*) break ;; esac\n  sleep 2\ndone\n\
              case \"$LINE\" in *{short}*) echo 'AZ-TAKEN=yes' ;; *) echo 'AZ-TAKEN=no' ;; esac\n\
              echo \"AZ-CERTIFICATE=$LINE\"\n\
+             echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n",
             newline = if text.ends_with('\n') { "" } else { "\n" },
             tries = TAKE_SECONDS / 2,
@@ -383,7 +396,7 @@ pub(crate) mod remote_cert {
     /// A failure for an unknown proxy (2), a connection that does not work, a host key that is not the one that was
     /// confirmed (77), a proxy that is not installed, or a pair the server refuses (65, with its reason).
     #[allow(clippy::too_many_arguments)]
-    pub fn cert_remote(ssh: &dyn SshTransport, home: &Home, name: &str, bundle: &[u8], loaded: &Loaded, now: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    pub fn cert_remote(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>, bundle: &[u8], loaded: &Loaded, now: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
         let record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;
         let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -398,7 +411,7 @@ pub(crate) mod remote_cert {
         let names = loaded.facts.names.join(", ");
         say(err, format!("[2/3] sending the certificate for {names} to {name}"));
         let short = hex(&loaded.leaf_sha256)[..16].to_string();
-        let script = cert_script(bundle, &short, rng)?;
+        let script = cert_script(bundle, &short, site, rng)?;
         let poll = crate::limits::Limits::default().poll_seconds;
         say(
             err,
@@ -414,8 +427,8 @@ pub(crate) mod remote_cert {
         } else {
             let _ = writeln!(out, "it is in place; {name} has not taken it yet (its look is every poll-seconds). See: azproxy status --proxy {name}");
         }
-        let first = loaded.facts.names.first().map_or("", String::as_str);
-        let _ = writeln!(out, "Next: open https://{first}/");
+        let served = picked_site(&output, site).unwrap_or_default();
+        let _ = writeln!(out, "Next: open https://{served}/");
         Ok(())
     }
 }

@@ -65,12 +65,30 @@ fn prune_keeps_the_newest_and_the_live_one_and_drops_half_decoded_folders() {
         fs::create_dir(store.versions_dir().join(name)).unwrap();
     }
     fs::create_dir(store.versions_dir().join(format!("{}.partial", names[4]))).unwrap();
-    store.prune(2, &names[0]);
+    store.prune_with(2, &names[0], std::time::Duration::ZERO);
     let left = store.versions();
     assert_eq!(left, [names[0].clone(), names[3].clone(), names[4].clone()], "the live (oldest) one stays");
     assert!(!store.versions_dir().join(format!("{}.partial", names[4])).exists());
     store.prune(0, &names[4]);
     assert!(store.versions().contains(&names[4]), "at least one is kept");
+}
+
+#[test]
+fn prune_leaves_a_young_half_decoded_folder_and_the_version_that_state_current_names() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path());
+    store.ensure().unwrap();
+    let names: Vec<String> = (1..=4).map(|n| version_name(n, &root_of(n as u8))).collect();
+    for name in &names {
+        fs::create_dir(store.versions_dir().join(name)).unwrap();
+    }
+    let partial = store.versions_dir().join(format!("{}.4242-7.partial", names[3]));
+    fs::create_dir(&partial).unwrap();
+    // Another process named the oldest version live while this one was about to prune it.
+    store.set_current(&names[0]).unwrap();
+    store.prune(1, &names[3]);
+    assert!(partial.exists(), "a decode that began a moment ago is still running somewhere");
+    assert_eq!(store.versions(), [names[0].clone(), names[3].clone()], "the live one and the one state/current names stay");
 }
 
 #[test]
@@ -103,4 +121,63 @@ fn a_place_is_read_and_a_missing_one_says_what_to_run() {
     assert!(error.message.contains("azproxy connect"), "{}", error.message);
     fs::write(store.place_file(), "azproxy-place 1\nfolder /srv/drive\nobject site.sdt\nfollow latest\n").unwrap();
     assert_eq!(store.place().unwrap().object, "site.sdt");
+}
+
+#[test]
+fn a_site_name_is_a_host_name_in_lower_case_and_nothing_else() {
+    for good in ["pages.example.org", "a", "a-b.c1", "127.0.0.1", "localhost"] {
+        assert!(valid_site_name(good), "{good}");
+    }
+    for bad in ["", ".", "..", "a..b", "-a", "a-", ".a", "a.", "A.test", "a b", "a/b", "../a", "a:80", "[::1]", "ä.test", &"a".repeat(254)] {
+        assert!(!valid_site_name(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_site_has_a_folder_of_its_own_under_sites_and_the_key_stays_with_the_proxy() {
+    let dir = TempDir::new("azproxy-store");
+    let proxy = Store::new(dir.path().join("state"));
+    assert!(proxy.site_names().is_empty(), "no folder at all is no site");
+    assert_eq!(proxy.site("../x").unwrap_err().exit, 64);
+    assert_eq!(proxy.ensure_site("A.test").unwrap_err().exit, 64);
+    assert!(!proxy.sites_dir().exists(), "a bad name makes no folder");
+
+    let a = proxy.ensure_site("a.test").unwrap();
+    let b = proxy.ensure_site("b.test").unwrap();
+    assert_eq!(a.root(), proxy.root().join("sites").join("a.test"));
+    for site in [&a, &b] {
+        assert!(site.state_dir().is_dir() && site.incoming_dir().is_dir() && site.versions_dir().is_dir());
+    }
+    assert_eq!(a.bridge_key_file(), proxy.bridge_key_file(), "one key for the proxy");
+    assert_eq!(a.bridge_key_file(), proxy.root().join("bridge.key"));
+    assert_eq!(a.bundle_file(), proxy.root().join("sites").join("a.test").join("tls").join("bundle.pem"));
+    assert_ne!(a.place_file(), b.place_file());
+    assert_eq!((a.site_name().as_deref(), b.site_name().as_deref(), proxy.site_name()), (Some("a.test"), Some("b.test"), None));
+    // Files and folders that are not hosts are not sites.
+    fs::write(proxy.sites_dir().join("a-file.test"), "x").unwrap();
+    fs::create_dir(proxy.sites_dir().join("Not A Host")).unwrap();
+    fs::create_dir(proxy.sites_dir().join(".hidden")).unwrap();
+    assert_eq!(proxy.site_names(), ["a.test", "b.test"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(a.root()).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(proxy.sites_dir()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+}
+
+#[test]
+fn the_versions_of_one_site_are_not_touched_by_the_pruning_of_another() {
+    let dir = TempDir::new("azproxy-store");
+    let proxy = Store::new(dir.path().join("state"));
+    let (a, b) = (proxy.ensure_site("a.test").unwrap(), proxy.ensure_site("b.test").unwrap());
+    let names: Vec<String> = (1..=4).map(|version| version_name(version, &root_of(version as u8))).collect();
+    for store in [&a, &b] {
+        for name in &names {
+            fs::create_dir_all(store.versions_dir().join(name)).unwrap();
+        }
+    }
+    a.prune_with(2, &names[3], Duration::ZERO);
+    assert_eq!(a.versions(), names[2..], "the newest two stay");
+    assert_eq!(b.versions(), names, "the other site has all of its own");
 }

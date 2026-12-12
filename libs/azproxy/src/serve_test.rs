@@ -1,7 +1,7 @@
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    sync::atomic::Ordering,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -10,10 +10,11 @@ use azul_storage::{testing::TempDir, Credentials};
 
 use super::*;
 use crate::{
-    fixtures::{container, keyset, put, small_site, SITE},
-    link_sim::LinkSim,
+    fixtures::{container, keyset, open, put, small_site, Keyset, SITE},
+    link::PublicLink,
+    link_sim::{Fault, LinkSim},
     place::{Place, Source},
-    status::State,
+    status::{State, Status},
 };
 
 struct NoOpener;
@@ -25,9 +26,17 @@ impl Opener for NoOpener {
 }
 
 fn get(addr: SocketAddr, path: &str) -> String {
+    ask(addr, &format!("GET {path} HTTP/1.0\r\n\r\n"))
+}
+
+fn get_host(addr: SocketAddr, host: &str, path: &str) -> String {
+    ask(addr, &format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n"))
+}
+
+fn ask(addr: SocketAddr, raw: &str) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    stream.write_all(format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes()).unwrap();
+    stream.write_all(raw.as_bytes()).unwrap();
     let mut out = String::new();
     let _ = stream.read_to_string(&mut out);
     out
@@ -37,25 +46,33 @@ fn local(config_port: u16) -> Config {
     Config { bind: "127.0.0.1".to_string(), port: config_port, ..Config::default() }
 }
 
+/// A folder of a proxy, with its key.
+fn proxy_with_key(dir: &TempDir, keys: &Keyset) -> Store {
+    let proxy = Store::new(dir.path().join("state"));
+    perm::make_private_dir(proxy.root()).unwrap();
+    perm::write_file(&proxy.bridge_key_file(), keys.bridge.to_text().as_bytes(), 0o600, true).unwrap();
+    proxy
+}
+
 #[test]
 fn a_proxy_answers_503_until_the_first_look_and_then_serves_the_site_without_a_restart() {
     let dir = TempDir::new("azproxy-serve");
-    let store = Store::new(dir.path().join("state"));
     let keys = keyset();
-    store.ensure().unwrap();
-    azdrive_cli::tools::perm::write_file(&store.bridge_key_file(), keys.bridge.to_text().as_bytes(), 0o600, true).unwrap();
+    let proxy = proxy_with_key(&dir, &keys);
+    let store = proxy.ensure_site("pages.test").unwrap();
     let drive = dir.path().join("drive");
     std::fs::create_dir_all(&drive).unwrap();
     std::fs::write(store.place_file(), Place { source: Source::Folder(drive.clone()), object: "site.sdt".to_string(), publisher: None }.to_text()).unwrap();
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let limits = Limits::default();
     let mut log = Vec::new();
-    let started = start(&store, &local(0), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
-    assert!(log.iter().any(|line| line == "no live version at the start"), "{log:?}");
+    let started = start(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
+    assert!(log.iter().any(|line| line == "pages.test: no live version at the start"), "{log:?}");
     assert!(get(started.addr, "/").starts_with("HTTP/1.1 503 "));
 
+    let run = started.fleet.run("pages.test").expect("the site runs");
     let sim = LinkSim::new();
-    let runner = Runner { store: &store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &started.shared, keeper: None };
+    let runner = Runner { store: &run.store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &run.shared, keeper: None };
     assert_eq!(runner.step(1).status.state, State::Waiting);
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     put(&drive, "site.sdt", &bytes, 1_700_000_050);
@@ -68,16 +85,29 @@ fn a_proxy_answers_503_until_the_first_look_and_then_serves_the_site_without_a_r
 
     // A restart answers with what was verified before, before the first look.
     let mut log = Vec::new();
-    let again = start(&store, &local(0), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
-    assert!(log.iter().any(|line| line.starts_with("live at the start: version 1 (4 files)")), "{log:?}");
+    let again = start(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
+    assert!(log.iter().any(|line| line.starts_with("pages.test: live at the start: version 1 (4 files)")), "{log:?}");
     assert!(get(again.addr, "/style.css").ends_with("body{margin:0}"));
     again.stop();
 }
 
 #[test]
+fn a_proxy_with_no_site_yet_says_so_and_answers_503() {
+    let dir = TempDir::new("azproxy-serve");
+    let proxy = Store::new(dir.path().join("state"));
+    let clock: Clock = Arc::new(|| 5);
+    let mut log = Vec::new();
+    let started = start(&proxy, &local(0), &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap();
+    assert!(log.iter().any(|line| line == "no site yet: run azproxy follow LINK --site HOST"), "{log:?}");
+    assert!(get(started.addr, "/").starts_with("HTTP/1.1 503 "));
+    started.stop();
+}
+
+#[test]
 fn serve_runs_until_stopped_and_stops_the_listener() {
     let dir = TempDir::new("azproxy-serve");
-    let store = Store::new(dir.path().join("state"));
+    let proxy = Store::new(dir.path().join("state"));
+    proxy.ensure_site("pages.test").unwrap();
     let clock: Clock = Arc::new(|| 5);
     let mut limits = Limits::default();
     limits.poll_seconds = 5;
@@ -88,26 +118,155 @@ fn serve_runs_until_stopped_and_stops_the_listener() {
         flag.store(true, Ordering::SeqCst);
     });
     let mut log = Vec::new();
-    serve(&store, &local(0), &limits, &NoOpener, &*LinkSim::new(), &clock, &stop, &mut |line| log.push(line.to_string())).unwrap();
+    serve(&proxy, &local(0), &limits, &NoOpener, &*LinkSim::new(), &clock, &stop, &mut |line| log.push(line.to_string())).unwrap();
     timer.join().unwrap();
     assert!(log.iter().any(|line| line.starts_with("listening on http://127.0.0.1:")), "{log:?}");
-    assert!(log.iter().any(|line| line.starts_with("waiting: version 0: ")), "{log:?}");
+    assert!(log.iter().any(|line| line.starts_with("pages.test: waiting: version 0: ")), "{log:?}");
 }
 
 #[test]
 fn a_live_version_that_cannot_be_loaded_is_left_out_with_a_line_in_the_log() {
     let dir = TempDir::new("azproxy-serve");
-    let store = Store::new(dir.path().join("state"));
-    store.ensure().unwrap();
+    let proxy = Store::new(dir.path().join("state"));
+    let store = proxy.ensure_site("pages.test").unwrap();
     let name = crate::store::version_name(1, &[3; 32]);
     std::fs::create_dir_all(store.versions_dir().join(&name)).unwrap();
     store.set_current(&name).unwrap();
     let clock: Clock = Arc::new(|| 5);
     let mut log = Vec::new();
-    let started = start(&store, &local(0), &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap();
-    assert!(log.iter().any(|line| line.contains("cannot be loaded and is left out")), "{log:?}");
+    let started = start(&proxy, &local(0), &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap();
+    assert!(log.iter().any(|line| line.starts_with("pages.test: ") && line.contains("cannot be loaded and is left out")), "{log:?}");
     assert!(get(started.addr, "/").starts_with("HTTP/1.1 503 "));
     started.stop();
+}
+
+#[test]
+fn the_files_of_the_first_version_become_a_site_when_the_proxy_starts() {
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let proxy = proxy_with_key(&dir, &keys);
+    // The layout of the first version: everything in the folder itself, and a certificate for example.test.
+    let old = Store::new(proxy.root());
+    old.ensure().unwrap();
+    let (bytes, written) = container(&keys, SITE, 1, &small_site());
+    let name = crate::store::version_name(1, &written.root);
+    crate::site::decode(&open(bytes, &keys), &old.versions_dir().join(&name)).unwrap();
+    old.set_current(&name).unwrap();
+    std::fs::write(old.place_file(), Place { source: Source::Folder(dir.path().join("drive")), object: "site.sdt".to_string(), publisher: None }.to_text()).unwrap();
+    let pki = crate::pki::make(&["example.test"], crate::pki::LONG, 1);
+    perm::make_private_dir(&old.tls_dir()).unwrap();
+    perm::write_file(&old.bundle_file(), &crate::certs::join_bundle(&pki.chain_pem, &pki.key_pem), 0o600, true).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let mut log = Vec::new();
+    let started = start(&proxy, &local(0), &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap();
+    assert!(log.iter().any(|line| line.starts_with("the files of the first version are now the site example.test: moved place.txt, state, incoming, versions, tls")), "{log:?}");
+    assert!(log.iter().any(|line| line.starts_with("example.test: live at the start: version 1 (4 files)")), "{log:?}");
+    assert!(get(started.addr, "/style.css").ends_with("body{margin:0}"));
+    assert!(!proxy.root().join("place.txt").exists() && !proxy.root().join("state").exists(), "nothing of it is left in the folder of the proxy");
+    assert!(proxy.site("example.test").unwrap().place_file().is_file());
+    assert!(proxy.bridge_key_file().is_file(), "the key stays where it was");
+    started.stop();
+}
+
+#[test]
+fn the_folders_of_the_sites_are_looked_at_again_and_a_site_that_comes_or_goes_is_started_or_taken_out() {
+    let dir = TempDir::new("azproxy-serve");
+    let proxy = Store::new(dir.path().join("state"));
+    proxy.ensure_site("a.test").unwrap();
+    let clock: Clock = Arc::new(|| 5);
+    let mut log = Vec::new();
+    let mut fleet = Fleet::new(&proxy, &local(0), &Limits::default(), &clock);
+    let (added, gone) = fleet.scan(&mut |line| log.push(line.to_string()));
+    assert_eq!((added.len(), gone.len()), (1, 0));
+    assert_eq!(fleet.sites.hosts(), ["a.test"]);
+    let (added, gone) = fleet.scan(&mut |line| log.push(line.to_string()));
+    assert_eq!((added.len(), gone.len()), (0, 0), "a look at the same folders starts nothing");
+    proxy.ensure_site("b.test").unwrap();
+    let (added, _) = fleet.scan(&mut |line| log.push(line.to_string()));
+    assert_eq!(added.iter().map(|run| run.host.as_str()).collect::<Vec<_>>(), ["b.test"]);
+    std::fs::remove_dir_all(proxy.sites_dir().join("a.test")).unwrap();
+    let (added, gone) = fleet.scan(&mut |line| log.push(line.to_string()));
+    assert_eq!((added.len(), gone.iter().map(|run| run.host.as_str()).collect::<Vec<_>>()), (0, vec!["a.test"]));
+    assert_eq!(fleet.sites.hosts(), ["b.test"]);
+    assert!(log.iter().any(|line| line == "a.test: the folder of the site is gone: it is not served any more"), "{log:?}");
+}
+
+#[test]
+fn the_most_sites_is_the_setting_and_the_ones_over_it_are_said_once_and_started_when_there_is_room() {
+    let dir = TempDir::new("azproxy-serve");
+    let proxy = Store::new(dir.path().join("state"));
+    for host in ["a.test", "b.test", "c.test"] {
+        proxy.ensure_site(host).unwrap();
+    }
+    let mut limits = Limits::default();
+    limits.sites = 2;
+    let clock: Clock = Arc::new(|| 5);
+    let mut log = Vec::new();
+    let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock);
+    fleet.scan(&mut |line| log.push(line.to_string()));
+    fleet.scan(&mut |line| log.push(line.to_string()));
+    assert_eq!(fleet.sites.hosts(), ["a.test", "b.test"]);
+    let said: Vec<&String> = log.iter().filter(|line| line.starts_with("c.test: not served")).collect();
+    assert_eq!(said.len(), 1, "{log:?}");
+    assert!(said[0].contains("2 sites already") && said[0].contains("setting sites"), "{}", said[0]);
+    std::fs::remove_dir_all(proxy.sites_dir().join("a.test")).unwrap();
+    let (added, _) = fleet.scan(&mut |line| log.push(line.to_string()));
+    assert_eq!(added.iter().map(|run| run.host.as_str()).collect::<Vec<_>>(), ["c.test"], "there is room again");
+}
+
+#[test]
+fn a_site_that_fails_does_not_stop_the_others() {
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let proxy = proxy_with_key(&dir, &keys);
+    let sim = LinkSim::new();
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    let owner = keys.owner.signer_public();
+    // a: the link is down. b: a good file. c: a file that the key pinned for its link did not sign.
+    for (host, id, publisher) in [("a.test", "aaaaaaaaaaaa", owner), ("b.test", "bbbbbbbbbbbb", owner), ("c.test", "cccccccccccc", [9u8; 32])] {
+        let store = proxy.ensure_site(host).unwrap();
+        let link = PublicLink { origin: "https://sim.test".to_string(), id: id.to_string() };
+        std::fs::write(store.place_file(), Place { source: Source::Url(link), object: String::new(), publisher: Some(publisher) }.to_text()).unwrap();
+        sim.put(id, &bytes);
+    }
+    sim.fault("aaaaaaaaaaaa", Fault::Status(503));
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let limits = Limits::default();
+    let config = local(0);
+    let lines = Mutex::new(Vec::<String>::new());
+    let stop = AtomicBool::new(false);
+    let (result, seen) = thread::scope(|scope| {
+        let running = scope.spawn(|| serve(&proxy, &config, &limits, &NoOpener, &*sim, &clock, &stop, &mut |line| lines.lock().unwrap().push(line.to_string())));
+        let mut addr = None;
+        let mut page = String::new();
+        for _ in 0..200 {
+            if addr.is_none() {
+                addr = lines.lock().unwrap().iter().find_map(|line| line.strip_prefix("listening on http://")?.split('/').next()?.parse::<SocketAddr>().ok());
+            }
+            if let Some(addr) = addr {
+                page = get_host(addr, "b.test", "/");
+                if page.starts_with("HTTP/1.1 200 ") {
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let addr = addr.expect("the proxy said where it listens");
+        let seen = (page, get_host(addr, "a.test", "/"), get_host(addr, "c.test", "/"), get_host(addr, "nobody.test", "/"));
+        stop.store(true, Ordering::SeqCst);
+        (running.join().unwrap(), seen)
+    });
+    result.unwrap();
+    assert!(seen.0.ends_with("<h1>front</h1>"), "site b is served although a and c fail: {}", seen.0);
+    assert!(seen.1.starts_with("HTTP/1.1 503 "), "a: {}", seen.1);
+    assert!(seen.2.starts_with("HTTP/1.1 503 "), "c: {}", seen.2);
+    assert!(seen.3.starts_with("HTTP/1.1 421 "), "a host that is no site: {}", seen.3);
+    let state = |host: &str| Status::load(&proxy.site(host).unwrap()).unwrap().unwrap().state;
+    assert_eq!((state("a.test"), state("b.test"), state("c.test")), (State::Down, State::Serving, State::Refused));
+    let log = lines.lock().unwrap().join("\n");
+    for expected in ["a.test: down: version 0: ", "b.test: serving: version 1: ", "c.test: refused: version 0: "] {
+        assert!(log.contains(expected), "{expected:?} is not in\n{log}");
+    }
 }
 
 mod https {
@@ -115,7 +274,7 @@ mod https {
 
     use super::*;
     use crate::{
-        certs::{self, State as CertState},
+        certs::{self, CertStatus, State as CertState},
         config::Https,
         pki,
         tls::Policy,
@@ -128,11 +287,15 @@ mod https {
     }
 
     fn secure_get(addr: SocketAddr, pki: &pki::Pki) -> (String, Vec<u8>) {
+        secure_get_as(addr, pki, "example.test")
+    }
+
+    fn secure_get_as(addr: SocketAddr, pki: &pki::Pki, host: &str) -> (String, Vec<u8>) {
         let client = pki::client_config(pki, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
         let sock = TcpStream::connect(addr).unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let mut stream = StreamOwned::new(ClientConnection::new(client, ServerName::try_from("example.test".to_string()).unwrap()).unwrap(), sock);
-        stream.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();
+        let mut stream = StreamOwned::new(ClientConnection::new(client, ServerName::try_from(host.to_string()).unwrap()).unwrap(), sock);
+        let _ = stream.write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes());
         let mut text = Vec::new();
         let _ = stream.read_to_end(&mut text);
         (String::from_utf8_lossy(&text).into_owned(), stream.conn.peer_certificates().map(|chain| chain[0].as_ref().to_vec()).unwrap_or_default())
@@ -141,16 +304,16 @@ mod https {
     #[test]
     fn a_proxy_with_https_serves_it_redirects_to_it_and_takes_a_new_certificate_without_a_restart() {
         let dir = TempDir::new("azproxy-serve");
-        let store = Store::new(dir.path().join("state"));
-        store.ensure().unwrap();
+        let proxy = Store::new(dir.path().join("state"));
+        let store = proxy.ensure_site("example.test").unwrap();
         let first = pki::make_with(&["example.test"], pki::LONG, 1, 2);
         let second = pki::make_with(&["example.test"], pki::LONG, 1, 3);
         let limits = Limits::default();
         certs::import(&store, &certs::join_bundle(&first.chain_pem, &first.key_pem), &limits, Policy::Hybrid, NOW).unwrap();
         let clock: Clock = Arc::new(|| NOW);
         let mut log = Vec::new();
-        let started = start(&store, &https_config(), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
-        assert!(log.iter().any(|line| line.starts_with("certificate ") && line.contains("example.test")), "{log:?}");
+        let started = start(&proxy, &https_config(), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
+        assert!(log.iter().any(|line| line.starts_with("example.test: certificate ") && line.contains("for example.test")), "{log:?}");
         assert!(log.iter().any(|line| line.starts_with("listening on https://127.0.0.1:")), "{log:?}");
         let (https, redirect) = (started.https_addr.unwrap(), started.redirect_addr.unwrap());
 
@@ -158,7 +321,7 @@ mod https {
         assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Strict-Transport-Security"), "{answer}");
         assert_eq!(leaf, first.leaf_der);
         let moved = get(redirect, "/a");
-        assert!(moved.starts_with("HTTP/1.1 421 "), "the redirect needs a Host that the certificate names: {moved}");
+        assert!(moved.starts_with("HTTP/1.1 421 "), "the redirect needs a Host that is a site: {moved}");
         let mut raw = TcpStream::connect(redirect).unwrap();
         raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         raw.write_all(b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();
@@ -168,24 +331,72 @@ mod https {
 
         // The rotation: the file changes, the next look takes it, the next handshake shows it.
         certs::import(&store, &certs::join_bundle(&second.chain_pem, &second.key_pem), &limits, Policy::Hybrid, NOW).unwrap();
-        let (status, line) = started.keeper.as_ref().unwrap().look(&store, &limits, NOW + 30);
+        let run = started.fleet.run("example.test").unwrap();
+        let (status, line) = run.keeper.as_ref().unwrap().look(&store, &limits, NOW + 30);
         assert_eq!(status.state, CertState::Serving);
         assert!(line.is_some());
         assert_eq!(secure_get(https, &first).1, second.leaf_der);
-        assert!(started.keeper.as_ref().unwrap().certificates.handshakes().0 >= 2);
+        assert!(started.fleet.certificates.as_ref().unwrap().handshakes("example.test").0 >= 2);
         started.stop();
+    }
+
+    #[test]
+    fn two_sites_have_each_their_certificate_and_a_certificate_that_names_another_host_is_not_taken() {
+        let dir = TempDir::new("azproxy-serve");
+        let proxy = Store::new(dir.path().join("state"));
+        let (a, b) = (proxy.ensure_site("a.test").unwrap(), proxy.ensure_site("b.test").unwrap());
+        let (pki_a, pki_b) = (pki::make(&["a.test"], pki::LONG, 1), pki::make(&["b.test"], pki::LONG, 5));
+        let limits = Limits::default();
+        certs::import(&a, &certs::join_bundle(&pki_a.chain_pem, &pki_a.key_pem), &limits, Policy::Hybrid, NOW).unwrap();
+        // The file of b is the certificate of a: put there by hand, as a wrong copy would be.
+        perm::make_private_dir(&b.tls_dir()).unwrap();
+        perm::write_file(&b.bundle_file(), &certs::join_bundle(&pki_a.chain_pem, &pki_a.key_pem), 0o600, true).unwrap();
+        let clock: Clock = Arc::new(|| NOW);
+        let mut log = Vec::new();
+        let started = start(&proxy, &https_config(), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
+        assert!(log.iter().any(|line| line.starts_with("b.test: the certificate file is not taken: ") && line.contains("not for b.test")), "{log:?}");
+        let table = started.fleet.certificates.as_ref().unwrap();
+        assert_eq!(table.hosts(), ["a.test"], "b has no certificate in the table");
+        assert_eq!(CertStatus::load(&b).unwrap().unwrap().state, CertState::None);
+        let https = started.https_addr.unwrap();
+        assert_eq!(secure_get_as(https, &pki_a, "a.test").1, pki_a.leaf_der);
+        let (answer, leaf) = secure_get_as(https, &pki_a, "b.test");
+        assert!(leaf.is_empty() && answer.is_empty(), "no certificate for b.test: no handshake and no page: {answer}");
+        // The right certificate for b is taken at the next look.
+        certs::import(&b, &certs::join_bundle(&pki_b.chain_pem, &pki_b.key_pem), &limits, Policy::Hybrid, NOW).unwrap();
+        let (status, _) = started.fleet.run("b.test").unwrap().keeper.as_ref().unwrap().look(&b, &limits, NOW + 30);
+        assert_eq!(status.state, CertState::Serving);
+        assert_eq!(secure_get_as(https, &pki_b, "b.test").1, pki_b.leaf_der);
+        started.stop();
+    }
+
+    #[test]
+    fn a_site_that_goes_takes_its_certificate_out_of_the_table() {
+        let dir = TempDir::new("azproxy-serve");
+        let proxy = Store::new(dir.path().join("state"));
+        let store = proxy.ensure_site("example.test").unwrap();
+        let pki = pki::make(&["example.test"], pki::LONG, 1);
+        certs::import(&store, &certs::join_bundle(&pki.chain_pem, &pki.key_pem), &Limits::default(), Policy::Hybrid, NOW).unwrap();
+        let clock: Clock = Arc::new(|| NOW);
+        let mut fleet = Fleet::new(&proxy, &https_config(), &Limits::default(), &clock);
+        fleet.scan(&mut |_| {});
+        assert_eq!(fleet.certificates.as_ref().unwrap().hosts(), ["example.test"]);
+        std::fs::remove_dir_all(store.root()).unwrap();
+        fleet.scan(&mut |_| {});
+        assert!(fleet.certificates.as_ref().unwrap().hosts().is_empty() && fleet.sites.is_empty());
     }
 
     #[test]
     fn a_proxy_with_https_and_no_certificate_yet_starts_and_says_what_is_missing() {
         let dir = TempDir::new("azproxy-serve");
-        let store = Store::new(dir.path().join("state"));
+        let proxy = Store::new(dir.path().join("state"));
+        let store = proxy.ensure_site("example.test").unwrap();
         let clock: Clock = Arc::new(|| NOW);
         let mut log = Vec::new();
-        let started = start(&store, &https_config(), &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap();
-        let status = crate::certs::CertStatus::load(&store).unwrap().unwrap();
+        let started = start(&proxy, &https_config(), &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap();
+        let status = CertStatus::load(&store).unwrap().unwrap();
         assert_eq!(status.state, CertState::None);
-        assert!(status.note.contains("azproxy cert"), "{}", status.note);
+        assert!(status.note.contains("azproxy cert --site example.test"), "{}", status.note);
         let mut raw = TcpStream::connect(started.redirect_addr.unwrap()).unwrap();
         raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         raw.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").unwrap();

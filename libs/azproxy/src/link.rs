@@ -62,7 +62,7 @@ fn loopback(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "[::1]" | "localhost")
 }
 
-fn valid_host(host: &str) -> bool {
+pub(crate) fn valid_host(host: &str) -> bool {
     if host.starts_with('[') {
         return host == "[::1]";
     }

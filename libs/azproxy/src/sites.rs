@@ -1,0 +1,152 @@
+//! The sites of a running proxy: which host is which site, and what is live for it.
+//!
+//! One proxy serves many sites, each by its host (its own folder `sites/<host>/`, its own follower, versions and
+//! certificate). The listeners ask this table for the live version of a request, and the thread that supervises the
+//! folders adds and takes out the entries as the folders come and go.
+//!
+//! Which entry answers a request:
+//!
+//! * On HTTPS the entry that the name of the handshake (SNI) names, and only that one: the `Host` of the request must be
+//!   that name too, so a certificate of site A never carries a request for site B.
+//! * On the plain listener of this computer the entry that the `Host` names. A request that names none gets the only
+//!   site when there is just one, so that `curl http://127.0.0.1:8080/` works on a proxy with one site. With more than
+//!   one site such a request is a 421.
+//! * On the redirect port the entry that the `Host` names, and a 421 for every other host.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, RwLock, RwLockReadGuard},
+};
+
+use azdrive_cli::tools::exit::{self, Failure};
+
+use crate::{limits::Limits, server::Shared, store::Store};
+
+/// The table of the sites that run, by host.
+#[derive(Debug, Default)]
+pub struct Sites {
+    map: RwLock<BTreeMap<String, Arc<Shared>>>,
+}
+
+/// What the plain listener does with a request.
+#[derive(Debug)]
+pub enum Route {
+    /// The site that answers.
+    Site(Arc<Shared>),
+    /// There is no site at all yet: the answer is the one for a site with no live version.
+    Nobody,
+    /// The host is none of the sites, and there is more than one site to choose from.
+    Foreign,
+}
+
+impl Sites {
+    #[must_use]
+    pub fn new() -> Sites {
+        Sites::default()
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, BTreeMap<String, Arc<Shared>>> {
+        self.map.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The site of a host.
+    #[must_use]
+    pub fn get(&self, host: &str) -> Option<Arc<Shared>> {
+        self.read().get(host).cloned()
+    }
+
+    /// Puts a site in the table (replaces the one of the same host).
+    pub fn add(&self, host: &str, shared: Arc<Shared>) {
+        self.map.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(host.to_string(), shared);
+    }
+
+    /// Takes a site out: its host is answered with a 421 from now on.
+    pub fn remove(&self, host: &str) {
+        self.map.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(host);
+    }
+
+    /// The hosts, sorted.
+    #[must_use]
+    pub fn hosts(&self) -> Vec<String> {
+        self.read().keys().cloned().collect()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.read().len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.read().is_empty()
+    }
+
+    /// The site for a request on the plain listener of this computer.
+    #[must_use]
+    pub fn route_plain(&self, host: Option<&str>) -> Route {
+        let map = self.read();
+        if let Some(shared) = host.and_then(|host| map.get(host)) {
+            return Route::Site(Arc::clone(shared));
+        }
+        let mut all = map.values();
+        match (all.next(), all.next()) {
+            (None, _) => Route::Nobody,
+            (Some(only), None) => Route::Site(Arc::clone(only)),
+            _ => Route::Foreign,
+        }
+    }
+}
+
+/// Whether the proxy has room for the site `host`: a site that has its folder already always has. A new one is refused
+/// when the proxy has as many sites as the setting `sites` allows.
+///
+/// # Errors
+///
+/// A refusal (2) that names the setting and the sites there are.
+pub fn room_for(proxy: &Store, host: &str, limits: &Limits) -> Result<(), Failure> {
+    let names = proxy.site_names();
+    if names.iter().any(|name| name == host) || names.len() < limits.sites {
+        return Ok(());
+    }
+    Err(Failure::new(
+        exit::REFUSED,
+        "sites-full",
+        format!("this proxy serves {} sites already ({}) and the most is {} (setting sites): take a site away first, or raise sites", names.len(), names.join(", "), limits.sites),
+    ))
+}
+
+/// The site a command works on: the one that was named, or the only one the proxy has. A site that is named and has
+/// no folder yet is made when `create` is set (and there is room for it); otherwise it is an error.
+///
+/// # Errors
+///
+/// A usage failure (64) for a name that is no host name, for no site and none named, for several and none named, and
+/// for a name that is no site when `create` is not set; the refusal of [`room_for`].
+pub fn pick_site(proxy: &Store, named: Option<&str>, create: bool, limits: &Limits) -> Result<Store, Failure> {
+    let names = proxy.site_names();
+    match named {
+        Some(host) if create => {
+            room_for(proxy, host, limits)?;
+            proxy.ensure_site(host)
+        }
+        Some(host) if names.iter().any(|name| name == host) => proxy.site(host),
+        Some(host) => Err(Failure::usage(format!("this proxy has no site {host}{}", list_of(&names)))),
+        None => match names.as_slice() {
+            [only] => proxy.site(only),
+            [] => Err(Failure::usage("this proxy has no site yet: name the host of the first one with --site HOST (for example --site pages.example.org)")),
+            many => Err(Failure::usage(format!("this proxy has {} sites ({}): say which with --site HOST", many.len(), many.join(", ")))),
+        },
+    }
+}
+
+fn list_of(names: &[String]) -> String {
+    if names.is_empty() {
+        " and no site at all yet".to_string()
+    } else {
+        format!(" (it has: {})", names.join(", "))
+    }
+}
+
+#[cfg(test)]
+#[path = "sites_test.rs"]
+mod tests;

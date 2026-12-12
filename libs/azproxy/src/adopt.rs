@@ -9,7 +9,9 @@
 //! 2. Against the live version: another site id is refused. The same version with the same root is the same file
 //!    again. With `refuse-older` (on by default) an older version is refused, and the same version with other
 //!    content is refused too; with it off the proxy serves what it is given as long as the signature is valid.
-//! 3. Every block is checked, then the files are decoded into `versions/<n>-<root>.partial`, the folder is renamed,
+//! 3. The index must fit the share of memory of one site (`memory-mb` divided among `sites`); a file with more rows is
+//!    refused, naming both settings.
+//! 4. Every block is checked, then the files are decoded into `versions/<n>-<root>.partial`, the folder is renamed,
 //!    and `state/current` is replaced. Until that last step the old version answers.
 //!
 //! A refusal is not an error: it is a sentence for `status.txt`, and the live version keeps answering. A failure of
@@ -23,7 +25,7 @@ use azlin_sdt::{Container, FileSource, Kind, OpenOptions, SdtError};
 
 use crate::{
     limits::Limits,
-    site::{decode, Site},
+    site::{decode, index_memory, Site},
     status::{load_publisher, save_publisher, Seen},
     store::{version_name, Store},
     sync::Outcome,
@@ -45,6 +47,33 @@ pub struct Adopter<'a> {
 
 fn io_failure(error: &SdtError) -> Failure {
     Failure::new(exit::IO, "io", error.detail.clone())
+}
+
+/// Makes the decoded folder `partial` the version folder `target`. The name of the target holds the version and the root
+/// of the file, so a folder that is there already and loads has the same content: it is kept and `partial` is dropped.
+/// (A push and the follower of a link that take the same file meet here, and the second must not take the folder away
+/// from under the answers that the first one already gives.) A folder that does not load is what a crash left: it is
+/// replaced.
+fn put_in_place(partial: &Path, target: &Path) -> Result<Site, Failure> {
+    let io = |path: &Path, error: &std::io::Error| Failure::io(&path.display().to_string(), error);
+    if let Ok(site) = Site::load(target) {
+        let _ = fs::remove_dir_all(partial);
+        return Ok(site);
+    }
+    if target.exists() {
+        fs::remove_dir_all(target).map_err(|error| io(target, &error))?;
+    }
+    match fs::rename(partial, target) {
+        Ok(()) => Site::load(target),
+        // Another process put the same folder in place between the look and the rename: take its folder.
+        Err(error) => match Site::load(target) {
+            Ok(site) => {
+                let _ = fs::remove_dir_all(partial);
+                Ok(site)
+            }
+            Err(_) => Err(io(target, &error)),
+        },
+    }
 }
 
 impl Adopter<'_> {
@@ -73,7 +102,37 @@ impl Adopter<'_> {
         self.refuse(seen, format!("{} ({})", error.detail, error.code))
     }
 
+    /// Whether the file may replace the live version `live`: `Some` is the answer when it may not (the same file again,
+    /// another site, an older version).
+    fn compare(&self, container: &Container<FileSource>, live: Option<&Site>, seen: &Seen) -> Result<Option<Outcome>, Failure> {
+        let Some(live) = live else { return Ok(None) };
+        if container.manifest().site_id != live.site_id {
+            return self.refuse(seen, format!("the file at {} is another site than the one that is live (its site id differs); this site follows one page", self.what)).map(Some);
+        }
+        match container.version().cmp(&live.version) {
+            std::cmp::Ordering::Equal if container.root() == live.root => {
+                self.remember(seen)?;
+                Ok(Some(Outcome::Unchanged))
+            }
+            std::cmp::Ordering::Less if self.limits.refuse_older => self.refuse(seen, format!("the file is version {} and version {} is live: an older version is refused (the setting refuse-older is on)", container.version(), live.version)).map(Some),
+            std::cmp::Ordering::Equal if self.limits.refuse_older => self.refuse(seen, format!("the file is version {} like the live one but holds other content: a version number is used once (the setting refuse-older is on)", live.version)).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// The version that `state/current` names now, read again.
+    fn live_now(&self) -> Result<Option<Site>, Failure> {
+        Ok(match self.store.current()? {
+            Some(dir) => Site::load(&dir).ok(),
+            None => None,
+        })
+    }
+
     /// Opens, checks and decodes the file at `part`, and switches to it when it is allowed.
+    ///
+    /// The choice and the switch are made under a lock on `state/adopt.lock`, so a push and the follower of a link, two
+    /// processes, never switch at the same time, and each decides against the version that is live when it holds the
+    /// lock, not the one it saw when it began. The decode, which takes the time, is outside the lock.
     ///
     /// # Errors
     ///
@@ -89,32 +148,41 @@ impl Adopter<'_> {
             Ok(container) => container,
             Err(error) => return self.refused_by(seen, &error),
         };
-        if let Some(live) = current {
-            if container.manifest().site_id != live.site_id {
-                return self.refuse(seen, format!("the file at {} is another site than the one that is live (its site id differs); this proxy follows one site", self.what));
-            }
-            match container.version().cmp(&live.version) {
-                std::cmp::Ordering::Equal if container.root() == live.root => {
-                    self.remember(seen)?;
-                    return Ok(Outcome::Unchanged);
-                }
-                std::cmp::Ordering::Less if self.limits.refuse_older => return self.refuse(seen, format!("the file is version {} and version {} is live: an older version is refused (the setting refuse-older is on)", container.version(), live.version)),
-                std::cmp::Ordering::Equal if self.limits.refuse_older => return self.refuse(seen, format!("the file is version {} like the live one but holds other content: a version number is used once (the setting refuse-older is on)", live.version)),
-                _ => {}
-            }
+        if let Some(early) = self.compare(&container, current, seen)? {
+            return Ok(early);
+        }
+        let memory = index_memory(container.manifest().files.iter().map(|row| (row.path.len(), row.content_type.len(), row.etag.len())));
+        if memory > self.limits.site_memory_bytes() {
+            return self.refuse(
+                seen,
+                format!(
+                    "the index of the file ({} files) would hold {memory} bytes in memory and a site has {} (memory-mb={} shared by sites={}): raise memory-mb, or lower sites",
+                    container.manifest().files.len(),
+                    self.limits.site_memory_bytes(),
+                    self.limits.memory_mb,
+                    self.limits.sites
+                ),
+            );
         }
         if let Err(error) = container.verify() {
             return self.refused_by(seen, &error);
         }
         let name = version_name(container.version(), &container.root());
-        let partial = self.store.versions_dir().join(format!("{name}.partial"));
+        // A folder of its own for each process and thread: a push and the follower of a link may decode the same file at
+        // the same time.
+        let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
+        let partial = self.store.versions_dir().join(format!("{name}.{}-{thread}.partial", std::process::id()));
         let target = self.store.versions_dir().join(&name);
         decode(&container, &partial)?;
-        if target.exists() {
-            fs::remove_dir_all(&target).map_err(|error| Failure::io(&target.display().to_string(), &error))?;
+        let lock_path = self.store.state_dir().join("adopt.lock");
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|error| Failure::io(&lock_path.display().to_string(), &error))?;
+        lock.lock().map_err(|error| Failure::io(&lock_path.display().to_string(), &error))?;
+        let live = self.live_now()?;
+        if let Some(done) = self.compare(&container, live.as_ref(), seen)? {
+            let _ = fs::remove_dir_all(&partial);
+            return Ok(done);
         }
-        fs::rename(&partial, &target).map_err(|error| Failure::io(&target.display().to_string(), &error))?;
-        let site = Site::load(&target)?;
+        let site = put_in_place(&partial, &target)?;
         if pinned.is_none() {
             if let Some(signer) = container.signed_by() {
                 save_publisher(self.store, &signer)?;
@@ -123,6 +191,7 @@ impl Adopter<'_> {
         self.store.set_current(&name)?;
         self.remember(seen)?;
         self.store.prune(self.limits.versions_kept, &name);
+        drop(lock);
         Ok(Outcome::Switched(site))
     }
 }

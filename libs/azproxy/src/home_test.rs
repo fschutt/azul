@@ -109,10 +109,28 @@ fn the_site_id_is_made_once_and_kept_for_the_proxy() {
     use azul_crypto::rng::testing::SeqRng;
     let dir = TempDir::new("azproxy-home");
     let home = Home::new(dir.path());
-    let first = home.site_id("web", &mut SeqRng::counting(1, 16)).unwrap();
-    assert_eq!(home.site_id("web", &mut SeqRng::counting(2, 16)).unwrap(), first);
-    assert_ne!(home.site_id("other", &mut SeqRng::counting(3, 16)).unwrap(), first);
-    assert_eq!(home.site_id("bad name", &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64);
+    let first = home.site_id("web", None, &mut SeqRng::counting(1, 16)).unwrap();
+    assert_eq!(home.site_id("web", None, &mut SeqRng::counting(2, 16)).unwrap(), first);
+    assert_ne!(home.site_id("other", None, &mut SeqRng::counting(3, 16)).unwrap(), first);
+    assert_eq!(home.site_id("bad name", None, &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64);
     std::fs::write(dir.path().join("sites/web"), "azproxy-site-id 1\nid 12\n").unwrap();
-    assert_eq!(home.site_id("web", &mut SeqRng::counting(1, 16)).unwrap_err().exit, 78);
+    assert_eq!(home.site_id("web", None, &mut SeqRng::counting(1, 16)).unwrap_err().exit, 78);
+}
+
+#[test]
+fn every_site_of_a_proxy_has_an_id_of_its_own_and_a_name_that_is_no_host_has_none() {
+    use azul_crypto::rng::testing::SeqRng;
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    let plain = home.site_id("web", None, &mut SeqRng::counting(1, 16)).unwrap();
+    let a = home.site_id("web", Some("a.test"), &mut SeqRng::counting(2, 16)).unwrap();
+    let b = home.site_id("web", Some("b.test"), &mut SeqRng::counting(3, 16)).unwrap();
+    assert!(a != plain && b != plain && a != b);
+    assert_eq!(home.site_id("web", Some("a.test"), &mut SeqRng::counting(9, 16)).unwrap(), a, "made once");
+    assert_ne!(home.site_id("other", Some("a.test"), &mut SeqRng::counting(4, 16)).unwrap(), a, "the same host on another proxy is another site");
+    for bad in ["../x", "A.test", "", "a b"] {
+        assert_eq!(home.site_id("web", Some(bad), &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64, "{bad:?}");
+    }
+    let long = format!("{}.test", "a".repeat(246));
+    assert_eq!(home.site_id("web", Some(&long), &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64, "a name that would not fit as a file name");
 }

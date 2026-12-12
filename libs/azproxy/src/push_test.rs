@@ -123,6 +123,129 @@ fn the_report_is_one_line() {
     assert_eq!(String::from_utf8(out).unwrap(), "accepted: version 3 is live (4 files)\n");
 }
 
+mod race {
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::Duration,
+    };
+
+    use azdrive_cli::{
+        link::DriveLink,
+        transport::UreqTransport,
+        upload::{Handle, Opener},
+    };
+    use azul_storage::Credentials;
+
+    use super::*;
+    use crate::{
+        link::PublicLink,
+        link_sim::{HttpSim, LinkSim},
+        runner::Runner,
+        server::Shared,
+    };
+
+    const ID: &str = "abcdefghijkl";
+
+    struct NoOpener;
+
+    impl Opener for NoOpener {
+        fn open(&self, _link: &DriveLink, _credentials: Credentials, _resume: &std::path::Path) -> Result<Box<dyn Handle>, String> {
+            Err("link-bad:config".to_string())
+        }
+    }
+
+    /// A push of each version while the follower of the link, in another thread, looks at the link over a real socket
+    /// as fast as it can. Every version is on the link and pushed: the two take the same file at the same moment.
+    #[test]
+    fn a_loop_of_pushes_during_the_polls_of_a_link_leaves_the_live_version_whole_and_the_newest() {
+        let setup = setup();
+        let sim = LinkSim::new();
+        let server = HttpSim::start(&sim);
+        let link = PublicLink { origin: format!("http://{}", server.addr), id: ID.to_string() };
+        std::fs::write(setup.store.place_file(), Place { source: Source::Url(link), object: String::new(), publisher: Some(setup.keys.owner.signer_public()) }.to_text()).unwrap();
+        let shared = Shared::new(None);
+        let transport = UreqTransport::new();
+        let runner = || Runner { store: &setup.store, limits: &setup.limits, opener: &NoOpener, transport: &transport, shared: &shared, keeper: None };
+        let rounds = 12u64;
+        let stop = AtomicBool::new(false);
+        let mut failed: Vec<String> = Vec::new();
+        let passes = thread::scope(|scope| {
+            let poller = scope.spawn(|| {
+                let mut passes = Vec::new();
+                let mut now = 1_000;
+                while !stop.load(Ordering::SeqCst) {
+                    now += 1;
+                    let pass = runner().step(now);
+                    passes.push((pass.status.state, pass.status.note));
+                    thread::sleep(Duration::from_millis(1));
+                }
+                passes
+            });
+            for version in 1..=rounds {
+                let page = format!("<h1>{version}</h1>");
+                let (bytes, _) = container(&setup.keys, SITE, version, &[("index.html", page.as_bytes())]);
+                let file: PathBuf = setup.dir.path().join(format!("push-{version}.sdt"));
+                std::fs::write(&file, &bytes).unwrap();
+                sim.put(ID, &bytes);
+                if let Err(failure) = setup.accept(&file) {
+                    failed.push(format!("push of version {version}: {}: {}", failure.code, failure.message));
+                }
+            }
+            stop.store(true, Ordering::SeqCst);
+            poller.join().unwrap()
+        });
+        assert!(failed.is_empty(), "{failed:?}");
+        let down: Vec<&(State, String)> = passes.iter().filter(|(state, _)| *state == State::Down).collect();
+        assert!(down.is_empty(), "a look could not do its work: {:?}", down.first());
+        assert!(passes.len() > 3, "the follower looked {} times", passes.len());
+        // Whoever was last, the newest version is the live one, and it is whole: every file is there and reads back.
+        runner().step(9_999);
+        let live = setup.live().expect("a version is live");
+        assert_eq!(live.version, rounds);
+        assert_eq!(shared.get().expect("the follower took it").version, rounds);
+        let index = live.get("index.html").expect("the page has its index");
+        assert_eq!(std::fs::read(live.dir().join("f").join(index.number.to_string())).unwrap(), format!("<h1>{rounds}</h1>").into_bytes());
+        // Nothing half-made is left in the folder of the versions, and the newest versions are kept.
+        let names = setup.store.versions();
+        assert!(names.len() <= setup.limits.versions_kept && names.contains(&live.dir().file_name().unwrap().to_string_lossy().to_string()), "{names:?}");
+        let partial: Vec<String> = std::fs::read_dir(setup.store.versions_dir()).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).filter(|name| name.ends_with(".partial")).collect();
+        assert!(partial.is_empty(), "{partial:?}");
+    }
+
+    /// The same file taken by two threads at once: both end well, and the folder of the version is one whole folder.
+    #[test]
+    fn the_same_file_taken_twice_at_once_gives_one_whole_version() {
+        let setup = setup();
+        let file = setup.file("one.sdt", 1, &small_site());
+        for _ in 0..8 {
+            let results = thread::scope(|scope| {
+                let (a, b) = (scope.spawn(|| setup.accept(&file)), scope.spawn(|| setup.accept(&file)));
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            assert!(results.0.is_ok() && results.1.is_ok(), "{results:?}");
+            let live = setup.live().unwrap();
+            assert_eq!((live.version, live.files().len()), (1, 4));
+            for entry in live.files() {
+                assert!(live.open(entry).is_ok());
+            }
+        }
+    }
+
+    /// A file that is older than the live one is refused when it comes second, whatever its thread saw before.
+    #[test]
+    fn an_older_file_that_comes_after_a_newer_one_is_refused_and_the_newer_stays() {
+        let setup = setup();
+        let old = setup.file("old.sdt", 1, &small_site());
+        let new = setup.file("new.sdt", 2, &small_site());
+        setup.accept(&new).unwrap();
+        let refused = setup.accept(&old).unwrap_err();
+        assert_eq!(refused.code, "refused");
+        assert_eq!(setup.live().unwrap().version, 2);
+    }
+}
+
 #[cfg(feature = "install")]
 mod remote {
     use azul_crypto::rng::testing::SeqRng;
@@ -140,23 +263,31 @@ mod remote {
     }
 
     fn pushed(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>, file: &Path, cap: u64) -> (Result<(), Failure>, Scripted, String, String) {
+        pushed_to(answers, None, file, cap)
+    }
+
+    fn pushed_to(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>, site: Option<&str>, file: &Path, cap: u64) -> (Result<(), Failure>, Scripted, String, String) {
         let dir = TempDir::new("azproxy-push-home");
         let home = Home::new(dir.path());
         home.save_record(&record()).unwrap();
         let ssh = Scripted::new(1).answering(answers);
         pin(&home.known_hosts(), &ssh.key).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let result = push_remote(&ssh, &home, "web", file, &["container-bytes=1000000".to_string()], cap, &mut SeqRng::new(&[0x11; 16]), &mut out, &mut err);
+        let result = push_remote(&ssh, &home, "web", site, file, &["container-bytes=1000000".to_string()], cap, &mut SeqRng::new(&[0x11; 16]), &mut out, &mut err);
         (result, ssh, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
     #[test]
     fn the_script_runs_accept_as_the_user_of_the_proxy_and_cleans_up() {
-        let script = accept_script("/tmp/azlin-stage.azproxy-1", "/var/lib/azproxy", &["container-bytes=1000000".to_string()]);
+        let script = accept_script("/tmp/azlin-stage.azproxy-1", "/var/lib/azproxy", Some("pages.test"), &["container-bytes=1000000".to_string()]).unwrap();
         assert!(script.contains("AS='runuser -u azproxy --'") && script.contains("AS='sudo -n -u azproxy'"), "{script}");
-        assert!(script.contains("accept \"$ROOT/incoming/push.sdt\" --root \"$ROOT\" --limit 'container-bytes=1000000'") || script.contains("--limit container-bytes=1000000"), "{script}");
-        assert!(script.contains("trap '$SUDO rm -rf \"$STAGE\"' EXIT") && script.contains("rm -f \"$ROOT/incoming/push.sdt\""), "{script}");
+        assert!(script.contains("SITE=pages.test\n"), "{script}");
+        assert!(script.contains("accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --root \"$ROOT\" --site \"$SITE\" --limit 'container-bytes=1000000'") || script.contains("--limit container-bytes=1000000"), "{script}");
+        assert!(script.contains("trap '$SUDO rm -rf \"$STAGE\"' EXIT") && script.contains("rm -f \"$ROOT/sites/$SITE/incoming/push.sdt\""), "{script}");
         assert!(script.contains("AZ-ERROR=not-installed"));
+        let only = accept_script("/tmp/azlin-stage.azproxy-1", "/var/lib/azproxy", None, &[]).unwrap();
+        assert!(only.contains("AZ-ERROR=site-needed") && only.contains("sites/*"), "without a name it is the only folder of the proxy: {only}");
+        assert_eq!(accept_script("/tmp/s", "/var/lib/azproxy", Some("../etc"), &[]).unwrap_err().exit, 64, "a name that is no host is no part of a script");
         assert!(stage_script("/tmp/azlin-stage.azproxy-1").contains("mkdir -m 0700"));
     }
 
@@ -212,5 +343,38 @@ mod remote {
             std::os::unix::fs::symlink(&file, &link).unwrap();
             assert_eq!(checked_size(&link, 1 << 20).unwrap_err().code, "push-not-a-file");
         }
+    }
+
+    #[test]
+    fn the_site_the_script_says_it_used_is_in_the_words_and_in_the_next_command() {
+        let setup = setup();
+        let file = setup.file("one.sdt", 1, &small_site());
+        let (result, ssh, out, _) = pushed_to(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted: version 1 is live (4 files)\nAZ-SITE=pages.test\nAZ-STATE=changed\n", "")], Some("pages.test"), &file, 1 << 28);
+        result.unwrap();
+        assert_eq!(out, "web (site pages.test): accepted: version 1 is live (4 files)\nNext: azproxy status --proxy web --site pages.test\n");
+        assert!(ssh.scripts()[1].contains("SITE=pages.test"), "the name was put into the script");
+        // The only site of a proxy is found on the server: its name comes back.
+        let (result, _, out, _) = pushed(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted\nAZ-SITE=only.test\nAZ-STATE=changed\n", "")], &file, 1 << 28);
+        result.unwrap();
+        assert!(out.contains("(site only.test)") && out.ends_with("--site only.test\n"), "{out}");
+        // A word of the server that is no host name is not printed.
+        let (result, _, out, _) = pushed(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted\nAZ-SITE=x; rm -rf /\nAZ-STATE=changed\n", "")], &file, 1 << 28);
+        result.unwrap();
+        assert_eq!(out, "web: accepted\nNext: azproxy status --proxy web\n");
+    }
+
+    #[test]
+    fn a_proxy_with_several_sites_and_none_named_and_a_name_that_is_no_host_stop_the_push() {
+        let setup = setup();
+        let file = setup.file("one.sdt", 1, &small_site());
+        let (result, ..) = pushed(vec![output(0, "STAGE=ok\n", ""), output(44, "", "AZ-ERROR=site-needed\n")], &file, 1 << 28);
+        let failure = result.unwrap_err();
+        assert_eq!(failure.code, "site-needed");
+        assert!(failure.message.contains("--site HOST"), "{}", failure.message);
+        let (result, ssh, ..) = pushed_to(Vec::new(), Some("Not A Host"), &file, 1 << 28);
+        assert_eq!(result.unwrap_err().exit, 64);
+        assert!(ssh.scripts().is_empty() && ssh.copies().is_empty(), "nothing was sent for a bad name");
+        let (result, ..) = pushed_to(vec![output(0, "STAGE=ok\n", ""), output(45, "", "AZ-ERROR=sites-full\n")], Some("new.test"), &file, 1 << 28);
+        assert_eq!(result.unwrap_err().code, "sites-full");
     }
 }

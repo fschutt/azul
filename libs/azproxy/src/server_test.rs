@@ -18,6 +18,22 @@ fn decoded(dir: &TempDir, name: &str, version: u64, files: &[(&str, &[u8])]) -> 
     Site::load(&dir.path().join(name)).unwrap()
 }
 
+/// The table of sites with one site, `example.test`, whose live version is `shared`.
+fn one_site(shared: Arc<Shared>) -> Arc<Sites> {
+    let sites = Arc::new(Sites::new());
+    sites.add("example.test", shared);
+    sites
+}
+
+/// A table with the sites named, each with the live version of the page it is given.
+fn sites_with(pages: &[(&str, Arc<Shared>)]) -> Arc<Sites> {
+    let sites = Arc::new(Sites::new());
+    for (host, shared) in pages {
+        sites.add(host, Arc::clone(shared));
+    }
+    sites
+}
+
 struct Running {
     addr: SocketAddr,
     stop: Stop,
@@ -26,8 +42,12 @@ struct Running {
 
 impl Running {
     fn start(shared: Arc<Shared>, limits: Limits) -> Running {
+        Running::start_sites(one_site(shared), limits)
+    }
+
+    fn start_sites(sites: Arc<Sites>, limits: Limits) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
-        let server = Server::bind("127.0.0.1", 0, shared, limits, clock).unwrap();
+        let server = Server::bind("127.0.0.1", 0, sites, limits, clock).unwrap();
         let (addr, stop) = (server.addr(), server.stop_handle());
         Running { addr, stop, thread: Some(thread::spawn(move || server.run())) }
     }
@@ -127,14 +147,14 @@ fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_s
 #[test]
 fn an_address_that_is_none_and_a_port_that_is_taken_are_failures_with_a_hint() {
     let clock: Clock = Arc::new(|| 0);
-    let none = Server::bind("localhost", 0, Arc::new(Shared::new(None)), Limits::default(), Arc::clone(&clock));
+    let none = Server::bind("localhost", 0, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock));
     assert_eq!(none.err().unwrap().exit, 78);
     for public in ["0.0.0.0", "::", "203.0.113.7"] {
-        let refused = Server::bind(public, 0, Arc::new(Shared::new(None)), Limits::default(), Arc::clone(&clock));
+        let refused = Server::bind(public, 0, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock));
         assert_eq!(refused.err().unwrap().code, "plain-http-public", "{public}");
     }
-    let first = Server::bind("127.0.0.1", 0, Arc::new(Shared::new(None)), Limits::default(), Arc::clone(&clock)).unwrap();
-    let taken = Server::bind("127.0.0.1", first.addr().port(), Arc::new(Shared::new(None)), Limits::default(), clock);
+    let first = Server::bind("127.0.0.1", 0, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock)).unwrap();
+    let taken = Server::bind("127.0.0.1", first.addr().port(), Arc::new(Sites::new()), Limits::default(), clock);
     let error = taken.err().unwrap();
     assert_eq!(error.exit, 74);
     assert!(error.message.contains("choose another port"), "{}", error.message);
@@ -168,7 +188,7 @@ mod https {
     fn redirecting(certificates: &Arc<Certificates>, https_port: u16) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
         let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates) };
-        let server = Server::bind_mode("127.0.0.1", 0, mode, Arc::new(Shared::new(None)), Limits::default(), clock).unwrap();
+        let server = Server::bind_mode("127.0.0.1", 0, mode, Arc::new(Sites::new()), Limits::default(), clock).unwrap();
         let (addr, stop) = (server.addr(), server.stop_handle());
         Running { addr, stop, thread: Some(thread::spawn(move || server.run())) }
     }
@@ -177,15 +197,16 @@ mod https {
         pki::client_config(pki, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13])
     }
 
-    fn name() -> ServerName<'static> {
-        ServerName::try_from("example.test".to_string()).unwrap()
-    }
-
     /// One request over TLS: what came back as text, and the certificate the server showed.
     fn ask(addr: SocketAddr, config: Arc<ClientConfig>, raw: &[u8]) -> std::io::Result<(String, Vec<u8>)> {
+        ask_as(addr, config, "example.test", raw)
+    }
+
+    /// The same, asking for the name `host` in the handshake (SNI).
+    fn ask_as(addr: SocketAddr, config: Arc<ClientConfig>, host: &str, raw: &[u8]) -> std::io::Result<(String, Vec<u8>)> {
         let sock = TcpStream::connect(addr)?;
         sock.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let mut stream = StreamOwned::new(ClientConnection::new(config, name()).unwrap(), sock);
+        let mut stream = StreamOwned::new(ClientConnection::new(config, ServerName::try_from(host.to_string()).unwrap()).unwrap(), sock);
         stream.write_all(raw)?;
         let mut text = Vec::new();
         let result = stream.read_to_end(&mut text);
@@ -256,11 +277,11 @@ mod https {
         let certificates = certificates(&first);
         let running = secure(Arc::new(Shared::new(None)), &certificates, Limits::default());
         assert_eq!(ask(running.addr, client(&first), b"GET / HTTP/1.1\r\n\r\n").unwrap().1, first.leaf_der);
-        certificates.set(tls::load(&second.chain_pem, &second.key_pem, &Limits::default(), Policy::Hybrid, NOW).unwrap());
+        certificates.set("example.test", loaded(&second));
         let (answer, leaf) = ask(running.addr, client(&first), b"GET / HTTP/1.1\r\n\r\n").unwrap();
         assert_eq!(leaf, second.leaf_der);
         assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
-        assert_eq!(certificates.handshakes().0, 2);
+        assert_eq!(certificates.handshakes("example.test").0, 2);
         running.finish();
     }
 
@@ -288,25 +309,29 @@ mod https {
         let clock: Clock = Arc::new(|| 0);
         let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
         for public in ["0.0.0.0", "::"] {
-            let plain = Server::bind(public, 0, Arc::new(Shared::new(None)), Limits::default(), Arc::clone(&clock));
+            let plain = Server::bind(public, 0, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock));
             assert_eq!(plain.err().unwrap().code, "plain-http-public", "{public}");
         }
         let tls_mode = Mode::Tls { config, certificates: Arc::clone(&certificates) };
-        assert!(Server::bind_mode("0.0.0.0", 0, tls_mode, Arc::new(Shared::new(None)), Limits::default(), Arc::clone(&clock)).is_ok());
+        assert!(Server::bind_mode("0.0.0.0", 0, tls_mode, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock)).is_ok());
         let redirect = Mode::Redirect { https_port: 443, certificates };
-        assert!(Server::bind_mode("0.0.0.0", 0, redirect, Arc::new(Shared::new(None)), Limits::default(), clock).is_ok());
+        assert!(Server::bind_mode("0.0.0.0", 0, redirect, Arc::new(Sites::new()), Limits::default(), clock).is_ok());
     }
 
     #[test]
-    fn the_redirect_sends_a_host_of_the_certificate_to_https_and_no_other_host() {
+    fn the_redirect_sends_the_host_of_a_site_that_has_a_certificate_to_https_and_no_other_host() {
         let pki = pki::make(&["example.test", "*.pages.test"], pki::LONG, 1);
-        let running = redirecting(&certificates(&pki), 8443);
+        let certificates = certificates(&pki);
+        certificates.set("shop.pages.test", loaded(&pki));
+        let sites = sites_with(&[("example.test", Arc::new(Shared::new(None))), ("shop.pages.test", Arc::new(Shared::new(None)))]);
+        let running = redirecting(sites, &certificates, 8443);
         let moved = talk(running.addr, b"GET /docs/a%20b/?x=1 HTTP/1.1\r\nHost: Example.test:80\r\n\r\n");
         assert!(moved.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"), "{moved}");
         assert!(moved.contains("Location: https://example.test:8443/docs/a%20b/?x=1\r\n"), "{moved}");
         assert!(!moved.contains("Strict-Transport-Security"), "HSTS is for the HTTPS answers only");
         assert!(talk(running.addr, b"GET / HTTP/1.1\r\nHost: shop.pages.test\r\n\r\n").contains("Location: https://shop.pages.test:8443/\r\n"));
-        for host in ["Host: evil.test", "Host: a.b.pages.test", "Host: 203.0.113.9", "Host: [::1]"] {
+        // A name the certificate covers that is no site of this proxy is not served either.
+        for host in ["Host: evil.test", "Host: a.b.pages.test", "Host: blog.pages.test", "Host: 203.0.113.9", "Host: [::1]"] {
             let answer = talk(running.addr, format!("GET / HTTP/1.1\r\n{host}\r\n\r\n").as_bytes());
             assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("Location:"), "{host}: {answer}");
         }
@@ -319,19 +344,126 @@ mod https {
     }
 
     #[test]
-    fn the_redirect_says_503_while_there_is_no_certificate() {
-        let running = redirecting(&Arc::new(Certificates::new()), 443);
+    fn the_redirect_does_not_send_a_site_to_https_with_a_certificate_of_another_host() {
+        // The table holds the certificate of a.test under the name b.test: b.test is a site, but its certificate does
+        // not name it, so there is nothing to send a visitor to.
+        let a = pki::make(&["a.test"], pki::LONG, 1);
+        let certificates = Arc::new(Certificates::new());
+        certificates.set("b.test", loaded(&a));
+        let sites = sites_with(&[("b.test", Arc::new(Shared::new(None)))]);
+        let running = redirecting(sites, &certificates, 443);
+        let answer = talk(running.addr, b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n");
+        assert!(answer.starts_with("HTTP/1.1 503 ") && !answer.contains("Location:"), "{answer}");
+        running.finish();
+    }
+
+    #[test]
+    fn the_redirect_says_503_for_a_site_with_no_certificate_and_421_for_a_host_that_is_no_site() {
+        let sites = sites_with(&[("example.test", Arc::new(Shared::new(None)))]);
+        let running = redirecting(sites, &Arc::new(Certificates::new()), 443);
         let answer = talk(running.addr, b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n");
         assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Retry-After: 30\r\n") && !answer.contains("Location:"), "{answer}");
+        let stranger = talk(running.addr, b"GET / HTTP/1.1\r\nHost: other.test\r\n\r\n");
+        assert!(stranger.starts_with("HTTP/1.1 421 "), "{stranger}");
         running.finish();
     }
 
     #[test]
     fn the_port_is_left_out_of_the_redirect_when_it_is_443() {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
-        let running = redirecting(&certificates(&pki), 443);
+        let running = redirecting(one_site(Arc::new(Shared::new(None))), &certificates(&pki), 443);
         let moved = talk(running.addr, b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n");
         assert!(moved.contains("Location: https://example.test/a\r\n"), "{moved}");
         running.finish();
     }
+
+    /// Two sites with their own pages and their own certificates, on one HTTPS listener.
+    fn two_sites(dir: &TempDir) -> (Arc<Sites>, Arc<Certificates>, pki::Pki, pki::Pki) {
+        let (a, b) = (pki::make(&["a.test"], pki::LONG, 1), pki::make(&["b.test"], pki::LONG, 5));
+        let page_a = Arc::new(Shared::new(Some(decoded(dir, "a", 1, &[("index.html", b"<h1>site A</h1>")]))));
+        let page_b = Arc::new(Shared::new(Some(decoded(dir, "b", 1, &[("index.html", b"<h1>site B</h1>")]))));
+        let certificates = Arc::new(Certificates::new());
+        certificates.set("a.test", loaded(&a));
+        certificates.set("b.test", loaded(&b));
+        (sites_with(&[("a.test", page_a), ("b.test", page_b)]), certificates, a, b)
+    }
+
+    #[test]
+    fn two_sites_are_served_each_by_the_name_of_its_handshake_with_its_own_certificate() {
+        let dir = TempDir::new("azproxy-server");
+        let (sites, certificates, a, b) = two_sites(&dir);
+        let running = secure_sites(sites, &certificates, Limits::default());
+        let (page, leaf) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+        assert!(page.ends_with("<h1>site A</h1>"), "{page}");
+        assert_eq!(leaf, a.leaf_der);
+        let (page, leaf) = ask_as(running.addr, client(&b), "b.test", b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n").unwrap();
+        assert!(page.ends_with("<h1>site B</h1>"), "{page}");
+        assert_eq!(leaf, b.leaf_der);
+        assert_eq!(certificates.handshakes("a.test").0 + certificates.handshakes("a.test").1, 1);
+        running.finish();
+    }
+
+    #[test]
+    fn a_connection_with_the_certificate_of_site_a_never_carries_a_request_for_site_b() {
+        let dir = TempDir::new("azproxy-server");
+        let (sites, certificates, a, b) = two_sites(&dir);
+        let running = secure_sites(sites, &certificates, Limits::default());
+        let (answer, leaf) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n").unwrap();
+        assert_eq!(leaf, a.leaf_der, "the connection has the certificate of a.test");
+        assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site B") && !answer.contains("site A"), "{answer}");
+        let (answer, _) = ask_as(running.addr, client(&b), "b.test", b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+        assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site A"), "{answer}");
+        let (answer, _) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\nHost: nobody.test\r\n\r\n").unwrap();
+        assert!(answer.starts_with("HTTP/1.1 421 "), "{answer}");
+        let (own, _) = ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        assert!(own.ends_with("<h1>site A</h1>"), "a request with no Host is for the site of the handshake: {own}");
+        running.finish();
+    }
+
+    #[test]
+    fn a_name_that_is_no_site_gets_no_certificate_and_a_site_that_is_gone_gets_none_any_more() {
+        let dir = TempDir::new("azproxy-server");
+        let (sites, certificates, a, _b) = two_sites(&dir);
+        let running = secure_sites(Arc::clone(&sites), &certificates, Limits::default());
+        assert!(ask_as(running.addr, client(&a), "nobody.test", b"GET / HTTP/1.1\r\n\r\n").is_err(), "no handshake for a name that is none of the sites");
+        // The site goes: its table entries go, and the next handshake for its name ends.
+        sites.remove("a.test");
+        certificates.remove("a.test");
+        assert!(ask_as(running.addr, client(&a), "a.test", b"GET / HTTP/1.1\r\n\r\n").is_err());
+        running.finish();
+    }
+
+    #[test]
+    fn a_certificate_in_the_table_that_does_not_name_its_host_is_never_shown() {
+        let dir = TempDir::new("azproxy-server");
+        let (sites, _, a, _b) = two_sites(&dir);
+        let certificates = Arc::new(Certificates::new());
+        certificates.set("b.test", loaded(&a));
+        let running = secure_sites(sites, &certificates, Limits::default());
+        assert!(ask_as(running.addr, client(&a), "b.test", b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n").is_err());
+        running.finish();
+    }
+}
+
+#[test]
+fn on_the_plain_listener_the_host_names_the_site_and_a_lone_site_answers_every_host() {
+    let dir = TempDir::new("azproxy-server");
+    let page_a = Arc::new(Shared::new(Some(decoded(&dir, "a", 1, &[("index.html", b"<h1>site A</h1>")]))));
+    let page_b = Arc::new(Shared::new(Some(decoded(&dir, "b", 1, &[("index.html", b"<h1>site B</h1>")]))));
+    let lone = Running::start_sites(sites_with(&[("a.test", Arc::clone(&page_a))]), Limits::default());
+    for raw in [&b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n"[..], b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"] {
+        assert!(talk(lone.addr, raw).ends_with("<h1>site A</h1>"));
+    }
+    lone.finish();
+    let two = Running::start_sites(sites_with(&[("a.test", page_a), ("b.test", page_b)]), Limits::default());
+    assert!(talk(two.addr, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").ends_with("<h1>site A</h1>"));
+    assert!(talk(two.addr, b"GET / HTTP/1.1\r\nHost: B.test:8080\r\n\r\n").ends_with("<h1>site B</h1>"));
+    for raw in [&b"GET / HTTP/1.1\r\nHost: c.test\r\n\r\n"[..], b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"] {
+        let answer = talk(two.addr, raw);
+        assert!(answer.starts_with("HTTP/1.1 421 ") && !answer.contains("site A") && !answer.contains("site B"), "{answer}");
+    }
+    two.finish();
+    let none = Running::start_sites(Arc::new(Sites::new()), Limits::default());
+    assert!(talk(none.addr, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").starts_with("HTTP/1.1 503 "), "no site yet: the answer for no live version");
+    none.finish();
 }

@@ -34,13 +34,18 @@ pub struct Limits {
     pub key_bytes: usize,
     /// The days before a certificate runs out at which a new one is looked for.
     pub renew_days: u64,
+    /// The most sites one proxy serves. Each has its own follower, versions and certificate.
+    pub sites: usize,
+    /// The memory in MiB that the proxy may use to hold what it serves from memory, for all sites together. Each site
+    /// has the same share of it (see [`Limits::site_memory_bytes`]), so the shares never add up to more than this.
+    pub memory_mb: u64,
     /// The caps of the container.
     pub sdt: SdtLimits,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 30, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 30, sites: 16, memory_mb: 256, sdt: SdtLimits::default() }
     }
 }
 
@@ -53,7 +58,7 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 12] = [
+pub static SETTINGS: [Setting; 14] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "requests answered at the same moment", least: 1, most: 4096 },
     Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
@@ -66,7 +71,14 @@ pub static SETTINGS: [Setting; 12] = [
     Setting { name: "chain-certs", what: "certificates in a chain", least: 1, most: 32 },
     Setting { name: "key-bytes", what: "the size of a private key file", least: 256, most: 65_536 },
     Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for", least: 1, most: 90 },
+    Setting { name: "sites", what: "sites (hosts) one proxy serves; each has its own follower, versions and certificate", least: 1, most: 256 },
+    Setting { name: "memory-mb", what: "MiB held in memory for the pages of all sites together; each site has the same share", least: 16, most: 65_536 },
 ];
+
+/// The least memory a site has: the share of one site may not be less than this many bytes. A site whose index is
+/// bigger than its share is refused with the setting that raises it. (An estimate: the index of a page of about 4,000
+/// files is some hundreds of KiB.)
+pub const MIN_SITE_MEMORY_BYTES: u64 = 1024 * 1024;
 
 impl Limits {
     /// Sets one cap by its name from text. The names of azproxy are [`SETTINGS`]; every other name is the
@@ -98,6 +110,8 @@ impl Limits {
             "chain-bytes" => self.chain_bytes = wide,
             "chain-certs" => self.chain_certs = wide,
             "key-bytes" => self.key_bytes = wide,
+            "sites" => self.sites = wide,
+            "memory-mb" => self.memory_mb = number,
             _ => self.renew_days = number,
         }
         Ok(())
@@ -113,12 +127,36 @@ impl Limits {
             let (name, value) = word.split_once('=').ok_or_else(|| Failure::usage(format!("--limit {word}: write NAME=VALUE")))?;
             self.set(name, value)?;
         }
+        self.check()
+    }
+
+    /// The memory one site may hold, in bytes: the total divided by the most sites there can be, so that the shares
+    /// of all sites together are never more than the total, whatever number of sites there are.
+    #[must_use]
+    pub fn site_memory_bytes(&self) -> u64 {
+        self.memory_mb.saturating_mul(1024 * 1024) / (self.sites.max(1) as u64)
+    }
+
+    /// Whether the settings agree with each other: a site must get at least [`MIN_SITE_MEMORY_BYTES`] of the memory.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) that names `sites` and `memory-mb`.
+    pub fn check(&self) -> Result<(), Failure> {
+        if self.site_memory_bytes() < MIN_SITE_MEMORY_BYTES {
+            return Err(Failure::usage(format!(
+                "sites={} and memory-mb={} leave {} bytes for a site, and a site needs at least {MIN_SITE_MEMORY_BYTES}: lower sites or raise memory-mb",
+                self.sites,
+                self.memory_mb,
+                self.site_memory_bytes()
+            )));
+        }
         Ok(())
     }
 
     /// The value of every setting, in the order of [`SETTINGS`].
     #[must_use]
-    pub fn values(&self) -> [u64; 12] {
+    pub fn values(&self) -> [u64; 14] {
         [
             self.header_bytes as u64,
             self.connections as u64,
@@ -132,6 +170,8 @@ impl Limits {
             self.chain_certs as u64,
             self.key_bytes as u64,
             self.renew_days,
+            self.sites as u64,
+            self.memory_mb,
         ]
     }
 

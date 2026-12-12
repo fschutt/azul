@@ -2,7 +2,9 @@
 //! plain static HTTP. See `azproxy help`, and `libs/sdt/CUT.md` for the format it reads.
 //!
 //! The pieces, from the bottom: `strict` (the small text files), `limits`, `config`, `place`, `store` (the state
-//! folder of a proxy), `status`; `site` (a decoded version and its index), `http` and `server` (the listener);
+//! folder of a proxy and the folder of each of its sites, `sites/HOST/`), `status`; `site` (a decoded version and its
+//! index), `sites` (which host is which site), `migrate` (the folders of the first version become a site),
+//! `http` and `server` (the listener);
 //! `link` and `fetch` (a public link and how it is asked), `adopt` (the rules for taking a file, the same for a link, a
 //! drive and a push), `follow` (one look at a link), `sync` (one look at a drive place), `push` (a file by hand),
 //! `runner` and `serve` (the loop);
@@ -32,6 +34,7 @@ pub mod limits;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;
+pub mod migrate;
 pub mod package;
 pub mod place;
 pub mod push;
@@ -42,6 +45,7 @@ pub mod runner;
 pub mod serve;
 pub mod server;
 pub mod site;
+pub mod sites;
 pub mod status;
 pub mod store;
 pub mod strict;

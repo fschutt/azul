@@ -57,3 +57,26 @@ fn the_limits_text_prints_the_numbers_the_program_uses() {
     assert!(text.contains("header-bytes") && text.contains(&limits.header_bytes.to_string()));
     assert!(text.contains("container-bytes") && text.contains("poll-seconds"));
 }
+
+#[test]
+fn the_overview_and_serve_say_where_the_sites_live_and_where_the_key_stays() {
+    let text = overview();
+    assert!(text.contains("/var/lib/azproxy/sites/HOST/") && text.contains("bridge.key") && text.contains("--site HOST"), "{text}");
+    assert!(!text.contains("one site for each proxy"), "the proxy takes many sites now");
+    let serve = command_help(find("serve").unwrap());
+    assert!(serve.contains("/var/lib/azproxy/sites/HOST/") && serve.contains("421") && serve.contains("memory-mb") && serve.contains("bridge.key"), "{serve}");
+    assert!(command_help(find("cert").unwrap()).contains("sites/HOST/tls/bundle.pem"));
+    assert!(command_help(find("status").unwrap()).contains("the server of a link says why"));
+}
+
+#[test]
+fn every_command_that_works_on_a_site_has_the_site_flag() {
+    for name in ["follow", "push", "accept", "connect", "package", "cert", "cert-check", "sync", "status"] {
+        let command = find(name).unwrap();
+        assert!(command.flags.iter().any(|flag| flag.name == "site" && flag.value == Some("HOST")), "{name}");
+        assert!(command.usage.contains("--site HOST"), "{name}: {}", command.usage);
+    }
+    for name in ["serve", "install", "list", "keygen", "probe"] {
+        assert!(!find(name).unwrap().flags.iter().any(|flag| flag.name == "site"), "{name} serves all the sites and has no site flag");
+    }
+}

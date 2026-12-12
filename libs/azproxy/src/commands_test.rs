@@ -80,27 +80,62 @@ fn ago_says_the_largest_unit() {
     assert_eq!(ago(5, 10), "0 s ago");
 }
 
+fn show(proxy: &Store, config: &Config, now: u64, only: Option<&str>) -> String {
+    let mut out = Vec::new();
+    status(proxy, config, &Limits::default(), now, only, &mut out).unwrap();
+    lines(out).join("\n")
+}
+
 #[test]
 fn status_prints_what_is_known_and_no_secret() {
     let dir = TempDir::new("azproxy-commands");
-    let store = Store::new(dir.path());
-    store.ensure().unwrap();
+    let proxy = Store::new(dir.path());
     let config = Config { root: dir.path().to_path_buf(), ..Config::default() };
-    let mut out = Vec::new();
-    status(&store, &config, 1000, &mut out).unwrap();
-    let text = lines(out).join("\n");
-    assert!(text.contains("listens on    127.0.0.1:8080") && text.contains("nothing yet: run azproxy follow LINK") && text.contains("no look yet"), "{text}");
+    let text = show(&proxy, &config, 1000, None);
+    assert!(text.contains("listens on    127.0.0.1:8080") && text.contains("sites         0 (at most 16, setting sites)") && text.contains("none yet: run azproxy follow LINK --site HOST"), "{text}");
+    let store = proxy.ensure_site("a.test").unwrap();
+    let text = show(&proxy, &config, 1000, None);
+    assert!(text.contains("site          a.test") && text.contains("nothing yet: run azproxy follow LINK --site a.test") && text.contains("no look yet"), "{text}");
     std::fs::write(store.place_file(), "azproxy-place 1\nlink /home/me/drive.json\nobject site.sdt\nfollow latest\n").unwrap();
     Status { checked: 940, state: State::Serving, version: 3, root: Some([5; 32]), note: "version 3 is live (4 files)".to_string() }.save(&store).unwrap();
     crate::status::save_publisher(&store, &[8; 32]).unwrap();
     keygen(dir.path(), &mut Vec::new()).unwrap();
-    let mut out = Vec::new();
-    status(&store, &config, 1000, &mut out).unwrap();
-    let text = lines(out).join("\n");
+    let text = show(&proxy, &config, 1000, None);
     assert!(text.contains("connected to  site.sdt on a drive link"), "{text}");
     assert!(text.contains("state         serving, version 3, looked 1 min ago"), "{text}");
     assert!(text.contains(&hex(&[5; 32])) && text.contains(&hex(&[8; 32])), "{text}");
     assert!(!text.contains("home/me") && !text.contains("secret") && !text.contains("slot"), "{text}");
+}
+
+#[test]
+fn every_site_has_its_own_block_and_a_named_site_is_the_only_one_shown() {
+    let dir = TempDir::new("azproxy-commands");
+    let proxy = Store::new(dir.path());
+    let config = Config { root: dir.path().to_path_buf(), ..Config::default() };
+    let (a, b) = (proxy.ensure_site("a.test").unwrap(), proxy.ensure_site("b.test").unwrap());
+    Status { checked: 900, state: State::Serving, version: 1, root: Some([1; 32]), note: "first".to_string() }.save(&a).unwrap();
+    Status { checked: 900, state: State::Refused, version: 7, root: Some([2; 32]), note: "second".to_string() }.save(&b).unwrap();
+    let all = show(&proxy, &config, 1000, None);
+    assert!(all.contains("sites         2 (at most 16, setting sites); memory for the pages 256 MiB, 16384 KiB for each site at most"), "{all}");
+    let (first, second) = (all.find("site          a.test").unwrap(), all.find("site          b.test").unwrap());
+    assert!(first < second && all[first..second].contains("note          first") && all[second..].contains("state         refused, version 7"), "{all}");
+    let only = show(&proxy, &config, 1000, Some("b.test"));
+    assert!(only.contains("site          b.test") && !only.contains("a.test") && !only.contains("note          first"), "{only}");
+    let mut out = Vec::new();
+    let unknown = status(&proxy, &config, &Limits::default(), 1, Some("c.test"), &mut out).unwrap_err();
+    assert_eq!(unknown.exit, 64);
+    assert!(unknown.message.contains("no site c.test") && unknown.message.contains("a.test, b.test"), "{}", unknown.message);
+}
+
+#[test]
+fn a_folder_with_the_files_of_the_first_version_says_where_they_go() {
+    let dir = TempDir::new("azproxy-commands");
+    let proxy = Store::new(dir.path());
+    let config = Config { root: dir.path().to_path_buf(), ..Config::default() };
+    assert!(!show(&proxy, &config, 1, None).contains("old layout"));
+    std::fs::write(proxy.root().join("place.txt"), "x").unwrap();
+    let text = show(&proxy, &config, 1, None);
+    assert!(text.contains("old layout    ") && text.contains("sites/<host of the certificate>"), "{text}");
 }
 
 mod https {
@@ -115,18 +150,16 @@ mod https {
         Config { root: dir.path().to_path_buf(), https: Some(Https { bind: "0.0.0.0".to_string(), port: 443, redirect_port: Some(80), policy: Policy::Hybrid }), ..Config::default() }
     }
 
-    fn text(store: &Store, config: &Config, now: u64) -> String {
-        let mut out = Vec::new();
-        status(store, config, now, &mut out).unwrap();
-        lines(out).join("\n")
+    fn text(proxy: &Store, config: &Config, now: u64) -> String {
+        super::show(proxy, config, now, None)
     }
 
     #[test]
     fn without_https_the_status_says_it_is_off_and_how_to_turn_it_on() {
         let dir = TempDir::new("azproxy-commands");
-        let store = Store::new(dir.path());
-        store.ensure().unwrap();
-        let text = text(&store, &Config { root: dir.path().to_path_buf(), ..Config::default() }, 1000);
+        let proxy = Store::new(dir.path());
+        proxy.ensure_site("a.test").unwrap();
+        let text = text(&proxy, &Config { root: dir.path().to_path_buf(), ..Config::default() }, 1000);
         assert!(text.contains("https         off: plain HTTP on this computer only (install --https-bind turns it on)"), "{text}");
         assert!(!text.contains("certificate"), "{text}");
     }
@@ -134,9 +167,9 @@ mod https {
     #[test]
     fn with_https_the_status_says_where_it_listens_and_that_it_has_not_looked_yet() {
         let dir = TempDir::new("azproxy-commands");
-        let store = Store::new(dir.path());
-        store.ensure().unwrap();
-        let text = text(&store, &config(&dir), 1000);
+        let proxy = Store::new(dir.path());
+        proxy.ensure_site("a.test").unwrap();
+        let text = text(&proxy, &config(&dir), 1000);
         assert!(text.contains("https         0.0.0.0:443, port 80 sends visitors to https; key exchange hybrid"), "{text}");
         assert!(text.contains("certificate   not looked at yet"), "{text}");
     }
@@ -144,12 +177,12 @@ mod https {
     #[test]
     fn the_status_shows_the_certificate_its_days_the_note_and_the_handshakes_by_kind() {
         let dir = TempDir::new("azproxy-commands");
-        let store = Store::new(dir.path());
-        store.ensure().unwrap();
+        let proxy = Store::new(dir.path());
+        let store = proxy.ensure_site("a.test").unwrap();
         let now = 1_800_000_000;
         let mut cert = CertStatus { checked: now - 60, state: CertState::Serving, sha256: Some([0xab; 32]), not_after: now + 74 * 86_400 + 5, names: vec!["a.test".to_string(), "b.test".to_string(), "c.test".to_string()], policy: Policy::Hybrid, hybrid: 12, classical: 3, note: String::new() };
         cert.save(&store).unwrap();
-        let shown = text(&store, &config(&dir), now);
+        let shown = text(&proxy, &config(&dir), now);
         assert!(shown.contains("certificate   serving, 74 days left (until "), "{shown}");
         assert!(shown.contains("a.test and 2 more, sha256 abababababababab"), "{shown}");
         assert!(shown.contains("handshakes    12 with a hybrid post-quantum key exchange, 3 with a classical one (a client that knows no post-quantum group gets a classical one)"), "{shown}");
@@ -158,7 +191,7 @@ mod https {
         cert.note = "the private key is not the key of the certificate".to_string();
         cert.classical = 0;
         cert.save(&store).unwrap();
-        let shown = text(&store, &config(&dir), now);
+        let shown = text(&proxy, &config(&dir), now);
         assert!(shown.contains("certificate   kept: the file holds one that was not taken, the old one serves, 74 days left"), "{shown}");
         assert!(shown.contains("cert note     the private key is not the key of the certificate"), "{shown}");
         assert!(shown.contains("12 with a hybrid post-quantum key exchange, 0 with a classical one\n") || shown.ends_with("0 with a classical one"), "{shown}");
@@ -167,16 +200,16 @@ mod https {
         cert.not_after = 0;
         cert.names.clear();
         cert.save(&store).unwrap();
-        assert!(text(&store, &config(&dir), now).contains("certificate   none yet: put one in place with azproxy cert"));
+        assert!(text(&proxy, &config(&dir), now).contains("certificate   none yet: put one in place with azproxy cert"));
     }
 
     #[test]
     fn a_damaged_certificate_status_is_a_config_failure() {
         let dir = TempDir::new("azproxy-commands");
-        let store = Store::new(dir.path());
-        store.ensure().unwrap();
+        let proxy = Store::new(dir.path());
+        let store = proxy.ensure_site("a.test").unwrap();
         std::fs::write(store.certificate_file(), "not a status").unwrap();
         let mut out = Vec::new();
-        assert_eq!(status(&store, &config(&dir), 1, &mut out).unwrap_err().exit, 78);
+        assert_eq!(status(&proxy, &config(&dir), &Limits::default(), 1, None, &mut out).unwrap_err().exit, 78);
     }
 }
