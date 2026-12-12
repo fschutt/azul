@@ -20,7 +20,8 @@ echo "=================== upload-test.py"
 python3 libs/azci-tools/upload-test.py "$D" || fail=1
 if [ -n "${WORKER_SHA:-}" ]; then
   echo "=================== the Worker"
-  git fetch -q --depth 1 origin "$WORKER_SHA" && git worktree add -q --detach "$D/worker-tree" FETCH_HEAD || fail=1
+  # a shallow fetch only on a runner: in a clone with history it would make the repository shallow
+  git fetch -q ${GITHUB_ACTIONS:+--depth 1} origin "$WORKER_SHA" && git worktree add -q --detach "$D/worker-tree" FETCH_HEAD || fail=1
   echo "worker checked out: $(git -C "$D/worker-tree" rev-parse HEAD)"
   W="$D/worker-tree/libs/azci-tools/worker"
   python3 "$W/fake-turso.py" "$D/store.sqlite" > "$D/url.txt" 2> "$D/fake.err" &
