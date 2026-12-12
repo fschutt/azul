@@ -12,6 +12,8 @@ A rule matches an entry when every key of "match" equals the entry's value, or, 
              - an entry whose patch_set and target a rule of the re-key file (libs/azci-tools/store-rekey.json) names gets the patch_set of the rule: the artifact
                was made with an older patch file set and the proof (run ids, sha256 of the bytes with both sets) is in the rule. A rule applies only when its
                "to" is the patch_set of tools.json now; otherwise the join stops with status 1 (the key of the rule is stale). <folder>/rekeyed.json lists what changed.
+               A rule has "measured": {"names": [...], "text": "..."}: the modules that were compared and what was shown. The dry run prints it, and
+               prints how many of the re-keyed modules were not compared.
 store-join.py <folder> --show prints <folder>/excluded.json and <folder>/rekeyed.json as lines for the dry run (`store-publish.sh list` calls it).
 """
 import hashlib
@@ -77,9 +79,15 @@ def main(argv):
         listing = out / "rekeyed.json"
         done = json.loads(listing.read_text())["rekeyed"] if listing.is_file() else []
         print("RE-KEYED (the patch_set of the artifact was changed by a proven rule, libs/azci-tools/store-rekey.json): %d artifacts" % len(done))
-        for r in sorted({(d["target"], d["from"][:14], d["to"][:14], d["proof"]) for d in done}):
-            n = sum(1 for d in done if (d["target"], d["from"][:14], d["to"][:14], d["proof"]) == r)
-            print("  %d artifacts for %s: %s to %s. Proof: %s" % (n, r[0], r[1], r[2], r[3]))
+        for r in sorted({(d["target"], d["from"][:14], d["to"][:14], d["proof"], d["measured"]) for d in done}):
+            group = [d for d in done if (d["target"], d["from"][:14], d["to"][:14], d["proof"], d["measured"]) == r]
+            names = set(group[0]["measured_names"])
+            measured = [d for d in group if d["name"] in names]
+            rest = len(group) - len(measured)
+            print("  %d artifacts for %s: %s to %s" % (len(group), r[0], r[1], r[2]))
+            print("    measured: %s" % (r[4] or "nothing"))
+            print("    not measured: the other %d modules (reasoned from the patches not touching the compile path)" % rest)
+            print("    proof: %s" % r[3])
         return 0
     own = out / "ingest.json"
     data = json.loads(own.read_text()) if own.is_file() else {"tools": []}
@@ -100,11 +108,11 @@ def main(argv):
                 excluded.append({"name": a.get("name", a["file"]), "file": a["file"], "cpu": a["cpu"], "compiler": a["compiler"], "reason": rule["reason"]})
                 continue
             rk = next((r for r in rekeys if r["from"] == a["patch_set"] and r["target"] == a["target"]), None)
+            old_key = a["patch_set"]
             if rk:
                 if rk["to"] != now:
                     print("re-key refused: the rule for %s names %s, tools.json has %s now (a patch file changed after the proof). Rerun the proof or the artifacts." % (a["target"], rk["to"], now))
                     return 1
-                rekeyed.append({"name": a.get("name", a["file"]), "file": a["file"], "target": a["target"], "cpu": a["cpu"], "from": a["patch_set"], "to": rk["to"], "proof": rk["proof"]})
                 a = {**a, "patch_set": rk["to"]}
             key = tuple(a[k] for k in KEY)
             if key in keys:
@@ -112,6 +120,10 @@ def main(argv):
                 continue
             keys[key] = a.get("name", a["file"])
             arts.append(a)
+            if rk:
+                m = rk.get("measured", {})
+                rekeyed.append({"name": a.get("name", a["file"]), "file": a["file"], "target": a["target"], "cpu": a["cpu"], "from": old_key, "to": rk["to"],
+                                "proof": rk["proof"], "measured_names": m.get("names", []), "measured": m.get("text", "")})
     if data["tools"]:
         own.write_text(json.dumps(data, indent=1))
     (out / "excluded.json").write_text(json.dumps({"excluded": excluded}, indent=1))
