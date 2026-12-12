@@ -210,9 +210,9 @@ fn the_policy_words_are_the_words_of_the_config() {
 fn a_client_that_knows_the_hybrid_group_gets_it() {
     let pki = pki_of(&["example.test"]);
     let server = server_config(certificates(&pki), Policy::Hybrid).unwrap();
-    let (client, server) = handshake(hybrid_client(&pki), Arc::clone(&server)).unwrap();
+    let (client, server_end) = handshake(hybrid_client(&pki), Arc::clone(&server)).unwrap();
     assert_eq!(group_of(&client), SECP384R1_MLKEM1024, "the strongest group both know");
-    assert_eq!(group_of(&server), SECP384R1_MLKEM1024);
+    assert_eq!(group_of(&server_end), SECP384R1_MLKEM1024);
     let (small, _) = handshake(small_hybrid_client(&pki), server).unwrap();
     assert_eq!(group_of(&small), X25519_MLKEM768, "a client that knows the smaller hybrid group only gets that one");
     assert_eq!(client.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_3));

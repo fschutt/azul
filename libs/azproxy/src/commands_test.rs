@@ -102,3 +102,81 @@ fn status_prints_what_is_known_and_no_secret() {
     assert!(text.contains(&hex(&[5; 32])) && text.contains(&hex(&[8; 32])), "{text}");
     assert!(!text.contains("home/me") && !text.contains("secret") && !text.contains("slot"), "{text}");
 }
+
+mod https {
+    use super::*;
+    use crate::{
+        certs::{CertStatus, State as CertState},
+        config::Https,
+        tls::Policy,
+    };
+
+    fn config(dir: &TempDir) -> Config {
+        Config { root: dir.path().to_path_buf(), https: Some(Https { bind: "0.0.0.0".to_string(), port: 443, redirect_port: Some(80), policy: Policy::Hybrid }), ..Config::default() }
+    }
+
+    fn text(store: &Store, config: &Config, now: u64) -> String {
+        let mut out = Vec::new();
+        status(store, config, now, &mut out).unwrap();
+        lines(out).join("\n")
+    }
+
+    #[test]
+    fn without_https_the_status_says_it_is_off_and_how_to_turn_it_on() {
+        let dir = TempDir::new("azproxy-commands");
+        let store = Store::new(dir.path());
+        store.ensure().unwrap();
+        let text = text(&store, &Config { root: dir.path().to_path_buf(), ..Config::default() }, 1000);
+        assert!(text.contains("https         off: plain HTTP on this computer only (install --https-bind turns it on)"), "{text}");
+        assert!(!text.contains("certificate"), "{text}");
+    }
+
+    #[test]
+    fn with_https_the_status_says_where_it_listens_and_that_it_has_not_looked_yet() {
+        let dir = TempDir::new("azproxy-commands");
+        let store = Store::new(dir.path());
+        store.ensure().unwrap();
+        let text = text(&store, &config(&dir), 1000);
+        assert!(text.contains("https         0.0.0.0:443, port 80 sends visitors to https; key exchange hybrid"), "{text}");
+        assert!(text.contains("certificate   not looked at yet"), "{text}");
+    }
+
+    #[test]
+    fn the_status_shows_the_certificate_its_days_the_note_and_the_handshakes_by_kind() {
+        let dir = TempDir::new("azproxy-commands");
+        let store = Store::new(dir.path());
+        store.ensure().unwrap();
+        let now = 1_800_000_000;
+        let mut cert = CertStatus { checked: now - 60, state: CertState::Serving, sha256: Some([0xab; 32]), not_after: now + 74 * 86_400 + 5, names: vec!["a.test".to_string(), "b.test".to_string(), "c.test".to_string()], policy: Policy::Hybrid, hybrid: 12, classical: 3, note: String::new() };
+        cert.save(&store).unwrap();
+        let shown = text(&store, &config(&dir), now);
+        assert!(shown.contains("certificate   serving, 74 days left (until "), "{shown}");
+        assert!(shown.contains("a.test and 2 more, sha256 abababababababab"), "{shown}");
+        assert!(shown.contains("handshakes    12 with a hybrid post-quantum key exchange, 3 with a classical one (a client that knows no post-quantum group gets a classical one)"), "{shown}");
+        assert!(!shown.contains("cert note"), "{shown}");
+        cert.state = CertState::Kept;
+        cert.note = "the private key is not the key of the certificate".to_string();
+        cert.classical = 0;
+        cert.save(&store).unwrap();
+        let shown = text(&store, &config(&dir), now);
+        assert!(shown.contains("certificate   kept: the file holds one that was not taken, the old one serves, 74 days left"), "{shown}");
+        assert!(shown.contains("cert note     the private key is not the key of the certificate"), "{shown}");
+        assert!(shown.contains("12 with a hybrid post-quantum key exchange, 0 with a classical one\n") || shown.ends_with("0 with a classical one"), "{shown}");
+        cert.state = CertState::None;
+        cert.sha256 = None;
+        cert.not_after = 0;
+        cert.names.clear();
+        cert.save(&store).unwrap();
+        assert!(text(&store, &config(&dir), now).contains("certificate   none yet: put one in place with azproxy cert"));
+    }
+
+    #[test]
+    fn a_damaged_certificate_status_is_a_config_failure() {
+        let dir = TempDir::new("azproxy-commands");
+        let store = Store::new(dir.path());
+        store.ensure().unwrap();
+        std::fs::write(store.certificate_file(), "not a status").unwrap();
+        let mut out = Vec::new();
+        assert_eq!(status(&store, &config(&dir), 1, &mut out).unwrap_err().exit, 78);
+    }
+}
