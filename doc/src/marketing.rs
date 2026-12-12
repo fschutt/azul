@@ -152,7 +152,11 @@ pub fn write_site(
 ) -> anyhow::Result<Vec<PathBuf>> {
     let mut written: Vec<PathBuf> = Vec::new();
     let templates_dir = project_root.join("doc").join("templates");
-    fs::copy(templates_dir.join("flora.css"), root_dir.join("flora.css"))?;
+    // The dark colours are written once in the source and once more in the file that goes out.
+    fs::write(
+        root_dir.join("flora.css"),
+        crate::css_palette::expanded(&fs::read_to_string(templates_dir.join("flora.css"))?),
+    )?;
     // The behavior of the navigation (flyovers, drawer, beta banner). Every
     // page loads it from the root, see docgen::azlin_nav.
     fs::copy(

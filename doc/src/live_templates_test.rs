@@ -28,3 +28,10 @@ fn outside_live_mode_the_compiled_in_copy_is_used_without_looking_at_the_disk() 
     assert_eq!(get("flora.css", "compiled in"), "compiled in");
     assert_eq!(data("site_map.toml", "compiled in"), "compiled in");
 }
+
+#[test]
+fn a_stylesheet_that_uses_a_list_twice_comes_out_with_the_list_written_out() {
+    let css = "/* palette p: begin */\nx: 1;\n/* palette p: end */\na {\n  /* palette p: use */\n}\n";
+    assert_eq!(get("a.css", css), "x: 1;\na {\n  x: 1;\n}\n");
+    assert_eq!(get("a.js", css), css, "only a stylesheet is read for markers");
+}
