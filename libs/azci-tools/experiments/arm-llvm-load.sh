@@ -5,7 +5,7 @@
 #   1. the start of each module on its LLVM artifact (`wasmer run <artifact> -- --version`), with the size of the artifact: does the time follow the size,
 #      or does it jump for the modules whose code is larger than 128 MB (the reach of a direct call on AArch64)?
 #   2. `strace -f -c` of the start of rustc: which system calls, how many
-#   3. six samples of the stack of the process while rustc loads (gdb), the top frames
+#   3. perf record of the start of rustc (flat profile of symbols), then six samples of the stack (sudo gdb), the top frames
 # Wasmer is the pinned engine of the run; the artifacts are our own output. No foreign code besides what `wasmer run <module> --version` does (a version line).
 set -uo pipefail
 T="${RUNNER_TEMP:-$HOME}/azci-arm-load"
@@ -35,14 +35,23 @@ sudo apt-get install -y -qq strace gdb > /dev/null 2>&1
 RL="$ART/rustc.armv8-neon.llvm.wasmu"
 WASMER_DIR="$T/home-strace" strace -f -c -o "$T/strace.txt" "$W" run --cranelift "$RL" -- --version > /dev/null 2>&1
 head -n 14 "$T/strace.txt"
-echo "=================== 3. six samples of the stack while rustc loads (gdb), the first twelve frames of the busiest thread"
+echo "=================== 3. perf: where the 38 s of CPU go (flat profile of the symbols; the engine is a release build, symbols are not stripped if the names below are Rust paths)"
+sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" 2>&1 | tail -n 2
+sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 > /dev/null 2>&1
+if command -v perf > /dev/null 2>&1 && sudo perf --version > /dev/null 2>&1; then
+  WASMER_DIR="$T/home-perf" sudo -E perf record -F 99 -o "$T/perf.data" -- "$W" run --cranelift "$RL" -- --version 2>&1 | tail -n 3
+  sudo perf report -i "$T/perf.data" --stdio --no-children --sort symbol 2>&1 | grep -v '^#' | grep -v '^$' | head -n 30 | cut -c1-200
+else
+  echo "no perf for this kernel ($(uname -r))"
+fi
+echo "=================== 4. six samples of the stack while rustc loads (sudo gdb: the runner's ptrace scope lets only a parent attach), the first twelve frames of each thread"
 WASMER_DIR="$T/home-gdb" "$W" run --cranelift "$RL" -- --version > /dev/null 2>&1 &
 pid=$!
 sleep 4
 for i in 1 2 3 4 5 6; do
   echo "--- sample $i at $((4 + (i - 1) * 5)) s"
-  timeout 40 gdb -p "$pid" -batch -ex "thread apply all bt 12" 2>/dev/null | grep -E '^(Thread|#)' | cut -c1-170 | head -n 60
-  sleep 4
+  timeout 60 sudo gdb -p "$pid" -batch -ex "thread apply all bt 12" 2>&1 | grep -E '^(Thread|#|warning: |ptrace|Could not|gdb:)' | cut -c1-170 | head -n 60
+  sleep 3
 done
 wait "$pid" 2>/dev/null
 echo "RESULT | arm-load | done"
