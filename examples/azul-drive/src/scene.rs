@@ -30,7 +30,7 @@ use azul::{
     vec::U8VecRef,
 };
 use azul_appkit::{
-    app_state::AppState,
+    app_state::SceneState,
     ui::{create_kit_in, KitWorld},
     AppArgs,
 };
@@ -326,7 +326,7 @@ pub(crate) struct DriveScene {
     pub toasts: Vec<String>,
 }
 
-impl AppState for DriveState {
+impl SceneState for DriveState {
     const KIND: &'static str = "azdrive";
     const VERSION: u32 = SCENE_VERSION;
     type Scene = DriveScene;

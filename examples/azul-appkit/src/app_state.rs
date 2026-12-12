@@ -7,6 +7,8 @@
 //! sockets, threads, keyrings, a kit, file handles. Those are never written. They are made again, from in-memory
 //! fixtures or from a folder the run owns, when a state is read.
 //!
+//! The trait is `SceneState`, not `AppState`: nine apps have a type of their own named `AppState`.
+//!
 //! What an app writes (a few lines for a state that is plain data, a scene type for the rest):
 //!
 //! ```ignore
@@ -17,7 +19,7 @@
 //! azul_appkit::plain_app_state!(Calc, kind = "azcalculator", version = 1);
 //!
 //! // A state with runtime parts that need a say: a scene type holds the data, `from_scene` makes the rest.
-//! impl AppState for DriveState {
+//! impl SceneState for DriveState {
 //!     const KIND: &'static str = "azdrive";
 //!     const VERSION: u32 = 1;
 //!     type Scene = DriveScene;
@@ -39,8 +41,8 @@
 //! ```
 //!
 //! - `kind` names the app's format: a state of another app is refused by name.
-//! - `version` is the format's number. [`AppState::VERSION`] is the newest this build reads and writes,
-//!   [`AppState::OLDEST_VERSION`] the oldest it still reads (`from_scene` is told which one it got and converts). A
+//! - `version` is the format's number. [`SceneState::VERSION`] is the newest this build reads and writes,
+//!   [`SceneState::OLDEST_VERSION`] the oldest it still reads (`from_scene` is told which one it got and converts). A
 //!   newer or an older one is refused with the numbers this build reads.
 //! - `state` is the scene, and its types say `#[serde(deny_unknown_fields)]`: a field the build does not know is a
 //!   failure with its name, never a silent drop. `check_state_type` fails for a scene type without it.
@@ -58,13 +60,13 @@ use serde_json::{json, Value};
 pub const MAX_STATE_BYTES: usize = 16 << 20;
 
 /// An app's state type: how it is written as a scene and how it is made again from one.
-pub trait AppState: Sized + 'static {
+pub trait SceneState: Sized + 'static {
     /// The name of the app's format, in the envelope (`"azdrive"`). A state of another kind is refused.
     const KIND: &'static str;
     /// The newest version of the scene this build writes and reads. From 1 up; bump it when a scene written before
     /// cannot be read as it is.
     const VERSION: u32;
-    /// The oldest version this build still reads; [`AppState::from_scene`] is told which one came and converts it.
+    /// The oldest version this build still reads; [`SceneState::from_scene`] is told which one came and converts it.
     /// Defaults to the newest: an older scene is refused.
     const OLDEST_VERSION: u32 = Self::VERSION;
     /// The data of the state, as the scenes spell it. Its types say `#[serde(deny_unknown_fields)]`.
@@ -142,7 +144,7 @@ impl std::error::Error for StateError {}
 /// # Errors
 ///
 /// [`StateError::Encode`] when the scene cannot be written as JSON.
-pub fn encode_value<S: AppState>(state: &S) -> Result<Value, StateError> {
+pub fn encode_value<S: SceneState>(state: &S) -> Result<Value, StateError> {
     let scene = serde_json::to_value(state.to_scene()).map_err(|e| StateError::Encode(e.to_string()))?;
     Ok(json!({ "kind": S::KIND, "version": S::VERSION, "state": scene }))
 }
@@ -152,7 +154,7 @@ pub fn encode_value<S: AppState>(state: &S) -> Result<Value, StateError> {
 /// # Errors
 ///
 /// [`StateError::Encode`] when the scene cannot be written as JSON.
-pub fn encode<S: AppState>(state: &S) -> Result<String, StateError> {
+pub fn encode<S: SceneState>(state: &S) -> Result<String, StateError> {
     let value = encode_value(state)?;
     serde_json::to_string(&value).map_err(|e| StateError::Encode(e.to_string()))
 }
@@ -162,7 +164,7 @@ pub fn encode<S: AppState>(state: &S) -> Result<String, StateError> {
 /// # Errors
 ///
 /// [`StateError::Encode`] when the scene cannot be written as JSON.
-pub fn encode_pretty<S: AppState>(state: &S) -> Result<String, StateError> {
+pub fn encode_pretty<S: SceneState>(state: &S) -> Result<String, StateError> {
     let value = encode_value(state)?;
     serde_json::to_string_pretty(&value).map_err(|e| StateError::Encode(e.to_string()))
 }
@@ -172,7 +174,7 @@ pub fn encode_pretty<S: AppState>(state: &S) -> Result<String, StateError> {
 /// # Errors
 ///
 /// A [`StateError`] naming what is wrong: the size, the JSON, the envelope, the kind, the version, the scene.
-pub fn decode<S: AppState>(text: &str) -> Result<S, StateError> {
+pub fn decode<S: SceneState>(text: &str) -> Result<S, StateError> {
     decode_capped(text, MAX_STATE_BYTES)
 }
 
@@ -181,7 +183,7 @@ pub fn decode<S: AppState>(text: &str) -> Result<S, StateError> {
 /// # Errors
 ///
 /// A [`StateError`] naming what is wrong: the size, the JSON, the envelope, the kind, the version, the scene.
-pub fn decode_capped<S: AppState>(text: &str, max_bytes: usize) -> Result<S, StateError> {
+pub fn decode_capped<S: SceneState>(text: &str, max_bytes: usize) -> Result<S, StateError> {
     if text.len() > max_bytes {
         return Err(StateError::TooLarge { bytes: text.len(), cap: max_bytes });
     }
@@ -194,7 +196,7 @@ pub fn decode_capped<S: AppState>(text: &str, max_bytes: usize) -> Result<S, Sta
 /// # Errors
 ///
 /// A [`StateError`] naming what is wrong: the envelope, the kind, the version, the scene.
-pub fn decode_value<S: AppState>(value: Value) -> Result<S, StateError> {
+pub fn decode_value<S: SceneState>(value: Value) -> Result<S, StateError> {
     let not_envelope = |why: &str| StateError::NotAnEnvelope(why.to_string());
     let Value::Object(mut envelope) = value else {
         return Err(not_envelope("it is not an object"));
@@ -272,7 +274,7 @@ fn first_difference(a: &Value, b: &Value) -> Option<String> {
 /// # Errors
 ///
 /// What is wrong, as a sentence.
-pub fn check_state_type<S: AppState>(sample: &S) -> Result<(), String> {
+pub fn check_state_type<S: SceneState>(sample: &S) -> Result<(), String> {
     if S::KIND.is_empty() || S::VERSION == 0 || S::OLDEST_VERSION == 0 || S::OLDEST_VERSION > S::VERSION {
         return Err(format!(
             "the format numbers are wrong: kind \"{}\", versions {} to {} (they start at 1, oldest <= newest)",
@@ -319,7 +321,7 @@ pub fn check_state_type<S: AppState>(sample: &S) -> Result<(), String> {
     Ok(())
 }
 
-/// [`AppState`] for a state that is already plain data: the scene is the state itself (it is `Clone`, `Serialize` and
+/// [`SceneState`] for a state that is already plain data: the scene is the state itself (it is `Clone`, `Serialize` and
 /// `Deserialize`, with `#[serde(deny_unknown_fields)]`), and a field that is runtime only is `#[serde(skip)]`, made
 /// again by its `Default` or by the `rebuild` function (a `fn(&mut State) -> Result<(), String>`).
 ///
@@ -333,7 +335,7 @@ macro_rules! plain_app_state {
         $crate::plain_app_state!($state, kind = $kind, version = $version, rebuild = |_state: &mut $state| Ok(()));
     };
     ($state:ty, kind = $kind:expr, version = $version:expr, rebuild = $rebuild:expr) => {
-        impl $crate::app_state::AppState for $state {
+        impl $crate::app_state::SceneState for $state {
             const KIND: &'static str = $kind;
             const VERSION: u32 = $version;
             type Scene = $state;

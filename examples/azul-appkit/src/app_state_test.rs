@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::app_state::{
-    check_state_type, decode, decode_capped, decode_value, encode, encode_pretty, encode_value, AppState, StateError,
+    check_state_type, decode, decode_capped, decode_value, encode, encode_pretty, encode_value, SceneState, StateError,
     MAX_STATE_BYTES,
 };
 
@@ -47,7 +47,7 @@ struct NotesScene {
     pinned: bool,
 }
 
-impl AppState for Notes {
+impl SceneState for Notes {
     const KIND: &'static str = "test-notes";
     const VERSION: u32 = 2;
     const OLDEST_VERSION: u32 = 1;
@@ -75,7 +75,7 @@ struct LooseScene {
     note: String,
 }
 
-impl AppState for Loose {
+impl SceneState for Loose {
     const KIND: &'static str = "test-loose";
     const VERSION: u32 = 1;
     type Scene = LooseScene;
@@ -96,7 +96,7 @@ struct ForgetfulScene {
     pinned: bool,
 }
 
-impl AppState for Forgetful {
+impl SceneState for Forgetful {
     const KIND: &'static str = "test-forgetful";
     const VERSION: u32 = 1;
     type Scene = ForgetfulScene;

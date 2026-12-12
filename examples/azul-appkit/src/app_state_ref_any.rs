@@ -12,18 +12,18 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use azul::{error::ResultRefAnyString, json::Json, prelude::RefAny, str::String as AzString};
 
-use crate::app_state::{self, AppState};
+use crate::app_state::{self, SceneState};
 
 /// The root `RefAny` of an app: `state`, with the hooks that write it as a scene and read a scene back.
 #[must_use]
-pub fn state_ref_any<S: AppState>(state: S) -> RefAny {
+pub fn state_ref_any<S: SceneState>(state: S) -> RefAny {
     let mut root = RefAny::new(state);
     register::<S>(&mut root);
     root
 }
 
 /// Puts the hooks of the state type `S` on `root`, which holds an `S` (an app that made its root another way).
-pub fn register<S: AppState>(root: &mut RefAny) {
+pub fn register<S: SceneState>(root: &mut RefAny) {
     let serialize: extern "C" fn(RefAny) -> Json = serialize_hook::<S>;
     let deserialize: extern "C" fn(Json) -> ResultRefAnyString = deserialize_hook::<S>;
     root.set_serialize_fn(serialize as usize);
@@ -32,7 +32,7 @@ pub fn register<S: AppState>(root: &mut RefAny) {
 
 /// The state of `root` as the envelope's JSON; `null` when `root` holds no `S` or the scene cannot be written (the
 /// caller reads `null` as "not serializable").
-extern "C" fn serialize_hook<S: AppState>(mut root: RefAny) -> Json {
+extern "C" fn serialize_hook<S: SceneState>(mut root: RefAny) -> Json {
     let written = catch_unwind(AssertUnwindSafe(|| {
         let state = root.downcast_ref::<S>()?;
         app_state::encode(&*state).ok()
@@ -47,7 +47,7 @@ extern "C" fn serialize_hook<S: AppState>(mut root: RefAny) -> Json {
 
 /// A new root `RefAny` made from the envelope `json`, with the hooks on it; the reason when it cannot be made (the size,
 /// the kind, the version, an unknown field, what the app refuses).
-extern "C" fn deserialize_hook<S: AppState>(json: Json) -> ResultRefAnyString {
+extern "C" fn deserialize_hook<S: SceneState>(json: Json) -> ResultRefAnyString {
     let text = json.to_string();
     let made = catch_unwind(AssertUnwindSafe(|| app_state::decode::<S>(text.as_str())));
     match made {
