@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Tests of scripts/prune_dead_release_links.py: which release links are dead and what replaces them. A dead link
 of the page becomes a span that says "not available"; a dead link of a column of the Demos section is dropped,
-and so is a column left without a link. Standard library only.
+and so is a column left without a link. The pages of the tools and of the Storage Server are marked from the list of the
+build (--releases). Standard library only.
 
     python3 scripts/test_prune_dead_release_links.py
 """
+import json
+import os
 import pathlib
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -197,6 +201,279 @@ class StorageDownloadsTest(Harness):
         html = f'<a class="btn" href="https://github.com/owner/files/releases/download/other/x.iso">x</a>'
         out, _ = self.storage(html, assets=[])
         self.assertEqual(out, html)
+
+
+# The page of a tool, as docgen's tool_pages.rs writes it: a tile for each system, a line with the checksums. The two
+# strings are the text tool_pages_test.rs holds the generator to. A tool names its own release (here: owner/tools, the
+# tag page-proxy-latest), and the page of the Storage Server another one.
+TOOL_REPO = "owner/tools"
+TOOL_TAG = "page-proxy-latest"
+TOOL_URL = f"https://github.com/{TOOL_REPO}/releases/download/{TOOL_TAG}"
+
+
+def tile(os_name, heading, file, url=TOOL_URL):
+    return (f'<a class="docs-card" data-os="{os_name}" href="{url}/{file}"><h4>{heading}</h4>'
+            f'<p class="docs-card-file">{file}</p></a>\n')
+
+
+def checksums_line(url=TOOL_URL):
+    return f'<p class="app-copy">SHA-256 of every file: <a href="{url}/SHA256SUMS">SHA256SUMS</a></p>\n'
+
+
+def grey_box(heading):
+    """The box of docgen::apps::unavailable_box_html, without its line break."""
+    return ('<div class="docs-card docs-card-unavailable" role="group" aria-disabled="true">'
+            f'<h4>{heading}</h4><p class="docs-card-file">Not yet available</p></div>')
+
+
+LINUX = tile("linux", "Linux x86-64", "AzPageProxy-linux-x86_64.tar.gz")
+ARM = tile("linux", "Linux arm64", "AzPageProxy-linux-arm64.tar.gz")
+
+
+def tool_page(*tiles, checksums=True):
+    """A tool page: the navigation (a link that is no release link), the boxes, the checksums, the copy."""
+    return ('<nav><a href="/storage">Storage</a> <a href="https://github.com/owner/tools">Source</a></nav>\n'
+            '<h2 id="downloads">Downloads</h2>\n<div class="docs-card-grid">\n' + "".join(tiles) + "</div>\n"
+            + (checksums_line() if checksums else "") + '<div class="app-copy"><h2>Install</h2></div>\n')
+
+
+class ToolPageTest(Harness):
+    def tool(self, html, assets=()):
+        return self.run_prune(html, assets=assets, extra=["--missing-label", "Not yet available"],
+                              version=TOOL_TAG, repo=TOOL_REPO)
+
+    def test_a_tool_page_whose_files_are_all_published_does_not_change(self):
+        html = tool_page(LINUX, ARM)
+        out, log = self.tool(html, assets=["AzPageProxy-linux-x86_64.tar.gz", "AzPageProxy-linux-arm64.tar.gz", "SHA256SUMS"])
+        self.assertEqual(out, html)
+        self.assertIn("artifact links pruned:  0", log)
+
+    def test_a_tool_page_of_a_release_that_does_not_exist_has_a_grey_box_for_every_system_and_no_link(self):
+        out, _ = self.tool(tool_page(LINUX, ARM), assets=[])
+        self.assertEqual(out.count(grey_box("Linux x86-64")), 1)
+        self.assertEqual(out.count(grey_box("Linux arm64")), 1)
+        self.assertEqual(out.count("Not yet available"), 3, out)
+        self.assertNotIn(TOOL_URL, out)
+        self.assertNotIn("data-os", out)
+        self.assertIn("SHA-256 of every file: <span class='release-link-missing is-missing'>SHA256SUMS &mdash; Not yet available</span>", out)
+        # the other links of the page are not the business of the script
+        self.assertIn('<a href="/storage">Storage</a> <a href="https://github.com/owner/tools">Source</a>', out)
+        self.assertIn('<h2 id="downloads">Downloads</h2>', out)
+        self.assertIn('<div class="app-copy"><h2>Install</h2></div>', out)
+
+    def test_a_tool_page_with_some_of_its_files_keeps_the_tiles_that_are_there_in_their_places(self):
+        out, _ = self.tool(tool_page(LINUX, ARM), assets=["AzPageProxy-linux-x86_64.tar.gz", "SHA256SUMS"])
+        self.assertIn(LINUX, out)
+        self.assertNotIn("AzPageProxy-linux-arm64.tar.gz", out)
+        self.assertIn(f"{LINUX}{grey_box('Linux arm64')}", out, "the grey box stands where the tile was")
+        self.assertIn(checksums_line(), out)
+        self.assertEqual(out.count("Not yet available"), 1)
+
+    def test_a_tool_page_whose_checksums_are_missing_marks_only_that_line(self):
+        out, _ = self.tool(tool_page(LINUX), assets=["AzPageProxy-linux-x86_64.tar.gz"])
+        self.assertIn(LINUX, out)
+        self.assertIn("SHA256SUMS &mdash; Not yet available", out)
+        self.assertEqual(out.count("Not yet available"), 1)
+
+    def test_a_tool_page_without_a_file_has_nothing_to_mark(self):
+        html = tool_page(grey_box("Linux x86-64") + "\n", checksums=False)
+        out, log = self.tool(html, assets=[])
+        self.assertEqual(out, html)
+        self.assertIn("artifact links pruned:  0", log)
+
+    def test_a_tile_of_another_release_on_the_same_page_is_left_alone(self):
+        other = tile("linux", "Linux x86-64", "AzCtl-linux-x86_64.tar.gz",
+                     url="https://github.com/owner/files/releases/download/storage-latest")
+        out, _ = self.tool(tool_page(LINUX, other), assets=[])
+        self.assertIn(other, out)
+        self.assertIn(grey_box("Linux x86-64"), out)
+
+
+# --releases: the list of the build, one call of `gh` for each release, and every page of the list rewritten. A stand-in for
+# `gh` answers from a file, so the test needs no network: it says "release not found" for a release that is not in the
+# file, and the words of an error for a release whose entry is {"error": ...}.
+FAKE_GH = """\
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_LOG"], "a") as log:
+    log.write(" ".join(args) + "\\n")
+world = json.load(open(os.environ["FAKE_GH_WORLD"]))
+tag, repo = args[2], args[args.index("--repo") + 1]
+entry = world.get(repo + "@" + tag)
+if entry is None:
+    sys.stderr.write("release not found\\n")
+    sys.exit(1)
+if isinstance(entry, dict):
+    sys.stderr.write(entry["error"] + "\\n")
+    sys.exit(1)
+for name in entry:
+    print(name)
+"""
+FILES_REPO = "owner/files"
+FILES_TAG = "storage-latest"
+FILES_URL = f"https://github.com/{FILES_REPO}/releases/download/{FILES_TAG}"
+CTL = tile("linux", "Linux x86-64", "AzCtl-linux-x86_64.tar.gz", url=FILES_URL)
+CTL_MAC = tile("macos", "macOS Apple Silicon", "AzCtl-macos-arm64.tar.gz", url=FILES_URL)
+TABLE = (f'<table><tr><td><a href="{FILES_URL}/StorageServer-x86_64.iso">StorageServer-x86_64.iso</a></td>'
+         f'<td>The boot image.</td></tr></table>\n')
+
+
+class ReleasesModeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = pathlib.Path(self.tmp.name)
+        self.site = self.dir / "site"
+        self.site.mkdir()
+        (self.dir / "gh.py").write_text(FAKE_GH, encoding="utf-8")
+        self.log = self.dir / "gh.log"
+
+    def page(self, name, html):
+        """A page at both addresses, as the build writes it."""
+        for path in (self.site / f"{name}.html", self.site / name / "index.html"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(html, encoding="utf-8")
+
+    def read(self, name):
+        return (self.site / f"{name}.html").read_text(encoding="utf-8"), (self.site / name / "index.html").read_text(encoding="utf-8")
+
+    def listing(self, releases):
+        path = self.dir / "release-downloads.json"
+        path.write_text(json.dumps({"releases": releases}), encoding="utf-8")
+        return path
+
+    def run_releases(self, listing, world, gh=None, expect=0):
+        (self.dir / "world.json").write_text(json.dumps(world), encoding="utf-8")
+        env = dict(os.environ, FAKE_GH_WORLD=str(self.dir / "world.json"), FAKE_GH_LOG=str(self.log))
+        gh = gh or f"{shlex.quote(sys.executable)} {shlex.quote(str(self.dir / 'gh.py'))}"
+        done = subprocess.run([sys.executable, str(SCRIPT), "--releases", str(listing), "--site", str(self.site),
+                               "--missing-label", "Not yet available", "--gh", gh],
+                              capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
+        return done.stdout
+
+    def two_releases(self):
+        self.page("storage/ctl", tool_page_of(CTL, CTL_MAC))
+        self.page("storage/releases", TABLE)
+        self.page("pages/proxy", tool_page(LINUX, ARM))
+        return self.listing([
+            {"repo": FILES_REPO, "tag": FILES_TAG, "files": ["AzCtl-linux-x86_64.tar.gz"], "pages": ["storage/ctl", "storage/releases"]},
+            {"repo": TOOL_REPO, "tag": TOOL_TAG, "files": ["AzPageProxy-linux-x86_64.tar.gz"], "pages": ["pages/proxy"]},
+        ])
+
+    def test_no_release_at_all_marks_every_download_of_every_listed_page_at_both_addresses(self):
+        listing = self.two_releases()
+        out = self.run_releases(listing, world={})
+        for name in ("storage/ctl", "storage/releases", "pages/proxy"):
+            for html in self.read(name):
+                self.assertNotIn("releases/download", html, name)
+                self.assertNotIn("data-os", html, name)
+                self.assertIn("Not yet available", html, name)
+        self.assertEqual(self.read("storage/ctl")[0], self.read("storage/ctl")[1])
+        self.assertIn(grey_box("macOS Apple Silicon"), self.read("storage/ctl")[0])
+        self.assertIn("StorageServer-x86_64.iso &mdash; Not yet available", self.read("storage/releases")[0])
+        self.assertIn(f"no assets in {FILES_REPO} {FILES_TAG}", out)
+
+    def test_each_release_is_asked_once_with_the_exact_call(self):
+        self.run_releases(self.two_releases(), world={})
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(calls, [
+            f"release view {FILES_TAG} --repo {FILES_REPO} --json assets -q .assets[].name",
+            f"release view {TOOL_TAG} --repo {TOOL_REPO} --json assets -q .assets[].name",
+        ])
+
+    def test_a_release_with_some_of_its_files_keeps_those_and_marks_the_rest(self):
+        listing = self.two_releases()
+        self.run_releases(listing, world={f"{FILES_REPO}@{FILES_TAG}": ["AzCtl-linux-x86_64.tar.gz", "SHA256SUMS"]})
+        ctl, ctl_twin = self.read("storage/ctl")
+        self.assertIn(CTL, ctl)
+        self.assertIn(grey_box("macOS Apple Silicon"), ctl)
+        self.assertEqual(ctl, ctl_twin)
+        self.assertIn("StorageServer-x86_64.iso &mdash; Not yet available", self.read("storage/releases")[0])
+        proxy = self.read("pages/proxy")[0]
+        self.assertNotIn("releases/download", proxy, "the other release does not exist")
+
+    def test_a_published_release_leaves_every_page_as_it_was(self):
+        listing = self.two_releases()
+        before = {n: self.read(n) for n in ("storage/ctl", "storage/releases", "pages/proxy")}
+        world = {
+            f"{FILES_REPO}@{FILES_TAG}": ["AzCtl-linux-x86_64.tar.gz", "AzCtl-macos-arm64.tar.gz", "StorageServer-x86_64.iso"],
+            f"{TOOL_REPO}@{TOOL_TAG}": ["AzPageProxy-linux-x86_64.tar.gz", "AzPageProxy-linux-arm64.tar.gz", "SHA256SUMS"],
+        }
+        self.run_releases(listing, world=world)
+        after = {n: self.read(n) for n in before}
+        self.assertEqual(after["storage/ctl"], before["storage/ctl"])
+        self.assertEqual(after["storage/releases"], before["storage/releases"])
+        self.assertEqual(after["pages/proxy"], before["pages/proxy"])
+
+    def test_an_error_of_gh_that_is_not_a_missing_release_stops_the_run_before_any_page_is_touched(self):
+        listing = self.two_releases()
+        before = {n: self.read(n) for n in ("storage/ctl", "storage/releases", "pages/proxy")}
+        for message in ("HTTP 502: Bad Gateway", "API rate limit exceeded for installation", "HTTP 401: Bad credentials"):
+            # the first release does not exist (it would be marked), the second one fails: nothing is written
+            out = self.run_releases(listing, world={f"{TOOL_REPO}@{TOOL_TAG}": {"error": message}}, expect=1)
+            self.assertIn("::error::", out)
+            self.assertIn("refusing to mark the downloads", out)
+            self.assertIn(message, out)
+            self.assertEqual({n: self.read(n) for n in before}, before, message)
+
+    def test_a_gh_that_cannot_be_started_stops_the_run(self):
+        listing = self.two_releases()
+        before = self.read("storage/ctl")
+        out = self.run_releases(listing, world={}, gh=str(self.dir / "no-such-gh"), expect=1)
+        self.assertIn("::error::", out)
+        self.assertEqual(self.read("storage/ctl"), before)
+
+    def test_a_page_of_the_list_that_is_not_in_the_site_stops_the_run(self):
+        listing = self.two_releases()
+        data = json.loads(listing.read_text(encoding="utf-8"))
+        data["releases"][0]["pages"].append("storage/gone")
+        listing.write_text(json.dumps(data), encoding="utf-8")
+        before = self.read("storage/ctl")
+        out = self.run_releases(listing, world={}, expect=1)
+        self.assertIn("storage/gone", out)
+        self.assertEqual(self.read("storage/ctl"), before, "nothing is written when the list and the site disagree")
+
+    def test_a_page_that_has_only_one_of_its_two_addresses_is_still_marked(self):
+        self.page("pages/proxy", tool_page(LINUX))
+        (self.site / "pages" / "proxy" / "index.html").unlink()
+        listing = self.listing([{"repo": TOOL_REPO, "tag": TOOL_TAG, "files": [], "pages": ["pages/proxy"]}])
+        self.run_releases(listing, world={})
+        self.assertIn(grey_box("Linux x86-64"), (self.site / "pages" / "proxy.html").read_text(encoding="utf-8"))
+
+    def test_a_page_of_two_releases_is_marked_for_each(self):
+        self.page("storage/ctl", tool_page_of(CTL, LINUX))
+        listing = self.listing([
+            {"repo": FILES_REPO, "tag": FILES_TAG, "files": [], "pages": ["storage/ctl"]},
+            {"repo": TOOL_REPO, "tag": TOOL_TAG, "files": [], "pages": ["storage/ctl"]},
+        ])
+        self.run_releases(listing, world={f"{TOOL_REPO}@{TOOL_TAG}": ["AzPageProxy-linux-x86_64.tar.gz"]})
+        html = self.read("storage/ctl")[0]
+        self.assertIn(grey_box("Linux x86-64"), html, "the tile of the missing release")
+        self.assertIn(LINUX, html, "the tile of the published one")
+
+    def test_a_list_without_releases_does_nothing_and_a_list_without_the_key_is_an_error(self):
+        self.page("storage/ctl", tool_page_of(CTL))
+        before = self.read("storage/ctl")
+        self.run_releases(self.listing([]), world={})
+        self.assertFalse(self.log.exists(), "no release, no call")
+        self.assertEqual(self.read("storage/ctl"), before)
+        broken = self.dir / "broken.json"
+        broken.write_text("{}", encoding="utf-8")
+        out = self.run_releases(broken, world={}, expect=1)
+        self.assertIn("::error::", out)
+
+    def test_the_old_options_are_still_needed_without_releases(self):
+        done = subprocess.run([sys.executable, str(SCRIPT), "--version", "0.2.0"], capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--repo is required", done.stderr)
+        done = subprocess.run([sys.executable, str(SCRIPT), "--releases", "x.json"], capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--releases needs --site", done.stderr)
+
+
+def tool_page_of(*tiles):
+    return tool_page(*tiles, checksums=False)
 
 
 if __name__ == "__main__":

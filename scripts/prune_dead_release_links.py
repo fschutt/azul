@@ -49,11 +49,30 @@ Usage:
         --release-assets /tmp/release-asset-names.txt \
         --repo fschutt/azul \
         website/ui/release/0.2.0.html website/ui/release/0.2.0/index.html
+
+THE RELEASES OF THE TOOLS AND OF THE STORAGE SERVER
+---------------------------------------------------
+The pages of the tools and of the Storage Server link the files of other releases (a stable tag such as
+`storage-latest`, in the same or in another repository). The build lists them in `release-downloads.json`
+(doc/src/docgen/release_downloads.rs): for each release its repository, its tag and the pages that link it.
+`--releases` reads that list, asks GitHub (`gh release view`) which assets each release has, and marks every link
+to a file that is not there as "Not yet available":
+
+    python3 scripts/prune_dead_release_links.py \
+        --releases website/release-downloads.json --site website --missing-label "Not yet available"
+
+A release that does not exist yet (`gh` says "release not found") is an empty release: every link to it is marked.
+Any other failure of `gh` stops the run before a page is touched, because a failed call looks like an empty
+release, and then every download of the site would say "Not yet available". A page of the list that is not in the
+site stops it too: the list and the site must agree.
 """
 import argparse
 import html
+import json
 import os
 import re
+import shlex
+import subprocess
 import sys
 
 ANCHOR = re.compile(
@@ -169,44 +188,21 @@ def replacement(attrs, rest, inner, missing_label=None):
     )
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--version", required=True)
-    ap.add_argument("--repo", required=True, help="owner/repo")
-    ap.add_argument("--release-dir", required=True)
-    ap.add_argument(
-        "--release-assets",
-        required=True,
-        help="file with one published GitHub-Release asset name per line",
-    )
-    ap.add_argument(
-        "--missing-label",
-        help="what a link that was never published says instead of \"not available\" (the Storage Server "
-             "pages: \"Not yet available\"); a link that is a button (class btn) becomes a disabled button, "
-             "and a download tile (class docs-card) becomes the grey box of the pages of the apps",
-    )
-    ap.add_argument(
-        "--fail-on-missing",
-        action="store_true",
-        help="exit 1 after pruning (for a run that must not ship holes at all)",
-    )
-    ap.add_argument("pages", nargs="+", help="HTML files to rewrite")
-    args = ap.parse_args()
-
-    with open(args.release_assets, encoding="utf-8") as fh:
-        release_assets = {ln.strip() for ln in fh if ln.strip()}
-    print(f"{len(release_assets)} published release assets for {args.version}")
+def prune(version, repo, release_dir, release_assets, pages, missing_label=None, fail_on_missing=False):
+    """Marks the links of `pages` to files of the release `version` of `repo` that are not in `release_assets`.
+    -> the exit code."""
+    print(f"{len(release_assets)} published release assets for {version}")
 
     pages_prefix = (
-        f"https://azul.rs/ui/release/{args.version}/",
-        f"/ui/release/{args.version}/",
+        f"https://azul.rs/ui/release/{version}/",
+        f"/ui/release/{version}/",
     )
 
     total_links = 0
     pruned = {}
     kept = 0
 
-    for path in args.pages:
+    for path in pages:
         if not os.path.exists(path):
             print(f"  (skip, absent) {path}")
             continue
@@ -216,13 +212,13 @@ def main():
         def look(url):
             """(kind, key, present) for a release artifact link, None for any other link."""
             what = classify(
-                url, args.version, args.repo, release_assets,
-                args.release_dir, pages_prefix,
+                url, version, repo, release_assets,
+                release_dir, pages_prefix,
             )
             if what is None:
                 return None
             kind, key = what
-            return kind, key, is_present(kind, key, release_assets, args.release_dir)
+            return kind, key, is_present(kind, key, release_assets, release_dir)
 
         def dead_of(url):
             seen = look(url)
@@ -241,7 +237,7 @@ def main():
                 kept += 1
                 return m.group(0)
             removed_here.append((kind, key, label_of(m.group("inner"))))
-            return replacement(m.group("attrs"), m.group("rest"), m.group("inner"), args.missing_label)
+            return replacement(m.group("attrs"), m.group("rest"), m.group("inner"), missing_label)
 
         out, n = ANCHOR.subn(sub, src)
         total_links += n + len(dropped)
@@ -252,16 +248,16 @@ def main():
                 pruned.setdefault((kind, key), label)
         print(f"  {path}: {n} anchors scanned, {len(removed_here)} pruned")
 
-    print(f"\n=== dead-link prune: {args.version} ===")
+    print(f"\n=== dead-link prune: {version} ===")
     print(f"  anchors scanned:        {total_links}")
     print(f"  artifact links kept:    {kept}")
     print(f"  artifact links pruned:  {len(pruned)}")
     for (kind, key), label in sorted(pruned.items()):
         print(f"    [{kind}] {key}  ({label})")
 
-    if pruned and args.missing_label and not args.fail_on_missing:
+    if pruned and missing_label and not fail_on_missing:
         # A page that says "Not yet available" is the plan, not a defect: nothing is published yet.
-        print(f"  {len(pruned)} link(s) say \"{args.missing_label}\": " + ", ".join(k for _, k in sorted(pruned)))
+        print(f"  {len(pruned)} link(s) say \"{missing_label}\": " + ", ".join(k for _, k in sorted(pruned)))
         return 0
     if pruned:
         # A warning, not an error: the page is now HONEST, which is the point.
@@ -273,9 +269,118 @@ def main():
             f"published and have been marked unavailable on the release page "
             f"instead of shipping as dead links: {names}"
         )
-        if args.fail_on_missing:
+        if fail_on_missing:
             return 1
     return 0
+
+
+class ListingFailed(Exception):
+    """`gh` could not say which assets a release has, and it is not a release that does not exist."""
+
+
+def list_assets(repo, tag, gh):
+    """The names of the assets of the release `tag` of `repo`, as a set. `gh` is the command (a list of words).
+    A release that does not exist yet is an empty release. Any other failure raises ListingFailed: a failed call must
+    not look like an empty release, because then every link to it would be marked."""
+    cmd = list(gh) + ["release", "view", tag, "--repo", repo, "--json", "assets", "-q", ".assets[].name"]
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as e:
+        raise ListingFailed(f"{repo} {tag}: could not run {cmd[0]}: {e}")
+    if done.returncode == 0:
+        return {ln.strip() for ln in done.stdout.splitlines() if ln.strip()}
+    if "not found" in done.stderr.lower():
+        return set()
+    raise ListingFailed(f"{repo} {tag}: {(done.stderr or done.stdout).strip()}")
+
+
+def page_files(site, page):
+    """The files of the page `page` (`storage/ctl`) of the site: `<page>.html` and `<page>/index.html`, the ones that exist."""
+    candidates = (os.path.join(site, f"{page}.html"), os.path.join(site, page, "index.html"))
+    return [p for p in candidates if os.path.isfile(p)]
+
+
+def mark_releases(listing, site, gh, missing_label):
+    """Reads `listing` (release-downloads.json) and marks the missing files of every release it names. -> the exit code."""
+    with open(listing, encoding="utf-8") as fh:
+        data = json.load(fh)
+    releases = data.get("releases")
+    if not isinstance(releases, list):
+        print(f"::error::{listing} has no list `releases`")
+        return 1
+    # Everything is read before anything is written: one failed call must leave every page as it is.
+    work = []
+    for rel in releases:
+        repo, tag, pages = rel["repo"], rel["tag"], rel["pages"]
+        files = []
+        for page in pages:
+            here = page_files(site, page)
+            if not here:
+                print(f"::error::{listing} lists the page {page}, and neither {page}.html nor {page}/index.html is in {site}")
+                return 1
+            files.extend(here)
+        try:
+            assets = list_assets(repo, tag, gh)
+        except ListingFailed as e:
+            print(f"::error::could not list the assets of {e} - refusing to mark the downloads, because a failed call would look like an empty release")
+            return 1
+        if assets:
+            print(f"{len(assets)} assets in {repo} {tag}")
+        else:
+            print(f"no assets in {repo} {tag}: every download of it says {missing_label}")
+        work.append((repo, tag, assets, files))
+    for repo, tag, assets, files in work:
+        prune(tag, repo, site, assets, files, missing_label)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--version")
+    ap.add_argument("--repo", help="owner/repo")
+    ap.add_argument("--release-dir")
+    ap.add_argument(
+        "--release-assets",
+        help="file with one published GitHub-Release asset name per line",
+    )
+    ap.add_argument(
+        "--missing-label",
+        help="what a link that was never published says instead of \"not available\" (the Storage Server "
+             "pages: \"Not yet available\"); a link that is a button (class btn) becomes a disabled button, "
+             "and a download tile (class docs-card) becomes the grey box of the pages of the apps",
+    )
+    ap.add_argument(
+        "--fail-on-missing",
+        action="store_true",
+        help="exit 1 after pruning (for a run that must not ship holes at all)",
+    )
+    ap.add_argument(
+        "--releases",
+        help="release-downloads.json of the build: the releases whose files the pages link, with the pages. "
+             "Asks GitHub for the assets of each one (needs --site; the other release options are not used)",
+    )
+    ap.add_argument("--site", help="the folder of the site, for --releases")
+    ap.add_argument("--gh", default="gh", help="the command that is `gh` (a test puts its own in place)")
+    ap.add_argument("pages", nargs="*", help="HTML files to rewrite")
+    args = ap.parse_args()
+
+    if args.releases:
+        if not args.site:
+            ap.error("--releases needs --site")
+        return mark_releases(args.releases, args.site, shlex.split(args.gh), args.missing_label or "Not yet available")
+
+    for name in ("version", "repo", "release_dir", "release_assets"):
+        if getattr(args, name) is None:
+            ap.error(f"--{name.replace('_', '-')} is required")
+    if not args.pages:
+        ap.error("no pages to rewrite")
+
+    with open(args.release_assets, encoding="utf-8") as fh:
+        release_assets = {ln.strip() for ln in fh if ln.strip()}
+    return prune(
+        args.version, args.repo, args.release_dir, release_assets, args.pages,
+        args.missing_label, args.fail_on_missing,
+    )
 
 
 if __name__ == "__main__":
