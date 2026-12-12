@@ -240,7 +240,8 @@ test "$("$azproxy" control-key)" = "$(cat "$base/owner-control.pub")" || { echo 
 cp "$base/owner-control.pub" /srv/azproxy-smoke/owner-control.pub
 chmod 644 /srv/azproxy-smoke/owner-control.pub
 sudo -n -u azproxy /usr/local/bin/azproxy trust /srv/azproxy-smoke/owner-control.pub --root /var/lib/azproxy 2>&1 | tee "$base/trust.log"
-has 'from now on' "$base/trust.log"
+has 'nothing changed' "$base/trust.log"
+has 'control key of this computer from now on' "$base/install.log"
 if "$azproxy" set poll-seconds=1 --proxy here > "$base/set0.log" 2>&1; then echo "FAIL: a setting below its range was sent"; exit 1; fi
 has 'from 5 to' "$base/set0.log"
 "$azproxy" set poll-seconds=30 --proxy here 2>&1 | tee "$base/set.log"

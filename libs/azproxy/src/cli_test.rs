@@ -632,7 +632,8 @@ fn signed_records_for_a_file_ask_nothing_send_nothing_and_name_the_proxy_by_its_
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("signed 1 record for web"), "{out}");
     let entries = parse_bundle(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let record = open(&public_from_text(&public).unwrap(), env.now, &entries[0]).unwrap();
+    assert_eq!(entries.len(), 2, "the second bundle is appended to the first");
+    let record = open(&public_from_text(&public).unwrap(), env.now, &entries[1]).unwrap();
     assert_eq!(record.body, Body::Proxy { limits: vec![("poll-seconds".to_string(), 30), ("sites".to_string(), 4)] });
     assert_eq!(record.seq, env.now, "the counter of the proxy is its own");
 }

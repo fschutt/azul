@@ -244,7 +244,7 @@ fn the_https_lines_are_the_ones_the_settings_file_has() {
     let lines = |args: InstallArgs| https_lines(&args);
     assert_eq!(lines(InstallArgs::default()).unwrap(), None);
     let on = InstallArgs { https_bind: Some("0.0.0.0".to_string()), ..InstallArgs::default() };
-    assert_eq!(lines(on.clone()).unwrap().as_deref(), Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), CONTROL);
+    assert_eq!(lines(on.clone()).unwrap().as_deref(), Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"));
     let more = InstallArgs { https_port: Some(8443), redirect_port: Some(0), require_post_quantum: true, ..on.clone() };
     assert_eq!(lines(more).unwrap().as_deref(), Some("https-bind 0.0.0.0\nhttps-port 8443\ngroups post-quantum-only\n"));
     for bad in [
