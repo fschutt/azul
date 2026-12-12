@@ -27,7 +27,7 @@
 //      him at once (DELETE, not the 120 s TTL), and Ada's window stops listing him.
 //
 // Usage (from the azul repository, after building AzMeet and libazul with the debug server):
-//   node examples/azul-meet/scripts/two-clients.mjs
+//   node apps/meet/scripts/two-clients.mjs
 //     [--bin target/release/AzMeet] [--worker-dir ../azul-apps/cf-workers/meet]
 //     [--port 8787] [--debug-a 8765] [--debug-b 8766] [--timeout 90] [--require-h264]
 //     [--cpu] [--cpu-seconds 15] [--windowed] [--camera]

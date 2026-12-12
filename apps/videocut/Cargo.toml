@@ -1,5 +1,5 @@
 [package]
-name = "AzVideoCut"
+name = "azlin-videocut"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -13,19 +13,19 @@ description = """
     stack: Mp4Demuxer + VideoDecoder for the frames (seek to the keyframe,
     decode forward), a CPU compositor, VideoEncoder + Mp4Muxer for the file.
     A project is files: <data root>/videocut/<uuid>/project.json and its
-    media/, written through azul-storage's Drive (a LocalDrive today).
+    media/, written through azlin-storage's Drive (a LocalDrive today).
 """
 publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-azul-storage = { path = "../azul-storage" }
-azul-storage-azul = { path = "../azul-storage-azul" }
+azlin-storage = { path = "../../libs/storage" }
+azlin-storage-azul = { path = "../../libs/storage-azul" }
 # The app skeleton: switches, data root, settings, shortcuts, About, UndoHistory.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The write queue the PIM apps save through: one save in flight, the newest waiting, and the
 # close held while saves land. In the tree, no new crates.
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../../libs/pim" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -127,7 +127,7 @@ pub const START_TAB: usize = 1;
 
 /// Everything AzWriter knows.
 pub struct AppState {
-    /// azul-appkit's kit: settings, data root, the settings page.
+    /// azlin-appkit's kit: settings, data root, the settings page.
     pub kit: RefAny,
     /// The data root (the bucket's root, later).
     pub data_root: PathBuf,

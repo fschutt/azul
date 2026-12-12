@@ -2,8 +2,8 @@
 //! conversations, the ribbon whose Home band names the conversation, the message pane, the thread in the Preview, the phone's
 //! drawer and bottom pane) that works the same on a phone.
 //!
-//! The model is plain Rust, tested without a window, in azul-chat-core (the fold of a conversation, the limits, the sealed
-//! store, the backup into a team drive, the people); the rooms, their keys and the peer records are azul-room-core's, the ones
+//! The model is plain Rust, tested without a window, in azlin-chat-core (the fold of a conversation, the limits, the sealed
+//! store, the backup into a team drive, the people); the rooms, their keys and the peer records are azlin-room-core's, the ones
 //! AzMeet uses. This crate is the window and the glue:
 //! - `nav` (plain): what the sidebar, the rail and the ribbon hold and what their tags mean;
 //! - the meeting service: `net` (plain: which conversations are kept up to date, the request each wants next, what lands in a log),

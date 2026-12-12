@@ -216,7 +216,7 @@ pub(crate) fn strip_offsets(strip: &Strip) -> TabsInTitlebar {
 }
 
 /// The window: the frame of the screen the view asks for, inside the app theme's scope (its ground,
-/// ink, font and accent). `kit_ref` is the participant's azul-appkit kit (the settings page).
+/// ink, font and accent). `kit_ref` is the participant's azlin-appkit kit (the settings page).
 pub(crate) fn window(
     view: &CallView,
     data: &RefAny,

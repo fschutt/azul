@@ -26,7 +26,7 @@
 //! - [`Landed`]: the receipt of a publish - what a step that retires a source may require.
 //!
 //! The raw calls (`fs::rename`, `fs::copy`, `File::create`, `fs::write`) that put a file in place
-//! live here and in [`crate::beneath`] and nowhere else (`azul-srcgate`'s `durable_gate`).
+//! live here and in [`crate::beneath`] and nowhere else (`azlin-srcgate`'s `durable_gate`).
 
 use std::{
     fmt,

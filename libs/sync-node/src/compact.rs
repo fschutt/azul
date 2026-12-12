@@ -30,7 +30,7 @@ use crate::quota::AccountLogQuota;
 /// ```compile_fail,E0451
 /// // A pack proof cannot be built by hand.
 /// use azlin_seams::SpaceId;
-/// use azlin_sync::{LogId, PackCovers, Seq};
+/// use azlin_sync_node::{LogId, PackCovers, Seq};
 /// let log = LogId { space: SpaceId::from_bytes([1; 16]), name: [2; 16] };
 /// let _forged = PackCovers { log, through: Seq::FIRST };
 /// ```

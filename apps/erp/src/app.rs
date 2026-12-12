@@ -4,9 +4,9 @@
 //! The [`Book`] is the asset records in memory. Once the books are read from the database
 //! ([`State::load_book`]) every change goes to the database first ([`asset_db::write`], through
 //! the registered statements, waiting for the answer), then into the [`Book`], and then queues the
-//! files it changed in azul-pim's write-behind [`WriteQueue`] (one write per key, one batch in
+//! files it changed in azlin-pim's write-behind [`WriteQueue`] (one write per key, one batch in
 //! flight): the record files stay in step with the database until the change log lands. A change
-//! the database refuses changes nothing and says why. The window drains the queue as azul-appkit
+//! the database refuses changes nothing and says why. The window drains the queue as azlin-appkit
 //! file jobs on a Thread (`crate::ui`). A state without a database (the tests of the flows) works
 //! on the book and the queue alone, as plain Rust.
 //!

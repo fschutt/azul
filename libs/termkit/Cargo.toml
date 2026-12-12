@@ -1,11 +1,11 @@
 [package]
-name = "azul-termkit"
+name = "azlin-termkit"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    azul-termkit - the terminal plumbing the Azlin apps share (AzTerm's
+    azlin-termkit - the terminal plumbing the Azlin apps share (AzTerm's
     window, AzCode's panel): a shell on a PTY (alacritty_terminal's tty +
     event loop, or a recording replayed), its VT state read as azul's
     TerminalScreen (only the rows in view), and the glue to azul's

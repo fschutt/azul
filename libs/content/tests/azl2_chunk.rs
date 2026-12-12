@@ -60,7 +60,7 @@ fn c9_nonce_is_keyed_blake3_of_codec_and_stored_bytes() {
     let blob0 = seal_stored(&sp, &full, &id, Codec::Stored, &stored0).expect("seals");
     let blob1 = seal_stored(&sp, &full, &id, Codec::Zstd, &stored1).expect("seals");
 
-    // An independent recomputation: the key-derivation role of azul-crypto only.
+    // An independent recomputation: the key-derivation role of azlin-crypto only.
     let key = *blake3_derive_key("azlin chunk key v1", full.expose());
     let nonce_of = |codec: u8, stored: &[u8]| {
         let mut hasher = Blake3Keyed::new(&key);

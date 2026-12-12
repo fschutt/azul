@@ -1,4 +1,4 @@
-//! The bench of azul-codeindex: scans every Rust (or Go) file of a tree with 1, 2, 4, 8 threads
+//! The bench of azlin-codeindex: scans every Rust (or Go) file of a tree with 1, 2, 4, 8 threads
 //! (read from disk, scan, drop), and the same on files cut at random places.
 //!
 //!   bench --root DIR [--ext rs|go] [--threads 1,2,4,8] [--reps 3] [--cut]

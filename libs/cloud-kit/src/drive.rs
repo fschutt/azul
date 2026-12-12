@@ -1,5 +1,5 @@
 //! An Azlin drive in two halves (ARCH29 C6d): its [`AzlinAccount`] - the session, the token server, the
-//! keyring entry, the node list, the grant - and the bytes, an azul-storage [`Drive`] over an S3 bucket
+//! keyring entry, the node list, the grant - and the bytes, an azlin-storage [`Drive`] over an S3 bucket
 //! whose temporary credentials (12 h) the account refreshes with the drive token before they run out,
 //! and once more when the bucket refuses them (a clock that is off, a revoked key). [`open_azlin`] opens
 //! both: the account is handed out as it is, the bytes only under the encryption's gate that [`open_azlin`]
@@ -1189,7 +1189,7 @@ pub type ProviderOf = Box<dyn FnOnce(RestoreSource) -> Arc<dyn IndexProvider>>;
 
 /// What the encryption's gate over an Azlin drive is made of, apart from the two things only the opener knows: the
 /// bucket's bytes and the drive's id. [`open_azlin`] makes the gate ITSELF from these parts - the retries and the
-/// copies kept on this computer below it, the encryption's gate (azul-storage's `AutoEncrypted`) on top - over THIS
+/// copies kept on this computer below it, the encryption's gate (azlin-storage's `AutoEncrypted`) on top - over THIS
 /// account's bytes, under THIS account's drive id ([`AzlinAccount::drive_id`], the resolver's), with what THIS entry's
 /// record says of the drive. None of the parts carries bytes or an id, so there is no closure to write that could wrap
 /// other bytes, name another drive's id (and so another drive's key) or let the plain bytes leave

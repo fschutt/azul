@@ -1,4 +1,4 @@
-//! The code index in the window: `azul-codeindex` opened on a thread when a folder is opened (a warm start
+//! The code index in the window: `azlin-codeindex` opened on a thread when a folder is opened (a warm start
 //! reads its cache and scans only the files that changed), its progress shown in the status bar, and the
 //! finished index kept for the queries of go to definition, symbols, the outline, hover, usages and completion.
 //! The queries run on the UI thread (they take a millisecond or less); the open does not.

@@ -209,7 +209,7 @@ The engine has the primitives (VirtualView with a 1M-row proof, keyed reconcilia
 - `layout/tests/unresolved_family_render.rs:4-8` says the warning "is correct behaviour" for the shipped demos. The survey author and the gist both read it as a failure. Warn once, at debug level, and only escalate when the *whole* stack fails (which is F2's real error).
 
 ### F6. Variable font (`Ubuntu[wdth,wght].ttf`) renders as `.notdef` after the async registry finishes — `BUG` P2 M
-- Documented as a workaround in `examples/azul-writer/src/fonts.rs:3-10` referencing `ENGINE-ISSUES.md #1`; that file does not exist (also referenced from `backstage_ui.rs:7`, `lib.rs:1232`).
+- Documented as a workaround in `apps/writer/src/fonts.rs:3-10` referencing `ENGINE-ISSUES.md #1`; that file does not exist (also referenced from `backstage_ui.rs:7`, `lib.rs:1232`).
 
 ---
 

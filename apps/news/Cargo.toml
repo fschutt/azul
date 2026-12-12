@@ -1,5 +1,5 @@
 [package]
-name = "AzNews"
+name = "azlin-news"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -15,20 +15,20 @@ description = """
     Xml::scan_external_resources and fetched on a Thread. Everything durable
     is files in the user's data folder (news/subscriptions.opml,
     news/feeds/<id>/feed.json | items.json | state.json), written through
-    azul-storage on a Thread (a LocalDrive today, the user's S3 bucket later).
+    azlin-storage on a Thread (a LocalDrive today, the user's S3 bucket later).
 """
 publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The Azlin app skeleton: the switches, the data root, the settings page, file jobs on a Thread.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The one HTTP seam (Transport / HttpCall / HttpReply; AzulTransport sends through azul's
 # HttpRequestConfig from an azul Thread) and the ids that name feed folders.
-azul-storage = { path = "../azul-storage" }
-azul-storage-azul = { path = "../azul-storage-azul" }
+azlin-storage = { path = "../../libs/storage" }
+azlin-storage-azul = { path = "../../libs/storage-azul" }
 # The shared PIM logic: the list's date groups, search with diacritics folded.
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../../libs/pim" }
 # The same features azul-layout, AzMail and AzTasks build chrono with (dates, the local day).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 serde = { version = "1", features = ["derive"] }

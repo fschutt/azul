@@ -1,10 +1,10 @@
 #!/bin/sh
-# AzDrive on the sidebar family: the scenarios of the redesign (examples/azul-drive/e2e/redesign*.json: a file is one
+# AzDrive on the sidebar family: the scenarios of the redesign (apps/drive/e2e/redesign*.json: a file is one
 # process, so a test starts where the one before it in the same file left the window, and what a file needs fresh gets a file) in a headless AzDrive, one process per file, over a Home of its own that holds the
 # sample files (`--sample`). The phone's file runs with `--form phone`: a desktop window shows the phone's
 # layout (the sidebar a drawer, the preview a pane at the foot).
 #
-#   examples/azul-drive/scripts/e2e_redesign.sh [AzDrive binary] [file ...]
+#   apps/drive/scripts/e2e_redesign.sh [AzDrive binary] [file ...]
 #
 # The binary is the desktop QA build (`bash scripts/ci/desktop_e2e_build.sh linux AzDrive`: the shipped
 # libazul plus the debug server, the e2e executor and the test hooks; the app is demo-out/apps/AzDrive-e2e-linux)

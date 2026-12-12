@@ -104,7 +104,7 @@ pub fn parse(text: &str) -> (Vec<Card>, Vec<Text>) {
                 };
             }
             Ok(p) => card.properties.push(p),
-            // The content line reader's own words (azul-pim).
+            // The content line reader's own words (azlin-pim).
             Err(e) => problems.push(
                 Phrase::new("azcontacts-vcard-bad-line")
                     .arg("line", n + 1)

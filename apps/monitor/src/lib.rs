@@ -50,9 +50,9 @@
 //! DATA: the settings (theme, mode, update speed) in the kit's
 //! `monitor/settings.json`; "Export the last minute" writes
 //! `monitor/history/<date>.csv` into the data tree through the drive, on a
-//! Thread (azul-appkit's file jobs).
+//! Thread (azlin-appkit's file jobs).
 //!
-//! Switches (azul-appkit): `--screen
+//! Switches (azlin-appkit): `--screen
 //! processes|performance|networking|users|settings`, `--theme flat|flora`,
 //! `--mode light|dark|system`, `--size WxH`, `--shot <png>`, `--sample`
 //! (the sample machine), `--data-dir <dir>`.

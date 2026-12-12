@@ -1,4 +1,4 @@
-//! The real download: a model file read in windows with `Range` requests, through azul-storage's [`Transport`].
+//! The real download: a model file read in windows with `Range` requests, through azlin-storage's [`Transport`].
 //!
 //! In an app the transport is `AzulTransport::foreign(..)`, azul's HTTP client with its pool, its redirects (a Hugging Face file
 //! is served from another host) and its trust roots. The windows are written to the partial file one after the other, so a

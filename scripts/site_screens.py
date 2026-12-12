@@ -521,7 +521,7 @@ def op_schema(path=E2E_SOURCE):
     if pathlib.Path(path) == E2E_SOURCE:
         # the ops of the apps (azmeet_open_room, azcal_page, ...): each app lists its own in e2e_ops.rs or a file of a name like ws_e2e.rs,
         # their fields are the app's
-        for source in sorted(ROOT.glob("examples/*/src/*e2e*.rs")):
+        for source in sorted(f for top in ("examples", "apps", "libs") for f in ROOT.glob(f"{top}/*/src/*e2e*.rs")):
             source_text = source.read_text(encoding="utf-8")
             quoted |= set(re.findall(r'pub const OP_[A-Z0-9_]+: &str = "([a-z][a-z0-9_]*)"', source_text))
             # an app may name its constants as it likes (STATE_OP, COMMAND_OP, LOAD_SAMPLE): its ops all begin with az<app>_

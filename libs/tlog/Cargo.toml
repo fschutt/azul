@@ -1,6 +1,6 @@
 # W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
 # Keeps local UnixTime/Span/TreeSize newtypes on purpose: a verifier crate with no dependency on azlin-keys.
-# The hash and the signatures go through `azul-crypto` (CRYPTO-38): the hash role, the Ed25519 helpers of
+# The hash and the signatures go through `azlin-crypto` (CRYPTO-38): the hash role, the Ed25519 helpers of
 # `compat` for the types 0x01 and 0x04, and the signature sets of the `sig` role for the strong types.
 
 [package]
@@ -14,6 +14,6 @@ description = "Azlin transparency log: signed checkpoints, witnesses, the releas
 publish = false
 
 [dependencies]
-azlin-merkle = { path = "../azlin-merkle" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-merkle = { path = "../merkle" }
+azlin-crypto = { path = "../crypto", default-features = false }
 base64 = "0.22"

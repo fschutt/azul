@@ -12,7 +12,7 @@ pub const MAX_ROWS: usize = 100_000;
 pub const MAX_TEXT_BYTES: usize = 65_536;
 /// The most parameters one statement takes.
 pub const MAX_PARAMS: usize = 64;
-/// The longest text of one scene, in bytes (16 MiB, the cap of the e2e runner and of `azul-appkit`).
+/// The longest text of one scene, in bytes (16 MiB, the cap of the e2e runner and of `azlin-appkit`).
 pub const MAX_SCENE_BYTES: usize = azul_appkit::app_state::MAX_STATE_BYTES;
 /// The largest CSV file the import reads, in bytes (64 MiB).
 pub const MAX_CSV_BYTES: usize = 64 << 20;

@@ -1,4 +1,4 @@
-//! What AzReader asks of its data folder, done on an azul `Thread` through azul-storage's
+//! What AzReader asks of its data folder, done on an azul `Thread` through azlin-storage's
 //! `Drive` (a `LocalDrive` at the data root today, the user's bucket later) - never from a
 //! callback:
 //!

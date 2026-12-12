@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What the Azlin apps and services say to each other, for the Python tools: read from the
-contract crate's golden fixtures (examples/azlin-contract/fixtures, written by its tests), so
+contract crate's golden fixtures (libs/contract/fixtures, written by its tests), so
 the fault proxy, the mock stack and the chaos scripts keep no copies that could drift.
 
 - `azlin_errors()`: a node's codes (x-azlin-error) -> (HTTP status, S3 code, Retry-After or None)
@@ -18,7 +18,7 @@ import re
 import secrets
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CRATE = os.path.join(HERE, '..', 'examples', 'azlin-contract')
+CRATE = os.path.join(HERE, '..', 'libs', 'contract')
 FIXTURES = os.path.join(CRATE, 'fixtures')
 CLIENT_HEADER = 'x-azlin-client'
 IDEMPOTENCY_HEADER = 'x-azlin-idempotency'

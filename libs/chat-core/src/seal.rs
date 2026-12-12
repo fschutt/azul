@@ -1,4 +1,4 @@
-//! A blob sealed at rest, through azul-crypto's roles: derive a key for this use from the device's secret, seal with the
+//! A blob sealed at rest, through azlin-crypto's roles: derive a key for this use from the device's secret, seal with the
 //! default suite's AEAD under an AZX header (kind file, format 1, the suite, the key's id). The header is bound into the
 //! associated data with a context that says where the blob belongs, so a segment moved to another place does not open.
 //! A suite the build does not know, a header of a newer format, another key or a changed byte is an error, never a guess.

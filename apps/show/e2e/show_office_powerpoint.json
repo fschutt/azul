@@ -45,7 +45,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-show/e2e_files/marlow_pitch.pptx"
+          "apps/show/e2e_files/marlow_pitch.pptx"
         ]
       },
       {

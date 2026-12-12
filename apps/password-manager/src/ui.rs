@@ -2,7 +2,7 @@
 //! the new-vault form, or the unlocked vault on azul's S4 `PimShell` (navigation: all items,
 //! favourites, one-time codes, the kinds, the tags; the searchable list; the reading pane from
 //! `ui_item.rs`), a toolbar in the ribbon row and a status bar with the lock and clipboard
-//! countdowns; or azul-appkit's settings page with AzPasswordManager's Security and Vault sections. An item
+//! countdowns; or azlin-appkit's settings page with AzPasswordManager's Security and Vault sections. An item
 //! being edited is guarded against a close (`CloseGuard`).
 
 use std::path::Path;

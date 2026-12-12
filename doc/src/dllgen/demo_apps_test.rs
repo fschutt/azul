@@ -21,6 +21,7 @@ fn app_of<'a>(m: &'a Manifest, package: &str) -> &'a App {
 fn made(package: &str, platforms: &[Platform]) -> App {
     App {
         package: package.to_string(),
+        cargo_package: None,
         dir: format!("examples/{}", package.to_lowercase()),
         name: None,
         description: format!("the {package} app"),
@@ -1077,9 +1078,10 @@ fn workspace_az_packages() -> BTreeMap<String, String> {
         if !path.is_file() {
             continue;
         }
-        if let Some(name) = package_name(&cargo_toml(&path)) {
-            if is_az_name(name) {
-                found.insert(name.to_string(), member);
+        let manifest = cargo_toml(&path);
+        for name in bin_names(&manifest) {
+            if is_az_name(&name) {
+                found.insert(name, member.clone());
             }
         }
     }
@@ -1203,9 +1205,10 @@ fn package_binary_and_asset_stem_are_one_string() {
     for app in &m.apps {
         let p = &app.package;
         let cargo = cargo_toml(&root.join(&app.dir).join("Cargo.toml"));
-        if package_name(&cargo) != Some(p.as_str()) {
+        let cargo_package = app.cargo_package.as_deref().unwrap_or(p.as_str());
+        if package_name(&cargo) != Some(cargo_package) {
             problems.push(format!(
-                "{}/Cargo.toml names the package {:?}, the manifest {p:?}",
+                "{}/Cargo.toml names the package {:?}, the manifest {cargo_package:?}",
                 app.dir,
                 package_name(&cargo)
             ));
@@ -1291,7 +1294,7 @@ fn the_release_page_and_the_deploy_keep_no_list_of_apps_of_their_own() {
 /// The real manifest with one more `[[app]]` that says `qa_only = true`, what AzSelfTest is: built only as a QA build, never a page row.
 fn manifest_text_with_a_qa_only_app() -> String {
     format!(
-        "{MANIFEST_TOML}\n[[app]]\npackage = \"AzSelfTestStandIn\"\ndir = \"examples/azul-selftest\"\n\
+        "{MANIFEST_TOML}\n[[app]]\npackage = \"AzSelfTestStandIn\"\ndir = \"apps/selftest\"\n\
          description = \"every device capability, one probe each\"\nplatforms = [\"android\", \"ios\"]\n\
          mobile_lib = \"mobile-e2e\"\nqa_only = true\n"
     )

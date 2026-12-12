@@ -1,4 +1,4 @@
-//! azul-erp-core: AzERP's data layer, plain Rust, tested without a window.
+//! azlin-erp-core: AzERP's data layer, plain Rust, tested without a window.
 //!
 //! - [`registry`]: the tables, the columns and the named statements (design section 14.2);
 //! - [`db`]: the values, the errors and the traits [`db::ErpDb`] and [`db::Tx`] every screen and

@@ -1,4 +1,4 @@
-//! AzMail's command line and its facts for azul-appkit: the switches every Azlin app has
+//! AzMail's command line and its facts for azlin-appkit: the switches every Azlin app has
 //! (`--screen`, `--size`, `--theme`, `--mode`, `--shot`, `--sample`, `--data-dir`; parsed by
 //! `azul_appkit::AppArgs`), AzMail's own (`--azlin-token-url`, `--azlin-s3-url`: where the Azlin
 //! services are, over the shared Azlin config and the environment), AzMail's screens, the About
@@ -29,7 +29,7 @@ pub const SPEC: AppSpec = AppSpec {
     files_help: "",
 };
 
-/// AzMail's own switches, after azul-appkit's in the usage text.
+/// AzMail's own switches, after azlin-appkit's in the usage text.
 const AZMAIL_HELP: &str = concat!(
     "\nAZMAIL:\n",
     "    --azlin-token-url <URL>  The Azlin token server new Azlin accounts sign in at (default:\n",
@@ -40,7 +40,7 @@ const AZMAIL_HELP: &str = concat!(
     "                             192.168.1.1,::1 (default: $AZMAIL_DNS_SERVERS, else public ones)\n",
 );
 
-/// The usage text: azul-appkit's, then AzMail's own switches.
+/// The usage text: azlin-appkit's, then AzMail's own switches.
 #[must_use]
 pub fn usage() -> String {
     let mut text = azul_appkit::args::help(&SPEC);
@@ -48,7 +48,7 @@ pub fn usage() -> String {
     text
 }
 
-/// The parsed command line: azul-appkit's switches and AzMail's own.
+/// The parsed command line: azlin-appkit's switches and AzMail's own.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MailArgs {
     pub kit: AppArgs,
@@ -64,7 +64,7 @@ const OWN: [&str; 3] = [azlin::TOKEN_URL_FLAG, azlin::S3_URL_FLAG, "--dns-server
 
 impl MailArgs {
     /// Parses `argv` without the program name: AzMail's own switches here, the rest by
-    /// azul-appkit. `Err` carries the usage (`-h`) or what was wrong.
+    /// azlin-appkit. `Err` carries the usage (`-h`) or what was wrong.
     pub fn parse<I, S>(argv: I) -> Result<MailArgs, String>
     where
         I: IntoIterator<Item = S>,
@@ -163,7 +163,7 @@ pub const SHORTCUTS: [Shortcut; 11] = [
 
 /// AzMail's own categories on the kit's settings page (File > Options; before Appearance,
 /// Data, Shortcuts, About): Mail, the View tab's switches (Outlook's Options has its Mail
-/// page), and On-device AI, the models that sort the mail (azul-appkit's `ai_page`). The
+/// page), and On-device AI, the models that sort the mail (azlin-appkit's `ai_page`). The
 /// accounts have their own pages (File > Info).
 pub const APP_CATEGORIES: [&str; 2] = ["Mail", "On-device AI"];
 

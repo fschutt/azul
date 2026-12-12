@@ -1,4 +1,4 @@
-//! AzCalendar's words in azul's localization: every key its source (and azul-calendar-core's)
+//! AzCalendar's words in azul's localization: every key its source (and azlin-calendar-core's)
 //! names is in resources/en.ftl and resources/de.ftl and both parse; the engine gets them with
 //! appkit's; a language switch changes a label; the Language setting is a switch and a line of
 //! the settings file. No window.
@@ -24,7 +24,7 @@ const NOT_KEYS: [&str; 1] = [crate::EDITOR_WINDOW_ID];
 #[test]
 fn every_key_of_azcalendars_source_is_in_english_and_german_and_both_parse() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let problems: Vec<String> = [manifest.join("src"), manifest.join("../azul-calendar-core/src")]
+    let problems: Vec<String> = [manifest.join("src"), manifest.join("../../libs/calendar-core/src")]
         .iter()
         .flat_map(|dir| check(dir, &["azcalendar"], EN, DE))
         .filter(|problem| !NOT_KEYS.iter().any(|id| problem.starts_with(&format!("{id}: "))))
@@ -64,7 +64,7 @@ fn the_language_is_a_switch_and_a_line_of_the_settings_file() {
     assert_eq!(settings::language(""), LanguagePref::System, "the system's by default");
 }
 
-/// What an import could not keep as it was (azul-calendar-core's notes), and a file that is no
+/// What an import could not keep as it was (azlin-calendar-core's notes), and a file that is no
 /// calendar, in the window's language.
 #[test]
 fn an_imports_notes_are_said_in_the_windows_language() {

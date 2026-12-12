@@ -174,7 +174,7 @@ pub struct Tasks {
     pub page: Option<Page>,
     pub settings_category: usize,
     pub settings_search: String,
-    /// The bar's state: the text, the popup, the history (azul-appkit's `command_bar`).
+    /// The bar's state: the text, the popup, the history (azlin-appkit's `command_bar`).
     pub bar: azul_appkit::command_bar::BarState,
     /// The To-Do bar (the month and the day's tasks) stands beside the list (a desktop only).
     pub show_todo_bar: bool,

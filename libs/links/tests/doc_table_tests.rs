@@ -549,7 +549,7 @@ fn fixture_table(text: &str, name: &str) -> Vec<Vec<String>> {
 fn the_strengths_agree_with_the_contract_table_of_s5() {
     // `azlin-contract` (S5) keeps the plan's table as data and a fixture; the two tables are one
     // table. The fixture is in the same repository.
-    let path = root().join("../azlin-contract/fixtures/c4/link_options.json");
+    let path = root().join("../contract/fixtures/c4/link_options.json");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
             "the contract's fixture {} cannot be read: {e}",

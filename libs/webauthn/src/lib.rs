@@ -11,7 +11,7 @@
 //!   key cannot sign anything else, so the assertion check stays ES256, EdDSA or RS256. These are
 //!   class D (the WebAuthn standard names them).
 //! * A device approval that this crate checks carries a second signature beside the passkey
-//!   assertion: the software ML-DSA-87 signature of the `sig` role of `azul-crypto`, in the signature
+//!   assertion: the software ML-DSA-87 signature of the `sig` role of `azlin-crypto`, in the signature
 //!   set of suite 3. The approval holds when the passkey assertion and the set both verify. A
 //!   quantum computer that breaks P-256 then still does not forge an approval.
 //! * The SHA-256 of the client data is fixed by the standard and comes from `azul_crypto::compat`.

@@ -15,7 +15,7 @@
 //! - [`datecalc`]: date differences and date arithmetic;
 //! - [`history`]: `calculator/history.jsonl` and the memory.
 //!
-//! The window on top of it (azul + azul-appkit): [`ui`] (the views, the
+//! The window on top of it (azul + azlin-appkit): [`ui`] (the views, the
 //! keyboard), [`keypad`], [`graphview`], [`mathview`] (the typeset
 //! expression) and [`look`] (the four looks: flat and flora, light and dark).
 

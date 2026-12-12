@@ -1,4 +1,4 @@
-//! Any azul-storage [`Drive`] as the sync's [`RemoteStore`]: how an app that holds its drives
+//! Any azlin-storage [`Drive`] as the sync's [`RemoteStore`]: how an app that holds its drives
 //! as drives (AzDrive's Azlin and S3 drives - an Azlin drive refreshes its credentials under
 //! the drive's keyring lock by itself) syncs a folder with the plain index and blobs.
 //!

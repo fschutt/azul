@@ -2,7 +2,7 @@
 # The layout study: every scene of the phone app on every phone, in both ways round and both languages, headless (the
 # CPU renderer, 2x, the phone alone), each with the layout check. One process at a time.
 #
-#   examples/azul-companion/scripts/shots.sh <out-dir> [path to companion_sim] [scenes: all | a | b1-remote,...]
+#   apps/companion/scripts/shots.sh <out-dir> [path to companion_sim] [scenes: all | a | b1-remote,...]
 #
 # Pictures: <out-dir>/<en|de>/<device>-<portrait|landscape>-<lang>-<scene>.png. The check's words go to <out-dir>/check.log.
 # The exit code is 1 when any scene has a fault.

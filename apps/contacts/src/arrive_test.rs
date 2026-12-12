@@ -1,5 +1,5 @@
 //! Which files AzContacts imports: plain names, no window. (The questions about a file that is
-//! there - a folder, too large, missing - are azul-appkit's, `arrive_test.rs` of the kit.)
+//! there - a folder, too large, missing - are azlin-appkit's, `arrive_test.rs` of the kit.)
 
 use super::*;
 

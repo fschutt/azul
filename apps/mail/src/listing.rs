@@ -28,7 +28,7 @@ pub fn flags_key(folder: &str) -> String {
     format!("{}/{folder}/{FLAGS_FILE}", crate::store::MAIL_PREFIX)
 }
 
-// Outlook's date groups: azul-pim's one, which AzNews' article list uses too.
+// Outlook's date groups: azlin-pim's one, which AzNews' article list uses too.
 pub use azul_pim::dates::{date_group, DateGroup};
 
 /// Whether the server set `flag` (`\Seen`, `\Flagged`) on the message, in any case.

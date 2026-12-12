@@ -1087,7 +1087,7 @@ mod currency_decimals {
     /// X-DELTA-AZDRIVE-MONEY-9: ONE table answers how many decimals a currency has - the
     /// seventeen whole-unit currencies of ISO 4217 (the yen, the won, the CFA and CFP francs, ..),
     /// the seven thousandths (the Gulf dinars), two for the rest - and `Currency` asks it. Three
-    /// copies (the formatter's, azul-pay's, the registry's) had two answers: the formatter wrote
+    /// copies (the formatter's, azlin-pay's, the registry's) had two answers: the formatter wrote
     /// the CFA franc with two decimals, a price a hundred times lower than the charge.
     #[test]
     fn x_delta_azdrive_money_9_one_table_says_how_many_decimals_a_currency_has() {

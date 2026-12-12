@@ -4,7 +4,7 @@
 //! the `...` beside the name (`ui_more`). There is no pen: a group has no name of its own to edit
 //! (it is a category of each member's file), and renaming it would rewrite every one of them.
 //!
-//! The Home tab shows the band (azul-appkit's `HomeBand`), the same rows as in the other document apps:
+//! The Home tab shows the band (azlin-appkit's `HomeBand`), the same rows as in the other document apps:
 //!
 //! - the name of the selected contact: the first name small, the last name big under it. A contact with one of the two, or with
 //!   neither, shows its name as the one big line. With no contact the one big line is the name of the screen or the list;

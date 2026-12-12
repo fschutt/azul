@@ -213,11 +213,11 @@ fn the_code_a_snapshot_was_taken_at_is_what_the_repository_said() {
         web_url: Some("https://github.com/fschutt/azul".to_string()),
         host: Host::GitHub,
         author: Some("Ada".to_string()),
-        prefix: "examples/azul-review".to_string(),
+        prefix: "apps/review".to_string(),
         dirty: Some(true),
     };
     let c = Code::of(&facts);
-    assert_eq!((c.rev.as_deref(), c.branch.as_deref(), c.dirty, c.host, c.prefix.as_str()), (facts.rev.as_deref(), Some("main"), Some(true), Host::GitHub, "examples/azul-review"));
+    assert_eq!((c.rev.as_deref(), c.branch.as_deref(), c.dirty, c.host, c.prefix.as_str()), (facts.rev.as_deref(), Some("main"), Some(true), Host::GitHub, "apps/review"));
     assert_eq!(c.rev_time_ms, None);
     assert_eq!(Code::of(&RepoFacts::default()), Code::default());
 }

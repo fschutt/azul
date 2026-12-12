@@ -41,7 +41,7 @@ pub fn context_of(pack: &HashId) -> Vec<u8> {
 /// Why a pack could not be sealed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SealError {
-    /// `azul-crypto` refused (a suite the policy may not write under, a key that is no key, the
+    /// `azlin-crypto` refused (a suite the policy may not write under, a key that is no key, the
     /// random source).
     Crypto(CryptoError),
     /// The envelope is over [`MAX_SEALED_BYTES`].

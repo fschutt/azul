@@ -1,4 +1,4 @@
-//! A navigation under way: the guidance along the road route (azul-routing's
+//! A navigation under way: the guidance along the road route (azlin-routing's
 //! [`Guidance`]), fed with the fixes of the position source - or of a simulated drive
 //! (`--simulate-route`) - and turned into what the app does: what to say and when, when to ask
 //! for a new route (spaced by the [`Rerouter`]), the camera that follows the car, arrival.

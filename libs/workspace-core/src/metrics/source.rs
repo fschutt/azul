@@ -1,5 +1,5 @@
 //! A source: one place the Workspace can measure. Every source sits behind the [`Source`] trait and
-//! has a stand-in in `azul-workspace-testbeds`, so the numbers can be tested without a server.
+//! has a stand-in in `azlin-workspace-testbeds`, so the numbers can be tested without a server.
 //!
 //! A source never fails as a whole. It returns the samples it could take and a list of
 //! [`Gap`]s for what it could not: a machine that did not answer (that is a sample too:

@@ -96,6 +96,7 @@ def load(path=MANIFEST):
             app["e2e"] = True
             app.setdefault("e2e_lib", app.get("mobile_lib", DEFAULT_E2E_LIB))
         app.setdefault("name", app["package"])
+        app.setdefault("cargo_package", app["package"])
         app.setdefault("bundle_id", "com.azul." + app["package"])
         app.setdefault("weight", 1)
         app.setdefault("docker", False)
@@ -145,13 +146,13 @@ def staged_name(app, column, e2e=False):
 
 
 def local_ai_use(app):
-    """Whether the app's own Cargo.toml depends on azul-localai with the feature `loader`: the crate that opens the runtime library of the
-    on-device AI (the cdylib of examples/azul-localai-candle) when the person asks a model. Such an app needs the library in its bundle."""
+    """Whether the app's own Cargo.toml depends on azlin-localai with the feature `loader`: the crate that opens the runtime library of the
+    on-device AI (the cdylib of libs/localai-candle) when the person asks a model. Such an app needs the library in its bundle."""
     with open(ROOT / app["dir"] / "Cargo.toml", "rb") as fh:
         manifest = tomllib.load(fh)
     tables = [manifest.get("dependencies", {})] + [t.get("dependencies", {}) for t in manifest.get("target", {}).values()]
     for table in tables:
-        dep = table.get("azul-localai")
+        dep = table.get("azlin-localai")
         if isinstance(dep, dict) and "loader" in dep.get("features", []):
             return True
     return False
@@ -161,7 +162,7 @@ def local_ai_use(app):
 def iroh_use_in(app_dir):
     """The first file (relative to the repository) in the non-test sources of the app's own crate that uses the engine's iroh API (a line
     comment does not count); None when none does. Only the app's own crate is read: whether a crate it depends on compiles a module that
-    uses iroh depends on cargo features (azul-storage has an S3-over-iroh transport behind `azul` that AzMaps never turns on), which a
+    uses iroh depends on cargo features (azlin-storage has an S3-over-iroh transport behind `azul` that AzMaps never turns on), which a
     scan of the sources cannot tell: an app that reaches iroh only through a library crate says so in the manifest (`iroh = true`)."""
     hits = []
     for f in sorted((ROOT / app_dir / "src").rglob("*.rs")):
@@ -271,9 +272,11 @@ def workspace_az_packages():
         if not manifest.is_file():
             continue
         with open(manifest, "rb") as fh:
-            name = tomllib.load(fh).get("package", {}).get("name", "")
-        if re.fullmatch(r"Az[A-Z][A-Za-z0-9]*", name):
-            found[name] = member
+            data = tomllib.load(fh)
+        # the identity of an app is the name of its binary (the cargo package is azlin-<name>, the binary stays AzXxx)
+        for name in [b.get("name", "") for b in data.get("bin", [])] + [data.get("package", {}).get("name", "")]:
+            if re.fullmatch(r"Az[A-Z][A-Za-z0-9]*", name):
+                found[name] = member
     return found
 
 
@@ -484,7 +487,7 @@ def check(m=None):
             err(f"{where} local_ai must be true or false, not {a.get('local_ai')!r}")
         elif a["local_ai"] != local_ai_use(a):
             err(f"{where} says local_ai = {str(a['local_ai']).lower()} and its Cargo.toml {'does not depend' if a['local_ai'] else 'depends'} on "
-                f"azul-localai with the feature `loader`: the two must agree, the bundles carry the runtime library of the on-device AI for the apps that open it")
+                f"azlin-localai with the feature `loader`: the two must agree, the bundles carry the runtime library of the on-device AI for the apps that open it")
         for k in a["known_failing"]:
             if k not in ARTIFACT_COLUMNS and k not in PLATFORMS:
                 err(f"{where} known_failing names {k!r}, which is no platform")
@@ -1201,6 +1204,17 @@ def main(argv):
             return 2
         for line in write_github_output(out):
             print(line)
+        return 0
+    if cmd == "cargo-package":
+        # demo_apps.py cargo-package <name>: the cargo package of an app identity (AzNotes -> azlin-notes); any other name is one already
+        if len(rest) != 1:
+            print("usage: demo_apps.py cargo-package <name>", file=sys.stderr)
+            return 2
+        for a in load()["app"]:
+            if a["package"] == rest[0]:
+                print(a["cargo_package"])
+                return 0
+        print(rest[0])
         return 0
     if cmd == "desktop-lib":
         # demo_apps.py desktop-lib <package>: the library variant a desktop app links ([[app]] desktop_lib), for the scripts that build by hand

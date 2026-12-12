@@ -1,10 +1,10 @@
 //! The scenes that carry the fixtures: the state files of the site screens
 //! (`scripts/site_screens/states/erp-*.json`) and the `setup.app_state` of the e2e scenarios
-//! (`examples/azul-erp/e2e/*.json`). Each must decode as an `ErpScene`, pass the checks of the
+//! (`apps/erp/e2e/*.json`). Each must decode as an `ErpScene`, pass the checks of the
 //! scene type, and hold rows of the fixtures only, with books that are right.
 //!
 //! The files are written by `scripts/azerp_scenarios.py`. The loader of a scene (the app's
-//! `SceneState` hook) is lane L2's; this file needs only the scene type of `azul-erp-core`.
+//! `SceneState` hook) is lane L2's; this file needs only the scene type of `azlin-erp-core`.
 //!
 //! lane L5: owns this file.
 
@@ -78,7 +78,7 @@ fn the_scenes_of_the_site_screens_show_the_gate_they_mean() {
 #[test]
 fn the_e2e_scenarios_carry_scenes_that_decode() {
     let fixtures = [fixture("empty_company"), fixture("mustermann")];
-    let folder = repo_file("examples/azul-erp/e2e");
+    let folder = repo_file("apps/erp/e2e");
     let mut with_scene = 0;
     for entry in std::fs::read_dir(&folder).expect("the folder of the scenarios") {
         let path = entry.expect("a directory entry").path();
@@ -109,7 +109,7 @@ fn the_role_menu_scenes_hold_the_permission_rows_of_their_role_or_none() {
     for (role, rows_held) in [("accountant", 63), ("warehouse", 0)] {
         for preset in ["desktop", "phone_host"] {
             let file = format!("erp_role_menu_{role}_{preset}.json");
-            let content = std::fs::read_to_string(repo_file("examples/azul-erp/e2e").join(&file)).expect("a scenario file");
+            let content = std::fs::read_to_string(repo_file("apps/erp/e2e").join(&file)).expect("a scenario file");
             let parsed: Value = serde_json::from_str(&content).expect("a scenario file is JSON");
             let state = parsed.pointer("/0/setup/app_state").unwrap_or_else(|| panic!("{file} has no scene"));
             let scene: ErpScene = decode_value(state.clone()).unwrap_or_else(|e| panic!("{file}: {e:?}"));

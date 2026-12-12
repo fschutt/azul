@@ -14,11 +14,11 @@ description = "Azlin escalate E3 and E4: the ID-token negatives and the restore 
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-idtoken = { path = "../azlin-idtoken" }
-azlin-escrow = { path = "../azlin-escrow" }
-azlin-chain = { path = "../azlin-chain" }
-azlin-sync = { path = "../azlin-sync" }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-seams = { path = "../seams" }
+azlin-idtoken = { path = "../idtoken" }
+azlin-escrow = { path = "../escrow" }
+azlin-chain = { path = "../chain" }
+azlin-sync-node = { path = "../sync-node" }
+azlin-crypto = { path = "../crypto", default-features = false }
 serde_json = "1"
 base64 = "0.22"

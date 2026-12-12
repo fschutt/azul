@@ -5,14 +5,14 @@
 //!   Then Azlin's storage tiers from the token server (`GET /v1/tiers?country=`), each with its
 //!   size and price in the country's currency, monthly or yearly; on a development token server
 //!   "Create test drive" (a drive without payment), everywhere "Buy". With the token server's
-//!   payment options (`GET /v1/checkout/options`, narrowed by azul-pay's registry) Buy storage
+//!   payment options (`GET /v1/checkout/options`, narrowed by azlin-pay's registry) Buy storage
 //!   shows a pill per payment method the server offers for that country and period, in the
 //!   country's order, each saying where the payer finishes; the chosen one's notes (what it
 //!   tells about the payer) and the details its provider wants from the app; the consent the
-//!   order needs; and Buy runs azul-pay's checkout machine: the provider's hosted fields in a
+//!   order needs; and Buy runs azlin-pay's checkout machine: the provider's hosted fields in a
 //!   popover, its hosted page, or the system browser. Without them (an older token server) the v1 checkout's
 //!   payment page opens in the browser. Either way the dialog waits for the drive (the claim).
-//! - **Connect data source**: the sources of azul-storage's catalog this build can open, in
+//! - **Connect data source**: the sources of azlin-storage's catalog this build can open, in
 //!   their groups (S3-compatible storage and a folder on this computer always; OpenDAL's
 //!   services with the feature `opendal`; databases as tables with `sql`), then the chosen
 //!   source's form - generated from its fields - with "Test connection" and "Add drive".
@@ -143,7 +143,7 @@ pub(crate) struct AddDialog {
     /// Buy storage's status line: what it is doing, or why it stopped.
     pub notice: String,
 
-    // ---- Buy storage's payment (azul-pay) ----
+    // ---- Buy storage's payment (azlin-pay) ----
     /// The token server's payment options.
     pub offer: OfferState,
     /// The pill chosen (by its method); `None`: the default pill.
@@ -708,7 +708,7 @@ impl AddDialog {
         self.testing || !matches!(self.step, BuyStep::Idle) || self.pay.busy()
     }
 
-    // ---- The payment (azul-pay) ----
+    // ---- The payment (azlin-pay) ----
 
     /// The offer, once it is in.
     #[must_use]

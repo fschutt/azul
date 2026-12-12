@@ -3,7 +3,7 @@
 # Read from the providers' documentation 2026-10-15 to 2026-10-17 (each entry lists its sources). Facts only, at
 # provider and country level: nothing here is tied to one app's prices, tiers or policy, so any app can use the file. Fees are list prices for a merchant in Germany.
 #
-# Format 2 (azul-pay-methods parses it and refuses any other format; a country's list is everything its payers are
+# Format 2 (azlin-pay-methods parses it and refuses any other format; a country's list is everything its payers are
 # offered). Four kinds of table: [[provider]], [[method]], [[route]], [[country]].
 # EVERY entry has EVERY key of its kind, in this order. Unknown values are "" (strings), 0 or -1 (numbers, as noted),
 # false (booleans) or [] (lists); they are never omitted. New keys may be added at the end of an entry later; existing

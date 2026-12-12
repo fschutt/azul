@@ -684,7 +684,7 @@ fn repo_facts() -> RepoFacts {
         web_url: Some("https://github.com/fschutt/azul".to_string()),
         host: crate::whiteboard_git::Host::GitHub,
         author: Some("Ada Lovelace".to_string()),
-        prefix: "examples/azul-review/src".to_string(),
+        prefix: "apps/review/src".to_string(),
         dirty: None,
     }
 }
@@ -745,21 +745,21 @@ fn a_save_is_the_document_of_the_open_board_with_its_name_and_the_repository() {
     assert_eq!(doc.get("workspace").and_then(|w| w.get("name")).and_then(|f| f.as_str()), Some("azul"));
     assert_eq!(doc.get("author").and_then(|f| f.as_str()), Some("Ada Lovelace"));
     let text = std::str::from_utf8(&manifest.bytes).expect("text");
-    assert!(text.contains("\"path\": \"examples/azul-review/src/src/lib.rs\""), "the path in the repository: {text}");
-    assert!(text.contains(&format!("/blob/{REV}/examples/azul-review/src/src/lib.rs#L12")), "a link to the line at the revision: {text}");
+    assert!(text.contains("\"path\": \"apps/review/src/src/lib.rs\""), "the path in the repository: {text}");
+    assert!(text.contains(&format!("/blob/{REV}/apps/review/src/src/lib.rs#L12")), "a link to the line at the revision: {text}");
     assert!(!text.contains("/work/"), "nothing of where the folder is");
 }
 
 #[test]
 fn an_export_is_the_board_as_it_is_now_with_its_unkept_changes_and_where_the_folder_is() {
     let mut wb = Whiteboard::new("whiteboard-demo");
-    wb.set_folder(Some(std::path::PathBuf::from("/work/azul/examples/azul-review/src")));
+    wb.set_folder(Some(std::path::PathBuf::from("/work/azul/apps/review/src")));
     wb.set_repo(Some(repo_facts()));
     drop_a_loop(&mut wb, 1_000);
     assert!(wb.board.needs_save());
     let req = wb.export_request(ExportPictures::Beside, ExportScope::default(), None, 9_000);
     assert_eq!(req.data.items.len(), 1, "the change that is not kept yet is in it");
-    assert_eq!(req.folder, std::path::PathBuf::from("/work/azul/examples/azul-review/src"));
+    assert_eq!(req.folder, std::path::PathBuf::from("/work/azul/apps/review/src"));
     assert_eq!((req.meta.board_id.as_str(), req.meta.board_name.as_str(), req.meta.modified_ms), ("b1", "Board 1", 9_000));
     assert_eq!(req.meta.workspace_name, "src", "the folder's name");
     assert_eq!(req.pictures, ExportPictures::Beside);
@@ -882,7 +882,7 @@ fn a_snapshot_is_the_board_as_it_is_with_its_reason_its_tags_and_the_code_it_was
     assert_eq!((s.parent.as_deref(), s.taken_ms, s.author.as_deref()), (None, 3_000, Some("Ada Lovelace")));
     assert_eq!(s.why, "The loop is the parser's front door.");
     assert_eq!(s.tags, vec!["ADR-7", "#123"]);
-    assert_eq!((s.code.rev.as_deref(), s.code.branch.as_deref(), s.code.prefix.as_str()), (Some(REV), Some("main"), "examples/azul-review/src"));
+    assert_eq!((s.code.rev.as_deref(), s.code.branch.as_deref(), s.code.prefix.as_str()), (Some(REV), Some("main"), "apps/review/src"));
     assert_eq!(s.summary.counts(), (1, 0, 0, 0), "the first snapshot: everything is new");
     assert_eq!(s.data.items.len(), 1);
     assert!(s.verified && crate::whiteboard_hash::is_tagged(&s.hash));

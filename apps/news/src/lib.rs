@@ -11,7 +11,7 @@
 //! - [`library`]: the subscriptions, their articles and their state - the views, the counts,
 //!   the day groups, a refresh merged in;
 //! - [`store`]: the files in the data tree (`news/...`);
-//! - [`fetch`]: a conditional GET (ETag / Last-Modified) through azul-storage's Transport, the
+//! - [`fetch`]: a conditional GET (ETag / Last-Modified) through azlin-storage's Transport, the
 //!   feed links of a web page;
 //! - [`reader`]: an article's HTML through azul's HTML5-like parser into the reader view, and
 //!   its pictures (`Xml::scan_external_resources`);

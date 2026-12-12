@@ -207,7 +207,7 @@ pub(crate) extern "C" fn on_retry_server(mut data: RefAny, mut info: CallbackInf
 /// The window is up: the pumps start (the iroh link, the room's polls, the chat rooms), this
 /// device's identity is loaded, and what the command line asked for starts once it is.
 pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    // azul-appkit's `--shot <png>`: the window as a PNG after its settle time, then the process
+    // azlin-appkit's `--shot <png>`: the window as a PNG after its settle time, then the process
     // ends (`AzMeet --screen waiting --test-pattern --shot waiting.png`).
     if let Some(kit_ref) = data.downcast_ref::<MeetState>().map(|s| s.kit.clone()) {
         kit::on_window_created(&kit_ref, &mut info);

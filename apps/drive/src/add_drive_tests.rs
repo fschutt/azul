@@ -192,7 +192,7 @@ fn the_sources_page_lists_every_group_that_has_a_source_of_this_build() {
     assert_eq!(listed + unavailable, azul_storage::catalog::services().len());
 }
 
-// ==== Buy storage's payment: the pills, the consent, the country (azul-pay) ====
+// ==== Buy storage's payment: the pills, the consent, the country (azlin-pay) ====
 
 /// GoCardless's SEPA (the server's default) and Stripe's card, SEPA and PayPal.
 fn offer() -> Offer {
@@ -1095,7 +1095,7 @@ fn x_delta_azdrive_money_6_a_renewal_waits_while_the_price_lock_could_not_be_loo
 /// AZ-P4 (the v1 page's wiring): the order button ends a checkout the dialog has in flight before
 /// it orders again - it may be paid already or any moment. A dialog with nothing in flight orders
 /// at once, one whose checkout is being ended waits for the end and does not end it twice. Before,
-/// only azul-pay's machine was tested for this; the button of the v1 page decides by this answer.
+/// only azlin-pay's machine was tested for this; the button of the v1 page decides by this answer.
 #[test]
 fn az_p4_the_order_button_ends_a_checkout_in_flight_before_it_orders() {
     use azul_pay::State as PayState;

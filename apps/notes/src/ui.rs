@@ -1094,7 +1094,7 @@ fn app_sections(s: &AppState, app: &RefAny, look: &Look) -> Vec<AppSection> {
     ]
 }
 
-/// The settings page: azul-appkit's (Outlook's Options dialog), AzNotes' categories first.
+/// The settings page: azlin-appkit's (Outlook's Options dialog), AzNotes' categories first.
 fn settings_screen(s: &AppState, app: &RefAny, look: &Look) -> Dom {
     Dom::create_div()
         .with_id(ids::SETTINGS)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes AzERP's scenario files, examples/azul-erp/e2e/*.json, from one description of the steps.
+"""Writes AzERP's scenario files, apps/erp/e2e/*.json, from one description of the steps.
 
     python3 scripts/azerp_scenarios.py [--check]
 
@@ -471,7 +471,7 @@ def sidebar_scene():
 # state file stem -> the scene it holds
 STATE_FILES = {"erp-first-run": first_run_scene, "erp-login": login_scene, "erp-sidebar": sidebar_scene}
 
-# The ids and the words of the screens of lane L2 (examples/azul-erp/src/ids.rs and resources/en.ftl, "## Set-up and sign-in" and "## Sidebar").
+# The ids and the words of the screens of lane L2 (apps/erp/src/ids.rs and resources/en.ftl, "## Set-up and sign-in" and "## Sidebar").
 # The scenarios below name them here only. Every id has the prefix __azerp_. English only: the German texts are not reviewed yet.
 SETUP = "#__azerp_setup"
 SETUP_COMPANY = "#__azerp_setup-company"

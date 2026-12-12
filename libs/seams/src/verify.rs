@@ -14,7 +14,7 @@
 //!   is [`VerifyError::BadKey`], a signature of the wrong length is [`VerifyError::Malformed`],
 //!   and a signature that does not verify is [`VerifyError::BadSignature`]. Whether it verifies
 //!   is decided by `azlin-keys` alone.
-//! - [`SetVerifier`] checks a signature SET of azul-crypto (`SigAlg::Set(suite)`): every component
+//! - [`SetVerifier`] checks a signature SET of azlin-crypto (`SigAlg::Set(suite)`): every component
 //!   of the suite must verify, so a suite 3 signature is Ed25519 and ML-DSA-87 together. The key is
 //!   the bundle of the suite's public keys and the signature is the binary form of the set, so no
 //!   length is fixed here: both come from the suite. [`sign_set`] makes such a signature.
@@ -51,7 +51,7 @@ pub enum SigAlg {
     MlDsa65,
     /// ECDSA over P-256: the passkey assertions of S17d, so it is `Unsupported` here.
     EcdsaP256,
-    /// A signature set of azul-crypto under this suite (suite 3 is Ed25519 and ML-DSA-87). The
+    /// A signature set of azlin-crypto under this suite (suite 3 is Ed25519 and ML-DSA-87). The
     /// public key is the bundle of the suite's public keys, the signature is the binary set. Only
     /// [`SetVerifier`] checks it.
     Set(SuiteId),
@@ -222,7 +222,7 @@ impl SignatureVerifier for FakeScheme {
 
 /// The domain string a signature set of the seam is signed under. The preimage the seam takes is
 /// already framed with the structure's own domain; this one only names the seam, so a set made
-/// for another use of azul-crypto never verifies here.
+/// for another use of azlin-crypto never verifies here.
 ///
 /// Implements planning/architecture.md section 2.5 (signed structures, each with its own domain
 /// string).
@@ -231,7 +231,7 @@ impl SignatureVerifier for FakeScheme {
 pub const SET_DOMAIN: &str = "azlin-seams signature set v1";
 
 /// The verifier of signature sets: `SigAlg::Set(suite)` with the bundle of the suite's public keys
-/// as the key and the binary set of azul-crypto as the signature. Every component of the suite
+/// as the key and the binary set of azlin-crypto as the signature. Every component of the suite
 /// must verify. The suite must be one the policy accepts, so a policy that reads old data also
 /// reads suite 1 and one that does not refuses it.
 ///
@@ -301,7 +301,7 @@ impl SignatureVerifier for SetVerifier {
 ///
 /// # Errors
 ///
-/// The refusal of azul-crypto: a suite the policy does not produce, or a message over its limits.
+/// The refusal of azlin-crypto: a suite the policy does not produce, or a message over its limits.
 ///
 /// Implements planning/architecture.md section 2.5 and section 5.9 (the signer of a structure
 /// signs the framed preimage).
@@ -321,7 +321,7 @@ pub fn sign_set(
 const SIG_CAP_STEP: usize = 4096;
 
 /// The longest signature an entry of a chain may carry, in bytes: the longest binary signature set
-/// of a suite that ordinary records use (`sigset_len_max` of azul-crypto, 4,765 today for Ed25519
+/// of a suite that ordinary records use (`sigset_len_max` of azlin-crypto, 4,765 today for Ed25519
 /// with ML-DSA-87), rounded up to a multiple of 4 KiB. It is 8,192 today.
 ///
 /// The number comes from the registry, so a suite that grows or a new one raises it and no chain
