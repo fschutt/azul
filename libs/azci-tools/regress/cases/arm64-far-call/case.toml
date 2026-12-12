@@ -1,0 +1,22 @@
+id = "arm64-far-call"
+title = "Cranelift on AArch64 runs a module whose code is more than 128 MB: a call over that distance reaches its target"
+guards = ["wasmer-arm64-far-call", "learnings:17"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["aarch64"]
+
+[run]
+setup = 'python3 -I "{case}/arm64-far-call.py" 1400 far.wasm'
+command = '"{wasmer}" run --cranelift --disable-cache far.wasm --invoke go'
+timeout = 600
+
+[pass]
+exit = 0
+stdout_has = ["42"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0 on AArch64 (wasmerio/wasmer#7238, closed 2026-12-11 by a maintainer because the legacy artifact format was dropped upstream: a newer Wasmer may pass)"

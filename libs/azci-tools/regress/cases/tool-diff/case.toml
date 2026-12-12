@@ -1,0 +1,22 @@
+id = "tool-diff"
+title = "the smoke test of tools.json for diff 0.6.0 still gives what it expects"
+guards = ["diff"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["diff"]
+network = false
+
+[run]
+setup = "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt"
+command = "\"{wasmer}\" run --volume '{work}:/w' \"$AZCI_TOOL_DIFF\" --entrypoint diff -- -q /w/a.txt /w/b.txt"
+timeout = 180
+
+[pass]
+exit = 1
+stdout_has = ["differ"]
+
+[stock]
+result = "unknown"

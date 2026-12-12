@@ -1,0 +1,25 @@
+id = "node-workers"
+title = "eleven programs with worker threads (messages, exit code, ports, four at once, nested, errors, terminate, a busy worker) all work"
+guards = ["wasmer-napi-worker", "wasmer-napi-busy-worker", "node"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["x86_64"]
+tools = ["node"]
+network = true
+engine_features = ["napi"]
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 900
+
+[pass]
+exit = 0
+stdout_has = ["CASE message ok", "CASE exit-code ok", "CASE both-ways ok", "CASE port ok", "CASE four ok", "CASE one-after-another ok", "CASE nested ok", "CASE error ok", "CASE terminate-idle ok", "CASE parallel ok", "CASE terminate-busy ok"]
+stdout_not = ["FAILED"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0 with the napi of its pin, 2026-12-12, run 48982638620 (ubuntu-24.04 runner, patched engine of run 48981639695 with all 8 patches): none of the eleven programs ends within 600 s; patched 10.8 s"

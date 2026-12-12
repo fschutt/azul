@@ -1,0 +1,17 @@
+[package]
+name = "hash-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+# sha2 without the SHA-NI / ARM SHA instructions: what a CPU without them runs
+soft = ["sha2/force-soft"]
+
+[dependencies]
+sha2 = "0.10"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+blake3 = { version = "1", features = ["rayon"] }
+crc32fast = "1"

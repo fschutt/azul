@@ -1,0 +1,23 @@
+id = "open-crate-on-wasi"
+title = "a crate that depends on open 5 builds for wasm32-wasmer-wasi after the one-line edit of the crate"
+guards = ["open-crate-on-wasi"]
+kind = "build"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc", "wasix-toolchain"]
+network = true
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 900
+
+[pass]
+exit = 0
+stdout_has = ["open built"]
+
+[stock]
+result = "unknown"

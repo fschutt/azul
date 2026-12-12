@@ -1,0 +1,24 @@
+id = "singlepass-arm-rustc"
+title = "Singlepass on AArch64 compiles the rustc of the store and rustc --version answers"
+guards = ["learnings:17.1"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+known_gap = "Singlepass on AArch64 panics: Relocation to big for Arm64Call (lib/compiler/src/engine/link.rs:118), the 128 MB limit of wasmerio/wasmer#7238; run 48972002114; no patch exists"
+
+[needs]
+arch = ["aarch64"]
+tools = ["rustc"]
+network = true
+
+[run]
+command = '"{wasmer}" run --singlepass --stack-size 33554432 --volume "$AZCI_TOOL_RUSTC:/rust" --env RUSTC_SYSROOT=/rust "$AZCI_TOOL_RUSTC/bin/rustc.wasm" -- --version'
+timeout = 1200
+
+[pass]
+exit = 0
+stdout_has = ["rustc 1.9"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0 on AArch64, run 48972002114, 2026-12-12"

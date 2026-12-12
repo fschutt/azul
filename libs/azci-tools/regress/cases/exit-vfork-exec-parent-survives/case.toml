@@ -1,0 +1,26 @@
+# A sanity check, not a witness: it passes on stock, on the first version of the exit patch (4403991) and on the fixed one (run 48981755656).
+# The Rust test of the case exit-wakes-waiters is what tells the versions apart.
+id = "exit-vfork-exec-parent-survives"
+title = "a vfork child that runs a module without shared memory, and a forked child, end without closing the atomic waits of the parent"
+guards = ["exit-wakes-waiters"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 300
+
+[pass]
+exit = 0
+stdout_has = ["RESULT vfork_exec survived", "RESULT fork survived"]
+stdout_not = ["failed"]
+
+[stock]
+result = "passes"
+seen = "Wasmer 7.6.0, 2026-12-12, runs 48981267866 and 48981755656: both configs survive on stock, on 4403991 and on e92e352"

@@ -1,0 +1,77 @@
+On WASIX the C time functions are in libc (localtime_r, mktime, strftime), as on unix. Without
+this, the wasm file asks for the Windows ones (_localtime64_s, _mktime64) and does not link.
+Ours, not sent upstream.
+
+--- a/grit-lib/src/git_date/compat.rs
++++ b/grit-lib/src/git_date/compat.rs
+@@ -5,18 +5,18 @@
+ 
+ // ── types ──────────────────────────────────────────────────────────
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ pub use libc::time_t;
+ 
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, target_os = "wasi")))]
+ #[allow(non_camel_case_types)] // mirror the C / `libc` spelling used on Unix
+ pub type time_t = i64;
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ pub use libc::tm;
+ 
+ /// C `struct tm` for Windows MSVC (same layout as the CRT definition).
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, target_os = "wasi")))]
+ #[repr(C)]
+ #[derive(Copy, Clone)]
+ pub struct tm {
+@@ -58,12 +58,12 @@
+ 
+ // ── localtime_r ────────────────────────────────────────────────────
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ pub unsafe fn localtime_r(time: *const time_t, result: *mut tm) -> *mut tm {
+     libc::localtime_r(time, result)
+ }
+ 
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, target_os = "wasi")))]
+ pub unsafe fn localtime_r(time: *const time_t, result: *mut tm) -> *mut tm {
+     unsafe extern "C" {
+         fn _localtime64_s(result: *mut tm, time: *const i64) -> i32;
+@@ -77,12 +77,12 @@
+ 
+ // ── mktime ─────────────────────────────────────────────────────────
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ pub unsafe fn mktime(tm: *mut tm) -> time_t {
+     libc::mktime(tm)
+ }
+ 
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, target_os = "wasi")))]
+ pub unsafe fn mktime(tm: *mut tm) -> time_t {
+     unsafe extern "C" {
+         fn _mktime64(tm: *mut tm) -> i64;
+@@ -92,7 +92,7 @@
+ 
+ // ── strftime ───────────────────────────────────────────────────────
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ pub unsafe fn strftime(
+     buf: *mut libc::c_char,
+     max: usize,
+@@ -102,7 +102,7 @@
+     libc::strftime(buf, max, fmt, tm)
+ }
+ 
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, target_os = "wasi")))]
+ pub unsafe fn strftime(buf: *mut i8, max: usize, fmt: *const i8, tm: *const tm) -> usize {
+     unsafe extern "C" {
+         fn strftime(buf: *mut i8, max: usize, fmt: *const i8, tm: *const tm) -> usize;

@@ -1,0 +1,257 @@
+{
+  "about": "Every workaround azci needs to run or build something under WASIX. The patches that make up a tool's build are recorded with the tool in tools.json (patches). azci applies one only after showing its warning. change.env: environment variables. change.rustflags: for the WASIX target only. change.engine_flags: for `wasmer run`.",
+  "patches": [
+    {
+      "id": "getrandom-target-env",
+      "applies_to": "a build for wasm32-wasmer-wasi whose tree has getrandom 0.3 or 0.4",
+      "change": { "rustflags": ["--cfg", "target_env=\"p1\"", "-Aexplicit_builtin_cfgs_in_flags"] },
+      "why": "These versions choose their WASI backend by target_env (p1 or p2). The WASIX target sets none, so they stop with a compile error.",
+      "warning": "azci compiles your WASIX build with target_env=\"p1\" so that getrandom builds."
+    },
+    {
+      "id": "plain-cargo-keeps-lockfile",
+      "applies_to": "a Cargo.lock that pins a version the WASIX crate registry lacks (seen: getrandom 0.2.17)",
+      "change": {
+        "instead_of": "cargo wasix build",
+        "command": "cargo build --target wasm32-wasmer-wasi",
+        "env": { "RUSTC": "<rustc of the wasix toolchain>" },
+        "host_packages": ["lld"]
+      },
+      "why": "cargo wasix replaces crates.io with the WASIX registry and then cannot resolve the lock file. The WASIX toolchain has no linker for build scripts, so the host needs lld.",
+      "warning": "azci builds from crates.io with your lock file, without the WASIX registry's patched crates."
+    },
+    {
+      "id": "unstable-map-or-default",
+      "applies_to": "code that calls Option or Result::map_or_default, built with the WASIX rustc 1.97",
+      "change": { "env": { "RUSTC_BOOTSTRAP": "1" }, "rustflags": ["-Zcrate-attr=feature(result_option_map_or_default)"] },
+      "why": "The method is stable in newer Rust only. The WASIX toolchain is behind.",
+      "warning": "azci enables an unstable Rust library feature because the WASIX compiler is older than yours."
+    },
+    {
+      "id": "open-crate-on-wasi",
+      "applies_to": "crate open 5.x",
+      "change": { "edit_dependency": "src/lib.rs: replace target_os = \"haiku\" with any(target_os = \"haiku\", target_os = \"wasi\"). Version 5.4.5 also needs one block at the end of spawn_detached, before its #[cfg(windows)] block: #[cfg(target_os = \"wasi\")] { return Err(io::Error::from(io::ErrorKind::Unsupported)); }" },
+      "why": "The crate has no code for WASI and stops with compile_error.",
+      "warning": "azci patches the crate `open`. Opening a browser or a file will fail when the program runs."
+    },
+    {
+      "id": "rust-fontconfig-rlib-only",
+      "applies_to": "crate rust-fontconfig 5.x",
+      "change": { "edit_dependency": "Cargo.toml: crate-type = [\"rlib\"]" },
+      "why": "The crate also builds a cdylib, which cannot be linked for WASIX (rust-lld: cannot open scrt1.o).",
+      "warning": "azci builds rust-fontconfig without its C library."
+    },
+    {
+      "id": "wasm-rustc-sysroot",
+      "applies_to": "homescoop wasi-rustc 1.98.1, any engine",
+      "change": { "env": { "RUSTC_SYSROOT": "<the package folder>", "RUST_MIN_STACK": "16777216" } },
+      "why": "Without RUSTC_SYSROOT rustc panics, even with --sysroot: current_dll_path is not supported on WASI.",
+      "warning": "azci tells the WebAssembly compiler where its standard library is."
+    },
+    {
+      "id": "wasm-rustc-on-wasmtime",
+      "applies_to": "homescoop wasi-rustc on wasmtime",
+      "change": { "engine": "wasmtime 36 with -S threads=y", "merge_stubs_with_wasm_merge": ["wasix_32v1.fd_pipe", "wasix_32v1.proc_spawn3"] },
+      "why": "wasmtime has no WASIX, and 48 no longer has wasi-threads.",
+      "warning": "On wasmtime this compiler cannot run proc macros."
+    },
+    {
+      "id": "cogwasm-browser-imports",
+      "applies_to": "CogWasm rustc.wasm (its web release)",
+      "change": { "merge_stubs_with_wasm_merge": ["playground.spawn", "cogwasm.next_request", "cogwasm.finish"], "link_step": "compile with --emit=obj, then run wild.wasm" },
+      "why": "The module imports three functions that only its web page provides.",
+      "warning": "azci stubs the compiler's browser functions and runs its linker as a second step."
+    },
+    {
+      "id": "node-napi",
+      "applies_to": "wasmer/edgejs (node, npm, pnpm)",
+      "change": { "engine_flags": ["--experimental-napi"] },
+      "why": "The module imports N-API, which Wasmer refuses without the flag.",
+      "warning": "azci runs node with Wasmer's experimental N-API runtime."
+    },
+    {
+      "id": "wasmer-spawn-open-fd",
+      "applies_to": "Wasmer 7.6.0, any program that starts a child with a file opened on an already open descriptor (cargo starting rustc)",
+      "change": {
+        "engine_patch": "wasmer-bugs/spawn-open-fd.patch",
+        "repro": "wasmer-bugs/spawn-open-fd.c"
+      },
+      "why": "Stock Wasmer fails the spawn with \"File exists\" (os error 20). POSIX closes the descriptor first. Verified with the repro on the patched build.",
+      "warning": "azci runs cargo on its own patched build of Wasmer."
+    },
+    {
+      "id": "wasmer-napi-worker",
+      "applies_to": "Wasmer 7.6.0 running the node package with --experimental-napi: anything that starts a worker thread, such as pnpm install",
+      "change": {
+        "engine_patch": "wasmer-bugs/napi-thread-env-ids.patch",
+        "fixed_upstream": "https://github.com/wasmerio/napi/pull/108 (merged 28 Oct). Drop our patch once Wasmer's lib/napi includes it.",
+        "repro": "wasmer-bugs/napi-worker.js (must print: worker 42)"
+      },
+      "why": "Each thread numbers its N-API environments from 1 again. node keys its own state by that number in memory that all threads share, so a new worker takes over the main thread's state and traps.",
+      "warning": "azci runs node's worker threads on its own patched build of Wasmer."
+    },
+    {
+      "id": "wasmer-napi-busy-worker",
+      "applies_to": "Wasmer 7.6.0 running the node package with --experimental-napi: a worker thread that computes for a long time",
+      "change": {
+        "engine_patch": "wasmer-bugs/napi-busy-thread.patch",
+        "fixed_upstream": "https://github.com/wasmerio/napi/pull/107 (the lock) and /pull/108 (terminate), both merged 28 Oct. Drop our patch once Wasmer's lib/napi includes them.",
+        "repro": "wasmer-bugs/napi-busy-worker.js (must print: worker terminated)"
+      },
+      "why": "Wasmer held one lock while JavaScript ran, so every other thread waited for it. And terminate() could not reach the JavaScript of another thread.",
+      "warning": "azci runs node's worker threads on its own patched build of Wasmer."
+    },
+    {
+      "id": "cargo-wasm-crates-io-proxy",
+      "applies_to": "the WebAssembly cargo downloading from crates.io",
+      "change": {
+        "host_process": "experiments/https-proxy.py 8899",
+        "engine_flags": [
+          "--net"
+        ],
+        "env": {
+          "http_proxy": "http://127.0.0.1:8899",
+          "https_proxy": "http://127.0.0.1:8899"
+        }
+      },
+      "why": "Its curl has no TLS. The proxy on the host does TLS and allows only crates.io.",
+      "warning": "azci fetches your crates through a local proxy that handles TLS."
+    },
+    {
+      "id": "npm-is-pnpm",
+      "applies_to": "the npm command of wasmer/edgejs 0.2.5",
+      "change": {
+        "entrypoint": "edge-npm-internal"
+      },
+      "why": "Its \"npm\" is pnpm, and pnpm install hangs: its worker threads never start. edge-npm-internal is npm 11.8.0; it installed a package from the registry.",
+      "warning": "azci uses the npm inside the node package instead of its npm command."
+    },
+    {
+      "id": "wasmer-arm64-far-call",
+      "applies_to": "Wasmer 7.6.0 with Cranelift on arm64 (Apple chips), any module with more than 128 MB of machine code (the wasm rustc)",
+      "change": {
+        "engine_patch": "wasmer-bugs/arm64-far-call.patch",
+        "repro": "wasmer-bugs/arm64-far-call.py 1400 far.wasm; wasmer run --cranelift far.wasm --invoke go (must print 42)",
+        "without_patch": {
+          "engine_flags": [
+            "--llvm"
+          ]
+        }
+      },
+      "why": "An arm64 call instruction reaches 128 MB. Wasmer checks for 256 MB, so longer calls are cut off silently and jump into other code: \"out of bounds memory access\" or \"call stack exhausted\".",
+      "warning": "azci runs large programs on Apple chips with its own patched build of Wasmer."
+    },
+    {
+      "id": "wasmer-host-hard-link",
+      "applies_to": "Wasmer 7.6.0, any program that makes a hard link in a mounted folder (cargo, for target/release/<name>)",
+      "change": {
+        "engine_patch": "wasmer-bugs/host-hard-link.patch",
+        "repro": "wasmer-bugs/hard-link.wat (second.txt must appear on the host); wasmer-bugs/hard-link-unlink.wat (first.txt must be gone)"
+      },
+      "why": "The link call reports success but the new name exists only in memory. Neither the host filesystem nor the wrapper around it passes hard_link on. With that fixed, unlink also needs a fix, or it deletes neither name.",
+      "warning": "azci runs cargo on its own patched build of Wasmer."
+    },
+    {
+      "id": "wasmer-readdir-cache",
+      "applies_to": "Wasmer 7.6.0 (the same code is on main), any program that lists a large folder (git status or diff on a checkout with thousands of files in one folder)",
+      "change": {
+        "engine_patch": "wasmer-bugs/readdir-cache.patch",
+        "repro": "wasmer-bugs/readdir-big.c (must print: listed 20000 files, each once, within seconds)"
+      },
+      "why": "Each fd_readdir call lists the whole folder again, with a stat for every entry, and skips to the cookie. The work grows with the square of the folder size. The patch keeps the listing of the first call (cookie 0) for the next calls on that descriptor and drops it when the descriptor closes.",
+      "warning": "azci runs programs that list large folders on its own patched build of Wasmer."
+    },
+    {
+      "id": "cargo-wasm-environment",
+      "applies_to": "the WebAssembly cargo (homescoop wasi-cargo 0.99.0)",
+      "change": {
+        "env": {
+          "CARGO_BUILD_JOBS": "1",
+          "CARGO_INCREMENTAL": "0",
+          "CARGO_BUILD_TARGET": "wasm32-wasip1",
+          "RUSTC": "/rust/bin/rustc.wasm",
+          "RUSTC_SYSROOT": "/rust",
+          "RUSTC_BOOTSTRAP": "1"
+        }
+      },
+      "why": "WASI cannot count processors, the filesystem has no file locks, and the compiler cannot find its own library.",
+      "warning": "azci builds with one job and without incremental compilation."
+    },
+    {
+      "id": "cargo-wasm-full-source-paths",
+      "applies_to": "the WebAssembly cargo building local packages",
+      "change": {
+        "cargo_flags": [
+          "-Zroot-dir=/azci-none"
+        ]
+      },
+      "why": "The compiler it starts begins in \"/\", not in the folder cargo asks for, so relative source paths do not exist for it.",
+      "warning": "azci passes full source paths to the compiler. A build script that opens a relative path will still fail."
+    },
+    {
+      "id": "cargo-wasm-build-scripts-for-wasip1",
+      "applies_to": "the WebAssembly cargo with build scripts or proc macros",
+      "change": {
+        "cargo_flags": [
+          "-Zhost-config",
+          "-Ztarget-applies-to-host",
+          "--config",
+          "target-applies-to-host=false",
+          "--config",
+          "host.rustflags=[\"--target\",\"wasm32-wasip1\"]"
+        ]
+      },
+      "why": "The compiler's own platform, wasm32-wasip1-threads, has no standard library in the package.",
+      "warning": "azci builds your build scripts and proc macros for wasm32-wasip1."
+    },
+    {
+      "id": "cross-compile-macos",
+      "applies_to": "building for aarch64-apple-darwin from WebAssembly",
+      "change": {
+        "compiler": "oligamiq/rust_wasm v0.2.1-release: rustc_opt.wasm and aarch64-apple-darwin.tar.gz",
+        "env": {
+          "SDKROOT": "/sdk"
+        },
+        "rustc_flags": [
+          "-C",
+          "save-temps",
+          "--verbose",
+          "--print",
+          "link-args"
+        ],
+        "link_step": "experiments/link-on-host.py runs the printed command on the Mac, with an empty object in place of the lost symbols.o",
+        "engine_flags": [
+          "--llvm"
+        ]
+      },
+      "why": "homescoop's compiler has only the WebAssembly backend. No linker for macOS runs inside Wasm.",
+      "warning": "azci compiles inside WebAssembly and links with your Mac's own linker. The compiler is rustc 1.83."
+    },
+    {
+      "id": "path-from-store",
+      "applies_to": "a Wasm tool that starts other commands (make, timeout) or looks them up on the PATH (which), run with `wasmer run`; the PATH is only needed for tools that scan it themselves (which)",
+      "change": {
+        "engine_flags": [
+          "--use",
+          "wasmer/coreutils"
+        ],
+        "env": {
+          "PATH": "/bin:/usr/bin:/usr/local/bin"
+        },
+        "repro": "experiments/icedcoffee-smoke.sh with PART=follow"
+      },
+      "why": "The guest has no coreutils on its PATH. A command of another package is found only when the run names that package with --use. A tool that scans the PATH finds nothing until the variable is set, because it is empty. Verified in run 48970632762: without --use, make fails with \"echo: No such file or directory\" (exit 127), timeout with \"sleep: No such file or directory\", which with \"no ls in ((null))\". With --use wasmer/coreutils (the same with icedcoffee/coreutils), make prints \"built by make\", timeout 1 sleep 5 ends with exit 124 after 1 s, and which ls prints /usr/bin/ls once PATH is set. PATH alone does not help make.",
+      "warning": "azci starts the tool with the store's coreutils next to it and, for tools that read the PATH, with a fixed PATH."
+    },
+    {
+      "id": "cxx-link-line",
+      "applies_to": "C++ compiled and linked with the icedcoffee/cc package, whose only commands are cc, gcc and clang (the C driver, no clang++)",
+      "change": {
+        "link_step": "add -lc++ -lc++abi to the clang link line of C++ files, and never -lunwind",
+        "repro": "experiments/icedcoffee-smoke.sh with PART=follow and follow3"
+      },
+      "why": "The C driver links only libc, so every symbol of the C++ library is undefined (std::cout and ten more). The sysroot of the package has libc++.a and libc++abi.a and no libunwind.a, so -lunwind stops the link. Verified in runs 48970632762, 48970967094 and 48971215783: `clang -std=c++20 -x c++ hello-iostream.cpp` fails with 11 undefined std::__2 symbols. With -lc++ -lc++abi it links and runs (\"hi from c++ 202302\"), also with -fno-exceptions and -fno-rtti, and <print> with std::println prints \"hi 42\". With -lunwind: \"unable to find library -lunwind\".",
+      "warning": "azci adds the C++ library to the link line of your C++ files."
+    }
+  ]
+}

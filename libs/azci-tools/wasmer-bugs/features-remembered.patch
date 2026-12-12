@@ -1,0 +1,105 @@
+Every start of `wasmer run` on a WebAssembly file validated the whole module twice to detect which
+features it needs, before the engine was chosen. For a module of 100 MB that is about 1.7 s (0.3 s for
+23 MB), and it is done again on every start, even when the compiled module is in the cache. The
+features of a module are now remembered in `<cache dir>/features/<sha256 of the module>.txt`, thirteen
+characters 0 or 1. A file that is missing or malformed means: detect again and write it. Ours; applies
+to wasmer v7.6.0 (5684dea91d).
+
+diff --git a/lib/cli/src/backend.rs b/lib/cli/src/backend.rs
+index a4715a4..cecf636 100644
+--- a/lib/cli/src/backend.rs
++++ b/lib/cli/src/backend.rs
+@@ -22,6 +22,84 @@ use wasmer_compiler::{CompilerConfig, Debugger};
+ 
+ use wasmer::Engine;
+ 
++/// The file that remembers the features of a module: `<cache dir>/features/<sha256 of the module>.txt`.
++fn features_file(wasm_bytes: &[u8]) -> Option<PathBuf> {
++    let cache = std::env::var_os("WASMER_CACHE_DIR")
++        .map(PathBuf::from)
++        .or_else(|| std::env::var_os("WASMER_DIR").map(|d| PathBuf::from(d).join("cache")))
++        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".wasmer").join("cache")))?;
++    Some(cache.join("features").join(format!("{}.txt", wasmer_types::ModuleHash::new(wasm_bytes))))
++}
++
++fn features_to_text(f: &Features) -> String {
++    [
++        f.threads,
++        f.reference_types,
++        f.simd,
++        f.bulk_memory,
++        f.multi_value,
++        f.tail_call,
++        f.module_linking,
++        f.multi_memory,
++        f._memory64,
++        f.exceptions,
++        f.relaxed_simd,
++        f.extended_const,
++        f.wide_arithmetic,
++    ]
++    .iter()
++    .map(|b| if *b { '1' } else { '0' })
++    .collect()
++}
++
++fn features_from_text(text: &str) -> Option<Features> {
++    let t = text.trim();
++    if t.len() != 13 || !t.chars().all(|c| c == '0' || c == '1') {
++        return None;
++    }
++    let b: Vec<bool> = t.chars().map(|c| c == '1').collect();
++    let mut f = Features::default();
++    f.threads = b[0];
++    f.reference_types = b[1];
++    f.simd = b[2];
++    f.bulk_memory = b[3];
++    f.multi_value = b[4];
++    f.tail_call = b[5];
++    f.module_linking = b[6];
++    f.multi_memory = b[7];
++    f._memory64 = b[8];
++    f.exceptions = b[9];
++    f.relaxed_simd = b[10];
++    f.extended_const = b[11];
++    f.wide_arithmetic = b[12];
++    Some(f)
++}
++
++/// `Features::detect_from_wasm` validates the whole module, twice. For a large module that takes seconds on
++/// every start. A module that was seen before keeps its features in a file named by its hash.
++fn detect_features_remembered(wasm_bytes: &[u8]) -> Result<Features, wasmparser::BinaryReaderError> {
++    let file = features_file(wasm_bytes);
++    if let Some(f) = file
++        .as_ref()
++        .and_then(|p| std::fs::read_to_string(p).ok())
++        .and_then(|t| features_from_text(&t))
++    {
++        return Ok(f);
++    }
++    let features = Features::detect_from_wasm(wasm_bytes)?;
++    if let Some(p) = file {
++        if let Some(dir) = p.parent() {
++            let _ = std::fs::create_dir_all(dir);
++        }
++        // written under another name first, so that a second process never reads half a file
++        let tmp = p.with_extension(format!("tmp{}", std::process::id()));
++        if std::fs::write(&tmp, features_to_text(&features)).is_ok() {
++            let _ = std::fs::rename(&tmp, &p);
++        }
++    }
++    Ok(features)
++}
++
+ #[derive(Debug, clap::Parser, Clone, Default)]
+ /// The WebAssembly features that can be passed through the
+ /// Command Line args.
+@@ -386,7 +464,7 @@ impl RuntimeOptions {
+             return Ok(Features::all());
+         }
+ 
+-        let mut features = Features::detect_from_wasm(wasm_bytes)?;
++        let mut features = detect_features_remembered(wasm_bytes)?;
+ 
+         // Merge with user-configured features
+         if !self.features.disable_threads {

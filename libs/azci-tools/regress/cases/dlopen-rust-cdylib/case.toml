@@ -1,0 +1,24 @@
+id = "dlopen-rust-cdylib"
+title = "a Rust cdylib built for wasm32-wasmer-wasi-dl is loaded by a C main with dlopen, and its functions run"
+guards = ["learnings:12.5", "learnings:15"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc", "wasix-toolchain"]
+network = true
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 900
+
+[pass]
+exit = 0
+stdout_has = ["dlopen ok: side_add(40,2)=42 name=rust side module", "vec sum 15"]
+
+[stock]
+result = "passes"
+seen = "Wasmer 7.6.0, 2026-12-12, runs 48930719059, 48931017148 and 48985102790"

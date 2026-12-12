@@ -1,0 +1,25 @@
+id = "napi-busy-worker"
+title = "terminate() ends a worker that computes without a pause, and the other threads keep running meanwhile"
+guards = ["wasmer-napi-busy-worker", "node"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["x86_64"]
+tools = ["node"]
+network = true
+engine_features = ["napi"]
+
+[run]
+setup = 'cp "{case}/napi-busy-worker.js" .'
+command = '"{wasmer}" run --experimental-napi --net "$AZCI_TOOL_NODE" --entrypoint node --volume "{work}:/w" -- /w/napi-busy-worker.js'
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["worker terminated"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, run 48982638620 (ubuntu-24.04 runner, patched engine of run 48981639695 with all 8 patches): no answer within 180 s; patched 4.6 s"

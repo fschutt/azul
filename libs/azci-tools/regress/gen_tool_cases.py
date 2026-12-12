@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Writes cases/tool-<name>/case.toml for every tool of tools.json that has a smoke test and is a file the engine runs: a package (.webc), the npm
+packages of rustc and cargo, and the tools that ingest.sh builds (git, awk, jq, diff; their files come from $AZCI_FILES).
+    gen_tool_cases.py          write the cases
+    gen_tool_cases.py --check  exit 1 when a case is missing or differs from what tools.json says (run it after every change of tools.json)
+The cases that are written by hand stay: node (node-hello), wasmer (the engine cases), azul-srcgate (the source gates of azul)."""
+import json, pathlib, shlex, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent
+spec = json.loads((ROOT.parent / "tools.json").read_text())
+BY_HAND = {"node", "wasmer", "azul-srcgate"}
+BUILT = {"git", "awk", "jq", "diff"}
+SETUP = {"diff": "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt"}
+OVERRIDE = {"git": ({"args": ["--version"], "expect": "git version"}, "the smoke of tools.json lists files of a checkout; this case only runs the program")}
+SKIP = {"git": "the C git 2.51.0 does not build with the current wasixcc (run-command.c: 'fork' is undeclared, run 48987693427); git is replaced by grit, so this case stays SKIP on purpose and is not a gap"}
+ARGS = {"diff": ["-q", "/w/a.txt", "/w/b.txt"]}
+FLAGS = {"diff": ["--volume", "{work}:/w"]}
+
+
+def q(s):
+    return shlex.quote(s)
+
+
+def toml_str(s):
+    return json.dumps(s)
+
+
+def case_for(t):
+    name, s = t["name"], dict(t["smoke"])
+    note = ""
+    if name in OVERRIDE:
+        s, note = {**s, **OVERRIDE[name][0]}, OVERRIDE[name][1]
+    s.pop("mount_source", None)
+    var = "AZCI_TOOL_" + name.upper().replace("-", "_")
+    flags = list(s.get("flags", [])) + FLAGS.get(name, [])
+    args = ARGS.get(name, s["args"])
+    if name in ("rustc", "cargo"):
+        module = f'"${var}/bin/{name}.wasm"'
+        flags += ["--volume", f"${var}:/rust" if name == "rustc" else f"${var}:/cargo"]
+        if name == "rustc":
+            flags += ["--env", "RUSTC_SYSROOT=/rust"]
+        rest = ["--", *args]
+    else:
+        module = f'"${var}"'
+        rest = (["--entrypoint", s["entrypoint"]] if "entrypoint" in s else []) + ["--", *args]
+    parts = ['"{wasmer}" run'] + [(f'"{f}"' if f.startswith("$") or "$" in f else q(f)) for f in flags] + [module] + [q(a) if a != "--" else a for a in rest]
+    command = " ".join(parts)
+    needs = [f'tools = ["{name}"]']
+    network = t.get("get") == "package" or "archive" in t
+    out = [f'id = "tool-{name}"', f'title = "the smoke test of tools.json for {name} {t.get("version", "")} still gives what it expects"'.replace("  ", " ")]
+    out += [f'guards = ["{name}"]', 'kind = "tool"', 'owner = "tools"', 'engine_patch = false', "",
+            "[needs]", *needs, *([f"skip = {toml_str(SKIP[name])}"] if name in SKIP else []), f"network = {'true' if network else 'false'}", ""]
+    out += ["[run]"]
+    if name in SETUP:
+        out += [f"setup = {toml_str(SETUP[name])}"]
+    out += [f"command = {toml_str(command)}", "timeout = 180", "", "[pass]", f"exit = {s.get('exit', 0)}", f"stdout_has = [{toml_str(s['expect'])}]", "",
+            "[stock]", 'result = "unknown"']
+    if note:
+        out += [f"note = {toml_str(note)}"]
+    return "\n".join(out) + "\n"
+
+
+def main(check):
+    bad = 0
+    for t in spec["tools"]:
+        if "smoke" not in t or t["name"] in BY_HAND:
+            continue
+        if t.get("get") == "build" and "archive" not in t and t["name"] not in BUILT:
+            continue
+        d = ROOT / "cases" / f"tool-{t['name']}"
+        want = case_for(t)
+        f = d / "case.toml"
+        if f.exists() and "\n[stock]\n" in f.read_text():
+            # the [stock] section holds the results of runs (filled by hand from the logs): the generator keeps it
+            want = want.split("\n[stock]\n")[0] + "\n[stock]\n" + f.read_text().split("\n[stock]\n", 1)[1]
+        if check:
+            if not f.exists() or f.read_text() != want:
+                print(f"differs or missing: {f.relative_to(ROOT)}")
+                bad = 1
+        else:
+            d.mkdir(parents=True, exist_ok=True)
+            f.write_text(want)
+            print("wrote", f.relative_to(ROOT))
+    return bad
+
+
+if __name__ == "__main__":
+    sys.exit(main("--check" in sys.argv))

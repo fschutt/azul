@@ -1,0 +1,22 @@
+id = "tool-tar"
+title = "the smoke test of tools.json for tar 1.35.0 still gives what it expects"
+guards = ["tar"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["tar"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_TAR\" --entrypoint tar -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["tar"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

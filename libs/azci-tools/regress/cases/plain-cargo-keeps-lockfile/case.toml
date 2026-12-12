@@ -1,0 +1,24 @@
+id = "plain-cargo-keeps-lockfile"
+title = "plain cargo with the rustc of the WASIX toolchain builds with a lock file that pins getrandom 0.2.17 (--locked)"
+guards = ["plain-cargo-keeps-lockfile"]
+kind = "build"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc", "wasix-toolchain"]
+network = true
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 1200
+
+[pass]
+exit = 0
+stdout_has = ["locked build ran, 8 bytes"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

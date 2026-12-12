@@ -1,0 +1,29 @@
+id = "wasix-libc-posix-madvise"
+title = "a program that calls posix_madvise links against the libc of WASIX"
+guards = ["learnings:20"]
+kind = "fact"
+owner = "tools"
+engine_patch = false
+known_gap = "the libc of WASIX declares POSIX_MADV_DONTNEED but has no posix_madvise: the link of llvm-tblgen stopped on it; the rebuild of rustc stubs the two hint calls; seen 2026-12-12 (round 6)"
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+setup = 'cp "{case}/madvise.c" .'
+command = '''
+out="$(wasixcc madvise.c -o madvise.wasm 2>&1)"; code=$?
+echo "link: exit $code $(echo "$out" | grep -m1 -i 'undefined' | cut -c1-100)"
+[ $code -eq 0 ] && echo "posix_madvise links"
+'''
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["posix_madvise links"]
+
+[stock]
+result = "fails"
+seen = "wasix-libc v2026-05-12.1, 2026-12-12, run 48981267866 (ubuntu-24.04 runner)"

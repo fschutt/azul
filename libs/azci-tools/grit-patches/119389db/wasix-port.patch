@@ -1,0 +1,1801 @@
+WASIX has no std::os::unix::fs file modes, owners or chmod. This port points every use of
+PermissionsExt, MetadataExt, OpenOptionsExt, FileTypeExt, symlink and fs::set_permissions at
+grit-lib/src/wasix_compat.rs. On other systems that module re-exports the real std::os::unix,
+so the program does not change there. Files are 100644 (or 100444), there is no exec bit, and
+set_permissions does nothing. Made by grit-patches/port/port.py. Ours, not sent upstream.
+
+diff --git a/grit-examples/src/lib.rs b/grit-examples/src/lib.rs
+index 96c15c9a6..3f8ee5640 100644
+--- a/grit-examples/src/lib.rs
++++ b/grit-examples/src/lib.rs
+@@ -1,5 +1,5 @@
+ use std::fs;
+-use std::os::unix::fs::{MetadataExt, PermissionsExt};
++use grit_lib::wasix_compat::{MetadataExt, PermissionsExt};
+ use std::path::{Path, PathBuf};
+ 
+ use anyhow::{bail, Context, Result};
+@@ -98,7 +98,7 @@ fn checkout_tree_at(repo: &Repository, tree_oid: ObjectId, dir: &Path) -> Result
+         if entry.mode == MODE_EXECUTABLE {
+             let mut perms = fs::metadata(&path)?.permissions();
+             perms.set_mode(0o755);
+-            fs::set_permissions(&path, perms)?;
++            grit_lib::wasix_compat::set_permissions(&path, perms)?;
+         }
+     }
+     Ok(())
+diff --git a/grit-git/src/alias.rs b/grit-git/src/alias.rs
+index a59f14fbb..31adcca22 100644
+--- a/grit-git/src/alias.rs
++++ b/grit-git/src/alias.rs
+@@ -348,7 +348,7 @@ pub(crate) fn run_command_with_aliases(
+ fn is_executable_file(path: &Path) -> bool {
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::PermissionsExt;
++        use grit_lib::wasix_compat::PermissionsExt;
+         std::fs::metadata(path)
+             .ok()
+             .is_some_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+diff --git a/grit-git/src/commands/add.rs b/grit-git/src/commands/add.rs
+index 039e2f2b8..5dc77c055 100644
+--- a/grit-git/src/commands/add.rs
++++ b/grit-git/src/commands/add.rs
+@@ -31,7 +31,7 @@ use std::cell::{Cell, RefCell};
+ use std::collections::HashSet;
+ use std::fs;
+ use std::io::Read;
+-use std::os::unix::fs::MetadataExt;
++use grit_lib::wasix_compat::MetadataExt;
+ use std::path::{Path, PathBuf};
+ use std::rc::Rc;
+ 
+diff --git a/grit-git/src/commands/am.rs b/grit-git/src/commands/am.rs
+index 3f77ac85d..5e30f6601 100644
+--- a/grit-git/src/commands/am.rs
++++ b/grit-git/src/commands/am.rs
+@@ -1965,8 +1965,8 @@ fn apply_patch_to_worktree(
+             fs::write(&path, content.as_bytes())?;
+             #[cfg(unix)]
+             if fp.new_mode.as_deref() == Some("100755") {
+-                use std::os::unix::fs::PermissionsExt;
+-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
++                use grit_lib::wasix_compat::PermissionsExt;
++                grit_lib::wasix_compat::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+             }
+             continue;
+         }
+@@ -1982,9 +1982,9 @@ fn apply_patch_to_worktree(
+         if fp.hunks.is_empty() {
+             #[cfg(unix)]
+             if let Some(mode) = fp.new_mode.as_deref() {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 let perm = if mode == "100755" { 0o755 } else { 0o644 };
+-                fs::set_permissions(&path, fs::Permissions::from_mode(perm))?;
++                grit_lib::wasix_compat::set_permissions(&path, fs::Permissions::from_mode(perm))?;
+             }
+             continue;
+         }
+@@ -2071,7 +2071,7 @@ fn stage_affected_files(repo: &Repository, affected_paths: &[String]) -> Result<
+         let mode = {
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 let perms = metadata.permissions().mode();
+                 if perms & 0o111 != 0 {
+                     0o100755u32
+@@ -3412,14 +3412,14 @@ fn checkout_index_to_worktree(repo: &Repository, work_tree: &Path, index: &Index
+             if abs_path.exists() || abs_path.is_symlink() {
+                 let _ = fs::remove_file(&abs_path);
+             }
+-            std::os::unix::fs::symlink(target, &abs_path)?;
++            grit_lib::wasix_compat::symlink(target, &abs_path)?;
+         } else {
+             fs::write(&abs_path, &obj.data)?;
+             if entry.mode == MODE_EXECUTABLE {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 let mut perms = fs::metadata(&abs_path)?.permissions();
+                 perms.set_mode(0o755);
+-                fs::set_permissions(&abs_path, perms)?;
++                grit_lib::wasix_compat::set_permissions(&abs_path, perms)?;
+             }
+         }
+     }
+diff --git a/grit-git/src/commands/apply.rs b/grit-git/src/commands/apply.rs
+index 4294b430b..0ab479ce5 100644
+--- a/grit-git/src/commands/apply.rs
++++ b/grit-git/src/commands/apply.rs
+@@ -3351,7 +3351,7 @@ fn write_worktree_path(
+         remove_path_for_replacement(path)?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::symlink;
++            use grit_lib::wasix_compat::symlink;
+             symlink(content, path)
+                 .with_context(|| format!("failed to create symlink {}", path.display()))?;
+             return Ok(());
+@@ -3453,13 +3453,13 @@ fn worktree_mode_from_index_mode(index_mode: u32) -> u32 {
+ 
+ #[cfg(unix)]
+ fn chmod_worktree_regular(path: &Path, index_mode: u32) -> Result<()> {
+-    use std::os::unix::fs::PermissionsExt;
++    use grit_lib::wasix_compat::PermissionsExt;
+     let perm_bits = if matches!(index_mode, MODE_REGULAR | MODE_EXECUTABLE) {
+         worktree_mode_from_index_mode(index_mode)
+     } else {
+         index_mode & 0o777
+     };
+-    fs::set_permissions(path, fs::Permissions::from_mode(perm_bits))?;
++    grit_lib::wasix_compat::set_permissions(path, fs::Permissions::from_mode(perm_bits))?;
+     Ok(())
+ }
+ 
+@@ -3859,9 +3859,9 @@ fn apply_to_worktree(
+                     }
+                 }
+             }
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             let source_exec_bit = if source_adjusted != path_adjusted {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 fs::metadata(&read_path)
+                     .ok()
+                     .map(|meta| meta.permissions().mode() & 0o111 != 0)
+@@ -3957,9 +3957,9 @@ fn apply_to_worktree(
+                 }
+             }
+         }
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "wasi"))]
+         let source_exec_bit = if source_operational != path_operational {
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             fs::metadata(&read_path)
+                 .ok()
+                 .map(|meta| meta.permissions().mode() & 0o111 != 0)
+@@ -5025,7 +5025,7 @@ fn prepare_patch_modes_for_apply(patches: &mut [FilePatch], args: &Args) -> Resu
+ 
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let path = apply_fs_path(&operational, work_tree_ref);
+             let st_stat = match fs::symlink_metadata(&path) {
+                 Ok(meta) => Some(meta.permissions().mode()),
+diff --git a/grit-git/src/commands/bugreport.rs b/grit-git/src/commands/bugreport.rs
+index d4b3c1622..e858ab49e 100644
+--- a/grit-git/src/commands/bugreport.rs
++++ b/grit-git/src/commands/bugreport.rs
+@@ -156,7 +156,7 @@ fn collect_enabled_hooks(repo: &Repository) -> Vec<String> {
+         }
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let Ok(meta) = entry.metadata() else {
+                 continue;
+             };
+diff --git a/grit-git/src/commands/checkout.rs b/grit-git/src/commands/checkout.rs
+index 3aecae825..0b9acb6a5 100644
+--- a/grit-git/src/commands/checkout.rs
++++ b/grit-git/src/commands/checkout.rs
+@@ -2041,7 +2041,7 @@ fn merge_branch_working_tree(
+             continue;
+         }
+         if let Ok(meta) = std::fs::symlink_metadata(&abs) {
+-            use std::os::unix::fs::MetadataExt as _;
++            use grit_lib::wasix_compat::MetadataExt as _;
+             entry.ctime_sec = meta.ctime() as u32;
+             entry.ctime_nsec = meta.ctime_nsec() as u32;
+             entry.mtime_sec = meta.mtime() as u32;
+@@ -2943,7 +2943,7 @@ fn force_reset_to_head(repo: &Repository) -> Result<()> {
+         let path_str = String::from_utf8_lossy(&entry.path);
+         let abs = work_tree.join(path_str.as_ref());
+         if let Ok(meta) = std::fs::symlink_metadata(&abs) {
+-            use std::os::unix::fs::MetadataExt as _;
++            use grit_lib::wasix_compat::MetadataExt as _;
+             entry.ctime_sec = meta.ctime() as u32;
+             entry.ctime_nsec = meta.ctime_nsec() as u32;
+             entry.mtime_sec = meta.mtime() as u32;
+@@ -3460,7 +3460,7 @@ fn switch_to_tree(
+             continue;
+         }
+         if let Ok(meta) = std::fs::symlink_metadata(&abs) {
+-            use std::os::unix::fs::MetadataExt as _;
++            use grit_lib::wasix_compat::MetadataExt as _;
+             entry.ctime_sec = meta.ctime() as u32;
+             entry.ctime_nsec = meta.ctime_nsec() as u32;
+             entry.mtime_sec = meta.mtime() as u32;
+@@ -3625,7 +3625,7 @@ fn untracked_path_matches_index_entry(
+         return Ok(false);
+     }
+     let exec_wanted = entry.mode == MODE_EXECUTABLE;
+-    use std::os::unix::fs::PermissionsExt;
++    use grit_lib::wasix_compat::PermissionsExt;
+     let meta = std::fs::metadata(path).context("metadata for checkout untracked check")?;
+     let exec_actual = meta.permissions().mode() & 0o111 != 0;
+     Ok(exec_wanted == exec_actual)
+@@ -4643,7 +4643,7 @@ pub fn checkout_head_to_worktree(repo: &Repository) -> Result<()> {
+         let path_str = String::from_utf8_lossy(&entry.path);
+         let abs = work_tree.join(path_str.as_ref());
+         if let Ok(meta) = std::fs::symlink_metadata(&abs) {
+-            use std::os::unix::fs::MetadataExt as _;
++            use grit_lib::wasix_compat::MetadataExt as _;
+             entry.ctime_sec = meta.ctime() as u32;
+             entry.ctime_nsec = meta.ctime_nsec() as u32;
+             entry.mtime_sec = meta.mtime() as u32;
+@@ -5387,7 +5387,7 @@ checking out of the index."
+                             base_index_pos: 0,
+                         };
+                         if let Ok(m) = std::fs::symlink_metadata(&abs_path) {
+-                            use std::os::unix::fs::MetadataExt as _;
++                            use grit_lib::wasix_compat::MetadataExt as _;
+                             entry.ctime_sec = m.ctime() as u32;
+                             entry.ctime_nsec = m.ctime_nsec() as u32;
+                             entry.mtime_sec = m.mtime() as u32;
+@@ -5423,7 +5423,7 @@ checking out of the index."
+                         let abs_file = work_tree.join(&rel);
+                         let (cs, cns, ms, mns, dev, ino, fsz) =
+                             if let Ok(m) = std::fs::symlink_metadata(&abs_file) {
+-                                use std::os::unix::fs::MetadataExt as _;
++                                use grit_lib::wasix_compat::MetadataExt as _;
+                                 (
+                                     m.ctime() as u32,
+                                     m.ctime_nsec() as u32,
+@@ -6225,7 +6225,7 @@ pub(crate) fn apply_accepted_hunks(
+     accepted: &[bool],
+     ranges: Option<&[(usize, usize)]>,
+ ) -> Result<()> {
+-    use std::os::unix::fs::MetadataExt;
++    use grit_lib::wasix_compat::MetadataExt;
+ 
+     if !accepted.iter().any(|&a| a) {
+         return Ok(());
+diff --git a/grit-git/src/commands/checkout_index.rs b/grit-git/src/commands/checkout_index.rs
+index 51af1aa5e..0e46faee4 100644
+--- a/grit-git/src/commands/checkout_index.rs
++++ b/grit-git/src/commands/checkout_index.rs
+@@ -8,7 +8,7 @@ use grit_lib::index::Index;
+ use grit_lib::objects::{ObjectId, ObjectKind};
+ use grit_lib::odb::Odb;
+ use std::io::{self, BufRead};
+-use std::os::unix::fs::MetadataExt;
++use grit_lib::wasix_compat::MetadataExt;
+ use std::path::Component;
+ use std::path::PathBuf;
+ 
+@@ -572,7 +572,7 @@ fn checkout_entry(
+     if entry.mode == MODE_SYMLINK && symlinks_enabled {
+         let target = String::from_utf8(obj.data)
+             .map_err(|_| anyhow::anyhow!("symlink target is not UTF-8"))?;
+-        std::os::unix::fs::symlink(&target, &abs_path)?;
++        grit_lib::wasix_compat::symlink(&target, &abs_path)?;
+     } else {
+         let data = {
+             let config = ConfigSet::load(Some(&repo.git_dir), true).unwrap_or_default();
+@@ -595,10 +595,10 @@ fn checkout_entry(
+         std::fs::write(&abs_path, &data)?;
+ 
+         if entry.mode == MODE_EXECUTABLE {
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let mut perms = std::fs::metadata(&abs_path)?.permissions();
+             perms.set_mode(0o755);
+-            std::fs::set_permissions(&abs_path, perms)?;
++            grit_lib::wasix_compat::set_permissions(&abs_path, perms)?;
+         }
+     }
+ 
+@@ -779,7 +779,7 @@ fn refresh_stat_for_entry(
+     entry: &grit_lib::index::IndexEntry,
+     abs_path: &std::path::Path,
+ ) -> Result<grit_lib::index::IndexEntry> {
+-    use std::os::unix::fs::MetadataExt;
++    use grit_lib::wasix_compat::MetadataExt;
+     let meta = std::fs::symlink_metadata(abs_path)
+         .with_context(|| format!("cannot stat '{}'", abs_path.display()))?;
+     let mut refreshed = entry.clone();
+@@ -803,7 +803,7 @@ fn write_temp_blob(
+ ) -> Result<PathBuf> {
+     use std::fs::OpenOptions;
+     use std::io::Write;
+-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
++    use grit_lib::wasix_compat::{OpenOptionsExt, PermissionsExt};
+     use std::time::{SystemTime, UNIX_EPOCH};
+ 
+     let base_dir = args
+@@ -850,7 +850,7 @@ fn write_temp_blob(
+         if entry.mode == MODE_EXECUTABLE {
+             let mut perms = std::fs::metadata(&candidate)?.permissions();
+             perms.set_mode(0o755);
+-            std::fs::set_permissions(&candidate, perms)?;
++            grit_lib::wasix_compat::set_permissions(&candidate, perms)?;
+         }
+ 
+         return Ok(candidate);
+diff --git a/grit-git/src/commands/cherry_pick.rs b/grit-git/src/commands/cherry_pick.rs
+index 68480e1fd..ce5106e76 100644
+--- a/grit-git/src/commands/cherry_pick.rs
++++ b/grit-git/src/commands/cherry_pick.rs
+@@ -3186,7 +3186,7 @@ fn write_entry_to_worktree(
+             }
+             let _ = fs::remove_file(abs_path);
+         }
+-        std::os::unix::fs::symlink(target, abs_path)
++        grit_lib::wasix_compat::symlink(target, abs_path)
+             .with_context(|| format!("creating symlink {path_str}"))?;
+     } else {
+         if abs_path.is_dir() {
+@@ -3198,12 +3198,12 @@ fn write_entry_to_worktree(
+         }
+         fs::write(abs_path, &obj.data).with_context(|| format!("writing {path_str}"))?;
+         if entry.mode == MODE_EXECUTABLE {
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let mut perms = fs::metadata(abs_path)
+                 .with_context(|| format!("reading permissions for {path_str}"))?
+                 .permissions();
+             perms.set_mode(0o755);
+-            fs::set_permissions(abs_path, perms)
++            grit_lib::wasix_compat::set_permissions(abs_path, perms)
+                 .with_context(|| format!("setting executable permissions on {path_str}"))?;
+         }
+     }
+diff --git a/grit-git/src/commands/clean.rs b/grit-git/src/commands/clean.rs
+index 4d3c3b167..c2ba3ce6d 100644
+--- a/grit-git/src/commands/clean.rs
++++ b/grit-git/src/commands/clean.rs
+@@ -1063,7 +1063,7 @@ fn should_preserve_home_config_file(rel: &str, work_tree: &Path) -> bool {
+ 
+ #[cfg(unix)]
+ fn unreadable_non_empty_dir_by_mode(path: &Path) -> Result<bool> {
+-    use std::os::unix::fs::PermissionsExt;
++    use grit_lib::wasix_compat::PermissionsExt;
+ 
+     let metadata = fs::metadata(path)?;
+     if metadata.permissions().mode() & 0o555 != 0 {
+@@ -1697,11 +1697,11 @@ fn remove_dir_all_best_effort(path: &Path) -> Result<()> {
+         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 if path.exists() {
+                     let mut perms = fs::metadata(path)?.permissions();
+                     perms.set_mode(0o700);
+-                    let _ = fs::set_permissions(path, perms);
++                    let _ = grit_lib::wasix_compat::set_permissions(path, perms);
+                 }
+             }
+             fs::remove_dir_all(path).map_err(Into::into)
+diff --git a/grit-git/src/commands/clone.rs b/grit-git/src/commands/clone.rs
+index 4796cbcaf..939ae8840 100644
+--- a/grit-git/src/commands/clone.rs
++++ b/grit-git/src/commands/clone.rs
+@@ -4214,7 +4214,7 @@ fn copy_overlay_contents(src: &Path, dst: &Path) -> Result<()> {
+         if meta.file_type().is_symlink() {
+             let target = fs::read_link(&from)?;
+             let _ = fs::remove_file(&to);
+-            std::os::unix::fs::symlink(target, &to)?;
++            grit_lib::wasix_compat::symlink(target, &to)?;
+         } else if meta.is_dir() {
+             fs::create_dir_all(&to)?;
+             copy_overlay_contents(&from, &to)?;
+@@ -5077,8 +5077,8 @@ fn copy_or_link_objects_tree(src: &Path, dst: &Path, rel: &Path, try_hardlink: b
+         // these files (e.g. commit-graph layers under `info/commit-graphs/`).
+         #[cfg(unix)]
+         if entry_rel.starts_with("info/commit-graphs") {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&dst_path, fs::Permissions::from_mode(0o644));
++            use grit_lib::wasix_compat::PermissionsExt;
++            let _ = grit_lib::wasix_compat::set_permissions(&dst_path, fs::Permissions::from_mode(0o644));
+         }
+     }
+ 
+@@ -6796,7 +6796,7 @@ fn add_tree_to_index(
+                     if let Ok(meta) = fs::metadata(&full) {
+                         #[cfg(unix)]
+                         {
+-                            use std::os::unix::fs::MetadataExt;
++                            use grit_lib::wasix_compat::MetadataExt;
+                             (
+                                 meta.ctime() as u32,
+                                 meta.ctime_nsec() as u32,
+diff --git a/grit-git/src/commands/commit.rs b/grit-git/src/commands/commit.rs
+index 105e4e2e8..c3f6be21d 100644
+--- a/grit-git/src/commands/commit.rs
++++ b/grit-git/src/commands/commit.rs
+@@ -2903,7 +2903,7 @@ fn apply_pathspec_to_index(
+     index: &mut Index,
+     pathspecs: &[String],
+ ) -> Result<HashSet<Vec<u8>>> {
+-    use std::os::unix::fs::MetadataExt;
++    use grit_lib::wasix_compat::MetadataExt;
+ 
+     let cwd = std::env::current_dir().unwrap_or_else(|_| work_tree.to_path_buf());
+     let prefix = crate::pathspec::pathdiff(&cwd, work_tree);
+@@ -3073,7 +3073,7 @@ fn auto_stage_tracked(repo: &Repository, work_tree: &Path) -> Result<()> {
+             if fs::symlink_metadata(&abs_path).is_ok() {
+                 if idx_mode == 0o160000 {
+                     if let Some(oid) = grit_lib::diff::read_submodule_head_oid(&abs_path) {
+-                        use std::os::unix::fs::MetadataExt;
++                        use grit_lib::wasix_compat::MetadataExt;
+                         let meta = fs::symlink_metadata(&abs_path)?;
+                         let entry = grit_lib::index::IndexEntry {
+                             ctime_sec: meta.ctime() as u32,
+@@ -3096,7 +3096,7 @@ fn auto_stage_tracked(repo: &Repository, work_tree: &Path) -> Result<()> {
+                         changed = true;
+                     }
+                 } else {
+-                    use std::os::unix::fs::MetadataExt;
++                    use grit_lib::wasix_compat::MetadataExt;
+                     let meta = fs::symlink_metadata(&abs_path)?;
+                     let data = if meta.file_type().is_symlink() {
+                         let target = fs::read_link(&abs_path)?;
+@@ -3143,7 +3143,7 @@ fn auto_stage_tracked(repo: &Repository, work_tree: &Path) -> Result<()> {
+                     {
+                         continue;
+                     }
+-                    use std::os::unix::fs::MetadataExt;
++                    use grit_lib::wasix_compat::MetadataExt;
+                     let meta = fs::symlink_metadata(&abs_path)?;
+                     let entry = grit_lib::index::IndexEntry {
+                         ctime_sec: meta.ctime() as u32,
+@@ -3167,7 +3167,7 @@ fn auto_stage_tracked(repo: &Repository, work_tree: &Path) -> Result<()> {
+                 }
+                 continue;
+             }
+-            use std::os::unix::fs::MetadataExt;
++            use grit_lib::wasix_compat::MetadataExt;
+             let meta = fs::symlink_metadata(&abs_path)?;
+             if meta.is_dir() && !meta.file_type().is_symlink() {
+                 if abs_path.join(".git").exists() {
+diff --git a/grit-git/src/commands/commit_graph.rs b/grit-git/src/commands/commit_graph.rs
+index b8248e1d5..826271772 100644
+--- a/grit-git/src/commands/commit_graph.rs
++++ b/grit-git/src/commands/commit_graph.rs
+@@ -599,16 +599,16 @@ fn cmd_write(
+             let dest = graphs_dir.join(format!("graph-{hex}.graph"));
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
+-                let _ = fs::set_permissions(&graph_path, fs::Permissions::from_mode(0o644));
++                use grit_lib::wasix_compat::PermissionsExt;
++                let _ = grit_lib::wasix_compat::set_permissions(&graph_path, fs::Permissions::from_mode(0o644));
+             }
+             fs::rename(&graph_path, &dest)
+                 .with_context(|| format!("migrating {:?} to {:?}", graph_path, dest))?;
+             write_file_atomic(&chain_path, format!("{hex}\n").as_bytes())?;
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
+-                let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o444));
++                use grit_lib::wasix_compat::PermissionsExt;
++                let _ = grit_lib::wasix_compat::set_permissions(&dest, fs::Permissions::from_mode(0o444));
+             }
+         }
+     }
+@@ -905,8 +905,8 @@ fn cmd_write(
+         write_file_atomic(&layer_path, &bytes)?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&layer_path, fs::Permissions::from_mode(0o444));
++            use grit_lib::wasix_compat::PermissionsExt;
++            let _ = grit_lib::wasix_compat::set_permissions(&layer_path, fs::Permissions::from_mode(0o444));
+         }
+         // The chain file is written base-first (Git order: line 1 is the base
+         // graph, the last line is the tip). After a split merge, only the kept
+@@ -942,8 +942,8 @@ fn cmd_write(
+         if shared != 0 {
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
+-                let _ = fs::set_permissions(&chain_path, fs::Permissions::from_mode(0o444));
++                use grit_lib::wasix_compat::PermissionsExt;
++                let _ = grit_lib::wasix_compat::set_permissions(&chain_path, fs::Permissions::from_mode(0o444));
+             }
+             let _ = grit_lib::shared_repo::adjust_shared_perm_path(shared, &layer_path);
+             let _ = grit_lib::shared_repo::adjust_shared_perm_path(shared, &chain_path);
+@@ -1010,8 +1010,8 @@ fn cmd_write(
+         write_file_atomic(&graph_path, &bytes)?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&graph_path, fs::Permissions::from_mode(0o444));
++            use grit_lib::wasix_compat::PermissionsExt;
++            let _ = grit_lib::wasix_compat::set_permissions(&graph_path, fs::Permissions::from_mode(0o444));
+         }
+     }
+ 
+diff --git a/grit-git/src/commands/credential_cache.rs b/grit-git/src/commands/credential_cache.rs
+index 4cee715aa..cb6b3197b 100644
+--- a/grit-git/src/commands/credential_cache.rs
++++ b/grit-git/src/commands/credential_cache.rs
+@@ -367,8 +367,8 @@ fn ensure_daemon(socket: &Path) -> Result<()> {
+         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
++            use grit_lib::wasix_compat::PermissionsExt;
++            let _ = grit_lib::wasix_compat::set_permissions(parent, fs::Permissions::from_mode(0o700));
+         }
+     }
+     let exe = std::env::current_exe().context("resolve current executable")?;
+diff --git a/grit-git/src/commands/credential_store.rs b/grit-git/src/commands/credential_store.rs
+index 1a18c64da..d9fa43b61 100644
+--- a/grit-git/src/commands/credential_store.rs
++++ b/grit-git/src/commands/credential_store.rs
+@@ -269,8 +269,8 @@ pub fn run(args: Args) -> Result<()> {
+             write_credential_lines(&path, &lines)?;
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
+-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
++                use grit_lib::wasix_compat::PermissionsExt;
++                let _ = grit_lib::wasix_compat::set_permissions(&path, fs::Permissions::from_mode(0o600));
+             }
+         }
+         "erase" => {
+diff --git a/grit-git/src/commands/diff.rs b/grit-git/src/commands/diff.rs
+index 34bff63cc..775d90017 100644
+--- a/grit-git/src/commands/diff.rs
++++ b/grit-git/src/commands/diff.rs
+@@ -668,8 +668,8 @@ fn submodule_commit_subject_line(c: &grit_lib::objects::CommitData) -> String {
+ use std::env;
+ use std::fs;
+ use std::io::{self, IsTerminal, Write};
+-#[cfg(unix)]
+-use std::os::unix::fs::PermissionsExt;
++#[cfg(any(unix, target_os = "wasi"))]
++use grit_lib::wasix_compat::PermissionsExt;
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, Stdio};
+ /// ANSI color codes for diff output.
+diff --git a/grit-git/src/commands/diff_files.rs b/grit-git/src/commands/diff_files.rs
+index ddc1d8538..c6dc4e2f4 100644
+--- a/grit-git/src/commands/diff_files.rs
++++ b/grit-git/src/commands/diff_files.rs
+@@ -31,7 +31,7 @@ use std::env;
+ use std::fs;
+ use std::io::Write;
+ use std::os::unix::ffi::OsStrExt;
+-use std::os::unix::fs::PermissionsExt;
++use grit_lib::wasix_compat::PermissionsExt;
+ use std::path::{Path, PathBuf};
+ 
+ // ── Public clap interface ────────────────────────────────────────────
+@@ -1848,7 +1848,7 @@ fn path_component_is_not_directory(err: &std::io::Error) -> bool {
+ fn index_file_mtime_pair(index_path: &Path) -> Option<(u32, u32)> {
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::MetadataExt;
++        use grit_lib::wasix_compat::MetadataExt;
+         let meta = fs::metadata(index_path).ok()?;
+         return Some((meta.mtime() as u32, meta.mtime_nsec() as u32));
+     }
+diff --git a/grit-git/src/commands/diff_index.rs b/grit-git/src/commands/diff_index.rs
+index 6be1af6ec..bebf2c7af 100644
+--- a/grit-git/src/commands/diff_index.rs
++++ b/grit-git/src/commands/diff_index.rs
+@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+ use std::fs;
+ use std::io::Write;
+ use std::os::unix::ffi::OsStrExt;
+-use std::os::unix::fs::PermissionsExt;
++use grit_lib::wasix_compat::PermissionsExt;
+ use std::path::{Path, PathBuf};
+ 
+ /// Arguments for `grit diff-index`.
+diff --git a/grit-git/src/commands/ls_files.rs b/grit-git/src/commands/ls_files.rs
+index fe8f45de8..1f13306a1 100644
+--- a/grit-git/src/commands/ls_files.rs
++++ b/grit-git/src/commands/ls_files.rs
+@@ -2692,7 +2692,7 @@ fn submodule_head_oid(path: &std::path::Path) -> Option<grit_lib::objects::Objec
+ 
+ /// Check whether an index entry's file has been modified on disk.
+ fn is_modified(entry: &IndexEntry, path: &std::path::Path) -> bool {
+-    use std::os::unix::fs::MetadataExt;
++    use grit_lib::wasix_compat::MetadataExt;
+ 
+     // Gitlink (submodule): Git's `ce_match_stat_basic` first lstats the worktree path. If the
+     // path is missing or is not a directory, the gitlink is TYPE_CHANGED (modified) — e.g. a
+diff --git a/grit-git/src/commands/merge.rs b/grit-git/src/commands/merge.rs
+index 5bd525252..e8f5c555a 100644
+--- a/grit-git/src/commands/merge.rs
++++ b/grit-git/src/commands/merge.rs
+@@ -12849,7 +12849,7 @@ fn checkout_entries_with_treeish(
+                 }
+                 let _ = fs::remove_file(&abs_path);
+             }
+-            std::os::unix::fs::symlink(target, &abs_path)?;
++            grit_lib::wasix_compat::symlink(target, &abs_path)?;
+         } else {
+             // Apply CRLF conversion if configured
+             let data = if let (Some(ref config), Some(ref conv)) = (&config, &conv) {
+@@ -12873,10 +12873,10 @@ fn checkout_entries_with_treeish(
+             };
+             fs::write(&abs_path, &data)?;
+             if entry.mode == MODE_EXECUTABLE {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 let mut perms = fs::metadata(&abs_path)?.permissions();
+                 perms.set_mode(0o755);
+-                fs::set_permissions(&abs_path, perms)?;
++                grit_lib::wasix_compat::set_permissions(&abs_path, perms)?;
+             }
+         }
+     }
+diff --git a/grit-git/src/commands/merge_recursive.rs b/grit-git/src/commands/merge_recursive.rs
+index 9941872d1..da1b8c7a0 100644
+--- a/grit-git/src/commands/merge_recursive.rs
++++ b/grit-git/src/commands/merge_recursive.rs
+@@ -376,7 +376,7 @@ fn checkout_entries(
+             if abs.exists() || abs.is_symlink() {
+                 let _ = std::fs::remove_file(&abs);
+             }
+-            std::os::unix::fs::symlink(target, &abs)?;
++            grit_lib::wasix_compat::symlink(target, &abs)?;
+         } else {
+             let data = if let (Some(config), Some(conv)) = (&config, &conv) {
+                 let file_attrs =
+@@ -398,10 +398,10 @@ fn checkout_entries(
+             };
+             std::fs::write(&abs, &data)?;
+             if entry.mode == grit_lib::index::MODE_EXECUTABLE {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 let mut perms = std::fs::metadata(&abs)?.permissions();
+                 perms.set_mode(0o755);
+-                std::fs::set_permissions(&abs, perms)?;
++                grit_lib::wasix_compat::set_permissions(&abs, perms)?;
+             }
+         }
+     }
+diff --git a/grit-git/src/commands/mv.rs b/grit-git/src/commands/mv.rs
+index 4e50669bd..d21bc22d1 100644
+--- a/grit-git/src/commands/mv.rs
++++ b/grit-git/src/commands/mv.rs
+@@ -23,8 +23,8 @@ use std::fs;
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
+ 
+-#[cfg(unix)]
+-use std::os::unix::fs::MetadataExt;
++#[cfg(any(unix, target_os = "wasi"))]
++use grit_lib::wasix_compat::MetadataExt;
+ 
+ use crate::grit_exe;
+ 
+diff --git a/grit-git/src/commands/read_tree.rs b/grit-git/src/commands/read_tree.rs
+index e2d427689..59de5f13e 100644
+--- a/grit-git/src/commands/read_tree.rs
++++ b/grit-git/src/commands/read_tree.rs
+@@ -1746,7 +1746,7 @@ fn checkout_index_entries(
+         if entry.mode == MODE_SYMLINK {
+             let target = String::from_utf8(obj.data)
+                 .map_err(|_| anyhow::anyhow!("symlink target is not UTF-8"))?;
+-            std::os::unix::fs::symlink(target, &abs_path)?;
++            grit_lib::wasix_compat::symlink(target, &abs_path)?;
+         } else {
+             // Apply CRLF / smudge conversion (per-path rules: root + nested .gitattributes)
+             let attrs =
+@@ -1765,10 +1765,10 @@ fn checkout_index_entries(
+             .map_err(|e| anyhow::anyhow!("{e}"))?;
+             std::fs::write(&abs_path, &data)?;
+             if entry.mode == MODE_EXECUTABLE {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 let mut perms = std::fs::metadata(&abs_path)?.permissions();
+                 perms.set_mode(0o755);
+-                std::fs::set_permissions(&abs_path, perms)?;
++                grit_lib::wasix_compat::set_permissions(&abs_path, perms)?;
+             }
+         }
+     }
+diff --git a/grit-git/src/commands/rebase.rs b/grit-git/src/commands/rebase.rs
+index 9739b7cc7..6e1bb3b0e 100644
+--- a/grit-git/src/commands/rebase.rs
++++ b/grit-git/src/commands/rebase.rs
+@@ -11974,7 +11974,7 @@ fn write_unmerged_stage2_to_worktree(
+             }
+             let _ = fs::remove_file(abs_path);
+         }
+-        std::os::unix::fs::symlink(target, abs_path)?;
++        grit_lib::wasix_compat::symlink(target, abs_path)?;
+     } else {
+         if abs_path.is_dir() {
+             if grit_lib::worktree_cwd::cwd_would_be_removed_with_repo_path(work_tree, path_str) {
+@@ -11984,10 +11984,10 @@ fn write_unmerged_stage2_to_worktree(
+         }
+         fs::write(abs_path, &obj.data)?;
+         if entry.mode == MODE_EXECUTABLE {
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let mut perms = fs::metadata(abs_path)?.permissions();
+             perms.set_mode(0o755);
+-            fs::set_permissions(abs_path, perms)?;
++            grit_lib::wasix_compat::set_permissions(abs_path, perms)?;
+         }
+     }
+     Ok(())
+diff --git a/grit-git/src/commands/reset.rs b/grit-git/src/commands/reset.rs
+index 252813a9d..75b9b0d36 100644
+--- a/grit-git/src/commands/reset.rs
++++ b/grit-git/src/commands/reset.rs
+@@ -1215,7 +1215,7 @@ fn reset_patch(
+         let abs_file = work_tree.join(&path_str);
+         let (cs, cns, ms, mns, dev, ino, fsz) = if let Ok(m) = std::fs::symlink_metadata(&abs_file)
+         {
+-            use std::os::unix::fs::MetadataExt as _;
++            use grit_lib::wasix_compat::MetadataExt as _;
+             (
+                 m.ctime() as u32,
+                 m.ctime_nsec() as u32,
+@@ -1897,7 +1897,7 @@ Use '--' to separate paths from revisions, like this:\n\
+                 let path_str = String::from_utf8_lossy(&entry.path);
+                 let abs = wt.join(path_str.as_ref());
+                 if let Ok(meta) = std::fs::symlink_metadata(&abs) {
+-                    use std::os::unix::fs::MetadataExt as _;
++                    use grit_lib::wasix_compat::MetadataExt as _;
+                     entry.ctime_sec = meta.ctime() as u32;
+                     entry.ctime_nsec = meta.ctime_nsec() as u32;
+                     entry.mtime_sec = meta.mtime() as u32;
+@@ -1936,7 +1936,7 @@ Use '--' to separate paths from revisions, like this:\n\
+                 let path_str = String::from_utf8_lossy(&entry.path);
+                 let abs = wt.join(path_str.as_ref());
+                 if let Ok(meta) = std::fs::symlink_metadata(&abs) {
+-                    use std::os::unix::fs::MetadataExt as _;
++                    use grit_lib::wasix_compat::MetadataExt as _;
+                     entry.ctime_sec = meta.ctime() as u32;
+                     entry.ctime_nsec = meta.ctime_nsec() as u32;
+                     entry.mtime_sec = meta.mtime() as u32;
+@@ -3076,7 +3076,7 @@ pub(crate) fn checkout_merge_reset_worktree(
+             if abs_path.exists() || abs_path.is_symlink() {
+                 std::fs::remove_file(&abs_path)?;
+             }
+-            std::os::unix::fs::symlink(target, &abs_path)?;
++            grit_lib::wasix_compat::symlink(target, &abs_path)?;
+         } else {
+             let obj = repo
+                 .odb
+@@ -3114,18 +3114,18 @@ pub(crate) fn checkout_merge_reset_worktree(
+                 obj.data.clone()
+             };
+             std::fs::write(&abs_path, &data)?;
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let mut perms = std::fs::metadata(&abs_path)?.permissions();
+             if entry.mode == MODE_EXECUTABLE {
+                 perms.set_mode(0o755);
+             } else {
+                 perms.set_mode(0o644);
+             }
+-            std::fs::set_permissions(&abs_path, perms)?;
++            grit_lib::wasix_compat::set_permissions(&abs_path, perms)?;
+         }
+ 
+         if let Ok(meta) = std::fs::symlink_metadata(&abs_path) {
+-            use std::os::unix::fs::MetadataExt;
++            use grit_lib::wasix_compat::MetadataExt;
+             entry.ctime_sec = meta.ctime() as u32;
+             entry.ctime_nsec = meta.ctime_nsec() as u32;
+             entry.mtime_sec = meta.mtime() as u32;
+@@ -3383,7 +3383,7 @@ fn checkout_index_to_worktree(
+                     std::fs::remove_file(&abs_path)?;
+                 } else if abs_path.is_dir() && abs_path.join(".git").exists() {
+                     if let Ok(meta) = std::fs::symlink_metadata(&abs_path) {
+-                        use std::os::unix::fs::MetadataExt;
++                        use grit_lib::wasix_compat::MetadataExt;
+                         entry.ctime_sec = meta.ctime() as u32;
+                         entry.ctime_nsec = meta.ctime_nsec() as u32;
+                         entry.mtime_sec = meta.mtime() as u32;
+@@ -3402,7 +3402,7 @@ fn checkout_index_to_worktree(
+             }
+ 
+             if let Ok(meta) = std::fs::symlink_metadata(&abs_path) {
+-                use std::os::unix::fs::MetadataExt;
++                use grit_lib::wasix_compat::MetadataExt;
+                 entry.ctime_sec = meta.ctime() as u32;
+                 entry.ctime_nsec = meta.ctime_nsec() as u32;
+                 entry.mtime_sec = meta.mtime() as u32;
+@@ -3442,7 +3442,7 @@ fn checkout_index_to_worktree(
+                 }
+                 std::fs::remove_file(&abs_path)?;
+             }
+-            std::os::unix::fs::symlink(target, &abs_path)?;
++            grit_lib::wasix_compat::symlink(target, &abs_path)?;
+         } else {
+             // A symlink → regular-file type change: remove the existing symlink
+             // first, else the write would follow the link and clobber its target
+@@ -3477,21 +3477,21 @@ fn checkout_index_to_worktree(
+                 obj.data.clone()
+             };
+             std::fs::write(&abs_path, &data)?;
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let mut perms = std::fs::metadata(&abs_path)?.permissions();
+             if entry.mode == MODE_EXECUTABLE {
+                 perms.set_mode(0o755);
+             } else {
+                 perms.set_mode(0o644);
+             }
+-            std::fs::set_permissions(&abs_path, perms)?;
++            grit_lib::wasix_compat::set_permissions(&abs_path, perms)?;
+         }
+ 
+         // Refresh stat data in the index entry so that subsequent
+         // `stat_matches` calls see up-to-date values (prevents
+         // spurious re-staging by `git add`).
+         if let Ok(meta) = std::fs::symlink_metadata(&abs_path) {
+-            use std::os::unix::fs::MetadataExt;
++            use grit_lib::wasix_compat::MetadataExt;
+             entry.ctime_sec = meta.ctime() as u32;
+             entry.ctime_nsec = meta.ctime_nsec() as u32;
+             entry.mtime_sec = meta.mtime() as u32;
+diff --git a/grit-git/src/commands/restore.rs b/grit-git/src/commands/restore.rs
+index f7fc81557..10b52d1a8 100644
+--- a/grit-git/src/commands/restore.rs
++++ b/grit-git/src/commands/restore.rs
+@@ -568,16 +568,16 @@ fn write_to_worktree(work_tree: &Path, rel_path: &str, data: &[u8], mode: u32) -
+     if mode == MODE_SYMLINK {
+         let target = std::str::from_utf8(data)
+             .with_context(|| format!("symlink target for '{rel_path}' is not UTF-8"))?;
+-        std::os::unix::fs::symlink(target, &abs_path)
++        grit_lib::wasix_compat::symlink(target, &abs_path)
+             .with_context(|| format!("creating symlink '{rel_path}'"))?;
+     } else {
+         std::fs::write(&abs_path, data).with_context(|| format!("writing '{rel_path}'"))?;
+ 
+         if mode == MODE_EXECUTABLE {
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let mut perms = std::fs::metadata(&abs_path)?.permissions();
+             perms.set_mode(0o755);
+-            std::fs::set_permissions(&abs_path, perms)?;
++            grit_lib::wasix_compat::set_permissions(&abs_path, perms)?;
+         }
+     }
+ 
+diff --git a/grit-git/src/commands/revert.rs b/grit-git/src/commands/revert.rs
+index f9aa45708..b127c7d49 100644
+--- a/grit-git/src/commands/revert.rs
++++ b/grit-git/src/commands/revert.rs
+@@ -1574,7 +1574,7 @@ fn write_entry_to_worktree(
+             }
+             let _ = fs::remove_file(abs_path);
+         }
+-        std::os::unix::fs::symlink(target, abs_path)?;
++        grit_lib::wasix_compat::symlink(target, abs_path)?;
+     } else {
+         if abs_path.is_dir() {
+             if grit_lib::worktree_cwd::cwd_would_be_removed_with_repo_path(work_tree, path_str) {
+@@ -1584,10 +1584,10 @@ fn write_entry_to_worktree(
+         }
+         fs::write(abs_path, &obj.data)?;
+         if entry.mode == MODE_EXECUTABLE {
+-            use std::os::unix::fs::PermissionsExt;
++            use grit_lib::wasix_compat::PermissionsExt;
+             let mut perms = fs::metadata(abs_path)?.permissions();
+             perms.set_mode(0o755);
+-            fs::set_permissions(abs_path, perms)?;
++            grit_lib::wasix_compat::set_permissions(abs_path, perms)?;
+         }
+     }
+ 
+diff --git a/grit-git/src/commands/rm.rs b/grit-git/src/commands/rm.rs
+index 789211bee..7c396892f 100644
+--- a/grit-git/src/commands/rm.rs
++++ b/grit-git/src/commands/rm.rs
+@@ -1114,7 +1114,7 @@ fn submodule_has_embedded_gitdir_recursive(sub_dir: &Path) -> bool {
+ /// preserving the existing entry's mode when present.  Mirrors Git's
+ /// `stage_updated_gitmodules`.
+ fn stage_gitmodules(repo: &Repository, index: &mut Index, gm_path: &Path) -> Result<()> {
+-    use std::os::unix::fs::MetadataExt;
++    use grit_lib::wasix_compat::MetadataExt;
+     let data = fs::read(gm_path).with_context(|| format!("reading {}", gm_path.display()))?;
+     let oid = repo
+         .odb
+diff --git a/grit-git/src/commands/sparse_checkout.rs b/grit-git/src/commands/sparse_checkout.rs
+index 06af0a6a3..b81bb98da 100644
+--- a/grit-git/src/commands/sparse_checkout.rs
++++ b/grit-git/src/commands/sparse_checkout.rs
+@@ -1542,7 +1542,7 @@ fn apply_sparse_patterns_inner(
+                 // (diff-files, status) see the materialized file as up to date rather
+                 // than reporting a spurious modification. Mirrors checkout's stat-fill.
+                 if let Ok(meta) = fs::symlink_metadata(&full_path) {
+-                    use std::os::unix::fs::MetadataExt as _;
++                    use grit_lib::wasix_compat::MetadataExt as _;
+                     entry.ctime_sec = meta.ctime() as u32;
+                     entry.ctime_nsec = meta.ctime_nsec() as u32;
+                     entry.mtime_sec = meta.mtime() as u32;
+diff --git a/grit-git/src/commands/stash.rs b/grit-git/src/commands/stash.rs
+index 74cfb3cb5..478ca2eac 100644
+--- a/grit-git/src/commands/stash.rs
++++ b/grit-git/src/commands/stash.rs
+@@ -1389,7 +1389,7 @@ fn do_stash_patch_push(
+             let meta = fs::metadata(&abs)?;
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 if meta.permissions().mode() & 0o111 != 0 {
+                     MODE_EXECUTABLE
+                 } else {
+@@ -1820,7 +1820,7 @@ fn do_push_pathspec(
+ 
+     // 2. Create working-tree state commit (only pathspec-matched changes)
+     let wt_tree_oid = {
+-        use std::os::unix::fs::PermissionsExt;
++        use grit_lib::wasix_compat::PermissionsExt;
+         let head_flat = flatten_tree_full(&repo.odb, &head_commit.tree, "")?;
+         let mut wt_index = Index::new();
+         for entry in &head_flat {
+@@ -1929,15 +1929,15 @@ fn do_push_pathspec(
+                     let _ = fs::remove_file(&file_path);
+                 }
+                 #[cfg(unix)]
+-                std::os::unix::fs::symlink(&target, &file_path)?;
++                grit_lib::wasix_compat::symlink(&target, &file_path)?;
+             } else {
+                 fs::write(&file_path, &blob.data)?;
+                 #[cfg(unix)]
+                 {
+-                    use std::os::unix::fs::PermissionsExt;
++                    use grit_lib::wasix_compat::PermissionsExt;
+                     if head_entry.mode == MODE_EXECUTABLE {
+                         let perms = std::fs::Permissions::from_mode(0o755);
+-                        fs::set_permissions(&file_path, perms)?;
++                        grit_lib::wasix_compat::set_permissions(&file_path, perms)?;
+                     }
+                 }
+             }
+@@ -2062,7 +2062,7 @@ fn do_push_staged(
+                                 let _ = fs::remove_file(&file_path);
+                             }
+                             #[cfg(unix)]
+-                            std::os::unix::fs::symlink(&target, &file_path)?;
++                            grit_lib::wasix_compat::symlink(&target, &file_path)?;
+                         } else {
+                             fs::write(&file_path, &blob.data)?;
+                         }
+@@ -3835,7 +3835,7 @@ fn stash_pathspec_matches_worktree(
+ 
+ #[cfg(unix)]
+ fn stash_worktree_mode(meta: &std::fs::Metadata) -> u32 {
+-    use std::os::unix::fs::PermissionsExt;
++    use grit_lib::wasix_compat::PermissionsExt;
+     if meta.file_type().is_symlink() {
+         0o120000
+     } else if meta.is_dir() {
+@@ -5138,7 +5138,7 @@ fn reset_worktree_to_index(repo: &Repository, index: &Index, work_tree: &Path) -
+                 let _ = fs::remove_file(&file_path);
+             }
+             #[cfg(unix)]
+-            std::os::unix::fs::symlink(&target, &file_path)?;
++            grit_lib::wasix_compat::symlink(&target, &file_path)?;
+         } else {
+             if file_path.symlink_metadata().is_ok() {
+                 let _ = fs::remove_file(&file_path);
+@@ -5146,10 +5146,10 @@ fn reset_worktree_to_index(repo: &Repository, index: &Index, work_tree: &Path) -
+             fs::write(&file_path, &blob.data)?;
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 if entry.mode == MODE_EXECUTABLE {
+                     let perms = std::fs::Permissions::from_mode(0o755);
+-                    fs::set_permissions(&file_path, perms)?;
++                    grit_lib::wasix_compat::set_permissions(&file_path, perms)?;
+                 }
+             }
+         }
+@@ -5227,7 +5227,7 @@ fn reset_to_head(repo: &Repository, head_oid: &ObjectId, work_tree: &Path) -> Re
+                 let _ = fs::remove_file(&file_path);
+             }
+             #[cfg(unix)]
+-            std::os::unix::fs::symlink(&target, &file_path)?;
++            grit_lib::wasix_compat::symlink(&target, &file_path)?;
+         } else {
+             // If the path is a directory, remove it first (type change: dir→file).
+             if file_path.is_dir() {
+@@ -5240,10 +5240,10 @@ fn reset_to_head(repo: &Repository, head_oid: &ObjectId, work_tree: &Path) -> Re
+             fs::write(&file_path, &blob.data)?;
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 if entry.mode == MODE_EXECUTABLE {
+                     let perms = std::fs::Permissions::from_mode(0o755);
+-                    fs::set_permissions(&file_path, perms)?;
++                    grit_lib::wasix_compat::set_permissions(&file_path, perms)?;
+                 }
+             }
+         }
+@@ -5283,7 +5283,7 @@ fn mode_from_metadata(meta: &std::fs::Metadata) -> u32 {
+     } else {
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::MetadataExt;
++            use grit_lib::wasix_compat::MetadataExt;
+             if meta.mode() & 0o111 != 0 {
+                 MODE_EXECUTABLE
+             } else {
+diff --git a/grit-git/src/commands/status.rs b/grit-git/src/commands/status.rs
+index 9ed253e9a..23494b15f 100644
+--- a/grit-git/src/commands/status.rs
++++ b/grit-git/src/commands/status.rs
+@@ -42,7 +42,7 @@ use crate::git_column::{merge_column_config, print_columns, ColOpts, ColumnOptio
+ fn index_file_mtime_pair(index_path: &Path) -> (u32, u32) {
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::MetadataExt;
++        use grit_lib::wasix_compat::MetadataExt;
+         if let Ok(meta) = fs::metadata(index_path) {
+             return (meta.mtime() as u32, meta.mtime_nsec() as u32);
+         }
+diff --git a/grit-git/src/commands/submodule.rs b/grit-git/src/commands/submodule.rs
+index 68f6fb75f..abefff7e3 100644
+--- a/grit-git/src/commands/submodule.rs
++++ b/grit-git/src/commands/submodule.rs
+@@ -193,8 +193,8 @@ use grit_lib::submodule_gitdir::{
+ use std::collections::BTreeMap;
+ use std::fs;
+ use std::io::{self, Write};
+-#[cfg(unix)]
+-use std::os::unix::fs::MetadataExt;
++#[cfg(any(unix, target_os = "wasi"))]
++use grit_lib::wasix_compat::MetadataExt;
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, Stdio};
+ use std::sync::atomic::{AtomicBool, Ordering};
+diff --git a/grit-git/src/commands/update_index.rs b/grit-git/src/commands/update_index.rs
+index f4ddc0aa3..932cea791 100644
+--- a/grit-git/src/commands/update_index.rs
++++ b/grit-git/src/commands/update_index.rs
+@@ -5,7 +5,7 @@ use clap::Args as ClapArgs;
+ use std::collections::BTreeSet;
+ use std::env;
+ use std::io::{self, BufRead};
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ use std::os::unix::ffi::OsStrExt;
+ use std::path::Component;
+ use std::path::{Path, PathBuf};
+@@ -52,7 +52,7 @@ fn parse_index_info_oid(repo: &Repository, mode: u32, oid_str: &str) -> Result<O
+ fn index_file_mtime_pair(index_path: &Path) -> (u32, u32) {
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::MetadataExt;
++        use grit_lib::wasix_compat::MetadataExt;
+         if let Ok(meta) = std::fs::metadata(index_path) {
+             return (meta.mtime() as u32, meta.mtime_nsec() as u32);
+         }
+@@ -1022,7 +1022,7 @@ pub fn run(args: Args, raw_rest: &[String]) -> Result<()> {
+         }
+ 
+         let mut mode = {
+-            use std::os::unix::fs::MetadataExt;
++            use grit_lib::wasix_compat::MetadataExt;
+             if core_filemode {
+                 normalize_mode(meta.mode())
+             } else if meta.file_type().is_symlink() {
+@@ -1546,7 +1546,7 @@ fn stat_matches_refresh(entry: &IndexEntry, meta: &std::fs::Metadata, trust_ctim
+     if trust_ctime {
+         return grit_lib::diff::stat_matches(entry, meta);
+     }
+-    use std::os::unix::fs::MetadataExt as _;
++    use grit_lib::wasix_compat::MetadataExt as _;
+     entry.mtime_sec == meta.mtime() as u32
+         && entry.mtime_nsec == meta.mtime_nsec() as u32
+         && entry.dev == meta.dev() as u32
+@@ -1815,7 +1815,7 @@ fn run_update_index_again(
+             }
+             Ok(meta) => {
+                 let mut mode = {
+-                    use std::os::unix::fs::MetadataExt;
++                    use grit_lib::wasix_compat::MetadataExt;
+                     if core_filemode {
+                         normalize_mode(meta.mode())
+                     } else if meta.file_type().is_symlink() {
+diff --git a/grit-git/src/commands/update_ref.rs b/grit-git/src/commands/update_ref.rs
+index adb9fbbdc..3b2fbd87a 100644
+--- a/grit-git/src/commands/update_ref.rs
++++ b/grit-git/src/commands/update_ref.rs
+@@ -1720,7 +1720,7 @@ fn warn_prefer_symlink_refs() {
+ 
+ #[cfg(unix)]
+ fn create_symbolic_link(target: &str, path: &Path) -> io::Result<()> {
+-    std::os::unix::fs::symlink(target, path)
++    grit_lib::wasix_compat::symlink(target, path)
+ }
+ 
+ #[cfg(not(unix))]
+diff --git a/grit-git/src/commands/update_server_info.rs b/grit-git/src/commands/update_server_info.rs
+index 087d5e94a..ae5a09707 100644
+--- a/grit-git/src/commands/update_server_info.rs
++++ b/grit-git/src/commands/update_server_info.rs
+@@ -18,8 +18,8 @@ use std::io;
+ use std::io::Write;
+ use std::path::Path;
+ 
+-#[cfg(unix)]
+-use std::os::unix::fs::PermissionsExt;
++#[cfg(any(unix, target_os = "wasi"))]
++use grit_lib::wasix_compat::PermissionsExt;
+ 
+ /// Arguments for `grit update-server-info`.
+ #[derive(Debug, ClapArgs)]
+diff --git a/grit-git/src/commands/web_browse.rs b/grit-git/src/commands/web_browse.rs
+index 043c4fe63..878c41288 100644
+--- a/grit-git/src/commands/web_browse.rs
++++ b/grit-git/src/commands/web_browse.rs
+@@ -236,7 +236,7 @@ fn find_in_path(name: &str) -> bool {
+ 
+ #[cfg(unix)]
+ fn is_executable_file(path: &Path) -> bool {
+-    use std::os::unix::fs::PermissionsExt;
++    use grit_lib::wasix_compat::PermissionsExt;
+     std::fs::metadata(path)
+         .map(|m| m.permissions().mode() & 0o111 != 0)
+         .unwrap_or(false)
+diff --git a/grit-git/src/commands/worktree.rs b/grit-git/src/commands/worktree.rs
+index a6b6b9bd1..6d28d0976 100644
+--- a/grit-git/src/commands/worktree.rs
++++ b/grit-git/src/commands/worktree.rs
+@@ -1201,9 +1201,9 @@ fn checkout_worktree_tree(
+ 
+             #[cfg(unix)]
+             if entry.mode == 0o100755 {
+-                use std::os::unix::fs::PermissionsExt;
++                use grit_lib::wasix_compat::PermissionsExt;
+                 let perms = fs::Permissions::from_mode(0o755);
+-                fs::set_permissions(&full_path, perms)?;
++                grit_lib::wasix_compat::set_permissions(&full_path, perms)?;
+             }
+         }
+     }
+diff --git a/grit-git/src/main.rs b/grit-git/src/main.rs
+index 5130d771a..25df5667e 100644
+--- a/grit-git/src/main.rs
++++ b/grit-git/src/main.rs
+@@ -2933,8 +2933,8 @@ fn install_exec_path_passthrough_helpers() {
+         }
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&shim, fs::Permissions::from_mode(0o755));
++            use grit_lib::wasix_compat::PermissionsExt;
++            let _ = grit_lib::wasix_compat::set_permissions(&shim, fs::Permissions::from_mode(0o755));
+         }
+     }
+ }
+@@ -5279,7 +5279,7 @@ fn collect_alias_command_names(config: &grit_lib::config::ConfigSet) -> Vec<Stri
+ fn path_component_is_executable(path: &Path) -> bool {
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::PermissionsExt;
++        use grit_lib::wasix_compat::PermissionsExt;
+         std::fs::metadata(path)
+             .ok()
+             .is_some_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+@@ -7485,7 +7485,7 @@ fn is_writing_gitmodules_ok_for_test_tool(
+ /// Handle `test-tool chmtime` — get or set file modification times.
+ #[cfg(feature = "test-tools")]
+ fn run_test_tool_chmtime(rest: &[String]) -> Result<()> {
+-    use std::os::unix::fs::MetadataExt;
++    use grit_lib::wasix_compat::MetadataExt;
+     if rest.is_empty() {
+         bail!("usage: test-tool chmtime [--get|=<ts>|+<n>|-<n>] <file>");
+     }
+@@ -7953,7 +7953,7 @@ fn run_test_tool_config(rest: &[String]) -> Result<()> {
+                 }
+                 #[cfg(unix)]
+                 {
+-                    use std::os::unix::fs::PermissionsExt;
++                    use grit_lib::wasix_compat::PermissionsExt;
+                     match fs::metadata(path) {
+                         Ok(m) if m.is_file() => {
+                             let mode = m.permissions().mode();
+diff --git a/grit-git/src/ssh_transport.rs b/grit-git/src/ssh_transport.rs
+index a40425e3a..eaafe5599 100644
+--- a/grit-git/src/ssh_transport.rs
++++ b/grit-git/src/ssh_transport.rs
+@@ -336,7 +336,7 @@ pub fn try_local_git_dir(spec: &SshUrl) -> Option<PathBuf> {
+             // so `host:path` resolves to the same repository as `./path` when present.
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::symlink;
++                use grit_lib::wasix_compat::symlink;
+                 if let Some(parent) = joined.parent() {
+                     let _ = fs::create_dir_all(parent);
+                 }
+diff --git a/grit-git/src/test_tool_run_command.rs b/grit-git/src/test_tool_run_command.rs
+index b617b0791..8543c08cf 100644
+--- a/grit-git/src/test_tool_run_command.rs
++++ b/grit-git/src/test_tool_run_command.rs
+@@ -120,7 +120,7 @@ fn trace_run_command_line(env_delta: &[String], argv: &[String]) {
+ }
+ 
+ fn is_executable_file(path: &Path) -> std::io::Result<bool> {
+-    use std::os::unix::fs::PermissionsExt;
++    use grit_lib::wasix_compat::PermissionsExt;
+     let meta = std::fs::metadata(path)?;
+     if !meta.is_file() {
+         return Ok(false);
+diff --git a/grit-lib/src/attributes.rs b/grit-lib/src/attributes.rs
+index 65eb5f3a7..e2ee7c014 100644
+--- a/grit-lib/src/attributes.rs
++++ b/grit-lib/src/attributes.rs
+@@ -1414,7 +1414,7 @@ pub fn builtin_objectmode_worktree(repo: &Repository, rel_path: &str) -> Option<
+     }
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::MetadataExt;
++        use crate::wasix_compat::MetadataExt;
+         let m = normalize_mode(meta.mode());
+         Some(format!("{:06o}", m))
+     }
+diff --git a/grit-lib/src/diff.rs b/grit-lib/src/diff.rs
+index 4465ff6bc..99a47fbd4 100644
+--- a/grit-lib/src/diff.rs
++++ b/grit-lib/src/diff.rs
+@@ -21,8 +21,8 @@
+ //! numstat.
+ 
+ use std::fs;
+-#[cfg(unix)]
+-use std::os::unix::fs::MetadataExt;
++#[cfg(any(unix, target_os = "wasi"))]
++use crate::wasix_compat::MetadataExt;
+ use std::path::{Path, PathBuf};
+ 
+ use crate::config::ConfigSet;
+@@ -2443,7 +2443,7 @@ pub fn stat_matches(ie: &IndexEntry, meta: &fs::Metadata) -> bool {
+     }
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::MetadataExt;
++        use crate::wasix_compat::MetadataExt;
+         // Compare mtime (seconds + nanoseconds)
+         if meta.mtime() as u32 != ie.mtime_sec {
+             return false;
+diff --git a/grit-lib/src/difftool.rs b/grit-lib/src/difftool.rs
+index ae84772e0..56a51d9b1 100644
+--- a/grit-lib/src/difftool.rs
++++ b/grit-lib/src/difftool.rs
+@@ -994,7 +994,7 @@ fn populate_dir_side(
+         let wt = work_tree.join(rel);
+         if wt.is_file() {
+             let _ = std::fs::remove_file(&dest);
+-            std::os::unix::fs::symlink(&wt, &dest).map_err(Error::Io)?;
++            crate::wasix_compat::symlink(&wt, &dest).map_err(Error::Io)?;
+             return Ok(());
+         }
+     }
+diff --git a/grit-lib/src/hooks.rs b/grit-lib/src/hooks.rs
+index d9b1acb9c..c587fc4ae 100644
+--- a/grit-lib/src/hooks.rs
++++ b/grit-lib/src/hooks.rs
+@@ -10,8 +10,8 @@ use crate::state::HeadState;
+ use std::collections::{HashMap, HashSet, VecDeque};
+ use std::fs;
+ use std::io::Write;
+-#[cfg(unix)]
+-use std::os::unix::fs::PermissionsExt;
++#[cfg(any(unix, target_os = "wasi"))]
++use crate::wasix_compat::PermissionsExt;
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, Stdio};
+ 
+diff --git a/grit-lib/src/index.rs b/grit-lib/src/index.rs
+index a9743eb51..791265e34 100644
+--- a/grit-lib/src/index.rs
++++ b/grit-lib/src/index.rs
+@@ -2341,7 +2341,7 @@ pub fn entry_from_metadata(
+ ) -> IndexEntry {
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::MetadataExt;
++        use crate::wasix_compat::MetadataExt;
+         IndexEntry {
+             ctime_sec: meta.ctime() as u32,
+             ctime_nsec: meta.ctime_nsec() as u32,
+diff --git a/grit-lib/src/lib.rs b/grit-lib/src/lib.rs
+index ba911ffe1..c04f95e95 100644
+--- a/grit-lib/src/lib.rs
++++ b/grit-lib/src/lib.rs
+@@ -1,3 +1,4 @@
++#![cfg_attr(target_os = "wasi", feature(wasi_ext))]
+ //! Gust library — core Git-compatible engine.
+ //!
+ //! # Architecture
+@@ -262,3 +263,6 @@ pub mod worktree_cwd;
+ pub mod worktree_ref;
+ pub mod write_tree;
+ pub mod ws;
++
++/// What WASIX lacks of std::os::unix.
++pub mod wasix_compat;
+diff --git a/grit-lib/src/mailmap.rs b/grit-lib/src/mailmap.rs
+index 83cacc350..0a7d60880 100644
+--- a/grit-lib/src/mailmap.rs
++++ b/grit-lib/src/mailmap.rs
+@@ -341,7 +341,7 @@ fn resolve_mailmap_path(base: &Path, value: &str) -> PathBuf {
+ fn read_mailmap_file_nofollow(path: &Path) -> Result<String> {
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::OpenOptionsExt;
++        use crate::wasix_compat::OpenOptionsExt;
+ 
+         // `O_NOFOLLOW` makes `open` fail rather than traverse a final symlink.
+         let mut file = fs::OpenOptions::new()
+diff --git a/grit-lib/src/odb.rs b/grit-lib/src/odb.rs
+index a54a5fef3..c01e8de3d 100644
+--- a/grit-lib/src/odb.rs
++++ b/grit-lib/src/odb.rs
+@@ -634,8 +634,8 @@ impl Odb {
+         fs::rename(&tmp_path, &path)?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o444));
++            use crate::wasix_compat::PermissionsExt;
++            let _ = crate::wasix_compat::set_permissions(&path, fs::Permissions::from_mode(0o444));
+         }
+ 
+         Ok(oid)
+@@ -687,8 +687,8 @@ impl Odb {
+         fs::rename(&tmp_path, &path)?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o444));
++            use crate::wasix_compat::PermissionsExt;
++            let _ = crate::wasix_compat::set_permissions(&path, fs::Permissions::from_mode(0o444));
+         }
+ 
+         Ok(oid)
+@@ -726,8 +726,8 @@ impl Odb {
+         fs::rename(&tmp_path, &path)?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o444));
++            use crate::wasix_compat::PermissionsExt;
++            let _ = crate::wasix_compat::set_permissions(&path, fs::Permissions::from_mode(0o444));
+         }
+ 
+         Ok(oid)
+@@ -774,8 +774,8 @@ impl Odb {
+         fs::rename(&tmp_path, &path)?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o444));
++            use crate::wasix_compat::PermissionsExt;
++            let _ = crate::wasix_compat::set_permissions(&path, fs::Permissions::from_mode(0o444));
+         }
+ 
+         Ok(oid)
+@@ -819,8 +819,8 @@ impl Odb {
+         fs::rename(&tmp_path, &path)?;
+         #[cfg(unix)]
+         {
+-            use std::os::unix::fs::PermissionsExt;
+-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o444));
++            use crate::wasix_compat::PermissionsExt;
++            let _ = crate::wasix_compat::set_permissions(&path, fs::Permissions::from_mode(0o444));
+         }
+ 
+         Ok(oid)
+diff --git a/grit-lib/src/porcelain/checkout.rs b/grit-lib/src/porcelain/checkout.rs
+index a9aac228b..5e0a7dddc 100644
+--- a/grit-lib/src/porcelain/checkout.rs
++++ b/grit-lib/src/porcelain/checkout.rs
+@@ -75,7 +75,7 @@ pub fn checkout_between_trees(
+ pub fn apply_index_file_mode(abs_path: &Path, mode: u32) -> Result<()> {
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::PermissionsExt;
++        use crate::wasix_compat::PermissionsExt;
+         let mut perms = std::fs::metadata(abs_path)?.permissions();
+         let new_mode = if mode == MODE_EXECUTABLE {
+             0o755
+@@ -83,7 +83,7 @@ pub fn apply_index_file_mode(abs_path: &Path, mode: u32) -> Result<()> {
+             0o644
+         };
+         perms.set_mode(new_mode);
+-        std::fs::set_permissions(abs_path, perms)?;
++        crate::wasix_compat::set_permissions(abs_path, perms)?;
+     }
+     // Windows has no POSIX mode bits; the executable bit is not represented in
+     // the filesystem, so this is a no-op there.
+@@ -149,7 +149,7 @@ pub fn write_to_worktree(work_tree: &Path, rel_path: &str, data: &[u8], mode: u3
+             Error::PathError(format!("symlink target for '{rel_path}' is not UTF-8"))
+         })?;
+         #[cfg(unix)]
+-        std::os::unix::fs::symlink(target, &abs_path)
++        crate::wasix_compat::symlink(target, &abs_path)
+             .map_err(|e| Error::PathError(format!("creating symlink '{rel_path}': {e}")))?;
+         // Windows lacks unprivileged symlink creation; materialise the link as a
+         // regular file containing the target path so the worktree stays populated.
+@@ -163,10 +163,10 @@ pub fn write_to_worktree(work_tree: &Path, rel_path: &str, data: &[u8], mode: u3
+         if mode == MODE_EXECUTABLE {
+             #[cfg(unix)]
+             {
+-                use std::os::unix::fs::PermissionsExt;
++                use crate::wasix_compat::PermissionsExt;
+                 let mut perms = std::fs::metadata(&abs_path)?.permissions();
+                 perms.set_mode(0o755);
+-                std::fs::set_permissions(&abs_path, perms)?;
++                crate::wasix_compat::set_permissions(&abs_path, perms)?;
+             }
+         }
+     }
+diff --git a/grit-lib/src/porcelain/stash.rs b/grit-lib/src/porcelain/stash.rs
+index 151bdb157..d6cc3caf6 100644
+--- a/grit-lib/src/porcelain/stash.rs
++++ b/grit-lib/src/porcelain/stash.rs
+@@ -450,7 +450,7 @@ pub fn apply_stash(
+                         let _ = fs::remove_file(&file_path);
+                     }
+                     #[cfg(unix)]
+-                    std::os::unix::fs::symlink(&target, &file_path)?;
++                    crate::wasix_compat::symlink(&target, &file_path)?;
+                     // Windows lacks unprivileged symlinks; keep the worktree
+                     // populated by writing the target as a regular file.
+                     #[cfg(not(unix))]
+@@ -535,10 +535,10 @@ pub fn apply_stash(
+                     write_regular_file_replacing_symlink(&file_path, &stash_blob.data)?;
+                     #[cfg(unix)]
+                     {
+-                        use std::os::unix::fs::PermissionsExt;
++                        use crate::wasix_compat::PermissionsExt;
+                         if entry.mode == MODE_EXECUTABLE {
+                             let perms = std::fs::Permissions::from_mode(0o755);
+-                            fs::set_permissions(&file_path, perms)?;
++                            crate::wasix_compat::set_permissions(&file_path, perms)?;
+                         }
+                     }
+                 }
+diff --git a/grit-lib/src/porcelain/status.rs b/grit-lib/src/porcelain/status.rs
+index 313f67101..c209a6086 100644
+--- a/grit-lib/src/porcelain/status.rs
++++ b/grit-lib/src/porcelain/status.rs
+@@ -637,7 +637,7 @@ fn worktree_path_mode(path: &Path) -> u32 {
+ 
+ #[cfg(unix)]
+ fn is_executable_file(meta: &fs::Metadata) -> bool {
+-    use std::os::unix::fs::PermissionsExt;
++    use crate::wasix_compat::PermissionsExt;
+     meta.permissions().mode() & 0o111 != 0
+ }
+ 
+diff --git a/grit-lib/src/repo.rs b/grit-lib/src/repo.rs
+index 9123a77e7..107019407 100644
+--- a/grit-lib/src/repo.rs
++++ b/grit-lib/src/repo.rs
+@@ -1682,7 +1682,7 @@ fn try_open_at(dir: &Path) -> Result<Option<DiscoveredAt>> {
+     // instead of walking up to a parent repository.
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::FileTypeExt;
++        use crate::wasix_compat::FileTypeExt;
+         if let Ok(meta) = fs::symlink_metadata(&dot_git) {
+             let ft = meta.file_type();
+             if ft.is_fifo() || ft.is_socket() || ft.is_block_device() || ft.is_char_device() {
+@@ -1880,7 +1880,7 @@ fn ensure_safe_directory_allows(git_dir: &Path, checked: &Path) -> Result<()> {
+ 
+ #[cfg(unix)]
+ fn path_lstat_uid(path: &Path) -> std::io::Result<u32> {
+-    use std::os::unix::fs::MetadataExt;
++    use crate::wasix_compat::MetadataExt;
+     let meta = fs::symlink_metadata(path)?;
+     Ok(meta.uid())
+ }
+diff --git a/grit-lib/src/shared_repo.rs b/grit-lib/src/shared_repo.rs
+index 0c0bc98f4..e350e7362 100644
+--- a/grit-lib/src/shared_repo.rs
++++ b/grit-lib/src/shared_repo.rs
+@@ -8,8 +8,8 @@ use crate::config::{parse_bool, ConfigSet};
+ use std::fs;
+ use std::path::Path;
+ 
+-#[cfg(unix)]
+-use std::os::unix::fs::PermissionsExt;
++#[cfg(any(unix, target_os = "wasi"))]
++use crate::wasix_compat::PermissionsExt;
+ 
+ /// Use the process umask for new files (Git `PERM_UMASK`).
+ pub const PERM_UMASK: i32 = 0;
+@@ -193,7 +193,7 @@ pub fn adjust_shared_perm_path(shared_repo: i32, path: &Path) -> std::io::Result
+ 
+     let new_perm = fs::Permissions::from_mode(new_mode & 0o7777);
+     if (old_mode & 0o7777) != (new_mode & 0o7777) {
+-        fs::set_permissions(path, new_perm)?;
++        crate::wasix_compat::set_permissions(path, new_perm)?;
+     }
+     Ok(())
+ }
+diff --git a/grit-lib/src/signing.rs b/grit-lib/src/signing.rs
+index dabad5c52..75214e79f 100644
+--- a/grit-lib/src/signing.rs
++++ b/grit-lib/src/signing.rs
+@@ -344,7 +344,7 @@ fn search_path(name: &str) -> Option<PathBuf> {
+ 
+ #[cfg(unix)]
+ fn is_executable_file(path: &Path) -> bool {
+-    use std::os::unix::fs::PermissionsExt;
++    use crate::wasix_compat::PermissionsExt;
+     match std::fs::metadata(path) {
+         Ok(meta) => meta.is_file() && (meta.permissions().mode() & 0o111 != 0),
+         Err(_) => false,
+diff --git a/grit-lib/src/simple_ipc.rs b/grit-lib/src/simple_ipc.rs
+index 3b91e540f..c69c2d8eb 100644
+--- a/grit-lib/src/simple_ipc.rs
++++ b/grit-lib/src/simple_ipc.rs
+@@ -6,7 +6,7 @@ use std::collections::VecDeque;
+ use std::fs::OpenOptions;
+ use std::io::{self, Read, Write};
+ use std::net::Shutdown;
+-use std::os::unix::fs::FileTypeExt;
++use crate::wasix_compat::FileTypeExt;
+ use std::os::unix::net::{UnixListener, UnixStream};
+ use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicBool, Ordering};
+diff --git a/grit-lib/src/split_index.rs b/grit-lib/src/split_index.rs
+index ea5d12704..469bb37d5 100644
+--- a/grit-lib/src/split_index.rs
++++ b/grit-lib/src/split_index.rs
+@@ -98,14 +98,14 @@ fn adjust_shared_perm_file(path: &Path, shared_repo: i32) -> io::Result<()> {
+     if shared_repo == 0 {
+         return Ok(());
+     }
+-    use std::os::unix::fs::PermissionsExt;
++    use crate::wasix_compat::PermissionsExt;
+     let meta = fs::metadata(path)?;
+     let old = meta.permissions().mode();
+     let new_mode = calc_shared_perm(shared_repo, old);
+     if (old ^ new_mode) & 0o777 != 0 {
+         let mut p = meta.permissions();
+         p.set_mode(new_mode & 0o777);
+-        fs::set_permissions(path, p)?;
++        crate::wasix_compat::set_permissions(path, p)?;
+     }
+     Ok(())
+ }
+@@ -466,7 +466,7 @@ fn should_delete_shared_index(path: &Path, expiration: u64) -> bool {
+     };
+     #[cfg(unix)]
+     {
+-        use std::os::unix::fs::MetadataExt;
++        use crate::wasix_compat::MetadataExt;
+         meta.mtime() as u64 <= expiration
+     }
+     #[cfg(not(unix))]
+diff --git a/grit-lib/src/untracked_cache.rs b/grit-lib/src/untracked_cache.rs
+index 17258d84f..fa530f61f 100644
+--- a/grit-lib/src/untracked_cache.rs
++++ b/grit-lib/src/untracked_cache.rs
+@@ -6,8 +6,8 @@ use std::fs;
+ use std::io::Read;
+ use std::path::{Path, PathBuf};
+ 
+-#[cfg(unix)]
+-use std::os::unix::fs::MetadataExt;
++#[cfg(any(unix, target_os = "wasi"))]
++use crate::wasix_compat::MetadataExt;
+ 
+ use crate::config::{parse_path, ConfigSet};
+ use crate::error::{Error, Result};
+diff --git a/grit-lib/src/wasix_compat.rs b/grit-lib/src/wasix_compat.rs
+new file mode 100644
+index 000000000..02b974e61
+--- /dev/null
++++ b/grit-lib/src/wasix_compat.rs
+@@ -0,0 +1,186 @@
++//! What grit takes from `std::os::unix` and WASIX does not have. WASIX has no file modes,
++//! owners or chmod: a file is not executable and belongs to nobody. Everything else comes from
++//! the WASI standard library. On other systems this module hands out the real `std::os::unix`.
++
++#[cfg(not(target_os = "wasi"))]
++pub use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
++
++/// `std::fs::set_permissions`. WASIX cannot change permissions, so there is nothing to do.
++#[cfg(not(target_os = "wasi"))]
++pub fn set_permissions<P: AsRef<std::path::Path>>(
++    path: P,
++    perm: std::fs::Permissions,
++) -> std::io::Result<()> {
++    std::fs::set_permissions(path, perm)
++}
++
++#[cfg(target_os = "wasi")]
++pub use self::wasi::*;
++
++#[cfg(target_os = "wasi")]
++mod wasi {
++    use std::fs::{FileType, Metadata, OpenOptions, Permissions};
++    use std::io;
++    use std::os::wasi::fs::MetadataExt as WasiMetadataExt;
++    use std::path::Path;
++
++    pub fn symlink<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()> {
++        std::os::wasi::fs::symlink_path(original, link)
++    }
++
++    pub fn set_permissions<P: AsRef<Path>>(path: P, perm: Permissions) -> io::Result<()> {
++        match std::fs::set_permissions(path, perm) {
++            Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(()),
++            other => other,
++        }
++    }
++
++    pub trait PermissionsExt {
++        fn mode(&self) -> u32;
++        fn set_mode(&mut self, mode: u32);
++        fn from_mode(mode: u32) -> Self;
++    }
++
++    impl PermissionsExt for Permissions {
++        fn mode(&self) -> u32 {
++            if self.readonly() {
++                0o444
++            } else {
++                0o644
++            }
++        }
++
++        fn set_mode(&mut self, mode: u32) {
++            self.set_readonly(mode & 0o222 == 0);
++        }
++
++        fn from_mode(mode: u32) -> Self {
++            // a Permissions can only come from a file; the folder of the program is always there
++            let mut perm = std::fs::metadata("/")
++                .or_else(|_| std::fs::metadata("."))
++                .map(|m| m.permissions())
++                .unwrap_or_else(|e| panic!("no permissions to start from: {e}"));
++            perm.set_readonly(mode & 0o222 == 0);
++            perm
++        }
++    }
++
++    pub trait OpenOptionsExt {
++        fn mode(&mut self, mode: u32) -> &mut Self;
++        fn custom_flags(&mut self, flags: i32) -> &mut Self;
++    }
++
++    impl OpenOptionsExt for OpenOptions {
++        fn mode(&mut self, _mode: u32) -> &mut Self {
++            self
++        }
++
++        fn custom_flags(&mut self, _flags: i32) -> &mut Self {
++            self
++        }
++    }
++
++    pub trait FileTypeExt {
++        fn is_block_device(&self) -> bool;
++        fn is_char_device(&self) -> bool;
++        fn is_fifo(&self) -> bool;
++        fn is_socket(&self) -> bool;
++    }
++
++    impl FileTypeExt for FileType {
++        fn is_block_device(&self) -> bool {
++            false
++        }
++
++        fn is_char_device(&self) -> bool {
++            false
++        }
++
++        fn is_fifo(&self) -> bool {
++            false
++        }
++
++        fn is_socket(&self) -> bool {
++            false
++        }
++    }
++
++    /// The file type bits and the permission bits of a file, as far as WASIX knows them.
++    pub trait MetadataExt {
++        fn mode(&self) -> u32;
++        fn uid(&self) -> u32;
++        fn gid(&self) -> u32;
++        fn ino(&self) -> u64;
++        fn dev(&self) -> u64;
++        fn nlink(&self) -> u64;
++        fn size(&self) -> u64;
++        fn mtime(&self) -> i64;
++        fn mtime_nsec(&self) -> i64;
++        fn ctime(&self) -> i64;
++        fn ctime_nsec(&self) -> i64;
++        fn atime(&self) -> i64;
++        fn atime_nsec(&self) -> i64;
++    }
++
++    impl MetadataExt for Metadata {
++        fn mode(&self) -> u32 {
++            let kind = self.file_type();
++            let bits = if kind.is_dir() {
++                0o040_000 | 0o755
++            } else if kind.is_symlink() {
++                0o120_000 | 0o777
++            } else {
++                0o100_000 | if self.permissions().readonly() { 0o444 } else { 0o644 }
++            };
++            bits
++        }
++
++        fn uid(&self) -> u32 {
++            0
++        }
++
++        fn gid(&self) -> u32 {
++            0
++        }
++
++        fn ino(&self) -> u64 {
++            WasiMetadataExt::ino(self)
++        }
++
++        fn dev(&self) -> u64 {
++            WasiMetadataExt::dev(self)
++        }
++
++        fn nlink(&self) -> u64 {
++            WasiMetadataExt::nlink(self)
++        }
++
++        fn size(&self) -> u64 {
++            WasiMetadataExt::size(self)
++        }
++
++        fn mtime(&self) -> i64 {
++            (WasiMetadataExt::mtim(self) / 1_000_000_000) as i64
++        }
++
++        fn mtime_nsec(&self) -> i64 {
++            (WasiMetadataExt::mtim(self) % 1_000_000_000) as i64
++        }
++
++        fn ctime(&self) -> i64 {
++            (WasiMetadataExt::ctim(self) / 1_000_000_000) as i64
++        }
++
++        fn ctime_nsec(&self) -> i64 {
++            (WasiMetadataExt::ctim(self) % 1_000_000_000) as i64
++        }
++
++        fn atime(&self) -> i64 {
++            (WasiMetadataExt::atim(self) / 1_000_000_000) as i64
++        }
++
++        fn atime_nsec(&self) -> i64 {
++            (WasiMetadataExt::atim(self) % 1_000_000_000) as i64
++        }
++    }
++}
+diff --git a/grit-test-support/src/lib.rs b/grit-test-support/src/lib.rs
+index c3b27c757..e46349cf5 100644
+--- a/grit-test-support/src/lib.rs
++++ b/grit-test-support/src/lib.rs
+@@ -573,7 +573,7 @@ fn copy_dir_contents(source: &Path, dest: &Path) -> io::Result<()> {
+ 
+ #[cfg(unix)]
+ fn copy_symlink(source: &Path, dest: &Path) -> io::Result<()> {
+-    std::os::unix::fs::symlink(fs::read_link(source)?, dest)
++    grit_lib::wasix_compat::symlink(fs::read_link(source)?, dest)
+ }
+ 
+ #[cfg(windows)]

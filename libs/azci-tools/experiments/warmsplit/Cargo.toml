@@ -1,0 +1,13 @@
+[package]
+name = "warmsplit"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+wasmer = { path = "../api", default-features = false, features = ["sys", "compiler", "cranelift"] }
+wasmer-wasix = { path = "../wasix" }
+wasmer-types = { path = "../types" }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+libc.workspace = true

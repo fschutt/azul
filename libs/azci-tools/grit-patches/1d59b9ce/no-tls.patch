@@ -1,0 +1,15 @@
+grit fetches over http with ureq, whose default is TLS by aws-lc, a C library that does not
+build for WASIX. Without TLS grit still works on local repositories and over http.
+https is refused. Ours, not sent upstream.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -29,7 +29,7 @@
+ unicode-width = "0.2"
+ libc = "0.2"
+ hungarian = "1.1.1"
+-ureq = "3.3"
++ureq = { version = "3.3", default-features = false, features = ["gzip"] }
+ url = "2.5"
+ base64 = "0.22"
+ icu_normalizer = "2.0.0"

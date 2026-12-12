@@ -1,0 +1,192 @@
+A large directory read by fd_readdir was very slow. Each call listed the whole directory
+again, with a stat for every entry, and then skipped to the cookie. For a directory of n entries
+and a buffer of k entries that costs n * n / k. Grit's status on a folder of 5000 files ran for
+minutes. The listing of the first call (cookie 0) is now kept for the calls that follow on the
+same fd, and dropped when the fd closes. Ours; applies to wasmer v7.6.0 (5684dea91d).
+
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -574,6 +574,11 @@
+     pub root_fs: WasiFsRoot,
+     pub root_inode: InodeGuard,
+     pub has_unioned: Mutex<HashSet<PackageId>>,
++    /// The listing of a directory that `fd_readdir` is reading, by the fd of the directory. A
++    /// directory is read in many calls, each continuing at the cookie of the one before. Listing
++    /// it again for every call costs time that grows with the square of the number of entries.
++    /// The listing is made again when a read starts at cookie 0, and dropped when the fd closes.
++    pub(crate) readdir_cache: Mutex<HashMap<WasiFd, std::sync::Arc<Vec<(String, Filetype, u64)>>>>,
+     ephemeral_symlinks: Arc<RwLock<HashMap<PathBuf, EphemeralSymlinkEntry>>>,
+     /// Rights each preopen was configured with. Every path operation is capped
+     /// by the ceiling of the preopen that owns what it resolves to, however
+@@ -713,6 +718,7 @@
+             root_fs: self.root_fs.clone(),
+             root_inode: self.root_inode.clone(),
+             has_unioned: Mutex::new(self.has_unioned.lock().unwrap().clone()),
++            readdir_cache: Mutex::new(HashMap::new()),
+             ephemeral_symlinks: self.ephemeral_symlinks.clone(),
+             preopen_ceilings: RwLock::new(self.preopen_ceilings.read().unwrap().clone()),
+             init_preopens: self.init_preopens.clone(),
+@@ -874,6 +880,7 @@
+             root_fs: fs_backing,
+             root_inode,
+             has_unioned: Mutex::new(HashSet::new()),
++            readdir_cache: Mutex::new(HashMap::new()),
+             ephemeral_symlinks: Arc::new(RwLock::new(HashMap::new())),
+             preopen_ceilings: RwLock::new(Vec::new()),
+             init_preopens: Default::default(),
+@@ -2800,6 +2807,7 @@
+     ///
+     /// Lock order: `fd_map` write, then inode read (never the reverse).
+     pub(crate) fn close_fd_and_capture_flush(&self, fd: WasiFd) -> CloseFdOutcome {
++        self.readdir_cache.lock().unwrap().remove(&fd);
+         let mut fd_map = self.fd_map.write().unwrap();
+         Self::close_fd_locked(&mut fd_map, fd)
+     }
+diff --git a/lib/wasix/src/syscalls/wasi/fd_readdir.rs b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
+--- a/lib/wasix/src/syscalls/wasi/fd_readdir.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
+@@ -40,52 +40,70 @@
+     }
+     let mut buf_idx = 0usize;
+ 
+-    let entries: Vec<(String, Filetype, u64)> = {
++    let cached = if cookie != 0 {
++        state.fs.readdir_cache.lock().unwrap().get(&fd).cloned()
++    } else {
++        None
++    };
++    let entries: std::sync::Arc<Vec<(String, Filetype, u64)>> = {
+         let guard = working_dir.inode.read();
+         match guard.deref() {
+             Kind::Dir { path, entries, .. } => {
+                 trace!("reading dir {:?}", path);
+-                // TODO: refactor this code
+-                // we need to support multiple calls,
+-                // simple and obviously correct implementation for now:
+-                // maintain consistent order via lexacographic sorting
+-                let fs_info = wasi_try_ok!(
+-                    wasi_try_ok!(state.fs_read_dir(path))
+-                        .collect::<Result<Vec<_>, _>>()
+-                        .map_err(fs_error_into_wasi_err)
+-                );
+-                let mut entry_vec = wasi_try_ok!(
+-                    fs_info
+-                        .into_iter()
+-                        .map(|entry| {
+-                            let filename = entry.file_name().to_string_lossy().to_string();
+-                            trace!("getting file: {:?}", filename);
+-                            let filetype = virtual_file_type_to_wasi_file_type(
+-                                entry.file_type().map_err(fs_error_into_wasi_err)?,
+-                            );
+-                            Ok((
+-                                filename, filetype, 0, // TODO: inode
+-                            ))
+-                        })
+-                        .collect::<Result<Vec<(String, Filetype, u64)>, _>>()
+-                );
+-                let entry_names: std::collections::HashSet<_> =
+-                    entry_vec.iter().map(|(name, _, _)| name.clone()).collect();
+-                entry_vec.extend(
+-                    entries
+-                        .iter()
+-                        .filter(|(name, _)| !entry_names.contains(*name))
+-                        .map(|(name, inode)| {
+-                            let stat = inode.stat.read().unwrap();
+-                            (name.clone(), stat.st_filetype, stat.st_ino)
+-                        }),
+-                );
+-                // adding . and .. special folders
+-                // TODO: inode
+-                entry_vec.push((".".to_string(), Filetype::Directory, 0));
+-                entry_vec.push(("..".to_string(), Filetype::Directory, 0));
+-                entry_vec.sort_by(|a, b| a.0.cmp(&b.0));
+-                entry_vec
++                // A read that continues at a cookie uses the listing of the call before. Listing
++                // the directory again for every call is slow for a large directory.
++                if let Some(listing) = cached {
++                    listing
++                } else {
++                    // TODO: refactor this code
++                    // we need to support multiple calls,
++                    // simple and obviously correct implementation for now:
++                    // maintain consistent order via lexacographic sorting
++                    let fs_info = wasi_try_ok!(
++                        wasi_try_ok!(state.fs_read_dir(path))
++                            .collect::<Result<Vec<_>, _>>()
++                            .map_err(fs_error_into_wasi_err)
++                    );
++                    let mut entry_vec = wasi_try_ok!(
++                        fs_info
++                            .into_iter()
++                            .map(|entry| {
++                                let filename = entry.file_name().to_string_lossy().to_string();
++                                trace!("getting file: {:?}", filename);
++                                let filetype = virtual_file_type_to_wasi_file_type(
++                                    entry.file_type().map_err(fs_error_into_wasi_err)?,
++                                );
++                                Ok((
++                                    filename, filetype, 0, // TODO: inode
++                                ))
++                            })
++                            .collect::<Result<Vec<(String, Filetype, u64)>, _>>()
++                    );
++                    let entry_names: std::collections::HashSet<_> =
++                        entry_vec.iter().map(|(name, _, _)| name.clone()).collect();
++                    entry_vec.extend(
++                        entries
++                            .iter()
++                            .filter(|(name, _)| !entry_names.contains(*name))
++                            .map(|(name, inode)| {
++                                let stat = inode.stat.read().unwrap();
++                                (name.clone(), stat.st_filetype, stat.st_ino)
++                            }),
++                    );
++                    // adding . and .. special folders
++                    // TODO: inode
++                    entry_vec.push((".".to_string(), Filetype::Directory, 0));
++                    entry_vec.push(("..".to_string(), Filetype::Directory, 0));
++                    entry_vec.sort_by(|a, b| a.0.cmp(&b.0));
++                    let listing = std::sync::Arc::new(entry_vec);
++                    state
++                        .fs
++                        .readdir_cache
++                        .lock()
++                        .unwrap()
++                        .insert(fd, listing.clone());
++                    listing
++                }
+             }
+             Kind::Root { entries } => {
+                 trace!("reading root");
+@@ -97,17 +115,19 @@
+                     entry_vec.sort_by(|a, b| a.0.cmp(&b.0));
+                     entry_vec
+                 };
+-                sorted_entries
+-                    .into_iter()
+-                    .map(|(name, inode)| {
+-                        let stat = inode.stat.read().unwrap();
+-                        (
+-                            format!("/{}", inode.name.read().unwrap().as_ref()),
+-                            stat.st_filetype,
+-                            stat.st_ino,
+-                        )
+-                    })
+-                    .collect()
++                std::sync::Arc::new(
++                    sorted_entries
++                        .into_iter()
++                        .map(|(name, inode)| {
++                            let stat = inode.stat.read().unwrap();
++                            (
++                                format!("/{}", inode.name.read().unwrap().as_ref()),
++                                stat.st_filetype,
++                                stat.st_ino,
++                            )
++                        })
++                        .collect::<Vec<_>>(),
++                )
+             }
+             Kind::File { .. }
+             | Kind::Symlink { .. }

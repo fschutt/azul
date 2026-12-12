@@ -1,0 +1,21 @@
+id = "tool-awk"
+title = "the smoke test of tools.json for awk 20261106 still gives what it expects"
+guards = ["awk"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["awk"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_AWK\" -- -F : -v n=2 'BEGIN { printf \"ok %d %s\\n\", 6 * 7, n }'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["ok 42 2"]
+
+[stock]
+result = "unknown"

@@ -1,0 +1,22 @@
+id = "tool-grep"
+title = "the smoke test of tools.json for grep 3.12.0 still gives what it expects"
+guards = ["grep"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["grep"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_GREP\" --entrypoint grep -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["grep"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

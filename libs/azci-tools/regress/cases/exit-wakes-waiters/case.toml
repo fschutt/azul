@@ -1,0 +1,32 @@
+id = "exit-wakes-waiters"
+title = "threads that wait on an atomic when their process exits are ended: after 24 children the engine holds about 40 MB and 12 threads; the Rust test exit_atomics passes on the source"
+guards = ["exit-wakes-waiters"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+command = 'python3 -I "{case}/run.py"'
+timeout = 1800
+
+[pass]
+exit = 0
+stdout_has = ["children done"]
+stdout_not = ["RESULT rust test failed"]
+
+[[pass.measure]]
+name = "rss_mb"
+max = 400
+
+[[pass.measure]]
+name = "threads"
+max = 24
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, runs 48981267866 (1672 MB, 37 threads) and 48982638620 (stock 1665 MB, 36 threads; patched 56 MB, 13 threads) after 24 children"

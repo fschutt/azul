@@ -1,0 +1,114 @@
+# Coverage of the regression suite
+
+Every patch, every workaround and every bug of the learnings note (sections 12 to 22) has a case or a reason why it has none.
+A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case>`. The format is in `case-format.toml`.
+"Cannot be tested" always says why. A line that says "owner app" belongs to the case list of the app agent.
+`regress/gen_tool_cases.py --check` tells when a tool smoke case no longer matches `tools.json`.
+
+## 1. The 23 entries of patches.json
+
+| Entry | Case | Note |
+|---|---|---|
+| getrandom-target-env | getrandom-target-env | needs the WASIX toolchain; the case also tries the build without the flags and notes the result |
+| plain-cargo-keeps-lockfile | plain-cargo-keeps-lockfile | also tries `cargo wasix build --locked` and notes it |
+| unstable-map-or-default | unstable-map-or-default | notes whether the build works without the workaround: that is the day it can go |
+| open-crate-on-wasi | open-crate-on-wasi | edits the crate of the registry in place, as the workaround does; open 5.4.5 needs a second edit in spawn_detached (patches.json) |
+| rust-fontconfig-rlib-only | rust-fontconfig-rlib-only | edits the Cargo.toml of the crate in place |
+| wasm-rustc-sysroot | rustc-mini-workspace | RUSTC_SYSROOT and RUST_MIN_STACK are in its environment; tool-rustc runs the module alone |
+| wasm-rustc-on-wasmtime | none | Cannot be tested: wasmtime is not a tool of the store, and the build it ran is Higan's, which stays out of the store and the repositories by rule. Wasmtime 47 and later also lack `-Sthreads` |
+| cogwasm-browser-imports | none | Cannot be tested: the CogWasm compiler is a third-party web release outside the store, and the wasm-merge and wild.wasm steps have no tool |
+| node-napi | node-hello | the engine flag; also every other node case |
+| wasmer-spawn-open-fd | spawn-open-fd | the program of the issue |
+| wasmer-napi-worker | napi-worker, node-workers, pnpm-install | |
+| wasmer-napi-busy-worker | napi-busy-worker, node-workers | |
+| cargo-wasm-crates-io-proxy | cargo-fetch-proxy, proc-macros-registry (vendor, without the proxy) | |
+| npm-is-pnpm | npm-internal-install, pnpm-install | |
+| wasmer-arm64-far-call | arm64-far-call, cranelift-arm-rustc | AArch64 only; an x86 run gives SKIP with the reason |
+| wasmer-host-hard-link | hard-link | link, then unlink of the first name |
+| wasmer-readdir-cache | readdir-large | 20000 files, limit 8 s |
+| cargo-wasm-environment | rustc-mini-workspace | the environment of every call of the wasm cargo |
+| cargo-wasm-full-source-paths | rustc-mini-workspace | the build fails with a relative source path without it |
+| cargo-wasm-build-scripts-for-wasip1 | rustc-mini-workspace | the workspace has a build script and a proc macro |
+| cross-compile-macos | none | Cannot be tested: the link step runs on a Mac, and the compiler (oligamiq rust_wasm) is a third-party release outside the store. The case would need a macOS runner and that compiler |
+| path-from-store | path-from-store | make, timeout and which, with `--use wasmer/coreutils` and PATH |
+| cxx-link-line | cxx-link-line | links and runs, and notes what the link does without the words and with -lunwind |
+
+## 2. The patches of tools.json that patches.json does not list
+
+| Patch | Case | Note |
+|---|---|---|
+| features-remembered | features-remembered | the second start takes at most 20 percent of the first; stock needs about a third (run 48976707901) |
+| exit-wakes-waiters | exit-wakes-waiters, exit-vfork-exec-parent-survives | the first holds two checks: the 24 children (RSS and thread count of the engine) and the Rust test exit_atomics on the source (v7.6.0 plus the patch file; three tests, the vfork ones included); the second is the C fixture of the upstream test (vfork and exec of a module without shared memory, and fork), a sanity check only: it passes on the first version of the patch too (run 48981755656) |
+| readdir-cache (also in 1) | readdir-large | |
+| napi-thread-env-ids, napi-busy-thread (also in 1) | see wasmer-napi-worker and wasmer-napi-busy-worker | the experiment napi-main.sh decides whether napi main makes both patches unnecessary |
+
+## 3. The workarounds of workarounds.toml
+
+| Workaround | Owner | Case | Note |
+|---|---|---|---|
+| apt-from-store | app | fixture apt-from-store.yml of the app agent | tools side: tool-curl, tool-jq and the other tool smokes prove that the store files run |
+| rustc-wrapper-cache | app | fixture rustc-wrapper-cache.yml | azci itself is the wrapper; nothing of the tools |
+| rustc-readonly-check | app | fixture rustc-readonly-check.yml | `available = false`. The store rustc has the fix; rustc-mini-workspace writes and links its outputs, which fails without it |
+| proc-macro-process | app and tools | fixture proc-macro-process.yml (app), rustc-mini-workspace and proc-macros-registry (tools) | |
+| lto-refusal | app and tools | fixture lto-refusal.yml (app), rustc-lto-false and rustc-lto-thin (tools) | rustc-lto-thin passes the day a rustc accepts lto = thin: NEWS |
+| codegen-units-native-lane | app | none | Cannot be tested here: it is a measurement on a full build of azul-layout and azul-dll (4 cores, 25 minutes, 4 to 5 GB), not a behaviour that passes or fails. `status = "to confirm"` in the file |
+| path-from-store | app and tools | fixture path-from-store.yml (app), path-from-store (tools) | |
+| cxx-link-line | app and tools | fixture cxx-link-line.yml (app), cxx-link-line (tools) | |
+
+## 4. The bugs and facts of the learnings note, sections 12 to 22
+
+The reference is `learnings:<section>.<point>` in the `guards` of a case.
+
+| Item | Case or reason |
+|---|---|
+| 12.1 The linked ELF crashes with the glibc of the bundle (AVX-512 outside IFUNC) | Cannot be tested: the bundle is Higan's and stays out of the store, and we have no sysroot of our own yet. The case is "a linked program runs on a runner without AVX-512" and needs that sysroot |
+| 12.2 `lld.wasm` of Higan has no licence | Cannot be tested: a licence question, not a behaviour |
+| 12.3 "output file not writeable" (permission bits) | rustc-mini-workspace (the store rustc has the fix) |
+| 12.4 `cargo check` for wasm32 works, the x86_64 target probe fails | cargo check in rustc-mini-workspace. The x86_64 probe cannot be tested: it needs Higan's rustc |
+| 12.5 `dlopen` from C and from a Rust cdylib works | dlopen-c-side-module, dlopen-rust-cdylib |
+| 12.5 the `proc-macro` crate type is dropped for the -dl target | Cannot be tested: it concerns the spec file of the rebuild of rustc, which is not a tool yet |
+| 12.6 memory64 is refused by Cranelift and Singlepass | engine-memory64 (known gap; NEWS when it passes) |
+| 12.7 linkers (Wild, mold) | Cannot be tested: they are plans, not tools of the store |
+| 12.8 Singlepass cannot run modules with exception handling | singlepass-exceptions (known gap) |
+| 14.1 the crash is the glibc of the bundle | see 12.1 |
+| 14.2 to 14.5 engine numbers, targets table, estimates of the rebuild | Cannot be tested: tables and plans. The rebuild proves itself in its own run (`wasix-rustc-build.sh`, `wasix-rustc-tests.sh`) |
+| 15.1 to 15.3 proc macros run with the store rustc | rustc-mini-workspace, proc-macros-registry |
+| 15.3 `clap_derive` failed once with E0463 and did not repeat | proc-macros-registry (clap_derive is in it; the flake is noted in its case) |
+| 16 telemetry, the data model of workarounds, the macOS `ps` and `time` failures | owner app: azci itself |
+| 17 start of rustc takes 1.7 s of validation | features-remembered |
+| 17 loading a module again in one process adds 730 MB | Cannot be tested: it shows only in an embedder that keeps loading modules; the command line loads once |
+| 17 Cranelift on AArch64 crashes on rustc.wasm | cranelift-arm-rustc, arm64-far-call |
+| 17.1 Singlepass on AArch64 panics (Relocation to big) | singlepass-arm-rustc (known gap; no patch exists) |
+| 18.1 LTO is refused by the store rustc (LLVM 21 against 22) | rustc-lto-thin (known gap), rustc-lto-false (the workaround) |
+| 18.2 to 18.5 wasm rustc is 3 times slower, 13 times more memory | the baseline of rustc-mini-workspace holds build_seconds and peak_rss_mb. The comparison with a native rustc stays an experiment (`rustc-speed.sh`, `rustc-phases.sh`): it needs both side by side and is a ratio, not a pass or fail |
+| 19 the plan model | owner app: no tool bug in it |
+| 20 `wasixcc` refuses -fPIC with -fno-exceptions | wasixcc-pic-needs-exceptions (known gap) |
+| 20 `fork` is not declared with exceptions on | wasixcc-fork-needs-no-exceptions (known gap) |
+| 20 `wasm-opt --asyncify` stops on libc++abi (Flatten.cpp) | wasixcc-asyncify-libcxxabi (known gap) |
+| 20 `posix_madvise` is missing in the libc of WASIX | wasix-libc-posix-madvise (known gap) |
+| 20 make, timeout and which fail without coreutils on PATH | path-from-store |
+| 20 C++ links need -lc++ -lc++abi, never -lunwind | cxx-link-line |
+| 20 no `llvm-nm`, `llvm-objdump` or `wasm-opt` in the registry packages | Cannot be tested: the absence of a package is not a behaviour. A tool that appears is seen when someone looks |
+| 20 the failures of the rebuild rounds (patch table, PATCH_FRESH, endian.h, -fPIC of LLVM, duplicate libc in the link) | Cannot be tested as cases: they are faults of the rebuild scripts, proven by the rebuild run itself |
+| 21 the engine process holds 1.6 GB after 24 children (waiting threads) | exit-wakes-waiters |
+| 22.1 #7236 spawn | spawn-open-fd |
+| 22.1 #7237 hard link | hard-link |
+| 22.1 #7238 call over 128 MB on AArch64 (closed upstream) | arm64-far-call: a newer Wasmer may pass it, then DROPPABLE |
+| 22.1 exit wakes waiters (the upstream PR is closed) | exit-wakes-waiters, exit-vfork-exec-parent-survives |
+| 22.1 #7241 readdir cache, #7242 features remembered | readdir-large, features-remembered |
+| 22.1 the two napi patches, fixed upstream in napi main | napi-worker, napi-busy-worker, node-workers: the day they pass on a stock engine, the patches go |
+| 22.2 the deploy is GitHub Pages and needs an OIDC token | Cannot be tested: a decision about the deploy, not a behaviour of a tool |
+| 22.3 the vfork child closes the memory of its parent | exit-wakes-waiters (Rust test exit_leaves_the_memory_of_the_parent_of_a_vfork_child_alone); the C fixture exit-vfork-exec-parent-survives does not reach it |
+
+## 5. The tools of tools.json
+
+| Tool | Case | Note |
+|---|---|---|
+| wasmer | all engine cases | the smoke of the engine is smoke.sh; the cases replace and extend it |
+| azlin-srcgate | none | Cannot be tested here: its smoke runs the source gates of azul (`cargo test -p azlin-srcgate`) in the azul checkout |
+| python, bash, coreutils, grep, sed, tar, clang, find, curl, gzip | tool-<name> | generated from the smoke of tools.json |
+| node | node-hello | by hand: the napi flag |
+| node-quickjs | tool-node-quickjs | |
+| rustc, cargo | tool-rustc, tool-cargo, rustc-mini-workspace | |
+| git, awk, jq, diff | tool-git, tool-awk, tool-jq, tool-diff | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-diff). tool-git is skipped on purpose (`[needs] skip`): the C git does not build with the current wasixcc and is replaced by grit |
+| miri, azul-doc, openssl, ninja, openssh-server, patch, make, gix, gh, cross, grcov, chrome, xvfb, gdb, lldb, mingw, msvc, java, ocaml, nim, odin, dmd, racket, swift | none | Not in the store (`get = no`): nothing to run. make comes from the registry in path-from-store |

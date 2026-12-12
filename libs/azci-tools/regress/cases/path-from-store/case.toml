@@ -1,0 +1,21 @@
+id = "path-from-store"
+title = "make, timeout and which of the registry work when the run names the coreutils package with --use and sets PATH"
+guards = ["path-from-store", "learnings:20"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+network = true
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 900
+
+[pass]
+exit = 0
+stdout_has = ["make: built by make", "timeout exit 124", "which: /usr/bin/ls"]
+
+[stock]
+result = "unknown"

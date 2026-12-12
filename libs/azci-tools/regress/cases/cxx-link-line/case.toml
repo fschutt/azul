@@ -1,0 +1,21 @@
+id = "cxx-link-line"
+title = "clang of icedcoffee/cc links C++ (iostream, c++23) with -lc++ -lc++abi, and the program runs"
+guards = ["cxx-link-line", "learnings:20"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+network = true
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 1500
+
+[pass]
+exit = 0
+stdout_has = ["linked", "hi from c++ 202302"]
+
+[stock]
+result = "unknown"

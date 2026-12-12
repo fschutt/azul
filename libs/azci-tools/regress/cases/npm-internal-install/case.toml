@@ -1,0 +1,24 @@
+id = "npm-internal-install"
+title = "edge-npm-internal (the real npm) installs left-pad into a folder"
+guards = ["npm-is-pnpm", "node"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+tools = ["node"]
+network = true
+engine_features = ["napi"]
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 600
+
+[pass]
+exit = 0
+stdout_has = ["installed: left-pad"]
+
+[stock]
+result = "passes"
+seen = "Wasmer 7.6.0, 2026-12-12, run 48982638620 (ubuntu-24.04 runner, patched engine of run 48981639695 with all 8 patches): 5.2 s, patched 5.1 s"

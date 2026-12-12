@@ -1,0 +1,23 @@
+id = "proc-macros-registry"
+title = "serde_derive, thiserror, async-trait and clap_derive build with the rustc of the store and their program runs"
+guards = ["proc-macro-process", "learnings:15.3", "rustc", "cargo"]
+kind = "tool"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["x86_64"]
+tools = ["rustc", "cargo"]
+network = true
+
+[run]
+command = 'python3 -I "{case}/run.py"'
+timeout = 2400
+
+[pass]
+exit = 0
+stdout_has = ["serde_derive ok: {\"n\":1,\"s\":\"a\"}", "thiserror ok: bad 7", "async-trait ok: 7", "clap_derive ok: 5"]
+
+[stock]
+result = "unknown"
+note = "clap_derive failed once with E0463 (can't find crate for std in anstyle) and did not repeat: run 48942743624, treated as a flake"

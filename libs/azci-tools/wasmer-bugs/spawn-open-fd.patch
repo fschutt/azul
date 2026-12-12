@@ -1,0 +1,17 @@
+posix_spawn with an open action on a descriptor that is in use failed with EEXIST.
+wasmerio/wasmer#7236 at 732d5bdc34, without its tests. Applies to wasmer v7.6.0 (5684dea91d).
+
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+index fca27198cdbc..3f824beb21e7 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+@@ -240,6 +240,9 @@ pub(crate) fn apply_fd_op<M: MemorySize>(
+                     .map_err(mem_error_to_wasi)?
+             };
+             name = env.state.fs.relative_path_to_absolute(name.to_owned());
++            // The child may already use this descriptor, for example as stdin.
++            // Close it so the file can be opened in its place.
++            let _ = env.state.fs.close_fd(op.fd);
+             match path_open_internal(
+                 env,
+                 VIRTUAL_ROOT_FD,

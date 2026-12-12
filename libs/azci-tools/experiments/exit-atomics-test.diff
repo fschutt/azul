@@ -1,0 +1,68 @@
+--- a/lib/wasix/tests/exit_atomics.rs
++++ b/lib/wasix/tests/exit_atomics.rs
+@@ -15,6 +15,7 @@
+ const ONE_MILLISECOND: i64 = 1_000_000;
+ 
+ struct Guest {
++    engine: Engine,
+     store: Store,
+     memory: Memory,
+     wait: TypedFunction<i64, i32>,
+@@ -22,7 +23,8 @@
+ 
+ impl Guest {
+     fn new() -> Self {
+-        let mut store = Store::new(Engine::default());
++        let engine = Engine::default();
++        let mut store = Store::new(engine.clone());
+         let memory = Memory::new(&mut store, MemoryType::new(1, Some(1), true)).unwrap();
+         let module = Module::new(&store, WAIT).unwrap();
+         let instance = Instance::new(
+@@ -33,12 +35,20 @@
+         .unwrap();
+         let wait = instance.exports.get_typed_function(&store, "wait").unwrap();
+         Guest {
++            engine,
+             store,
+             memory,
+             wait,
+         }
+     }
+ 
++    fn env(&self) -> WasiEnv {
++        WasiEnv::builder("exit-atomics")
++            .engine(self.engine.clone())
++            .build()
++            .unwrap()
++    }
++
+     fn wait_for_a_millisecond(&mut self) -> Result<i32, wasmer::RuntimeError> {
+         self.wait.call(&mut self.store, ONE_MILLISECOND)
+     }
+@@ -56,7 +66,7 @@
+     let runtime = runtime();
+     let _guard = runtime.enter();
+     let mut guest = Guest::new();
+-    let env = WasiEnv::builder("exit-atomics").build().unwrap();
++    let env = guest.env();
+     env.process
+         .register_memory(guest.memory.as_shared(&guest.store).unwrap());
+ 
+@@ -72,7 +82,7 @@
+     let runtime = runtime();
+     let _guard = runtime.enter();
+     let mut guest = Guest::new();
+-    let env = WasiEnv::builder("exit-atomics").build().unwrap();
++    let env = guest.env();
+     env.process
+         .inherit_memory(guest.memory.as_shared(&guest.store).unwrap());
+ 
+@@ -86,7 +96,7 @@
+     let runtime = runtime();
+     let _guard = runtime.enter();
+     let mut guest = Guest::new();
+-    let env = WasiEnv::builder("exit-atomics").build().unwrap();
++    let env = guest.env();
+     env.process
+         .inherit_memory(guest.memory.as_shared(&guest.store).unwrap());
+     env.process

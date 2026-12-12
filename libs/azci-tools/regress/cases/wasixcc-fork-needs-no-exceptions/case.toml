@@ -1,0 +1,30 @@
+id = "wasixcc-fork-needs-no-exceptions"
+title = "wasixcc compiles a program that calls fork with its default settings"
+guards = ["learnings:20"]
+kind = "fact"
+owner = "tools"
+engine_patch = false
+known_gap = "fork is declared in unistd.h only when wasm exceptions are off (WASIXCC_WASM_EXCEPTIONS=no), and the sysroots with exceptions have no fork symbol; seen 2026-12-12, run 48974281890"
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+setup = "cp \"{case}/fork.c\" ."
+command = '''
+WASIXCC_WASM_EXCEPTIONS=no wasixcc fork.c -o fork-noexc.wasm; echo "exceptions off: exit $?"
+out="$(wasixcc fork.c -o fork-exc.wasm 2>&1)"; code=$?
+echo "default: exit $code $(echo "$out" | grep -m1 -i 'fork' | cut -c1-100)"
+[ $code -eq 0 ] && echo "fork compiles by default"
+'''
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["exceptions off: exit 0", "fork compiles by default"]
+
+[stock]
+result = "fails"
+seen = "wasixcc 0.4.7, 2026-12-12, run 48981267866 (ubuntu-24.04 runner)"

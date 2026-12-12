@@ -1,0 +1,46 @@
+grit fetches over http with ureq, whose default is TLS by aws-lc, a C library that does not
+build for WASIX. Without TLS grit still works on local repositories and over http.
+https is refused. Ours, not sent upstream.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -29,7 +29,7 @@
+ unicode-width = "0.2"
+ libc = "0.2"
+ hungarian = "1.1.1"
+-ureq = "3.3"
++ureq = { version = "3.3", default-features = false, features = ["gzip"] }
+ url = "2.5"
+ base64 = "0.22"
+ icu_normalizer = "2.0.0"
+
+--- a/grit-git/src/http_client.rs
++++ b/grit-git/src/http_client.rs
+@@ -2297,24 +2297,16 @@
+         .unwrap_or(true)
+ }
+ 
+ fn ureq_agent(ssl_verify: bool, proxy: Option<ureq::Proxy>) -> ureq::Agent {
+-    let mut builder = ureq::Agent::config_builder()
++    let builder = ureq::Agent::config_builder()
+         // Surface >= 400 responses as `Ok` so the auth-retry logic can read the
+         // status, body, and `WWW-Authenticate` headers itself.
+         .http_status_as_error(false)
+         .proxy(proxy);
+-    if !ssl_verify {
+-        // `http.sslVerify=false` / `GIT_SSL_NO_VERIFY`: opt out of certificate
+-        // verification, matching Git's documented escape hatch. ureq's built-in
+-        // `disable_verification` replaces a hand-rolled rustls verifier.
+-        builder = builder.tls_config(
+-            ureq::tls::TlsConfig::builder()
+-                .disable_verification(true)
+-                .build(),
+-        );
+-    }
++    // this build has no TLS: there is no certificate to check
++    let _ = ssl_verify;
+     builder.build().new_agent()
+ }
+ 
+ fn build_transport(
+     config: &ConfigSet,
