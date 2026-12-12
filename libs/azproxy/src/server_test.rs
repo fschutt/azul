@@ -160,6 +160,36 @@ fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_s
 }
 
 #[test]
+fn a_refused_client_that_sent_a_body_still_reads_the_whole_503() {
+    let mut limits = Limits::default();
+    limits.connections = 1;
+    let dir = TempDir::new("azproxy-server");
+    let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
+    let running = Running::start(shared, limits);
+    let holder = TcpStream::connect(running.addr).unwrap();
+    // The request has a body that the proxy never reads. Closing at once would reset the connection and could take the answer with it.
+    let mut raw = b"POST / HTTP/1.1\r\nContent-Length: 40000\r\n\r\n".to_vec();
+    raw.extend(vec![b'x'; 40_000]);
+    let mut refused = String::new();
+    for _ in 0..50 {
+        // A request that is served before the holder is counted is answered and closed with its body unread: the write may fail, and that is not what this test looks at.
+        let mut stream = TcpStream::connect(running.addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let _ = stream.write_all(&raw);
+        let mut out = Vec::new();
+        let _ = stream.read_to_end(&mut out);
+        refused = String::from_utf8_lossy(&out).into_owned();
+        if refused.contains("too many connections") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections: try again"), "{refused}");
+    drop(holder);
+    running.finish();
+}
+
+#[test]
 fn an_address_that_is_none_and_a_port_that_is_taken_are_failures_with_a_hint() {
     let clock: Clock = Arc::new(|| 0);
     let none = Server::bind("localhost", 0, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock));

@@ -14,7 +14,7 @@
 //! `Host` of the request must be that same name.
 
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -101,8 +101,15 @@ pub struct Server {
     limits: Limits,
     clock: Clock,
     active: Arc<AtomicUsize>,
+    /// The refused connections whose rest of a request is still being read and thrown away.
+    draining: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 }
+
+/// How many refused connections are read to their end at once.
+const MOST_DRAINING: usize = 16;
+/// How much of what a refused client sent is read and thrown away.
+const DRAIN_BYTES: usize = 64 * 1024;
 
 /// Counts one connection while it lives.
 struct Slot(Arc<AtomicUsize>);
@@ -313,7 +320,7 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
     }
 
     /// The address that is bound (the port that was chosen when `port` was 0).
@@ -331,6 +338,37 @@ impl Server {
         Stop { flag: Arc::clone(&self.stop), addr: self.addr() }
     }
 
+    /// Answers a connection over the cap with a 503 and closes it.
+    ///
+    /// Closing a socket that still has unread data resets the connection, and a reset can throw the answer away before the
+    /// client has read it (macOS does, Linux mostly does not): a refused client then sees a broken connection, not the 503.
+    /// So the write side is shut down (the answer ends with a FIN), and what the client sent is read and thrown away for at
+    /// most a second and 64 KiB, in a thread of its own, so that the accepting thread is never held up. At most
+    /// [`MOST_DRAINING`] such threads run at once: past that the connection is closed at once, and a flood gets resets.
+    fn refuse(&self, stream: TcpStream) {
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+        let response = http::plain(503, "too many connections: try again", (self.clock)());
+        let mut writer = &stream;
+        let _ = http::write_response(&mut writer, &response, None);
+        let _ = stream.shutdown(Shutdown::Write);
+        if self.draining.fetch_add(1, Ordering::SeqCst) >= MOST_DRAINING {
+            self.draining.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        let slot = Slot(Arc::clone(&self.draining));
+        let _ = thread::Builder::new().name("azproxy-refused".to_string()).spawn(move || {
+            let _slot = slot;
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let (deadline, mut sink, mut total) = (Instant::now() + Duration::from_secs(1), [0u8; 4096], 0usize);
+            while Instant::now() < deadline && total < DRAIN_BYTES {
+                match (&stream).read(&mut sink) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => total += read,
+                }
+            }
+        });
+    }
+
     /// Answers connections until [`Stop::stop`].
     pub fn run(self) {
         for stream in self.listener.incoming() {
@@ -346,10 +384,7 @@ impl Server {
             if count > self.limits.connections {
                 // A TLS client cannot read a plain answer, so over HTTPS the connection is closed and nothing else.
                 if !self.mode.is_tls() {
-                    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-                    let response = http::plain(503, "too many connections: try again", (self.clock)());
-                    let mut writer = &stream;
-                    let _ = http::write_response(&mut writer, &response, None);
+                    self.refuse(stream);
                 }
                 drop(slot);
                 continue;
