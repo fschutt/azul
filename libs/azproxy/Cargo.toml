@@ -1,0 +1,51 @@
+[package]
+name = "azlin-azproxy"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    azproxy, the mini PageProxy: one program that installs itself on a server over ssh, ties itself to one
+    place of a drive (a `.sdt` file of the Sync SDK's storage layer) and serves the newest verified
+    version of that file as plain static HTTP. It decodes each version once, never runs code, and keeps
+    answering with the old version until the new one is verified. The first version of the design in
+    briefs/pageproxy_relay_design_2026-12-12.md; what it leaves out is in `azproxy help`.
+"""
+publish = false
+
+[features]
+default = ["install"]
+# `install` and `connect`: the commands that reach a server over ssh (the SSH layer of AzWorkspace). The program
+# that runs ON the server (`--no-default-features`) has `serve`, `sync`, `status`, `keygen`, `print-unit`, `probe`.
+install = ["dep:azlin-workspace-core"]
+
+[dependencies]
+# The format: writer and reader of the .sdt container, the key files, the limits. Every primitive is behind it.
+azlin-sdt = { path = "../sdt" }
+# The drive: the Drive trait (list, head, get_range, put), the folder drive of the tests.
+azlin-storage = { path = "../storage" }
+# The sync code of AzDrive and the azdrive command line, shared and not copied: the drive link file
+# (`drive.json`), its credentials, the opener that makes a drive of it (S3 over https), the failures and
+# their exit codes, the files that hold a secret (mode 0600).
+azlin-drive-cli = { path = "../../apps/drive-cli" }
+# The random source behind the roles (the key of the proxy, the stage folder). No primitive is named here.
+azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+# The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key
+# pinned before the first command, a script on the standard input of `sh -s`. Not written a second time.
+azlin-workspace-core = { path = "../workspace-core", optional = true }
+serde_json = "1"
+zeroize = { version = "1.8", features = ["alloc"] }
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["testing"] }
+
+[lib]
+name = "azproxy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "azproxy"
+path = "src/main.rs"
+# The program has no test of its own (the tests are those of the library): without this, `cargo test` builds an
+# empty harness for it, and the strict zero-test guard of the azlin_tests job refuses a harness that runs nothing.
+test = false

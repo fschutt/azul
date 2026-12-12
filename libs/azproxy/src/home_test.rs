@@ -1,0 +1,106 @@
+use azul_storage::testing::TempDir;
+
+use super::*;
+
+fn record() -> ProxyRecord {
+    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy 0.1.0".to_string(), object: None, publisher: None }
+}
+
+#[test]
+fn a_name_is_plain_and_short() {
+    for good in ["web", "my-site.1", "a_b", "A"] {
+        assert!(valid_name(good), "{good}");
+    }
+    for bad in ["", ".hidden", "-x", "a b", "a/b", "ü", &"x".repeat(NAME_MAX + 1)] {
+        assert!(!valid_name(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_home_is_the_variable_then_the_config_folder_then_the_user_home() {
+    assert_eq!(home_dir(Some("/h"), Some("/x"), Some("/u")), Some(PathBuf::from("/h")));
+    assert_eq!(home_dir(None, Some("/x"), Some("/u")), Some(PathBuf::from("/x/azproxy")));
+    assert_eq!(home_dir(Some(""), None, Some("/u")), Some(PathBuf::from("/u/.config/azproxy")));
+    assert_eq!(home_dir(None, None, None), None);
+}
+
+#[test]
+fn a_login_is_a_user_and_a_host_of_plain_characters() {
+    assert_eq!(split_login("root@10.0.0.1").unwrap(), ("root", "10.0.0.1"));
+    for bad in ["", "root", "@h", "u@", "-u@h", "u@-h", "u@h x", "u v@h", "u@h;rm", "u@::1", "a@b@c", "u@h\nx"] {
+        assert_eq!(split_login(bad).unwrap_err().exit, 64, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_record_round_trips_with_and_without_its_optional_lines() {
+    let mut full = record();
+    assert_eq!(ProxyRecord::parse("web", &full.to_text()).unwrap(), ProxyRecord { version: "azproxy_0.1.0".to_string(), ..full.clone() });
+    full.object = Some("pages/site.sdt".to_string());
+    full.publisher = Some([6; 32]);
+    let back = ProxyRecord::parse("web", &full.to_text()).unwrap();
+    assert_eq!((back.object.as_deref(), back.publisher), (Some("pages/site.sdt"), Some([6; 32])));
+    assert_eq!(full.address(), "example.org:8080");
+}
+
+#[test]
+fn a_record_that_is_not_exactly_a_record_is_refused() {
+    let good = record().to_text();
+    for (what, text) in [
+        ("login", good.replacen("deploy@example.org", "deploy", 1)),
+        ("port", good.replacen("port 8080", "port 0", 1)),
+        ("bind", good.replacen("bind 0.0.0.0", "bind localhost", 1)),
+        ("key", good.replacen("bridge-public 04", "bridge-public 0g", 1)),
+        ("extra", format!("{good}more 1\n")),
+        ("header", good.replacen("record 1", "record 2", 1)),
+        ("object", format!("{good}object ../x\n")),
+    ] {
+        assert!(ProxyRecord::parse("web", &text).is_err(), "{what}");
+    }
+}
+
+#[test]
+fn records_are_saved_listed_and_read_back_and_an_unknown_name_says_what_to_run() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path().join("home"));
+    assert!(home.names().is_empty());
+    let unknown = home.record("web").unwrap_err();
+    assert_eq!((unknown.exit, unknown.code.as_str()), (2, "unknown-proxy"));
+    assert!(unknown.message.contains("azproxy install --ssh"), "{}", unknown.message);
+    home.save_record(&record()).unwrap();
+    home.save_record(&ProxyRecord { name: "alpha".to_string(), ..record() }).unwrap();
+    assert_eq!(home.names(), ["alpha", "web"]);
+    assert_eq!(home.record("web").unwrap().ssh_port, 2222);
+    assert_eq!(home.record("../web").unwrap_err().exit, 2);
+    assert_eq!(home.save_record(&ProxyRecord { name: "bad name".to_string(), ..record() }).unwrap_err().exit, 64);
+}
+
+#[test]
+fn the_owner_key_is_made_on_demand_once_and_read_back() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    assert_eq!(home.owner_keys(false).unwrap_err().code, "no-owner-key");
+    let made = home.owner_keys(true).unwrap();
+    let again = home.owner_keys(false).unwrap();
+    assert_eq!(made.signer_public(), again.signer_public());
+    assert_eq!(home.owner_keys(true).unwrap().slot_public(), made.slot_public());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(home.owner_key_file(), fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(home.owner_keys(false).unwrap_err().code, "file-too-open");
+    }
+}
+
+#[test]
+fn the_site_id_is_made_once_and_kept_for_the_proxy() {
+    use azul_crypto::rng::testing::SeqRng;
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    let first = home.site_id("web", &mut SeqRng::counting(1, 16)).unwrap();
+    assert_eq!(home.site_id("web", &mut SeqRng::counting(2, 16)).unwrap(), first);
+    assert_ne!(home.site_id("other", &mut SeqRng::counting(3, 16)).unwrap(), first);
+    assert_eq!(home.site_id("bad name", &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64);
+    std::fs::write(dir.path().join("sites/web"), "azproxy-site-id 1\nid 12\n").unwrap();
+    assert_eq!(home.site_id("web", &mut SeqRng::counting(1, 16)).unwrap_err().exit, 78);
+}

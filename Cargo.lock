@@ -827,6 +827,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-azproxy"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-drive-cli",
+ "azlin-sdt",
+ "azlin-storage",
+ "azlin-workspace-core",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-bridge"
 version = "0.1.0"
 dependencies = [

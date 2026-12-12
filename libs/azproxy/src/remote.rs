@@ -1,0 +1,192 @@
+//! The server side of `install` and `connect`: one login on one server through the SSH layer of the
+//! Workspace app. Nothing here is written a second time: the transport runs a script on the standard input
+//! of `sh -s` (so no secret is in any argument list), pins the host key before the first command, and
+//! refuses a key that changed.
+//!
+//! The scripts answer in lines `NAME=value`; the last line of a script that changes something is
+//! `AZ-STATE=changed` or `AZ-STATE=unchanged`, and a script that fails says `AZ-ERROR=word` on its error
+//! output and exits with a number.
+
+use std::{io::IsTerminal, path::Path, time::Duration};
+
+use azdrive_cli::tools::exit::{self, Failure};
+use azworkspace_core::{
+    limits::Limits as SshLimits,
+    ssh::{self, check_host_key, HostKey, HostTrust, Output, SshTransport, Target},
+    stalwart_plan::{parse_state, values, StepState},
+    words::Words,
+};
+
+use crate::home::Home;
+
+/// How long one script may run.
+pub const SCRIPT_SECONDS: u64 = 300;
+/// How long the copy of the program may take.
+pub const COPY_SECONDS: u64 = 600;
+
+/// What went wrong with the connection, in a sentence.
+#[must_use]
+pub fn describe(words: &Words) -> String {
+    let get = |name: &str| words.get(name).unwrap_or("?").to_string();
+    match words.key.as_str() {
+        "azworkspace-ssh-kex-refused" => format!("{} offers no key exchange that the ssh of this computer accepts (it offers: {})", get("host"), get("offer")),
+        "azworkspace-ssh-local-no-pq-kex" => "the ssh of this computer does not know the key exchange that was asked for".to_string(),
+        "azworkspace-ssh-auth-failed" => format!("{} refused the key for {}. Check the key file, and that its public half is in ~/.ssh/authorized_keys of {}", get("host"), get("user"), get("user")),
+        "azworkspace-ssh-host-key-changed" => format!("the host key of {} is not the one that was confirmed. Nothing was sent. If the server was set up again, take its line out of the known_hosts file of azproxy and run the command again", get("host")),
+        "azworkspace-ssh-refused" => format!("{} refused the connection: nothing listens for ssh on that port", get("host")),
+        "azworkspace-ssh-unreachable" => format!("{} did not answer", get("host")),
+        "azworkspace-ssh-no-such-host" => format!("the name {} is not known", get("host")),
+        "azworkspace-ssh-key-unusable" => "the key file cannot be used: it is not a private key, or its mode is too open (chmod 600)".to_string(),
+        "azworkspace-ssh-timeout" => format!("{} took too long", get("host")),
+        "azworkspace-ssh-no-client" => "this computer has no ssh, scp and ssh-keyscan to run".to_string(),
+        "azworkspace-ssh-copy-failed" => format!("copying the program to {} failed", get("host")),
+        "azworkspace-ssh-copy-unsupported" => "this connection cannot copy a file".to_string(),
+        "azworkspace-ssh-host-invalid" => "the host is not a name or an address that ssh takes".to_string(),
+        "azworkspace-ssh-user-invalid" => "the user is not a name that ssh takes".to_string(),
+        "azworkspace-ssh-port-invalid" => "the ssh port is not from 1 to 65535".to_string(),
+        "azworkspace-ssh-key-write-failed" => format!("the known_hosts file in {} cannot be written", get("folder")),
+        "azworkspace-ssh-failed" => format!("ssh to {} as {} failed", get("host"), get("user")),
+        _ => words.to_string(),
+    }
+}
+
+/// The failure for a connection that did not work.
+#[must_use]
+pub fn failure_of(words: &Words) -> Failure {
+    let (code, status) = match words.key.as_str() {
+        "azworkspace-ssh-auth-failed" | "azworkspace-ssh-host-key-changed" => ("ssh-denied", exit::DENIED),
+        "azworkspace-ssh-refused" | "azworkspace-ssh-unreachable" | "azworkspace-ssh-no-such-host" | "azworkspace-ssh-timeout" => ("ssh-unreachable", exit::TRY_LATER),
+        "azworkspace-ssh-key-unusable" | "azworkspace-ssh-host-invalid" | "azworkspace-ssh-user-invalid" | "azworkspace-ssh-port-invalid" | "azworkspace-ssh-no-client" => ("ssh-config", exit::CONFIG),
+        _ => ("ssh-failed", exit::FAILED),
+    };
+    Failure::new(status, code, describe(words))
+}
+
+/// The sentence for a script that ended with an error.
+#[must_use]
+pub fn script_failure(output: &Output, step: &str) -> Failure {
+    let word = output.stderr.lines().find_map(|line| line.strip_prefix("AZ-ERROR=")).unwrap_or("");
+    let (code, why) = match word {
+        "not-installed" => ("not-installed", "azproxy is not installed on the server: run azproxy install first".to_string()),
+        "checksum" => ("checksum", "the program that arrived is not the one that was sent (its checksum differs)".to_string()),
+        "binary-does-not-run" => ("binary-does-not-run", "the program does not run on the server (wrong CPU or a missing system library)".to_string()),
+        "no-sudo" => ("no-sudo", "the user is not root and sudo asks for a password: the install needs root, or sudo without a password".to_string()),
+        other if !other.is_empty() => ("script", format!("the script said {other}")),
+        _ => {
+            let tail: Vec<&str> = output.stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
+            ("script", format!("the script ended with status {}{}", output.code, if tail.is_empty() { String::new() } else { format!(": {}", tail.join(" / ")) }))
+        }
+    };
+    Failure::new(exit::FAILED, code, format!("{step}: {why}"))
+}
+
+/// A login on a server.
+pub struct Remote<'a> {
+    pub ssh: &'a dyn SshTransport,
+    pub target: Target,
+    limits: SshLimits,
+}
+
+impl<'a> Remote<'a> {
+    #[must_use]
+    pub fn new(ssh: &'a dyn SshTransport, target: Target) -> Remote<'a> {
+        Remote { ssh, target, limits: SshLimits::default() }
+    }
+
+    /// Checks the target before any process starts.
+    ///
+    /// # Errors
+    ///
+    /// A usage or config failure for a host, user or port ssh would take as an option.
+    pub fn validate(&self) -> Result<(), Failure> {
+        ssh::validate(&self.target, &self.limits).map_err(|words| failure_of(&words))
+    }
+
+    /// Runs a script. A script that exits with a number is an `Ok`; the caller reads the lines.
+    ///
+    /// # Errors
+    ///
+    /// The failure of a connection that did not work.
+    pub fn run(&self, script: &str, seconds: u64) -> Result<Output, Failure> {
+        self.ssh.run(&self.target, script, Duration::from_secs(seconds)).map_err(|words| failure_of(&words))
+    }
+
+    /// Runs a script that must end with 0, and gives its lines.
+    ///
+    /// # Errors
+    ///
+    /// The failure of a connection, or the sentence of a script that failed.
+    pub fn run_ok(&self, script: &str, seconds: u64, step: &str) -> Result<Output, Failure> {
+        let output = self.run(script, seconds)?;
+        if output.code == 0 {
+            Ok(output)
+        } else {
+            Err(script_failure(&output, step))
+        }
+    }
+
+    /// Copies a file.
+    ///
+    /// # Errors
+    ///
+    /// The failure of a copy that did not work.
+    pub fn copy(&self, local: &Path, remote: &str) -> Result<(), Failure> {
+        self.ssh.copy_file(&self.target, local, remote, Duration::from_secs(COPY_SECONDS)).map_err(|words| failure_of(&words))
+    }
+}
+
+/// The value of the line `NAME=value` of a script's answer.
+#[must_use]
+pub fn pick(output: &Output, name: &str) -> Option<String> {
+    values(&output.stdout, name, 300).into_iter().next().map(str::to_string)
+}
+
+/// What the script changed.
+#[must_use]
+pub fn state(output: &Output) -> StepState {
+    parse_state(&output.stdout)
+}
+
+/// Whether the server's host key is one this computer confirmed. A key that is new is pinned only when the
+/// caller says it is the one it expects (`expected`, a fingerprint `SHA256:...`) or `ask` says yes; a key
+/// that changed is refused.
+///
+/// # Errors
+///
+/// A failure (77) for a key that changed or is not the expected one, or is new and nobody confirmed it.
+pub fn trust_host(ssh: &dyn SshTransport, home: &Home, host: &str, port: u16, expected: Option<&str>, ask: &mut dyn FnMut(&HostKey) -> bool) -> Result<String, Failure> {
+    let trust = check_host_key(ssh, &home.known_hosts(), host, port).map_err(|words| failure_of(&words))?;
+    match trust {
+        HostTrust::Pinned { fingerprint } => Ok(fingerprint),
+        HostTrust::Changed { pinned, seen } => Err(Failure::new(exit::DENIED, "host-key-changed", format!("the host key of {host} is {} and the one that was confirmed is {}. Nothing was sent. If the server was set up again, take its line out of {} and run the command again", seen.fingerprint, pinned.join(", "), home.known_hosts().display()))),
+        HostTrust::New(key) => {
+            let confirmed = match expected {
+                Some(fingerprint) if fingerprint == key.fingerprint => true,
+                Some(fingerprint) => return Err(Failure::new(exit::DENIED, "host-key-mismatch", format!("the host key of {host} is {} and you expected {fingerprint}. Nothing was sent", key.fingerprint))),
+                None => ask(&key),
+            };
+            if !confirmed {
+                return Err(Failure::new(exit::DENIED, "host-key-unconfirmed", format!("the host key of {host} is {} and nobody confirmed it. Compare it with the fingerprint your provider shows, then run the command again with --host-key {}", key.fingerprint, key.fingerprint)));
+            }
+            ssh::pin(&home.known_hosts(), &key).map_err(|words| failure_of(&words))?;
+            Ok(key.fingerprint)
+        }
+    }
+}
+
+/// Asks on the terminal whether this is the server; `false` when there is no terminal to ask on.
+#[must_use]
+pub fn ask_on_terminal(host: &str, key: &HostKey) -> bool {
+    use std::io::{BufRead, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return false;
+    }
+    eprint!("The host key of {host} is {} ({}). Is this your server? [y/N] ", key.fingerprint, key.algorithm);
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
+}
+
+#[cfg(test)]
+#[path = "remote_test.rs"]
+mod tests;

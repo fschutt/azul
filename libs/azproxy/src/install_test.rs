@@ -1,0 +1,234 @@
+use std::process::{Command, Stdio};
+
+use azul_crypto::rng::OsRng;
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::scripted::{output, Scripted};
+
+/// A program header that says "64-bit little-endian ELF for `machine`".
+fn elf(machine: u16) -> Vec<u8> {
+    let mut bytes = vec![0u8; 64];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[6] = 1;
+    bytes[16] = 2;
+    bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+    bytes
+}
+
+/// `sh -n`: the shell reads the script and says whether it parses, and runs none of it.
+fn parses(script: &str) -> bool {
+    use std::io::Write as _;
+    let mut child = Command::new("sh").arg("-n").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}\n{script}", String::from_utf8_lossy(&out.stderr));
+    true
+}
+
+const PROBE_OK: &str = "KERNEL=Linux\nARCH=x86_64\nPRIVILEGE=sudo\nSYSTEMD=1\nINSTALLED=\nSTAGE=ok\n";
+
+#[test]
+fn a_target_is_user_host_and_an_optional_port() {
+    assert_eq!(parse_target("deploy@example.org").unwrap(), ("deploy@example.org".to_string(), 22));
+    assert_eq!(parse_target("deploy@10.0.0.1:2222").unwrap(), ("deploy@10.0.0.1".to_string(), 2222));
+    for bad in ["", "example.org", "u@h:0", "u@h:70000", "u@h:x", "-u@h", "u@h x"] {
+        assert_eq!(parse_target(bad).unwrap_err().exit, 64, "{bad:?}");
+    }
+}
+
+#[test]
+fn the_scripts_are_valid_shell() {
+    assert!(parses(&probe_script("/tmp/azlin-stage.azproxy-0011223344556677")));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false)));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true)));
+    assert!(parses(&check_script()));
+}
+
+#[test]
+fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_is_as_wanted() {
+    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false);
+    let hash_at = script.find("AZ-ERROR=checksum").unwrap();
+    let first_change = script.find("useradd").unwrap();
+    assert!(hash_at < first_change, "the hash is checked before the first change");
+    let want = format!("WANT='{}'", "cd".repeat(32));
+    for line in [want.as_str(), "BIND='0.0.0.0'", "PORT=8080", "FORCE=0", "AZ-ERROR=binary-does-not-run", "cmp -s", "systemctl restart azproxy.service"] {
+        assert!(script.contains(line), "{line}");
+    }
+    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true).contains("FORCE=1"));
+}
+
+#[test]
+fn the_probe_answer_must_say_a_linux_server_with_systemd_and_the_right_to_install() {
+    let facts = |text: &str| parse_probe(&Output { stdout: text.to_string(), ..Output::default() });
+    let ok = facts(PROBE_OK).unwrap();
+    assert_eq!((ok.arch.as_str(), ok.triple, ok.installed.as_str()), ("x86_64", "x86_64-unknown-linux-musl", ""));
+    assert_eq!(facts(&PROBE_OK.replace("x86_64", "aarch64").replace("INSTALLED=", "INSTALLED=azproxy 0.0.9")).unwrap().installed, "azproxy 0.0.9");
+    for (bad, code) in [(PROBE_OK.replace("Linux", "Darwin"), "not-linux"), (PROBE_OK.replace("x86_64", "riscv64"), "cpu"), (PROBE_OK.replace("sudo", "none"), "no-sudo"), (PROBE_OK.replace("SYSTEMD=1", "SYSTEMD=0"), "no-systemd"), (PROBE_OK.replace("STAGE=ok", "STAGE=no"), "no-stage"), (String::new(), "not-linux")] {
+        assert_eq!(facts(&bad).unwrap_err().code, code, "{bad}");
+    }
+}
+
+#[test]
+fn a_program_is_for_the_cpu_its_header_says() {
+    assert_eq!(elf_arch(&elf(0x3e)).unwrap(), "x86_64");
+    assert_eq!(elf_arch(&elf(0xb7)).unwrap(), "aarch64");
+    assert_eq!(elf_arch(&elf(0x28)).unwrap_err().code, "not-elf");
+    let mut macho = elf(0x3e);
+    macho[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+    assert_eq!(elf_arch(&macho).unwrap_err().code, "not-elf");
+    assert_eq!(elf_arch(b"short").unwrap_err().code, "not-elf");
+    let mut big_endian = elf(0x3e);
+    big_endian[5] = 2;
+    assert!(elf_arch(&big_endian).is_err());
+}
+
+#[test]
+fn the_program_is_the_one_named_or_the_one_beside_this_program_or_an_error_that_says_what_to_build() {
+    let dir = TempDir::new("azproxy-install");
+    let file = dir.path().join("azproxy-x86_64-unknown-linux-musl");
+    assert!(find_binary(None, Some(dir.path()), "x86_64-unknown-linux-musl").unwrap_err().message.contains("cargo build --release --no-default-features --target x86_64-unknown-linux-musl"));
+    std::fs::write(&file, elf(0x3e)).unwrap();
+    assert_eq!(find_binary(None, Some(dir.path()), "x86_64-unknown-linux-musl").unwrap(), file);
+    assert_eq!(find_binary(Some(&file), None, "x").unwrap(), file);
+    assert_eq!(find_binary(Some(&dir.path().join("none")), Some(dir.path()), "x").unwrap_err().code, "no-binary");
+}
+
+struct Bench {
+    dir: TempDir,
+    home: Home,
+    ssh: Scripted,
+    args: InstallArgs,
+}
+
+fn bench(answers: Vec<azworkspace_core::words::Outcome<Output>>) -> Bench {
+    let dir = TempDir::new("azproxy-install");
+    let key = dir.path().join("id_ed25519");
+    std::fs::write(&key, "not a real key").unwrap();
+    let binary = dir.path().join("azproxy");
+    std::fs::write(&binary, elf(0x3e)).unwrap();
+    let ssh = Scripted::new(1).answering(answers);
+    let args = InstallArgs { ssh: "deploy@example.org".to_string(), key, binary: Some(binary), host_key: Some(ssh.key.fingerprint.clone()), ..InstallArgs::default() };
+    Bench { home: Home::new(dir.path().join("home")), dir, ssh, args }
+}
+
+fn answers(changed: &str) -> Vec<azworkspace_core::words::Outcome<Output>> {
+    vec![
+        output(0, PROBE_OK, ""),
+        output(0, &format!("BRIDGE_PUBLIC={}\nVERSION=azproxy 0.1.0\nAZ-STATE={changed}\n", "ab".repeat(32)), ""),
+        output(0, "SERVICE=active\nBIND=0.0.0.0\nPORT=8080\nHTTP=503\n", ""),
+    ]
+}
+
+fn go(bench: &Bench) -> (Result<(), Failure>, String, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let result = run(&bench.ssh, &bench.home, &bench.args, None, &mut |_| false, &mut OsRng, &mut out, &mut err);
+    (result, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
+    let bench = bench(answers("changed"));
+    let (result, out, err) = go(&bench);
+    result.unwrap();
+    for step in ["[1/4] connected to deploy@example.org:22", "[2/4] copying", "[3/4] installing", "[4/4] checking"] {
+        assert!(err.contains(step), "{step}\n{err}");
+    }
+    assert_eq!(out.lines().last(), Some("Next: azproxy connect PLACE-FILE --proxy example.org"));
+    assert!(out.contains("azproxy 0.1.0 is installed on deploy@example.org as \"example.org\" (changed)"), "{out}");
+    assert!(out.contains("it answers on port 8080 (HTTP 503: no page yet)"), "{out}");
+    let record = bench.home.record("example.org").unwrap();
+    assert_eq!((record.port, record.bridge_public, record.ssh_port), (8080, [0xab; 32], 22));
+    assert_eq!(bench.ssh.scripts().len(), 3);
+    let copies = bench.ssh.copies();
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].1.starts_with("/tmp/azlin-stage.azproxy-") && copies[0].1.ends_with("/azproxy"), "{copies:?}");
+    assert!(bench.ssh.scripts()[0].contains(copies[0].1.trim_end_matches("/azproxy")), "the stage folder that was made is the one that was copied to");
+    let sha = hex(&Suite::V1.digest(&[&elf(0x3e)]));
+    assert!(bench.ssh.scripts()[1].contains(&sha));
+    assert!(bench.ssh.scripts().iter().all(|script| !script.contains("id_ed25519")), "no key path in a script");
+    let _ = &bench.dir;
+}
+
+#[test]
+fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
+    let bench = bench(answers("unchanged"));
+    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), publisher: Some([7; 32]) }).unwrap();
+    let (result, out, _) = go(&bench);
+    result.unwrap();
+    assert!(out.contains("(unchanged: it was as wanted)"), "{out}");
+    let record = bench.home.record("example.org").unwrap();
+    assert_eq!((record.object.as_deref(), record.publisher), (Some("pages/site.sdt"), Some([7; 32])));
+    assert_eq!(record.version, "azproxy_0.1.0");
+}
+
+#[test]
+fn a_port_or_a_bind_given_rewrites_the_settings_and_a_name_taken_by_another_server_is_refused() {
+    let mut bench = bench(answers("changed"));
+    bench.args.port = Some(80);
+    bench.args.bind = Some("127.0.0.1".to_string());
+    bench.args.name = Some("front".to_string());
+    go(&bench).0.unwrap();
+    let script = &bench.ssh.scripts()[1];
+    assert!(script.contains("FORCE=1") && script.contains("PORT=80") && script.contains("BIND='127.0.0.1'"));
+    let other = Bench { ssh: Scripted::new(1).answering(answers("changed")), args: InstallArgs { ssh: "deploy@other.example.org".to_string(), ..bench.args.clone() }, ..bench };
+    let taken = go(&other).0.unwrap_err();
+    assert_eq!(taken.code, "name-taken");
+    assert!(other.ssh.scripts().is_empty());
+}
+
+#[test]
+fn bad_arguments_are_refused_before_anything_is_asked() {
+    let mut bench = bench(answers("changed"));
+    bench.args.bind = Some("localhost".to_string());
+    assert_eq!(go(&bench).0.unwrap_err().exit, 64);
+    bench.args.bind = Some("0.0.0.0".to_string());
+    let refused = go(&bench).0.unwrap_err();
+    assert_eq!((refused.exit, refused.code.as_str()), (2, "plain-http-public"));
+    assert!(bench.ssh.scripts().is_empty());
+    bench.args.bind = None;
+    bench.args.port = Some(0);
+    assert_eq!(go(&bench).0.unwrap_err().exit, 64);
+    bench.args.port = None;
+    bench.args.name = Some("bad name".to_string());
+    assert_eq!(go(&bench).0.unwrap_err().exit, 64);
+    bench.args.name = None;
+    bench.args.key = bench.dir.path().join("missing-key");
+    assert_eq!(go(&bench).0.unwrap_err().code, "no-key");
+    assert!(bench.ssh.scripts().is_empty() && bench.ssh.copies().is_empty());
+}
+
+#[test]
+fn a_program_for_another_cpu_stops_before_the_copy() {
+    let bench = bench(answers("changed"));
+    std::fs::write(bench.args.binary.as_ref().unwrap(), elf(0xb7)).unwrap();
+    let error = go(&bench).0.unwrap_err();
+    assert_eq!(error.code, "wrong-cpu");
+    assert!(bench.ssh.copies().is_empty());
+}
+
+#[test]
+fn a_server_that_is_not_confirmed_gets_nothing() {
+    let mut bench = bench(answers("changed"));
+    bench.args.host_key = None;
+    let error = go(&bench).0.unwrap_err();
+    assert_eq!(error.code, "host-key-unconfirmed");
+    assert!(bench.ssh.scripts().is_empty());
+}
+
+#[test]
+fn a_hash_that_does_not_match_and_a_service_that_does_not_start_are_failures_that_say_so() {
+    let mut list = answers("changed");
+    list[1] = output(41, "", "AZ-ERROR=checksum\n");
+    let failed = go(&bench(list)).0.unwrap_err();
+    assert_eq!(failed.code, "checksum");
+    let mut list = answers("changed");
+    list[2] = output(0, "SERVICE=failed\nPORT=8080\nHTTP=\nLOG=azproxy[1]: cannot listen on 0.0.0.0:8080\n", "");
+    let bench = bench(list);
+    let error = go(&bench).0.unwrap_err();
+    assert_eq!(error.code, "not-running");
+    assert!(error.message.contains("cannot listen on 0.0.0.0:8080") && error.message.contains("\"failed\""), "{}", error.message);
+    assert!(bench.home.record("example.org").is_err(), "a proxy that does not run is not remembered");
+}

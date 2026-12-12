@@ -1,0 +1,35 @@
+//! The program. The few things it reads from the computer (the folder of the owner's records, the folder of
+//! the program, the time) are read here, once, and handed to the command line as values. It makes no
+//! network call and asks for no secret store at start.
+
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+};
+
+use azproxy::{
+    cli::{self, Env},
+    clock,
+    home::home_dir,
+};
+
+fn variable(name: &str) -> Option<String> {
+    std::env::var_os(name).and_then(|value| value.into_string().ok())
+}
+
+fn main() {
+    let args: Result<Vec<String>, OsString> = std::env::args_os().skip(1).map(OsString::into_string).collect();
+    let Ok(args) = args else {
+        let _ = writeln!(io::stderr(), "azproxy: the arguments must be UTF-8 text");
+        std::process::exit(64);
+    };
+    let env = Env {
+        home: home_dir(variable("AZPROXY_HOME").as_deref(), variable("XDG_CONFIG_HOME").as_deref(), variable("HOME").as_deref()),
+        exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)),
+        now: clock::now(),
+    };
+    let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
+    let code = cli::run(&args, &env, &mut out, &mut err);
+    let _ = out.flush();
+    std::process::exit(code);
+}

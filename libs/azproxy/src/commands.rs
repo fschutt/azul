@@ -1,0 +1,140 @@
+//! The commands that run on the server itself: `keygen`, `print-unit`, `probe` and `status`. Each writes its
+//! result as lines on `out`; the ones the installer reads end in `AZ-STATE=` or have a `NAME=value` line,
+//! the same shape as the scripts of the Workspace app.
+
+use std::{
+    io::{Read, Write},
+    net::{TcpStream, ToSocketAddrs},
+    path::Path,
+    time::Duration,
+};
+
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+};
+use azlin_sdt::{text::hex, BridgeKey, Suite};
+use azul_crypto::rng::OsRng;
+
+use crate::{
+    config::Config,
+    place::Source,
+    status::{Status, State},
+    store::Store,
+    unit,
+};
+
+fn say(out: &mut dyn Write, line: &str) -> Result<(), Failure> {
+    writeln!(out, "{line}").map_err(|error| Failure::io("the output", &error))
+}
+
+/// Makes the proxy's key when there is none, and prints its public half.
+///
+/// # Errors
+///
+/// A failure when the folder cannot be made (74), the random source fails (1), or the key file that is
+/// there is not one (78).
+pub fn keygen(root: &Path, out: &mut dyn Write) -> Result<(), Failure> {
+    let store = Store::new(root);
+    perm::make_private_dir(root)?;
+    let (key, state) = if store.bridge_key_file().is_file() {
+        (store.bridge_key()?, "unchanged")
+    } else {
+        let key = BridgeKey::generate(Suite::V1, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
+        perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, false)?;
+        (key, "changed")
+    };
+    say(out, &format!("BRIDGE_PUBLIC={}", hex(&key.slot_public())))?;
+    say(out, &format!("AZ-STATE={state}"))
+}
+
+/// Prints the unit.
+///
+/// # Errors
+///
+/// A usage failure (64) for a root that does not belong in a unit.
+pub fn print_unit(root: &str, out: &mut dyn Write) -> Result<(), Failure> {
+    let text = unit::unit_text(root)?;
+    out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
+}
+
+/// Asks the server on `host:port` for `path` and prints `AZ-HTTP=<status>`.
+///
+/// # Errors
+///
+/// A failure (75) when nothing answers there or the answer is not HTTP.
+pub fn probe(host: &str, port: u16, path: &str, out: &mut dyn Write) -> Result<(), Failure> {
+    if !path.starts_with('/') || path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err(Failure::usage("probe: the path starts with / and holds no space or control character"));
+    }
+    let nothing = |why: String| Failure::new(exit::TRY_LATER, "no-answer", format!("nothing answers on {host}:{port}: {why}"));
+    let addr = (host, port).to_socket_addrs().map_err(|error| nothing(error.to_string()))?.next().ok_or_else(|| nothing("no address".to_string()))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|error| nothing(error.to_string()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5)))).map_err(|error| nothing(error.to_string()))?;
+    stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: probe\r\n\r\n").as_bytes()).map_err(|error| nothing(error.to_string()))?;
+    let mut head = Vec::new();
+    (&stream).take(4096).read_to_end(&mut head).map_err(|error| nothing(error.to_string()))?;
+    let text = String::from_utf8_lossy(&head);
+    let code = text.lines().next().and_then(|line| line.strip_prefix("HTTP/1.").and_then(|rest| rest.get(2..5))).and_then(|code| code.parse::<u16>().ok()).ok_or_else(|| nothing("the answer is not HTTP".to_string()))?;
+    say(out, &format!("AZ-HTTP={code}"))
+}
+
+/// The time since `then` in words.
+#[must_use]
+pub fn ago(now: u64, then: u64) -> String {
+    let seconds = now.saturating_sub(then);
+    match seconds {
+        0..=59 => format!("{seconds} s ago"),
+        60..=3599 => format!("{} min ago", seconds / 60),
+        3600..=86_399 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} d ago", seconds / 86_400),
+    }
+}
+
+/// What this proxy is and what it does now. It prints no secret: not the key, not the credentials.
+///
+/// # Errors
+///
+/// A config failure (78) for a state file that is damaged.
+pub fn status(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
+    say(out, &format!("azproxy {}", env!("CARGO_PKG_VERSION")))?;
+    say(out, &format!("folder        {}", store.root().display()))?;
+    say(out, &format!("listens on    {}:{}", config.bind, config.port))?;
+    match store.place() {
+        Ok(place) => {
+            let kind = match place.source {
+                Source::Link(_) => "a drive link",
+                Source::Folder(_) => "a folder",
+            };
+            say(out, &format!("connected to  {} on {kind}", place.object))?;
+            if let Some(publisher) = place.publisher {
+                say(out, &format!("publisher     {} (from the place file)", hex(&publisher)))?;
+            }
+        }
+        Err(failure) if failure.code == "not-connected" => say(out, "connected to  nothing yet: run azproxy connect")?,
+        Err(failure) => say(out, &format!("connected to  the place file is damaged: {}", failure.message))?,
+    }
+    if let Some(publisher) = crate::status::load_publisher(store)? {
+        say(out, &format!("publisher     {} (from the first version)", hex(&publisher)))?;
+    }
+    match Status::load(store)? {
+        Some(status) => {
+            let root = status.root.map_or_else(|| "-".to_string(), |root| hex(&root));
+            let state = match status.state {
+                State::Serving => "serving",
+                State::Waiting => "waiting",
+                State::Refused => "refused",
+                State::Down => "down",
+            };
+            say(out, &format!("state         {state}, version {}, looked {}", status.version, ago(now, status.checked)))?;
+            say(out, &format!("root          {root}"))?;
+            say(out, &format!("note          {}", status.note))?;
+        }
+        None => say(out, "state         no look yet")?,
+    }
+    say(out, &format!("versions      {} on disk", store.versions().len()))
+}
+
+#[cfg(test)]
+#[path = "commands_test.rs"]
+mod tests;

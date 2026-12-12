@@ -1,0 +1,334 @@
+//! The HTTP the proxy speaks: one request, one response, then the connection is closed. A request is a
+//! `GET`, `HEAD` or `OPTIONS` for a path; there is no body, no range, no keep-alive, no upgrade and no
+//! proxying, so there is nothing to smuggle. The path is decoded and looked up in the index of the live
+//! version ([`Site::find`]); it is never joined to a folder.
+//!
+//! Everything here is pure (text in, text out) except [`write_response`], which copies a file to a writer.
+
+use std::io::{self, Write};
+
+use crate::site::{Found, Site, SiteFile};
+
+/// What a request may use.
+pub static ALLOW: &str = "GET, HEAD, OPTIONS";
+/// The most header lines of a request.
+pub const MAX_HEADERS: usize = 100;
+/// The seconds a client is told to wait when no version is live yet.
+pub const RETRY_SECONDS: u64 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Head,
+    Options,
+}
+
+/// A request that was understood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub method: Method,
+    /// The decoded path, starting with `/`, without the query. `*` for `OPTIONS *`.
+    pub path: String,
+    pub if_none_match: Option<String>,
+}
+
+/// A request that was not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// 400, with what is wrong.
+    Bad(&'static str),
+    /// 405: a method this server does not have.
+    Method,
+}
+
+/// Where the head of a request ends: the offset of the empty line that closes it, and the offset after it.
+#[must_use]
+pub fn head_end(buffer: &[u8]) -> Option<(usize, usize)> {
+    let mut at = 0;
+    while at < buffer.len() {
+        if buffer[at..].starts_with(b"\r\n\r\n") {
+            return Some((at, at + 4));
+        }
+        if buffer[at..].starts_with(b"\n\n") {
+            return Some((at, at + 2));
+        }
+        at += 1;
+    }
+    None
+}
+
+fn is_token(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// The path of a request target, decoded.
+fn decode_path(raw: &str) -> Result<String, &'static str> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let pair = bytes.get(at + 1..at + 3).filter(|pair| pair.iter().all(u8::is_ascii_hexdigit)).ok_or("a % in the path is not followed by two hexadecimal digits")?;
+            let text = std::str::from_utf8(pair).map_err(|_| "a % in the path is not followed by two hexadecimal digits")?;
+            out.push(u8::from_str_radix(text, 16).map_err(|_| "a % in the path is not followed by two hexadecimal digits")?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    let text = String::from_utf8(out).map_err(|_| "the path is not UTF-8")?;
+    if text.chars().any(char::is_control) {
+        return Err("the path holds a control character");
+    }
+    Ok(text)
+}
+
+/// Reads the head of a request (without the empty line that ends it).
+///
+/// # Errors
+///
+/// [`Refusal::Bad`] for a request that is not HTTP/1.0 or 1.1 or has a path that cannot be decoded,
+/// [`Refusal::Method`] for a method other than `GET`, `HEAD` and `OPTIONS`.
+pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
+    let text = std::str::from_utf8(head).map_err(|_| Refusal::Bad("the request is not text"))?;
+    let mut lines = text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let first = lines.next().unwrap_or("");
+    let parts: Vec<&str> = first.split(' ').collect();
+    let [method, target, version] = parts.as_slice() else { return Err(Refusal::Bad("the first line is not METHOD TARGET VERSION")) };
+    if !matches!(*version, "HTTP/1.1" | "HTTP/1.0") {
+        return Err(Refusal::Bad("the version is not HTTP/1.0 or HTTP/1.1"));
+    }
+    if !is_token(method) {
+        return Err(Refusal::Bad("the method is not a word"));
+    }
+    let method = match *method {
+        "GET" => Method::Get,
+        "HEAD" => Method::Head,
+        "OPTIONS" => Method::Options,
+        _ => return Err(Refusal::Method),
+    };
+    let path = if *target == "*" && method == Method::Options {
+        "*".to_string()
+    } else if target.starts_with('/') {
+        let raw = target.split(['?', '#']).next().unwrap_or("");
+        decode_path(raw).map_err(Refusal::Bad)?
+    } else {
+        return Err(Refusal::Bad("the target is not a path that starts with /"));
+    };
+    let mut if_none_match = None;
+    let mut count = 0;
+    for line in lines {
+        count += 1;
+        if count > MAX_HEADERS {
+            return Err(Refusal::Bad("too many header lines"));
+        }
+        let (name, value) = line.split_once(':').ok_or(Refusal::Bad("a header line has no colon"))?;
+        if !is_token(name) {
+            return Err(Refusal::Bad("a header name is not a word"));
+        }
+        if name.eq_ignore_ascii_case("if-none-match") {
+            if_none_match = Some(value.trim().to_string());
+        }
+    }
+    Ok(Request { method, path, if_none_match })
+}
+
+/// The date of a header, `Sun, 06 Nov 1994 08:49:37 GMT`.
+#[must_use]
+pub fn http_date(seconds: u64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let days = (seconds / 86_400) as i64;
+    let of_day = seconds % 86_400;
+    let weekday = ((days + 4) % 7) as usize;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{}, {day:02} {} {year} {:02}:{:02}:{:02} GMT", DAYS[weekday], MONTHS[(month - 1) as usize], of_day / 3600, of_day % 3600 / 60, of_day % 60)
+}
+
+/// The path as a `Location`: unreserved characters and `/` stay, every other byte is `%XX`.
+#[must_use]
+pub fn encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Whether an `If-None-Match` header names `etag` (or is `*`). A weak tag matches its strong twin.
+#[must_use]
+pub fn etag_matches(header: &str, etag: &str) -> bool {
+    header.split(',').map(str::trim).any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag).trim_matches('"') == etag)
+}
+
+/// What is sent after the head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    None,
+    Bytes(Vec<u8>),
+    /// A file of the live version.
+    File(SiteFile),
+}
+
+/// An answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Body,
+    /// Whether the body is sent (it is not for `HEAD`, though its length is in the head).
+    pub send_body: bool,
+}
+
+impl Response {
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+}
+
+/// The words of a status line.
+#[must_use]
+pub fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
+        _ => "Status",
+    }
+}
+
+fn base(status: u16, now: u64) -> Response {
+    let headers = vec![("Date", http_date(now)), ("Server", "azproxy".to_string()), ("Connection", "close".to_string()), ("X-Content-Type-Options", "nosniff".to_string()), ("Accept-Ranges", "none".to_string())];
+    Response { status, headers, body: Body::None, send_body: true }
+}
+
+/// A short plain-text answer.
+#[must_use]
+pub fn plain(status: u16, text: &str, now: u64) -> Response {
+    let mut response = base(status, now);
+    let bytes = format!("{text}\n").into_bytes();
+    response.headers.push(("Content-Type", "text/plain; charset=utf-8".to_string()));
+    response.headers.push(("Content-Length", bytes.len().to_string()));
+    response.headers.push(("Cache-Control", "no-store".to_string()));
+    response.body = Body::Bytes(bytes);
+    response
+}
+
+/// The answer to a request that was refused.
+#[must_use]
+pub fn refuse(refusal: &Refusal, now: u64) -> Response {
+    match refusal {
+        Refusal::Bad(why) => plain(400, &format!("bad request: {why}"), now),
+        Refusal::Method => {
+            let mut response = plain(405, &format!("this server answers {ALLOW} only"), now);
+            response.headers.push(("Allow", ALLOW.to_string()));
+            response
+        }
+    }
+}
+
+fn file_head(response: &mut Response, file: &SiteFile) {
+    response.headers.push(("ETag", format!("\"{}\"", file.etag)));
+    let policy = if file.immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
+    response.headers.push(("Cache-Control", policy.to_string()));
+}
+
+/// The answer to a request, from the live version (`None` while there is none).
+#[must_use]
+pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
+    if request.method == Method::Options {
+        let mut response = base(204, now);
+        response.headers.push(("Allow", ALLOW.to_string()));
+        response.headers.push(("Content-Length", "0".to_string()));
+        return response;
+    }
+    let Some(site) = site else {
+        let mut response = plain(503, "the site has no live version yet", now);
+        response.headers.push(("Retry-After", RETRY_SECONDS.to_string()));
+        response.send_body = request.method == Method::Get;
+        return response;
+    };
+    let mut response = match site.find(&request.path) {
+        Found::File(file) => {
+            if request.if_none_match.as_deref().is_some_and(|header| etag_matches(header, &file.etag)) {
+                let mut response = base(304, now);
+                file_head(&mut response, file);
+                response
+            } else {
+                let mut response = base(200, now);
+                response.headers.push(("Content-Type", file.content_type.clone()));
+                response.headers.push(("Content-Length", file.size.to_string()));
+                file_head(&mut response, file);
+                response.body = Body::File(file.clone());
+                response
+            }
+        }
+        Found::Redirect(to) => {
+            let mut response = plain(301, "this is a folder: its address ends with a /", now);
+            response.headers.push(("Location", encode_path(&to)));
+            response
+        }
+        Found::Missing(Some(page)) => {
+            let mut response = base(404, now);
+            response.headers.push(("Content-Type", page.content_type.clone()));
+            response.headers.push(("Content-Length", page.size.to_string()));
+            response.headers.push(("Cache-Control", "no-cache".to_string()));
+            response.body = Body::File(page.clone());
+            response
+        }
+        Found::Missing(None) => plain(404, "not found", now),
+    };
+    response.send_body = request.method == Method::Get && response.status != 304;
+    response
+}
+
+/// Writes the head of `response`, then its body when it has one to send. A file of the body is read from
+/// `site` and copied; a file that is shorter than its length is cut off there (the connection closes).
+///
+/// # Errors
+///
+/// The error of the writer, or of opening the file.
+pub fn write_response(out: &mut dyn Write, response: &Response, site: Option<&Site>) -> io::Result<()> {
+    let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, reason(response.status));
+    for (name, value) in &response.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    out.write_all(head.as_bytes())?;
+    if response.send_body {
+        match (&response.body, site) {
+            (Body::Bytes(bytes), _) => out.write_all(bytes)?,
+            (Body::File(file), Some(site)) => {
+                let mut source = site.open(file)?;
+                io::copy(&mut io::Read::take(&mut source, file.size), out)?;
+            }
+            _ => {}
+        }
+    }
+    out.flush()
+}
+
+#[cfg(test)]
+#[path = "http_test.rs"]
+mod tests;
