@@ -575,8 +575,24 @@ pub(super) fn unavailable_box_html(heading: &str) -> String {
 /// The tile of a build: a link to the file under the heading of its platform. `os` is the family
 /// the script of the page looks for (`linux`, `macos`, `windows`, `android`, `ios`).
 pub(super) fn tile_html(os: &str, href: &str, heading: &str, file: &str) -> String {
+    card_html(Some(os), href, heading, file, "")
+}
+
+/// The one builder of a download tile: a link to the file under a heading, with the name of the file under
+/// the heading. `os` is the family of a platform build; a file that is no build for a system (the files of
+/// the Storage Server: the ISO, the checksums) has none, so it has no `data-os` and [`OS_FIRST`] never moves it.
+/// `about` is a second line under the name of the file, empty for none. The deploy turns the tile of a file
+/// that is not published into the grey box of [`unavailable_box_html`] (scripts/prune_dead_release_links.py):
+/// it keeps the heading and says "Not yet available" under it.
+pub(super) fn card_html(os: Option<&str>, href: &str, heading: &str, file: &str, about: &str) -> String {
+    let os = os.map(|os| format!(" data-os=\"{os}\"")).unwrap_or_default();
+    let about = if about.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"docs-card-about\">{}</p>", esc(about))
+    };
     format!(
-        "<a class=\"docs-card\" data-os=\"{os}\" href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
+        "<a class=\"docs-card\"{os} href=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p>{about}</a>\n",
         esc(href),
         esc(heading),
         esc(file),

@@ -178,7 +178,7 @@ fn the_downloads_section_links_every_file_of_the_release_once() {
         .map(|f| downloads::url(s, f))
         .collect();
     assert_eq!(got, want, "the table lists every file in order and nothing else is linked");
-    assert!(html.contains("<table class=\"sp-files\">"));
+    assert!(html.contains("<div class=\"docs-card-grid\">"), "the files are tiles");
     assert!(html.contains("sha256sum --check --ignore-missing SHA256SUMS"), "how to check a download");
 }
 
@@ -217,7 +217,13 @@ fn the_contents_list_of_each_page_matches_its_headings() {
             assert!(body.contains(&format!("<h2 id=\"{id}\">")), "{id}");
         }
         assert_eq!(body.matches("<h2 ").count(), links.len());
-        assert!(!body.contains("<h3") && !body.contains("<h4"));
+        // one level of headings for the text. The tile of a download has the heading of the tiles of the apps, `h4`: it is
+        // the name of the file inside its tile, no heading of the text, so the list of contents does not list it
+        let mut text = body.to_string();
+        for tile in tiles_of(body) {
+            text = text.replace(tile, "");
+        }
+        assert!(!text.contains("<h3") && !text.contains("<h4"));
     }
 }
 
@@ -625,56 +631,124 @@ fn the_releases_page_of_the_storage_server_leads_back_at_the_top_and_ends_with_n
     assert!(!tail[..tail.find("</main>").unwrap()].contains("<a "), "{tail}");
 }
 
-#[test]
-fn the_storage_docs_have_one_table_the_list_of_files_inside_a_box_that_scrolls() {
-    let html = storage_page();
-    assert_eq!(html.matches("<table").count(), 1, "the list of files is the one table of /storage/docs");
-    let table_at = html.find("<table").unwrap();
-    let end_at = html.find("</table>").unwrap() + "</table>".len();
-    // the box opens right before the table and closes right after it
-    let before = html[..table_at].trim_end();
-    assert!(before.ends_with("tabindex=\"0\">"), "the box holds the table: {}", &before[before.len().saturating_sub(120)..]);
-    assert!(before[..before.len() - 1].rsplit_once("<div").unwrap().1.contains("class=\"sp-files-box\""));
-    assert!(html[end_at..].trim_start().starts_with("</div>"), "the box closes after the table");
-    // the box can take the focus, so the keys can scroll it, and it says what it holds
-    assert!(before.contains("role=\"region\"") && before.contains("aria-label=\"Files of the release\""));
-    // no row, no head, no cell outside of the table
-    let outside = format!("{}{}", &html[..table_at], &html[end_at..]);
-    for tag in ["<tr", "<th", "<td", "<thead", "<tbody", "<table"] {
-        assert!(!outside.contains(tag), "`{tag}` outside the list of files");
+/// The files of the release, as the table of the docs page listed them: the names, in order, the checksums last.
+const FILES: [&str; 9] = [
+    "AzCtl-linux-x86_64.tar.gz",
+    "AzCtl-macos-arm64.tar.gz",
+    "AzCtl-macos-x86_64.tar.gz",
+    "AzCtl-windows-x86_64.zip",
+    "AzCtl-android-arm64.apk",
+    "StorageServer-x86_64.iso",
+    "StorageServer-x86_64.kernel.config",
+    "SOURCES.txt",
+    "SHA256SUMS",
+];
+
+/// The tiles of a page: each `<a class="docs-card"...>` up to its `</a>`.
+fn tiles_of(html: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find("<a class=\"docs-card\"") {
+        let end = rest[i..].find("</a>").expect("the end of a tile") + "</a>".len();
+        out.push(&rest[i..i + end]);
+        rest = &rest[i + end..];
     }
+    out
+}
+
+/// What is between `<open` and `</tag>` of the first element that starts with `open`.
+fn text_of<'a>(html: &'a str, open: &str, tag: &str) -> Option<&'a str> {
+    let at = html.find(open)? + open.len();
+    let text = &html[at..];
+    Some(&text[..text.find(&format!("</{tag}>"))?])
+}
+
+#[test]
+fn the_files_are_the_tiles_of_the_apps_in_the_order_of_the_old_table_and_no_page_has_a_table() {
+    let html = storage_page();
+    let section = section_html(&html, "downloads", "install-and-set-up");
+    // one grid of the tiles of the apps, one tile for each file: the same names in the same order, the checksums last
+    assert_eq!(section.matches("<div class=\"docs-card-grid\">").count(), 1);
+    let tiles = tiles_of(section);
+    let files: Vec<&str> = tiles.iter().copied().map(|t| text_of(t, "<p class=\"docs-card-file\">", "p").unwrap()).collect();
+    assert_eq!(files, FILES);
+    assert_eq!(content_part(&html).matches("docs-card-file").count(), FILES.len(), "no tile outside the section");
+    // the file is the link of its tile, to the release
+    let release = content();
+    let settings = release.downloads.as_ref().unwrap();
+    for (tile, file) in tiles.iter().zip(FILES) {
+        assert!(tile.starts_with(&format!("<a class=\"docs-card\" href=\"{}\">", downloads::url(settings, file))), "{tile}");
+    }
+    // these are no builds for a system: no `data-os` and no script that moves the tiles
+    assert!(!section.contains("data-os") && !section.contains("<script"), "{section}");
+    // the heading says what the file is, the second line (where it has one) says something else
+    for tile in &tiles {
+        let heading = text_of(tile, "<h4>", "h4").unwrap();
+        let file = text_of(tile, "<p class=\"docs-card-file\">", "p").unwrap();
+        assert_ne!(heading, file, "{tile}");
+        if let Some(about) = text_of(tile, "<p class=\"docs-card-about\">", "p") {
+            assert_eq!(downloads::repeated_word(heading, about), None, "the second line repeats the heading: {tile}");
+            assert_ne!(about, heading, "{tile}");
+        }
+    }
+    // no table on the docs page, and none on the page of the releases, which has the same tiles
+    let releases = storage_releases_page(
+        SiteMap::embedded().product(SERVER_PRODUCT).unwrap(),
+        &content(),
+        "/storage/docs",
+    );
+    for (what, page) in [("/storage/docs", &html), ("/storage/releases", &releases)] {
+        for tag in ["<table", "<thead", "<tbody", "<tr>", "<td>", "<th>"] {
+            assert!(!page.contains(tag), "`{tag}` on {what}");
+        }
+    }
+    let on_releases: Vec<&str> =
+        tiles_of(&releases).into_iter().map(|t| text_of(t, "<p class=\"docs-card-file\">", "p").unwrap()).collect();
+    assert_eq!(on_releases, FILES, "the page of the releases lists the same files");
     // the file has no table, and the build refuses one
     for line in STORAGE_MD.lines() {
         assert!(!line.trim_start().starts_with('|'), "a table line in storage_docs.md: {line}");
     }
     assert!(product_docs::parse(&STORAGE_MD.replace("## Commands\n", "## Commands\n\n| a | b |\n|---|---|\n")).is_err());
-    // the page of the releases has the same box
-    let content = content();
-    let table = downloads::table_html(content.downloads.as_ref().unwrap(), &content.download, &content.extra_files);
-    assert!(table.starts_with("<div class=\"sp-files-box\"") && table.trim_end().ends_with("</div>"));
 }
 
 #[test]
-fn the_list_of_files_scrolls_in_its_own_box_on_a_phone_and_never_widens_the_page() {
-    let css = include_str!("../../../templates/docs-product.css");
-    let rule = |from: &str| -> String {
-        let at = css.find(from).unwrap_or_else(|| panic!("no rule `{from}`"));
-        css[at..at + css[at..].find('}').unwrap()].to_string()
-    };
-    let box_rule = rule(".pd-content .sp-files-box {");
-    for want in ["max-width: 100%", "min-width: 0", "overflow-x: auto"] {
-        assert!(box_rule.contains(want), "the box lacks `{want}`: {box_rule}");
+fn the_tiles_fit_a_phone_with_the_grid_of_the_apps_and_the_sheet_has_no_rule_for_a_table() {
+    let docs_css = include_str!("../../../templates/docs-product.css");
+    let flora = include_str!("../../../templates/flora.css");
+    // the style sheet of the docs pages has nothing left for the table, the box and the rows of the old list
+    for gone in ["sp-files", "table", "is-missing"] {
+        assert!(!docs_css.contains(gone), "`{gone}` is still in docs-product.css");
     }
-    // the table is not made a block: it would lose its table in the reading of a screen reader, the box does the scrolling
-    assert!(!css.contains(".pd-content table { display: block"), "no table that is a block");
-    // on a phone the names wrap and the cells are tight, and the column is one minmax(0, 1fr) the table cannot widen
-    let phone = &css[css.find("@media (max-width: 900px)").unwrap()..];
-    let phone = &phone[..phone.find("\n}\n").unwrap()];
-    assert!(phone.contains(".pd-content .sp-files td:first-child { white-space: normal; }"), "{phone}");
-    assert!(phone.contains("padding: 8px 10px"), "{phone}");
-    assert!(phone.contains("grid-template-columns: minmax(0, 1fr)"), "{phone}");
-    // where there is room the names of the files stay on one line
-    assert!(css.contains(".pd-content .sp-files td:first-child { white-space: nowrap; }"));
+    // the tiles are the grid of the apps: one tile is at least 260 px wide and the grid is as many as fit, so on a phone
+    // of 412 px (the page has 24 px at each side) it is one column of 364 px, and a tile cannot widen the page
+    let rule = |from: &str| -> String {
+        let at = flora.find(from).unwrap_or_else(|| panic!("no rule `{from}`"));
+        flora[at..at + flora[at..].find('}').unwrap()].to_string()
+    };
+    let grid = rule(".docs-card-grid {");
+    let min: u32 = grid
+        .split("minmax(")
+        .nth(1)
+        .and_then(|rest| rest.split("px").next())
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("{grid}"));
+    assert!(grid.contains("repeat(auto-fill, minmax("), "{grid}");
+    let padding: u32 = rule(".container {")
+        .split("padding: 0 ")
+        .nth(1)
+        .and_then(|rest| rest.split("px").next())
+        .and_then(|n| n.trim().parse().ok())
+        .expect("the padding of the page");
+    assert!(min + 2 * padding <= 412, "a tile of {min} px does not fit a column of {} px", 412 - 2 * padding);
+    // the file name breaks anywhere, so the longest name cannot push the tile wider than its column
+    assert!(rule(".docs-card .docs-card-file {").contains("overflow-wrap: anywhere"));
+    // the second line is the text of the page, as strong as the rules of the prose of a docs page, and left-aligned
+    let about = rule(".docs-card .docs-card-about {");
+    assert!(about.contains("text-align: left") && about.contains("margin: 6px 0 0"), "{about}");
+    // the column of a docs page is one minmax(0, 1fr) on a phone
+    let phone = &docs_css[docs_css.find("@media (max-width: 900px)").unwrap()..];
+    assert!(phone[..phone.find("\n}\n").unwrap()].contains("grid-template-columns: minmax(0, 1fr)"));
 }
 
 #[test]

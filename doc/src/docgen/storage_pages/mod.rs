@@ -334,7 +334,7 @@ pub fn extend(
         };
         mine.push((home.path().trim_matches('/').to_string(), html));
     }
-    // the storage releases page (carries the Documentation link and the full downloads table)
+    // the storage releases page (carries the Documentation link and the tiles of every download)
     if let Some(storage) = map.product(SERVER_PRODUCT) {
         let releases_href = docs::href_of(storage, docs::STORAGE_RELEASES_PAGE)?;
         let docs_href = docs::href_of(storage, docs::STORAGE_DOCS_PAGE)?;
