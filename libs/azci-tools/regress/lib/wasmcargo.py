@@ -62,8 +62,32 @@ def peak_rss_mb():
     return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024
 
 
+def failed_command(text):
+    """The command of the compiler call that failed (the line "process didn't exit successfully: `...`" of cargo), without the --extern and -L
+    pairs, in lines of at most 200 characters. Empty when there is no such line."""
+    for l in text.splitlines():
+        if "process didn't exit successfully: `" in l:
+            cmd, keep, skip = l.split("`", 1)[1].rsplit("`", 1)[0].split(" "), [], False
+            for part in cmd:
+                if skip:
+                    skip = False
+                elif part in ("--extern", "-L"):
+                    skip = True
+                else:
+                    keep.append(part)
+            lines, line = [], ""
+            for part in keep:
+                if line and len(line) + len(part) > 200:
+                    lines.append(line)
+                    line = ""
+                line = (line + " " + part).strip()
+            return "\n".join(lines + [line])
+    return ""
+
+
 def tail(text, n=25):
-    return "\n".join(l[:240] for l in text.splitlines()[-n:])
+    cmd = failed_command(text)
+    return "\n".join(l[:240] for l in text.splitlines()[-n:]) + ("\nthe failed command, without --extern and -L:\n" + cmd if cmd else "")
 
 
 def sha256(text):
