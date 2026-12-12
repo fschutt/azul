@@ -3,7 +3,7 @@
 //!
 //! Every test runs on the shipped registry in memory, through registered statements only.
 
-use azul_erp_core::{DbError, ErpDb, MemDb, Registry, Val};
+use azul_erp_core::{dump_tables, load_tables, DbError, ErpDb, MemDb, Registry, TableMap, Val};
 
 /// Runs `f` on a thread of `bytes` of stack. The engine parses a trigger and a long statement
 /// recursively: a debug build needs more than the 2 MiB of a test thread, a release build needs less
@@ -248,5 +248,64 @@ fn a_release_build_needs_less_than_a_mebibyte_of_stack() {
         books(&db);
         set_status(&db, "POSTED").expect("posts");
         refused(db.run("journal_lines__delete", &[("id", text("jl-1"))]), "line delete");
+    });
+}
+
+/// The tables of a company that has one posted entry, one reversed entry and one draft, each with
+/// its lines.
+fn posted_books() -> TableMap {
+    serde_json::from_value(serde_json::json!({
+        "roles": [{"id": "r-1", "name": "Accountant", "description": null, "is_system_role": 0, "ui_profile_id": null,
+                   "created_at": "2026-01-01 00:00:00", "updated_at": "2026-01-01 00:00:00"}],
+        "chart_of_accounts": [
+            {"id": "1000", "account_number": "1000", "name": "Cash", "type": "ASSET"},
+            {"id": "8400", "account_number": "8400", "name": "Revenue", "type": "REVENUE"}
+        ],
+        "fiscal_years": [{"id": "fy-2026", "year": 2026, "start_date": "2026-01-01", "end_date": "2026-12-31"}],
+        "journal_entries": [
+            {"id": "je-1", "entry_number": "JE-0001", "entry_date": "2026-03-01", "posting_date": "2026-03-01", "period": "2026-03",
+             "fiscal_year_id": "fy-2026", "description": "Sale", "status": "POSTED", "created_by_user_id": "u-1",
+             "posted_by_user_id": "u-1", "posted_at": "2026-03-01 10:00:00", "updated_at": "2026-03-01 10:00:00"},
+            {"id": "je-2", "entry_number": "JE-0002", "entry_date": "2026-03-02", "posting_date": "2026-03-02", "period": "2026-03",
+             "fiscal_year_id": "fy-2026", "description": "Sale, reversed", "status": "REVERSED", "created_by_user_id": "u-1",
+             "updated_at": "2026-03-03 10:00:00"},
+            {"id": "je-3", "entry_number": null, "entry_date": "2026-03-04", "posting_date": "2026-03-04", "period": "2026-03",
+             "fiscal_year_id": "fy-2026", "description": "Draft", "status": "DRAFT", "created_by_user_id": "u-1",
+             "updated_at": "2026-03-04 10:00:00"}
+        ],
+        "journal_lines": [
+            {"id": "jl-1", "journal_entry_id": "je-1", "line_number": 1, "account_id": "1000", "debit": 10000, "credit": 0, "amount_base_currency": 10000},
+            {"id": "jl-2", "journal_entry_id": "je-1", "line_number": 2, "account_id": "8400", "debit": 0, "credit": 10000, "amount_base_currency": -10000},
+            {"id": "jl-3", "journal_entry_id": "je-2", "line_number": 1, "account_id": "1000", "debit": 500, "credit": 0, "amount_base_currency": 500},
+            {"id": "jl-4", "journal_entry_id": "je-2", "line_number": 2, "account_id": "8400", "debit": 0, "credit": 500, "amount_base_currency": -500},
+            {"id": "jl-5", "journal_entry_id": "je-3", "line_number": 1, "account_id": "1000", "debit": 100, "credit": 0, "amount_base_currency": 100}
+        ],
+        "users": [{"id": "u-1", "email": "a@example.com", "full_name": "Ada", "password_hash": "x", "role_id": "r-1"}]
+    }))
+    .expect("a table map")
+}
+
+#[test]
+fn a_scene_with_posted_entries_and_their_lines_loads_and_dumps_the_same() {
+    big(|| {
+        let db = db();
+        let scene = posted_books();
+        load_tables(&db, &scene).expect("a posted entry is written as a draft, its lines go in, then it is posted");
+        let dump = dump_tables(&db).expect("dumps");
+        for (table, rows) in &scene {
+            assert_eq!(dump.get(table).map(Vec::len), Some(rows.len()), "{table}");
+        }
+        let entries = db.run("journal_entries__all", &[]).expect("reads");
+        let status = |row: usize| entries.get(row, "status").cloned();
+        assert_eq!(status(0), Some(text("POSTED")));
+        assert_eq!(status(1), Some(text("REVERSED")));
+        assert_eq!(status(2), Some(text("DRAFT")));
+        assert_eq!(entries.get(0, "updated_at"), Some(&text("2026-03-01 10:00:00")), "the patch keeps updated_at as it came");
+        assert_eq!(entries.get(0, "entry_number"), Some(&text("JE-0001")));
+        // The wall is up after the load.
+        refused(db.run("journal_lines__delete", &[("id", text("jl-1"))]), "a line of the posted entry");
+        refused(db.run("journal_lines__delete", &[("id", text("jl-3"))]), "a line of the reversed entry");
+        run(&db, "journal_lines__delete", &[("id", text("jl-5"))]);
+        db.integrity_check().expect("whole");
     });
 }

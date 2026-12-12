@@ -192,6 +192,10 @@ fn needs(row: &Row<'_>, in_scene: &BTreeSet<Key>, own: &[Key]) -> Vec<(String, K
 /// waiting columns may be empty: it is written with them left out and patched with `<table>__update`
 /// at the end. When there is no such row, the scene cannot be written in any order and the error says
 /// where.
+///
+/// A row that a locked column locks (a posted journal entry: `data/immutable.json`) is written with
+/// that column left out, so that it takes its open default, and the column is patched in the last
+/// step, after the rows that depend on it (its journal lines) are in.
 fn plan(registry: &Registry, mut rows: Vec<Row<'_>>) -> Result<Vec<Op>, SceneError> {
     let mut targets: BTreeSet<(String, String)> = BTreeSet::new();
     for (_, _, target, target_column) in registry.foreign_keys() {
@@ -215,6 +219,7 @@ fn plan(registry: &Registry, mut rows: Vec<Row<'_>>) -> Result<Vec<Op>, SceneErr
     let mut done: BTreeSet<Key> = BTreeSet::new();
     let mut written = vec![false; rows.len()];
     let mut queue: VecDeque<usize> = (0..rows.len()).filter(|i| open[*i] == 0).collect();
+    let held: Vec<Option<String>> = rows.iter().map(|row| held_column(registry, row)).collect();
     let mut inserts = Vec::new();
     let mut patches = Vec::new();
     let mut count = 0;
@@ -225,7 +230,7 @@ fn plan(registry: &Registry, mut rows: Vec<Row<'_>>) -> Result<Vec<Op>, SceneErr
             }
             written[i] = true;
             count += 1;
-            inserts.push(insert_op(&rows[i], &[]));
+            inserts.push(insert_op(&rows[i], held[i].as_ref().map_or(&[][..], std::slice::from_ref)));
             release(&provides[i], &mut done, &mut waiting, &mut open, &mut queue);
         }
         if count == rows.len() {
@@ -250,7 +255,9 @@ fn plan(registry: &Registry, mut rows: Vec<Row<'_>>) -> Result<Vec<Op>, SceneErr
             Some((i, blocked)) => {
                 written[i] = true;
                 count += 1;
-                inserts.push(insert_op(&rows[i], &blocked));
+                let mut left_out = blocked.clone();
+                left_out.extend(held[i].iter().cloned());
+                inserts.push(insert_op(&rows[i], &left_out));
                 patches.push(patch_op(&rows[i], &blocked));
                 release(&provides[i], &mut done, &mut waiting, &mut open, &mut queue);
             }
@@ -262,7 +269,21 @@ fn plan(registry: &Registry, mut rows: Vec<Row<'_>>) -> Result<Vec<Op>, SceneErr
         }
     }
     inserts.extend(patches);
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(column) = held[i].as_deref() {
+            inserts.push(patch_op(row, &[column.to_string()]));
+        }
+    }
     Ok(inserts)
+}
+
+/// The locking column of `row` when the row holds a locked value and the column has an open default
+/// to take in the meantime.
+fn held_column(registry: &Registry, row: &Row<'_>) -> Option<String> {
+    let lock = registry.locked_columns().iter().find(|l| l.table == row.table.name)?;
+    let Some(Val::Text(value)) = row.args.get(&lock.column) else { return None };
+    let has_default = row.table.columns.iter().any(|c| c.name == lock.column && c.default.is_some());
+    (has_default && lock.locked.contains(value)).then(|| lock.column.clone())
 }
 
 /// Records the keys a written row provides and frees the rows that waited for them.

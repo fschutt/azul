@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::{invalid, parse_file, DdlObject};
+use super::{invalid, parse_file, DdlObject, LockedColumn};
 use crate::registry::{ColType, ColumnDef, DataSet, RegistryError, SyncClass, TableDef};
 
 /// What the schema files give.
@@ -25,6 +25,8 @@ pub(super) struct Loaded {
     pub tenant_tables: Vec<String>,
     /// The triggers of `immutable.json`.
     pub triggers: Vec<DdlObject>,
+    /// The columns that lock a row.
+    pub locked: Vec<LockedColumn>,
 }
 
 fn string_list(file: &str, doc: &Value, key: &str) -> Result<Vec<String>, RegistryError> {
@@ -80,11 +82,14 @@ pub(super) fn load(data: &DataSet) -> Result<Loaded, RegistryError> {
         }
     }
     check_foreign_keys(&tables)?;
-    let triggers = match data.file("immutable.json") {
-        Some(_) => triggers_of(&parse_file(data, "immutable.json")?, &tables)?,
-        None => Vec::new(),
+    let (triggers, locked) = match data.file("immutable.json") {
+        Some(_) => {
+            let doc = parse_file(data, "immutable.json")?;
+            (triggers_of(&doc, &tables)?, locked_columns_of(&doc)?)
+        }
+        None => (Vec::new(), Vec::new()),
     };
-    Ok(Loaded { tables, tenant_tables, triggers })
+    Ok(Loaded { tables, tenant_tables, triggers, locked })
 }
 
 struct Ctx<'a> {
@@ -370,6 +375,20 @@ fn abort(message: &str) -> String {
 
 fn trigger(name: String, table: &str, sql: String) -> DdlObject {
     DdlObject { kind: "trigger", name, table: table.to_string(), sql }
+}
+
+/// The columns of `locked_rows` that lock a row.
+fn locked_columns_of(doc: &Value) -> Result<Vec<LockedColumn>, RegistryError> {
+    const FILE: &str = "immutable.json";
+    let mut out = Vec::new();
+    for spec in doc.get("locked_rows").and_then(Value::as_array).cloned().unwrap_or_default() {
+        out.push(LockedColumn {
+            table: text_of(FILE, &spec, "table")?,
+            column: text_of(FILE, &spec, "column")?,
+            locked: string_list(FILE, &spec, "locked")?,
+        });
+    }
+    Ok(out)
 }
 
 fn triggers_of(doc: &Value, tables: &BTreeMap<String, TableDef>) -> Result<Vec<DdlObject>, RegistryError> {
