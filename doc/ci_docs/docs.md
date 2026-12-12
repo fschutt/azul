@@ -1,0 +1,96 @@
+# WASM CI documentation
+
+## Run
+
+`azci help` prints the commands with their options. A job finds `CI`, `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_ENV` and `GITHUB_OUTPUT` as on GitHub, and has no network.
+
+- `azci`: Open the window.
+- `azci setup`: Get Wasmer from the tool store now. Any command that needs it does so by itself.
+- `azci run [--use PKG] [--tool NAME] [--engine E] [--node N] [--secret NAME] -- '<cmd>'`: Copy the git checkout, start a job, print its number.
+- `azci status [job]`: List the jobs, or show one.
+- `azci wait <job>`: Wait for a job, and end with its exit code.
+- `azci log <job> [-n N]`: Print the output of a job, or its last N lines.
+- `azci cancel <job>`: Stop a job.
+- `azci files <job>`: List the files in the work folder of a job, also while it runs.
+- `azci get <job> <path> [dest]`: Copy one file out of the work folder.
+- `azci split <steps.txt> [-j N] [--node A --node B]`: Run one command per line as parallel jobs, over several nodes if given. What they write comes back into one local job.
+- `azci artifacts <run> [--to <place>]`: Fetch the outputs of a run.
+
+Logs stream to this machine by default. `--logs-to` and `--artifacts-to` send the logs and the files of a run to a folder or a drive. A failed run keeps its logs, up to 1 GB for each place. Files over 100 MB in all stay on their node until they are asked for.
+
+## Watch
+
+- `azci install git-hook`: Notify after every push, and never block it. `uninstall` removes the hook.
+- `azci repos`: List the repositories on this machine that use azci.
+
+The hook keeps an earlier pre-push hook and runs it first. It starts the watching in the background, so a push is never delayed. The settings of the repository are in `.azlin/ci.toml`, and the settings of the user are in `~/.azlin/ci/config.toml`.
+
+## Plan
+
+`check` sorts every program and action of a workflow into ok, patched, native, missing or unsure. `--wanted` lists the missing tools by the jobs they block, and `--ready` says which jobs can start alone. Without a node, `plan` shows what this machine alone can do. `--network fake:<file>` reads a small file of made-up nodes, so a plan can be tried before a machine is added.
+
+- `azci check [file.yml] [--manifest FILE] [--wanted] [--ready] [--classes] [--apt] [--deep] [--plan] [--json]`: Say whether the workflow can run here at all. Exit 0, or 3 when a job cannot run.
+- `azci plan [file.yml] [--manifest FILE] [--costs FILE] [--network none|fake:<file.toml>] [--explain] [--json]`: Show where each job would go if it were submitted now, and why.
+- `azci plan -- '<command>'`: Show where this command would go right now, node by node.
+
+## Workflows
+
+`job` runs the steps of one job of a workflow file. The jobs it waits for are assumed, not run, and a step that publishes is never run. `--keep-going` goes on after a failure. The workflow file is read as it is, and never changed.
+
+- `azci job <file.yml> <job> [--assume JOB=DIR] [--native] [--keep-going] [--json]`: Run the steps of one job of a GitHub workflow file. The jobs it waits for are assumed.
+- `azci inventory <file.yml>`: Show what a workflow uses: jobs, longest chain, programs, actions. Nothing is run.
+- `azci export <file.yml> --dir D --job ID...`: Write the steps of jobs as scripts. Nothing is run.
+
+## Machines
+
+A node gets the files git tracks. Build caches stay on the node. A step that must run natively goes to a machine that allows it. In a steps file, `@macos` in front of a program marks such a step. A step needs a native machine for one of five reasons:
+
+- `wasm-lib-fails`: a library or tool that does not run in WASM today.
+- `graphics`: a test that needs a real window, a GPU or a graphics library.
+- `os-sdk`: the Apple SDK, codesign, xcrun and the like.
+- `memory`: a crate over the 4 GiB limit of a wasm32 guest.
+- `kernel`: a step that needs a kernel feature, such as a mount.
+
+The commands:
+
+- `azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh.
+- `azci node ls`: List the nodes and their addresses.
+- `azci native allow macos`: Let this Mac run native steps. They are off until allowed; `forbid` turns them off.
+
+## Cache and tools
+
+The compile cache answers a step that ran before with the same inputs. `suggest` finds the folders worth a cache, such as `node_modules`. `gc` and `purge` delete the oldest entries, or all of them. `sync` copies the entries one machine has and another lacks.
+
+A tool is a program of the tool store, built to run in WASM. A patched tool is marked in the list, with the reason. `fetch` puts tools in the local cache. `replicate` copies a store into another one. `AZCI_TOOLS` names a store, and azci then uses that one only.
+
+- `azci cache stats|gc|purge|env|sync|suggest`: Show the compile cache, clean it, and find the folders worth caching.
+- `azci tool ls|fetch|replicate`: List the tools of this machine, get tools, copy a store into another.
+
+## Secrets
+
+A job gets only the secrets it names. The narrowest scope wins: runner, environment, repository, organization.
+
+- `--secret NAME`: Name a secret, once for each one the job needs.
+- `--repo R` and `--env E`: Add the secrets of that repository or environment.
+- `--store NAME`: Take the secrets from that store, for this run only.
+- `azci secret ...`: Keep secrets in stores, with scopes.
+
+## Agents
+
+A coding agent starts jobs with the same commands. It gets a job number at once, and waits in the background.
+
+- `azci enable --agents`: Write the options of the repository and the skill file for coding agents.
+- `azci install mcp --client <name>`: Tell one agent tool about azci. `uninstall` removes it again.
+
+## Analysis
+
+Every step is measured: wall time, CPU, memory and the longest waits. One HTML file shows a timeline, with a lane for each node and job. The numbers are numbers and ids only, never a command line, a variable or a path. What looks like a secret is dropped. At most 2 KB a second leave a node. Measuring is off with `[metrics] off = true`, or with `AZCI_METRICS=off`.
+
+A workaround is a documented change that lets an unmodified workflow run in WASM. A run says which ones a step used, and whether the result is the same or approximated. `workaround ls` lists them with what each looks for, and `workaround prove` runs a fixture for each one.
+
+- `azci report [run] [--html]`: Show what the numbers of a run say, or write one HTML file with a timeline.
+- `azci metrics <job>`: Show the numbered records of a job on this machine.
+- `azci workaround ls|prove`: List the workarounds and what each looks for, or run the proof of each.
+- `azci explain <run>`: Show the workarounds a run used, and what each looks for.
+- `azci bench machine|time|cost`: Measure a machine, time a command, or work out a cost from list prices.
+- `azci trace record|replay|static`: Show which files each step reads and writes, and the schedule if steps started early.

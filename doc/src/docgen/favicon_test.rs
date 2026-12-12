@@ -864,6 +864,8 @@ fn the_pages_of_the_ui_the_apps_and_the_tools_have_their_products() {
         ("app-drive", "workspace"),
         ("storage-docs", "storage"),
         ("sdk-docs", "sdk"),
+        ("ci-docs", "ci"),
+        ("pages-proxy-docs", "pages"),
         ("ci", "ci"),
         ("pages", "pages"),
     ] {
