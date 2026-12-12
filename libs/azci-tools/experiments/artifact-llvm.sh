@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# artifact-llvm.sh: precompiled artifacts of the store modules with the LLVM backend, and what a node does with them.
+#   scripts/remote.sh run <branch> ubuntu-24.04 'WASMER_RUN=48986187200 bash libs/azci-tools/experiments/artifact-llvm.sh' --lineage azci-exp \
+#     --artifacts 'azci-out/artifacts/*'
+#   (ubuntu-22.04-arm for the aarch64 baseline; the script reads the machine type)
+# Steps, each with RESULT lines:
+#   1. Wasmer 7.6.0 with the patches of tools.json (the ones whose file exists) and the LLVM backend (LLVM 23 from apt.llvm.org). This binary only compiles.
+#   2. The modules: the store rustc.wasm and cargo.wasm, and the atoms of the webc packages of tools.json.
+#   3. Each module compiled on Cranelift and on LLVM with the same target and the same named CPU baseline (never the CPU of this machine):
+#      compile time, peak memory, artifact size, the compiler id that Wasmer prints. Two LLVM compiles of one small module: are they the same bytes?
+#   4. A node (the Wasmer of the run WASMER_RUN: Cranelift and Singlepass, no LLVM) with the LLVM artifact of rustc.wasm:
+#      a. `wasmer run <artifact>`, b. the artifact in the cache folder under the name of the Cranelift one, c. an artifact for another target,
+#      d. start time and peak memory of `rustc --version` on the Cranelift artifact and on the LLVM artifact, e. the speed of the code: regex-automata
+#      (codegen-units 1) with the one and the other.
+#   5. azci-out/artifacts/: the LLVM artifacts and artifacts.json (what upload.py --dry-run reads; the key columns of the store).
+# Nothing is uploaded to the tool store. The baselines: x86_64 "x86-64-v3" = sse2 sse3 ssse3 sse4.1 sse4.2 popcnt avx avx2 bmi bmi2 fma lzcnt;
+# aarch64 "armv8-neon" = neon (Wasmer's CpuFeature knows no more).
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+. "$HERE/store-common.sh"
+store_setup artifactllvm
+LIM="${LLVM_LIMIT:-1700}"        # seconds for one LLVM compile
+BUDGET="${LLVM_BUDGET:-9000}"    # seconds for all LLVM compiles together; after that: not measured
+echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}') | $(df -h / | awk 'NR==2{print $4 " disk free"}')"
+case "$(uname -m)" in
+  aarch64) TRIPLE=aarch64-unknown-linux-gnu; OTHER=x86_64-unknown-linux-gnu; CPU=armv8-neon; FEATS=(-m neon); OFEATS=(-m sse2 -m sse3 -m ssse3 -m sse4.1 -m sse4.2 -m popcnt -m avx -m avx2 -m bmi -m bmi2 -m fma -m lzcnt) ;;
+  *) TRIPLE=x86_64-unknown-linux-gnu; OTHER=aarch64-unknown-linux-gnu; CPU=x86-64-v3; FEATS=(-m sse2 -m sse3 -m ssse3 -m sse4.1 -m sse4.2 -m popcnt -m avx -m avx2 -m bmi -m bmi2 -m fma -m lzcnt); OFEATS=(-m neon) ;;
+esac
+echo "baseline: $CPU = ${FEATS[*]}, target $TRIPLE"
+mkdir -p "$T"/{atoms,art,h-llvm} "$PWD/azci-out/artifacts"
+ART="$PWD/azci-out/artifacts"
+
+echo "=================== 1. Wasmer 7.6.0 with the patches and the LLVM backend (LLVM 23 from apt.llvm.org)"
+get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
+sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
+sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev > "$T/log/apt-dev.log" 2>&1; echo "apt dev exit $?"
+LC="$(ls /usr/lib/llvm-23/bin/llvm-config 2>/dev/null || command -v llvm-config-23)"
+echo "llvm-config: $LC $("$LC" --version 2>&1 | head -n 1)"
+[ -x "$LC" ] || { echo "RESULT | artifact-llvm | blocked | no llvm-config for 23"; exit 0; }
+WS="$T/wasmer-src"
+git clone -q --depth 1 --branch v7.6.0 https://github.com/wasmerio/wasmer.git "$WS" 2>&1 | tail -n 2
+(cd "$WS" && git submodule update --init --depth 1 lib/napi 2>&1 | tail -n 1)
+python3 -I - "$REPO" "$HERE/../tools.json" "$WS" "$T/patch-set.txt" <<'PYX'
+import hashlib, json, os, subprocess, sys
+repo, spec, ws, out = sys.argv[1:5]
+shas = []
+for t in json.load(open(spec))["tools"]:
+    if t["name"] != "wasmer":
+        continue
+    for p in t["patches"]:
+        shas.append(p["sha384"])
+        path = os.path.join(repo, p["file"])
+        if not os.path.isfile(path):
+            print("patch %s: file is not in this checkout, not applied" % p["file"].split("/")[-1])
+            continue
+        r = subprocess.run(["git", "apply", path], cwd=ws, capture_output=True, text=True)
+        touched = sorted({"/".join(l.split()[1][2:].split("/")[:2]) for l in open(path, errors="replace") if l.startswith("+++ b/")})
+        print("%s %s; touches %s" % ("applied" if r.returncode == 0 else "FAILED", p["file"].split("/")[-1], " ".join(touched)))
+text = "".join(s + "\n" for s in shas)
+open(out, "w").write("sha384:" + hashlib.sha384(text.encode()).hexdigest())
+print("patch_set of tools.json (%d patches): sha384:%s" % (len(shas), hashlib.sha384(text.encode()).hexdigest()))
+PYX
+PATCH_SET="$(cat "$T/patch-set.txt")"
+t0=$SECONDS
+(cd "$WS" && LLVM_SYS_231_PREFIX=/usr/lib/llvm-23 timeout 4200 cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,llvm --bin wasmer --locked > "$T/log/wasmer-build.log" 2>&1; echo "cargo exit $?")
+echo "RESULT | llvm wasmer build | $((SECONDS - t0)) s | $(grep -a -m2 -E '^error' "$T/log/wasmer-build.log" | cut -c1-200)"
+WL="$(find "$WS" -maxdepth 4 -path '*release/wasmer' -type f -perm -u+x | head -n 1)"
+[ -n "$WL" ] || { tail -n 20 "$T/log/wasmer-build.log" | cut -c1-200; echo "RESULT | artifact-llvm | blocked | no wasmer with llvm"; exit 0; }
+"$WL" --version
+echo "--- wasmer compile --help (the knobs):"
+"$WL" compile --help 2>&1 | grep -i -E 'llvm|opt|nan|thread|target|-m,|cpu|enable|disable|debug' | cut -c1-200
+
+echo "=================== 2. the modules"
+python3 -I - "$HERE/../tools.json" "$T/dl" <<'PYX' > "$T/webc.list"
+import json, sys
+for t in json.load(open(sys.argv[1]))["tools"]:
+    if t.get("url") and t.get("sha256") and t["name"] in ("python", "node", "node-quickjs", "clang", "coreutils", "bash", "curl", "tar", "grep", "sed", "find", "gzip", "diff"):
+        print(t["name"], t["url"], t["sha256"])
+PYX
+MODS="$T/modules.txt"; : > "$MODS"
+echo "rustc $R/bin/rustc.wasm" >> "$MODS"
+echo "cargo $C/bin/cargo.wasm" >> "$MODS"
+while read -r n u s; do
+  get "$T/dl/$n.webc" "$u" && [ "$(sha256sum "$T/dl/$n.webc" | cut -d' ' -f1)" = "$s" ] || { echo "no $n"; continue; }
+  "$WL" package unpack "$T/dl/$n.webc" -o "$T/atoms/$n" --format webc --overwrite > "$T/log/unpack-$n.log" 2>&1 \
+    || "$W" package unpack "$T/dl/$n.webc" -o "$T/atoms/$n" --format webc --overwrite >> "$T/log/unpack-$n.log" 2>&1 \
+    || { echo "unpack $n failed: $(tail -n 2 "$T/log/unpack-$n.log" | cut -c1-160)"; continue; }
+  for f in $(find "$T/atoms/$n" -type f -size +10k); do
+    [ "$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')" = "0061736d" ] && echo "$n:$(basename "$f") $f" >> "$MODS"
+  done
+done < "$T/webc.list"
+python3 -I - "$MODS" <<'PYX'
+import os, sys
+rows = [l.split(" ", 1) for l in open(sys.argv[1]).read().splitlines()]
+rows = sorted(((os.path.getsize(p.strip()), n, p.strip()) for n, p in rows))
+open(sys.argv[1], "w").write("".join("%s %s\n" % (n, p) for _, n, p in rows))
+for size, n, p in rows:
+    print("module %-28s %12d bytes" % (n, size))
+PYX
+
+echo "=================== 3. compile time: Cranelift and LLVM, target $TRIPLE, baseline $CPU"
+compile_one() { # <backend flag> <wasm> <out> <name of the logs> <limit s>; sets CT (s), CM (MB), CX (exit)
+  local t="$T/log/$4.time"
+  /usr/bin/time -f "%e %M %x" -o "$t" timeout "$5" "$WL" compile "$2" -o "$3" "$1" --target "$TRIPLE" "${FEATS[@]}" > "$T/log/$4.log" 2>&1
+  read -r CT CM CX < <(tail -n 1 "$t"); CM=$((CM / 1024))
+}
+declare -A DIG
+llvm_total=0
+: > "$T/compile.tsv"
+while read -r name wasm; do
+  safe="${name//:/_}"; size="$(stat -c %s "$wasm")"
+  DIG[$name]="sha384:$(sha384sum "$wasm" | cut -d' ' -f1)"
+  compile_one --cranelift "$wasm" "$T/art/$safe.cl.wasmu" "cl-$safe" "$LIM"
+  cl_t="$CT"; cl_m="$CM"; cl_x="$CX"; cl_s="$(stat -c %s "$T/art/$safe.cl.wasmu" 2>/dev/null || echo 0)"; cl_id="$(grep -a -m1 'Compiler:' "$T/log/cl-$safe.log" | sed 's/.*Compiler: *//')"
+  if [ "$llvm_total" -lt "$BUDGET" ]; then
+    compile_one --llvm "$wasm" "$T/art/$safe.llvm.wasmu" "llvm-$safe" "$LIM"
+    ll_t="$CT"; ll_m="$CM"; ll_x="$CX"; ll_s="$(stat -c %s "$T/art/$safe.llvm.wasmu" 2>/dev/null || echo 0)"; ll_id="$(grep -a -m1 'Compiler:' "$T/log/llvm-$safe.log" | sed 's/.*Compiler: *//')"
+    llvm_total=$(python3 -I -c "print(int($llvm_total + float($ll_t)))")
+  else
+    ll_t=-; ll_m=-; ll_x="not measured (budget)"; ll_s=0; ll_id=-
+  fi
+  echo "RESULT | compile | $name | $size bytes | cranelift $cl_t s, $cl_m MB peak, exit $cl_x, artifact $cl_s | llvm $ll_t s, $ll_m MB peak, exit $ll_x, artifact $ll_s | ids: ${cl_id:-?} / ${ll_id:-?}"
+  [ "$cl_x" != 0 ] && tail -n 2 "$T/log/cl-$safe.log" | cut -c1-200
+  [ "$ll_x" != 0 ] && [ "$ll_t" != - ] && tail -n 2 "$T/log/llvm-$safe.log" | cut -c1-200
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$safe" "$size" "${DIG[$name]}" "$ll_x" "$ll_s" "$cl_s" >> "$T/compile.tsv"
+done < "$MODS"
+echo "LLVM compile time of all modules: $llvm_total s"
+echo "--- two LLVM compiles of the smallest module: the same bytes?"
+small="$(head -n 1 "$MODS" | cut -d' ' -f2)"
+for i in 1 2; do "$WL" compile "$small" -o "$T/art/det$i.wasmu" --llvm --target "$TRIPLE" "${FEATS[@]}" > /dev/null 2>&1; done
+echo "RESULT | determinism | llvm, $(basename "$small") | $(sha384sum "$T/art/det1.wasmu" | cut -c1-24) / $(sha384sum "$T/art/det2.wasmu" | cut -c1-24) | $(cmp -s "$T/art/det1.wasmu" "$T/art/det2.wasmu" && echo identical || echo DIFFERENT)"
+for i in 1 2; do "$WL" compile "$small" -o "$T/art/detc$i.wasmu" --cranelift --target "$TRIPLE" "${FEATS[@]}" > /dev/null 2>&1; done
+echo "RESULT | determinism | cranelift, $(basename "$small") | $(cmp -s "$T/art/detc1.wasmu" "$T/art/detc2.wasmu" && echo identical || echo DIFFERENT)"
+
+echo "=================== 4. a node ($("$W" --version)) with the LLVM artifact of rustc.wasm"
+store_commands
+RW="$R/bin/rustc.wasm"
+CMD=("$W" run --cranelift --stack-size 33554432 --volume "$R:/rust" --env RUSTC_SYSROOT=/rust)
+CLBIN="$(find "$T/home/cache" -type f -name '*.bin' -printf '%s %p\n' | sort -rn | head -n 1 | cut -d' ' -f2-)"
+echo "the Cranelift artifact the node wrote: ${CLBIN#$T/home/} ($(stat -c %s "$CLBIN" 2>/dev/null) bytes)"
+echo "first bytes: cache file $(head -c 24 "$CLBIN" | od -An -c | tr -s ' ' | head -n 1) | compile output $(head -c 24 "$T/art/rustc.cl.wasmu" | od -An -c | tr -s ' ' | head -n 1)"
+LLART="$T/art/rustc.llvm.wasmu"
+if [ -s "$LLART" ]; then
+  echo "--- a. wasmer run <artifact>"
+  /usr/bin/time -f "RESULT | node | run of the artifact file | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$LLART" -- --version 2>&1 | tail -n 3 | cut -c1-240
+  echo "--- b. the artifact in the cache folder, under the name of the Cranelift one (fresh WASMER_DIR)"
+  rel="${CLBIN#$T/home/}"; mkdir -p "$T/h-llvm/$(dirname "$rel")"; cp "$LLART" "$T/h-llvm/$rel"
+  before="$(sha256sum "$T/h-llvm/$rel" | cut -c1-16)"
+  for i in 1 2 3; do
+    WASMER_DIR="$T/h-llvm" /usr/bin/time -f "RESULT | node | cache folder, LLVM artifact, run $i | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$RW" -- --version 2>&1 | tail -n 2 | cut -c1-240
+  done
+  echo "the file in the cache folder after the runs: $([ "$before" = "$(sha256sum "$T/h-llvm/$rel" | cut -c1-16)" ] && echo unchanged || echo REWRITTEN); other .bin files: $(find "$T/h-llvm" -name '*.bin' | wc -l)"
+  echo "--- the same start on the Cranelift artifact"
+  for i in 1 2 3; do
+    /usr/bin/time -f "RESULT | node | cache folder, Cranelift artifact, run $i | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$RW" -- --version 2>&1 | tail -n 2 | cut -c1-240
+  done
+  echo "--- c. an artifact for another target ($OTHER) of a small module, run on this node"
+  osmall="$(head -n 1 "$MODS" | cut -d' ' -f2)"
+  "$WL" compile "$osmall" -o "$T/art/other.wasmu" --llvm --target "$OTHER" "${OFEATS[@]}" > "$T/log/other.log" 2>&1; echo "compile for $OTHER exit $?"; tail -n 1 "$T/log/other.log" | cut -c1-200
+  "$W" run --cranelift "$T/art/other.wasmu" > "$T/log/other-run.log" 2>&1; echo "RESULT | node | artifact of another target | exit $? | $(head -n 3 "$T/log/other-run.log" | tr '\n' ' ' | cut -c1-240)"
+  echo "--- e. the code: regex-automata, codegen-units 1, on the Cranelift artifact and on the LLVM artifact"
+  KV=(wasmer="$W" rust="$R" work="$S" tmp="$T/tmp" here="$HERE")
+  EXTRA_CU="-C codegen-units=1"
+  WASMER_DIR="$T/home" python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "node, Cranelift artifact, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA_CU"
+  WASMER_DIR="$T/h-llvm" python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "node, LLVM artifact, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA_CU"
+  echo "other .bin files in the LLVM cache folder after the build (modules the node had to compile itself): $(find "$T/h-llvm" -name '*.bin' | wc -l)"
+else
+  echo "RESULT | node | no LLVM artifact of rustc.wasm"
+fi
+
+echo "=================== 5. azci-out/artifacts"
+python3 -I - "$T/compile.tsv" "$ART" "$T/art" "$PATCH_SET" "$TRIPLE" "$CPU" <<'PYX'
+import json, os, shutil, sys
+tsv, art, src, patch_set, triple, cpu = sys.argv[1:7]
+out, total = [], 0
+for line in open(tsv).read().splitlines():
+    name, safe, size, digest, ll_x, ll_s, cl_s = line.split("\t")
+    f = os.path.join(src, safe + ".llvm.wasmu")
+    if ll_x != "0" or not os.path.isfile(f):
+        continue
+    if total + int(ll_s) > 1_500_000_000:
+        print("not kept (over 1.5 GB of artifacts):", name)
+        continue
+    total += int(ll_s)
+    dst = "%s.%s.llvm.wasmu" % (safe, cpu)
+    shutil.copy(f, os.path.join(art, dst))
+    out.append({"module": digest, "engine": "7.6.0", "patch_set": patch_set, "compiler": "llvm-23.1",
+                "settings": "opt=aggressive", "target": triple, "cpu": cpu, "file": "artifacts/" + dst, "name": name})
+json.dump({"artifacts": out}, open(os.path.join(os.path.dirname(art), "artifacts.json"), "w"), indent=1)
+print("kept %d LLVM artifacts, %d bytes; artifacts.json lists them (the settings string is a placeholder until the knobs above are read)" % (len(out), total))
+PYX
+ls -l "$ART" | awk 'NR>1{print "  " $5 " " $NF}' | head -n 40
+echo "=================== done"
