@@ -108,15 +108,19 @@ pub fn sdk_use_cases_html(snippets: &Snippets, examples: &[Example], tabs: &str)
     }
     let mut cells = String::new();
     for block in blocks {
+        // the sentence under the title, for a use case that has one
+        let text = if block.text.is_empty() {
+            String::new()
+        } else {
+            format!("<div class=\"description\">\n<p>{}</p>\n</div>\n", esc(&block.text))
+        };
         cells.push_str(&format!(
             "<article class=\"sdk-use-case\" aria-label=\"{label}\">\n\
              <div class=\"feature-intro\">\n\
              <h2 class=\"feature-title\">{name}</h2>\n\
-             <div class=\"description\">\n<p>{text}</p>\n</div>\n\
-             </div>\n",
+             {text}</div>\n",
             label = esc(&block.name),
             name = esc(&block.name),
-            text = esc(&block.text),
         ));
         if let Some(code) = block.code {
             cells.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));

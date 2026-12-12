@@ -240,6 +240,7 @@ enum Node {
 struct RawCase {
     id: String,
     title: String,
+    /// Empty for none: the title says it.
     text: String,
     body: Vec<Node>,
 }
@@ -307,7 +308,7 @@ fn raw_cases(text: &str) -> Result<(Vec<RawCase>, Consts), String> {
         cases.push(RawCase {
             id: id.trim().to_string(),
             title: title.ok_or_else(|| format!("use case `{id}` has no title"))?,
-            text: text.ok_or_else(|| format!("use case `{id}` has no text"))?,
+            text: text.unwrap_or_default(),
             body,
         });
     }

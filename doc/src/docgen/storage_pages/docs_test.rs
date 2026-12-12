@@ -233,8 +233,10 @@ fn the_sdk_docs_list_every_use_case_and_the_whole_api() {
     let html = sdk_page();
     let snippets = sync_sdk::embedded().unwrap();
     for case in &snippets.cases {
-        assert!(html.contains(&esc(&case.title)), "{}", case.title);
-        assert!(html.contains(&esc(&case.text)), "{}", case.id);
+        // the title in bold, and the sentence after it for the use case that has one
+        let text = if case.text.is_empty() { String::new() } else { format!(" {}", esc(&case.text)) };
+        let item = format!("<li><strong>{}.</strong>{text}</li>\n", esc(&case.title));
+        assert!(html.contains(&item), "{}: {item}", case.id);
     }
     let api = parse::parse_api(sync_sdk::API_TEXT).unwrap();
     for class in &api.classes {

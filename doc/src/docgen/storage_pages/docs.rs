@@ -162,11 +162,9 @@ fn sdk_insert(name: &str) -> Result<String, String> {
             let snippets = sync_sdk::embedded()?;
             let mut out = String::from("<ul>\n");
             for case in &snippets.cases {
-                out.push_str(&format!(
-                    "<li><strong>{}.</strong> {}</li>\n",
-                    esc(&case.title),
-                    esc(&case.text)
-                ));
+                // the title, and the sentence after it for a use case that has one
+                let text = if case.text.is_empty() { String::new() } else { format!(" {}", esc(&case.text)) };
+                out.push_str(&format!("<li><strong>{}.</strong>{text}</li>\n", esc(&case.title)));
             }
             out.push_str("</ul>\n");
             Ok(out)

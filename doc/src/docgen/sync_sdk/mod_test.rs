@@ -26,8 +26,9 @@ fn the_files_of_the_repository_print_every_example() {
 }
 
 #[test]
-fn every_use_case_has_a_title_and_one_short_sentence() {
-    for case in embedded().unwrap().cases {
+fn every_use_case_has_a_title_and_a_short_sentence_only_where_the_title_is_not_enough() {
+    let cases = embedded().unwrap().cases;
+    for case in &cases {
         assert!(!case.title.trim().is_empty(), "{}", case.id);
         let words = case.title.split_whitespace().count();
         assert!(words <= 7, "{}: the title has {words} words", case.id);
@@ -36,7 +37,29 @@ fn every_use_case_has_a_title_and_one_short_sentence() {
         assert!(n <= 20, "{}: a sentence of {n} words", case.id);
         assert!(case.text.is_ascii(), "{}: not ASCII", case.id);
         assert!(case.title.is_ascii(), "{}: not ASCII", case.id);
+        // the sentence never says the title again
+        let plain = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().to_lowercase() };
+        assert_ne!(plain(&case.text), plain(&case.title), "{}: the sentence is the title", case.id);
     }
+    // most titles say it all: a sentence is the exception, one use case in four at most
+    let with_text = cases.iter().filter(|c| !c.text.is_empty()).count();
+    assert!(with_text * 4 <= cases.len(), "{with_text} of {} use cases have a sentence under the title", cases.len());
+    // the one that needs it: the title names the goal, the sentence the way (a space of its own for each customer)
+    let customer = cases.iter().find(|c| c.id == "customer-space").unwrap();
+    assert_eq!(customer.title, "Isolate customer storage");
+    assert!(customer.text.contains("one space for each customer"), "{}", customer.text);
+}
+
+#[test]
+fn a_use_case_may_have_no_text_and_still_needs_a_title() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    let steps = "let client = SyncClient.connect(\"a\", \"b\")\nend\n";
+    let bare = parse::parse_cases(&format!("usecase x\ntitle T\n{steps}"), &api).unwrap();
+    assert_eq!((bare[0].title.as_str(), bare[0].text.as_str()), ("T", ""));
+    let said = parse::parse_cases(&format!("usecase x\ntitle T\ntext S\n{steps}"), &api).unwrap();
+    assert_eq!((said[0].title.as_str(), said[0].text.as_str()), ("T", "S"));
+    let err = parse::parse_cases(&format!("usecase x\ntext S\n{steps}"), &api).unwrap_err();
+    assert!(err.contains("has no title"), "{err}");
 }
 
 #[test]
