@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# store-proof.sh: the proof of the store commits, on a runner, on the exact commit that is checked out.
+#   scripts/remote.sh run <commit> ubuntu-24.04 'WORKER_SHA=<commit of ci-wip/tools-worker> bash libs/azci-tools/experiments/store-proof.sh'
+# It prints the sha it checked out, runs check.py, `bash -n` of every shell script of libs/azci-tools, upload-test.py (upload.py against a local SQLite
+# store: migrate of a store from before, upload, recompress, dry run), and then the Node test of the Worker of WORKER_SHA (fetched into a second
+# worktree) against a fake Turso over the store that upload-test.py made. Nothing is uploaded; no Turso, no Cloudflare.
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
+fail=0
+echo "checked out: $(git rev-parse HEAD)"
+python3 --version; node --version; zstd --version | head -n 1
+echo "=================== check.py"
+python3 libs/azci-tools/check.py || fail=1
+echo "=================== bash -n"
+for f in $(git ls-files 'libs/azci-tools/*.sh'); do bash -n "$f" || { echo "bash -n FAILED: $f"; fail=1; }; done
+echo "bash -n: $(git ls-files 'libs/azci-tools/*.sh' | wc -l) scripts"
+D="${RUNNER_TEMP:-$PWD/.store-proof}/store-proof"
+mkdir -p "$D"
+echo "=================== upload-test.py"
+python3 libs/azci-tools/upload-test.py "$D" || fail=1
+if [ -n "${WORKER_SHA:-}" ]; then
+  echo "=================== the Worker"
+  git fetch -q --depth 1 origin "$WORKER_SHA" && git worktree add -q --detach "$D/worker-tree" FETCH_HEAD || fail=1
+  echo "worker checked out: $(git -C "$D/worker-tree" rev-parse HEAD)"
+  W="$D/worker-tree/libs/azci-tools/worker"
+  python3 "$W/fake-turso.py" "$D/store.sqlite" > "$D/url.txt" 2> "$D/fake.err" &
+  pid=$!
+  for _ in $(seq 1 40); do [ -s "$D/url.txt" ] && break; sleep 0.5; done
+  (cd "$W" && TOOL_STORE_URL="$(head -n 1 "$D/url.txt")" TOOL_STORE_TOKEN=x node test.mjs) || fail=1
+  kill "$pid" 2>/dev/null
+  git -C "$D/worker-tree" ls-files libs/azci-tools/worker .github/workflows/tools-worker.yml
+fi
+echo "RESULT | store proof | $([ $fail -eq 0 ] && echo pass || echo FAIL) | commit $(git rev-parse --short=10 HEAD)${WORKER_SHA:+ | worker $WORKER_SHA}"
