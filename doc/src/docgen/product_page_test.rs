@@ -911,7 +911,7 @@ fn a_session_must_start_with_a_command_and_stay_short_and_a_block_has_one_right_
     f.terminal = vec!["$ azci ls".to_string()];
     f.code = Some("<pre>x</pre>".to_string());
     page.features = vec![f];
-    assert!(validate(&[page], &map).iter().any(|p| p.contains("one of code and terminal")));
+    assert!(validate(&[page], &map).iter().any(|p| p.contains("one of code, terminal and screen")));
 }
 
 // ---- the picture on the page of ShareDot Pages ------------------------------------------------
@@ -1259,4 +1259,70 @@ fn every_tile_has_its_file_and_its_rule_in_the_stylesheet() {
     }
     assert!(dir.join("patterns/grain.svg").exists());
     assert!(dir.join("patterns/fleur.svg").exists());
+}
+
+// ---- a printed screen, a caption and a list of definitions ---------------------------------------------------
+
+#[test]
+fn a_screen_a_caption_and_a_list_of_definitions_are_checked_like_the_other_parts_of_a_block() {
+    let mut f = feature("A", "One sentence.");
+    f.screen = vec!["Screen".to_string(), "  row".to_string()];
+    f.caption = Some("example screen".to_string());
+    assert_eq!(feature_problems("p", &f), Vec::<String>::new());
+    let has = |f: &Feature, what: &str| feature_problems("p", f).iter().any(|p| p.contains(what));
+    let mut long = f.clone();
+    long.screen = (0..=TERMINAL_LINES_MAX).map(|i| format!("row {i}")).collect();
+    assert!(has(&long, "the screen of `A`"), "too many lines");
+    let mut wide = f.clone();
+    wide.screen = vec!["x".repeat(TERMINAL_CHARS_MAX + 1)];
+    assert!(has(&wide, "the screen of `A`"), "a line that is too long");
+    let mut command = f.clone();
+    command.screen = vec!["$ azci ls".to_string()];
+    assert!(has(&command, "shows no command"), "a command is a terminal");
+    let mut two = f.clone();
+    two.terminal = vec!["$ azci ls".to_string()];
+    assert!(has(&two, "one of code, terminal and screen"));
+    let mut alone = feature("A", "One sentence.");
+    alone.caption = Some("example screen".to_string());
+    assert!(has(&alone, "nothing to put it under"));
+    let mut wordy = f.clone();
+    wordy.caption = Some("word ".repeat(CAPTION_WORDS_MAX + 1));
+    assert!(has(&wordy, "caption"));
+    let mut defs = feature("A", "One sentence.");
+    defs.definitions = vec![Definition { term: "azci run".to_string(), text: "Start a job.".to_string() }];
+    assert_eq!(feature_problems("p", &defs), Vec::<String>::new());
+    defs.definitions[0].text = "word ".repeat(DEFINITION_WORDS_MAX + 1);
+    assert!(has(&defs, "a definition of `A`"), "too many words");
+    defs.definitions[0] = Definition { term: "x".repeat(DEFINITION_TERM_CHARS_MAX + 1), text: "Start a job.".to_string() };
+    assert!(has(&defs, "a definition of `A`"), "a term that is too long");
+    defs.definitions[0] = Definition { term: " ".to_string(), text: "Start a job.".to_string() };
+    assert!(has(&defs, "a definition of `A`"), "an empty term");
+    defs.definitions = (0..=DEFINITIONS_MAX).map(|i| Definition { term: format!("azci {i}"), text: "x".to_string() }).collect();
+    assert!(has(&defs, "at most"), "too many entries");
+}
+
+#[test]
+fn a_screen_is_the_right_column_with_its_caption_and_definitions_are_a_list_and_never_a_table() {
+    let mut f = feature("Backends", "One sentence.");
+    f.screen = vec!["Backends   shop".to_string(), "  main   <libsql>".to_string()];
+    f.caption = Some("example screen; names and numbers are made up".to_string());
+    assert!(is_pair(&f), "a block with a screen has two columns");
+    let html = pair_section_html(&f);
+    assert!(html.contains("role=\"region\" aria-label=\"Screen: Backends\""), "{html}");
+    assert!(html.contains("&lt;libsql&gt;") && !html.contains("copy-btn"), "{html}");
+    let code = html.find("class=\"feature-code\"").expect("the right column");
+    let caption = html.find("<p class=\"pf-caption\">example screen; names and numbers are made up</p>").expect("the line under the screen");
+    assert!(code < caption && caption < html.find("</section>").unwrap(), "the line stands in the right column, under the panel");
+    let mut g = feature("Commands", "One sentence.");
+    g.definitions = vec![Definition { term: "azci run -- '<cmd>'".to_string(), text: "Start a job.".to_string() }];
+    assert!(!is_pair(&g), "a list of definitions is words, one column");
+    for html in [plain_section_html(&g), feature_blocks_html(&[g.clone()])] {
+        assert!(html.contains("<dl class=\"pf-defs\">\n<dt><code>azci run -- '&lt;cmd&gt;'</code></dt>\n<dd>Start a job.</dd>\n</dl>"), "{html}");
+        assert!(!html.contains("<table"), "{html}");
+    }
+    let css = include_str!("../../templates/flora.css");
+    for rule in [".pf-defs dt {", ".pf-defs dd {", ".pf-caption {"] {
+        assert!(css.contains(rule), "flora.css has `{rule}`");
+    }
+    assert!(!css.contains("pf-defs td") && !css.contains("pf-defs th"), "no table rules for a list");
 }

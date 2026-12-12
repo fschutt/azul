@@ -786,3 +786,15 @@ fn no_page_has_a_line_about_a_server_tool_under_its_title() {
     let css = include_str!("../../templates/flora.css");
     assert!(!css.contains(".hero-tool"), "the rule of the line is gone");
 }
+
+#[test]
+fn the_blocks_of_a_tool_have_the_limits_of_the_blocks_of_a_product_page() {
+    let with = |feature: &str| broken(&format!("{MINIMAL}\n[[tool.feature]]\n{feature}\n"));
+    assert!(with("name = \"A\"\ntext = \"One sentence.\"\nscreen = [\"Backends\", \"  main\"]\ncaption = \"example screen\"").is_empty());
+    let long = "word ".repeat(41);
+    assert!(with(&format!("name = \"A\"\ntext = \"{}\"", long.trim())).iter().any(|p| p.contains("40 words")));
+    assert!(with("name = \"A\"\ntext = \"One.\"\nscreen = [\"$ azci run\"]").iter().any(|p| p.contains("shows no command")));
+    assert!(with("name = \"A\"\ntext = \"One.\"\ncaption = \"alone\"").iter().any(|p| p.contains("nothing to put it under")));
+    assert!(with("name = \"A\"\ntext = \"One.\"\nterminal = [\"$ x\"]\nscreen = [\"y\"]").iter().any(|p| p.contains("one of code, terminal and screen")));
+    assert!(with("name = \"A\"\ntext = \"One.\"\nstatus = \"planned\"").iter().any(|p| p.contains("not readable")), "a key the blocks do not have is refused");
+}

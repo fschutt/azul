@@ -4131,6 +4131,14 @@ body.nav-open .fl-beta { visibility: hidden; }
 /* A compact list under the text of a block, one line for each item. */
 .pf-items { margin: 0 0 10px; padding-left: 1.2em; }
 .pf-items li { margin: 0 0 2px; }
+/* A list of definitions under the text of a block: a term in code, and the words that say what it does, one below the other.
+   It is a list and not a table, so it has no columns to squeeze on a phone: a long term breaks at its own width. */
+.pf-defs { margin: 0 0 10px; }
+.pf-defs dt { margin: 10px 0 0; overflow-wrap: anywhere; }
+.pf-defs dt code { font-size: 0.92em; }
+.pf-defs dd { margin: 0 0 0 1.2em; }
+/* The line under a printed session or screen of a block: it says that the names and the numbers in it are made up. */
+.pf-caption { margin: 6px 0 0; font-size: 13px; font-style: italic; opacity: 0.8; }
 .pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
 .pf pre { margin: 0 0 10px; overflow-x: auto; }
 

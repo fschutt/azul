@@ -213,3 +213,13 @@ fn no_band_of_padding_above_the_first_line_of_a_code_box() {
     let rule = rule_of(landing, ".example-code {");
     assert!(rule.contains("padding: 16px;"), "the box has the same padding on every side: {rule}");
 }
+
+#[test]
+fn a_screen_is_one_panel_with_a_name_and_no_command_and_no_copy_button() {
+    let html = screen_column_html("Backends", &["Backends   shop".to_string(), "  main <libsql>".to_string()]);
+    assert_eq!(html.matches("class=\"code-panel\"").count(), 1, "one panel: {html}");
+    assert!(html.contains("role=\"region\" aria-label=\"Screen: Backends\""), "{html}");
+    assert!(html.contains("Backends   shop\n  main &lt;libsql&gt;"), "the lines keep their spaces and are escaped: {html}");
+    assert!(!html.contains("copy-btn") && !html.contains("data-copy") && !html.contains("class=\"command\""), "{html}");
+    assert!(html.contains("<div class=\"term-stack\">"), "the panel stands in the stack of the terminal sessions: {html}");
+}

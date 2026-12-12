@@ -8,6 +8,10 @@
 //! the product has a button that leads here (`[[page.button]]` in `doc/product_pages.toml`, labelled
 //! `Download <name>`).
 //!
+//! A tool may also have blocks of its own (`[[tool.feature]]`): the blocks of a product page, with the same
+//! limits and the same two columns, between the band and the boxes. The page of Page Proxy uses them for what
+//! the user sees in AzWorkspace.
+//!
 //! The boxes show the real files. The address of a file comes from one function,
 //! [`downloads::release_asset_url`], so the day the downloads go through another host, one place changes.
 //! A system for which the data names no file shows the grey box "Not yet available", the same box as the pages of
@@ -27,7 +31,8 @@ use serde_derive::Deserialize;
 use super::{
     app_copy,
     apps::{section, tile_html, unavailable_box_html, NOINDEX, OS_FIRST},
-    product_page::{self, shell_with_head, top_html_with_media},
+    example_block,
+    product_page::{self, shell_with_head, top_html_with_media, Feature},
     site_map::SiteMap,
     storage_pages::{downloads, server},
 };
@@ -129,6 +134,10 @@ pub struct Tool {
     /// A diagram of the product page, shown small under the title: one of [`PREVIEWS`]. It is the same drawing, not a copy.
     #[serde(default)]
     pub preview: Option<String>,
+    /// Blocks between the band and the boxes, as the blocks of a product page: the words on one side, a printed terminal session or
+    /// screen on the other.
+    #[serde(default, rename = "feature")]
+    pub features: Vec<Feature>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,6 +277,9 @@ pub fn validate(tools: &[Tool], map: &SiteMap) -> Vec<String> {
             if !PREVIEWS.contains(&kind.as_str()) {
                 problems.push(format!("{what}: the preview `{kind}` is none of {PREVIEWS:?}"));
             }
+        }
+        for feature in &tool.features {
+            problems.extend(product_page::feature_problems(&what, feature));
         }
         let copy = [&tool.summary, &tool.install, &tool.usage, &tool.fits];
         for (part, text) in [("install", &tool.install), ("use", &tool.usage), ("fits", &tool.fits)] {
@@ -474,6 +486,9 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
         None => String::new(),
     };
     let top = top_html_with_media(&tool.name, Some(&tool.summary), button, "", &preview);
+    let blocks = product_page::editorial_sections_html(&tool.features);
+    // the Copy buttons of the printed sessions need the script that copies a command
+    let script = if tool.features.iter().any(|f| !f.terminal.is_empty()) { example_block::commands_script_html() } else { String::new() };
     let body = format!(
         "<h2 id=\"downloads\">Downloads</h2>\n{}{}<div class=\"app-copy\">\n<h2>Install</h2>\n{}<h2>Use</h2>\n{}<h2>Where it fits</h2>\n{}</div>\n",
         boxes_html(tool, release)?,
@@ -486,7 +501,7 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
         &format!("{} - Azlin", tool.name),
         &product.accent,
         &lights,
-        &format!("{top}{}", section(&body)),
+        &format!("{top}{blocks}{}{script}", section(&body)),
         NOINDEX,
     ))
 }
