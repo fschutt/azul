@@ -91,6 +91,7 @@
       "wasixcc": true,
       "build": ["cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"],
       "binary": "release/wasmer",
+      "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
       "smoke": { "script": "wasmer-bugs/smoke.sh", "expect": "wasmer smoke: ok" }
     },
     {
