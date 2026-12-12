@@ -3,6 +3,7 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
+    error::Kind,
     keys::BridgeKey,
     reader::{Container, OpenOptions},
     suite::Suite,

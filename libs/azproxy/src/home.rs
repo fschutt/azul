@@ -20,29 +20,29 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::text::{hex, unhex};
+use azlin_sdt::{
+    text::{hex, unhex},
+    Kind, SdtError,
+};
 
 use crate::{
     keychain::{Held, Keychain},
     strict::Lines,
 };
 
-pub const RECORD_HEADER: &str = "azproxy-record 1";
-pub const SITE_HEADER: &str = "azproxy-site-id 1";
-/// The longest name of a proxy.
-pub const NAME_MAX: usize = 32;
+// The names and the folder of the records are the ones AzDrive reads too (`azlin_sdt::proxy`).
+pub use azlin_sdt::proxy::{home_dir, valid_name, NAME_MAX, RECORD_HEADER, SITE_HEADER};
 
-/// Whether `name` can name a proxy: letters, digits, `.`, `_`, `-`; not first a dot or a dash.
-#[must_use]
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= NAME_MAX && !name.starts_with(['.', '-']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
-/// The folder for the state of azproxy on this computer.
-#[must_use]
-pub fn home_dir(azproxy_home: Option<&str>, xdg_config_home: Option<&str>, user_home: Option<&str>) -> Option<PathBuf> {
-    let present = |value: Option<&str>| value.filter(|text| !text.is_empty()).map(PathBuf::from);
-    present(azproxy_home).or_else(|| present(xdg_config_home).map(|dir| dir.join("azproxy"))).or_else(|| present(user_home).map(|dir| dir.join(".config").join("azproxy")))
+/// The failure for an error of the shared reader of these files: a name that is none is a usage failure, a file that is
+/// damaged a config failure, the disk 74.
+fn proxy_failure(error: &SdtError) -> Failure {
+    match (error.kind, error.code) {
+        (_, "sdt-name" | "sdt-site-name") => Failure::usage(error.detail.clone()),
+        (_, "sdt-site-file") => Failure::config("site-id", error.detail.clone()),
+        (Kind::Io, _) => Failure::new(exit::IO, "io", error.detail.clone()),
+        (_, "sdt-rng") => Failure::new(exit::FAILED, "entropy", "the random source of this computer did not answer"),
+        _ => Failure::new(exit::FAILED, error.code, error.detail.clone()),
+    }
 }
 
 /// Whether `text` can be the user or the host of a login: what `ssh` takes without quoting.
@@ -196,28 +196,7 @@ impl Home {
     /// A usage failure (64) for a name that cannot be one or a site that is no host name, (78) for a file that is damaged,
     /// (74) for the disk.
     pub fn site_id(&self, name: &str, site: Option<&str>, rng: &mut dyn azul_crypto::Rng) -> Result<[u8; 16], Failure> {
-        if !valid_name(name) {
-            return Err(Failure::usage(format!("{name:?} cannot name a proxy")));
-        }
-        let file = match site {
-            None => name.to_string(),
-            Some(host) if crate::store::valid_site_name(host) && host.len() + name.len() < 250 => format!("{name}@{host}"),
-            Some(host) => return Err(Failure::usage(format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", 249 - name.len()))),
-        };
-        let path = self.sites_dir().join(file);
-        if path.is_file() {
-            let bytes = perm::read_capped(&path, crate::strict::MAX_BYTES as u64)?;
-            let text = String::from_utf8(bytes).map_err(|_| Failure::config("site-id", format!("{} is not text", path.display())))?;
-            let mut lines = Lines::new("a site id", &text, SITE_HEADER)?;
-            let id = unhex::<16>(lines.line("id")?).ok_or_else(|| Failure::config("site-id", format!("{} has no id of 32 hexadecimal digits", path.display())))?;
-            lines.end()?;
-            return Ok(id);
-        }
-        let mut id = [0u8; 16];
-        rng.fill(&mut id).map_err(|_| Failure::new(exit::FAILED, "entropy", "the random source of this computer did not answer"))?;
-        perm::make_private_dir(&self.sites_dir())?;
-        perm::write_file(&path, format!("{SITE_HEADER}\nid {}\n", hex(&id)).as_bytes(), 0o600, false)?;
-        Ok(id)
+        azlin_sdt::proxy::site_id(&self.dir, name, site, rng).map_err(|error| proxy_failure(&error))
     }
 
     /// Writes (or replaces) a record.

@@ -88,6 +88,24 @@ fn records_are_saved_listed_and_read_back_and_an_unknown_name_says_what_to_run()
 }
 
 #[test]
+fn a_record_azproxy_writes_is_read_by_the_reader_that_azdrive_uses() {
+    use azul_crypto::rng::testing::SeqRng;
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    let mut full = record();
+    full.object = Some("pages/site.sdt".to_string());
+    full.publisher = Some([6; 32]);
+    for written in [record(), full] {
+        home.save_record(&written).unwrap();
+        let read = azlin_sdt::proxy::load(dir.path(), "web").unwrap();
+        assert_eq!((read.login.as_str(), read.bridge_public, read.object.as_deref(), read.publisher, read.address()), (written.login.as_str(), written.bridge_public, written.object.as_deref(), written.publisher, written.address()));
+    }
+    assert_eq!(azlin_sdt::proxy::proxies(dir.path()), home.names());
+    let id = home.site_id("web", Some("a.test"), &mut SeqRng::counting(1, 16)).unwrap();
+    assert_eq!(azlin_sdt::proxy::site_id(dir.path(), "web", Some("a.test"), &mut SeqRng::counting(9, 16)).unwrap(), id, "the id the command line made is the one the shared function finds");
+}
+
+#[test]
 fn the_owner_key_is_made_on_demand_once_and_read_back() {
     let dir = TempDir::new("azproxy-home");
     let home = Home::new(dir.path());

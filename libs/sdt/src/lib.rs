@@ -23,6 +23,7 @@ pub mod meta;
 pub mod package;
 pub mod path;
 pub mod prelude;
+pub mod proxy;
 pub mod reader;
 pub mod source;
 pub mod suite;
