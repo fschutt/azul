@@ -11269,7 +11269,7 @@
                                 },
                                 "GeolocationFix": {
                                     "doc": [
-                                        "New GPS or network location fix arrived (read via `CallbackInfo::get_geolocation_fix()`).",
+                                        "New GPS or network location fix arrived (read via `CallbackInfo::get_location_fix()`).",
                                         "",
                                         "Dispatched at the window level, with a node-level mirror (`HoverEventFilter::GeolocationFix`)",
                                         "firing on every `GeolocationProbe` in the tree."
@@ -11380,8 +11380,9 @@
                                 },
                                 "DpiChanged": {
                                     "doc": [
-                                        "Window DPI scale factor changed (for example when moved to a monitor with different scaling);",
-                                        "read the new factor via `CallbackInfo::get_hidpi_factor()`."
+                                        "Window DPI scale factor changed, for example when the window moved to a monitor with different scaling.",
+                                        "",
+                                        "Read the new value from `CallbackInfo::get_current_window_state()`: `size.dpi` is 96 at a factor of 1.0."
                                     ]
                                 },
                                 "MonitorChanged": {
@@ -15352,7 +15353,7 @@
                             },
                             "global_hotkeys": {
                                 "doc": [
-                                    "Checks whether system-wide hotkeys (`CallbackInfo::register_global_hotkey`) are supported on this platform.",
+                                    "Checks whether system-wide hotkeys (registered with `AppConfig::add_global_hotkey`) are supported on this platform.",
                                     "Individual key combinations can still be rejected at registration if already claimed by another application."
                                 ],
                                 "fn_args": [],
@@ -22987,7 +22988,9 @@
                             },
                             "get_current_window_flags": {
                                 "doc": [
-                                    "Get current window flags"
+                                    "Returns the flags of the window as they are now, for example its frame state, visibility and focus.",
+                                    "",
+                                    "In a callback raised by a change of a flag, they differ from `get_previous_window_flags`."
                                 ],
                                 "fn_args": [
                                     {
@@ -23022,7 +23025,9 @@
                             },
                             "get_current_keyboard_state": {
                                 "doc": [
-                                    "Get current keyboard state"
+                                    "Returns the keyboard state as it is now: the held keys, the modifiers and the lock keys.",
+                                    "",
+                                    "In a callback raised by a key event, it differs from `get_previous_keyboard_state` by that key."
                                 ],
                                 "priority": 84.0,
                                 "fn_args": [
@@ -23040,7 +23045,9 @@
                             },
                             "get_current_mouse_state": {
                                 "doc": [
-                                    "Get current mouse state"
+                                    "Returns the state of the primary pointer as it is now: the cursor position, the held buttons and the cursor type.",
+                                    "",
+                                    "In a callback raised by a mouse event, it differs from `get_previous_mouse_state` by that change."
                                 ],
                                 "priority": 82.0,
                                 "fn_args": [
@@ -24631,7 +24638,9 @@
                             },
                             "get_previous_window_flags": {
                                 "doc": [
-                                    "Get previous window flags"
+                                    "Returns the flags the window had before the event that raised this callback, or `None` if the window has no earlier state yet.",
+                                    "",
+                                    "Compare it with `get_current_window_flags` to see what changed."
                                 ],
                                 "fn_args": [
                                     {
@@ -24648,7 +24657,9 @@
                             },
                             "get_previous_keyboard_state": {
                                 "doc": [
-                                    "Get previous keyboard state"
+                                    "Returns the keyboard state the window had before the event that raised this callback, or `None` if the window has no earlier state yet.",
+                                    "",
+                                    "Compare it with `get_current_keyboard_state` to see which key changed."
                                 ],
                                 "fn_args": [
                                     {
@@ -24665,7 +24676,9 @@
                             },
                             "get_previous_mouse_state": {
                                 "doc": [
-                                    "Get previous mouse state"
+                                    "Returns the state of the primary pointer before the event that raised this callback, or `None` if the window has no earlier state yet.",
+                                    "",
+                                    "Compare it with `get_current_mouse_state` to see what changed."
                                 ],
                                 "fn_args": [
                                     {
@@ -24896,7 +24909,9 @@
                             },
                             "get_current_event_id": {
                                 "doc": [
-                                    "Get the event ID of the current event"
+                                    "Returns the event id of the latest raw input sample, or `None` when no input is active.",
+                                    "",
+                                    "The ids count up, so a larger id is a later event."
                                 ],
                                 "fn_args": [
                                     {
@@ -25316,7 +25331,7 @@
                             },
                             "set_clipboard_content": {
                                 "doc": [
-                                    "Sets custom clipboard content written when `On::Copy` or `On::Cut` completes."
+                                    "Sets custom clipboard content written when `FocusEventFilter::Copy` or `FocusEventFilter::Cut` completes."
                                 ],
                                 "priority": 65.0,
                                 "fn_args": [
@@ -25492,7 +25507,7 @@
                             },
                             "get_node_text_length": {
                                 "doc": [
-                                    "Get the length of text in a node",
+                                    "Returns the length of the text of a node in bytes (UTF-8), or `None` if the node does not exist.",
                                     "",
                                     "Useful for bounds checking in custom operations."
                                 ],
@@ -27192,7 +27207,7 @@
                             },
                             "override_node_css_properties": {
                                 "doc": [
-                                    "Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (`CssProperty::Initial` clears a prior override)."
+                                    "Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (a property whose value is `Initial` clears a prior override)."
                                 ],
                                 "fn_args": [
                                     {
@@ -27489,7 +27504,7 @@
                             },
                             "stop_cursor_blink_timer": {
                                 "doc": [
-                                    "Stop the cursor blink timer",
+                                    "Stops the caret blink timer that `start_cursor_blink_timer` starts.",
                                     "",
                                     "Called automatically when focus leaves a contenteditable element."
                                 ],
@@ -31228,7 +31243,7 @@
                             },
                             "set_copy_content": {
                                 "doc": [
-                                    "Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `On::Copy` to override default selection copying)."
+                                    "Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `FocusEventFilter::Copy` to override default selection copying)."
                                 ],
                                 "fn_args": [
                                     {
@@ -31479,7 +31494,7 @@
                             },
                             "paste_from_clipboard": {
                                 "doc": [
-                                    "Pastes system clipboard content into the currently focused node after dispatching `On::Paste` callbacks."
+                                    "Pastes system clipboard content into the currently focused node after dispatching `FocusEventFilter::Paste` callbacks."
                                 ],
                                 "fn_args": [
                                     {
@@ -31591,7 +31606,7 @@
                             },
                             "get_system_clipboard": {
                                 "doc": [
-                                    "Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `On::Paste`)."
+                                    "Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `FocusEventFilter::Paste`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -33433,7 +33448,7 @@
                             "returns": {
                                 "type": "TimerCallbackReturn",
                                 "doc": [
-                                    "`TimerCallbackReturn` indicating whether to keep firing or stop the timer (for example `TimerCallbackReturn::continue_and_update()` or `TimerCallbackReturn::terminate_unchanged()`)."
+                                    "`TimerCallbackReturn` indicating whether to keep firing or stop the timer (for example `TimerCallbackReturn::continue_and_refresh_dom()` or `TimerCallbackReturn::terminate_unchanged()`)."
                                 ]
                             }
                         }
@@ -34480,7 +34495,7 @@
                                 "callback_node_id": {
                                     "type": "DomNodeId",
                                     "doc": [
-                                        "The ID of the DOM node that the `ImageCallback` was attached to"
+                                        "The ID of the DOM node that the `RenderImageCallback` was attached to"
                                     ]
                                 },
                                 "bounds": {
@@ -38952,7 +38967,7 @@
                             "returns": {
                                 "type": "CloseGuardDocumentState",
                                 "doc": [
-                                    "`CloseGuardDocumentState` telling the guard whether unsaved changes remain (`CloseGuardDocumentState::Clean` or `Dirty`)."
+                                    "`CloseGuardDocumentState` telling the guard whether unsaved changes remain (`CloseGuardDocumentState::Saved` or `Unsaved`)."
                                 ]
                             }
                         },
@@ -76083,7 +76098,7 @@
                                     "doc": [
                                         "New GPS / network location fix arrived for a `GeolocationProbe`",
                                         "in this node's subtree. Payload accessor:",
-                                        "`CallbackInfo::get_geolocation_fix()`."
+                                        "`CallbackInfo::get_location_fix()`."
                                     ]
                                 },
                                 "GeolocationError": {
