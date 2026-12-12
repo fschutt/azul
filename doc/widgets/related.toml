@@ -1,0 +1,175 @@
+# The methods of CallbackInfo that belong to an event, for the "Wiring up" section of the widgets page.
+#
+# An event is the name of a variant, as in events.toml: it stands for the variant of every enum that has it.
+# The list is the names of the methods, in the order of the page, and nothing else. The doc and the link of
+# a method come from api.json when the page is built.
+#
+# How a name is chosen: a method belongs to an event when its doc or its arguments handle that event's data.
+# Keep to the few methods a reader needs for the event, not every getter of CallbackInfo.
+#
+# The build fails when a name is no method of CallbackInfo, when an event of api.json is neither a list
+# nor in `none`, and when a list is empty or names a method twice.
+
+none = [
+    # the engine's own events for placing a text cursor; an app reads the selection, not these
+    "SystemTextSingleClick",
+    "SystemTextDoubleClick",
+    "SystemTextTripleClick",
+    # a node that mounted, changed or became selected carries no data of its own
+    "BeforeUnmount",
+    "Updated",
+    "Selected",
+]
+
+[related]
+# ---- Event filters: the scope ----
+Hover = ["get_hit_node", "get_hovered_nodes", "get_deepest_hovered_node", "get_cursor_relative_to_node", "get_hit_node_rect"]
+Focus = ["get_focused_node", "is_node_focused", "set_focus_to_node", "focus_next"]
+Window = ["get_current_window_state", "get_current_window_flags", "modify_window_state", "get_current_monitor"]
+Component = ["get_hit_node", "get_node_rect", "get_node_size"]
+Application = ["get_monitors", "get_session_change", "get_lifecycle_event"]
+External = ["get_media_state", "is_media_playing"]
+
+# ---- Click and pointer ----
+Click = ["get_hit_node", "get_cursor_relative_to_node", "get_current_mouse_state"]
+MouseOver = ["get_current_mouse_state", "get_cursor_relative_to_node", "get_hit_node"]
+MouseOut = ["get_current_mouse_state", "get_cursor_relative_to_node", "get_hovered_nodes"]
+MouseEnter = ["get_cursor_relative_to_node", "get_hit_node_rect", "get_current_mouse_state"]
+MouseLeave = ["get_cursor_relative_to_viewport", "get_previous_mouse_state", "get_current_mouse_state"]
+MouseDown = ["get_current_mouse_state", "get_cursor_relative_to_node", "get_cursor_position", "capture_pointer"]
+MouseUp = ["get_current_mouse_state", "get_previous_mouse_state", "get_cursor_relative_to_node", "release_pointer_capture"]
+LeftMouseDown = ["get_current_mouse_state", "get_cursor_relative_to_node", "capture_pointer"]
+LeftMouseUp = ["get_current_mouse_state", "get_previous_mouse_state", "release_pointer_capture"]
+RightMouseDown = ["get_current_mouse_state", "get_cursor_relative_to_node", "open_menu_at"]
+RightMouseUp = ["get_current_mouse_state", "get_previous_mouse_state"]
+MiddleMouseDown = ["get_current_mouse_state", "get_cursor_relative_to_node"]
+MiddleMouseUp = ["get_current_mouse_state", "get_previous_mouse_state"]
+BackMouseDown = ["get_current_mouse_state", "is_system_back"]
+BackMouseUp = ["get_current_mouse_state", "get_previous_mouse_state"]
+ForwardMouseDown = ["get_current_mouse_state", "get_cursor_relative_to_node"]
+ForwardMouseUp = ["get_current_mouse_state", "get_previous_mouse_state"]
+MouseMove = ["get_current_mouse_state", "get_previous_mouse_state", "get_cursor_relative_to_node", "capture_pointer", "get_pointer_source"]
+DoubleClick = ["was_double_clicked", "get_cursor_relative_to_node", "get_current_mouse_state"]
+LongPress = ["get_long_press", "get_cursor_relative_to_node"]
+
+# ---- Keys and text ----
+TextInput = ["get_text_changeset", "set_text_changeset", "prevent_default", "get_node_text_content"]
+VirtualKeyDown = ["get_current_keyboard_state", "get_key_modifiers", "get_physical_key", "is_key_repeat", "is_system_back", "prevent_default"]
+VirtualKeyUp = ["get_current_keyboard_state", "get_previous_keyboard_state", "get_key_modifiers", "get_physical_key"]
+ModifiersChanged = ["get_key_modifiers", "get_key_locks", "get_current_keyboard_state"]
+CompositionStart = ["is_composing", "get_composition_text", "get_composition_cursor"]
+CompositionUpdate = ["get_composition_text", "get_composition_cursor", "is_composing"]
+CompositionEnd = ["get_composition_text", "is_composing"]
+Copy = ["set_copy_content", "set_clipboard_content", "inspect_copy_changeset", "prevent_default"]
+Cut = ["set_cut_content", "set_clipboard_content", "inspect_cut_changeset", "prevent_default"]
+Paste = ["get_clipboard_content", "inspect_paste_target_range", "prevent_default"]
+TextChanged = ["get_unsynced_text_edits", "mark_text_revision_synced", "get_document_text_revision", "get_node_text_content"]
+DocumentEdit = ["get_document_edit_clone", "mark_document_edit_applied", "mark_document_edit_applied_with_inverse", "prevent_default"]
+TypingStyleChanged = ["get_typing_formats", "toggle_text_format"]
+
+# ---- Focus ----
+FocusReceived = ["get_focused_node", "has_focus", "is_node_focused"]
+FocusLost = ["get_focused_node", "has_focus", "clear_focus"]
+FocusIn = ["get_focused_node", "is_node_focused"]
+FocusOut = ["get_focused_node", "is_node_focused", "focus_next"]
+WindowFocusReceived = ["get_current_window_flags", "get_previous_window_flags", "raise_window"]
+WindowFocusLost = ["get_current_window_flags", "get_previous_window_flags"]
+
+# ---- Forms ----
+Submit = ["get_form_data", "get_validity_state", "prevent_default"]
+Change = ["get_form_data", "get_validity_state", "get_node_text_content"]
+Reset = ["get_form_data"]
+Invalid = ["get_validity_state", "get_validity_state_of"]
+
+# ---- Scrolling ----
+Scroll = ["get_scroll_delta", "get_scroll_offset", "get_scroll_state", "get_scroll_phase", "scroll_to"]
+ScrollStart = ["get_scroll_offset", "get_scroll_state", "get_scroll_phase"]
+ScrollEnd = ["get_scroll_offset", "get_scroll_momentum_phase", "settle_scroll_gesture", "scroll_to"]
+
+# ---- Touch, pen and gestures ----
+TouchStart = ["get_last_input_sample", "get_coalesced_touches", "get_cursor_relative_to_node"]
+TouchMove = ["get_last_input_sample", "get_coalesced_touches", "get_predicted_touches"]
+TouchEnd = ["get_coalesced_touches", "get_cursor_relative_to_node"]
+TouchCancel = ["get_coalesced_touches"]
+PenDown = ["get_pen_state", "get_pen_pressure", "get_pen_tilt", "is_pen_in_contact", "is_pen_eraser", "is_pen_barrel_button_pressed"]
+PenMove = ["get_pen_state", "get_pen_pressure", "get_pen_tilt", "get_last_input_sample"]
+PenUp = ["get_pen_state", "is_pen_in_contact", "is_pen_eraser"]
+PenEnter = ["get_pen_state", "get_pen_tool_kind", "get_pen_hover_distance"]
+PenLeave = ["get_pen_state", "get_pen_tool_kind"]
+PenHover = ["get_pen_hover_distance", "get_pen_tilt", "get_pen_state"]
+PenSqueeze = ["get_pen_state", "is_pen_barrel_button_pressed"]
+PenDoubleTap = ["get_pen_state", "is_pen_eraser"]
+SwipeLeft = ["get_swipe_direction", "get_drag_delta"]
+SwipeRight = ["get_swipe_direction", "get_drag_delta"]
+SwipeUp = ["get_swipe_direction", "get_drag_delta"]
+SwipeDown = ["get_swipe_direction", "get_drag_delta"]
+PinchIn = ["get_pinch"]
+PinchOut = ["get_pinch"]
+RotateClockwise = ["get_rotation"]
+RotateCounterClockwise = ["get_rotation"]
+
+# ---- Drag and drop ----
+DragStart = ["set_drag_data", "set_drag_image", "get_drag_state", "get_dragged_node", "is_dragging"]
+Drag = ["get_drag_delta", "get_drag_state", "get_dragged_node", "is_dragging"]
+DragEnd = ["get_drag_state", "get_drag_delta", "get_dragged_node"]
+DragEnter = ["accept_drop", "get_drag_types", "set_drop_effect", "get_dragged_node"]
+DragOver = ["accept_drop", "set_drop_effect", "get_drag_types", "get_cursor_relative_to_node"]
+DragLeave = ["get_drag_state", "get_drag_types"]
+Drop = ["get_drag_data", "get_drag_types", "get_dragged_node", "get_dropped_files"]
+HoveredFile = ["get_hovered_file", "get_hovered_files", "is_file_drag_active"]
+HoveredFileCancelled = ["get_hovered_files", "is_file_drag_active"]
+DroppedFile = ["get_dropped_file", "get_dropped_files"]
+
+# ---- The window ----
+Resized = ["get_current_window_state", "get_previous_window_state"]
+Moved = ["get_current_window_state", "get_previous_window_state", "get_current_monitor"]
+FrameChanged = ["get_current_window_flags", "get_previous_window_flags", "modify_window_state"]
+CloseRequested = ["prevent_window_close", "close_window"]
+ThemeChanged = ["get_mode", "get_resolved_mode", "get_system_style", "get_theme", "set_mode"]
+SystemStyleChanged = ["get_system_style", "get_accessibility_preferences", "get_resolved_mode"]
+DpiChanged = ["get_current_window_state", "get_current_monitor"]
+MonitorChanged = ["get_current_monitor", "get_monitors"]
+PointerLockChange = ["set_pointer_lock", "get_current_mouse_state"]
+RawMouseMotion = ["get_raw_mouse_motion", "set_pointer_lock"]
+
+# ---- Life of a node ----
+AfterMount = ["get_hit_node", "get_node_size", "get_node_position"]
+NodeResized = ["get_node_size", "get_node_rect", "get_hit_node_rect"]
+DefaultAction = ["perform_accessibility_action", "get_hit_node"]
+Dismissed = ["set_transient_window_open", "is_transient_window_open"]
+TornOff = ["set_transient_window_torn", "get_transient_window_zone"]
+Docked = ["set_transient_window_torn", "get_transient_window_zone"]
+
+# ---- Media ----
+Play = ["media_play", "get_media_state", "is_media_playing"]
+Pause = ["media_pause", "get_media_state", "is_media_playing"]
+Ended = ["get_media_position", "get_media_duration", "media_seek", "get_media_state"]
+TimeUpdate = ["get_media_position", "get_media_duration", "media_seek", "media_advance"]
+VolumeChange = ["get_media_volume", "is_media_muted", "media_set_volume", "media_set_muted"]
+MediaError = ["media_report_error", "get_media_state"]
+MediaControl = ["get_media_control_request", "set_now_playing"]
+SystemAudioChange = ["get_system_audio_change", "is_system_audio_active", "set_system_audio_takeover"]
+
+# ---- Web views ----
+WebViewNavigationRequested = ["get_webview_event", "get_webview_url", "webview_navigate", "prevent_default"]
+WebViewLoadFinished = ["get_webview_event", "get_webview_title", "get_webview_url"]
+WebViewTitleChanged = ["get_webview_title", "get_webview_event"]
+WebViewLoadFailed = ["get_webview_event", "webview_reload"]
+
+# ---- Devices and system ----
+DeviceConnected = ["get_hid_devices", "get_tablet_devices", "get_primary_gamepad"]
+DeviceDisconnected = ["get_hid_devices", "get_tablet_devices", "get_primary_gamepad"]
+MonitorConnected = ["get_monitors", "get_current_monitor"]
+MonitorDisconnected = ["get_monitors"]
+SessionChange = ["get_session_change"]
+GeolocationFix = ["get_location_fix"]
+GeolocationError = ["get_location_fix"]
+SensorChanged = ["get_sensor_reading", "get_proximity"]
+GamepadInput = ["get_primary_gamepad", "get_gamepad_state"]
+HidReport = ["get_hid_reports", "get_hid_devices"]
+DialRotate = ["get_dial_state"]
+DialClick = ["get_dial_state"]
+PermissionChanged = ["get_permission_status", "request_notification_permission", "open_app_settings"]
+BiometricResult = ["get_biometric_result", "request_biometric_auth", "get_biometric_kind"]
+ScreenColorPicked = ["get_picked_screen_color", "pick_screen_color"]
+KeyringResult = ["get_keyring_result", "keyring_get", "keyring_store"]

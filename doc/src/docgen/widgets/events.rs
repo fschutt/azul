@@ -9,20 +9,31 @@
 //!
 //! The page prints a bullet list. A filter is `Enum::Variant` with its own description. Filters
 //! of one group that share a description are one bullet: the first in full, the next ones as
-//! `::Variant` while the enum stays the same.
+//! `::Variant` while the enum stays the same. The name of a filter links to its variant in the API
+//! pages.
+//!
+//! Under a bullet the page lists the methods of `CallbackInfo` that belong to its events
+//! (`doc/widgets/related.toml`, see [`super::related`]). An event is listed once in a group: under
+//! the first bullet that has it, not again under the same event of another enum.
 
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use serde_derive::Deserialize;
 
-use super::catalog::first_sentence;
+use super::{
+    catalog::first_sentence,
+    related::{Method, Related},
+};
 use crate::api::VersionData;
 
 /// One group of the list.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct EventGroup {
     pub title: String,
+    /// One sentence under the title; the group has none when it is absent.
+    #[serde(default)]
+    pub intro: Option<String>,
     /// The names of the variants, in the order of the page.
     pub events: Vec<String>,
 }
@@ -53,13 +64,29 @@ pub struct Bullet {
     pub filters: Vec<Filter>,
     /// The description they share; empty if they have none.
     pub doc: String,
+    /// The events of the bullet whose methods are listed under it: the ones no earlier bullet of
+    /// the group has.
+    pub related_for: Vec<String>,
+    /// The methods of `CallbackInfo` of those events, each once, in the order of the events.
+    pub related: Vec<Method>,
+}
+
+/// The name of a filter as a bullet prints it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name<'a> {
+    /// The api.json class of the filter: the enum its link goes to.
+    pub class: &'a str,
+    /// The variant its link goes to.
+    pub variant: &'a str,
+    /// The text of the link.
+    pub text: String,
 }
 
 impl Bullet {
-    /// The name of each filter as the bullet prints it, with the class it links to: the first in
-    /// full (`EventFilter::Hover`), the next ones as `::Focus` while the class is the one before.
+    /// The name of each filter as the bullet prints it: the first in full
+    /// (`EventFilter::Hover`), the next ones as `::Focus` while the class is the one before.
     #[must_use]
-    pub fn names(&self) -> Vec<(&str, String)> {
+    pub fn names(&self) -> Vec<Name<'_>> {
         let mut out = Vec::with_capacity(self.filters.len());
         let mut before: Option<&str> = None;
         for f in &self.filters {
@@ -68,7 +95,11 @@ impl Bullet {
             } else {
                 format!("{}::{}", f.class, f.variant)
             };
-            out.push((f.class.as_str(), text));
+            out.push(Name {
+                class: f.class.as_str(),
+                variant: f.variant.as_str(),
+                text,
+            });
             before = Some(f.class.as_str());
         }
         out
@@ -79,6 +110,8 @@ impl Bullet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     pub title: String,
+    /// The sentence under the title, if the group has one.
+    pub intro: Option<String>,
     pub bullets: Vec<Bullet>,
 }
 
@@ -98,6 +131,8 @@ pub fn bullets(filters: Vec<Filter>) -> Vec<Bullet> {
             None => out.push(Bullet {
                 doc: f.doc.clone(),
                 filters: vec![f],
+                related_for: Vec::new(),
+                related: Vec::new(),
             }),
         }
     }
@@ -158,11 +193,45 @@ fn variants(version: &VersionData) -> IndexMap<String, Vec<Filter>> {
     out
 }
 
-/// The sections of the page: the groups of `groups` with the filters of api.json in them.
+/// Every variant name of `EventFilter` and of the enums it wraps.
+#[must_use]
+pub fn event_names(version: &VersionData) -> std::collections::BTreeSet<String> {
+    variants(version).into_keys().collect()
+}
+
+/// Puts the methods of each event under the first bullet that has it.
+fn attach_related(bullets: &mut [Bullet], related: &Related) {
+    let mut listed: Vec<String> = Vec::new();
+    for bullet in bullets {
+        for f in &bullet.filters {
+            if listed.contains(&f.variant) {
+                continue;
+            }
+            listed.push(f.variant.clone());
+            let methods = related.of(&f.variant);
+            if methods.is_empty() {
+                continue;
+            }
+            bullet.related_for.push(f.variant.clone());
+            for m in methods {
+                if !bullet.related.iter().any(|x| x.name == m.name) {
+                    bullet.related.push(m.clone());
+                }
+            }
+        }
+    }
+}
+
+/// The sections of the page: the groups of `groups` with the filters of api.json in them, and
+/// under each bullet the methods of `related`.
 ///
 /// # Errors
 /// A variant is in no group or in two groups, or a group names a variant that does not exist.
-pub fn sections(version: &VersionData, groups: &[EventGroup]) -> Result<Vec<Section>, String> {
+pub fn sections(
+    version: &VersionData,
+    groups: &[EventGroup],
+    related: &Related,
+) -> Result<Vec<Section>, String> {
     let all = variants(version);
     let mut errors = Vec::new();
     for name in all.keys() {
@@ -200,16 +269,21 @@ pub fn sections(version: &VersionData, groups: &[EventGroup]) -> Result<Vec<Sect
     }
     Ok(groups
         .iter()
-        .map(|g| Section {
-            title: g.title.clone(),
-            bullets: bullets(
+        .map(|g| {
+            let mut list = bullets(
                 g.events
                     .iter()
                     .filter_map(|name| all.get(name))
                     .flatten()
                     .cloned()
                     .collect(),
-            ),
+            );
+            attach_related(&mut list, related);
+            Section {
+                title: g.title.clone(),
+                intro: g.intro.clone(),
+                bullets: list,
+            }
         })
         .collect())
 }

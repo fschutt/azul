@@ -1,0 +1,391 @@
+//! The store of the compile cache: ids, entries, the folder with its limit, the requests a peer
+//! answers, and the chain of this machine and its peers (with a peer in the same process).
+
+use std::{fs, path::PathBuf};
+
+use super::*;
+
+fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-cache-{name}-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn producer() -> Producer {
+    Producer {
+        azci: "test".to_string(),
+        rustc: "rustc 1.80.0".to_string(),
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        node: "local".to_string(),
+        at_s: 1,
+    }
+}
+
+/// An entry with one file, and the bytes of the file.
+fn entry_of(crate_name: &str, data: &[u8]) -> (Entry, Vec<Vec<u8>>) {
+    let entry = Entry {
+        crate_name: crate_name.to_string(),
+        scope: "team".to_string(),
+        producer: producer(),
+        outputs: vec![Output { name: format!("lib{crate_name}.rlib"), blob: blob_id(data), size: data.len() as u64 }],
+        stderr: "warning: unused\n".to_string(),
+        compile_ms: 1200,
+        verified: 0,
+        bad: false,
+    };
+    (entry, vec![data.to_vec()])
+}
+
+fn key_of(text: &str) -> String {
+    id_of(HashRole::Id, &[text.as_bytes()])
+}
+
+/// A peer in this process: a store and `serve`, as `__cache` is over ssh.
+struct InProcess {
+    store: LocalStore,
+    label: &'static str,
+    /// Flips a byte of every blob it sends.
+    lies: bool,
+    /// Answers every request with an error.
+    down: bool,
+}
+
+impl Transport for InProcess {
+    fn name(&self) -> String {
+        self.label.to_string()
+    }
+
+    fn call(&self, op: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
+        if self.down {
+            return Err("connection refused".to_string());
+        }
+        let mut answer = serve(&self.store, op, args, input)?;
+        if self.lies && op == "get-blob" && answer.len() > 1 {
+            answer[1] ^= 1;
+        }
+        Ok(answer)
+    }
+}
+
+fn peer(dir: &Path, label: &'static str, lies: bool, down: bool) -> RemoteStore {
+    RemoteStore::new(Box::new(InProcess { store: LocalStore::open(dir, 1 << 30).unwrap(), label, lies, down }))
+}
+
+#[test]
+fn an_id_is_an_algorithm_number_and_hex_and_never_a_path() {
+    let id = blob_id(b"hello");
+    assert!(valid_id(&id), "{id}");
+    let (alg, hex) = id.split_once('-').unwrap();
+    assert!(alg.bytes().all(|b| b.is_ascii_digit()));
+    assert!(hex.len() >= 64);
+    assert_eq!(id, blob_id(b"hello"));
+    assert_ne!(id, blob_id(b"hello!"));
+    for bad in ["", "-", "3-", "3-xyz", "../../etc/passwd", "3-../../abcdef12", "3-ABCDEF12", "x-abcdef12", "3-abcdef12/ab"] {
+        assert!(!valid_id(bad), "{bad:?}");
+    }
+    assert!(blob_matches(&id, b"hello"));
+    assert!(!blob_matches(&id, b"hellO"));
+}
+
+#[test]
+fn an_entry_goes_to_json_and_back() {
+    let (entry, _) = entry_of("serde", b"rlib bytes");
+    let again = Entry::parse(&entry.to_json()).unwrap();
+    assert_eq!(entry, again);
+}
+
+#[test]
+fn an_entry_from_a_peer_is_checked() {
+    let (entry, _) = entry_of("serde", b"x");
+    let good = entry.to_json();
+    assert!(Entry::parse(&good).is_ok());
+    assert!(Entry::parse("not json").is_err());
+    assert!(Entry::parse(&good.replace("\"format\":1", "\"format\":2")).is_err());
+    // a name that leaves the folder
+    let bad_name = good.replace("libserde.rlib", "../libserde.rlib");
+    assert!(Entry::parse(&bad_name).unwrap_err().contains("not valid"));
+    let dotted = good.replace("libserde.rlib", ".hidden");
+    assert!(Entry::parse(&dotted).is_err());
+    // a blob that is no id
+    let bad_blob = good.replace(&entry.outputs[0].blob, "../../x");
+    assert!(Entry::parse(&bad_blob).is_err());
+    // no outputs
+    let mut empty = entry.clone();
+    empty.outputs.clear();
+    assert!(Entry::parse(&empty.to_json()).unwrap_err().contains("0 outputs"));
+    // too many outputs
+    let mut many = entry.clone();
+    many.outputs = (0..=MOST_OUTPUTS).map(|i| Output { name: format!("f{i}"), blob: entry.outputs[0].blob.clone(), size: 1 }).collect();
+    assert!(Entry::parse(&many.to_json()).is_err());
+    // too big
+    let mut long = entry.clone();
+    long.stderr = "x".repeat(MOST_ENTRY_BYTES + 1);
+    assert!(Entry::parse(&long.to_json()).unwrap_err().contains("refused"));
+}
+
+#[test]
+fn a_store_keeps_what_it_is_given_and_checks_blobs() {
+    let dir = folder("local");
+    let store = LocalStore::open(&dir, 1 << 30).unwrap();
+    let (entry, blobs) = entry_of("log", b"the bytes of log");
+    let key = key_of("log 1");
+    assert_eq!(store.entry(&key).unwrap(), None);
+    store.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+    store.put_entry(&key, &entry).unwrap();
+    assert_eq!(store.entry(&key).unwrap(), Some(entry.clone()));
+    assert_eq!(store.blob(&entry.outputs[0].blob).unwrap(), Some(blobs[0].clone()));
+    // a blob that is not what its id says is refused, not stored
+    let other = blob_id(b"other");
+    assert!(store.put_blob(&other, b"not other").is_err());
+    assert_eq!(store.blob(&other).unwrap(), None);
+    // ids that could leave the folder are errors, not lookups
+    assert!(store.entry("../../x").is_err());
+    assert!(store.blob("../x").is_err());
+    assert!(store.put_entry("../x", &entry).is_err());
+    assert_eq!(store.keys(), vec![key.clone()]);
+    let usage = store.usage();
+    assert_eq!((usage.entries, usage.blobs, usage.bad), (1, 1, 0));
+}
+
+#[test]
+fn a_damaged_blob_is_no_answer_and_is_removed() {
+    let dir = folder("damaged");
+    let store = LocalStore::open(&dir, 1 << 30).unwrap();
+    let data = b"fine at first";
+    let id = blob_id(data);
+    store.put_blob(&id, data).unwrap();
+    fs::write(store.blob_path(&id), b"cut sho").unwrap();
+    assert_eq!(store.blob(&id).unwrap(), None);
+    assert!(!store.blob_path(&id).exists());
+}
+
+#[test]
+fn the_oldest_entries_go_first_when_the_folder_is_over_its_limit() {
+    let dir = folder("limit");
+    // 100 KB limit, written in 5 KB blobs
+    let store = LocalStore::open(&dir, 100_000).unwrap();
+    let mut keys = Vec::new();
+    for i in 0..30u8 {
+        let data = vec![i; 5_000];
+        let (entry, blobs) = entry_of(&format!("c{i}"), &data);
+        let key = key_of(&format!("limit {i}"));
+        store.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+        store.put_entry(&key, &entry).unwrap();
+        // the order of use, as the clock would give it
+        let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + u64::from(i));
+        let file = fs::OpenOptions::new().write(true).open(store.entry_path(&key)).unwrap();
+        file.set_modified(when).unwrap();
+        keys.push(key);
+    }
+    store.enforce();
+    let usage = store.usage();
+    // the folder was cut back to 90 percent while it was written, and may have grown again since
+    assert!(usage.bytes <= 100_000, "{} bytes", usage.bytes);
+    assert!(usage.entries < 30, "{} entries of 30 are still here", usage.entries);
+    let left = store.keys();
+    assert!(!left.is_empty());
+    // what is left is the newest
+    let newest: Vec<String> = keys.iter().rev().take(left.len()).cloned().collect();
+    for key in &left {
+        assert!(newest.contains(key), "{key} is old but was kept");
+    }
+    assert!(left.contains(keys.last().unwrap()));
+    assert!(!left.contains(&keys[0]));
+    // and no blob is left that no entry names
+    assert_eq!(usage.blobs, usage.entries);
+}
+
+#[test]
+fn a_read_counts_as_a_use() {
+    let dir = folder("touch");
+    let store = LocalStore::open(&dir, 1 << 30).unwrap();
+    let (entry, blobs) = entry_of("t", b"touched");
+    let key = key_of("touch");
+    store.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+    store.put_entry(&key, &entry).unwrap();
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    fs::OpenOptions::new().write(true).open(store.entry_path(&key)).unwrap().set_modified(old).unwrap();
+    assert_eq!(store.usage().newest_s, 1_000);
+    store.entry(&key).unwrap();
+    assert!(store.usage().newest_s > 1_000_000);
+}
+
+#[test]
+fn purge_removes_what_the_cache_made_and_nothing_else() {
+    let dir = folder("purge");
+    let store = LocalStore::open(&dir, 1 << 30).unwrap();
+    let (entry, blobs) = entry_of("p", b"purge me");
+    let key = key_of("purge");
+    store.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+    store.put_entry(&key, &entry).unwrap();
+    fs::write(dir.join("mine.txt"), "not the cache's").unwrap();
+    assert_eq!(store.purge(), 2);
+    assert_eq!(store.keys(), Vec::<String>::new());
+    assert!(dir.join("mine.txt").exists());
+}
+
+#[test]
+fn a_peer_takes_an_entry_only_after_its_blobs() {
+    let dir = folder("serve");
+    let store = LocalStore::open(&dir, 1 << 30).unwrap();
+    let (entry, blobs) = entry_of("s", b"served");
+    let key = key_of("serve");
+    let args = vec![key.clone()];
+    assert_eq!(serve(&store, "get-entry", &args, &[]).unwrap(), b"N");
+    let refused = serve(&store, "put-entry", &args, entry.to_json().as_bytes()).unwrap_err();
+    assert!(refused.contains("send the blobs first"), "{refused}");
+    assert_eq!(serve(&store, "put-blob", &[entry.outputs[0].blob.clone()], &blobs[0]).unwrap(), b"Y");
+    // the data of a blob is checked against the id the sender names
+    assert!(serve(&store, "put-blob", &[blob_id(b"x")], b"y").is_err());
+    assert_eq!(serve(&store, "put-entry", &args, entry.to_json().as_bytes()).unwrap(), b"Y");
+    let got = serve(&store, "get-entry", &args, &[]).unwrap();
+    assert_eq!(got[0], b'Y');
+    assert_eq!(Entry::parse(std::str::from_utf8(&got[1..]).unwrap()).unwrap(), entry);
+    let listed = serve(&store, "list", &[], &[]).unwrap();
+    assert_eq!(&listed[1..], key.as_bytes());
+    assert!(serve(&store, "rm-rf", &args, &[]).is_err());
+    assert!(serve(&store, "get-entry", &[], &[]).is_err());
+}
+
+#[test]
+fn an_entry_found_at_a_peer_is_kept_here() {
+    let (here, there) = (folder("chain-here"), folder("chain-there"));
+    let theirs = LocalStore::open(&there, 1 << 30).unwrap();
+    let (entry, blobs) = entry_of("remote", b"made on another machine");
+    let key = key_of("remote 1");
+    theirs.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+    theirs.put_entry(&key, &entry).unwrap();
+    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node b", false, false))], false);
+    let found = chain.find(&key, "team").unwrap().unwrap();
+    assert_eq!(found.from, "node b");
+    assert_eq!(found.blobs, blobs);
+    // the second time it is here
+    let again = chain.find(&key, "team").unwrap().unwrap();
+    assert_eq!(again.from, "local");
+    assert!(chain.find(&key_of("nothing"), "team").unwrap().is_none());
+}
+
+#[test]
+fn an_entry_of_another_scope_is_not_a_hit() {
+    let dir = folder("scope");
+    let chain = ChainStore::new(LocalStore::open(&dir, 1 << 30).unwrap(), Vec::new(), false);
+    let (mut entry, blobs) = entry_of("mine", b"mine alone");
+    entry.scope = "run-17".to_string();
+    let key = key_of("scope");
+    chain.save(&key, &entry, &blobs).unwrap();
+    assert!(chain.find(&key, "team").unwrap().is_none());
+    assert!(chain.find(&key, "run-17").unwrap().is_some());
+}
+
+#[test]
+fn a_peer_that_is_down_is_told_once_and_is_an_error_when_strict() {
+    let dir = folder("down");
+    let there = folder("down-there");
+    let chain = ChainStore::new(LocalStore::open(&dir, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node c", false, true))], false);
+    let key = key_of("down");
+    assert!(chain.find(&key, "team").unwrap().is_none());
+    assert!(chain.find(&key, "team").unwrap().is_none());
+    assert_eq!(chain.told.borrow().len(), 1);
+    // saving works here and reports the peer once
+    let (entry, blobs) = entry_of("down", b"still saved here");
+    chain.save(&key, &entry, &blobs).unwrap();
+    assert!(chain.find(&key, "team").unwrap().is_some());
+    let strict_dir = folder("down-strict");
+    let strict = ChainStore::new(LocalStore::open(&strict_dir, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node c", false, true))], true);
+    let why = strict.find(&key, "team").unwrap_err();
+    assert!(why.contains("node c") && why.contains("connection refused"), "{why}");
+    assert!(strict.save(&key, &entry, &blobs).is_err());
+}
+
+#[test]
+fn a_blob_a_peer_changed_is_never_used() {
+    let (here, there) = (folder("lies-here"), folder("lies-there"));
+    let theirs = LocalStore::open(&there, 1 << 30).unwrap();
+    let (entry, blobs) = entry_of("lie", b"the true bytes");
+    let key = key_of("lie");
+    theirs.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+    theirs.put_entry(&key, &entry).unwrap();
+    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], false);
+    assert!(chain.find(&key, "team").unwrap().is_none());
+    assert_eq!(chain.local.keys(), Vec::<String>::new());
+    let strict = ChainStore::new(LocalStore::open(&folder("lies-strict"), 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], true);
+    assert!(strict.find(&key, "team").unwrap_err().contains("not what its id says"));
+}
+
+#[test]
+fn save_writes_here_and_at_the_peer_and_update_marks_an_entry_bad() {
+    let (here, there) = (folder("save-here"), folder("save-there"));
+    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node e", false, false))], true);
+    let (entry, blobs) = entry_of("saved", b"saved twice");
+    let key = key_of("save");
+    chain.save(&key, &entry, &blobs).unwrap();
+    let theirs = LocalStore::open(&there, 1 << 30).unwrap();
+    assert_eq!(theirs.entry(&key).unwrap(), Some(entry.clone()));
+    assert_eq!(theirs.blob(&entry.outputs[0].blob).unwrap(), Some(blobs[0].clone()));
+    let mut bad = entry.clone();
+    bad.bad = true;
+    chain.update(&key, &bad).unwrap();
+    assert!(theirs.entry(&key).unwrap().unwrap().bad);
+    assert_eq!(chain.local.usage().bad, 1);
+    // a bad entry comes back without blobs: it is only a warning
+    let found = chain.find(&key, "team").unwrap().unwrap();
+    assert!(found.entry.bad && found.blobs.is_empty());
+}
+
+#[test]
+fn sync_copies_what_is_missing_and_nothing_twice() {
+    let (a, b) = (folder("sync-a"), folder("sync-b"));
+    let from = LocalStore::open(&a, 1 << 30).unwrap();
+    let to = LocalStore::open(&b, 1 << 30).unwrap();
+    let mut keys = Vec::new();
+    for i in 0..3 {
+        let (entry, blobs) = entry_of(&format!("s{i}"), format!("bytes {i}").as_bytes());
+        let key = key_of(&format!("sync {i}"));
+        from.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+        from.put_entry(&key, &entry).unwrap();
+        keys.push(key);
+    }
+    assert_eq!(copy_missing(&from, &keys, &to, "team").unwrap(), 3);
+    assert_eq!(copy_missing(&from, &keys, &to, "team").unwrap(), 0);
+    assert_eq!(to.keys().len(), 3);
+    assert_eq!(to.usage().blobs, 3);
+    // an entry of another scope stays where it is
+    let (mut entry, blobs) = entry_of("private", b"private");
+    entry.scope = "run-9".to_string();
+    let key = key_of("sync private");
+    from.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
+    from.put_entry(&key, &entry).unwrap();
+    assert_eq!(copy_missing(&from, &[key], &to, "team").unwrap(), 0);
+}
+
+#[test]
+fn the_limit_is_a_tenth_of_the_disk_unless_it_is_set() {
+    let dir = folder("default-limit");
+    let limit = default_limit(&dir);
+    assert!(limit >= 1 << 20, "{limit}");
+    // a tenth of any real disk is under a petabyte
+    assert!(limit < 1 << 50, "{limit}");
+}
+
+fn transport_in(control: &str, port: u16) -> SshTransport {
+    SshTransport {
+        node: crate::node::Node { name: "a".to_string(), login: "runner@127.0.0.1".to_string(), port, key: PathBuf::from("/keys/id") },
+        control: PathBuf::from(control),
+    }
+}
+
+#[test]
+fn the_control_socket_of_a_node_is_short_and_fits_where_the_folder_is_deep() {
+    // the folder of a CI runner: ssh adds 17 letters and a Unix socket holds 103 bytes
+    let deep = transport_in("/home/runner/work/_temp/azci-cachessh/cache-a/ssh", 2201);
+    let path = deep.control_path().expect("it fits");
+    assert!(path.as_os_str().len() + SSH_SOCKET_SUFFIX <= LONGEST_SOCKET_PATH, "{}", path.display());
+    assert!(path.to_string_lossy().starts_with("/home/runner/work/_temp/azci-cachessh/cache-a/ssh/cm-"), "{}", path.display());
+    // the same node gives the same path, another port another one
+    assert_eq!(deep.control_path(), Some(path.clone()));
+    assert_ne!(transport_in("/home/runner/work/_temp/azci-cachessh/cache-a/ssh", 2202).control_path(), Some(path));
+    // a folder that is too deep for any name: no multiplexing, and no path that ssh would refuse
+    let too_deep = transport_in(&format!("/{}/ssh", "x".repeat(100)), 22);
+    assert_eq!(too_deep.control_path(), None);
+}

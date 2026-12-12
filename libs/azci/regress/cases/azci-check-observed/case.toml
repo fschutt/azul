@@ -1,0 +1,22 @@
+id = "azci-check-observed"
+title = "check --observed holds the reading of the scripts against the programs a run started, and --write-lock writes the lock"
+guards = ["learnings:19.4.1"]
+kind = "fact"
+owner = "app"
+
+[run]
+setup = '''
+mkdir -p nomaster
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+'''
+command = '''
+"$AZCI_BIN" check {case}/flow.yml --manifest {case}/tools.json --observed {case}/observed.txt --write-lock lock.json
+'''
+timeout = 120
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_has = ["observed 4 programs", "the reading missed", "wrote lock.json"]
+stdout_not = ["panicked"]
+[[pass.file]]
+path = "lock.json"

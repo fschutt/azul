@@ -1,0 +1,13 @@
+name: lto
+on: push
+jobs:
+  prod:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build --profile prod-release -p azul-dll --features=dist
+      - run: cargo build -p azul-dll
+      - run: cargo fmt --check
+  flag:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo rustc -p azul-dll -- -C lto=fat

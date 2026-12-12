@@ -61,7 +61,9 @@ pub fn is_account_token(token: &str) -> bool {
 }
 
 impl Secrets {
-    /// `NoKeyring` when there is none, `KeyringDenied` when it does not let us in.
+    /// `NoKeyring` when there is none, `KeyringDenied` when it does not let us in, and `Other`
+    /// (the keyring is not opened yet) when the gate of the app's keyring is still closed
+    /// ([`crate::KeyringError::Deferred`]).
     pub fn keyring_status(&self) -> Result<()> {
         self.keyring.get("io.azlin.ci.probe")?;
         Ok(())

@@ -1,0 +1,1101 @@
+{
+ "format": 1,
+ "machine": {
+  "cpu_model": "AMD EPYC 9V45 96-Core Processor",
+  "cores_logical": 4,
+  "ram_mb": 15988,
+  "kernel": "Linux 6.8.0-1073-azure",
+  "os": "Ubuntu 22.04.5 LTS",
+  "rustc": "release: 1.100.1",
+  "runner_image": "20261207.385.1"
+ },
+ "records": 877,
+ "with_peak": 877,
+ "failed_calls": 5,
+ "peak_mb": {
+  "median": 146,
+  "p90": 269,
+  "p99": 1108,
+  "max": 5346,
+  "mean": 193
+ },
+ "over": {
+  "over_1_gib": {
+   "calls": 10,
+   "crates": [
+    "azcloud_kit (lib, prod-release)",
+    "azul (cdylib,rlib, prod-release)",
+    "azul_core (lib, prod-release)",
+    "azul_css (lib, prod-release)",
+    "azul_layout (lib, prod-release)",
+    "azul_storage (lib, prod-release)",
+    "iroh (lib,cdylib, prod-release)",
+    "printpdf (cdylib,rlib, prod-release)",
+    "turso_core (lib, prod-release)",
+    "webrender (lib, prod-release)"
+   ]
+  },
+  "over_2_gib": {
+   "calls": 3,
+   "crates": [
+    "azul (cdylib,rlib, prod-release)",
+    "azul_layout (lib, prod-release)",
+    "turso_core (lib, prod-release)"
+   ]
+  },
+  "over_3_gib": {
+   "calls": 2,
+   "crates": [
+    "azul (cdylib,rlib, prod-release)",
+    "azul_layout (lib, prod-release)"
+   ]
+  },
+  "over_4_gib": {
+   "calls": 2,
+   "crates": [
+    "azul (cdylib,rlib, prod-release)",
+    "azul_layout (lib, prod-release)"
+   ]
+  },
+  "over_6_gib": {
+   "calls": 0,
+   "crates": []
+  },
+  "over_8_gib": {
+   "calls": 0,
+   "crates": []
+  }
+ },
+ "labels": {
+  "dll-prod-shared": {
+   "calls": 877,
+   "elapsed_s": 652.8,
+   "sum_wall_s": 1596.6,
+   "largest_call_mb": 5346,
+   "peak_concurrent_mb": 10458,
+   "mean_concurrent_mb": 4913,
+   "critical_path_s": 571.6,
+   "critical_path_calls": 14,
+   "critical_path_longest": [
+    {
+     "crate": "azul_layout",
+     "wall_s": 264.0,
+     "maxrss_mb": 5346
+    },
+    {
+     "crate": "azul",
+     "wall_s": 165.7,
+     "maxrss_mb": 4962
+    },
+    {
+     "crate": "azul_core",
+     "wall_s": 61.8,
+     "maxrss_mb": 1805
+    },
+    {
+     "crate": "webrender",
+     "wall_s": 38.4,
+     "maxrss_mb": 1138
+    },
+    {
+     "crate": "allsorts",
+     "wall_s": 21.2,
+     "maxrss_mb": 789
+    },
+    {
+     "crate": "rust_fontconfig",
+     "wall_s": 12.8,
+     "maxrss_mb": 476
+    },
+    {
+     "crate": "syn",
+     "wall_s": 3.2,
+     "maxrss_mb": 345
+    },
+    {
+     "crate": "serde_derive",
+     "wall_s": 2.0,
+     "maxrss_mb": 251
+    }
+   ]
+  }
+ },
+ "phases": {
+  "dll-prod-shared": {
+   "start": 1797050483,
+   "end": 1797051137,
+   "exit": 0,
+   "elapsed_s": 654,
+   "samples": 325,
+   "machine_peak_used_mb": 8324,
+   "machine_mean_used_mb": 2852,
+   "largest_process_mb": 5267,
+   "largest_process": "rustc",
+   "samples_over_4_gib": 70
+  }
+ },
+ "by_memory": [
+  {
+   "crate": "azul_layout",
+   "version": "0.0.22",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 5346,
+   "wall_s": 264.05
+  },
+  {
+   "crate": "azul",
+   "version": "0.0.8",
+   "kind": "cdylib,rlib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 4962,
+   "wall_s": 165.72
+  },
+  {
+   "crate": "turso_core",
+   "version": "0.7.4",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 2899,
+   "wall_s": 105.67
+  },
+  {
+   "crate": "azul_core",
+   "version": "0.0.22",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 1805,
+   "wall_s": 61.82
+  },
+  {
+   "crate": "printpdf",
+   "version": "0.13.1",
+   "kind": "cdylib,rlib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 1320,
+   "wall_s": 38.31
+  },
+  {
+   "crate": "azul_storage",
+   "version": "0.1.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 1311,
+   "wall_s": 38.49
+  },
+  {
+   "crate": "azcloud_kit",
+   "version": "0.1.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 1304,
+   "wall_s": 38.83
+  },
+  {
+   "crate": "webrender",
+   "version": "0.62.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 1138,
+   "wall_s": 38.4
+  },
+  {
+   "crate": "azul_css",
+   "version": "0.0.22",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 1108,
+   "wall_s": 27.91
+  },
+  {
+   "crate": "iroh",
+   "version": "1.5.0",
+   "kind": "lib,cdylib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 1058,
+   "wall_s": 21.11
+  },
+  {
+   "crate": "lopdf",
+   "version": "0.47.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 922,
+   "wall_s": 21.32
+  },
+  {
+   "crate": "ash",
+   "version": "0.38.0+1.3.281",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 902,
+   "wall_s": 8.21
+  },
+  {
+   "crate": "allsorts",
+   "version": "0.17.4",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 789,
+   "wall_s": 21.25
+  },
+  {
+   "crate": "zbus",
+   "version": "5.19.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 782,
+   "wall_s": 18.06
+  },
+  {
+   "crate": "netlink_packet_route",
+   "version": "0.33.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 754,
+   "wall_s": 11.52
+  },
+  {
+   "crate": "noq_proto",
+   "version": "1.7.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 700,
+   "wall_s": 14.17
+  },
+  {
+   "crate": "icu_datetime",
+   "version": "2.4.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 662,
+   "wall_s": 7.51
+  },
+  {
+   "crate": "turso_sync_engine",
+   "version": "0.7.4",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 636,
+   "wall_s": 9.91
+  },
+  {
+   "crate": "image",
+   "version": "0.25.10",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 625,
+   "wall_s": 22.14
+  },
+  {
+   "crate": "atspi_proxies",
+   "version": "0.13.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 579,
+   "wall_s": 23.63
+  },
+  {
+   "crate": "turso_sync_sdk_kit",
+   "version": "0.7.4",
+   "kind": "lib,cdylib,staticlib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 571,
+   "wall_s": 14.25
+  },
+  {
+   "crate": "x11rb_protocol",
+   "version": "0.13.2",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 507,
+   "wall_s": 9.36
+  },
+  {
+   "crate": "atspi_common",
+   "version": "0.13.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 507,
+   "wall_s": 9.91
+  },
+  {
+   "crate": "rustls",
+   "version": "0.23.46",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 503,
+   "wall_s": 8.4
+  },
+  {
+   "crate": "tokio",
+   "version": "1.54.1",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 495,
+   "wall_s": 6.19
+  },
+  {
+   "crate": "webrender_api",
+   "version": "0.62.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 483,
+   "wall_s": 4.86
+  },
+  {
+   "crate": "moxcms",
+   "version": "0.8.1",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 479,
+   "wall_s": 12.89
+  },
+  {
+   "crate": "object",
+   "version": "0.40.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 478,
+   "wall_s": 4.65
+  },
+  {
+   "crate": "rust_fontconfig",
+   "version": "5.3.0",
+   "kind": "rlib,staticlib,cdylib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 476,
+   "wall_s": 12.83
+  },
+  {
+   "crate": "accesskit_unix",
+   "version": "0.24.1",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 472,
+   "wall_s": 7.77
+  },
+  {
+   "crate": "syn",
+   "version": "3.0.10",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 469,
+   "wall_s": 12.02
+  },
+  {
+   "crate": "regex_automata",
+   "version": "0.4.19",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 459,
+   "wall_s": 8.08
+  },
+  {
+   "crate": "reqwest",
+   "version": "0.13.5",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 457,
+   "wall_s": 6.37
+  },
+  {
+   "crate": "h2",
+   "version": "0.4.21",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 456,
+   "wall_s": 6.05
+  },
+  {
+   "crate": "azul_crypto",
+   "version": "0.1.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 450,
+   "wall_s": 11.12
+  },
+  {
+   "crate": "gpu_video_azul",
+   "version": "0.4.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 436,
+   "wall_s": 5.82
+  },
+  {
+   "crate": "rustix",
+   "version": "1.1.6",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 432,
+   "wall_s": 4.48
+  },
+  {
+   "crate": "zerocopy",
+   "version": "0.8.66",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 431,
+   "wall_s": 2.9
+  },
+  {
+   "crate": "rustls_rustcrypto",
+   "version": "0.1.5",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 401,
+   "wall_s": 8.86
+  },
+  {
+   "crate": "brotli",
+   "version": "8.0.4",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 394,
+   "wall_s": 3.17
+  }
+ ],
+ "by_time": [
+  {
+   "crate": "azul_layout",
+   "version": "0.0.22",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 5346,
+   "wall_s": 264.05
+  },
+  {
+   "crate": "azul",
+   "version": "0.0.8",
+   "kind": "cdylib,rlib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 4962,
+   "wall_s": 165.72
+  },
+  {
+   "crate": "turso_core",
+   "version": "0.7.4",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 2899,
+   "wall_s": 105.67
+  },
+  {
+   "crate": "azul_core",
+   "version": "0.0.22",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 1805,
+   "wall_s": 61.82
+  },
+  {
+   "crate": "azcloud_kit",
+   "version": "0.1.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 1304,
+   "wall_s": 38.83
+  },
+  {
+   "crate": "azul_storage",
+   "version": "0.1.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 1311,
+   "wall_s": 38.49
+  },
+  {
+   "crate": "webrender",
+   "version": "0.62.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 1138,
+   "wall_s": 38.4
+  },
+  {
+   "crate": "printpdf",
+   "version": "0.13.1",
+   "kind": "cdylib,rlib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 1320,
+   "wall_s": 38.31
+  },
+  {
+   "crate": "azul_css",
+   "version": "0.0.22",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 1108,
+   "wall_s": 27.91
+  },
+  {
+   "crate": "atspi_proxies",
+   "version": "0.13.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 579,
+   "wall_s": 23.63
+  },
+  {
+   "crate": "image",
+   "version": "0.25.10",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 625,
+   "wall_s": 22.14
+  },
+  {
+   "crate": "lopdf",
+   "version": "0.47.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 922,
+   "wall_s": 21.32
+  },
+  {
+   "crate": "allsorts",
+   "version": "0.17.4",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 789,
+   "wall_s": 21.25
+  },
+  {
+   "crate": "iroh",
+   "version": "1.5.0",
+   "kind": "lib,cdylib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 1058,
+   "wall_s": 21.11
+  },
+  {
+   "crate": "zbus",
+   "version": "5.19.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 782,
+   "wall_s": 18.06
+  },
+  {
+   "crate": "turso_sync_sdk_kit",
+   "version": "0.7.4",
+   "kind": "lib,cdylib,staticlib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 571,
+   "wall_s": 14.25
+  },
+  {
+   "crate": "noq_proto",
+   "version": "1.7.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 700,
+   "wall_s": 14.17
+  },
+  {
+   "crate": "moxcms",
+   "version": "0.8.1",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 479,
+   "wall_s": 12.89
+  },
+  {
+   "crate": "rust_fontconfig",
+   "version": "5.3.0",
+   "kind": "rlib,staticlib,cdylib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 476,
+   "wall_s": 12.83
+  },
+  {
+   "crate": "syn",
+   "version": "3.0.10",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 469,
+   "wall_s": 12.02
+  },
+  {
+   "crate": "netlink_packet_route",
+   "version": "0.33.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 754,
+   "wall_s": 11.52
+  },
+  {
+   "crate": "azul_crypto",
+   "version": "0.1.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 450,
+   "wall_s": 11.12
+  },
+  {
+   "crate": "pxfm",
+   "version": "0.1.30",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 380,
+   "wall_s": 10.87
+  },
+  {
+   "crate": "atspi_common",
+   "version": "0.13.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 507,
+   "wall_s": 9.91
+  },
+  {
+   "crate": "turso_sync_engine",
+   "version": "0.7.4",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 636,
+   "wall_s": 9.91
+  },
+  {
+   "crate": "x11rb_protocol",
+   "version": "0.13.2",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 507,
+   "wall_s": 9.36
+  },
+  {
+   "crate": "azlin_compress",
+   "version": "0.1.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 388,
+   "wall_s": 9.22
+  },
+  {
+   "crate": "rustls_rustcrypto",
+   "version": "0.1.5",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 401,
+   "wall_s": 8.86
+  },
+  {
+   "crate": "rustls",
+   "version": "0.23.46",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 503,
+   "wall_s": 8.4
+  },
+  {
+   "crate": "ash",
+   "version": "0.38.0+1.3.281",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 902,
+   "wall_s": 8.21
+  },
+  {
+   "crate": "regex_automata",
+   "version": "0.4.19",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 459,
+   "wall_s": 8.08
+  },
+  {
+   "crate": "accesskit_unix",
+   "version": "0.24.1",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 472,
+   "wall_s": 7.77
+  },
+  {
+   "crate": "icu_datetime",
+   "version": "2.4.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 662,
+   "wall_s": 7.51
+  },
+  {
+   "crate": "lepton_jpeg",
+   "version": "0.5.8",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 323,
+   "wall_s": 6.95
+  },
+  {
+   "crate": "reqwest",
+   "version": "0.13.5",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 457,
+   "wall_s": 6.37
+  },
+  {
+   "crate": "tokio",
+   "version": "1.54.1",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 495,
+   "wall_s": 6.19
+  },
+  {
+   "crate": "h2",
+   "version": "0.4.21",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 456,
+   "wall_s": 6.05
+  },
+  {
+   "crate": "gpu_video_azul",
+   "version": "0.4.0",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 436,
+   "wall_s": 5.82
+  },
+  {
+   "crate": "turso_parser",
+   "version": "0.7.4",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "s",
+   "lto": null,
+   "maxrss_mb": 353,
+   "wall_s": 5.32
+  },
+  {
+   "crate": "crypto_bigint",
+   "version": "0.7.12",
+   "kind": "lib",
+   "profile": "prod-release",
+   "target": null,
+   "label": "dll-prod-shared",
+   "opt": "3",
+   "lto": null,
+   "maxrss_mb": 361,
+   "wall_s": 5.09
+  }
+ ]
+}

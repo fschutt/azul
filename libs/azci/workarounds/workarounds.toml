@@ -1,0 +1,189 @@
+# The workarounds that come with AzCI. An entry says when it applies, what it does, whether the result is the same
+# as the real thing's, and how we know (a fixture and what it must give). An entry without a proof does not load.
+# `AzCI workaround prove` runs every proof. `until` is the tool and the version from which an entry is off.
+# The workflow file is read as it is and never written.
+format = 1
+
+[[workaround]]
+id = "apt-from-store"
+title = "apt-get install of packages that are only tools or data: take them from the tool store"
+keeps = "same"
+note = "There is no apt in WASM. A package that is a tool or plain files (apt-packages.toml) comes from the store."
+
+[workaround.when]
+programs = ["apt-get", "apt"]
+args_all = ["install"]
+packages = "store"
+
+[workaround.does]
+kind = "swap_tool"
+
+[workaround.proof]
+fixture = "apt-from-store.yml"
+matches = ["tools:0"]
+not_matches = ["native:0"]
+applied = "tool store: curl jq fonts-dejavu-core"
+
+[[workaround]]
+id = "rustc-wrapper-cache"
+title = "cargo builds: the compile cache of AzCI stands in front of rustc"
+keeps = "same"
+note = "RUSTC_WRAPPER is AzCI itself. A step that sets its own wrapper is left alone."
+
+[workaround.when]
+programs = ["cargo"]
+args_any = ["build", "test", "bench", "doc", "rustc", "install"]
+env_unset = ["RUSTC_WRAPPER"]
+
+[workaround.does]
+kind = "wrapper"
+[workaround.does.env]
+RUSTC_WRAPPER = "AzCI"
+AZCI_RUSTC_CACHE = "1"
+
+[workaround.proof]
+fixture = "rustc-wrapper-cache.yml"
+matches = ["build:1", "build:2"]
+not_matches = ["build:0", "own:0", "fmt:0"]
+applied = "set AZCI_RUSTC_CACHE=1 RUSTC_WRAPPER=AzCI"
+
+[[workaround]]
+id = "rustc-readonly-check"
+title = "cargo check and cargo clippy with a rustc that lacks the read-only fix: take the rustc of the store"
+keeps = "same"
+available = false
+note = "The store's rustc has the fix (patches 0011 and 0014). Only a rustc of another origin lacks it, such as a Higan-type build. Nothing swaps a rustc in a run yet."
+
+[workaround.when]
+programs = ["cargo"]
+args_any = ["check", "clippy"]
+tool = "rustc"
+tool_origin = "other"
+
+[workaround.does]
+kind = "swap_tool"
+tool = "rustc"
+
+[workaround.proof]
+fixture = "rustc-readonly-check.yml"
+matches = ["lint:0", "lint:1"]
+not_matches = ["fmt:0"]
+tool_origins = { rustc = "other" }
+applied = "not available yet: The store's rustc has the fix (patches 0011 and 0014). Only a rustc of another origin lacks it, such as a Higan-type build. Nothing swaps a rustc in a run yet."
+
+[[workaround]]
+id = "proc-macro-process"
+title = "procedural macros: works with the store rustc for wasm32 targets"
+keeps = "same"
+note = "works with the store rustc for wasm32 targets; other targets wait for our own rustc build"
+
+[workaround.when]
+programs = ["cargo"]
+args_any = ["build", "test", "check", "clippy", "doc", "bench"]
+lock_crate_any = ["serde_derive", "thiserror-impl", "async-trait", "tokio-macros", "clap_derive", "pin-project-internal"]
+
+[workaround.does]
+kind = "none"
+
+[workaround.proof]
+fixture = "proc-macro-process.yml"
+lock_crates = ["serde_derive"]
+matches = ["build:0"]
+not_matches = ["fmt:0"]
+applied = "no change: works with the store rustc for wasm32 targets; other targets wait for our own rustc build"
+
+[[workaround]]
+id = "lto-refusal"
+title = "the rustc of the store refuses LTO: the profile gets lto = false in the environment of the cargo call"
+keeps = "approximate"
+until_text = "a rustc whose LLVM matches its std is there (our own rebuild)"
+note = "The store's rustc (LLVM 21) cannot read the bitcode of its std (LLVM 22), so lto = thin or fat fails with exit 101. lto = false and off build and run. The step gets CARGO_PROFILE_<PROFILE>_LTO=false. The binary differs a little: for thin LTO about 0.13 percent of .text (comment in azul's Cargo.toml)."
+
+[workaround.when]
+programs = ["cargo"]
+args_any = ["build", "rustc", "test", "bench", "install"]
+tool = "rustc"
+tool_origin = "store"
+lto = "profile"
+
+[workaround.does]
+kind = "set_env"
+[workaround.does.env]
+"CARGO_PROFILE_{PROFILE}_LTO" = "false"
+
+[workaround.proof]
+fixture = "lto-refusal.yml"
+matches = ["prod:0"]
+not_matches = ["prod:1", "prod:2", "flag:0"]
+profile_lto = { prod-release = "thin" }
+applied = "set CARGO_PROFILE_PROD_RELEASE_LTO=false"
+
+[[workaround]]
+id = "codegen-units-native-lane"
+title = "azul-layout and azul-dll built in one codegen unit: 16 units, 24 to 50 percent less time"
+keeps = "approximate"
+status = "to confirm"
+note = "Only for the two packages that are over the cap of the wasm lane and run in the native lane, in a profile with codegen-units below 16 (prod-release has 1). Measured on a runner with 4 cores, whole library from nothing: azul_layout 250 s to 190 s and 5345 MB to 3900 MB (under the 4096 MB cap), azul 174 s to 87 s and 4966 MB to 5214 MB (still over the cap), libazul.so 81.5 MB to 84.0 MB. A rebuild of one crate: azul_layout 204 s to 113 s, azul 268 s to 138 s. More units give LLVM less to inline across them, so the code differs a little. The profile in the manifest is not written."
+
+[workaround.when]
+programs = ["cargo"]
+args_any = ["build", "rustc", "install"]
+package_any = ["azul-dll", "azul-layout"]
+codegen_units_below = 16
+
+[workaround.does]
+kind = "add_flag"
+flags = [
+  "--config=profile.{profile}.package.azul-layout.codegen-units=16",
+  "--config=profile.{profile}.package.azul-dll.codegen-units=16",
+]
+
+[workaround.proof]
+fixture = "codegen-units.yml"
+matches = ["prod:0"]
+not_matches = ["prod:1", "prod:2", "prod:3", "other:0"]
+profile_codegen_units = { prod-release = "1", release = "16", e2e-dll = "256" }
+applied = "add --config=profile.prod-release.package.azul-layout.codegen-units=16 --config=profile.prod-release.package.azul-dll.codegen-units=16"
+
+[[workaround]]
+id = "path-from-store"
+title = "a program that starts other commands in a guest: the coreutils of the store and an explicit PATH"
+keeps = "same"
+note = "The guest has no coreutils on PATH. The program is started with the engine flag --use and the coreutils package of the store (wasmer/coreutils or icedcoffee/coreutils), and with PATH=/bin:/usr/bin:/usr/local/bin. PATH alone is not enough for make: echo is not found, exit 127. --use alone is not enough for which: it needs the PATH. Run 48970632762: make prints built by make, timeout 1 sleep 5 exits 124 after 1 s, which ls prints /usr/bin/ls. A wrapper in front counts as the program: timeout 5 make is a command of timeout."
+
+[workaround.when]
+programs = ["make", "timeout", "xargs", "env", "which", "sh -c"]
+
+[workaround.does]
+kind = "engine_flag"
+flags = ["--use {tool}"]
+tool = "coreutils"
+[workaround.does.env]
+PATH = "/bin:/usr/bin:/usr/local/bin"
+
+[workaround.proof]
+fixture = "path-from-store.yml"
+matches = ["guest:0", "guest:1", "guest:2", "guest:3", "guest:4", "guest:5"]
+not_matches = ["guest:6", "guest:7", "guest:8"]
+applied = "engine flag --use coreutils, set PATH=/bin:/usr/bin:/usr/local/bin"
+
+[[workaround]]
+id = "cxx-link-line"
+title = "C++ in a guest: the link line gets -lc++ -lc++abi, never -lunwind"
+keeps = "same"
+note = "The package icedcoffee/cc has cc, gcc and clang but no clang++, and clang -x c++ links only -lc. The words -lc++ -lc++abi go at the end of the link line. It works with and without -fno-exceptions and -fno-rtti, and for std::println. The sysroot has no libunwind.a, so -lunwind is never added: alone it fails with unable to find library. Runs 48970967094 and 48971215783: clang -std=c++23 -x c++ hello-iostream.cpp -lc++ -lc++abi -o x.wasm links and runs, and prints hi from c++ 202302. A command with -c, -S or -E has no link line and is left alone. A step that calls clang++ by that name still has no program in the package: the entry adds the link line only."
+
+[workaround.when]
+programs = ["clang", "gcc", "cc", "c++", "g++", "clang++"]
+cxx_link = true
+
+[workaround.does]
+kind = "link_args"
+args = ["-lc++", "-lc++abi"]
+never = ["-lunwind"]
+
+[workaround.proof]
+fixture = "cxx-link-line.yml"
+matches = ["guest:0", "guest:1", "guest:2", "guest:3"]
+not_matches = ["guest:4", "guest:5", "guest:6", "guest:7"]
+applied = "add -lc++ -lc++abi to the link line and never -lunwind"

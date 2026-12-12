@@ -1,0 +1,1048 @@
+//! AzCI runs shell commands as CI jobs inside Wasmer (WASIX), never natively.
+//! Without arguments it opens a window; with arguments it is a command line.
+
+#[cfg(feature = "gui")]
+mod gui;
+mod apt;
+mod bench;
+mod apt_index;
+mod cache;
+mod cache_cmd;
+mod catalogue;
+mod check;
+mod expr;
+mod export;
+mod github;
+mod inventory;
+mod plan;
+mod job;
+mod job_run;
+mod lanes;
+mod keychain;
+mod location;
+mod lost;
+mod mesh;
+mod metrics;
+mod metrics_cmd;
+mod metrics_flow;
+#[cfg(target_os = "macos")]
+mod metrics_mac;
+mod metrics_proc;
+mod metrics_report;
+#[cfg(feature = "metrics-db")]
+mod metrics_db;
+mod native;
+mod node;
+#[cfg(feature = "gui")]
+mod password_vault;
+mod profile;
+mod ready;
+mod regress;
+mod replicate;
+mod runner;
+mod runtime;
+mod rustc_cache;
+mod rustc_flags;
+mod rustc_measure;
+mod secrets;
+mod shell;
+mod speculate;
+mod split;
+mod static_reading;
+mod step_class;
+mod stepwise;
+mod tool_use;
+mod trace_cmd;
+mod tools;
+mod run_state;
+mod shadow;
+mod workaround;
+mod workaround_cmd;
+mod workflow;
+
+use std::{
+    fs,
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use azlin_secrets::Zeroizing;
+use job::{seconds, Engine, Job, Spec, State, Status, Store};
+use tool_use::Used;
+
+const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
+
+  azci                               open the window
+  azci setup                         get Wasmer from the tool store now; any command that
+                                     needs it does so by itself
+  azci run [--use PKG] [--tool NAME] [--engine E] [SECRETS] -- '<cmd>'
+                                     copy the git checkout, start a job, print its number.
+                                     A job finds CI, GITHUB_REPOSITORY, GITHUB_SHA,
+                                     GITHUB_REF, GITHUB_ENV and GITHUB_OUTPUT as on GitHub.
+                                     --tool NAME adds a program of the tool store (also
+                                     with split); a patched one is named before it runs.
+                                     cargo and rustc also get HOME=/tmp and a 32 MiB stack
+                                     With --store, a tool also gets the variables it reads
+                                     from that store, such as GH_TOKEN for gh
+  azci status [job]                  all jobs, or one
+  azci wait <job>                    wait for a job and exit with its exit code
+  azci log <job> [-n N]              a job's output (the last N lines)
+  azci cancel <job>                  stop a job
+  azci files <job>                   the files of a job's work folder, also while it runs
+  azci get <job> <path> [dest]       copy one file out
+  azci split <steps.txt> [-j N] [--use PKG] [--engine E] [SECRETS]
+                                     one command per line, run as parallel jobs
+  azci split --speculate <steps.txt> the same, with the result of a serial run: every step
+                                     starts at once, and one that missed an earlier
+                                     step's write runs again
+
+  azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip]
+                                     [--keep-going] [--json] [--use PKG] [--tool NAME] [--engine E]
+                                     the steps of one job of a workflow. The jobs it waits for are
+                                     assumed, not run; an artifact of such a job is taken from DIR/<name>;
+                                     a step that publishes is never run. The result is not passed when
+                                     something was assumed or left out. --native: on a CI runner, in this folder
+  azci trace record <steps.txt> --out DIR [--overhead] [--use PKG] [--tool NAME] [--engine E]
+                                     run the steps one after the other in one guest folder and
+                                     keep, per step, the files it read, wrote, listed and asked about
+  azci trace replay <DIR> [-j N] [--ahead N] [--ignore TEXT]... [--json]
+                                     offline: the schedule of the recorded steps if every step
+                                     started early, the reruns it needs, the minutes it saves
+  azci trace static <steps.txt> [--times DIR] [-j N] [--ahead N] [--ignore TEXT]... [--json]
+                                     the same from the scripts alone, nothing run; with --times
+                                     the seconds of an earlier record, and the reading against its trace
+
+  azci regress run [--engine W] [--stock W] [--candidate W] [--case ID]... [--strict] [--json]
+                                     our own cases (regress/cases) against each Wasmer given: one matrix,
+                                     ok / REGRESSION / DROPPABLE / STILL-NEEDED / SKIP, exit 1 on a REGRESSION
+  azci regress tools [--engine W] [--case ID]...
+                                     the tool smokes against baseline.toml: what moved (hash, time)
+  azci regress baseline --update --yes [--case ID]...
+                                     the only way to change baseline.toml
+  azci regress list                  the cases, what they guard
+
+  azci split <steps.txt> --node A --node B [-j N]
+                                     the steps over several nodes (--node all: every
+                                     node), N at a time on each; what they write comes
+                                     back into one local job
+
+  A step `@macos <program> [args]` in that file runs natively on this Mac, after the
+  steps without `@`: a program those built or the checkout has.
+  azci native allow macos            let this Mac run such steps (off until then)
+  azci native forbid macos
+
+  azci inventory <file.yml> [--json] [--all]
+                                     what a GitHub workflow file uses: jobs after the
+                                     matrices, the longest chain of needs, steps, which
+                                     programs its run lines start, which actions, how many
+                                     cargo commands; nothing is run
+
+  azci export <file.yml> --dir D --job ID... [--unknown run|skip]
+                                     the steps of these jobs (Linux cells) as scripts below D,
+                                     one for each step and one for each job, and D/steps.txt
+                                     with a line for each job; nothing is run
+
+  azci check [file.yml] [--wanted] [--json] [--all] [--manifest tools.json]
+                                     can this workflow run here at all? Every program its
+                                     run lines start and every action it uses is ok,
+                                     patched, native (a node that allows it), missing (no
+                                     build for WASM) or unsure (made up at run time). Exit
+                                     0, or 3 when a job cannot run. --wanted lists what is
+                                     missing, by the jobs it blocks. --observed <file> (the
+                                     programs a run started, one on a line) compares that
+                                     with the reading; with --write-lock <file> it writes
+                                     the tool lock of that run. --called also checks the
+                                     workflows a job calls. --apt counts the packages of
+                                     apt-get install: per package, per job, in four classes
+                                     (data, tool, toolchain, native-only) from the table
+                                     apt-packages.toml (--apt-table <file> reads another).
+                                     --deep reads the package and contents indexes of the
+                                     image (--image ubuntu-22.04 or ubuntu-24.04), keeps
+                                     them by digest next to the tool cache (AZCI_APT_CACHE
+                                     names another folder), and says what each package
+                                     really holds: programs the store has a tool for,
+                                     programs it has not (with the Debian source package),
+                                     headers and libraries only to link against, data.
+                                     --classes gives each job a class by what its steps do:
+                                     generator (writes data, portable tools: WASM), builder
+                                     (writes a native file, does not run it: a cross
+                                     toolchain), runner (starts a native file or program:
+                                     tests, e2e; maybe WASM for Rust tests) or publisher
+                                     (upload, deploy, sign). The highest class of a step is
+                                     the job's. What cannot be said is unknown, with the step.
+                                     --ready says for each job whether it can start alone:
+                                     ready, ready after <job> (an artifact or an output),
+                                     needs network, needs secret X, needs context Y.
+
+  azci plan [file.yml] [--network none|fake:<file.toml>] [--costs file.toml]
+            [--explain] [--json] [--all]
+                                     where would each job of the workflow go if it were
+                                     submitted now, and why? From the reports of the nodes of
+                                     a network and the seconds each job took before (--costs).
+                                     With no node added it says so, and shows what this
+                                     machine alone could do. fake:<file> is a made-up network:
+                                     [[node]] entries with name, count, os, arch, cores,
+                                     memory_gb, speed, link_mbps, tier, native, tools, pool
+                                     (a name or a list), start_delay_s, queue_delay_s, same_os; [pool.x]
+                                     slots shared by nodes; [busy] spans in which others
+                                     hold slots. A costs file with replay = true is one real
+                                     run: a job that is not in it did not run. Exit 3 when a
+                                     job cannot run on any node.
+  azci plan [--like <job> | --seconds N] -- '<command>'
+                                     where would this command go right now, node by node
+  azci check [file.yml] --plan       the check, then the plan
+
+  azci cache stats [--dir D] [--json]
+                                     the compile cache: size against its limit (a tenth of
+                                     the disk), hits, misses, time saved, entries compiled again
+  azci cache gc | purge --yes | env [--peers a,b]
+                                     delete the oldest entries / all of them / print the
+                                     variables that turn it on for cargo (RUSTC_WRAPPER=azci,
+                                     AZCI_RUSTC_CACHE=1, AZCI_CACHE_DIR, AZCI_CACHE_PEERS)
+  azci cache sync <node> [--push|--pull]
+                                     copy the entries one side has and the other lacks
+  azci cache suggest [file.yml] [--called] [--json]
+                                     which folders of a workflow (node_modules, ~/.cargo, ...)
+                                     are worth a cache, keyed by which lock file
+
+  azci split <steps.txt> [--node A]... --metrics-to PLACES
+                                     where the numbers of the run go: here (default, the file
+                                     ~/.azlin/ci/runs/<run>/metrics.sqlite; AZLIN_CI_RUNS names
+                                     another folder), a folder; comma between several places.
+                                     Once a second a step's process tree is measured on its
+                                     node: wall and CPU time, processes, threads, memory,
+                                     page faults, bytes read and written, open files, free
+                                     inodes and disk, network. Numbers and ids only, never
+                                     a command line, a variable or a path; what looks like a
+                                     secret is dropped. At most 2 KB/s from a node. Off with
+                                     `[metrics] off = true` in .azlin/ci.toml or ci.toml in
+                                     the store, or AZCI_METRICS=off.
+  azci report [<run>|<file.sqlite>] [--json] [--html [file.html]] [--runs <folder>]
+                                     what the numbers of a run say (the newest run without a
+                                     name): per job wall, CPU mean, peak memory, the longest
+                                     waits (queue, tool download, cache, needs) and the
+                                     stretches under 5% CPU for over 10 s. --html writes one
+                                     small file with a timeline: a lane per node and job.
+  azci workaround ls [--json]        the workarounds: what each looks for and does, whether the result
+                                     stays the same or is approximated, which are not available yet
+  azci workaround prove              run the proof of each: a fixture and what it must give (exit 3
+                                     when one fails). An entry without a proof does not load.
+                                     Entries are data: built in, and *.toml in <store>/workarounds
+  azci explain <run>[/<job>] [--json] [--runs <folder>]
+                                     the workarounds a run used, for each step, and what each
+                                     looks for. One line says: ran with 3 workarounds (2 same,
+                                     1 approximated). The workflow file is read as it is, never
+                                     changed. A step is pass, fail, pass (approximated) or not run;
+                                     a job with a step that did not run is not green; a publisher
+                                     step (release, deploy, upload, notarize) never runs in best
+                                     effort, only when asked, with the real secrets. --strict makes
+                                     an approximation a failure; --best-effort is the default.
+  azci metrics <job> [--since N] [--every K] [--max-bytes B]
+                                     the numbered records of a job on this machine (what the
+                                     machine that started the run asks a node for)
+
+  A node gets the files git tracks; codesign and xcrun get only the files they name.
+  Build caches (target/*/deps and the like, node_modules) stay on the node. A step can
+  say it itself, in front of its command: `@send=dist,app.entitlements` or `@send=all`,
+  `@back=target/release/app` or `@back=all`.
+
+  azci tool ls                       the tools you have; a patched one is marked, with why
+  azci tool fetch <name>...          have these tools in the local cache, copied from
+                                     https://tools.azlin.io if they are not yet
+                                     (AZCI_MASTER_URL names another master)
+  azci tool replicate [--from S] --to S [name...]
+                                     copy the tools that are missing, or a whole store
+                                     into one of your own. S: a database file (name.db),
+                                     a folder, drive:<folder> on your Azlin Drive, the
+                                     address of a libsql server, an https:// address (to
+                                     read from), `local` or `master`
+  With a store of your own (AZCI_TOOLS=<one of these>) azci uses that one and no other.
+
+  azci bench machine [--engine E]    what this machine is (processor, cores, memory, kernel, Wasmer,
+                                     engine), as JSON
+  azci bench time [--runs N] [--name N] [--suite S] [--out FILE] -- <command> [args...]
+                                     run the command N times (5 by default, at most 100); one JSON
+                                     result file with the median, least and most of the seconds, the
+                                     machine, the commit and the run id. A run that fails is an
+                                     error and writes no file
+  azci bench cost [--prices FILE] [--plan NAME] [--hours H] [--json] [--out FILE] [<result.json>...]
+                                     only arithmetic, from results of the suite e2e (jobs with
+                                     name, platform and seconds; wall_seconds) and a file of prices
+                                     (each with its source and date): the cost of a run at GitHub's
+                                     list price and on hourly or monthly servers, the cost per
+                                     1000 job-minutes, and the utilisation above which a monthly
+                                     server costs less than hourly ones. Without result files only
+                                     the last is printed
+
+  azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>]
+                                     install azci on a Linux machine over ssh
+  azci node ls                       the nodes, and why one was last lost
+  --node <name>                      with run, status, wait, log, files, get, cancel:
+                                     do it on that node
+
+A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without network.
+--use adds a Wasmer package, for example --use python/python.
+--engine: wasmer:cranelift (default), wasmer:singlepass, wasmer:llvm, wasmer:v8.
+AZCI_HOME: where the jobs are kept. AZCI_WASMER: the wasmer program to use.
+AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (trace record, split --speculate); default 256 MB.
+
+SECRETS of a job: --secret NAME, once for each one it needs. It gets those and no others,
+as environment variables. --repo R and --env E add that repository's and environment's,
+--store NAME takes them from that store for this run only. The narrowest scope wins:
+runner, environment, repository, organization. A job on this machine is the runner
+`local`; a job on a node is the runner with the node's name.";
+
+fn help() -> String {
+    format!("{HELP}\n\n{}", secrets::USAGE)
+}
+
+/// More parallel jobs than this are capped.
+const MOST_AT_ONCE: usize = 64;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `RUSTC_WRAPPER=AzCI` with `AZCI_RUSTC_CACHE=1` or `AZCI_RUSTC_MEASURE=<file>`: cargo starts
+    // `AzCI <rustc> <arguments>`
+    let on = |name: &str| std::env::var(name).ok().filter(|v| !matches!(v.as_str(), "" | "0" | "off"));
+    let switch = on("AZCI_RUSTC_CACHE").or_else(|| on("AZCI_RUSTC_MEASURE"));
+    if rustc_cache::is_wrapper_call(&args, switch.as_deref()) {
+        return ExitCode::from(rustc_cache::wrapper(&args));
+    }
+    match command(&args) {
+        Ok(code) => ExitCode::from(code),
+        Err(why) => {
+            eprintln!("AzCI: {why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Prints a line. A closed pipe (`azci files 3 | head`) is not an error.
+fn say(line: &str) {
+    let _ = writeln!(io::stdout(), "{line}");
+}
+
+#[cfg(feature = "gui")]
+fn no_arguments(store: Store) -> u8 {
+    gui::open(store);
+    0
+}
+
+#[cfg(not(feature = "gui"))]
+fn no_arguments(_: Store) -> u8 {
+    say(&help());
+    0
+}
+
+fn command(args: &[String]) -> Result<u8, String> {
+    let store = Store::open_default()?;
+    let (nodes, args) = take_nodes(args)?;
+    if !nodes.is_empty() {
+        if args.first().is_some_and(|a| a == "split") {
+            return split_over_nodes(&store, &nodes, &args[1..]);
+        }
+        let [node] = nodes.as_slice() else {
+            return Err("only split takes several --node".to_string());
+        };
+        return on_node(&store, &node::Node::load(&store, node)?, &args);
+    }
+    let Some((name, rest)) = args.split_first() else {
+        return Ok(no_arguments(store));
+    };
+    match name.as_str() {
+        "setup" => {
+            let wasmer = runner::announced(&store)?;
+            say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
+        }
+        "run" => run(&store, rest)?,
+        "node" => node::command(&store, rest)?,
+        "native" => native::command(&store, rest)?,
+        "secret" => secrets::command(rest)?,
+        "tool" | "tools" => tools::command(rest)?,
+        "inventory" => return inventory::command(rest),
+        "export" => return export::command(rest),
+        "check" => return check::command(rest),
+        "plan" => return plan::command(&store, rest),
+        "cache" => return cache_cmd::command(&store, rest),
+        "bench" => return bench::command(&store, rest),
+        "metrics" => metrics_cmd::metrics(&store, rest)?,
+        "workaround" | "workarounds" => return workaround_cmd::command(&store, rest),
+        "explain" => return workaround_cmd::explain(&store, rest),
+        "report" => return metrics_cmd::report(rest),
+        // what the cache of another machine calls over ssh: the request on stdin, the answer on stdout
+        "__cache" => cache_cmd::serve_stdio(rest)?,
+        "__facts" => say(plan::facts_text().trim_end()),
+        // what `run --node` calls on the node: on stdin the job's secrets, then its files
+        // as a tar stream
+        "__receive" => {
+            let run = parse_run(rest)?;
+            let secrets = Zeroizing::new(runner::read_stdin_start(run.secret_bytes)?);
+            runner::find_wasmer(&store)?;
+            let job = runner::start(&store, &run.spec, &secrets, runner::unpack_stdin)?;
+            say(&job.number.to_string());
+        }
+        "status" if rest.is_empty() => list(&store),
+        "status" => {
+            let job = job_named(&store, rest)?;
+            say(&format!(
+                "job {}: {}\nengine: {}\ncommand: {}\nwork folder: {}",
+                job.number,
+                job.state().describe(),
+                job.spec().engine.name(),
+                job.spec().command,
+                job.work().display()
+            ));
+        }
+        // what `split --node` calls on a node
+        "__wait" => {
+            let job = job_named(&store, rest)?;
+            let state = runner::wait(&job);
+            say(&format!(
+                "azci-step\t{}\t{}\t{}",
+                state.status == Status::Passed,
+                state.duration_ms(),
+                ending(&state)
+            ));
+        }
+        "__outputs" => {
+            let back = profile::Back::parse(rest.get(1).map_or("", String::as_str));
+            runner::pack_outputs(&job_named(&store, rest)?, &back)?;
+        }
+        // what a lost node is asked about the step it had
+        "__state" => say(job_named(&store, rest)?.state().status.name()),
+        "__has-tool" => {
+            if tool_use::has(&store, &tool_named(rest)?) {
+                say("yes");
+            }
+        }
+        "__take-tool" => tool_use::take(&store, &tool_named(rest)?, io::stdin().lock())?,
+        "__has-wasmer" => {
+            if runtime::has(&store) {
+                say("yes");
+            }
+        }
+        "__take-wasmer" => {
+            let digest = rest.first().ok_or("that is not a Wasmer")?;
+            runtime::take(&store, digest, &rest[1..], io::stdin().lock())?;
+        }
+        "wait" => {
+            let job = job_named(&store, rest)?;
+            let state = runner::wait(&job);
+            say(&format!("job {}: {}", job.number, state.describe()));
+            return Ok(exit_code(&state));
+        }
+        "log" => log(&store, rest)?,
+        "cancel" => {
+            let job = job_named(&store, rest)?;
+            let state = runner::cancel(&job)?;
+            say(&format!("job {}: {}", job.number, state.describe()));
+        }
+        "files" => {
+            for file in job_named(&store, rest)?.files() {
+                say(&format!("{:>10}  {}", file.bytes, file.path));
+            }
+        }
+        "get" => get(&store, rest)?,
+        "split" => return split_steps(&store, rest),
+        "trace" => return trace_cmd::command(&store, rest),
+        "job" => return job_run::command(&store, rest),
+        "regress" => return regress::command(&store, rest),
+        "__supervise" => runner::supervise(&store, &job_named(&store, rest)?)?,
+        "help" | "-h" | "--help" => say(&help()),
+        "-V" | "--version" => say(concat!("azci ", env!("CARGO_PKG_VERSION"))),
+        other => return Err(format!("unknown command {other:?}, see `azci help`")),
+    }
+    Ok(0)
+}
+
+fn job_named(store: &Store, args: &[String]) -> Result<Job, String> {
+    let name = args.first().ok_or("which job? (its number, see `azci status`)")?;
+    let number = name.parse().map_err(|_| format!("{name:?} is not a job number"))?;
+    store.job(number)
+}
+
+fn tool_named(args: &[String]) -> Result<Used, String> {
+    let used = args.first().and_then(|text| Used::parse(text));
+    used.ok_or_else(|| "that is not a tool".to_string())
+}
+
+/// What `run` was asked for.
+struct Run {
+    spec: Spec,
+    /// `--tool NAME`
+    tools: Vec<String>,
+    wanted: secrets::Wanted,
+    /// `--secret-bytes N`, of `__receive` only: so much of stdin is the job's secrets.
+    secret_bytes: usize,
+}
+
+/// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
+fn parse_run(args: &[String]) -> Result<Run, String> {
+    const USAGE: &str = "usage: azci run [--use PKG] [--tool NAME] [--engine E] \
+                         [--secret NAME]... [--repo R] [--env ENV] [--store NAME] -- '<command>'";
+    let mut spec = Spec::default();
+    let mut tools = Vec::new();
+    let mut wanted = secrets::Wanted::default();
+    let mut secret_bytes = 0;
+    let mut args = args.iter();
+    loop {
+        match args.next().map(String::as_str) {
+            Some("--use") => spec.packages.push(args.next().ok_or(USAGE)?.clone()),
+            Some("--engine") => spec.engine = Engine::parse(args.next().ok_or(USAGE)?)?,
+            Some("--secret-bytes") => {
+                secret_bytes = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| *n <= secrets::LARGEST_PACK)
+                    .ok_or(USAGE)?;
+            }
+            Some("--outputs") => spec.outputs = true,
+            Some("--tool") => tools.push(args.next().ok_or(USAGE)?.clone()),
+            // of `__receive` only: the sender has put the file here
+            Some("--tool-file") => {
+                let used = args.next().and_then(|text| Used::parse(text));
+                spec.tools.push(used.ok_or(USAGE)?);
+            }
+            Some("--var") => {
+                let (name, value) = args
+                    .next()
+                    .filter(|pair| !pair.contains(char::is_control))
+                    .and_then(|pair| pair.split_once('='))
+                    .ok_or(USAGE)?;
+                spec.variables.push((name.to_string(), value.to_string()));
+            }
+            Some("--") => break,
+            Some(flag) if wanted.take(flag, &mut args)? => {}
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    spec.command = args.cloned().collect::<Vec<_>>().join(" ");
+    if spec.command.trim().is_empty() {
+        return Err(USAGE.to_string());
+    }
+    Ok(Run { spec, tools, wanted, secret_bytes })
+}
+
+/// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
+fn hidden_in(packs: &[Zeroizing<Vec<u8>>]) -> Vec<String> {
+    let mut hidden: Vec<String> = packs
+        .iter()
+        .filter_map(|pack| secrets::unpack(pack).ok())
+        .flat_map(|values| secrets::hidden(&values))
+        .collect();
+    hidden.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    hidden.dedup();
+    hidden
+}
+
+/// The secrets of a job on `runner`, ready to be handed to it.
+fn secrets_of(wanted: &secrets::Wanted, runner: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    Ok(Zeroizing::new(secrets::pack(&secrets::for_job(wanted, runner)?)))
+}
+
+fn run(store: &Store, args: &[String]) -> Result<(), String> {
+    let mut run = parse_run(args)?;
+    runner::announced(store)?;
+    let checkout = runner::checkout_root()?;
+    github::add(&mut run.spec.variables, &checkout);
+    run.spec.tools.extend(tool_use::fetch(store, &run.tools, &mut run.wanted)?);
+    let secrets = secrets_of(&run.wanted, "local")?;
+    let job = runner::start(store, &run.spec, &secrets, |work| {
+        runner::copy_checkout(&checkout, work)
+    })?;
+    say(&job.number.to_string());
+    Ok(())
+}
+
+/// Takes every `--node <name>` out of the arguments (not out of the command after `--`).
+fn take_nodes(args: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut args = args.to_vec();
+    let mut nodes = Vec::new();
+    loop {
+        let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+        let Some(at) = args[..end].iter().position(|a| a == "--node") else {
+            return Ok((nodes, args));
+        };
+        if at + 1 >= end {
+            return Err("--node needs a name".to_string());
+        }
+        nodes.push(args.remove(at + 1));
+        args.remove(at);
+    }
+}
+
+fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, String> {
+    match args.first().map(String::as_str) {
+        Some("run") => {
+            let mut run = parse_run(&args[1..])?;
+            run.spec.tools.extend(tool_use::fetch(store, &run.tools, &mut run.wanted)?);
+            tool_use::give(node, store, &run.spec.tools)?;
+            // unsealed here: the node needs no key
+            let secrets = secrets_of(&run.wanted, &node.name)?;
+            say(&node::run(node, &run.spec, &secrets)?);
+        }
+        Some("get") => say(&node::get(node, &args[1..])?.display().to_string()),
+        Some("status" | "wait" | "log" | "files" | "cancel" | "metrics") => return node::forward(node, args),
+        _ => return Err("--node goes with run, status, wait, log, files, get or cancel".to_string()),
+    }
+    Ok(0)
+}
+
+/// The first line of a command, short enough for a table.
+fn short(command: &str) -> String {
+    let line = command.lines().next().unwrap_or("");
+    let mut short: String = line.chars().take(60).collect();
+    if short.len() < command.len() {
+        short.push_str(" ...");
+    }
+    short
+}
+
+fn list(store: &Store) {
+    let jobs = store.jobs();
+    if jobs.is_empty() {
+        say("no jobs yet");
+        return;
+    }
+    say(" job  status          time  engine             command");
+    for job in jobs {
+        let state = job.state();
+        let spec = job.spec();
+        say(&format!(
+            "{:>4}  {:<10}  {:>8}  {:<17}  {}",
+            job.number,
+            state.status.name(),
+            seconds(state.duration_ms()),
+            spec.engine.name(),
+            short(&spec.command)
+        ));
+    }
+}
+
+fn exit_code(state: &State) -> u8 {
+    match state.status {
+        Status::Passed => 0,
+        Status::Failed => state
+            .exit
+            .and_then(|c| u8::try_from(c).ok())
+            .filter(|c| *c != 0)
+            .unwrap_or(1),
+        Status::Cancelled => 130,
+        _ => 1,
+    }
+}
+
+fn log(store: &Store, args: &[String]) -> Result<(), String> {
+    let job = job_named(store, args)?;
+    match &args[1..] {
+        [] => {
+            let mut file = fs::File::open(job.log_path()).map_err(|e| e.to_string())?;
+            let _ = io::copy(&mut file, &mut io::stdout());
+        }
+        [flag, count] if flag == "-n" => {
+            let count = count.parse().map_err(|_| format!("{count:?} is not a number"))?;
+            let _ = write!(io::stdout(), "{}", job.log_tail(count));
+        }
+        _ => return Err("usage: azci log <job> [-n N]".to_string()),
+    }
+    Ok(())
+}
+
+fn get(store: &Store, args: &[String]) -> Result<(), String> {
+    let job = job_named(store, args)?;
+    let path = args.get(1).ok_or("usage: azci get <job> <path> [dest]")?;
+    let from = job.file(path)?;
+    // `-`: to stdout (`get --node` reads it from there)
+    if args.get(2).is_some_and(|d| d == "-") {
+        let mut file = fs::File::open(&from).map_err(|e| e.to_string())?;
+        io::copy(&mut file, &mut io::stdout()).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let mut to = PathBuf::from(args.get(2).map_or(".", String::as_str));
+    if to.is_dir() {
+        to.push(from.file_name().ok_or("the file has no name")?);
+    }
+    fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    say(&to.display().to_string());
+    Ok(())
+}
+
+/// How a step ended, in the splitter's table.
+fn ending(state: &State) -> String {
+    match (state.status, state.exit) {
+        (Status::Failed, Some(code)) => format!("failed (exit {code})"),
+        (status, _) => status.name().to_string(),
+    }
+}
+
+/// `split <steps.txt> --node A --node B …`, and a split with native steps. Without nodes
+/// the WASM steps run on this machine. What the steps write comes into one job here, and
+/// the native steps run in its folder afterwards.
+fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<u8, String> {
+    const USAGE: &str = "usage: azci split <steps.txt> --node A [--node B]... | --node all \
+                         [-j N] [--use PKG] [--engine E] [--secret NAME]... [--repo R] \
+                         [--env ENV] [--store NAME] [--metrics-to PLACES]";
+    let mut wanted = secrets::Wanted::default();
+    let mut file = None;
+    let mut metrics_to: Option<String> = None;
+    let mut each = 1;
+    let mut like = Spec::default();
+    let mut tool_names = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-j" => {
+                let count = args.next().and_then(|n| n.parse::<usize>().ok());
+                each = count.filter(|n| *n > 0).ok_or(USAGE)?.min(MOST_AT_ONCE);
+            }
+            "--use" => like.packages.push(args.next().ok_or(USAGE)?.clone()),
+            "--tool" => tool_names.push(args.next().ok_or(USAGE)?.clone()),
+            "--engine" => like.engine = Engine::parse(args.next().ok_or(USAGE)?)?,
+            "--metrics-to" => metrics_to = Some(args.next().ok_or(USAGE)?.clone()),
+            flag if wanted.take(flag, &mut args)? => {}
+            _ if file.is_none() && !arg.starts_with('-') => file = Some(arg),
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    let file = file.ok_or(USAGE)?;
+    let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let steps = split::parse_steps(&text);
+    if steps.is_empty() {
+        return Err(format!("{file} has no steps"));
+    }
+    let names = if names.iter().any(|n| n == "all") {
+        let all = node::names(store);
+        if all.is_empty() {
+            return Err("there are no nodes yet, see `azci node add`".to_string());
+        }
+        all
+    } else {
+        names.to_vec()
+    };
+    let is_native = |line: &str| native::parse_step(&profile::parse(line).command).is_some();
+    let wasm: Vec<String> = steps.iter().filter(|s| !is_native(s)).cloned().collect();
+    let nodes: Vec<node::Node> = names
+        .iter()
+        .map(|name| node::Node::load(store, name))
+        .collect::<Result<_, _>>()?;
+    let checkout = runner::checkout_root()?;
+    github::add(&mut like.variables, &checkout);
+    like.tools = tool_use::fetch(store, &tool_names, &mut wanted)?;
+    let files = runner::checkout_files(&checkout)?;
+    // what the steps write comes into the work folder of one job here
+    let place = if names.is_empty() {
+        "this machine".to_string()
+    } else {
+        names.join(", ")
+    };
+    let record = Spec {
+        command: format!("split over {place}"),
+        ..Spec::default()
+    };
+    let result = runner::prepare(store, &record, |work| runner::copy_checkout(&checkout, work))?;
+    let results = result.work();
+    if names.is_empty() {
+        runner::announced(store)?;
+    }
+    // the secrets of each runner are asked for once; the numbers of the run must not hold any of them
+    let mut packs = Vec::new();
+    if names.is_empty() {
+        packs.push(secrets_of(&wanted, "local")?);
+    }
+    for node in &nodes {
+        packs.push(secrets_of(&wanted, &node.name)?);
+    }
+    let recorder = metrics_cmd::start(store, Some(&checkout), metrics_to.as_deref(), hidden_in(&packs))?;
+    // the number of a step is its place in the file; the native steps are not measured
+    let file_steps: Vec<usize> = (0..steps.len()).filter(|i| !is_native(&steps[*i])).collect();
+    if let Some(recorder) = &recorder {
+        for index in &file_steps {
+            recorder.event(metrics_flow::ORIGIN, index + 1, metrics::Kind::Queued, 0);
+        }
+    }
+    let watch = || recorder.as_ref().map(|recorder| mesh::Watch { recorder, file_steps: &file_steps });
+    let mut packs = packs.into_iter();
+    let mut runners: Vec<Box<dyn mesh::Runner + '_>> = Vec::new();
+    if names.is_empty() {
+        runners.push(Box::new(mesh::Here {
+            store,
+            like: &like,
+            secrets: packs.next().ok_or("no secrets for this machine")?,
+            checkout: &checkout,
+            results: &results,
+            watch: watch(),
+        }));
+    }
+    for node in nodes {
+        let secrets = packs.next().ok_or("no secrets for a node")?;
+        runners.push(Box::new(mesh::OverSsh {
+            store,
+            node,
+            like: &like,
+            secrets,
+            checkout: &checkout,
+            files: &files,
+            results: &results,
+            before: OnceLock::new(),
+            watch: watch(),
+        }));
+    }
+    say(&format!(
+        "{} steps on {place}, {each} at a time on each; job {} collects what they write",
+        steps.len(),
+        result.number
+    ));
+    let mut state = State::new(Status::Running);
+    state.started_ms = job::now_ms();
+    let began = Instant::now();
+    let mut ended = 0;
+    let mut lost = Vec::new();
+    let stop = AtomicBool::new(false);
+    let outcomes = thread::scope(|scope| {
+        if let Some(recorder) = &recorder {
+            let (stop, transport) = (&stop, metrics_flow::Mesh { store });
+            scope.spawn(move || recorder.pump(&transport, stop, &thread::sleep));
+        }
+        let in_wasm = mesh::spread(&runners, each, &wasm, |event| match event {
+            mesh::Event::Done { step, runner, outcome } => {
+                ended += 1;
+                say(&format!(
+                    "[{ended}/{}] {} after {} on {runner}: {}",
+                    steps.len(),
+                    outcome.ending,
+                    seconds(outcome.millis),
+                    short(&wasm[*step])
+                ));
+            }
+            mesh::Event::Chosen { step, runner } => {
+                if let Some(recorder) = &recorder {
+                    recorder.event(runner, file_steps[*step] + 1, metrics::Kind::Chosen, 0);
+                }
+            }
+            mesh::Event::Lost { step, runner, what } => say(&format!(
+                "node {runner} is gone ({what}); another node takes: {}",
+                short(&wasm[*step])
+            )),
+            mesh::Event::Why { runner, why } => {
+                let line = format!("node {runner} was lost: {why}");
+                say(&line);
+                node::note_lost(store, runner, why);
+                lost.push(line);
+            }
+        });
+        let built = in_wasm.iter().all(|o| o.passed);
+        let mut in_wasm = in_wasm.into_iter();
+        let mut outcomes = Vec::new();
+        // in the order of the file; the native ones run now, one at a time
+        let mut native_ran = 0;
+        for step in &steps {
+            if !is_native(step) {
+                outcomes.extend(in_wasm.next());
+                continue;
+            }
+            native_ran += 1;
+            let log = result.dir.join(format!("native-{native_ran}.log"));
+            let ran = if built {
+                let command = profile::parse(step).command;
+                native::run(store, &command, &results, &log, || say("waiting for step to run"))
+            } else {
+                Err("not run: an earlier step failed".to_string())
+            };
+            let outcome = ran.unwrap_or_else(|why| split::Outcome {
+                job: None,
+                passed: false,
+                millis: 0,
+                ending: why,
+            });
+            let _ = write!(io::stdout(), "{}", fs::read_to_string(&log).unwrap_or_default());
+            say(&format!("native: {}: {}", outcome.ending, short(step)));
+            outcomes.push(outcome);
+        }
+        stop.store(true, Ordering::SeqCst);
+        outcomes
+    });
+    let wall_ms = began.elapsed().as_millis() as u64;
+    let passed = outcomes.iter().all(|o| o.passed);
+    state.status = if passed { Status::Passed } else { Status::Failed };
+    state.exit = Some(i32::from(!passed));
+    state.ended_ms = job::now_ms();
+    result.write_state(&state).map_err(|e| e.to_string())?;
+    say(&split::report(&steps, &outcomes, wall_ms, runners.len() * each));
+    for line in &lost {
+        say(line);
+    }
+    if let Some(recorder) = &recorder {
+        metrics_cmd::finish(recorder);
+    }
+    say(&format!("what the steps wrote: azci files {}", result.number));
+    Ok(u8::from(!passed))
+}
+
+/// The splitter's steps as detached jobs.
+struct Detached<'a> {
+    store: &'a Store,
+    checkout: PathBuf,
+    /// Packages and engine of every step.
+    like: Spec,
+    /// The secrets every step gets.
+    secrets: Zeroizing<Vec<u8>>,
+    /// Where the numbers of the steps go, and which step each job is.
+    recorder: Option<&'a metrics_flow::Recorder>,
+    started: usize,
+    steps_of: std::collections::BTreeMap<u64, usize>,
+}
+
+impl split::Jobs for Detached<'_> {
+    fn start(&mut self, command: &str) -> Result<u64, String> {
+        let spec = Spec { command: command.to_string(), ..self.like.clone() };
+        // the splitter starts the steps in the order of the file, one call for each
+        self.started += 1;
+        let number = runner::start(self.store, &spec, &self.secrets, |work| {
+            runner::copy_checkout(&self.checkout, work)
+        })
+        .map(|job| job.number)?;
+        if let Some(recorder) = self.recorder {
+            recorder.bind(metrics_flow::LOCAL, number, self.started);
+            self.steps_of.insert(number, self.started);
+        }
+        Ok(number)
+    }
+
+    fn poll(&mut self, number: u64) -> Option<split::Outcome> {
+        let state = match self.store.job(number) {
+            Ok(job) => job.state(),
+            Err(_) => State::new(Status::Lost),
+        };
+        let outcome = state.status.is_final().then(|| split::Outcome {
+            job: Some(number),
+            passed: state.status == Status::Passed,
+            millis: state.duration_ms(),
+            ending: ending(&state),
+        });
+        if outcome.is_some() && self.steps_of.remove(&number).is_some() {
+            if let Some(recorder) = self.recorder {
+                recorder.ended(metrics_flow::LOCAL, number);
+            }
+        }
+        outcome
+    }
+
+    fn pause(&mut self) {
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn split_steps(store: &Store, args: &[String]) -> Result<u8, String> {
+    const USAGE: &str = "usage: azci split [--speculate] <steps.txt> [-j N] [--use PKG] \
+                         [--engine E] [--secret NAME]... [--repo R] [--env ENV] [--store NAME] \
+                         [--metrics-to PLACES]";
+    let mut wanted = secrets::Wanted::default();
+    let mut file = None;
+    let mut metrics_to: Option<String> = None;
+    let mut speculative = false;
+    let mut at_once = None;
+    let mut like = Spec::default();
+    let mut tool_names = Vec::new();
+    let all = args;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-j" => {
+                let count = args.next().and_then(|n| n.parse::<usize>().ok());
+                at_once = Some(count.filter(|n| *n > 0).ok_or(USAGE)?);
+            }
+            "--speculate" => speculative = true,
+            "--metrics-to" => metrics_to = Some(args.next().ok_or(USAGE)?.clone()),
+            "--use" => like.packages.push(args.next().ok_or(USAGE)?.clone()),
+            "--tool" => tool_names.push(args.next().ok_or(USAGE)?.clone()),
+            "--engine" => like.engine = Engine::parse(args.next().ok_or(USAGE)?)?,
+            flag if wanted.take(flag, &mut args)? => {}
+            _ if file.is_none() => file = Some(arg),
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    if at_once.is_some_and(|n| n > MOST_AT_ONCE) {
+        eprintln!("AzCI: -j is capped at {MOST_AT_ONCE}");
+    }
+    let file = file.ok_or(USAGE)?;
+    let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let steps = split::parse_steps(&text);
+    if steps.is_empty() {
+        return Err(format!("{file} has no steps"));
+    }
+    // a line that starts with `@` is a native step or says what it needs
+    if steps.iter().any(|s| s.starts_with('@')) {
+        if speculative {
+            return Err("--speculate does not take lines that start with @".to_string());
+        }
+        // the native steps need what the others wrote, in one folder
+        return split_over_nodes(store, &[], all);
+    }
+    // a speculative step is traced, so it gets no secrets
+    if speculative && wanted != secrets::Wanted::default() {
+        return Err("--speculate does not pass secrets yet".to_string());
+    }
+    // speculating, every step starts at once
+    let cpus = thread::available_parallelism().map_or(4, usize::from);
+    let at_once = at_once
+        .unwrap_or(if speculative { steps.len() } else { cpus })
+        .min(MOST_AT_ONCE);
+    let wasmer = runner::announced(store)?;
+    let checkout = runner::checkout_root()?;
+    github::add(&mut like.variables, &checkout);
+    like.tools = tool_use::fetch(store, &tool_names, &mut wanted)?;
+    say(&format!("{} steps, at most {at_once} at a time", steps.len()));
+    runner::warm_up(&wasmer, &like)?;
+    if speculative {
+        let passed = speculate::run(store, &checkout, &steps, &like, at_once)?;
+        return Ok(u8::from(!passed));
+    }
+    let secrets = secrets_of(&wanted, "local")?;
+    let recorder = metrics_cmd::start(store, Some(&checkout), metrics_to.as_deref(), hidden_in(std::slice::from_ref(&secrets)))?;
+    if let Some(recorder) = &recorder {
+        recorder.queued(steps.len());
+    }
+    let began = Instant::now();
+    let mut jobs = Detached {
+        store,
+        checkout,
+        like,
+        secrets,
+        recorder: recorder.as_ref(),
+        started: 0,
+        steps_of: std::collections::BTreeMap::new(),
+    };
+    let mut ended = 0;
+    let stop = AtomicBool::new(false);
+    let outcomes = thread::scope(|scope| {
+        if let Some(recorder) = &recorder {
+            let (stop, transport) = (&stop, metrics_flow::Mesh { store });
+            scope.spawn(move || recorder.pump(&transport, stop, &thread::sleep));
+        }
+        let outcomes = split::schedule(&mut jobs, &steps, at_once, |step, outcome| {
+            ended += 1;
+            say(&format!(
+                "[{ended}/{}] {} after {}: {}",
+                steps.len(),
+                outcome.ending,
+                seconds(outcome.millis),
+                short(&steps[step])
+            ));
+        });
+        stop.store(true, Ordering::SeqCst);
+        outcomes
+    });
+    let wall_ms = began.elapsed().as_millis() as u64;
+    say(&split::report(&steps, &outcomes, wall_ms, at_once));
+    if let Some(recorder) = &recorder {
+        metrics_cmd::finish(recorder);
+    }
+    Ok(u8::from(outcomes.iter().any(|o| !o.passed)))
+}

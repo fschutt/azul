@@ -169,6 +169,20 @@ pub fn terminal_column_html(lines: &[String]) -> String {
     format!("        <div class=\"term-stack\">\n{panels}        </div>")
 }
 
+/// The right column of a block that shows a printed screen: what the reader sees in an app, in the dark
+/// panel of [`terminal_column_html`], in one piece, with no command and no Copy button. The lines keep
+/// their spaces, so a list stays a list, and a line longer than the panel scrolls sideways. The panel is a
+/// labelled region named `Screen: <label>`.
+pub fn screen_column_html(label: &str, lines: &[String]) -> String {
+    format!(
+        "        <div class=\"term-stack\">\n        <div class=\"code-panel\" role=\"region\" aria-label=\"Screen: {}\">\n          \
+         <div class=\"install-commands\">\n          <div class=\"install-step\"><pre class=\"out\">{}</pre></div>\n          \
+         </div>\n        </div>\n        </div>",
+        esc(label),
+        esc(&lines.join("\n"))
+    )
+}
+
 /// The script that copies the command of a row of [`commands_column_html`] or
 /// [`terminal_column_html`]: a click on a Copy
 /// button puts its `data-copy` on the clipboard and says "Copied!" for a moment.

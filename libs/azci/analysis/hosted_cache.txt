@@ -1,0 +1,14 @@
+run 34172982376 2026-09-08: 40 cache steps, 0 took 4 s or more
+run 34396046333 2026-09-09: 42 cache steps, 0 took 4 s or more
+run 47224297116 2026-12-03: 16 cache steps, 0 took 4 s or more
+run 47445935873 2026-12-04: 44 cache steps, 0 took 4 s or more
+run 47445997421 2026-12-04: 0 cache steps, 0 took 4 s or more
+run 47498680679 2026-12-05: 44 cache steps, 1 took 4 s or more
+    Build E2E DLL (macos-15): Check E2E DLL artifact cache 5 s
+run 47498704602 2026-12-05: 0 cache steps, 0 took 4 s or more
+run 47783612300 2026-12-07: 10 cache steps, 0 took 4 s or more
+run 48049451745 2026-12-08: 0 cache steps, 0 took 4 s or more
+run 48315972528 2026-12-09: 0 cache steps, 0 took 4 s or more
+run 48331573245 2026-12-09: 0 cache steps, 0 took 4 s or more
+all: 196 cache steps, 1 restored something
+job logs: 22 not found, 2 restored, 2 of them on the primary key

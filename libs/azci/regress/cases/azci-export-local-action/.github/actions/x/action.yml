@@ -1,0 +1,11 @@
+name: x
+description: a local action
+inputs:
+  tree_path:
+    description: where the tree is
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "tree ${{ inputs.tree_path }}"

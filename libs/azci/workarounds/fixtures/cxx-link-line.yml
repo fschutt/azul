@@ -1,0 +1,14 @@
+name: cxx
+on: push
+jobs:
+  guest:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: clang -std=c++23 -x c++ hello-iostream.cpp -o x.wasm
+      - run: clang hello.cpp -o hello.wasm
+      - run: g++ -O2 main.o util.o -o app
+      - run: clang++ -fno-exceptions -fno-rtti main.cc -o app
+      - run: clang -c -x c++ hello.cpp -o hello.o
+      - run: clang hello.c -o hello.wasm
+      - run: echo hi
+      - run: cargo build

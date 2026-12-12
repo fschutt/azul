@@ -1,0 +1,841 @@
+//! The cache of compile results (flow 5.5 of ci-mesh-flow.md): entries and blobs by digest,
+//! a store on this machine, a store on another machine behind a transport, and the two chained.
+//!
+//! An entry says what a compiler wrote (names and digests of its files, its messages) for one key.
+//! A blob is one file, named by its digest. Nothing in an entry or a blob depends on a user: the
+//! paths in it are placeholders, see `rustc_cache.rs`.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use azul_crypto::{
+    hash::{HashRole, Hasher},
+    vectors::encode_hex,
+};
+use serde_json::{json, Value};
+
+use crate::node::Node;
+
+/// The format of entries and of the folder layout. Another number is another folder.
+pub const FORMAT: u32 = 1;
+/// A file this big is not cached. Cap with a diagnostic, never a crash.
+pub const MOST_BLOB_BYTES: u64 = 1 << 30;
+/// An entry (a record of names and digests) this big is refused.
+pub const MOST_ENTRY_BYTES: usize = 1 << 20;
+/// Files of one entry.
+pub const MOST_OUTPUTS: usize = 16;
+/// Keys in one `list` answer.
+const MOST_LISTED: usize = 200_000;
+/// What a store keeps when `df` cannot say how big the disk is.
+const FALLBACK_LIMIT_BYTES: u64 = 2 << 30;
+/// A blob nobody names yet is kept this long: its entry is written right after it.
+const WAITING_FOR_ITS_ENTRY_S: u64 = 600;
+/// The share of the disk the cache may use.
+pub const DISK_PERCENT: u64 = 10;
+/// The longest an id is: an algorithm number, a dash and 128 hex digits.
+const MOST_ID_BYTES: usize = 140;
+
+/// The id of data for a role: `<algorithm number>-<hex>`. The algorithm is part of the id, so a
+/// stronger hash can replace this one without a clash.
+pub fn id_of(role: HashRole, parts: &[&[u8]]) -> String {
+    let mut hasher = Hasher::for_role(role);
+    for part in parts {
+        hasher.update(part);
+    }
+    let digest = hasher.finalize();
+    format!("{}-{}", digest.alg, encode_hex(&digest.bytes))
+}
+
+/// The id of a file, read in pieces.
+pub fn file_id(role: HashRole, path: &Path) -> io::Result<String> {
+    let mut hasher = Hasher::for_role(role);
+    let mut file = fs::File::open(path)?;
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&chunk[..n]);
+    }
+    let digest = hasher.finalize();
+    Ok(format!("{}-{}", digest.alg, encode_hex(&digest.bytes)))
+}
+
+/// The id of a blob.
+pub fn blob_id(data: &[u8]) -> String {
+    id_of(HashRole::Content, &[data])
+}
+
+/// Whether `text` is an id: digits, a dash, lowercase hex. Nothing that could leave a folder.
+pub fn valid_id(text: &str) -> bool {
+    let Some((alg, hex)) = text.split_once('-') else { return false };
+    !alg.is_empty()
+        && alg.len() <= 5
+        && alg.bytes().all(|b| b.is_ascii_digit())
+        && hex.len() >= 8
+        && text.len() <= MOST_ID_BYTES
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `data` has the id: the blob a peer sends is checked before it is believed.
+pub fn blob_matches(id: &str, data: &[u8]) -> bool {
+    valid_id(id) && blob_id(data) == id
+}
+
+fn shard(id: &str) -> &str {
+    let hex = id.split_once('-').map_or(id, |(_, h)| h);
+    &hex[..hex.len().min(2)]
+}
+
+/// A file name of an output: no folder, no leading dot, no odd character.
+fn valid_output_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('.')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+pub fn now_s() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Who made an entry. Nothing here is a user's name, home folder or host name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Producer {
+    pub azci: String,
+    /// The first line of `rustc -V`.
+    pub rustc: String,
+    pub os: String,
+    pub arch: String,
+    /// The name of the node as the network knows it (`AZCI_NODE`), or `local`.
+    pub node: String,
+    pub at_s: u64,
+}
+
+/// One file of an entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub name: String,
+    pub blob: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub crate_name: String,
+    /// Who may read it: the scope of the run that made it (`team`, or one that is the run's own).
+    pub scope: String,
+    pub producer: Producer,
+    pub outputs: Vec<Output>,
+    /// What the compiler said, with the placeholders of `rustc_cache.rs` for paths.
+    pub stderr: String,
+    /// What the compile took where the entry was made.
+    pub compile_ms: u64,
+    /// How many hits were run again and gave the same files.
+    pub verified: u32,
+    /// A run again gave other files: the key is not deterministic and is never used again.
+    pub bad: bool,
+}
+
+impl Entry {
+    pub fn to_json(&self) -> String {
+        let outputs: Vec<Value> = self
+            .outputs
+            .iter()
+            .map(|o| json!({ "name": o.name, "blob": o.blob, "size": o.size }))
+            .collect();
+        json!({
+            "format": FORMAT,
+            "crate": self.crate_name,
+            "scope": self.scope,
+            "producer": {
+                "azci": self.producer.azci,
+                "rustc": self.producer.rustc,
+                "os": self.producer.os,
+                "arch": self.producer.arch,
+                "node": self.producer.node,
+                "at_s": self.producer.at_s,
+            },
+            "outputs": outputs,
+            "stderr": self.stderr,
+            "compile_ms": self.compile_ms,
+            "verified": self.verified,
+            "bad": self.bad,
+        })
+        .to_string()
+    }
+
+    /// An entry from a peer is data: every field is checked.
+    pub fn parse(text: &str) -> Result<Entry, String> {
+        if text.len() > MOST_ENTRY_BYTES {
+            return Err(format!("an entry of {} bytes is refused (at most {MOST_ENTRY_BYTES})", text.len()));
+        }
+        let value: Value = serde_json::from_str(text).map_err(|e| format!("an entry that is not JSON: {e}"))?;
+        if value["format"].as_u64() != Some(u64::from(FORMAT)) {
+            return Err("an entry of another format".to_string());
+        }
+        let text_of = |v: &Value| v.as_str().map(str::to_string);
+        let producer = &value["producer"];
+        let mut outputs = Vec::new();
+        for o in value["outputs"].as_array().ok_or("an entry without outputs")? {
+            let name = text_of(&o["name"]).ok_or("an output without a name")?;
+            let blob = text_of(&o["blob"]).ok_or("an output without a blob")?;
+            let size = o["size"].as_u64().ok_or("an output without a size")?;
+            if !valid_output_name(&name) || !valid_id(&blob) || size > MOST_BLOB_BYTES {
+                return Err(format!("the output {name:?} is not valid"));
+            }
+            outputs.push(Output { name, blob, size });
+        }
+        if outputs.is_empty() || outputs.len() > MOST_OUTPUTS {
+            return Err(format!("an entry with {} outputs is refused", outputs.len()));
+        }
+        Ok(Entry {
+            crate_name: text_of(&value["crate"]).ok_or("an entry without a crate")?,
+            scope: text_of(&value["scope"]).ok_or("an entry without a scope")?,
+            producer: Producer {
+                azci: text_of(&producer["azci"]).unwrap_or_default(),
+                rustc: text_of(&producer["rustc"]).unwrap_or_default(),
+                os: text_of(&producer["os"]).unwrap_or_default(),
+                arch: text_of(&producer["arch"]).unwrap_or_default(),
+                node: text_of(&producer["node"]).unwrap_or_default(),
+                at_s: producer["at_s"].as_u64().unwrap_or(0),
+            },
+            outputs,
+            stderr: text_of(&value["stderr"]).ok_or("an entry without messages")?,
+            compile_ms: value["compile_ms"].as_u64().unwrap_or(0),
+            verified: value["verified"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+            bad: value["bad"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
+/// A place that keeps entries and blobs.
+pub trait CacheStore {
+    fn label(&self) -> String;
+    fn entry(&self, key: &str) -> Result<Option<Entry>, String>;
+    fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String>;
+    fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String>;
+    /// Writes the entry; one with the key is replaced.
+    fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String>;
+}
+
+/// The store on this machine: `<dir>/v1/entries/<shard>/<key>.json` and `<dir>/v1/blobs/<shard>/<id>`.
+/// Only files made here are ever deleted, oldest entries first, when the folder is over its limit.
+pub struct LocalStore {
+    root: PathBuf,
+    limit_bytes: u64,
+}
+
+fn io_error(path: &Path, e: &io::Error) -> String {
+    format!("{}: {e}", path.display())
+}
+
+/// Writes a file whole or not at all.
+fn write_whole(path: &Path, data: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
+    fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+    let temp = path.with_extension(format!("tmp{}", std::process::id()));
+    let mut file = fs::File::create(&temp).map_err(|e| io_error(&temp, &e))?;
+    file.write_all(data).map_err(|e| io_error(&temp, &e))?;
+    drop(file);
+    fs::rename(&temp, path).map_err(|e| io_error(path, &e))
+}
+
+/// How big the cache may be: `AZCI_CACHE_MAX_MB`, else a tenth of the disk `dir` is on.
+pub fn default_limit(dir: &Path) -> u64 {
+    if let Some(mb) = std::env::var("AZCI_CACHE_MAX_MB").ok().and_then(|v| v.parse::<u64>().ok()) {
+        return mb.saturating_mul(1 << 20);
+    }
+    let mut at = dir;
+    while !at.exists() {
+        match at.parent() {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    let out = Command::new("df").arg("-Pk").arg(at).stderr(Stdio::null()).output();
+    let kilobytes = out
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|text| text.lines().nth(1).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()));
+    kilobytes.map_or(FALLBACK_LIMIT_BYTES, |kb| kb.saturating_mul(1024) / 100 * DISK_PERCENT)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub entries: usize,
+    pub blobs: usize,
+    pub bytes: u64,
+    pub bad: usize,
+    pub oldest_s: u64,
+    pub newest_s: u64,
+}
+
+impl LocalStore {
+    pub fn open(dir: &Path, limit_bytes: u64) -> Result<LocalStore, String> {
+        let root = dir.join(format!("v{FORMAT}"));
+        for sub in ["entries", "blobs"] {
+            fs::create_dir_all(root.join(sub)).map_err(|e| io_error(&root.join(sub), &e))?;
+        }
+        Ok(LocalStore { root, limit_bytes })
+    }
+
+    pub fn limit_bytes(&self) -> u64 {
+        self.limit_bytes
+    }
+
+    fn entry_path(&self, key: &str) -> PathBuf {
+        self.root.join("entries").join(shard(key)).join(format!("{key}.json"))
+    }
+
+    fn blob_path(&self, id: &str) -> PathBuf {
+        self.root.join("blobs").join(shard(id)).join(id)
+    }
+
+    fn written_path(&self) -> PathBuf {
+        self.root.join("written")
+    }
+
+    /// Entries are used again in the order of their last use: a read touches the file.
+    fn touch(path: &Path) {
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    }
+
+    fn files_of(folder: &Path) -> Vec<(PathBuf, u64, u64)> {
+        let mut found = Vec::new();
+        let Ok(shards) = fs::read_dir(folder) else { return found };
+        for shard in shards.flatten() {
+            let Ok(files) = fs::read_dir(shard.path()) else { continue };
+            for file in files.flatten() {
+                let Ok(meta) = file.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                found.push((file.path(), meta.len(), modified));
+            }
+        }
+        found
+    }
+
+    pub fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Self::files_of(&self.root.join("entries"))
+            .into_iter()
+            .filter_map(|(path, _, _)| path.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+            .filter(|k| valid_id(k))
+            .collect();
+        keys.sort();
+        keys.truncate(MOST_LISTED);
+        keys
+    }
+
+    pub fn usage(&self) -> Usage {
+        let entries = Self::files_of(&self.root.join("entries"));
+        let blobs = Self::files_of(&self.root.join("blobs"));
+        let mut usage = Usage {
+            entries: entries.len(),
+            blobs: blobs.len(),
+            bytes: entries.iter().chain(&blobs).map(|f| f.1).sum(),
+            oldest_s: entries.iter().map(|f| f.2).min().unwrap_or(0),
+            newest_s: entries.iter().map(|f| f.2).max().unwrap_or(0),
+            ..Usage::default()
+        };
+        usage.bad = entries
+            .iter()
+            .filter(|(path, _, _)| {
+                fs::read_to_string(path).ok().and_then(|t| Entry::parse(&t).ok()).is_some_and(|e| e.bad)
+            })
+            .count();
+        usage
+    }
+
+    /// Deletes the oldest entries (and the blobs only they used) until the folder is at 90 percent
+    /// of its limit. Returns how many entries went.
+    pub fn enforce(&self) -> usize {
+        let entries = Self::files_of(&self.root.join("entries"));
+        let blobs = Self::files_of(&self.root.join("blobs"));
+        let total: u64 = entries.iter().chain(&blobs).map(|f| f.1).sum();
+        if total <= self.limit_bytes {
+            return 0;
+        }
+        let target = self.limit_bytes / 10 * 9;
+        let mut sizes: BTreeMap<String, (PathBuf, u64, u64)> = BTreeMap::new();
+        for (path, size, modified) in &blobs {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                sizes.insert(name.to_string(), (path.clone(), *size, *modified));
+            }
+        }
+        let mut users: BTreeMap<String, usize> = BTreeMap::new();
+        let mut listed: Vec<(u64, PathBuf, u64, Vec<String>)> = Vec::new();
+        for (path, size, modified) in entries {
+            let blobs_of = fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| Entry::parse(&t).ok())
+                .map(|e| e.outputs.into_iter().map(|o| o.blob).collect::<Vec<_>>())
+                .unwrap_or_default();
+            for blob in &blobs_of {
+                *users.entry(blob.clone()).or_insert(0) += 1;
+            }
+            listed.push((modified, path, size, blobs_of));
+        }
+        listed.sort();
+        let mut used = total;
+        let mut gone = 0;
+        for (_, path, size, blobs_of) in listed {
+            if used <= target {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                used = used.saturating_sub(size);
+                gone += 1;
+            }
+            for blob in blobs_of {
+                let count = users.entry(blob.clone()).or_insert(1);
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    if let Some((blob_path, blob_size, _)) = sizes.remove(&blob) {
+                        if fs::remove_file(&blob_path).is_ok() {
+                            used = used.saturating_sub(blob_size);
+                        }
+                    }
+                }
+            }
+        }
+        // blobs no entry names (a store that was cut short). A blob written a moment ago is waiting
+        // for its entry (another process is between the two writes), so it stays.
+        let now = now_s();
+        for (name, (path, size, modified)) in sizes {
+            let waiting = now.saturating_sub(modified) < WAITING_FOR_ITS_ENTRY_S;
+            if users.get(&name).copied().unwrap_or(0) == 0 && !waiting && fs::remove_file(&path).is_ok() {
+                used = used.saturating_sub(size);
+            }
+        }
+        gone
+    }
+
+    /// A rough count of what was written since the last full look; the folder is looked at again
+    /// when it could be over its limit.
+    fn note_written(&self, bytes: u64) {
+        let path = self.written_path();
+        let before = fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
+        let now = before.saturating_add(bytes);
+        if now > self.limit_bytes / 20 {
+            self.enforce();
+            let _ = fs::write(&path, "0");
+        } else {
+            let _ = fs::write(&path, now.to_string());
+        }
+    }
+
+    /// Removes everything in the store; the folder stays.
+    pub fn purge(&self) -> usize {
+        let mut count = 0;
+        for sub in ["entries", "blobs"] {
+            for (path, _, _) in Self::files_of(&self.root.join(sub)) {
+                if fs::remove_file(&path).is_ok() {
+                    count += 1;
+                }
+            }
+        }
+        let _ = fs::write(self.written_path(), "0");
+        count
+    }
+}
+
+impl CacheStore for LocalStore {
+    fn label(&self) -> String {
+        "local".to_string()
+    }
+
+    fn entry(&self, key: &str) -> Result<Option<Entry>, String> {
+        if !valid_id(key) {
+            return Err(format!("{key:?} is not a key"));
+        }
+        let path = self.entry_path(key);
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                Self::touch(&path);
+                Entry::parse(&text).map(Some)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, &e)),
+        }
+    }
+
+    fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        if !valid_id(id) {
+            return Err(format!("{id:?} is not a blob id"));
+        }
+        let path = self.blob_path(id);
+        match fs::read(&path) {
+            Ok(data) => {
+                if !blob_matches(id, &data) {
+                    // a damaged file is no answer
+                    let _ = fs::remove_file(&path);
+                    return Ok(None);
+                }
+                Self::touch(&path);
+                Ok(Some(data))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_error(&path, &e)),
+        }
+    }
+
+    fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        if !blob_matches(id, data) {
+            return Err(format!("the data is not the blob {id}"));
+        }
+        if data.len() as u64 > MOST_BLOB_BYTES {
+            return Err(format!("a file of {} bytes is not cached (at most {MOST_BLOB_BYTES})", data.len()));
+        }
+        let path = self.blob_path(id);
+        if path.exists() {
+            Self::touch(&path);
+            return Ok(());
+        }
+        write_whole(&path, data)?;
+        self.note_written(data.len() as u64);
+        Ok(())
+    }
+
+    fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String> {
+        if !valid_id(key) {
+            return Err(format!("{key:?} is not a key"));
+        }
+        let text = entry.to_json();
+        write_whole(&self.entry_path(key), text.as_bytes())?;
+        self.note_written(text.len() as u64);
+        Ok(())
+    }
+}
+
+/// What a request of the other end needs, and what it answers. The same function serves `__cache`
+/// on a node and the made-up peer of the tests. The first byte of an answer is `Y` (found, then
+/// the data) or `N`.
+pub fn serve(store: &LocalStore, op: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
+    let one = || args.first().map(String::as_str).ok_or_else(|| format!("{op}: which key?"));
+    let found = |data: Option<Vec<u8>>| match data {
+        Some(mut data) => {
+            data.insert(0, b'Y');
+            data
+        }
+        None => vec![b'N'],
+    };
+    match op {
+        "get-entry" => Ok(found(store.entry(one()?)?.map(|e| e.to_json().into_bytes()))),
+        "get-blob" => Ok(found(store.blob(one()?)?)),
+        "put-blob" => {
+            store.put_blob(one()?, input)?;
+            Ok(vec![b'Y'])
+        }
+        "put-entry" => {
+            let text = std::str::from_utf8(input).map_err(|_| "an entry that is not text".to_string())?;
+            let entry = Entry::parse(text)?;
+            // the blobs come first: an entry never points at nothing (one marked bad has none)
+            for output in entry.outputs.iter().filter(|_| !entry.bad) {
+                if store.blob(&output.blob)?.is_none() {
+                    return Err(format!("{}: the blob {} is not here, send the blobs first", output.name, output.blob));
+                }
+            }
+            store.put_entry(one()?, &entry)?;
+            Ok(vec![b'Y'])
+        }
+        "list" => Ok(found(Some(store.keys().join("\n").into_bytes()))),
+        other => Err(format!("{other:?} is not a request of the cache")),
+    }
+}
+
+/// How requests get to another machine.
+pub trait Transport {
+    fn name(&self) -> String;
+    fn call(&self, op: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+/// A store on the other side of a transport.
+pub struct RemoteStore {
+    transport: Box<dyn Transport>,
+}
+
+impl RemoteStore {
+    pub fn new(transport: Box<dyn Transport>) -> RemoteStore {
+        RemoteStore { transport }
+    }
+
+    /// The keys the peer holds.
+    pub fn keys(&self) -> Result<Vec<String>, String> {
+        let answer = self.transport.call("list", &[], &[])?;
+        match answer.split_first() {
+            Some((b'Y', rest)) => Ok(String::from_utf8_lossy(rest)
+                .lines()
+                .filter(|l| valid_id(l))
+                .map(str::to_string)
+                .take(MOST_LISTED)
+                .collect()),
+            _ => Err("the peer did not list its keys".to_string()),
+        }
+    }
+
+    fn get(&self, op: &str, id: &str) -> Result<Option<Vec<u8>>, String> {
+        let answer = self.transport.call(op, &[id.to_string()], &[])?;
+        match answer.split_first() {
+            Some((b'Y', rest)) => Ok(Some(rest.to_vec())),
+            Some((b'N', [])) => Ok(None),
+            _ => Err(format!("{}: an answer that is none of yes or no", self.transport.name())),
+        }
+    }
+
+    fn put(&self, op: &str, id: &str, data: &[u8]) -> Result<(), String> {
+        let answer = self.transport.call(op, &[id.to_string()], data)?;
+        if answer == b"Y" {
+            Ok(())
+        } else {
+            Err(format!("{}: the peer did not take it", self.transport.name()))
+        }
+    }
+}
+
+impl CacheStore for RemoteStore {
+    fn label(&self) -> String {
+        self.transport.name()
+    }
+
+    fn entry(&self, key: &str) -> Result<Option<Entry>, String> {
+        match self.get("get-entry", key)? {
+            Some(data) => {
+                let text = String::from_utf8(data).map_err(|_| "an entry that is not text".to_string())?;
+                Entry::parse(&text).map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        match self.get("get-blob", id)? {
+            // what a peer sends is checked, not believed
+            Some(data) if !blob_matches(id, &data) => {
+                Err(format!("{}: the blob {id} is not what its id says", self.transport.name()))
+            }
+            other => Ok(other),
+        }
+    }
+
+    fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        self.put("put-blob", id, data)
+    }
+
+    fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String> {
+        self.put("put-entry", key, entry.to_json().as_bytes())
+    }
+}
+
+/// The other machine over ssh. One connection is kept open for a while (ControlMaster), so a request
+/// costs milliseconds and not a handshake.
+pub struct SshTransport {
+    pub node: Node,
+    pub control: PathBuf,
+}
+
+/// The longest a peer may take for a request.
+const MOST_ANSWER_BYTES: usize = (MOST_BLOB_BYTES as usize) + 16;
+
+/// The longest path of a Unix socket that every system takes (macOS: 104 bytes with the end 0).
+const LONGEST_SOCKET_PATH: usize = 103;
+/// Letters ssh adds to the path of its control socket while it binds it: a dot and 16.
+const SSH_SOCKET_SUFFIX: usize = 17;
+
+impl SshTransport {
+    /// The control socket of the node: a short name in the folder (`ssh` binds a socket to the path, and `%C` is 40 letters
+    /// long, which a cache folder of a CI runner does not leave room for). `None` when even the short name does not fit: the
+    /// requests then each make their own connection, slower and the same.
+    fn control_path(&self) -> Option<PathBuf> {
+        let who = format!("{}\0{}\0{}", self.node.login, self.node.port, self.node.key.display());
+        let id = id_of(HashRole::Content, &[who.as_bytes()]);
+        let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
+        let path = self.control.join(format!("cm-{}", &hex[..hex.len().min(12)]));
+        (path.as_os_str().len() + SSH_SOCKET_SUFFIX <= LONGEST_SOCKET_PATH).then_some(path)
+    }
+}
+
+impl Transport for SshTransport {
+    fn name(&self) -> String {
+        format!("node {}", self.node.name)
+    }
+
+    fn call(&self, op: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
+        let mut words = vec!["__cache".to_string(), op.to_string()];
+        words.extend(args.iter().cloned());
+        let options: Vec<String> = match self.control_path() {
+            Some(path) => vec!["ControlMaster=auto".to_string(), format!("ControlPath={}", path.display()), "ControlPersist=120".to_string()],
+            None => Vec::new(),
+        };
+        let mut child = self
+            .node
+            .azci_with(&options, &words)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("ssh: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("ssh has no input")?;
+        // in its own thread: the peer may answer before it has read everything
+        let data = input.to_vec();
+        let writer = std::thread::spawn(move || stdin.write_all(&data));
+        let out = child.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
+        let _ = writer.join();
+        if !out.status.success() {
+            let why = String::from_utf8_lossy(&out.stderr);
+            let line = why.lines().last().unwrap_or("no message");
+            return Err(format!("node {}: {line}", self.node.name));
+        }
+        if out.stdout.len() > MOST_ANSWER_BYTES {
+            return Err(format!("node {}: an answer of {} bytes is refused", self.node.name, out.stdout.len()));
+        }
+        Ok(out.stdout)
+    }
+}
+
+/// What a lookup found: the entry and the bytes of its files, each checked against its digest.
+#[derive(Debug)]
+pub struct Found {
+    pub entry: Entry,
+    pub blobs: Vec<Vec<u8>>,
+    /// `local`, or the name of the peer it came from.
+    pub from: String,
+}
+
+/// The store on this machine, then peers. A peer that fails is told on stderr once and left out of
+/// that lookup; `strict` makes it an error, so a configured peer that is down is never a silent miss.
+pub struct ChainStore {
+    pub local: LocalStore,
+    pub peers: Vec<Box<dyn CacheStore>>,
+    pub strict: bool,
+    told: RefCell<BTreeSet<String>>,
+}
+
+impl ChainStore {
+    pub fn new(local: LocalStore, peers: Vec<Box<dyn CacheStore>>, strict: bool) -> ChainStore {
+        ChainStore { local, peers, strict, told: RefCell::new(BTreeSet::new()) }
+    }
+
+    fn failed(&self, label: &str, why: &str) -> Result<(), String> {
+        let line = format!("cache peer {label}: {why}");
+        if self.strict {
+            return Err(line);
+        }
+        if self.told.borrow_mut().insert(label.to_string()) {
+            eprintln!("AzCI: {line} (this build goes on without it)");
+        }
+        Ok(())
+    }
+
+    fn fetch_from(store: &dyn CacheStore, key: &str, scope: &str) -> Result<Option<Found>, String> {
+        let Some(entry) = store.entry(key)? else { return Ok(None) };
+        if entry.scope != scope {
+            return Ok(None);
+        }
+        if entry.bad {
+            return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label() }));
+        }
+        let mut blobs = Vec::new();
+        for output in &entry.outputs {
+            match store.blob(&output.blob)? {
+                Some(data) if blob_matches(&output.blob, &data) => blobs.push(data),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(Found { entry, blobs, from: store.label() }))
+    }
+
+    /// The entry of `key` in `scope`: here, else at a peer (and then kept here).
+    pub fn find(&self, key: &str, scope: &str) -> Result<Option<Found>, String> {
+        if let Some(found) = Self::fetch_from(&self.local, key, scope)? {
+            return Ok(Some(found));
+        }
+        for peer in &self.peers {
+            match Self::fetch_from(peer.as_ref(), key, scope) {
+                Ok(Some(found)) => {
+                    if !found.entry.bad {
+                        for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
+                            self.local.put_blob(&output.blob, data)?;
+                        }
+                    }
+                    self.local.put_entry(key, &found.entry)?;
+                    return Ok(Some(found));
+                }
+                Ok(None) => {}
+                Err(why) => self.failed(&peer.label(), &why)?,
+            }
+        }
+        Ok(None)
+    }
+
+    /// Keeps an entry here and at the peers: blobs first, then the entry.
+    pub fn save(&self, key: &str, entry: &Entry, blobs: &[Vec<u8>]) -> Result<(), String> {
+        for (output, data) in entry.outputs.iter().zip(blobs) {
+            self.local.put_blob(&output.blob, data)?;
+        }
+        self.local.put_entry(key, entry)?;
+        for peer in &self.peers {
+            let sent = (|| {
+                for (output, data) in entry.outputs.iter().zip(blobs) {
+                    peer.put_blob(&output.blob, data)?;
+                }
+                peer.put_entry(key, entry)
+            })();
+            if let Err(why) = sent {
+                self.failed(&peer.label(), &why)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes an entry again (a count of runs, or `bad`) here and at the peers, without the blobs.
+    pub fn update(&self, key: &str, entry: &Entry) -> Result<(), String> {
+        self.local.put_entry(key, entry)?;
+        for peer in &self.peers {
+            if let Err(why) = peer.put_entry(key, entry) {
+                self.failed(&peer.label(), &why)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Copies what `from` has and `to` lacks: `azci cache sync`. Blobs, then the entry. Returns how many
+/// entries moved. An entry that is `bad` moves without blobs.
+pub fn copy_missing(from: &dyn CacheStore, keys: &[String], to: &dyn CacheStore, scope: &str) -> Result<usize, String> {
+    let mut moved = 0;
+    for key in keys {
+        if to.entry(key)?.is_some() {
+            continue;
+        }
+        let Some(found) = ChainStore::fetch_from(from, key, scope)? else { continue };
+        if !found.entry.bad {
+            for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
+                to.put_blob(&output.blob, data)?;
+            }
+        }
+        to.put_entry(key, &found.entry)?;
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+#[cfg(test)]
+#[path = "cache_test.rs"]
+mod tests;

@@ -1,0 +1,21 @@
+id = "azci-reasons-closed-list"
+title = "a program that cannot run in a guest has one reason of the closed list: os-sdk, kernel"
+guards = ["learnings:12.8.1"]
+kind = "fact"
+owner = "app"
+
+[run]
+setup = '''
+mkdir -p nomaster
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+'''
+command = '''
+"$AZCI_BIN" check {case}/flow.yml --manifest {case}/tools.json --wanted
+'''
+timeout = 120
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+exit = 3
+stdout_has = ["[reason: os-sdk]", "[reason: kernel]"]
+stdout_not = ["panicked"]

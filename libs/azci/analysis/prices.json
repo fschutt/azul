@@ -1,0 +1,174 @@
+{
+  "format": 1,
+  "note": "Prices are data. Every entry has its source and the date it was read. They come from web pages and are to be checked on the order pages before anyone orders. Currencies are never converted.",
+  "hours_per_month": 730,
+  "github": {
+    "currency": "USD",
+    "source": "https://cicdcost.com/github-actions-pricing",
+    "date": "2026-12-12",
+    "round_up_to_minute": true,
+    "free_for_public_repositories": "standard runners only",
+    "per_minute": {
+      "linux_2core": 0.006,
+      "windows_2core": 0.010,
+      "macos_standard": 0.062,
+      "linux_x64_4core": 0.012,
+      "linux_x64_8core": 0.022,
+      "linux_x64_16core": 0.042,
+      "linux_x64_32core": 0.082,
+      "linux_x64_64core": 0.162,
+      "linux_arm_4core": 0.008,
+      "linux_arm_8core": 0.014,
+      "linux_arm_16core": 0.026
+    },
+    "platform_default": {
+      "linux": "linux_2core",
+      "windows": "windows_2core",
+      "macos": "macos_standard"
+    }
+  },
+  "servers": {
+    "AX42-1": {
+      "provider": "Hetzner dedicated",
+      "billing": "monthly",
+      "currency": "EUR",
+      "per_month": 97.30,
+      "setup": 49.0,
+      "threads": 16,
+      "ram_gb": 64,
+      "source": "https://www.hetzner.com/dedicated-rootserver/matrix-ax/",
+      "date": "2026-12-12",
+      "note": "8 cores (Ryzen 7 PRO 8700GE), threads from the CPU model"
+    },
+    "AX102-1": {
+      "provider": "Hetzner dedicated",
+      "billing": "monthly",
+      "currency": "EUR",
+      "per_month": 257.30,
+      "setup": 129.0,
+      "threads": 32,
+      "ram_gb": 128,
+      "source": "https://www.hetzner.com/dedicated-rootserver/ax102/",
+      "date": "2026-12-12",
+      "note": "16 cores / 32 threads (Ryzen 9 7950X3D)"
+    },
+    "CAX11": {
+      "provider": "Hetzner Cloud",
+      "billing": "hourly",
+      "currency": "EUR",
+      "per_month": 5.99,
+      "per_hour": 0.0096,
+      "vcpu": 2,
+      "ram_gb": 4,
+      "source": "https://www.bitdoze.com/hetzner-cloud-cost-optimized-plans/",
+      "date": "2026-12-12",
+      "note": "Arm shared. One page lists 0.0116 per hour; unexplained"
+    },
+    "CAX21": {
+      "provider": "Hetzner Cloud",
+      "billing": "hourly",
+      "currency": "EUR",
+      "per_month": 10.49,
+      "per_hour": 0.0168,
+      "vcpu": 4,
+      "ram_gb": 8,
+      "source": "https://www.bitdoze.com/hetzner-cloud-cost-optimized-plans/",
+      "date": "2026-12-12",
+      "note": "Arm shared"
+    },
+    "CAX31": {
+      "provider": "Hetzner Cloud",
+      "billing": "hourly",
+      "currency": "EUR",
+      "per_month": 20.99,
+      "per_hour": 0.0336,
+      "vcpu": 8,
+      "ram_gb": 16,
+      "source": "https://www.bitdoze.com/hetzner-cloud-cost-optimized-plans/",
+      "date": "2026-12-12",
+      "note": "Arm shared"
+    },
+    "CAX41": {
+      "provider": "Hetzner Cloud",
+      "billing": "hourly",
+      "currency": "EUR",
+      "per_month": 40.99,
+      "per_hour": 0.0657,
+      "vcpu": 16,
+      "ram_gb": 32,
+      "source": "https://www.bitdoze.com/hetzner-cloud-cost-optimized-plans/",
+      "date": "2026-12-12",
+      "note": "Arm shared"
+    },
+    "CCX33": {
+      "provider": "Hetzner Cloud",
+      "billing": "hourly",
+      "currency": "EUR",
+      "per_month": 138.49,
+      "per_hour": 0.2219,
+      "vcpu": 8,
+      "ram_gb": 32,
+      "source": "https://costgoat.com/pricing/hetzner",
+      "date": "2026-12-12",
+      "note": "x86 dedicated vCPU"
+    },
+    "CCX43": {
+      "provider": "Hetzner Cloud",
+      "billing": "hourly",
+      "currency": "EUR",
+      "per_month": 275.99,
+      "per_hour": 0.4423,
+      "vcpu": 16,
+      "ram_gb": 64,
+      "source": "https://costgoat.com/pricing/hetzner",
+      "date": "2026-12-12",
+      "note": "x86 dedicated vCPU"
+    },
+    "CCX53": {
+      "provider": "Hetzner Cloud",
+      "billing": "hourly",
+      "currency": "EUR",
+      "per_month": 533.49,
+      "per_hour": 0.8550,
+      "vcpu": 32,
+      "ram_gb": 128,
+      "source": "https://costgoat.com/pricing/hetzner",
+      "date": "2026-12-12",
+      "note": "x86 dedicated vCPU"
+    },
+    "MAC-MINI-M4-RENTED": {
+      "provider": "rented Mac mini M4 16 GB",
+      "billing": "monthly",
+      "currency": "USD",
+      "per_month": 109.0,
+      "ram_gb": 16,
+      "source": "https://macyou.co/blog/mac-mini-rental-prices",
+      "date": "2026-12-12",
+      "note": "median of 85 to 165 USD per month; a 24 hour minimum; no thread count is given, so it has no break-even pair"
+    },
+    "AWS-EC2-MAC-M4": {
+      "provider": "AWS EC2 Mac (M4, 24 GB)",
+      "billing": "monthly",
+      "currency": "USD",
+      "per_month": 898.0,
+      "ram_gb": 24,
+      "source": "https://macyou.co/blog/mac-mini-rental-prices",
+      "date": "2026-12-12",
+      "note": "about; a dedicated host with a 24 hour minimum; only US regions"
+    }
+  },
+  "plans": [
+    { "name": "8xCAX41", "server": "CAX41", "servers": 8 },
+    { "name": "4xCCX43", "server": "CCX43", "servers": 4 },
+    { "name": "1xCCX43", "server": "CCX43", "servers": 1 },
+    { "name": "1xCAX41", "server": "CAX41", "servers": 1 },
+    { "name": "1xAX102-1", "server": "AX102-1", "servers": 1 },
+    { "name": "1xAX42-1", "server": "AX42-1", "servers": 1 }
+  ],
+  "break_even": [
+    { "monthly": "AX102-1", "hourly": "CCX43" },
+    { "monthly": "AX102-1", "hourly": "CAX41" },
+    { "monthly": "AX42-1", "hourly": "CCX33" },
+    { "monthly": "AX42-1", "hourly": "CAX41" }
+  ]
+}

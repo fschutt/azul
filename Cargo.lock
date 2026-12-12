@@ -809,6 +809,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-azci"
+version = "0.1.0"
+dependencies = [
+ "aegis",
+ "azlin-crypto",
+ "azlin-password-core",
+ "azlin-secrets",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "libc",
+ "serde_json",
+ "serde_yaml",
+ "toml 1.2.3+spec-1.1.0",
+ "turso-azul",
+]
+
+[[package]]
 name = "azlin-bridge"
 version = "0.1.0"
 dependencies = [

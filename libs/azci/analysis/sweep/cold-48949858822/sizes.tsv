@@ -1,0 +1,4 @@
+cgu16	azul_layout=-Ccodegen-units=16;azul=-Ccodegen-units=16		218742878	84029520	262319764	0
+share-generics	*=-Zshare-generics		228535554	77941072	209666842	0
+cgu16-share-generics	*=-Zshare-generics;azul_layout=-Ccodegen-units=16;azul=-Ccodegen-units=16		228002918	79624400	219649532	0
+opt-level-s	azul_layout=-Copt-level=s;azul=-Copt-level=s		230715178	73984592	214257472	0

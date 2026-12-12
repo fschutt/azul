@@ -1,0 +1,40 @@
+use super::*;
+
+/// The SHA-384 of "hello world".
+const DIGEST: &str = "sha384:fdbd8e75a67f29f701a4e040385e2e23986303ea10239211af907fcbb83578b3\
+                      e417cb71ce646efd0819dd8c088de1bd";
+
+fn store(name: &str) -> Store {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("azci-tool-use-{name}-{}", std::process::id()));
+    Store { root }
+}
+
+#[test]
+fn a_tool_is_written_down_and_read_back() {
+    let used = Used { name: "g++".to_string(), digest: DIGEST.to_string(), package: false };
+    assert_eq!(Used::parse(&used.to_text()), Some(used));
+    for bad in [
+        format!("webc:../x:{DIGEST}"),
+        format!("webc:.hidden:{DIGEST}"),
+        format!("webc:a\"b:{DIGEST}"),
+        format!("exe:grep:{DIGEST}"),
+        "webc:grep:sha384:abc".to_string(),
+        "webc:grep".to_string(),
+    ] {
+        assert_eq!(Used::parse(&bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_file_is_kept_only_with_its_digest() {
+    let store = store("take");
+    let used = Used { name: "grep".to_string(), digest: DIGEST.to_string(), package: true };
+    assert!(!has(&store, &used));
+    let why = take(&store, &used, &b"hello wOrld"[..]).unwrap_err();
+    assert!(why.contains("does not have its digest"), "{why}");
+    assert!(!has(&store, &used));
+    take(&store, &used, &b"hello world"[..]).unwrap();
+    assert!(has(&store, &used));
+}

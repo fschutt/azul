@@ -1,0 +1,230 @@
+//! Native steps: a step of a split that names a runner type, `@macos <program> [args]`,
+//! runs on this machine and not in WASM. It runs a program that the earlier steps (or the
+//! checkout) put into the job's folder, never a command of the system.
+//!
+//! Off by default: this machine runs such a step only after its user typed `azci native
+//! allow macos` here. It waits until the machine has CPU and memory to spare.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::{job::Store, split::Outcome};
+
+/// The one runner type there is.
+const MACOS: &str = "macos";
+
+/// A step waits while the load per CPU is above this ...
+const BUSY_LOAD: f64 = 0.8;
+/// ... or less than this percentage of memory is free.
+const FREE_MEMORY: u64 = 15;
+
+/// `@macos <command>`: the runner type and the command. A step without `@` runs in WASM.
+pub fn parse_step(step: &str) -> Option<(&str, &str)> {
+    let rest = step.strip_prefix('@')?;
+    Some(match rest.split_once(char::is_whitespace) {
+        Some((kind, command)) => (kind, command.trim()),
+        None => (rest, ""),
+    })
+}
+
+/// What this machine's user allowed, kept in `<root>/native-allow`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Allowed {
+    pub busy_load: f64,
+    pub free_memory: u64,
+}
+
+impl Allowed {
+    pub fn to_text(self) -> String {
+        format!(
+            "{MACOS}\nbusy-load={}\nfree-memory={}\n",
+            self.busy_load, self.free_memory
+        )
+    }
+
+    /// `None`: the file does not allow anything.
+    pub fn parse(text: &str) -> Option<Allowed> {
+        let mut lines = text.lines();
+        if lines.next()? != MACOS {
+            return None;
+        }
+        let value = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        };
+        Some(Allowed {
+            busy_load: value("busy-load")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(BUSY_LOAD),
+            free_memory: value("free-memory")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(FREE_MEMORY),
+        })
+    }
+}
+
+fn file(store: &Store) -> PathBuf {
+    store.root.join("native-allow")
+}
+
+fn allowed(store: &Store) -> Option<Allowed> {
+    Allowed::parse(&fs::read_to_string(file(store)).ok()?)
+}
+
+/// `azci native [allow macos [--busy-load X] [--free-memory N] | forbid macos]`
+pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: azci native\n       azci native allow macos [--busy-load X] \
+                         [--free-memory PERCENT]\n       azci native forbid macos";
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => crate::say(match allowed(store) {
+            Some(_) => "this machine runs @macos steps",
+            None => "this machine runs no native steps (`azci native allow macos`)",
+        }),
+        ["allow", MACOS, rest @ ..] => {
+            if !cfg!(target_os = "macos") {
+                return Err("this is not a Mac".to_string());
+            }
+            let mut allowed = Allowed { busy_load: BUSY_LOAD, free_memory: FREE_MEMORY };
+            let mut rest = rest.iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().ok_or(USAGE)?;
+                match *flag {
+                    "--busy-load" => allowed.busy_load = value.parse().map_err(|_| USAGE)?,
+                    "--free-memory" => allowed.free_memory = value.parse().map_err(|_| USAGE)?,
+                    _ => return Err(USAGE.to_string()),
+                }
+            }
+            fs::create_dir_all(&store.root).map_err(|e| e.to_string())?;
+            fs::write(file(store), allowed.to_text()).map_err(|e| e.to_string())?;
+            crate::say(
+                "this machine now runs @macos steps. Such a step is a program that a job \
+                 built: it can do whatever you can do here.",
+            );
+        }
+        ["forbid", MACOS] => {
+            fs::write(file(store), "").map_err(|e| e.to_string())?;
+            crate::say("this machine runs no native steps");
+        }
+        _ => return Err(USAGE.to_string()),
+    }
+    Ok(())
+}
+
+/// The 1 minute load from `sysctl -n vm.loadavg`: `{ 2.10 2.00 1.90 }`.
+pub fn parse_load(text: &str) -> Option<f64> {
+    text.split_whitespace().find_map(|word| word.parse().ok())
+}
+
+/// The percentage in the last line of `memory_pressure -Q`:
+/// `System-wide memory free percentage: 63%`.
+pub fn parse_free_memory(text: &str) -> Option<u64> {
+    let (_, after) = text.rsplit_once("free percentage:")?;
+    after.trim().trim_end_matches('%').trim().parse().ok()
+}
+
+fn ask(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program).args(args).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether the machine can take a step now. What cannot be measured does not hold it up.
+fn has_room(allowed: Allowed) -> bool {
+    let cpus = thread::available_parallelism().map_or(1, usize::from) as f64;
+    let load = ask("sysctl", &["-n", "vm.loadavg"]).and_then(|t| parse_load(&t));
+    let free = ask("memory_pressure", &["-Q"]).and_then(|t| parse_free_memory(&t));
+    load.is_none_or(|load| load / cpus <= allowed.busy_load)
+        && free.is_none_or(|free| free >= allowed.free_memory)
+}
+
+/// The program of a step: a file inside `folder`, also after following links.
+pub fn program_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+    let program = folder
+        .join(name)
+        .canonicalize()
+        .map_err(|_| format!("there is no file {name:?} in the job's folder"))?;
+    if !program.starts_with(&folder) || !program.is_file() {
+        return Err(format!(
+            "{name:?} is not a file in the job's folder: a native step runs only those"
+        ));
+    }
+    Ok(program)
+}
+
+/// Runs a native step in the job's `folder`, its output going to `log`. `waiting` is
+/// called once if the step has to wait for the machine.
+pub fn run(
+    store: &Store,
+    step: &str,
+    folder: &Path,
+    log: &Path,
+    waiting: impl FnOnce(),
+) -> Result<Outcome, String> {
+    let (kind, command) = parse_step(step).ok_or("not a native step")?;
+    if kind != MACOS {
+        return Err(format!("there is no runner type {kind:?}, only {MACOS}"));
+    }
+    let Some(allowed) = allowed(store) else {
+        return Err(
+            "no machine here runs @macos steps: on a Mac, `azci native allow macos`".to_string(),
+        );
+    };
+    if !cfg!(target_os = "macos") {
+        return Err("this is not a Mac".to_string());
+    }
+    let mut words = command.split_whitespace();
+    let name = words.next().ok_or("a native step names a program")?;
+    let program = program_in(folder, name)?;
+    // WASM cannot set the bit that lets a file run
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&program).map_err(|e| e.to_string())?.permissions();
+        permissions.set_mode(permissions.mode() | 0o100);
+        fs::set_permissions(&program, permissions).map_err(|e| e.to_string())?;
+    }
+    if !has_room(allowed) {
+        waiting();
+        while !has_room(allowed) {
+            thread::sleep(Duration::from_secs(5));
+        }
+    }
+    let output = fs::File::create(log).map_err(|e| e.to_string())?;
+    let errors = output.try_clone().map_err(|e| e.to_string())?;
+    let scratch = folder.join(".azci-native");
+    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let began = Instant::now();
+    // nothing of this user's environment goes along
+    let status = Command::new(&program)
+        .args(words)
+        .current_dir(folder)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("HOME", &scratch)
+        .env("TMPDIR", &scratch)
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(errors)
+        .status()
+        .map_err(|e| format!("{name}: {e}"))?;
+    Ok(Outcome {
+        job: None,
+        passed: status.success(),
+        millis: began.elapsed().as_millis() as u64,
+        ending: match status.code() {
+            Some(0) => "passed".to_string(),
+            Some(code) => format!("failed (exit {code})"),
+            None => "killed".to_string(),
+        },
+    })
+}
+
+#[cfg(test)]
+#[path = "native_test.rs"]
+mod tests;

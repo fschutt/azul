@@ -1,0 +1,61 @@
+[package]
+name = "azlin-azci"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    AzCI runs shell commands as CI jobs inside Wasmer (WASIX), never natively. Without
+    arguments it opens a window with the jobs, the live log and the files. With arguments it
+    is a command line. `split` runs the lines of a file as parallel jobs.
+"""
+publish = false
+
+[features]
+default = ["gui", "metrics-db"]
+# The window, and with it the system keyring. A headless build (--no-default-features) has
+# the command line only, without azul: it runs jobs and gets their secrets from the machine
+# that sends them.
+gui = ["dep:azul", "dep:azlin-password-core", "dep:azlin-storage", "dep:azlin-storage-azul"]
+# The database of a run's measurements (`--metrics-to`, `report`): an SQLite file. Without it the
+# command line still runs and measures; it cannot keep the numbers of a run in a file.
+metrics-db = ["dep:turso", "dep:aegis"]
+# For tests: AZ_KEYRING=file keeps the keyring in a file. Never in a released build.
+test-hooks = ["azul?/test-hooks"]
+
+[dependencies]
+# Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
+azlin-secrets = { path = "../../libs/azlin-secrets" }
+# The records of the tool store.
+serde_json = "1"
+# The SQLite of a run's measurements: turso, pure Rust, the published fork the dll's `Db` and the password
+# vault run on (`turso-azul` 0.7.4, default features off). aegis names `pure-rust` as they do, so that its
+# build script compiles no C. Both are in Cargo.lock already.
+turso = { package = "turso-azul", version = "0.7.4", default-features = false, optional = true }
+aegis = { version = "0.9", features = ["pure-rust"], optional = true }
+# The digests of the compile cache: one hash role, never a primitive.
+azlin-crypto = { path = "../../libs/crypto", default-features = false }
+# The workflow files `inventory` and `check` read.
+serde_yaml = "0.9"
+# The made-up networks `plan --network fake:<file>` reads, and the cost model of the planner.
+toml = "1.2"
+# `secret to-password-manager` writes a vault of AzPasswordManager.
+azlin-password-core = { path = "../../libs/password-core", optional = true }
+# The gate every call into the system keyring stands behind, and the keyring of azul behind it.
+# Both are the ones the other apps use. The window's build only: a node has no keyring.
+azlin-storage = { path = "../../libs/storage", optional = true }
+azlin-storage-azul = { path = "../../libs/storage-azul", optional = true }
+# Linked statically: AzCI is one file to download.
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["std", "logging", "a11y", "link-static"], optional = true }
+
+# macOS reads the processes of a step with libproc and the disk with statvfs, not with `ps` and `df`.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+# `CountingKeyring`: the tests of the gate count what reaches a keyring.
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
+
+[[bin]]
+name = "azci"
+path = "src/main.rs"

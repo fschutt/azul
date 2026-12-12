@@ -1,0 +1,135 @@
+//! Steps one after another, each in a guest of its own on a copy of the workspace. What a step wrote goes into the workspace
+//! before the next one starts, so the steps see what a run on GitHub sees. With a trace the guest says what the step looked at
+//! (the same trace `split --speculate` reads), and the difference of the folder before and after says what it wrote.
+//!
+//! Nothing here decides what a step is: `trace record` takes lines of a file, `job` takes the steps of a workflow job.
+
+use std::{collections::BTreeMap, fs, path::Path};
+
+use crate::{
+    job::{now_ms, Job, Spec, State, Status, Store},
+    runner,
+    speculate::{apply, changes, copy_tree, read_trace, scan, Change, Reads},
+};
+
+/// More changed paths than this of one step are not kept in the record (the number is).
+pub const MOST_WRITES: usize = 200_000;
+
+/// The folder the steps carry on: a job that is made and never started.
+pub struct Workspace {
+    pub job: Job,
+}
+
+/// What one step did.
+pub struct StepRun {
+    /// The guest job that ran the step.
+    pub number: u64,
+    pub state: State,
+    pub wall_ms: u64,
+    /// What the step looked at. Empty (no lines) when the step was not traced.
+    pub reads: Reads,
+    /// The size of the trace the guest wrote: what tracing costs in bytes.
+    pub trace_bytes: u64,
+    /// Milliseconds spent reading the trace.
+    pub parse_ms: u64,
+    pub writes: BTreeMap<String, Change>,
+    pub passed: bool,
+    /// The last lines of what the step printed (secrets blanked by the runner).
+    pub tail: Vec<String>,
+    /// The exit code, when the guest gave one.
+    pub exit: Option<i32>,
+}
+
+/// How many lines of the end of a log are kept, and how many bytes are read for them.
+const TAIL_LINES: usize = 40;
+const TAIL_BYTES: u64 = 16 * 1024;
+
+/// The last lines of a file, never more than `TAIL_BYTES` of it read.
+pub fn tail_of(path: &Path) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(path) else { return Vec::new() };
+    let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(length.saturating_sub(TAIL_BYTES)));
+    let mut bytes = Vec::new();
+    let _ = file.take(TAIL_BYTES).read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(TAIL_LINES)..].iter().map(|l| l.to_string()).collect()
+}
+
+impl Workspace {
+    /// A workspace with the files git tracks in `checkout`.
+    pub fn new(store: &Store, checkout: &Path, like: &Spec, name: &str) -> Result<Workspace, String> {
+        let spec = Spec { command: name.to_string(), engine: like.engine, ..Spec::default() };
+        let job = runner::prepare(store, &spec, |work| runner::copy_checkout(checkout, work))?;
+        Ok(Workspace { job })
+    }
+
+    pub fn work(&self) -> std::path::PathBuf {
+        self.job.work()
+    }
+
+    /// Records how the whole run came out, so that `status` does not show the workspace as preparing for ever.
+    pub fn finish(&self, passed: bool) {
+        let mut state = State::new(if passed { Status::Passed } else { Status::Failed });
+        state.started_ms = now_ms();
+        state.ended_ms = now_ms();
+        let _ = self.job.write_state(&state);
+    }
+
+    /// Runs `command` in a guest on a copy of the workspace, and puts what it wrote into the workspace. A step that fails
+    /// writes too: the next one sees the files as the failed step left them, as it does on GitHub when `continue-on-error`.
+    pub fn run_step(&self, store: &Store, command: &str, like: &Spec, trace: bool) -> Result<StepRun, String> {
+        self.exec(store, command, like, trace, true, None)
+    }
+
+    /// `run_step` without the trace, stopped when it has run for `limit_s` seconds.
+    pub fn run_step_limited(&self, store: &Store, command: &str, like: &Spec, limit_s: u64) -> Result<StepRun, String> {
+        self.exec(store, command, like, false, true, Some(limit_s))
+    }
+
+    /// The same step on the same files without the trace, and what it wrote is not kept: the next run of the step finds the
+    /// files as they were. For the cost of the trace.
+    pub fn run_step_apart(&self, store: &Store, command: &str, like: &Spec) -> Result<StepRun, String> {
+        self.exec(store, command, like, false, false, None)
+    }
+
+    fn exec(&self, store: &Store, command: &str, like: &Spec, trace: bool, carry: bool, limit_s: Option<u64>) -> Result<StepRun, String> {
+        let spec = Spec { command: command.to_string(), trace, ..like.clone() };
+        let job = runner::prepare(store, &spec, |work| copy_tree(&self.work(), work))?;
+        let before = scan(&job.work());
+        runner::launch(store, &job, &[])?;
+        let state = match limit_s {
+            None => runner::wait(&job),
+            Some(limit) => {
+                let began = std::time::Instant::now();
+                while !job.state().status.is_final() {
+                    if began.elapsed().as_secs() >= limit && !job.cancel_requested() {
+                        let _ = job.request_cancel();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                job.state()
+            }
+        };
+        let wall_ms = state.duration_ms();
+        let (reads, trace_bytes, parse_ms) = if trace {
+            let bytes = fs::metadata(job.trace_path()).map(|m| m.len()).unwrap_or(0);
+            let began = std::time::Instant::now();
+            let reads = read_trace(&job);
+            let parse_ms = began.elapsed().as_millis() as u64;
+            // a trace is large and has done its work
+            let _ = fs::remove_file(job.trace_path());
+            (reads, bytes, parse_ms)
+        } else {
+            (Reads::default(), 0, 0)
+        };
+        let writes = changes(&before, &scan(&job.work()));
+        if carry {
+            apply(&writes, &job.work(), &self.work())?;
+        }
+        let tail = tail_of(&job.log_path());
+        let exit = state.exit;
+        Ok(StepRun { number: job.number, passed: state.status == Status::Passed, state, wall_ms, reads, trace_bytes, parse_ms, writes, tail, exit })
+    }
+}

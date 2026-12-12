@@ -1,0 +1,44 @@
+# Replay of run 47445935873. Made by apps/azci/analysis/replay_inputs.py.
+# The limits of the plan alone: 18 jobs at once, 5 on macOS, a runner needs 3 s to start.
+[[node]]
+name = "gh-linux"
+count = 20
+os = "linux"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh"]
+start_delay_s = 3
+
+[[node]]
+name = "gh-windows"
+count = 20
+os = "windows"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh"]
+start_delay_s = 3
+
+[[node]]
+name = "gh-mac"
+count = 5
+os = "macos"
+arch = "arm64"
+cores = 3
+memory_gb = 7
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh", "gh-mac"]
+start_delay_s = 3
+
+[pool.gh]
+slots = 18
+
+[pool.gh-mac]
+slots = 5

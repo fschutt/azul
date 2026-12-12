@@ -1,0 +1,99 @@
+// The stores, keys and scopes are tested in libs/azlin-secrets; secrets-smoke.sh tests the
+// commands through the program.
+
+use super::*;
+
+fn values(pairs: &[(&str, &str)]) -> Values {
+    pairs
+        .iter()
+        .map(|(name, value)| (name.to_string(), Zeroizing::new(value.to_string())))
+        .collect()
+}
+
+#[test]
+fn values_are_blanked_in_a_log() {
+    let values = values(&[("A", "hunter2"), ("B", "hunter2-long\nline two")]);
+    let masked = mask(b"x hunter2-long y hunter2 z line two\n", &hidden(&values));
+    assert_eq!(masked, b"x *** y *** z ***\n");
+    assert_eq!(exports(&values).as_str(), "A='hunter2'\nB='hunter2-long\nline two'\n");
+}
+
+#[test]
+fn the_secrets_of_a_job_arrive_as_they_left() {
+    let sent = values(&[
+        ("A", "it's \"quoted\" $HOME"),
+        ("B", "two\nlines\n"),
+        ("EMPTY", ""),
+    ]);
+    let packed = pack(&sent);
+    assert_eq!(unpack(&packed), Ok(sent));
+    assert_eq!(unpack(&[]), Ok(Values::new()));
+    assert!(unpack(&packed[..packed.len() - 1]).is_err());
+    assert!(unpack(b"NAME\0").is_err());
+    assert!(unpack(b"not a name\0value\0").is_err());
+}
+
+#[test]
+fn the_options_of_a_run() {
+    let args = [
+        "--secret", "A", "--secret", "B", "--env", "prod", "--repo", "azul", "--store", "work",
+    ]
+    .map(str::to_string);
+    let mut wanted = Wanted::default();
+    let mut left = args.iter();
+    while let Some(flag) = left.next() {
+        assert_eq!(wanted.take(flag, &mut left), Ok(true));
+    }
+    assert_eq!(
+        wanted,
+        Wanted {
+            names: vec!["A".to_string(), "B".to_string()],
+            repository: Some("azul".to_string()),
+            environment: Some("prod".to_string()),
+            store: Some("work".to_string()),
+            read_by_tools: Vec::new(),
+        }
+    );
+    let nothing: [String; 0] = [];
+    assert_eq!(wanted.take("--engine", &mut nothing.iter()), Ok(false));
+    assert!(wanted.take("--secret", &mut nothing.iter()).is_err());
+}
+
+#[test]
+fn a_job_that_names_no_secret_gets_none() {
+    assert_eq!(for_job(&Wanted::default(), "local"), Ok(Values::new()));
+    // and no tool gets one by itself: that takes --store
+    let wanted = Wanted {
+        read_by_tools: vec![("GH_TOKEN".to_string(), "gh".to_string())],
+        ..Wanted::default()
+    };
+    assert_eq!(for_job(&wanted, "local"), Ok(Values::new()));
+}
+
+#[test]
+fn a_value_typed_as_a_name_is_not_repeated() {
+    let value = "ghp_abcdefghijklmnop0123456789";
+    let wanted = Wanted {
+        names: vec![value.to_string()],
+        ..Wanted::default()
+    };
+    let refused = for_job(&wanted, "local").unwrap_err();
+    assert!(!refused.contains(value), "{refused}");
+}
+
+#[test]
+fn a_relay_with_a_cap_stops_at_the_cap_and_says_so_and_reads_the_rest() {
+    let place = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join("azci-relay-cap-test");
+    let _ = fs::create_dir_all(&place);
+    let path = place.join("trace");
+    let lines: String = (0..100).map(|n| format!("line {n:03}\n")).collect();
+    let input = std::io::Cursor::new(lines.clone().into_bytes());
+    relay(input, fs::File::create(&path).unwrap(), Vec::new(), Some((50, "cut\n"))).join().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    // a line is 9 bytes: five fit in 50, the sixth ends it
+    assert_eq!(text, format!("{}cut\n", &lines[..45]));
+    let input = std::io::Cursor::new(lines.clone().into_bytes());
+    relay(input, fs::File::create(&path).unwrap(), Vec::new(), None).join().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), lines);
+    let _ = fs::remove_file(&path);
+}

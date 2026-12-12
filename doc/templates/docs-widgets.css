@@ -170,3 +170,37 @@
 .wg-events code {
     overflow-wrap: anywhere;
 }
+/* the sentence under "Wiring up" and the one under a group of events */
+.wg-events-note,
+.wg-event-intro {
+    margin: 0 0 12px;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--fl-ink);
+}
+
+/* ---- the functions of CallbackInfo under an event: a list inside the bullet, in the same
+   sizes, so it reads on a phone. A function without a doc shows its signature in code. ---- */
+.wg-related {
+    list-style: circle;
+    margin: 6px 0 4px;
+    padding: 0 0 0 1.4em;
+}
+.wg-related li {
+    margin: 0 0 4px;
+    font-size: 14px;
+    line-height: 1.45;
+}
+.wg-related code,
+.wg-sig {
+    overflow-wrap: anywhere;
+}
+/* the names of the events and the functions are links to the API reference: the code in them takes the color of the link */
+.wg-events a code { color: inherit; }
+
+/* the note at the top of the page: the same note style as the others, with room before the page */
+.wg-top-note {
+    margin: 0 0 24px;
+    font-size: 15px;
+    line-height: 1.5;
+}

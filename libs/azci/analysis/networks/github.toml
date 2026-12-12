@@ -1,0 +1,48 @@
+# The free GitHub plan: 20 jobs at once in all, 5 of them on macOS (the mac runners count in both
+# pools). Read from the real runs of the repository: when more than 20 jobs wait, 19 or 20 are running
+# (analysis/account_load.py). A hosted runner has the system of its label (same_os) and needs a few
+# seconds to start (start_delay_s, the median of `started - created` of jobs that did not wait). A
+# standard runner has 4 cores (3 on Apple silicon), so a job takes one slot; speed 1000 is a core of such
+# a runner. The jobs of other runs of the account take slots too: see analysis/replay/<id>/account.toml.
+[[node]]
+name = "gh-linux"
+count = 20
+os = "linux"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = "gh"
+start_delay_s = 3
+
+[[node]]
+name = "gh-windows"
+count = 20
+os = "windows"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = "gh"
+start_delay_s = 3
+
+[[node]]
+name = "gh-mac"
+count = 5
+os = "macos"
+arch = "arm64"
+cores = 3
+memory_gb = 7
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh", "gh-mac"]
+start_delay_s = 3
+
+[pool.gh]
+slots = 20
+
+[pool.gh-mac]
+slots = 5

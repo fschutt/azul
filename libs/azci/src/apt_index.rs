@@ -1,0 +1,854 @@
+//! Deep apt inspection: what the packages a job installs really contain.
+//!
+//! A job that runs `apt-get install P` does not need the package. It needs what the package gives
+//! the job. This module reads the package index and the contents index of the job's image (Ubuntu
+//! 22.04 or 24.04), finds the dependency closure of each package, classes each package by its
+//! files (program, shared library, static library, header, data) and maps the programs it ships to
+//! the tools of the store. For a program the store does not have, it names the Debian source
+//! package. It measures; nothing is installed. `docs/ci-mesh-language-caches.md` section 9 has the
+//! design.
+//!
+//! The indexes are downloaded with `curl` and read through `gzip -dc`, as the digests of the
+//! `Release` file say, and kept by digest in a folder next to the tool cache.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use serde_json::{json, Value};
+
+use crate::{
+    apt::{Class, Table},
+    catalogue::Catalogue,
+    check::{self, Verdict},
+};
+
+/// More packages than this in an index are not read.
+const MOST_PACKAGES: usize = 500_000;
+/// More paths of one package than this are not kept.
+const MOST_PATHS: usize = 100_000;
+/// The closure of one package is cut here.
+const MOST_CLOSURE: usize = 5_000;
+/// A metapackage is followed this deep.
+const DEEPEST_META: usize = 3;
+/// The programs of a package named in a line.
+const MOST_NAMED: usize = 5;
+
+/// An image of GitHub Actions and the Ubuntu release it is made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub name: &'static str,
+    pub codename: &'static str,
+}
+
+pub static IMAGES: [Image; 2] = [
+    Image { name: "ubuntu-22.04", codename: "jammy" },
+    Image { name: "ubuntu-24.04", codename: "noble" },
+];
+
+/// Where the indexes come from.
+pub static MIRROR: &str = "https://archive.ubuntu.com/ubuntu";
+/// The pockets of a release that the image takes packages from, in the order later ones win.
+static POCKETS: [&str; 2] = ["", "-updates"];
+static AREAS: [&str; 2] = ["main", "universe"];
+
+pub fn image_of(label: &str) -> Option<Image> {
+    let label = if label == "ubuntu-latest" { "ubuntu-24.04" } else { label };
+    IMAGES.iter().copied().find(|i| i.name == label)
+}
+
+// ---------------------------------------------------------------------------------------
+// the package index
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageInfo {
+    pub name: String,
+    pub version: String,
+    /// The Debian source package it is built from.
+    pub source: String,
+    pub section: String,
+    /// `Pre-Depends` and `Depends`: groups of alternatives.
+    pub depends: Vec<Vec<String>>,
+    pub recommends: Vec<Vec<String>>,
+    pub provides: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Index {
+    pub packages: BTreeMap<String, PackageInfo>,
+    /// A virtual name, and the packages that provide it.
+    pub provides: BTreeMap<String, Vec<String>>,
+}
+
+/// `a (>= 1.2) | b:any, c [amd64]` is `[[a, b], [c]]`.
+pub fn relations(text: &str) -> Vec<Vec<String>> {
+    text.split(',')
+        .map(|group| {
+            group
+                .split('|')
+                .filter_map(|alternative| {
+                    let name: String = alternative
+                        .trim()
+                        .chars()
+                        .take_while(|c| !matches!(c, ' ' | '(' | ':' | '[' | '<' | '\t'))
+                        .collect();
+                    (!name.is_empty()).then_some(name)
+                })
+                .collect::<Vec<String>>()
+        })
+        .filter(|group| !group.is_empty())
+        .collect()
+}
+
+impl Index {
+    /// Adds the packages of a `Packages` file. A package that is in the index already is replaced:
+    /// read the release before its updates.
+    pub fn read(&mut self, reader: impl BufRead) {
+        let mut stanza: BTreeMap<String, String> = BTreeMap::new();
+        for line in reader.lines().map_while(Result::ok) {
+            if line.is_empty() {
+                self.add(&mut stanza);
+                continue;
+            }
+            if line.starts_with(' ') || line.starts_with('\t') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once(':') {
+                if matches!(
+                    key,
+                    "Package" | "Version" | "Source" | "Section" | "Depends" | "Pre-Depends" | "Recommends" | "Provides"
+                ) {
+                    stanza.insert(key.to_string(), value.trim().to_string());
+                }
+            }
+        }
+        self.add(&mut stanza);
+    }
+
+    fn add(&mut self, stanza: &mut BTreeMap<String, String>) {
+        let fields = std::mem::take(stanza);
+        let Some(name) = fields.get("Package").cloned() else { return };
+        if self.packages.len() >= MOST_PACKAGES {
+            return;
+        }
+        let source = fields
+            .get("Source")
+            .map(|s| s.split(' ').next().unwrap_or("").to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| name.clone());
+        let mut depends = fields.get("Pre-Depends").map(|t| relations(t)).unwrap_or_default();
+        depends.extend(fields.get("Depends").map(|t| relations(t)).unwrap_or_default());
+        let provides: Vec<String> = fields
+            .get("Provides")
+            .map(|t| relations(t).into_iter().flatten().collect())
+            .unwrap_or_default();
+        for virtual_name in &provides {
+            let providers = self.provides.entry(virtual_name.clone()).or_default();
+            if !providers.contains(&name) {
+                providers.push(name.clone());
+            }
+        }
+        self.packages.insert(
+            name.clone(),
+            PackageInfo {
+                name,
+                version: fields.get("Version").cloned().unwrap_or_default(),
+                source,
+                section: fields.get("Section").cloned().unwrap_or_default(),
+                depends,
+                recommends: fields.get("Recommends").map(|t| relations(t)).unwrap_or_default(),
+                provides,
+            },
+        );
+    }
+
+    pub fn get(&self, name: &str) -> Option<&PackageInfo> {
+        self.packages.get(name)
+    }
+
+    /// The package of that name, or the first that provides the name.
+    pub fn resolve(&self, name: &str) -> Option<&PackageInfo> {
+        self.packages.get(name).or_else(|| {
+            self.provides
+                .get(name)
+                .and_then(|list| list.iter().find_map(|p| self.packages.get(p)))
+        })
+    }
+
+    /// The packages `apt-get install roots` installs besides what is there: the roots, what they
+    /// depend on, and what they recommend unless `--no-install-recommends`. The first alternative
+    /// of a group that the index knows is the one apt takes.
+    pub fn closure(&self, roots: &[String], recommends: bool) -> Closure {
+        let mut out = Closure::default();
+        let mut queue: VecDeque<String> = VecDeque::new();
+        for root in roots {
+            match self.resolve(root) {
+                Some(info) => queue.push_back(info.name.clone()),
+                None => {
+                    out.missing.insert(root.clone());
+                }
+            }
+        }
+        while let Some(name) = queue.pop_front() {
+            if !out.packages.insert(name.clone()) {
+                continue;
+            }
+            if out.packages.len() >= MOST_CLOSURE {
+                out.cut = true;
+                break;
+            }
+            let Some(info) = self.packages.get(&name) else { continue };
+            let groups = info.depends.iter().chain(info.recommends.iter().take(if recommends { usize::MAX } else { 0 }));
+            for group in groups {
+                match group.iter().find_map(|alternative| self.resolve(alternative)) {
+                    Some(found) => queue.push_back(found.name.clone()),
+                    None => {
+                        if let Some(first) = group.first() {
+                            out.missing.insert(first.clone());
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Closure {
+    pub packages: BTreeSet<String>,
+    /// Names the index does not know.
+    pub missing: BTreeSet<String>,
+    /// The closure was cut at the limit.
+    pub cut: bool,
+}
+
+// ---------------------------------------------------------------------------------------
+// the contents index
+
+/// The path and the packages of one line of `Contents-amd64`:
+/// `usr/bin/curl                web/curl`.
+fn contents_line(line: &str) -> Option<(&str, Vec<&str>)> {
+    let (path, who) = line.rsplit_once([' ', '\t'])?;
+    let path = path.trim_end();
+    if path.is_empty() {
+        return None;
+    }
+    let packages: Vec<&str> = who.split(',').filter_map(|p| p.rsplit('/').next()).filter(|p| !p.is_empty()).collect();
+    (!packages.is_empty()).then_some((path, packages))
+}
+
+/// The files of the packages in `wanted`, from a `Contents` file.
+pub fn read_contents(reader: impl BufRead, wanted: &BTreeSet<String>) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in reader.lines().map_while(Result::ok) {
+        let Some((path, packages)) = contents_line(&line) else { continue };
+        for package in packages {
+            if wanted.contains(package) {
+                let files = out.entry(package.to_string()).or_default();
+                if files.len() < MOST_PATHS {
+                    files.push(path.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileClass {
+    Program,
+    SharedLibrary,
+    StaticLibrary,
+    /// `libfoo.so`: what a linker opens by `-lfoo`.
+    LinkLibrary,
+    Header,
+    Data,
+    /// Manuals, changelogs, translations: not needed by a job.
+    Docs,
+    Other,
+}
+
+fn in_library_folder(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    matches!(parts.first(), Some(&"usr") | Some(&"lib")) && parts.len() <= 5 && parts.iter().any(|p| *p == "lib" || p.ends_with("-linux-gnu"))
+}
+
+/// One path of a package, by where it is and what it is called.
+pub fn file_class(path: &str) -> FileClass {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    for folder in ["usr/bin/", "bin/", "usr/sbin/", "sbin/", "usr/games/"] {
+        if path.starts_with(folder) {
+            return FileClass::Program;
+        }
+    }
+    if path.starts_with("usr/include/") {
+        return FileClass::Header;
+    }
+    for folder in ["usr/share/doc/", "usr/share/man/", "usr/share/info/", "usr/share/locale/", "usr/share/lintian/", "usr/share/bash-completion/", "usr/share/menu/", "usr/share/pixmaps/"] {
+        if path.starts_with(folder) {
+            return FileClass::Docs;
+        }
+    }
+    if name.ends_with(".a") && path.contains("lib") {
+        return FileClass::StaticLibrary;
+    }
+    if name.ends_with(".so") && name.starts_with("lib") && in_library_folder(path) {
+        return FileClass::LinkLibrary;
+    }
+    if name.ends_with(".so") || name.contains(".so.") {
+        return FileClass::SharedLibrary;
+    }
+    if path.starts_with("usr/share/") || path.starts_with("etc/") {
+        return FileClass::Data;
+    }
+    FileClass::Other
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Files {
+    /// The names of the programs.
+    pub programs: Vec<String>,
+    pub shared: usize,
+    pub static_libs: usize,
+    pub link_libs: usize,
+    pub headers: usize,
+    pub data: usize,
+    pub docs: usize,
+    pub other: usize,
+}
+
+impl Files {
+    pub fn of(paths: &[String]) -> Files {
+        let mut out = Files::default();
+        for path in paths {
+            match file_class(path) {
+                FileClass::Program => out.programs.push(path.rsplit('/').next().unwrap_or(path).to_string()),
+                FileClass::SharedLibrary => out.shared += 1,
+                FileClass::StaticLibrary => out.static_libs += 1,
+                FileClass::LinkLibrary => out.link_libs += 1,
+                FileClass::Header => out.headers += 1,
+                FileClass::Data => out.data += 1,
+                FileClass::Docs => out.docs += 1,
+                FileClass::Other => out.other += 1,
+            }
+        }
+        out.programs.sort();
+        out.programs.dedup();
+        out
+    }
+
+    pub fn total(&self) -> usize {
+        self.programs.len() + self.shared + self.static_libs + self.link_libs + self.headers + self.data + self.docs + self.other
+    }
+}
+
+/// What a package is, by its files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    /// Only data (fonts, certificates, schemas) and documents.
+    Data,
+    /// Programs that every tool of the store covers.
+    Store,
+    /// Headers and libraries to link against, no programs: a sysroot of data for a linker. Whether
+    /// the job only links is told by the trace of a run.
+    LinkOnly,
+    /// Shared libraries for a program that runs.
+    Library,
+    /// Some of its programs have a tool in the store, some do not.
+    Partial,
+    /// Programs the store has no tool for.
+    Native,
+    /// No files of its own: it depends on others.
+    Meta,
+    /// The index does not know it.
+    Unknown,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Data => "data",
+            Role::Store => "store tools",
+            Role::LinkOnly => "link-only candidate",
+            Role::Library => "run-time library",
+            Role::Partial => "some programs missing",
+            Role::Native => "native programs",
+            Role::Meta => "metapackage",
+            Role::Unknown => "unknown",
+        }
+    }
+}
+
+/// One package, looked at.
+#[derive(Clone, Debug)]
+pub struct Looked {
+    pub name: String,
+    pub role: Role,
+    pub source: String,
+    pub version: String,
+    pub files: Files,
+    /// The class of the hand table, which stays the fallback.
+    pub table: Class,
+    /// Programs the store has no tool for.
+    pub missing: Vec<String>,
+    pub in_store: usize,
+    /// What a metapackage stands for.
+    pub leaves: Vec<String>,
+    pub closure: usize,
+}
+
+/// The index, the files of the packages that were asked for, and the answer of the store.
+pub struct Deep<'a> {
+    pub index: &'a Index,
+    pub files: BTreeMap<String, Vec<String>>,
+    pub catalogue: &'a Catalogue,
+    pub table: &'a Table,
+    pub recommends: bool,
+}
+
+impl Deep<'_> {
+    /// The packages of the closure of `roots`: the files of all of them are what the contents index
+    /// has to give.
+    pub fn wanted(index: &Index, roots: &BTreeSet<String>, recommends: bool) -> BTreeSet<String> {
+        let list: Vec<String> = roots.iter().cloned().collect();
+        index.closure(&list, recommends).packages
+    }
+
+    fn role_of(&self, name: &str) -> (Role, Files, Vec<String>, usize) {
+        let Some(info) = self.index.resolve(name) else {
+            return (Role::Unknown, Files::default(), Vec::new(), 0);
+        };
+        let files = Files::of(self.files.get(&info.name).map(Vec::as_slice).unwrap_or(&[]));
+        if !files.programs.is_empty() {
+            let mut missing = Vec::new();
+            let mut in_store = 0;
+            for program in &files.programs {
+                match check::program_check(self.catalogue, program).0 {
+                    Verdict::Ok | Verdict::Patched => in_store += 1,
+                    _ => missing.push(program.clone()),
+                }
+            }
+            let role = if missing.is_empty() {
+                Role::Store
+            } else if in_store == 0 {
+                Role::Native
+            } else {
+                Role::Partial
+            };
+            return (role, files, missing, in_store);
+        }
+        let role = if files.headers + files.static_libs + files.link_libs > 0 {
+            Role::LinkOnly
+        } else if files.shared > 0 {
+            Role::Library
+        } else if files.data + files.docs > 0 && files.other == 0 {
+            Role::Data
+        } else if files.total() == 0 {
+            Role::Meta
+        } else {
+            Role::Library
+        };
+        (role, files, Vec::new(), 0)
+    }
+
+    pub fn look(&self, name: &str) -> Looked {
+        let (role, files, missing, in_store) = self.role_of(name);
+        let info = self.index.resolve(name);
+        let mut leaves = Vec::new();
+        if role == Role::Meta {
+            self.leaves_of(name, 0, &mut leaves);
+        }
+        let closure = self.index.closure(&[name.to_string()], self.recommends).packages.len();
+        Looked {
+            name: name.to_string(),
+            role,
+            source: info.map(|i| i.source.clone()).unwrap_or_default(),
+            version: info.map(|i| i.version.clone()).unwrap_or_default(),
+            files,
+            table: self.table.lookup(name).0,
+            missing,
+            in_store,
+            leaves,
+            closure,
+        }
+    }
+
+    /// The packages a metapackage stands for: its dependencies that have files of their own.
+    fn leaves_of(&self, name: &str, depth: usize, out: &mut Vec<String>) {
+        let Some(info) = self.index.resolve(name) else { return };
+        for group in &info.depends {
+            let Some(found) = group.iter().find_map(|a| self.index.resolve(a)) else { continue };
+            let (role, _, _, _) = self.role_of(&found.name);
+            if role == Role::Meta && depth < DEEPEST_META {
+                self.leaves_of(&found.name, depth + 1, out);
+            } else if !out.contains(&found.name) && out.len() < MOST_CLOSURE {
+                out.push(found.name.clone());
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// jobs
+
+/// How a job stands, from the packages it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Standing {
+    /// Data and store tools only.
+    StoreOnly,
+    /// Also headers and libraries to link against.
+    WithLinkOnly,
+    /// A package the index does not know, or a list made up when the job runs.
+    Unknown,
+    /// Native programs or libraries that a program loads. The worst: it is never hidden.
+    Native,
+}
+
+impl Standing {
+    pub fn name(self) -> &'static str {
+        match self {
+            Standing::StoreOnly => "data and store tools only",
+            Standing::WithLinkOnly => "store, data and link-only candidates",
+            Standing::Native => "native programs or run-time libraries",
+            Standing::Unknown => "a package the index does not know",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DeepJob {
+    pub job: String,
+    /// What each named package is (a metapackage by what it stands for).
+    pub packages: Vec<(String, Role)>,
+    pub standing: Standing,
+    /// The source packages of its native programs.
+    pub sources: BTreeSet<String>,
+    pub dynamic: usize,
+    pub other_blocker: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DeepSummary {
+    pub image: String,
+    pub index: String,
+    pub recommends: bool,
+    pub packages: Vec<Looked>,
+    pub jobs: Vec<DeepJob>,
+    /// `(source, jobs it touches, jobs it unblocks alone)`, most first.
+    pub sources: Vec<(String, usize, usize)>,
+}
+
+impl DeepSummary {
+    pub fn of(deep: &Deep, uses: &[crate::apt::PackageUse], blocked_by_other: &BTreeSet<String>, image: &str, index: &str) -> DeepSummary {
+        let mut named: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut dynamic: BTreeMap<&str, usize> = BTreeMap::new();
+        for item in uses {
+            let entry = named.entry(item.job.as_str()).or_default();
+            if item.dynamic {
+                *dynamic.entry(item.job.as_str()).or_default() += 1;
+            } else {
+                entry.insert(item.package.as_str());
+            }
+        }
+        let mut looked: BTreeMap<String, Looked> = BTreeMap::new();
+        let mut jobs = Vec::new();
+        for (job, names) in &named {
+            let mut packages = Vec::new();
+            let mut sources = BTreeSet::new();
+            let mut standing = Standing::StoreOnly;
+            for name in names {
+                let item = looked.entry((*name).to_string()).or_insert_with(|| deep.look(name)).clone();
+                let leaves: Vec<Looked> = if item.role == Role::Meta && !item.leaves.is_empty() {
+                    item.leaves
+                        .iter()
+                        .map(|leaf| looked.entry(leaf.clone()).or_insert_with(|| deep.look(leaf)).clone())
+                        .collect()
+                } else {
+                    vec![item.clone()]
+                };
+                for leaf in leaves {
+                    standing = standing.max(match leaf.role {
+                        Role::Data | Role::Store | Role::Meta => Standing::StoreOnly,
+                        Role::LinkOnly => Standing::WithLinkOnly,
+                        Role::Library | Role::Partial | Role::Native => Standing::Native,
+                        Role::Unknown => Standing::Unknown,
+                    });
+                    if matches!(leaf.role, Role::Partial | Role::Native) && !leaf.source.is_empty() {
+                        sources.insert(leaf.source.clone());
+                    }
+                    packages.push((leaf.name.clone(), leaf.role));
+                }
+            }
+            // an unknown package does not hide a native one
+            let dynamic_count = dynamic.get(job).copied().unwrap_or(0);
+            if dynamic_count > 0 && standing < Standing::Unknown {
+                standing = Standing::Unknown;
+            }
+            packages.sort();
+            packages.dedup();
+            jobs.push(DeepJob {
+                job: (*job).to_string(),
+                packages,
+                standing,
+                sources,
+                dynamic: dynamic_count,
+                other_blocker: blocked_by_other.contains(*job),
+            });
+        }
+        // the source packages that would unblock the most jobs
+        let mut all: BTreeSet<&String> = BTreeSet::new();
+        for job in &jobs {
+            all.extend(job.sources.iter());
+        }
+        let mut sources: Vec<(String, usize, usize)> = all
+            .into_iter()
+            .map(|source| {
+                let touched = jobs.iter().filter(|j| j.sources.contains(source)).count();
+                let alone = jobs
+                    .iter()
+                    .filter(|j| j.sources.len() == 1 && j.sources.contains(source) && j.standing == Standing::Native)
+                    .count();
+                (source.clone(), touched, alone)
+            })
+            .collect();
+        sources.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
+        let mut packages: Vec<Looked> = looked.into_values().collect();
+        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        DeepSummary { image: image.to_string(), index: index.to_string(), recommends: deep.recommends, packages, jobs, sources }
+    }
+
+    pub fn in_standing(&self, standing: Standing) -> usize {
+        self.jobs.iter().filter(|j| j.standing == standing).count()
+    }
+
+    pub fn text(&self) -> String {
+        let mut lines = vec![format!(
+            "deep apt inspection of {} ({}); recommends {}",
+            self.image,
+            self.index,
+            if self.recommends { "installed" } else { "left out (--no-install-recommends)" }
+        )];
+        lines.push(String::new());
+        lines.push(format!(
+            "{:<26} {:<22} {:<12} {:>5} {:>5} {:>5} {:>5}  {}",
+            "package", "files say", "hand table", "progs", "libs", "heads", "close", "source"
+        ));
+        for item in &self.packages {
+            let libs = item.files.shared + item.files.static_libs + item.files.link_libs;
+            lines.push(format!(
+                "{:<26} {:<22} {:<12} {:>5} {:>5} {:>5} {:>5}  {}",
+                item.name,
+                item.role.name(),
+                item.table.label(),
+                item.files.programs.len(),
+                libs,
+                item.files.headers,
+                item.closure,
+                item.source
+            ));
+            if matches!(item.role, Role::Native | Role::Partial) && !item.missing.is_empty() {
+                let shown: Vec<&str> = item.missing.iter().take(MOST_NAMED).map(String::as_str).collect();
+                let more = item.missing.len().saturating_sub(MOST_NAMED);
+                lines.push(format!(
+                    "    no tool for {}{} ({} of {} programs have one)",
+                    shown.join(", "),
+                    if more > 0 { format!(" and {more} more") } else { String::new() },
+                    item.in_store,
+                    item.in_store + item.missing.len()
+                ));
+            }
+            if item.role == Role::Meta && !item.leaves.is_empty() {
+                lines.push(format!("    stands for {}", item.leaves.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+            }
+        }
+        lines.push(String::new());
+        lines.push("jobs by what their packages contain".to_string());
+        for standing in [Standing::StoreOnly, Standing::WithLinkOnly, Standing::Native, Standing::Unknown] {
+            lines.push(format!("  {:>3} jobs  {}", self.in_standing(standing), standing.name()));
+        }
+        lines.push(String::new());
+        lines.push("per job".to_string());
+        for job in &self.jobs {
+            let packages: Vec<String> = job.packages.iter().map(|(n, r)| format!("{n} ({})", r.name())).collect();
+            lines.push(format!("  {:<40} {}: {}", job.job, job.standing.name(), packages.join(", ")));
+        }
+        if !self.sources.is_empty() {
+            lines.push(String::new());
+            lines.push("source packages that would unblock the most jobs (jobs they touch, jobs they unblock alone)".to_string());
+            for (source, touched, alone) in self.sources.iter().take(20) {
+                lines.push(format!("  {source:<28} {touched:>3} jobs  {alone:>3} alone"));
+            }
+        }
+        lines.join("\n")
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "image": self.image,
+            "index": self.index,
+            "recommends": self.recommends,
+            "packages": self.packages.iter().map(|p| json!({
+                "package": p.name, "role": p.role.name(), "source": p.source, "version": p.version,
+                "hand_table": p.table.name(),
+                "programs": p.files.programs.len(), "shared": p.files.shared, "static": p.files.static_libs,
+                "link": p.files.link_libs, "headers": p.files.headers, "data": p.files.data, "docs": p.files.docs,
+                "missing_programs": p.missing, "programs_in_store": p.in_store, "closure": p.closure, "leaves": p.leaves,
+            })).collect::<Vec<_>>(),
+            "jobs": self.jobs.iter().map(|j| json!({
+                "job": j.job, "standing": j.standing.name(),
+                "packages": j.packages.iter().map(|(n, r)| json!({"package": n, "role": r.name()})).collect::<Vec<_>>(),
+                "sources": j.sources, "dynamic": j.dynamic, "other_blocker": j.other_blocker,
+            })).collect::<Vec<_>>(),
+            "totals": {
+                "jobs": self.jobs.len(),
+                "store_only": self.in_standing(Standing::StoreOnly),
+                "with_link_only": self.in_standing(Standing::WithLinkOnly),
+                "native": self.in_standing(Standing::Native),
+                "unknown": self.in_standing(Standing::Unknown),
+            },
+            "sources": self.sources.iter().map(|(s, t, a)| json!({"source": s, "jobs": t, "alone": a})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// the indexes of a mirror
+
+/// What `Release` says about the files of one release: path, SHA-256.
+pub fn release_digests(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut in_sha256 = false;
+    for line in text.lines() {
+        if !line.starts_with(' ') {
+            in_sha256 = line.starts_with("SHA256:");
+            continue;
+        }
+        if !in_sha256 {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let [digest, _size, path] = words.as_slice() {
+            if digest.len() == 64 {
+                out.insert((*path).to_string(), (*digest).to_string());
+            }
+        }
+    }
+    out
+}
+
+fn download(url: &str, to: &Path) -> Result<(), String> {
+    let partial = to.with_extension("part");
+    let status = Command::new("curl")
+        .args(["-fsSL", "--retry", "3", "-o"])
+        .arg(&partial)
+        .arg(url)
+        .status()
+        .map_err(|e| format!("curl: {e}"))?;
+    if !status.success() {
+        return Err(format!("{url}: curl failed"));
+    }
+    fs::rename(&partial, to).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// One index file of the mirror, kept in `folder` under its digest. A file with the wrong digest is
+/// never used.
+fn fetch_index(base: &str, path: &str, digest: &str, folder: &Path) -> Result<PathBuf, String> {
+    let file = folder.join(format!("{digest}.gz"));
+    if file.is_file() && crate::runtime::sha256(&file).is_ok_and(|found| found == digest) {
+        return Ok(file);
+    }
+    download(&format!("{base}/{path}"), &file)?;
+    let found = crate::runtime::sha256(&file)?;
+    if found != digest {
+        let _ = fs::write(&file, b"");
+        return Err(format!("{path}: the digest is {found}, the Release file says {digest}"));
+    }
+    Ok(file)
+}
+
+fn lines_of(file: &Path) -> Result<(std::process::Child, BufReader<std::process::ChildStdout>), String> {
+    let mut child = Command::new("gzip")
+        .arg("-dc")
+        .arg(file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("gzip: {e}"))?;
+    let out = child.stdout.take().ok_or("gzip has no output")?;
+    Ok((child, BufReader::with_capacity(1 << 20, out)))
+}
+
+/// The files of a mirror for one image.
+pub struct Mirror {
+    pub image: Image,
+    pub packages: Vec<PathBuf>,
+    pub contents: Vec<PathBuf>,
+    /// The SHA-256 of the `Release` files, joined: what the answer was made from.
+    pub release: String,
+}
+
+/// Downloads (or finds in `folder`) the package and contents indexes of the image, by digest.
+pub fn load_mirror(image: Image, folder: &Path, say: &mut dyn FnMut(String)) -> Result<Mirror, String> {
+    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let (mut packages, mut contents, mut releases) = (Vec::new(), Vec::new(), Vec::new());
+    for pocket in POCKETS {
+        let dist = format!("{}{pocket}", image.codename);
+        let release_file = folder.join(format!("Release-{dist}"));
+        download(&format!("{MIRROR}/dists/{dist}/Release"), &release_file)?;
+        let text = fs::read_to_string(&release_file).map_err(|e| format!("{}: {e}", release_file.display()))?;
+        releases.push(crate::runtime::sha256(&release_file)?);
+        let digests = release_digests(&text);
+        let base = format!("{MIRROR}/dists/{dist}");
+        let mut wanted: Vec<(String, bool)> = AREAS.iter().map(|a| (format!("{a}/binary-amd64/Packages.gz"), false)).collect();
+        wanted.push(("Contents-amd64.gz".to_string(), true));
+        for (path, is_contents) in wanted {
+            let Some(digest) = digests.get(&path) else {
+                say(format!("{dist}: the Release file does not list {path}"));
+                continue;
+            };
+            say(format!("{dist}: {path}"));
+            let file = fetch_index(&base, &path, digest, folder)?;
+            if is_contents {
+                contents.push(file);
+            } else {
+                packages.push(file);
+            }
+        }
+    }
+    if packages.is_empty() {
+        return Err(format!("{}: no package index", image.name));
+    }
+    Ok(Mirror { image, packages, contents, release: releases.join("+") })
+}
+
+pub fn read_packages(files: &[PathBuf]) -> Result<Index, String> {
+    let mut index = Index::default();
+    for file in files {
+        let (mut child, reader) = lines_of(file)?;
+        index.read(reader);
+        let _ = child.wait();
+    }
+    Ok(index)
+}
+
+pub fn read_contents_files(files: &[PathBuf], wanted: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for file in files {
+        let (mut child, reader) = lines_of(file)?;
+        for (package, paths) in read_contents(reader, wanted) {
+            // a later file (the updates) replaces what an earlier one has said
+            out.insert(package, paths);
+        }
+        let _ = child.wait();
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[path = "apt_index_test.rs"]
+mod tests;

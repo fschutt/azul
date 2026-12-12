@@ -23,6 +23,7 @@ pub mod fixtures;
 pub mod groups;
 pub mod images;
 pub mod page;
+pub mod related;
 pub mod render;
 pub mod snippets;
 
@@ -68,7 +69,12 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
             .map(|w| w.class.clone())
             .collect::<Vec<_>>(),
     )?;
-    let event_sections = events::sections(version, &events::load(&events::path())?)?;
+    let related = related::resolve(
+        version,
+        &related::load(&related::path())?,
+        &events::event_names(version),
+    )?;
+    let event_sections = events::sections(version, &events::load(&events::path())?, &related)?;
     let renderer = render::Renderer::new(settings)?;
 
     let mut site = Site::default();
@@ -96,13 +102,42 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
         return Err(errors.join("\n"));
     }
     let hrefs = crate::docgen::apidocs::class_hrefs(api, latest);
+    // The events link to the enums they are in and to `CallbackInfo`: each has an entry in the API pages.
+    let missing: Vec<String> = event_sections
+        .iter()
+        .flat_map(|s| s.bullets.iter())
+        .flat_map(|b| b.filters.iter().map(|f| f.class.as_str()))
+        .chain([related::CLASS])
+        .filter(|class| !hrefs.contains_key(*class))
+        .map(str::to_string)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "no entry in the API pages for {}",
+            missing.join(", ")
+        ));
+    }
     let class_href = |class: &str| {
         hrefs
             .get(class)
             .cloned()
             .unwrap_or_else(|| format!("{}/api/{latest}", crate::docgen::UI_PATH))
     };
-    let html = page::page(&cards, &groups, &event_sections, &languages, &class_href);
+    // The note at the top points to the downloads of the Builder: its address comes from the site map.
+    let (builder_name, builder_href) = crate::docgen::apps::releases_link("AzBuilder")?;
+    let builder = page::BuilderLink {
+        name: builder_name,
+        href: builder_href,
+    };
+    let html = page::page(
+        &cards,
+        &groups,
+        &event_sections,
+        &languages,
+        &class_href,
+        Some(&builder),
+    );
+    let stats = related.stats();
     println!(
         "  [widgets] {} widgets, {} languages, {} pictures ({} bytes), snippets {} bytes, page {} bytes",
         cards.len(),
@@ -111,6 +146,15 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
         picture_bytes,
         snippet_bytes,
         html.len()
+    );
+    println!(
+        "  [widgets] related: {} events, {} with methods ({} methods, {} listed), {} with none, {} methods with no doc in api.json",
+        stats.events,
+        stats.with_methods,
+        stats.methods,
+        stats.entries,
+        stats.without,
+        stats.no_doc
     );
     site.docs.insert("widgets.html".to_string(), html);
     Ok(site)
@@ -238,8 +282,16 @@ mod definition_test;
 mod fixtures_test;
 
 #[cfg(test)]
+#[path = "links_test.rs"]
+mod links_test;
+
+#[cfg(test)]
 #[path = "page_test.rs"]
 mod page_test;
+
+#[cfg(test)]
+#[path = "query_test.rs"]
+mod query_test;
 
 #[cfg(test)]
 #[path = "render_test.rs"]

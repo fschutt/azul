@@ -33,9 +33,18 @@ pub const TEXT_WORDS_MAX: usize = 40;
 pub const ITEMS_MAX: usize = 8;
 pub const ITEM_WORDS_MAX: usize = 14;
 
-/// The most lines and characters of a printed terminal session.
-pub const TERMINAL_LINES_MAX: usize = 16;
+/// The most lines and characters of a printed terminal session or a printed screen.
+pub const TERMINAL_LINES_MAX: usize = 24;
 pub const TERMINAL_CHARS_MAX: usize = 100;
+
+/// A list of definitions (a term with its words, as the list of commands of a page): the most entries, the most characters of a
+/// term and the most words of an explanation.
+pub const DEFINITIONS_MAX: usize = 40;
+pub const DEFINITION_TERM_CHARS_MAX: usize = 110;
+pub const DEFINITION_WORDS_MAX: usize = 24;
+
+/// The most words of the caption under a terminal session or a screen.
+pub const CAPTION_WORDS_MAX: usize = 12;
 
 /// The most buttons under the title of a page.
 pub const BUTTONS_MAX: usize = 3;
@@ -72,10 +81,29 @@ pub struct Feature {
     /// product that is planned carries the beta bar of the page and no label of its own.
     #[serde(default)]
     pub terminal: Vec<String>,
+    /// A printed screen for the right column: what the reader sees in an app, as lines of text. No line is a command, and the panel
+    /// has no Copy button. A block has one of `code`, `terminal` and `screen`.
+    #[serde(default)]
+    pub screen: Vec<String>,
+    /// One short line under the terminal session or the screen, for example that its names and numbers are made up.
+    #[serde(default)]
+    pub caption: Option<String>,
+    /// A list of definitions under the text: a term (a command, for example) and what it does, one below the other. It is a list of
+    /// words, never a table, so it reads on a phone.
+    #[serde(default)]
+    pub definitions: Vec<Definition>,
     /// Set by the build, never by the data: the block had a hero picture, and this build has none. The block then shows the empty
     /// panel of the size of the picture (`pf-shot-empty`), so the page keeps its two columns.
     #[serde(skip)]
     pub placeholder: bool,
+}
+
+/// One entry of a list of definitions: the term, shown as code, and the words that say what it is or does.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub term: String,
+    pub text: String,
 }
 
 /// A picture of a feature. The size keeps the page from jumping while it loads.
@@ -352,58 +380,88 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
             }
         }
         for feature in &page.features {
-            let name = &feature.name;
-            if name.trim().is_empty() || feature.text.trim().is_empty() {
-                problems.push(format!("{what}: a feature needs a name and a sentence"));
-            }
-            if feature.text.split(". ").count() > TEXT_SENTENCES_MAX
-                || feature.text.split_whitespace().count() > TEXT_WORDS_MAX
-            {
-                problems.push(format!(
-                    "{what}: `{name}` must be one or two sentences of at most {TEXT_WORDS_MAX} words"
-                ));
-            }
-            if feature.code.is_some() && !feature.terminal.is_empty() {
-                problems.push(format!("{what}: `{name}` has one of code and terminal"));
-            }
-            if !feature.terminal.is_empty() {
-                if feature.terminal.len() > TERMINAL_LINES_MAX
-                    || feature.terminal.iter().any(|l| l.chars().count() > TERMINAL_CHARS_MAX)
-                {
-                    problems.push(format!(
-                        "{what}: the terminal of `{name}` has at most {TERMINAL_LINES_MAX} lines of {TERMINAL_CHARS_MAX} characters"
-                    ));
-                }
-                if !feature.terminal[0].starts_with("$ ") {
-                    problems.push(format!("{what}: the terminal of `{name}` starts with a command (`$ `)"));
-                }
-            }
-            if feature.items.len() > ITEMS_MAX {
-                problems.push(format!("{what}: `{name}` lists at most {ITEMS_MAX} items"));
-            }
-            for item in &feature.items {
-                if item.trim().is_empty() || item.split_whitespace().count() > ITEM_WORDS_MAX {
-                    problems.push(format!(
-                        "{what}: an item of `{name}` is one line of at most {ITEM_WORDS_MAX} words"
-                    ));
-                }
-            }
-            if let Some(flag) = &feature.flag {
-                if flag.trim().is_empty() || flag.split_whitespace().count() > 2 {
-                    problems.push(format!("{what}: the flag of `{name}` is one or two words"));
-                }
-            }
-            if feature.image.is_some() && feature.image_pair.is_some() {
-                problems.push(format!("{what}: `{name}` has one of image and image_pair"));
-            }
-            let pair_images = feature.image_pair.as_ref().map(|pair| [&pair.mobile, &pair.desktop]);
-            for image in feature.image.iter().chain(pair_images.into_iter().flatten()) {
-                if image.alt.trim().is_empty() || image.width == 0 || image.height == 0 {
-                    problems.push(format!(
-                        "{what}: the picture of `{name}` needs a description and a size"
-                    ));
-                }
-            }
+            problems.extend(feature_problems(&what, feature));
+        }
+    }
+    problems
+}
+
+/// What can be wrong with one feature of a page or of a tool page. `what` names the page in the messages.
+pub fn feature_problems(what: &str, feature: &Feature) -> Vec<String> {
+    let mut problems = Vec::new();
+    let name = &feature.name;
+    if name.trim().is_empty() || feature.text.trim().is_empty() {
+        problems.push(format!("{what}: a feature needs a name and a sentence"));
+    }
+    if feature.text.split(". ").count() > TEXT_SENTENCES_MAX || feature.text.split_whitespace().count() > TEXT_WORDS_MAX {
+        problems.push(format!("{what}: `{name}` must be one or two sentences of at most {TEXT_WORDS_MAX} words"));
+    }
+    let right_columns = [feature.code.is_some(), !feature.terminal.is_empty(), !feature.screen.is_empty()];
+    if right_columns.iter().filter(|c| **c).count() > 1 {
+        problems.push(format!("{what}: `{name}` has one of code, terminal and screen"));
+    }
+    if !feature.terminal.is_empty() {
+        if feature.terminal.len() > TERMINAL_LINES_MAX || feature.terminal.iter().any(|l| l.chars().count() > TERMINAL_CHARS_MAX) {
+            problems.push(format!(
+                "{what}: the terminal of `{name}` has at most {TERMINAL_LINES_MAX} lines of {TERMINAL_CHARS_MAX} characters"
+            ));
+        }
+        if !feature.terminal[0].starts_with("$ ") {
+            problems.push(format!("{what}: the terminal of `{name}` starts with a command (`$ `)"));
+        }
+    }
+    if !feature.screen.is_empty() {
+        if feature.screen.len() > TERMINAL_LINES_MAX || feature.screen.iter().any(|l| l.chars().count() > TERMINAL_CHARS_MAX) {
+            problems.push(format!(
+                "{what}: the screen of `{name}` has at most {TERMINAL_LINES_MAX} lines of {TERMINAL_CHARS_MAX} characters"
+            ));
+        }
+        if feature.screen.iter().any(|l| l.starts_with("$ ")) {
+            problems.push(format!("{what}: the screen of `{name}` shows no command (`$ `); that is a terminal"));
+        }
+    }
+    if let Some(caption) = &feature.caption {
+        if caption.trim().is_empty() || caption.split_whitespace().count() > CAPTION_WORDS_MAX {
+            problems.push(format!("{what}: the caption of `{name}` is one line of at most {CAPTION_WORDS_MAX} words"));
+        }
+        if feature.code.is_none() && feature.terminal.is_empty() && feature.screen.is_empty() {
+            problems.push(format!("{what}: `{name}` has a caption and nothing to put it under"));
+        }
+    }
+    if feature.items.len() > ITEMS_MAX {
+        problems.push(format!("{what}: `{name}` lists at most {ITEMS_MAX} items"));
+    }
+    for item in &feature.items {
+        if item.trim().is_empty() || item.split_whitespace().count() > ITEM_WORDS_MAX {
+            problems.push(format!("{what}: an item of `{name}` is one line of at most {ITEM_WORDS_MAX} words"));
+        }
+    }
+    if feature.definitions.len() > DEFINITIONS_MAX {
+        problems.push(format!("{what}: `{name}` lists at most {DEFINITIONS_MAX} definitions"));
+    }
+    for definition in &feature.definitions {
+        if definition.term.trim().is_empty()
+            || definition.term.chars().count() > DEFINITION_TERM_CHARS_MAX
+            || definition.text.trim().is_empty()
+            || definition.text.split_whitespace().count() > DEFINITION_WORDS_MAX
+        {
+            problems.push(format!(
+                "{what}: a definition of `{name}` is a term of at most {DEFINITION_TERM_CHARS_MAX} characters and at most {DEFINITION_WORDS_MAX} words"
+            ));
+        }
+    }
+    if let Some(flag) = &feature.flag {
+        if flag.trim().is_empty() || flag.split_whitespace().count() > 2 {
+            problems.push(format!("{what}: the flag of `{name}` is one or two words"));
+        }
+    }
+    if feature.image.is_some() && feature.image_pair.is_some() {
+        problems.push(format!("{what}: `{name}` has one of image and image_pair"));
+    }
+    let pair_images = feature.image_pair.as_ref().map(|pair| [&pair.mobile, &pair.desktop]);
+    for image in feature.image.iter().chain(pair_images.into_iter().flatten()) {
+        if image.alt.trim().is_empty() || image.width == 0 || image.height == 0 {
+            problems.push(format!("{what}: the picture of `{name}` needs a description and a size"));
         }
     }
     problems
@@ -423,7 +481,7 @@ fn is_pair(feature: &Feature) -> bool {
     feature.image.is_some() || feature.image_pair.is_some() || feature.placeholder || right_column(feature).is_some()
 }
 
-/// The right column of a block: its code as it is, or the panels of its terminal session.
+/// The right column of a block: its code as it is, the panels of its terminal session, or its printed screen.
 fn right_column(feature: &Feature) -> Option<String> {
     if let Some(code) = &feature.code {
         return Some(code.clone());
@@ -431,21 +489,16 @@ fn right_column(feature: &Feature) -> Option<String> {
     if !feature.terminal.is_empty() {
         return Some(example_block::terminal_column_html(&feature.terminal));
     }
+    if !feature.screen.is_empty() {
+        return Some(example_block::screen_column_html(&feature.name, &feature.screen));
+    }
     None
 }
 
-/// The words of a block: the heading with its flag, the sentence and the list.
-fn words_html(feature: &Feature) -> String {
-    let flag = feature
-        .flag
-        .as_ref()
-        .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
-        .unwrap_or_default();
-    let mut out = format!(
-        "<h2>{}{flag}</h2>\n<p>{}</p>\n",
-        esc(&feature.name),
-        esc(&feature.text)
-    );
+/// The list under the text of a block: the compact list of its items, then its list of definitions. A definition is a term in
+/// code and its words, in a `<dl>`: no table, so the list reads on a phone.
+fn lists_html(feature: &Feature) -> String {
+    let mut out = String::new();
     if !feature.items.is_empty() {
         out.push_str("<ul class=\"pf-items\">\n");
         for item in &feature.items {
@@ -453,7 +506,34 @@ fn words_html(feature: &Feature) -> String {
         }
         out.push_str("</ul>\n");
     }
+    if !feature.definitions.is_empty() {
+        out.push_str("<dl class=\"pf-defs\">\n");
+        for definition in &feature.definitions {
+            out.push_str(&format!("<dt><code>{}</code></dt>\n<dd>{}</dd>\n", esc(&definition.term), esc(&definition.text)));
+        }
+        out.push_str("</dl>\n");
+    }
     out
+}
+
+/// The line under the right column of a block, when the block has one.
+fn caption_html(feature: &Feature) -> String {
+    feature.caption.as_ref().map(|c| format!("<p class=\"pf-caption\">{}</p>\n", esc(c))).unwrap_or_default()
+}
+
+/// The words of a block: the heading with its flag, the sentence and the lists.
+fn words_html(feature: &Feature) -> String {
+    let flag = feature
+        .flag
+        .as_ref()
+        .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
+        .unwrap_or_default();
+    format!(
+        "<h2>{}{flag}</h2>\n<p>{}</p>\n{}",
+        esc(&feature.name),
+        esc(&feature.text),
+        lists_html(feature)
+    )
 }
 
 fn image_html(image: &Image) -> String {
@@ -503,14 +583,7 @@ fn feature_intro_html(feature: &Feature) -> String {
         .as_ref()
         .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
         .unwrap_or_default();
-    let mut description = format!("<p>{}</p>\n", esc(&feature.text));
-    if !feature.items.is_empty() {
-        description.push_str("<ul class=\"pf-items\">\n");
-        for item in &feature.items {
-            description.push_str(&format!("<li>{}</li>\n", esc(item)));
-        }
-        description.push_str("</ul>\n");
-    }
+    let description = format!("<p>{}</p>\n{}", esc(&feature.text), lists_html(feature));
     format!(
         "<div class=\"feature-intro\">\n<h2 class=\"feature-title\">{name}{flag}</h2>\n<div class=\"description\">\n{description}</div>\n</div>\n",
         name = esc(&feature.name),
@@ -548,7 +621,7 @@ pub fn pair_section_html(feature: &Feature) -> String {
         ));
     }
     if let Some(code) = right {
-        out.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));
+        out.push_str(&format!("<div class=\"feature-code\">\n{code}\n{}</div>\n", caption_html(feature)));
     }
     out.push_str("</div>\n</div>\n</section>\n");
     out

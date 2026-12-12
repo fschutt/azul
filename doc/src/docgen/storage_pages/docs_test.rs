@@ -58,7 +58,7 @@ fn the_sdk_docs_have_the_sections_of_the_owner_in_order() {
             "sync-and-versions",
             "sharing",
             "api",
-            "how-you-pay"
+            "payment"
         ]
     );
 }
@@ -177,42 +177,231 @@ fn the_sdk_docs_list_every_use_case_and_the_whole_api() {
     }
     let api = parse::parse_api(sync_sdk::API_TEXT).unwrap();
     for class in &api.classes {
-        assert!(html.contains(&format!("<strong>{}</strong>", class.name)), "{}", class.name);
+        // a class with fields is one block that names it; a class with calls only is named above its block
+        let named = if class.fields.is_empty() {
+            format!("<strong>{}</strong>", class.name)
+        } else {
+            format!("<pre><code>class {} {{", class.name)
+        };
+        assert!(html.contains(&named), "{}", class.name);
         for m in &class.methods {
             assert!(html.contains(&format!("{}(", m.name)), "{}.{}", class.name, m.name);
         }
     }
     for e in &api.enums {
-        assert!(html.contains(&format!("<strong>{}</strong> is one of", e.name)), "{}", e.name);
+        assert!(html.contains(&format!("<pre><code>enum {} {{", e.name)), "{}", e.name);
     }
-    assert!(html.contains("<code>SyncClient.connect(service: string, login: string)</code>"));
-    assert!(html.contains("a list of <code>StorageObjectInfo</code>, or a <code>SyncError</code>"));
+    assert!(html.contains("SyncClient.connect(service: string, login: string) -&gt; SyncClient or SyncError"));
+    assert!(html.contains(".list(prefix: string) -&gt; list StorageObjectInfo or SyncError"));
 }
 
 #[test]
-fn the_sdk_api_tables_show_the_whole_surface_with_its_types_and_say_what_a_type_means() {
+fn the_sdk_api_is_code_blocks_with_the_whole_surface_its_types_and_what_a_type_means() {
     let html = sdk_page();
     // a time is a whole number, an optional value ends in `?`, a list of strings is `strings`
-    assert!(html.contains("<code>.restore_as_of(path: string, time: i64)</code>"));
-    assert!(html.contains("<code>.list_page(prefix: string, continuation: string?, max_keys: u32)</code>"));
-    assert!(html.contains("<code>.pin(paths: strings, on: bool)</code>"));
-    assert!(html.contains("<code>modified: i64?</code>"));
-    assert!(html.contains("<code>objects: list StorageObjectInfo</code>"));
+    assert!(html.contains(".restore_as_of(path: string, time: i64) -&gt; StorageObjectInfo or SyncError"));
+    assert!(html.contains(".list_page(prefix: string, continuation: string?, max_keys: u32) -&gt; StorageListPage or SyncError"));
+    assert!(html.contains(".pin(paths: strings, on: bool) -&gt; nothing or SyncError"));
+    assert!(html.contains("    modified: i64?\n"));
+    assert!(html.contains("    objects: list StorageObjectInfo\n"));
+    // the three calls of the cancel type, one line each
+    assert!(html.contains(
+        "<pre><code>StorageCancel.create() -&gt; StorageCancel\n.cancel() -&gt; nothing\n.is_cancelled() -&gt; bool</code></pre>"
+    ));
     // a call that returns a value that is no class
-    assert!(html.contains("<td><code>strings</code>, or a <code>SyncError</code></td>"));
-    assert!(html.contains("<td><code>bool</code></td>"));
+    assert!(html.contains(".invite() -&gt; string or SyncError"));
+    assert!(html.contains(".is_cancelled() -&gt; bool\n") || html.contains(".is_cancelled() -&gt; bool<"));
     // the error says what went wrong in two ways, and a call can be unsupported
-    assert!(html.contains("<code>kind: SyncErrorKind</code>"));
-    assert!(html.contains("<strong>SyncErrorKind</strong> is one of"));
+    assert!(html.contains("    kind: SyncErrorKind\n"));
+    assert!(html.contains("<pre><code>enum SyncErrorKind {"));
     assert!(html.contains("unsupported calls return kind <code>Unsupported</code>"), "a call that a drive does not offer says so");
     for sentence in [
         "A type ending in",
         "is a list of strings",
         "is a byte buffer",
         "whole Unix seconds since 1970-01-01",
+        "A result followed by <code>or SyncError</code> can fail.",
+        "<code>nothing</code> means the call has no result.",
     ] {
         assert!(html.contains(sentence), "`{sentence}` is not in the API section");
     }
+}
+
+/// The text of every block of code of a page: the lines, as the reader sees them.
+fn blocks_of(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find("<pre><code>") {
+        let from = i + "<pre><code>".len();
+        let len = rest[from..].find("</code></pre>").expect("a block ends");
+        out.push(
+            rest[from..from + len]
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&"),
+        );
+        rest = &rest[from + len..];
+    }
+    out
+}
+
+/// The API as `api.txt` says it, read here line by line and not through the parser of the generator: the
+/// enums with their variants, then each class with the lines of its fields and of its calls, as a block shows them.
+type Source = (Vec<(String, Vec<String>)>, Vec<(String, Vec<String>, Vec<String>)>);
+
+fn source_of_api() -> Source {
+    let mut enums = Vec::new();
+    let mut classes: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    for line in sync_sdk::API_TEXT.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (Some(&first), true) = (words.first(), !line.trim_start().starts_with('#')) else {
+            continue;
+        };
+        match first {
+            "enum" => enums.push((
+                words[1].to_string(),
+                words[2..].iter().map(|v| (*v).to_string()).collect(),
+            )),
+            "class" => classes.push((words[1].to_string(), Vec::new(), Vec::new())),
+            "field" => {
+                let c = classes.last_mut().expect("a field has a class");
+                c.1.push(format!("{}: {}", words[1], words[2..].join(" ")));
+            }
+            "static" | "method" => {
+                let c = classes.last_mut().expect("a call has a class");
+                let text = line.trim()[first.len()..].trim();
+                let (head, ret) = text.split_once(" -> ").expect("a call has a result");
+                let (ret, fails) = match ret.trim().strip_suffix('!') {
+                    Some(r) => (r, true),
+                    None => (ret.trim(), false),
+                };
+                let ret = if ret == "unit" { "nothing" } else { ret };
+                let head = if first == "static" { format!("{}.{head}", c.0) } else { format!(".{head}") };
+                c.2.push(format!("{head} -> {ret}{}", if fails { " or SyncError" } else { "" }));
+            }
+            _ => {}
+        }
+    }
+    (enums, classes)
+}
+
+#[test]
+fn every_type_block_lists_exactly_the_fields_of_its_source_one_to_a_line() {
+    let blocks = blocks_of(&sdk_page());
+    let (enums, classes) = source_of_api();
+    assert!(enums.len() >= 6 && classes.len() >= 20, "{} enums, {} classes", enums.len(), classes.len());
+    for (name, variants) in &enums {
+        let block = blocks
+            .iter()
+            .find(|b| b.starts_with(&format!("enum {name} {{\n")))
+            .unwrap_or_else(|| panic!("no block for the enum {name}"));
+        let lines: Vec<&str> = block.lines().collect();
+        let want: Vec<String> = variants.iter().map(|v| format!("    {v}")).collect();
+        assert_eq!(&lines[1..lines.len() - 1], want.iter().map(String::as_str).collect::<Vec<_>>(), "{name}");
+        assert_eq!(lines.last(), Some(&"}"));
+    }
+    let mut with_fields = 0;
+    for (name, fields, calls) in &classes {
+        let block = blocks.iter().find(|b| b.starts_with(&format!("class {name} {{\n")));
+        if fields.is_empty() {
+            assert!(block.is_none(), "{name} has no fields and no block of fields");
+        } else {
+            with_fields += 1;
+            let lines: Vec<&str> = block.unwrap_or_else(|| panic!("no block for the class {name}")).lines().collect();
+            let want: Vec<String> = fields.iter().map(|f| format!("    {f}")).collect();
+            assert_eq!(&lines[1..lines.len() - 1], want.iter().map(String::as_str).collect::<Vec<_>>(), "{name}");
+            assert_eq!(lines.last(), Some(&"}"));
+        }
+        if !calls.is_empty() {
+            let block = blocks.iter().find(|b| b.lines().next() == Some(calls[0].as_str()));
+            let lines: Vec<&str> = block.unwrap_or_else(|| panic!("no block of calls for {name}")).lines().collect();
+            assert_eq!(lines, calls.iter().map(String::as_str).collect::<Vec<_>>(), "the calls of {name}");
+        }
+    }
+    assert!(with_fields >= 15, "{with_fields} types with fields");
+    // nothing else is a block: the enums, the types with fields and the types with calls
+    let calls = classes.iter().filter(|c| !c.2.is_empty()).count();
+    assert_eq!(blocks.len(), enums.len() + with_fields + calls);
+}
+
+#[test]
+fn the_sdk_docs_have_no_table_and_no_sentence_full_of_inline_code_for_a_type() {
+    let html = sdk_page();
+    assert!(!html.contains("<table") && !html.contains("<tr>") && !html.contains("<th>"), "no table on /sdk/docs");
+    assert!(!html.contains("has the fields") && !html.contains("</strong> is one of"));
+    // the code of a type is a block, never a run of inline spans in a sentence
+    let api = content_part(&html);
+    let api = &api[api.find("<h2 id=\"api\">").unwrap()..api.find("<h2 id=\"payment\">").unwrap()];
+    for p in api.split("<p>").skip(1) {
+        let p = &p[..p.find("</p>").unwrap()];
+        assert!(p.matches("<code>").count() <= 6, "a sentence with many inline code spans: {p}");
+    }
+    // the blocks are fenced-block markup, so the Copy button and the scrolling of the docs shell apply to them
+    assert!(api.matches("<pre><code>").count() >= 25);
+    // the Storage Server docs keep the table of their downloads: this change is for the SDK page
+    assert!(storage_page().contains("<table class=\"sp-files\">"));
+}
+
+#[test]
+fn the_sdk_docs_say_payment_and_use_no_you_or_your() {
+    let html = sdk_page();
+    assert!(html.contains("<h2 id=\"payment\">Payment</h2>"));
+    assert!(!html.contains("How you pay") && !html.contains("how-you-pay"));
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '\''))
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let is_you = |w: &String| matches!(w.as_str(), "you" | "your" | "yours" | "yourself" | "you're" | "you'll" | "you've");
+    // every heading, the contents list and the title
+    let toc_start = html.find("<nav class=\"pd-toc\"").unwrap();
+    let toc = &html[toc_start..toc_start + html[toc_start..].find("</nav>").unwrap()];
+    let mut headings = vec![toc.to_string()];
+    let mut rest = html.as_str();
+    while let Some(i) = rest.find("<h2 id=") {
+        let end = rest[i..].find("</h2>").unwrap();
+        headings.push(rest[i..i + end].to_string());
+        rest = &rest[i + end..];
+    }
+    for h in &headings {
+        assert!(!words(h).iter().any(is_you), "a heading says you: {h}");
+    }
+    // every sentence of the content, code blocks included
+    let body = content_part(&html);
+    let body = &body[..body.find("</main>").unwrap_or(body.len())];
+    let plain: String = body.split('<').filter_map(|part| part.split_once('>').map(|(_, t)| t)).collect::<Vec<_>>().join(" ");
+    let found: Vec<String> = words(&plain).into_iter().filter(|w| is_you(w)).collect();
+    assert!(found.is_empty(), "the docs say {found:?}");
+    // the use cases printed on the page come from use_cases.txt: their titles and texts say no you either
+    let snippets = sync_sdk::embedded().unwrap();
+    for case in &snippets.cases {
+        assert!(!words(&format!("{} {}", case.title, case.text)).iter().any(is_you), "{}", case.id);
+    }
+}
+
+#[test]
+fn a_block_of_code_on_a_docs_page_scrolls_sideways_on_a_phone_and_never_widens_the_page() {
+    let css = include_str!("../../../templates/docs-product.css");
+    // the column may shrink below its content, and a block holds to it
+    let column = &css[css.find(".pd-content { max-width").unwrap()..];
+    let column = &column[..column.find("}").unwrap()];
+    assert!(column.contains("min-width: 0"), "{column}");
+    let block = &css[css.find(".pd-content pre,\n.pd-content .docs-pre {").unwrap()..];
+    let block = &block[..block.find("}").unwrap()];
+    assert!(block.contains("max-width: 100%"), "{block}");
+    assert!(css.contains(".pd-content pre { overflow-x: auto; }"));
+    assert!(css.contains(".pd-content pre code { white-space: pre; overflow-wrap: normal; }"));
+    // the phone rule: in the block of the narrow window, with the room of the Copy button
+    let phone = &css[css.find("@media (max-width: 900px)").unwrap()..];
+    let phone = &phone[..phone.find("\n}\n").unwrap()];
+    let rule = &phone[phone.find(".pd-content pre,\n    .pd-content pre[class*=\"language-\"] {").expect("a rule for the blocks on a phone")..];
+    let rule = &rule[..rule.find('}').unwrap()];
+    assert!(rule.contains("overflow-x: auto"), "{rule}");
+    assert!(rule.contains("padding: 14px 76px 14px 14px"), "the Copy button keeps its room: {rule}");
+    // the page layout is one column of minmax(0, 1fr) on a phone, so a long line cannot widen the grid
+    assert!(phone.contains("grid-template-columns: minmax(0, 1fr)"), "{phone}");
 }
 
 #[test]

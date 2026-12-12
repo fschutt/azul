@@ -1,0 +1,33 @@
+id = "azci-trace-cut-not-used"
+title = "a trace that was cut at the cap says so and is not used for a schedule"
+guards = ["learnings:12.7.3"]
+kind = "fact"
+owner = "app"
+
+[needs]
+network = true
+
+[run]
+setup = '''
+set -e
+mkdir -p nomaster repo
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+cd repo
+git init -q
+git config user.email regress@example.invalid
+git config user.name regress
+cp {case}/*.yml . 2>/dev/null || true
+echo seed > seed.txt
+git add -A
+git commit -q -m seed
+'''
+command = '''
+cd repo && "$AZCI_BIN" trace record {case}/steps.txt --out ../rec 2>&1
+"$AZCI_BIN" trace replay ../rec 2>&1
+'''
+timeout = 600
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster", AZCI_TRACE_MOST_BYTES = "100000" }
+
+[pass]
+stdout_has = ["the trace was cut at 97 KB: it is not used for a schedule", "its trace is cut or missing"]
+stdout_not = ["panicked"]

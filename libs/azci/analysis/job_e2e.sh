@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# The e2e jobs of rust.yml through `AzCI job`, on one CI runner, in two parts.
+#   N  native, in this checkout: the jobs that make the files first (test_lib_e2e_build, codegen_linux), then the jobs that need
+#      them with the files given by --assume. The jobs they wait for are assumed.
+#   G  in a guest: the same jobs and the other e2e jobs, every step tried (--keep-going), so that each blocker shows, with the
+#      files of part N given for the jobs that need them.
+#      The files of part N are given when they are there (part G in a run of its own has none: the download step is then a
+#      blocker of its own, and says so).
+#   bash libs/azci/analysis/job_e2e.sh <AzCI> [native|guest|tools|all]
+# One line starting with JOB for each job, and the report of each job after it. CI runners only.
+set -u
+AZCI=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+PART=${2:-all}
+FILE=.github/workflows/rust.yml
+W="${RUNNER_TEMP:-$HOME}/azci-job-e2e"
+OUT=target/out/job-e2e
+ART=target/azci-art
+mkdir -p "$W/nomaster" "$OUT" "$ART"
+echo '{"format":1,"tools":[],"tables":{}}' > "$W/nomaster/index.json"
+export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs" AZCI_MASTER_URL="$W/nomaster"
+echo "J machine: $(nproc) cpus $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //') $(free -m | awk '/Mem:/ {print $2}') MB, $(df -m . | awk 'NR==2 {print $4}') MB free"
+
+# one <name> <job> <options...>
+one() {
+  local name=$1 job=$2
+  shift 2
+  local start code
+  start=$(date +%s.%N)
+  "$AZCI" job "$FILE" "$job" --json-to "$OUT/$name.json" "$@" > "$OUT/$name.txt" 2>&1
+  code=$?
+  echo "J $name exit=$code wall=$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')"
+  grep '^JOB ' "$OUT/$name.txt" | cut -c1-400
+  grep -v '^JOB ' "$OUT/$name.txt" | cut -c1-260 | head -n 70 | sed "s/^/J $name: /"
+  df -m . | awk -v n="$name" 'NR==2 {print "J " n " disk free " $4 " MB"}'
+}
+
+if [ "$PART" = native ] || [ "$PART" = all ]; then
+  echo "J part N: native"
+  one n1-test_lib_e2e_build test_lib_e2e_build --native --unknown run --collect "$ART/a"
+  one n2-test_lib_e2e-shard1 test_lib_e2e --cell 1 --native --unknown run --assume "test_lib_e2e_build=$ART/a"
+  one n3-codegen_linux codegen_linux --native --unknown run --collect "$ART/b"
+  one n4-e2e_headless e2e_headless --native --unknown run --assume "codegen_linux=$ART/b"
+  git checkout -q -- . 2> /dev/null
+fi
+
+# given <name> <dir>: the option that gives the files of a job, when the folder is there
+given() {
+  if [ -d "$2" ]; then echo "--assume $1=$2"; else echo "--keep-going"; fi
+}
+
+if [ "$PART" = guest ] || [ "$PART" = all ]; then
+  echo "J part G: guest, every step tried"
+  one g1-test_lib_e2e_build test_lib_e2e_build --keep-going --unknown run --step-limit 120
+  one g2-test_lib_e2e-shard1 test_lib_e2e --cell 1 --keep-going --unknown run --step-limit 120 $(given test_lib_e2e_build "$ART/a")
+  one g3-codegen_linux codegen_linux --keep-going --unknown run --step-limit 120
+  one g4-e2e_headless e2e_headless --keep-going --unknown run --step-limit 120 $(given codegen_linux "$ART/b")
+  one g5-test_lib_e2e_total test_lib_e2e_total --keep-going --unknown run --step-limit 120
+  one g6-export_code_e2e export_code_e2e --keep-going --unknown run --step-limit 120
+  one g7-build_dll_e2e build_dll_e2e --keep-going --unknown run --step-limit 120
+  one g8-e2e_native e2e_native --keep-going --unknown run --step-limit 120
+  one g9-e2e_native_expensive e2e_native_expensive --keep-going --unknown run --step-limit 120
+fi
+
+# T: the jobs that stopped on a program the guest lacks, again, with the tools of the master store (what the store gives is the question:
+#    the master of the other parts is an empty folder, on purpose)
+if [ "$PART" = tools ]; then
+  echo "J part T: guest, with tools of the master store"
+  unset AZCI_MASTER_URL
+  curl -sS -m 30 -o /dev/null -w 'J master index: http %{http_code} in %{time_total} s\n' https://tools.azlin.io/v1/index.json 2>&1 | head -n 2
+  T="--tool coreutils --tool tar --tool awk --tool grep --tool sed --tool find"
+  one t2-test_lib_e2e-shard1 test_lib_e2e --cell 1 --keep-going --unknown run --step-limit 120 $T $(given test_lib_e2e_build "$ART/a")
+  one t4-e2e_headless e2e_headless --keep-going --unknown run --step-limit 120 $T $(given codegen_linux "$ART/b")
+  one t6-export_code_e2e export_code_e2e --keep-going --unknown run --step-limit 120 $T
+  one t7-build_dll_e2e build_dll_e2e --keep-going --unknown run --step-limit 120 $T
+  one t8-e2e_native e2e_native --keep-going --unknown run --step-limit 120 $T
+fi
+
+# S: the steps of the jobs that ran natively, read from their scripts alone, with the seconds each took
+if [ "$PART" = native ] || [ "$PART" = all ]; then
+  echo "J part S: the steps read from their scripts (trace static), the seconds of part N"
+  EX=azci-export
+  for pair in n1-test_lib_e2e_build:test_lib_e2e_build n3-codegen_linux:codegen_linux n4-e2e_headless:e2e_headless; do
+    name=${pair%%:*}
+    job=${pair##*:}
+    "$AZCI" export "$FILE" --dir "$EX" --job "$job" --unknown run > /dev/null 2>&1
+    : > "$W/static-$job.txt"
+    for f in $(ls "$EX" | grep -E "^${job}\.[0-9]+\.sh$" | sort -t. -k2 -n); do
+      echo "bash $EX/$f" >> "$W/static-$job.txt"
+    done
+    "$AZCI" trace static "$W/static-$job.txt" --times "$OUT/$name.json" 2>&1 | cut -c1-220 | sed "s/^/S $job: /"
+  done
+fi

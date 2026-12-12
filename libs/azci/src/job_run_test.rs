@@ -1,0 +1,413 @@
+use super::*;
+use crate::workflow::{self, Options as ReadOptions};
+
+const FLOW: &str = "
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo lint
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tool-bin
+          path: tool
+  build:
+    needs: [lint]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 7
+    env:
+      WIDE: one two
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - name: Download the binary
+        uses: actions/download-artifact@v4
+        with:
+          name: tool-bin
+          path: dl
+      - name: Run it
+        working-directory: sub
+        env:
+          LEVEL: high
+        run: |
+          chmod +x dl/tool
+          dl/tool
+      - name: Publish
+        run: gh release create v1
+      - name: Maybe
+        if: steps.x.outputs.y == 'z'
+        run: echo maybe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: out
+          path: out.txt
+      - uses: actions/cache@v4
+        with:
+          path: x
+          key: y
+";
+
+fn of(text: &str) -> Workflow {
+    workflow::read(text, "test.yml", &ReadOptions::default()).unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-job-run-{name}"));
+    let _ = fs::create_dir_all(&path);
+    path
+}
+
+fn job_of<'a>(workflow: &'a Workflow, key: &str) -> &'a Job {
+    workflow.jobs.iter().find(|j| j.key == key).unwrap()
+}
+
+fn planned(unknown: Unknown) -> (Workflow, Plan) {
+    let workflow = of(FLOW);
+    let plan = plan(&workflow, job_of(&workflow, "build"), unknown, Path::new("/there-is-no-such-checkout")).unwrap();
+    (workflow, plan)
+}
+
+/// Runs what it is given and says what it was told to say.
+struct Fake {
+    work: PathBuf,
+    place: Place,
+    commands: Vec<String>,
+    /// The exit code and tail of the runs, in order; after them every run passes.
+    answers: Vec<(i32, Vec<String>)>,
+}
+
+impl Fake {
+    fn new(name: &str, place: Place, answers: Vec<(i32, Vec<String>)>) -> Fake {
+        Fake { work: scratch(name), place, commands: Vec::new(), answers }
+    }
+}
+
+impl Exec for Fake {
+    fn place(&self) -> Place {
+        self.place
+    }
+
+    fn work(&self) -> PathBuf {
+        self.work.clone()
+    }
+
+    fn run(&mut self, command: &str, _limit_s: u64) -> Result<Ran, String> {
+        self.commands.push(command.to_string());
+        let (exit, tail) = if self.answers.is_empty() { (0, Vec::new()) } else { self.answers.remove(0) };
+        Ok(Ran { exit: Some(exit), ms: 1500, tail })
+    }
+}
+
+fn state_of(report: &Report, label: &str) -> StepState {
+    report.steps.iter().find(|s| s.label == label).unwrap_or_else(|| panic!("no step {label}")).state
+}
+
+#[test]
+fn every_step_of_the_job_is_planned_as_what_it_is_here() {
+    let (_, plan) = planned(Unknown::Skip);
+    let acts: Vec<&Act> = plan.steps.iter().map(|s| &s.act).collect();
+    assert!(matches!(acts[0], Act::Checkout));
+    assert!(matches!(acts[1], Act::Toolchain { command } if command == "rustup toolchain install 1.100.1 --profile minimal --no-self-update -c clippy && rustup default 1.100.1"));
+    assert!(matches!(acts[2], Act::Download { name: Some(n), path, merge: false, .. } if n == "tool-bin" && path == "dl"));
+    assert!(matches!(acts[3], Act::Run { dir: Some(d), env, .. } if d == "sub" && env == &[("LEVEL".to_string(), "high".to_string())]));
+    assert!(matches!(acts[4], Act::Never(why) if why.contains("gh release")), "{:?}", acts[4]);
+    assert!(matches!(acts[5], Act::Skip(why) if why.contains("not known")), "{:?}", acts[5]);
+    assert!(matches!(acts[6], Act::Upload { name, paths } if name == "out" && paths == &["out.txt".to_string()]));
+    assert!(matches!(acts[7], Act::Skip(why) if why.contains("cache")));
+    // the step whose `if` is not known is left out, and that is said
+    assert!(plan.steps[5].guess && !plan.steps[3].guess);
+    assert_eq!(plan.job_env, vec![("WIDE".to_string(), "one two".to_string())]);
+    // with --unknown run it is run, and still a guess
+    let (_, run_it) = planned(Unknown::Run);
+    assert!(matches!(run_it.steps[5].act, Act::Run { .. }) && run_it.steps[5].guess);
+}
+
+#[test]
+fn an_assumed_artifact_is_copied_where_the_step_wants_it_and_the_job_is_never_called_passed() {
+    let (workflow, plan) = planned(Unknown::Skip);
+    let make = scratch("assume-dirs");
+    fs::create_dir_all(make.join("tool-bin")).unwrap();
+    fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
+    let mut exec = Fake::new("assume-work", Place::Native, Vec::new());
+    let options = Options { assume: vec![("lint".to_string(), make.clone())], ..Options::default() };
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &options, &[]);
+    assert_eq!(fs::read_to_string(exec.work.join("dl").join("tool")).unwrap(), "binary");
+    assert_eq!(state_of(&report, "Download the binary"), StepState::Assumed);
+    assert_eq!(state_of(&report, "Run it"), StepState::Passed);
+    assert_eq!(state_of(&report, "dtolnay/rust-toolchain"), StepState::Provided);
+    assert_eq!(state_of(&report, "Publish"), StepState::NotRun);
+    assert!(report.steps.iter().find(|s| s.label == "Publish").unwrap().reason.starts_with("never run here"));
+    assert!(!report.failed() && !report.incomplete());
+    // the needs are assumed and a step is approximated: that is the result, not "passed"
+    assert_eq!(report.result(), "assumed, approximated");
+    assert_eq!(report.needs, vec!["lint".to_string()]);
+    assert_eq!(report.ran(), "yes");
+    assert_eq!(report.exit_code(), 0);
+    assert!(report.blockers.is_empty());
+    assert!(line(&report).starts_with("JOB build | ran: yes | native | "), "{}", line(&report));
+    // the toolchain step and the step of the job ran as scripts of their own
+    assert_eq!(exec.commands, vec!["bash .azci-job/step.2.sh".to_string(), "bash .azci-job/step.4.sh".to_string()]);
+    let script = fs::read_to_string(exec.work.join(WORK).join("script.4.sh")).unwrap();
+    assert_eq!(script, "chmod +x dl/tool\ndl/tool\n\n");
+    let wrapper = fs::read_to_string(exec.work.join(WORK).join("step.4.sh")).unwrap();
+    assert!(wrapper.contains("export WIDE='one two'"), "{wrapper}");
+    assert!(wrapper.contains("export LEVEL='high'; cd 'sub' && bash -eo pipefail \"$AZCI_ROOT/.azci-job/script.4.sh\""), "{wrapper}");
+    assert!(wrapper.find("export GITHUB_ENV=").unwrap() < wrapper.find("azci_carry()").unwrap());
+}
+
+#[test]
+fn an_artifact_nobody_gave_is_a_blocker_that_names_the_job_that_makes_it_and_stops_the_steps_after_it() {
+    let (workflow, plan) = planned(Unknown::Skip);
+    let mut exec = Fake::new("missing-work", Place::Native, Vec::new());
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
+    let download = report.steps.iter().find(|s| s.label == "Download the binary").unwrap();
+    assert_eq!(download.state, StepState::NotRun);
+    assert!(download.reason.contains("made by lint") && download.reason.contains("--assume"), "{}", download.reason);
+    assert_eq!(state_of(&report, "Run it"), StepState::NotRun);
+    assert_eq!(report.steps.iter().find(|s| s.label == "Run it").unwrap().reason, "step 3 could not run");
+    assert_eq!(report.result(), "did not run completely");
+    assert_eq!(report.ran(), "no");
+    assert_eq!(report.exit_code(), 2);
+    // the step after the missing one is a consequence, and the publisher is not run by design: one blocker
+    assert_eq!(report.blockers.len(), 1);
+    assert_eq!(report.blockers[0].number, 3);
+}
+
+#[test]
+fn a_native_program_in_a_guest_is_said_to_be_one_and_the_toolchain_is_not_installed_there() {
+    let (workflow, plan) = planned(Unknown::Skip);
+    let make = scratch("guest-dirs");
+    fs::create_dir_all(make.join("tool-bin")).unwrap();
+    fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
+    let options = Options { assume: vec![("lint".to_string(), make)], ..Options::default() };
+    let mut guest = Fake::new("guest-work", Place::Guest, Vec::new());
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut guest, &options, &[]);
+    // no toolchain in a guest: the step is left out and called approximated, and the step that runs the binary runs
+    let toolchain = report.steps.iter().find(|s| s.label == "dtolnay/rust-toolchain").unwrap();
+    assert_eq!((toolchain.state, toolchain.guess), (StepState::Skipped, true));
+    assert!(toolchain.reason.contains("no toolchain is installed in a guest"));
+    assert_eq!(guest.commands, vec!["bash .azci-job/step.4.sh".to_string()]);
+    assert!(report.blockers.is_empty());
+    assert_eq!(report.result(), "assumed, approximated");
+    // the run of the binary on its own
+    let tail = vec!["bash: line 2: dl/tool: cannot execute binary file: Exec format error".to_string()];
+    let mut failing = Fake::new("failing-work", Place::Native, vec![(0, Vec::new()), (126, tail)]);
+    let found = vec![workaround::Found {
+        job: "build".to_string(),
+        cell: "build".to_string(),
+        step: 3,
+        id: "some-entry".to_string(),
+        keeps: workaround::Keeps::Same,
+        available: true,
+        to_confirm: false,
+        why: Vec::new(),
+        applied: workaround::Applied::default(),
+    }];
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut failing, &options, &found);
+    assert!(report.failed() && report.exit_code() == 1);
+    assert_eq!(report.result(), "failed");
+    let blocker = report.blockers.last().unwrap();
+    assert_eq!(blocker.number, 4);
+    assert!(blocker.reason.starts_with("exit 126: a program built for another machine"), "{}", blocker.reason);
+    // the entry of the raw step 3 (the fourth step) is named
+    assert_eq!(blocker.workarounds, vec![("some-entry".to_string(), true)]);
+    // no reason of the closed list is known for it: it must run in a guest, and the error is given
+    assert!(blocker.native.starts_with("unknown, needs a look: exit 126"), "{}", blocker.native);
+    assert_eq!(report.steps.iter().find(|s| s.label == "Run it").unwrap().lane, "native with no reason known: unknown, needs a look (try it in a guest)");
+    assert_eq!(reasons_text(&report), "unknown 2");
+    assert!(text(&report).contains("a workaround entry matches: some-entry (available)"));
+}
+
+#[test]
+fn a_step_that_may_fail_does_not_stop_the_job_and_a_failure_without_it_does() {
+    let flow = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: soft
+        continue-on-error: true
+        run: exit 1
+      - name: hard
+        run: exit 2
+      - name: after
+        run: echo after
+";
+    let workflow = of(flow);
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Skip, Path::new("/there-is-none")).unwrap();
+    let mut exec = Fake::new("soft-work", Place::Native, vec![(1, Vec::new()), (2, vec!["boom".to_string()])]);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!(exec.commands.len(), 2);
+    assert_eq!(state_of(&report, "soft"), StepState::Failed);
+    assert_eq!(state_of(&report, "after"), StepState::NotRun);
+    assert_eq!(report.steps[2].reason, "step 2 failed");
+    // with --keep-going the last one runs too
+    let mut exec = Fake::new("soft-work2", Place::Native, vec![(1, Vec::new()), (2, Vec::new())]);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options { keep_going: true, ..Options::default() }, &[]);
+    assert_eq!(exec.commands.len(), 3);
+    assert_eq!(state_of(&report, "after"), StepState::Passed);
+    // a job with no needs and nothing approximated can be called passed
+    let mut exec = Fake::new("plain-work", Place::Native, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!(report.result(), "passed");
+}
+
+#[test]
+fn an_upload_is_kept_in_a_folder_only_when_asked_for() {
+    let (workflow, plan) = planned(Unknown::Skip);
+    let into = scratch("collect-into");
+    let mut exec = Fake::new("collect-work", Place::Native, Vec::new());
+    fs::write(exec.work.join("out.txt"), "made").unwrap();
+    let options = Options { collect: Some(into.clone()), ..Options::default() };
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &options, &[]);
+    assert_eq!(state_of(&report, "actions/upload-artifact"), StepState::Collected);
+    assert_eq!(fs::read_to_string(into.join("out").join("out.txt")).unwrap(), "made");
+    let mut other = Fake::new("collect-work2", Place::Native, Vec::new());
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut other, &Options::default(), &[]);
+    let step = report.steps.iter().find(|s| s.label == "actions/upload-artifact").unwrap();
+    assert_eq!((step.state, step.reason.contains("nothing leaves this machine")), (StepState::Skipped, true));
+}
+
+#[test]
+fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_is_refused() {
+    let root = scratch("publisher-root");
+    fs::write(root.join("ship.sh"), "echo building\ngh release create v1 --notes x\n").unwrap();
+    assert!(publisher_in(&root, "bash ship.sh", Shell::Bash, 0).unwrap().contains("ship.sh"));
+    assert!(publisher_in(&root, "echo hello", Shell::Bash, 0).is_none());
+    assert!(plain_relative("dl/x") && plain_relative("./x") && !plain_relative("../x") && !plain_relative("/x") && !plain_relative(""));
+    let with = std::collections::BTreeMap::from([("path".to_string(), "../out".to_string())]);
+    assert!(matches!(uses_act("actions/download-artifact", "v4", &with), Act::NoRun(_)));
+}
+
+#[test]
+fn patterns_with_a_star_and_the_reasons_of_failures() {
+    assert!(glob_match("e2e-shard-*", "e2e-shard-3") && glob_match("*", "") && glob_match("a*c*e", "abcde"));
+    assert!(!glob_match("e2e-*", "other") && !glob_match("a*c", "abd") && glob_match("exact", "exact") && !glob_match("exact", "exactly"));
+    let lines = |l: &str| vec![l.to_string()];
+    assert_eq!(reason_of_failure(&lines("bash: line 3: git: command not found"), Place::Guest), "the program git is not in the guest");
+    assert_eq!(reason_of_failure(&lines("sudo: command not found"), Place::Native), "the program sudo is not on this machine");
+    assert!(reason_of_failure(&lines("curl: (6) Could not resolve host: x"), Place::Guest).starts_with("no network"));
+    assert!(reason_of_failure(&lines("fatal: not a git repository"), Place::Guest).contains("no git repository"));
+    assert!(reason_of_failure(&lines("cat: x: No such file or directory"), Place::Guest).starts_with("a file is missing"));
+    assert!(reason_of_failure(&[], Place::Guest).contains("printed nothing"));
+    // a variable that may hold a secret is not given to a native step
+    assert!(withheld("GITHUB_TOKEN") && withheld("my_secret") && !withheld("PATH"));
+}
+
+#[test]
+fn the_text_has_a_line_for_each_step_and_json_the_same() {
+    let (workflow, plan) = planned(Unknown::Skip);
+    let mut exec = Fake::new("text-work", Place::Native, Vec::new());
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
+    let said = text(&report);
+    assert!(said.contains("the jobs it waits for are assumed, not run: lint"), "{said}");
+    assert!(said.contains("step  3 Download the binary: not run"), "{said}");
+    assert!(said.contains("blocker: step 3 Download the binary"), "{said}");
+    let value = json(&report);
+    assert_eq!(value["result"], "did not run completely");
+    assert_eq!(value["steps"].as_array().unwrap().len(), 8);
+    assert_eq!(value["needs_assumed"][0], "lint");
+    assert_eq!(value["blockers"][0]["n"], 3);
+}
+
+#[test]
+fn a_step_that_cannot_run_in_a_guest_has_one_reason_of_the_closed_list_or_is_unknown() {
+    let lanes = LaneModel::built_in();
+    let reason = |script: &str| guest_reason(script, Shell::Bash, &lanes).map(|(r, _)| r);
+    assert_eq!(reason("cargo build --release -p azul-layout"), Some(Reason::Memory));
+    assert_eq!(reason("codesign -s - app"), Some(Reason::OsSdk));
+    assert_eq!(reason("xvfb-run ./test"), Some(Reason::Graphics));
+    assert_eq!(reason("systemctl start thing"), Some(Reason::Kernel));
+    assert_eq!(reason("signtool sign x"), Some(Reason::OsSdk));
+    assert_eq!(reason("echo hi
+ls"), None);
+    assert_eq!(reason("cargo build -p azul-css"), None);
+    // a library that fails in WASM is not found by reading: it needs a run
+    assert!(Reason::ALL.contains(&Reason::WasmLibFails));
+    let (_, why) = guest_reason("cargo test -p azul-layout", Shell::Bash, &lanes).unwrap();
+    assert!(why.contains("azul_layout (7828 MB) over the 4096 MB of a wasm instance") && why.contains("48931342951"), "{why}");
+}
+
+#[test]
+fn a_blocker_names_the_reason_of_its_step_and_the_report_counts_them() {
+    let flow = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: test the engine
+        run: cargo test -p azul-layout
+      - name: odd
+        continue-on-error: true
+        run: ./thing
+";
+    let workflow = of(flow);
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Skip, Path::new("/there-is-none")).unwrap();
+    let mut exec = Fake::new("reason-work", Place::Guest, vec![(101, vec!["error: out of memory".to_string()]), (1, vec!["thing: boom".to_string()])]);
+    let options = Options { keep_going: true, ..Options::default() };
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options, &[]);
+    assert_eq!(report.blockers.len(), 2);
+    assert!(report.blockers[0].native.starts_with("memory: azul_layout (7828 MB)"), "{}", report.blockers[0].native);
+    assert!(report.blockers[1].native.starts_with("unknown, needs a look: exit 1"), "{}", report.blockers[1].native);
+    assert_eq!(reasons_text(&report), "memory 1, unknown 1");
+    assert!(line(&report).contains("reasons: memory 1, unknown 1"), "{}", line(&report));
+    assert!(text(&report).contains("reason for the native lane: memory: azul_layout"), "{}", text(&report));
+    assert_eq!(json(&report)["blockers"][0]["native"].as_str().unwrap().split(':').next(), Some("memory"));
+}
+
+#[test]
+fn a_program_a_package_has_is_added_once_unless_it_was_named() {
+    let flow = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo nothing
+      - run: python3 scripts/check.py
+      - run: timeout 5 python3 -V
+      - shell: python
+        run: print(1)
+";
+    let workflow = of(flow);
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Skip, Path::new("/there-is-none")).unwrap();
+    assert_eq!(packages_wanted(&plan, &[]), vec![("python/python", 2)]);
+    assert!(packages_wanted(&plan, &["python/python".to_string()]).is_empty());
+    let plain = of("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo build\n");
+    let plan = plan_of_first(&plain);
+    assert!(packages_wanted(&plan, &[]).is_empty());
+}
+
+fn plan_of_first(workflow: &Workflow) -> Plan {
+    plan(workflow, &workflow.jobs[0], Unknown::Skip, Path::new("/there-is-none")).unwrap()
+}
+
+#[test]
+fn a_step_that_reads_the_cache_hit_of_a_cache_step_reads_a_miss() {
+    let text = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - id: build-cache
+        uses: actions/cache@v4
+        with:
+          path: x
+          key: y
+      - run: |
+          if [ \"${{ steps.build-cache.outputs.cache-hit }}\" != \"true\" ]; then echo miss; fi
+      - run: echo \"${{ steps.other.outputs.value }}\"
+";
+    let workflow = of(text);
+    let plan = plan(&workflow, job_of(&workflow, "j"), Unknown::Run, Path::new(".")).unwrap();
+    let script = |n: usize| match &plan.steps[n].act {
+        Act::Run { script, .. } => script.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(script(1).contains("if [ \"false\" != \"true\" ]"), "{}", script(1));
+    // an output nobody gave stays as written, and is said
+    assert!(script(2).contains("${{ steps.other.outputs.value }}"));
+    assert_eq!(plan.unresolved.len(), 1, "{:?}", plan.unresolved);
+}

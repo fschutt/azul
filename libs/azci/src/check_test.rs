@@ -1,0 +1,576 @@
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::workflow::{self, Options};
+
+fn sample() -> Catalogue {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tools.json.sample");
+    Catalogue::from_manifest(&fs::read_to_string(file).unwrap(), "tools.json").unwrap()
+}
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn with_root(text: &str, root: Option<&Path>) -> Report {
+    let options = Options { root: root.map(Path::to_path_buf), ..Options::default() };
+    let workflow = workflow::read(text, "t.yml", &options).unwrap();
+    check(&workflow, &sample(), root)
+}
+
+fn of(steps: &str) -> Report {
+    with_root(&format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n{steps}"), None)
+}
+
+fn finding<'a>(report: &'a Report, what: &str) -> &'a Finding {
+    report
+        .findings
+        .iter()
+        .find(|f| f.what == what)
+        .unwrap_or_else(|| panic!("no finding for {what}: {:?}", report.findings))
+}
+
+/// A checkout made for one test, in the target folder of the build.
+fn scripts(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = checkout().join(format!("target/azci-check-{name}-{}", std::process::id()));
+    for (file, text) in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    root
+}
+
+#[test]
+fn programs_with_a_tool_are_ok() {
+    let report = of("      - run: cargo build && sort x | tee y\n      - run: git status\n");
+    assert_eq!(report.jobs["a"], Verdict::Ok);
+    assert_eq!(finding(&report, "cargo").verdict, Verdict::Ok);
+    assert_eq!(finding(&report, "sort").note, "coreutils 1.0.27");
+    assert_eq!(report.exit_code(), 0);
+}
+
+#[test]
+fn a_program_without_a_tool_is_missing_and_the_exit_code_is_3() {
+    let report = of("      - run: sudo apt-get install -y libssl-dev\n      - run: gh pr list\n");
+    assert_eq!(report.jobs["a"], Verdict::Missing);
+    assert_eq!(report.exit_code(), 3);
+    assert!(finding(&report, "apt-get").note.contains("no apt in WASM"));
+    // the manifest says why gh does not build
+    assert!(finding(&report, "gh").note.contains("Does not build for WASI"));
+}
+
+#[test]
+fn a_program_nobody_knows_is_missing() {
+    let report = of("      - run: frobnicate --now\n");
+    assert_eq!(finding(&report, "frobnicate").verdict, Verdict::Missing);
+    assert_eq!(finding(&report, "frobnicate").note, "no tool provides it");
+}
+
+#[test]
+fn a_program_that_a_known_tool_stands_for_names_the_tool() {
+    // `sed` is a tool of the usual list; a list without it says so
+    let catalogue = Catalogue::from_manifest("{\"tools\": [{\"name\": \"cargo\", \"get\": \"build\"}]}", "m").unwrap();
+    let options = Options::default();
+    let workflow = workflow::read(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: sed -i x y\n",
+        "t.yml",
+        &options,
+    )
+    .unwrap();
+    let report = check(&workflow, &catalogue, None);
+    assert_eq!(finding(&report, "sed").note, "tool sed is not in the list");
+}
+
+#[test]
+fn a_native_program_and_a_mac_job_are_native() {
+    let report = with_root(
+        "jobs:\n  m:\n    runs-on: macos-15\n    steps:\n      - run: codesign -s - x\n      - run: brew install y\n",
+        None,
+    );
+    assert_eq!(report.jobs["m"], Verdict::Native);
+    assert_eq!(finding(&report, "codesign").verdict, Verdict::Native);
+    assert_eq!(finding(&report, "runs-on macos-15").verdict, Verdict::Native);
+    assert_eq!(report.exit_code(), 0);
+}
+
+#[test]
+fn a_windows_job_is_missing() {
+    let report = with_root(
+        "jobs:\n  w:\n    runs-on: windows-2022\n    steps:\n      - run: cargo build\n",
+        None,
+    );
+    assert_eq!(report.jobs["w"], Verdict::Missing);
+    assert!(finding(&report, "runs-on windows-2022").note.contains("no Windows node"));
+}
+
+#[test]
+fn a_container_and_a_made_up_runner_are_not_ok() {
+    let report = with_root(
+        "jobs:\n  c:\n    runs-on: ubuntu-22.04\n    container: debian:12\n    steps: []\n  d:\n    runs-on: ${{ github.event.inputs.r }}\n    steps: []\n  r:\n    uses: ./.github/workflows/x.yml\n",
+        None,
+    );
+    assert_eq!(report.jobs["c"], Verdict::Missing);
+    assert_eq!(report.jobs["d"], Verdict::Unsure);
+    assert_eq!(report.jobs["r"], Verdict::Unsure);
+}
+
+#[test]
+fn a_program_made_up_at_run_time_is_unsure_and_never_ok() {
+    let report = of("      - run: $BUILD_CMD --go\n      - run: eval \"$X\"\n");
+    assert_eq!(report.jobs["a"], Verdict::Unsure);
+    assert_eq!(report.exit_code(), 0);
+    let unsure = finding(&report, "$BUILD_CMD");
+    assert_eq!(unsure.verdict, Verdict::Unsure);
+    assert_eq!(unsure.step, Some(0));
+}
+
+#[test]
+fn a_patched_tool_is_patched() {
+    let report = of("      - run: wasmer run x.wasm\n");
+    assert_eq!(report.jobs["a"], Verdict::Patched);
+    assert_eq!(finding(&report, "wasmer").note, "wasmer has 5 patches");
+}
+
+#[test]
+fn the_worst_finding_is_the_one_of_the_job() {
+    let report = of("      - run: wasmer x\n      - run: $X\n      - run: brew x\n      - run: apt-get x\n");
+    assert_eq!(report.jobs["a"], Verdict::Missing);
+    assert!(Verdict::Ok < Verdict::Patched);
+    assert!(Verdict::Patched < Verdict::Unsure);
+    assert!(Verdict::Unsure < Verdict::Native);
+    assert!(Verdict::Native < Verdict::Missing);
+}
+
+#[test]
+fn a_step_that_cannot_run_is_not_checked() {
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-22.04]\n    steps:\n      - run: apt-get x\n        if: matrix.os == 'macos-15'\n      - run: sort y\n",
+        None,
+    );
+    assert_eq!(report.jobs["a"], Verdict::Ok);
+    assert!(report.findings.iter().all(|f| f.what != "apt-get"));
+}
+
+#[test]
+fn cargo_subcommands_ask_for_what_they_need() {
+    let report = of(
+        "      - run: cargo fmt --check\n      - run: cargo clippy\n      - run: cargo deny check\n      - run: cargo +nightly miri test\n      - run: cargo test\n",
+    );
+    assert_eq!(finding(&report, "rustfmt").verdict, Verdict::Missing);
+    assert_eq!(finding(&report, "clippy-driver").verdict, Verdict::Missing);
+    assert_eq!(finding(&report, "cargo-deny").verdict, Verdict::Missing);
+    let miri = finding(&report, "cargo-miri");
+    assert_eq!(miri.verdict, Verdict::Missing);
+    assert!(miri.note.contains("Rust toolchain"), "{}", miri.note);
+    // `test` is cargo's own: only cargo is asked for
+    assert!(report.findings.iter().all(|f| f.what != "cargo-test"));
+}
+
+#[test]
+fn a_program_a_job_installs_with_cargo_is_unsure() {
+    let report = of("      - run: cargo install cargo-deny --locked\n      - run: cargo deny check\n");
+    assert_eq!(finding(&report, "cargo-deny").verdict, Verdict::Unsure);
+    assert!(finding(&report, "cargo-deny").note.contains("cargo install"));
+}
+
+#[test]
+fn rustup_is_stood_in_for_by_the_toolchain() {
+    let report = of("      - run: rustup target add wasm32-wasip1\n");
+    let found = finding(&report, "rustup");
+    assert_eq!(found.verdict, Verdict::Ok);
+    assert!(found.note.contains("stands in"));
+}
+
+#[test]
+fn actions_are_built_in_stood_in_for_native_or_missing() {
+    let report = of(
+        "      - uses: actions/checkout@v4\n      - uses: actions/cache/restore@v4\n      - uses: dtolnay/rust-toolchain@stable\n      - uses: actions/setup-python@v5\n      - uses: ruby/setup-ruby@v1\n      - uses: browser-actions/setup-chrome@v1\n      - uses: someone/unknown-action@v1\n      - uses: docker/build-push-action@v5\n",
+    );
+    assert_eq!(finding(&report, "actions/checkout").verdict, Verdict::Ok);
+    assert!(finding(&report, "actions/checkout").note.starts_with("built in"));
+    assert_eq!(finding(&report, "actions/cache/restore").verdict, Verdict::Ok);
+    assert_eq!(finding(&report, "dtolnay/rust-toolchain").verdict, Verdict::Ok);
+    assert_eq!(finding(&report, "actions/setup-python").verdict, Verdict::Ok);
+    assert_eq!(finding(&report, "ruby/setup-ruby").verdict, Verdict::Missing);
+    assert_eq!(finding(&report, "browser-actions/setup-chrome").verdict, Verdict::Native);
+    assert_eq!(finding(&report, "someone/unknown-action").verdict, Verdict::Missing);
+    assert!(finding(&report, "docker/build-push-action").note.contains("docker"));
+}
+
+#[test]
+fn a_local_composite_action_is_read_in_turn() {
+    let root = checkout();
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: ./.github/actions/codegen-tree\n        with:\n          os: Linux\n",
+        Some(&root),
+    );
+    let action = finding(&report, "./.github/actions/codegen-tree");
+    assert_eq!(action.verdict, Verdict::Ok);
+    // what the action does is found too, and says where it was
+    let tar = finding(&report, "tar");
+    assert_eq!(tar.via.as_deref(), Some("./.github/actions/codegen-tree"));
+    assert_eq!(tar.step, Some(0));
+    assert_eq!(finding(&report, "actions/download-artifact").verdict, Verdict::Ok);
+}
+
+#[test]
+fn a_local_action_that_is_not_there_is_missing_or_unsure() {
+    let root = checkout();
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: ./.github/actions/nothing\n      - uses: ./azul/.github/actions/codegen-tree\n",
+        Some(&root),
+    );
+    assert_eq!(finding(&report, "./.github/actions/nothing").verdict, Verdict::Missing);
+    // that one lives in another checkout
+    assert_eq!(finding(&report, "./azul/.github/actions/codegen-tree").verdict, Verdict::Unsure);
+}
+
+#[test]
+fn a_script_is_read_and_so_are_the_scripts_it_calls() {
+    let root = scripts(
+        "chain",
+        &[
+            ("scripts/a.sh", "#!/bin/bash\nset -e\ncurl -s x\n./scripts/b.sh\n"),
+            ("scripts/b.sh", "gh release create\nbash scripts/c.sh\n"),
+            ("scripts/c.sh", "sort y\nsource scripts/d.sh\n"),
+            ("scripts/d.sh", "jq .x\n"),
+        ],
+    );
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./scripts/a.sh\n",
+        Some(&root),
+    );
+    assert_eq!(finding(&report, "scripts/a.sh").verdict, Verdict::Ok);
+    assert_eq!(finding(&report, "curl").via.as_deref(), Some("scripts/a.sh"));
+    // the gh of the second script stops the job
+    let gh = finding(&report, "gh");
+    assert_eq!(gh.via.as_deref(), Some("scripts/b.sh"));
+    assert_eq!(gh.verdict, Verdict::Missing);
+    assert_eq!(finding(&report, "sort").via.as_deref(), Some("scripts/c.sh"));
+    assert_eq!(finding(&report, "jq").via.as_deref(), Some("scripts/d.sh"));
+    assert_eq!(report.jobs["a"], Verdict::Missing);
+}
+
+#[test]
+fn a_script_that_calls_itself_ends() {
+    let root = scripts("loop", &[("x.sh", "./x.sh\nls\n")]);
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: bash x.sh\n",
+        Some(&root),
+    );
+    assert_eq!(report.jobs["a"], Verdict::Ok);
+    assert_eq!(report.findings.iter().filter(|f| f.what == "x.sh").count(), 1);
+}
+
+#[test]
+fn scripts_are_read_only_five_levels_deep() {
+    let files: Vec<(String, String)> = (0..9)
+        .map(|n| (format!("s{n}.sh"), format!("./s{}.sh\nls\n", n + 1)))
+        .collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let root = scripts("deep", &refs);
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./s0.sh\n",
+        Some(&root),
+    );
+    let read: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == Need::Script)
+        .map(|f| f.what.as_str())
+        .collect();
+    assert_eq!(read.len(), DEEPEST_SCRIPT + 1, "{read:?}");
+    assert!(report.diagnostics.iter().any(|d| d.contains("deeper")));
+}
+
+#[test]
+fn a_script_that_is_not_there_is_unsure_and_without_a_checkout_too() {
+    let root = scripts("none", &[("other.sh", "ls\n")]);
+    let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./scripts/gone.sh\n";
+    let with = with_root(text, Some(&root));
+    assert_eq!(finding(&with, "scripts/gone.sh").verdict, Verdict::Unsure);
+    let without = with_root(text, None);
+    assert_eq!(finding(&without, "scripts/gone.sh").verdict, Verdict::Unsure);
+    assert!(finding(&without, "scripts/gone.sh").note.contains("checkout is not known"));
+}
+
+#[test]
+fn a_script_outside_the_checkout_is_not_read() {
+    let root = scripts("outside", &[("a.sh", "ls\n")]);
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./../../etc/passwd.sh\n",
+        Some(&root),
+    );
+    assert_eq!(finding(&report, "../../etc/passwd.sh").verdict, Verdict::Unsure);
+}
+
+#[test]
+fn a_python_script_is_not_read() {
+    let root = scripts("py", &[("t.py", "import os\nos.system('gh x')\n")]);
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: python3 t.py\n",
+        Some(&root),
+    );
+    assert_eq!(finding(&report, "python3").verdict, Verdict::Ok);
+    assert!(report.findings.iter().all(|f| f.what != "gh"));
+}
+
+#[test]
+fn the_table_of_what_is_wanted_counts_jobs_and_steps() {
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: apt-get update\n      - run: apt-get install y\n      - run: gh x\n  b:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: sudo apt-get install z\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n",
+        None,
+    );
+    let rows = report.wanted();
+    assert_eq!(rows[0].what, "apt-get");
+    assert_eq!((rows[0].jobs, rows[0].steps), (2, 3));
+    assert_eq!(rows[1].what, "gh");
+    assert_eq!((rows[1].jobs, rows[1].steps), (1, 1));
+    assert_eq!(report.jobs_with(Verdict::Missing), ["a", "b"]);
+    assert_eq!(report.jobs_with(Verdict::Ok), ["c"]);
+}
+
+#[test]
+fn a_matrix_counts_its_steps_once() {
+    let report = with_root(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    strategy:\n      matrix:\n        n: [1, 2, 3]\n    steps:\n      - run: gh x\n",
+        None,
+    );
+    assert_eq!(report.expanded_jobs, 3);
+    let rows = report.wanted();
+    assert_eq!((rows[0].jobs, rows[0].steps), (1, 1));
+}
+
+#[test]
+fn the_report_is_text_and_json() {
+    let report = of("      - run: apt-get x\n      - run: $X\n      - run: ls\n");
+    let text = report.text(10);
+    assert!(text.starts_with("t.yml: 1 jobs (1 after the matrices), 3 steps. Tools: tools.json"));
+    assert!(text.contains("missing"));
+    assert!(text.contains("apt-get"));
+    assert!(text.contains("unsure"));
+    assert!(text.contains("azci check --wanted"));
+    let wanted = report.wanted_text(10);
+    assert!(wanted.contains("apt-get") && !wanted.contains("$X"));
+    let json = report.json();
+    assert_eq!(json["can_run"], false);
+    assert_eq!(json["jobs"]["defined"], 1);
+    assert_eq!(json["by_verdict"]["missing"][0], "a");
+    assert!(json["wanted"].as_array().unwrap().iter().any(|r| r["what"] == "apt-get"));
+    assert!(json["ok"].as_array().unwrap().iter().any(|o| o["what"] == "ls"));
+}
+
+#[test]
+fn without_a_tool_list_nothing_is_ok() {
+    let workflow = workflow::read(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n      - uses: actions/checkout@v4\n",
+        "t.yml",
+        &Options::default(),
+    )
+    .unwrap();
+    let report = check(&workflow, &Catalogue::default(), None);
+    assert_eq!(finding(&report, "ls").verdict, Verdict::Missing);
+    // what AzCI does itself needs no tool
+    assert_eq!(finding(&report, "actions/checkout").verdict, Verdict::Ok);
+}
+
+#[test]
+fn the_workflow_of_master_comes_out() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/rust.yml.master");
+    let root = checkout();
+    let options = Options { root: Some(root.clone()), ..Options::default() };
+    let workflow = workflow::read_file(&file, &options).unwrap();
+    let report = check(&workflow, &sample(), Some(&root));
+    assert_eq!(report.defined_jobs, 80);
+    assert_eq!(report.steps, 806);
+    assert_eq!(report.jobs.len(), 80);
+    assert_eq!(report.exit_code(), 3);
+    let rows = report.wanted();
+    let steps = |what: &str| rows.iter().find(|r| r.what == what).map_or(0, |r| r.steps);
+    // the steps of the flow note, less those that no cell of their job runs
+    assert!((1..=4).contains(&steps("ruby/setup-ruby")));
+    assert!((1..=4).contains(&steps("actions/setup-java")));
+    assert!((1..=3).contains(&steps("browser-actions/setup-chrome")));
+    assert!(steps("apt-get") > 10);
+    assert!(report.jobs_with(Verdict::Missing).len() > 10);
+}
+
+#[test]
+fn the_packages_of_apt_get_install_are_counted_by_package_and_by_job() {
+    let text = "jobs:
+  data:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get update
+      - run: sudo apt-get install -y --no-install-recommends curl fonts-dejavu-core
+  native:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get install -y clang libv4l-dev curl
+  chain:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get install -y curl && apt-get install -y odd-package-1 && echo done
+  later:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get install -y $PACKAGES
+  none:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo nothing
+";
+    let report = with_root(text, None);
+    assert_eq!(report.apt_commands, 5);
+    let summary = report.apt(&apt::Table::builtin());
+    let group = |job: &str| summary.jobs.iter().find(|j| j.job == job).map(|j| j.group());
+    assert_eq!(group("data"), Some(apt::Group::Store));
+    assert_eq!(group("native"), Some(apt::Group::Native));
+    assert_eq!(group("chain"), Some(apt::Group::Unknown));
+    assert_eq!(group("later"), Some(apt::Group::Unknown));
+    assert_eq!(group("none"), None);
+    assert_eq!(summary.jobs.len(), 4);
+    assert_eq!(summary.in_group(apt::Group::Store), 1);
+    // `curl` is in three jobs
+    let curl = summary.packages.iter().find(|p| p.package == "curl").unwrap();
+    assert_eq!((curl.jobs, curl.class), (3, apt::Class::Tool));
+    assert_eq!(summary.unknown, vec!["odd-package-1".to_string()]);
+    // apt-get itself is still the blocker of each job
+    assert_eq!(report.jobs["data"], Verdict::Missing);
+    // the only blocker of `data` is apt: the store could unblock it
+    assert_eq!(summary.store_free(), 1);
+}
+
+#[test]
+fn a_job_with_another_blocker_is_not_counted_as_free_for_the_store() {
+    let text = "jobs:
+  a:
+    runs-on: windows-2022
+    steps:
+      - run: apt-get install -y curl
+";
+    let summary = with_root(text, None).apt(&apt::Table::builtin());
+    assert_eq!(summary.in_group(apt::Group::Store), 1);
+    assert_eq!(summary.store_free(), 0);
+    assert!(summary.jobs[0].other_blocker);
+}
+
+#[test]
+fn the_apt_text_and_json_say_the_same_numbers() {
+    let text = "jobs:
+  a:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: apt-get install -y libx11-dev libxkbcommon-x11-0 fonts-noto-core
+";
+    let summary = with_root(text, None).apt(&apt::Table::builtin());
+    let rendered = summary.text();
+    assert!(rendered.contains("libx11-dev"), "{rendered}");
+    assert!(rendered.contains("3 distinct") || rendered.contains("3 distinct,"), "{rendered}");
+    let document = summary.json();
+    assert_eq!(document["totals"]["native"], 1);
+    assert_eq!(document["totals"]["store"], 0);
+    assert_eq!(document["packages"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn every_job_gets_a_class_and_a_reason() {
+    let text = "jobs:
+  gen:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: git status
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build --release -p x
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo test -p azul-core
+  edge:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build --release -p x
+      - run: ./target/release/x --check
+  ship:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build
+      - run: gh release upload v1 a.zip
+  odd:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build
+      - run: frobnicate --now
+  dyn:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: $TOOL go
+";
+    let options = crate::workflow::Options { root: None, facts: crate::expr::Context::new() };
+    let workflow = crate::workflow::read(text, "t.yml", &options).unwrap();
+    let catalogue = Catalogue::from_manifest(include_str!("../testdata/tools.json.sample"), "sample").unwrap();
+    let report = check(&workflow, &catalogue, None);
+    let class = |name: &str| report.classes.iter().find(|j| j.job == name).unwrap_or_else(|| panic!("no job {name}"));
+    assert_eq!(class("gen").class, Some(Class::Generator));
+    assert_eq!(class("build").class, Some(Class::Builder));
+    assert_eq!(class("test").class, Some(Class::Runner));
+    assert!(class("test").maybe_wasm);
+    assert_eq!(class("edge").class, Some(Class::Runner));
+    assert!(class("edge").reason.contains("built by step 1"), "{}", class("edge").reason);
+    assert_eq!(class("ship").class, Some(Class::Publisher));
+    // an unknown step stays unknown while nothing already makes the job a runner
+    assert_eq!(class("odd").class, None);
+    assert_eq!(class("odd").unknown[0].0, 2);
+    assert!(class("odd").unknown[0].1.contains("frobnicate"));
+    assert_eq!(class("dyn").class, None);
+    let totals = crate::step_class::totals(&report.classes);
+    assert_eq!(totals.unknown_jobs, 2);
+    assert_eq!(totals.jobs, [1, 1, 2, 1]);
+    let json = report.json();
+    assert_eq!(json["classes"]["totals"]["jobs"]["runner"], 2);
+    assert!(report.text(12).contains("step classes"));
+}
+
+#[test]
+fn a_function_a_script_defines_is_not_an_unknown_program() {
+    let text = "jobs:
+  a:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: |
+          need() { test -f \"$1\"; }
+          need a.txt
+          cp a.txt b.txt
+";
+    let options = crate::workflow::Options { root: None, facts: crate::expr::Context::new() };
+    let workflow = crate::workflow::read(text, "t.yml", &options).unwrap();
+    let catalogue = Catalogue::from_manifest(include_str!("../testdata/tools.json.sample"), "sample").unwrap();
+    let report = check(&workflow, &catalogue, None);
+    assert_eq!(report.classes[0].class, Some(Class::Generator), "{:?}", report.classes[0]);
+}
+
+#[test]
+fn what_cannot_run_in_a_guest_has_a_reason_from_the_closed_list_and_a_missing_tool_has_none() {
+    let report = with_root(
+        "jobs:\n  m:\n    runs-on: macos-15\n    steps:\n      - run: codesign -s - x\n      - uses: browser-actions/setup-chrome@v1\n      - run: sudo systemctl start x\n      - run: sudo apt-get install -y libssl-dev\n      - run: signtool sign y\n",
+        None,
+    );
+    let reason = |what: &str| finding(&report, what).reason;
+    assert_eq!(reason("codesign"), Some(Reason::OsSdk));
+    assert_eq!(reason("runs-on macos-15"), Some(Reason::OsSdk));
+    assert_eq!(reason("browser-actions/setup-chrome"), Some(Reason::Graphics));
+    assert_eq!(reason("systemctl"), Some(Reason::Kernel));
+    assert_eq!(reason("signtool"), Some(Reason::OsSdk));
+    // a package manager is a tool to make, not a reason to leave the guest
+    assert_eq!(reason("apt-get"), None);
+    let text = report.text(50);
+    assert!(text.contains("[reason: os-sdk]") && text.contains("[reason: graphics]") && text.contains("[reason: kernel]"), "{text}");
+    let rows = report.wanted();
+    assert_eq!(rows.iter().find(|r| r.what == "apt-get").unwrap().reason, None);
+    let json = report.json();
+    assert_eq!(json["wanted"].as_array().unwrap().iter().find(|r| r["what"] == "codesign").unwrap()["reason"], "os-sdk");
+}

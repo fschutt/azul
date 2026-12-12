@@ -1,0 +1,1126 @@
+//! `RUSTC_WRAPPER=AzCI`: the compile cache of flow 5.5. Cargo starts `AzCI <rustc> <arguments>` for
+//! every crate. A compile of a library is looked up by a key and, on a hit, its files are written
+//! and its messages printed again. On a miss rustc runs, and what it wrote is kept when it exits 0.
+//!
+//! The key is the digest of: the compiler (`rustc -vV`), the arguments with paths mapped to
+//! placeholders, the environment that matters, and the digests of every input file (from
+//! `--emit=dep-info`) and of every `--extern` file. A home folder, a user name, a host name or the
+//! place of the checkout never enters it; where a crate reads such a value with `env!` the raw value
+//! enters, so the entry is shared only with those who have the same one.
+//!
+//! Only `lib` and `rlib` crates are cached, and only with `link`, `metadata` and `dep-info` outputs.
+//! Binaries, build scripts, proc macros, incremental compiles and crates that link a static native
+//! library pass through unchanged.
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{self, BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use azul_crypto::hash::HashRole;
+
+use crate::{
+    cache::{self, CacheStore, ChainStore, Entry, LocalStore, Output, Producer, RemoteStore, SshTransport},
+    job::Store,
+    node::Node,
+    rustc_flags::{crate_of, dropped_lto, Added},
+    rustc_measure::Plan,
+};
+
+/// Stderr of one compile that is kept; more is not cached.
+const MOST_STDERR_BYTES: usize = 768 * 1024;
+/// The lines of `-Ztime-passes` of one compile that are written to `AZCI_RUSTC_STDERR_DIR`.
+const MOST_PASSES_BYTES: usize = 4 << 20;
+/// Input files of one crate that are hashed; more is not cached.
+const MOST_INPUTS: usize = 50_000;
+/// One input file this big is not hashed.
+const MOST_INPUT_BYTES: u64 = 512 << 20;
+/// The event log is moved aside at this size.
+const MOST_LOG_BYTES: u64 = 8 << 20;
+/// Variables whose names say they hold a secret.
+static SECRET_NAMES: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY"];
+/// The shortest value that is looked for in a result.
+const SHORTEST_SECRET: usize = 8;
+/// Flags whose value is the next word (or comes after `=`).
+static WITH_VALUE: [&str; 30] = [
+    "--crate-name",
+    "--crate-type",
+    "--emit",
+    "--out-dir",
+    "--extern",
+    "--cfg",
+    "--check-cfg",
+    "--edition",
+    "--error-format",
+    "--json",
+    "--target",
+    "--cap-lints",
+    "--remap-path-prefix",
+    "--sysroot",
+    "--print",
+    "--explain",
+    "--diagnostic-width",
+    "--color",
+    "--codegen",
+    "--force-warn",
+    "--env-set",
+    "--allow",
+    "--warn",
+    "--deny",
+    "--forbid",
+    "--lint-cap-lints",
+    "--crate-attr",
+    "--emit-dir",
+    "--pretty",
+    "--unpretty",
+];
+/// Short flags with a value, joined (`-Cfoo`) or the next word.
+static SHORT_WITH_VALUE: [&str; 9] = ["-C", "-L", "-l", "-Z", "-o", "-A", "-W", "-D", "-F"];
+
+/// A path prefix and the word that stands for it in what is stored.
+fn mark(name: &str) -> String {
+    format!("\u{1}{name}\u{1}")
+}
+
+/// Paths of this machine and the words that stand for them in keys and in stored text.
+#[derive(Clone, Debug, Default)]
+pub struct Mapper {
+    /// Longest prefix first.
+    places: Vec<(String, String)>,
+}
+
+impl Mapper {
+    pub fn new(places: &[(&str, &str)]) -> Mapper {
+        let mut places: Vec<(String, String)> = places
+            .iter()
+            .filter(|(_, prefix)| prefix.len() > 1)
+            .map(|(name, prefix)| (prefix.trim_end_matches('/').to_string(), mark(name)))
+            .filter(|(prefix, _)| prefix.len() > 1)
+            .collect();
+        places.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+        Mapper { places }
+    }
+
+    /// The text with this machine's paths replaced.
+    pub fn store(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (prefix, word) in &self.places {
+            out = out.replace(prefix.as_str(), word);
+        }
+        out
+    }
+
+    /// The reverse: the placeholders replaced by this machine's paths.
+    pub fn load(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (prefix, word) in &self.places {
+            out = out.replace(word.as_str(), prefix);
+        }
+        out
+    }
+}
+
+/// One flag of a rustc command line with its value, and the words it took.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// `--emit`, `-C`, … or `` for the input file.
+    pub flag: String,
+    pub value: Option<String>,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// The command line of rustc as flags. `Err` is the reason it is not read.
+pub fn items_of(args: &[String]) -> Result<Vec<Item>, String> {
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a.starts_with('@') {
+            return Err("an argument file".to_string());
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            if let Some((name, value)) = long.split_once('=') {
+                items.push(Item { flag: format!("--{name}"), value: Some(value.to_string()), from: i, to: i + 1 });
+                i += 1;
+            } else if WITH_VALUE.contains(&a) {
+                let value = args.get(i + 1).ok_or_else(|| format!("{a} without a value"))?;
+                items.push(Item { flag: a.to_string(), value: Some(value.clone()), from: i, to: i + 2 });
+                i += 2;
+            } else {
+                items.push(Item { flag: a.to_string(), value: None, from: i, to: i + 1 });
+                i += 1;
+            }
+        } else if a.len() > 1 && a.starts_with('-') && a.is_char_boundary(2) {
+            let (short, rest) = a.split_at(2);
+            if SHORT_WITH_VALUE.contains(&short) {
+                if rest.is_empty() {
+                    let value = args.get(i + 1).ok_or_else(|| format!("{a} without a value"))?;
+                    items.push(Item { flag: short.to_string(), value: Some(value.clone()), from: i, to: i + 2 });
+                    i += 2;
+                } else {
+                    items.push(Item { flag: short.to_string(), value: Some(rest.to_string()), from: i, to: i + 1 });
+                    i += 1;
+                }
+            } else {
+                items.push(Item { flag: a.to_string(), value: None, from: i, to: i + 1 });
+                i += 1;
+            }
+        } else {
+            items.push(Item { flag: String::new(), value: Some(a.to_string()), from: i, to: i + 1 });
+            i += 1;
+        }
+    }
+    Ok(items)
+}
+
+/// What a command line of rustc is, for the cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub items: Vec<Item>,
+    pub crate_name: String,
+    pub input: String,
+    pub out_dir: String,
+    pub emits: Vec<String>,
+    pub extra: String,
+}
+
+/// Reads a command line. `Err` says why it is not a library compile the cache can take.
+pub fn parse(args: &[String]) -> Result<Call, String> {
+    let items = items_of(args)?;
+    let (mut crate_name, mut out_dir, mut extra) = (None, None, String::new());
+    let (mut crate_types, mut emits): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut inputs = Vec::new();
+    for item in &items {
+        let value = item.value.as_deref().unwrap_or("");
+        match item.flag.as_str() {
+            "" => inputs.push(value.to_string()),
+            "--crate-name" => crate_name = Some(value.to_string()),
+            "--crate-type" => crate_types.extend(value.split(',').map(str::to_string)),
+            "--emit" => emits.extend(value.split(',').map(str::to_string)),
+            "--out-dir" => out_dir = Some(value.to_string()),
+            "-o" => return Err("an output file named by -o".to_string()),
+            "--print" | "--explain" | "--version" | "-V" | "-vV" | "--help" | "-h" | "--test" => {
+                return Err("not a compile of a library".to_string())
+            }
+            "-C" | "--codegen" => {
+                if let Some(v) = value.strip_prefix("extra-filename=") {
+                    extra = v.to_string();
+                } else if let Some(v) = value.strip_prefix("incremental=") {
+                    if !v.is_empty() {
+                        return Err("incremental".to_string());
+                    }
+                } else if value == "target-cpu=native" {
+                    return Err("the machine's own cpu".to_string());
+                }
+            }
+            "-l" => {
+                if value.starts_with("static") {
+                    return Err("a static native library".to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    // a check (metadata, no link) of a crate that lists several library types writes the same one file for each of them
+    let links = emits.iter().any(|e| e == "link");
+    let library_types = !crate_types.is_empty()
+        && crate_types.iter().all(|t| matches!(t.as_str(), "lib" | "rlib" | "staticlib" | "cdylib" | "dylib"));
+    let one_rlib = crate_types.len() == 1 && matches!(crate_types[0].as_str(), "lib" | "rlib");
+    if !(one_rlib || (library_types && !links)) {
+        return Err(format!("crate type {}", if crate_types.is_empty() { "none".to_string() } else { crate_types.join(",") }));
+    }
+    if inputs.len() != 1 || !inputs[0].ends_with(".rs") {
+        return Err("no single source file".to_string());
+    }
+    if emits.is_empty() || emits.iter().any(|e| !matches!(e.as_str(), "dep-info" | "metadata" | "link")) {
+        return Err(format!("outputs {}", emits.join(",")));
+    }
+    Ok(Call {
+        crate_name: crate_name.ok_or("no crate name")?,
+        out_dir: out_dir.ok_or("no --out-dir")?,
+        input: inputs.remove(0),
+        emits,
+        extra,
+        items,
+    })
+}
+
+impl Call {
+    /// The files rustc writes, by name.
+    pub fn outputs(&self) -> Vec<String> {
+        self.emits
+            .iter()
+            .map(|emit| match emit.as_str() {
+                "link" => format!("lib{}{}.rlib", self.crate_name, self.extra),
+                "metadata" => format!("lib{}{}.rmeta", self.crate_name, self.extra),
+                _ => format!("{}{}.d", self.crate_name, self.extra),
+            })
+            .collect()
+    }
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// What the dep-info file of rustc says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DepInfo {
+    pub files: Vec<String>,
+    /// Variables the crate read with `env!`, and their values (none: not set).
+    pub env: Vec<(String, Option<String>)>,
+}
+
+pub fn parse_dep_info(text: &str) -> DepInfo {
+    let mut info = DepInfo::default();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("# env-dep:") {
+            match rest.split_once('=') {
+                Some((name, value)) => info.env.push((name.to_string(), Some(unescape(value)))),
+                None => info.env.push((rest.to_string(), None)),
+            }
+            continue;
+        }
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        // `targets: dependencies`; the colon is the first one followed by a space or the end
+        let bytes = line.as_bytes();
+        let Some(colon) = (0..bytes.len())
+            .find(|&i| bytes[i] == b':' && (i + 1 == bytes.len() || bytes[i + 1] == b' ') && (i == 0 || bytes[i - 1] != b'\\'))
+        else {
+            continue;
+        };
+        let mut word = String::new();
+        let mut words: Vec<String> = Vec::new();
+        let rest = &line[colon + 1..];
+        let mut chars = rest.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' if chars.peek() == Some(&' ') => {
+                    word.push(' ');
+                    chars.next();
+                }
+                '\\' if chars.peek() == Some(&'\\') => {
+                    word.push('\\');
+                    chars.next();
+                }
+                ' ' => {
+                    if !word.is_empty() {
+                        words.push(std::mem::take(&mut word));
+                    }
+                }
+                other => word.push(other),
+            }
+        }
+        if !word.is_empty() {
+            words.push(word);
+        }
+        for w in words {
+            if !info.files.contains(&w) {
+                info.files.push(w);
+            }
+        }
+    }
+    info
+}
+
+/// The names of variables that must not end up in a result.
+fn secret_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    SECRET_NAMES.iter().any(|s| upper.contains(s))
+}
+
+/// The values of the variables of this process that are secrets: those named in `AZCI_SECRET_VARS`
+/// and those whose name says so.
+pub fn secret_values(env: &[(String, String)]) -> Vec<String> {
+    let named: BTreeSet<String> = env
+        .iter()
+        .find(|(k, _)| k == "AZCI_SECRET_VARS")
+        .map(|(_, v)| v.split(',').map(|s| s.trim().to_string()).collect())
+        .unwrap_or_default();
+    env.iter()
+        .filter(|(k, v)| k != "AZCI_SECRET_VARS" && (named.contains(k) || secret_name(k)) && v.len() >= SHORTEST_SECRET)
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// What a run of the wrapper is told by its environment.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub dir: PathBuf,
+    pub limit_bytes: u64,
+    /// One hit of this many is compiled again and compared; 0 never.
+    pub verify_every: u64,
+    pub scope: String,
+    pub node: String,
+    pub log: PathBuf,
+    pub peers: Vec<String>,
+    pub strict: bool,
+    pub env: Vec<(String, String)>,
+}
+
+impl Config {
+    pub fn from_env() -> Result<Config, String> {
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        let dir = match get("AZCI_CACHE_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from(get("HOME").ok_or("HOME is not set: set AZCI_CACHE_DIR")?).join(".azlin/ci/cache"),
+        };
+        Ok(Config {
+            limit_bytes: cache::default_limit(&dir),
+            verify_every: get("AZCI_CACHE_VERIFY").and_then(|v| v.parse().ok()).unwrap_or(50),
+            scope: get("AZCI_CACHE_SCOPE").unwrap_or_else(|| "team".to_string()),
+            node: get("AZCI_NODE").unwrap_or_else(|| "local".to_string()),
+            log: get("AZCI_CACHE_LOG").map_or_else(|| dir.join("events.log"), PathBuf::from),
+            peers: get("AZCI_CACHE_PEERS")
+                .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_default(),
+            strict: get("AZCI_CACHE_STRICT").is_some_and(|v| v != "0"),
+            dir,
+            env,
+        })
+    }
+
+    /// The stores: this machine's, then the nodes named in `AZCI_CACHE_PEERS`.
+    pub fn chain(&self) -> Result<ChainStore, String> {
+        let local = LocalStore::open(&self.dir, self.limit_bytes)?;
+        let mut peers: Vec<Box<dyn CacheStore>> = Vec::new();
+        if !self.peers.is_empty() {
+            let store = Store::open_default()?;
+            let control = self.dir.join("ssh");
+            fs::create_dir_all(&control).map_err(|e| format!("{}: {e}", control.display()))?;
+            for name in &self.peers {
+                let node = Node::load(&store, name)?;
+                peers.push(Box::new(RemoteStore::new(Box::new(SshTransport { node, control: control.clone() }))));
+            }
+        }
+        Ok(ChainStore::new(local, peers, self.strict))
+    }
+}
+
+/// The things a key is made of, found on this machine.
+struct Prepared {
+    call: Call,
+    mapper: Mapper,
+    /// The key with the paths of this machine as words: the same for every place.
+    key: String,
+    /// The key with the raw cargo home: for a result that holds the cargo home (the path of a source of a crate of the
+    /// registry, in a location the compiler kept) and no other place. Machines with one cargo home share it, at any checkout.
+    cargo_key: String,
+    /// The key with the raw values of every place and of the variables the crate reads that hold such a path: for a result
+    /// that holds any other place. Only the same places share it.
+    all_key: String,
+    rustc_line: String,
+    root: String,
+    cargo_home: String,
+    /// The folder of the build, `<target>/<profile>`, and the target folder when `CARGO_TARGET_DIR` names it.
+    build: String,
+    target: Option<String>,
+}
+
+fn cwd_text() -> Result<String, String> {
+    std::env::current_dir().map(|d| d.display().to_string()).map_err(|e| format!("no working folder: {e}"))
+}
+
+/// A path as an absolute one, from the working folder.
+fn absolute(base: &str, path: &str) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        Path::new(base).join(path)
+    }
+}
+
+fn run_text(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{program} {}: failed", args.join(" ")));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn cargo_home(env: &[(String, String)]) -> String {
+    let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    get("CARGO_HOME").or_else(|| get("HOME").map(|h| format!("{h}/.cargo"))).unwrap_or_default()
+}
+
+/// The folder of the build, `<target>/<profile>`, from the out folder of a unit: that is `deps` in it, or, in the layout of
+/// the newer cargo, `build/<package>/<hash>/out` in it.
+pub fn build_folder(out_dir: &str) -> String {
+    let parts: Vec<&str> = out_dir.split('/').collect();
+    if parts.len() >= 5 && parts[parts.len() - 1] == "out" && parts[parts.len() - 4] == "build" {
+        return parts[..parts.len() - 4].join("/");
+    }
+    out_dir.strip_suffix("/deps").unwrap_or(out_dir).to_string()
+}
+
+/// The key of a compile and what goes with it, or the reason it is not cached.
+fn prepare(config: &Config, args: &[String]) -> Result<Prepared, String> {
+    let (program, rest) = args.split_first().ok_or("no compiler")?;
+    let call = parse(rest)?;
+    let root = cwd_text()?;
+    let cargo = cargo_home(&config.env);
+    let out_dir = absolute(&root, &call.out_dir).display().to_string();
+    // the folder of the build (`target/debug`), so that the files of build scripts and of the other units are mapped too
+    let build = build_folder(&out_dir);
+    let target = config.env.iter().find(|(k, _)| k == "CARGO_TARGET_DIR").map(|(_, v)| absolute(&root, v).display().to_string());
+    let version = run_text(program, &["-vV"])?;
+    let sysroot = run_text(program, &["--print", "sysroot"]).unwrap_or_default().trim().to_string();
+    let mut places: Vec<(&str, &str)> = vec![("build", &build), ("root", &root), ("cargo", &cargo), ("sysroot", &sysroot)];
+    if let Some(target) = &target {
+        places.push(("target", target));
+    }
+    let mapper = Mapper::new(&places);
+
+    // the inputs: rustc says which files it read
+    let scratch = config.dir.join("tmp").join(format!("{}-{}", std::process::id(), cache::now_s()));
+    fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let info = dep_info(program, &call, rest, &scratch);
+    let _ = fs::remove_dir_all(&scratch);
+    let info = info?;
+    if info.files.len() > MOST_INPUTS {
+        return Err(format!("{} input files (at most {MOST_INPUTS})", info.files.len()));
+    }
+
+    let mut text = String::from("azci-rustc-cache 2\n");
+    text.push_str(&format!("rustc {}\n", version.replace('\n', "|")));
+    // entries of another scope are other entries, not the same key overwritten
+    text.push_str(&format!("scope {}\n", config.scope));
+    text.push_str(&Added::from_env(rest).key_text());
+    for item in &call.items {
+        match (item.flag.as_str(), item.value.as_deref()) {
+            ("--extern", Some(value)) => match value.split_once('=') {
+                Some((name, path)) => {
+                    let id = file_digest(&absolute(&root, path))
+                        .map_err(|e| format!("extern {name}: {e}"))?;
+                    text.push_str(&format!("arg --extern {name}={id}\n"));
+                }
+                None => text.push_str(&format!("arg --extern {value}\n")),
+            },
+            (flag, value) => text.push_str(&format!("arg {flag} {}\n", mapper.store(value.unwrap_or("")))),
+        }
+    }
+    let mut pairs: Vec<(String, String)> = config
+        .env
+        .iter()
+        .filter(|(k, _)| k.starts_with("CARGO_PKG_") || k == "CARGO_CRATE_NAME" || k == "RUSTC_BOOTSTRAP")
+        .map(|(k, v)| (k.clone(), mapper.store(v)))
+        .collect();
+    pairs.sort();
+    for (name, value) in pairs {
+        text.push_str(&format!("env {name}={value}\n"));
+    }
+    // the variables the crate reads: with a path of this machine in the value, the key has the word for the place; the
+    // other key has the value as it is, for a crate whose files hold the path
+    let (mut reads, mut raw_reads): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for (name, value) in &info.env {
+        if secret_name(name) {
+            return Err(format!("it reads the variable {name}, which looks like a secret"));
+        }
+        match value {
+            Some(v) if mapper.store(v) != *v => {
+                reads.push(format!("env-dep {name}={}\n", mapper.store(v)));
+                raw_reads.push(format!("env-dep {name}=raw {v}\n"));
+            }
+            Some(v) => {
+                reads.push(format!("env-dep {name}={v}\n"));
+                raw_reads.push(format!("env-dep {name}={v}\n"));
+            }
+            None => {
+                reads.push(format!("env-dep {name}=unset\n"));
+                raw_reads.push(format!("env-dep {name}=unset\n"));
+            }
+        }
+    }
+    reads.sort();
+    raw_reads.sort();
+    let head = text.clone();
+    text.extend(reads);
+    let mut inputs: Vec<(String, String)> = Vec::new();
+    for file in &info.files {
+        let path = absolute(&root, file);
+        let size = fs::metadata(&path).map_err(|e| format!("input {}: {e}", mapper.store(file)))?.len();
+        if size > MOST_INPUT_BYTES {
+            return Err(format!("the input {} is {size} bytes", mapper.store(file)));
+        }
+        let id = file_digest(&path).map_err(|e| format!("input {}: {e}", mapper.store(file)))?;
+        inputs.push((mapper.store(&path.display().to_string()), id));
+    }
+    inputs.sort();
+    inputs.dedup();
+    let mut tail = String::new();
+    for (path, id) in inputs {
+        tail.push_str(&format!("input {path} {id}\n"));
+    }
+    text.push_str(&tail);
+    let key = cache::id_of(HashRole::Id, &[text.as_bytes()]);
+    let cargo_key = cache::id_of(HashRole::Id, &[text.as_bytes(), format!("place cargo={cargo}\n").as_bytes()]);
+    let all_key = {
+        let mut raw = head;
+        raw.extend(raw_reads);
+        raw.push_str(&tail);
+        for (name, value) in &places {
+            raw.push_str(&format!("place {name}={value}\n"));
+        }
+        cache::id_of(HashRole::Id, &[raw.as_bytes()])
+    };
+    let rustc_line = version.lines().next().unwrap_or("").to_string();
+    Ok(Prepared { call, mapper, key, cargo_key, all_key, rustc_line, root, cargo_home: cargo, build, target })
+}
+
+fn file_digest(path: &Path) -> io::Result<String> {
+    cache::file_id(HashRole::Content, path)
+}
+
+/// `rustc --emit=dep-info=<file>` with the arguments of the compile: parsed and expanded, not compiled.
+fn dep_info(program: &str, call: &Call, args: &[String], scratch: &Path) -> Result<DepInfo, String> {
+    let file = scratch.join("in.d");
+    let mut words: Vec<String> = Vec::new();
+    for item in &call.items {
+        if matches!(item.flag.as_str(), "--emit" | "--out-dir" | "--error-format" | "--json" | "--diagnostic-width" | "--color") {
+            continue;
+        }
+        words.extend(args[item.from..item.to].iter().cloned());
+    }
+    words.push(format!("--emit=dep-info={}", file.display()));
+    let status = Command::new(program)
+        .args(&words)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !status.success() {
+        return Err("rustc could not list the inputs".to_string());
+    }
+    let text = fs::read_to_string(&file).map_err(|e| format!("the list of inputs: {e}"))?;
+    Ok(parse_dep_info(&text))
+}
+
+/// Runs rustc. With `capture` its messages are also kept (and still printed at once: cargo reads them
+/// while the compile goes on). Returns the exit code and the messages. With `AZCI_RUSTC_MEASURE` set, the
+/// call is measured (see `rustc_measure.rs`).
+fn run_real(args: &[String], extra: &[String], capture: bool) -> Result<(u8, Vec<u8>), String> {
+    let measure = args.get(1..).and_then(Plan::from_env);
+    let added = Added::from_env(args.get(1..).unwrap_or_default());
+    run_real_added(args, extra, capture, measure, &added)
+}
+
+pub(crate) fn run_real_with(args: &[String], extra: &[String], capture: bool, measure: Option<Plan>) -> Result<(u8, Vec<u8>), String> {
+    run_real_added(args, extra, capture, measure, &Added::default())
+}
+
+/// `run_real_with`, and the flags of `AZCI_RUSTC_FLAGS` for this crate added after the others (see `rustc_flags.rs`).
+pub(crate) fn run_real_added(
+    args: &[String],
+    extra: &[String],
+    capture: bool,
+    mut measure: Option<Plan>,
+    added: &Added,
+) -> Result<(u8, Vec<u8>), String> {
+    let (program, rest) = args.split_first().ok_or("no compiler")?;
+    for note in &added.notes {
+        eprintln!("AzCI: rustc flags: {note}");
+    }
+    let crate_name = crate_of(rest).unwrap_or_default();
+    let all: Vec<String> = extra.iter().chain(&added.flags).cloned().collect();
+    let extra = all.as_slice();
+    if let Some(plan) = measure.as_mut() {
+        plan.added(&added.flags);
+    }
+    let mut command = match &measure {
+        Some(plan) => plan.command(program, rest, extra),
+        None => {
+            let mut command = Command::new(program);
+            command.args(rest).args(extra);
+            command
+        }
+    };
+    if added.bootstrap {
+        command.env("RUSTC_BOOTSTRAP", "1");
+    }
+    let capture = capture || added.stderr_dir.is_some();
+    let code_of = |status: std::process::ExitStatus| status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1);
+    let done = |code: u8, kept: Vec<u8>| {
+        if let Some(plan) = measure {
+            plan.finish(code);
+        }
+        Ok((code, kept))
+    };
+    if !capture {
+        let status = command.status().map_err(|e| format!("{program}: {e}"))?;
+        return done(code_of(status), Vec::new());
+    }
+    let mut child = command.stderr(Stdio::piped()).spawn().map_err(|e| format!("{program}: {e}"))?;
+    let mut kept = Vec::new();
+    let mut passes = Vec::new();
+    if let Some(pipe) = child.stderr.take() {
+        let mut reader = BufReader::new(pipe);
+        let mut line = Vec::new();
+        let mut stderr = io::stderr();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let _ = stderr.write_all(&line);
+                    let _ = stderr.flush();
+                    if kept.len() <= MOST_STDERR_BYTES {
+                        kept.extend_from_slice(&line);
+                    }
+                    // the lines of `-Ztime-passes` come after the warnings, which can fill the kept messages first
+                    if added.stderr_dir.is_some() && line.starts_with(b"time:") && passes.len() <= MOST_PASSES_BYTES {
+                        passes.extend_from_slice(&line);
+                    }
+                }
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| format!("{program}: {e}"))?;
+    if let Some(dir) = &added.stderr_dir {
+        let file = dir.join(format!("{crate_name}.{}.stderr", std::process::id()));
+        let written = fs::create_dir_all(dir).and_then(|()| fs::write(&file, &passes));
+        if let Err(why) = written {
+            eprintln!("AzCI: rustc flags: {}: {why}", file.display());
+        }
+    }
+    done(code_of(status), kept)
+}
+
+/// The places of this machine and the fixed names that the files get for them, the longest last: rustc takes the last
+/// `--remap-path-prefix` that fits.
+fn remaps(p: &Prepared) -> Vec<(String, String)> {
+    let profile = p.build.rsplit('/').next().unwrap_or("build");
+    let mut places = vec![(p.root.clone(), "/work".to_string()), (p.cargo_home.clone(), "/cargo".to_string())];
+    if let Some(target) = &p.target {
+        places.push((target.clone(), "/work/target".to_string()));
+    }
+    places.push((p.build.clone(), format!("/work/target/{profile}")));
+    places.retain(|(from, _)| from.len() > 1);
+    places
+}
+
+/// The flags that make the files the same for everyone: the checkout, the cargo home and the build folder have fixed names.
+fn remap_flags(p: &Prepared) -> Vec<String> {
+    remaps(p).into_iter().flat_map(|(from, to)| ["--remap-path-prefix".to_string(), format!("{from}={to}")]).collect()
+}
+
+/// Whether a result holds a path of this machine as it is, which a compile elsewhere would not have. A place that already has
+/// its fixed name (the guest of a node sees the checkout at /work) is none.
+#[cfg(test)]
+fn holds_a_place(p: &Prepared, blobs: &[Vec<u8>]) -> bool {
+    !held_places(p, blobs).is_empty()
+}
+
+/// The places of this machine that a result holds, by name.
+fn held_places(p: &Prepared, blobs: &[Vec<u8>]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for (from, to) in remaps(p) {
+        if from == to || !blobs.iter().any(|data| contains_bytes(data, from.as_bytes())) {
+            continue;
+        }
+        let name = if from == p.cargo_home {
+            "cargo"
+        } else if from == p.root {
+            "root"
+        } else if p.target.as_deref() == Some(from.as_str()) {
+            "target"
+        } else {
+            "build"
+        };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Which place a result holds and where: the place, the file (by `names`, if given) and the bytes around it.
+fn place_held(p: &Prepared, blobs: &[Vec<u8>], names: &[String]) -> Option<String> {
+    let places: Vec<String> = remaps(p).into_iter().filter(|(from, to)| from != to).map(|(from, _)| from).collect();
+    for (index, data) in blobs.iter().enumerate() {
+        for place in &places {
+            let needle = place.as_bytes();
+            if needle.is_empty() {
+                continue;
+            }
+            let Some(at) = data.windows(needle.len()).position(|w| w == needle) else { continue };
+            let from = at.saturating_sub(24);
+            let to = (at + needle.len() + 140).min(data.len());
+            let around: String = data[from..to]
+                .iter()
+                .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
+                .collect();
+            let file = names.get(index).map_or("a file", String::as_str);
+            return Some(format!("{place} in {file} at byte {at}: {around}"));
+        }
+    }
+    None
+}
+
+fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension(format!("azci{}", std::process::id()));
+    fs::write(&temp, data)?;
+    fs::rename(&temp, path)
+}
+
+/// What a compile made, as an entry and the bytes of its files; `Err` is the reason it is not kept.
+fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Result<(Entry, Vec<Vec<u8>>), String> {
+    if stderr.len() > MOST_STDERR_BYTES {
+        return Err("more messages than are kept".to_string());
+    }
+    let out_dir = absolute(&p.root, &p.call.out_dir);
+    let secrets = secret_values(&config.env);
+    let mut outputs = Vec::new();
+    let mut blobs = Vec::new();
+    for name in p.call.outputs() {
+        let path = out_dir.join(&name);
+        let data = fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
+        if data.len() as u64 > cache::MOST_BLOB_BYTES {
+            return Err(format!("{name} is {} bytes", data.len()));
+        }
+        let data = if name.ends_with(".d") {
+            p.mapper.store(&String::from_utf8_lossy(&data)).into_bytes()
+        } else {
+            data
+        };
+        if secrets.iter().any(|s| contains_bytes(&data, s.as_bytes())) {
+            return Err(format!("{name} holds the value of a secret variable"));
+        }
+        outputs.push(Output { name, blob: cache::blob_id(&data), size: data.len() as u64 });
+        blobs.push(data);
+    }
+    let messages = p.mapper.store(&String::from_utf8_lossy(stderr));
+    if secrets.iter().any(|s| messages.contains(s.as_str())) {
+        return Err("the messages hold the value of a secret variable".to_string());
+    }
+    let producer = Producer {
+        azci: env!("CARGO_PKG_VERSION").to_string(),
+        rustc: p.rustc_line.clone(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        node: config.node.clone(),
+        at_s: cache::now_s(),
+    };
+    let entry = Entry {
+        crate_name: p.call.crate_name.clone(),
+        scope: config.scope.clone(),
+        producer,
+        outputs,
+        stderr: messages,
+        compile_ms,
+        verified: 0,
+        bad: false,
+    };
+    Ok((entry, blobs))
+}
+
+/// Writes the files of an entry into the out folder and prints its messages.
+fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
+    let out_dir = absolute(&p.root, &p.call.out_dir);
+    fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
+        let data = if output.name.ends_with(".d") {
+            p.mapper.load(&String::from_utf8_lossy(data)).into_bytes()
+        } else {
+            data.clone()
+        };
+        write_file(&out_dir.join(&output.name), &data).map_err(|e| format!("{}: {e}", output.name))?;
+    }
+    let messages = p.mapper.load(&found.entry.stderr);
+    let mut stderr = io::stderr();
+    let _ = stderr.write_all(messages.as_bytes());
+    let _ = stderr.flush();
+    Ok(())
+}
+
+/// A line of the event log: `<ms>\t<event>\t<crate>\t<ms taken>\t<note>`.
+fn log_event(config: &Config, event: &str, crate_name: &str, took_ms: u128, note: &str) {
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let note: String = note.chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect();
+    if let Some(parent) = config.log.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::metadata(&config.log).is_ok_and(|m| m.len() > MOST_LOG_BYTES) {
+        let _ = fs::rename(&config.log, config.log.with_extension("log.1"));
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&config.log) {
+        // one write for the whole line: compiles that end together must not cut each other's lines
+        let line = format!("{now_ms}\t{event}\t{crate_name}\t{took_ms}\t{note}\n");
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// Whether this hit is one of the sampled: one of `every`, by the key and the clock.
+fn sampled(config: &Config, key: &str) -> bool {
+    if config.verify_every == 0 {
+        return false;
+    }
+    if config.verify_every == 1 {
+        return true;
+    }
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let id = cache::id_of(HashRole::Id, &[key.as_bytes(), nanos.to_string().as_bytes()]);
+    let tail = id.rsplit('-').next().unwrap_or("");
+    let n = u64::from_str_radix(&tail[tail.len().saturating_sub(8)..], 16).unwrap_or(1);
+    n % config.verify_every == 0
+}
+
+/// The wrapper, for a command line `<rustc> <arguments>`. Returns the exit code of rustc.
+pub fn wrapper(args: &[String]) -> u8 {
+    // a compiler that refuses LTO gets the call without it, also for the cache and the list of inputs
+    let dropped = dropped_lto(args);
+    let args = dropped.as_deref().unwrap_or(args);
+    // the switch may be on only for the measurement: then the compiler runs as it is
+    let cache_on = !matches!(std::env::var("AZCI_RUSTC_CACHE").ok().as_deref(), None | Some("") | Some("0") | Some("off"));
+    if !cache_on {
+        return passthrough(args);
+    }
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(why) => {
+            eprintln!("AzCI: compile cache: {why} (compiling without it)");
+            return passthrough(args);
+        }
+    };
+    let chain = match config.chain() {
+        Ok(chain) => chain,
+        Err(why) => {
+            eprintln!("AzCI: compile cache: {why}");
+            if config.strict {
+                return 2;
+            }
+            return passthrough(args);
+        }
+    };
+    run_with(&config, &chain, args)
+}
+
+fn passthrough(args: &[String]) -> u8 {
+    match run_real(args, &[], false) {
+        Ok((code, _)) => code,
+        Err(why) => {
+            eprintln!("AzCI: {why}");
+            1
+        }
+    }
+}
+
+/// The wrapper with its stores given.
+pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
+    let started = Instant::now();
+    let name = args.iter().position(|a| a == "--crate-name").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    let prepared = match prepare(config, args) {
+        Ok(p) => p,
+        Err(why) => {
+            log_event(config, "skip", &name, started.elapsed().as_millis(), &why);
+            return passthrough(args);
+        }
+    };
+    let crate_name = prepared.call.crate_name.clone();
+    // the key that found the entry is the key it is kept under
+    let mut found_key = prepared.key.clone();
+    let mut found = None;
+    for key in [&prepared.key, &prepared.cargo_key, &prepared.all_key] {
+        match chain.find(key, &config.scope) {
+            Ok(Some(entry)) => {
+                found_key = key.clone();
+                found = Some(entry);
+                break;
+            }
+            Ok(None) => {}
+            Err(why) => {
+                eprintln!("AzCI: compile cache: {why}");
+                log_event(config, "error", &crate_name, started.elapsed().as_millis(), &why);
+                if config.strict {
+                    return 2;
+                }
+            }
+        }
+    }
+    if let Some(found) = &found {
+        if found.entry.bad {
+            log_event(config, "bad", &crate_name, started.elapsed().as_millis(), "not deterministic: compiled");
+            return passthrough(args);
+        }
+    }
+    let verify = found.as_ref().is_some_and(|_| sampled(config, &prepared.key));
+    if let Some(found) = found.as_ref().filter(|_| !verify) {
+        match replay(&prepared, found) {
+            Ok(()) => {
+                let took = started.elapsed().as_millis();
+                let saved = i128::from(found.entry.compile_ms) - took as i128;
+                log_event(config, "hit", &crate_name, took, &format!("from {} saved_ms={saved}", found.from));
+                return 0;
+            }
+            Err(why) => log_event(config, "error", &crate_name, started.elapsed().as_millis(), &why),
+        }
+    }
+    // a miss, or a hit that is run again to be compared
+    let compile_start = Instant::now();
+    let extra = remap_flags(&prepared);
+    let (code, stderr) = match run_real(args, &extra, true) {
+        Ok(done) => done,
+        Err(why) => {
+            eprintln!("AzCI: {why}");
+            return 1;
+        }
+    };
+    if code != 0 {
+        return code;
+    }
+    let compile_ms = compile_start.elapsed().as_millis();
+    let (mut entry, blobs) = match collect(&prepared, config, &stderr, u64::try_from(compile_ms).unwrap_or(u64::MAX)) {
+        Ok(done) => done,
+        Err(why) => {
+            log_event(config, "skip", &crate_name, compile_ms, &why);
+            return 0;
+        }
+    };
+    if let Some(old) = found.filter(|_| verify).map(|f| f.entry) {
+        let differ: Vec<&str> = entry
+            .outputs
+            .iter()
+            .zip(&old.outputs)
+            .filter(|(a, b)| a.blob != b.blob)
+            .map(|(a, _)| a.name.as_str())
+            .collect();
+        let mut kept = old.clone();
+        if differ.is_empty() && entry.outputs.len() == old.outputs.len() {
+            kept.verified = kept.verified.saturating_add(1);
+            log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", kept.verified));
+        } else {
+            kept.bad = true;
+            log_event(config, "verify-bad", &crate_name, compile_ms, &format!("differs: {}", differ.join(" ")));
+        }
+        if let Err(why) = chain.update(&found_key, &kept) {
+            eprintln!("AzCI: compile cache: {why}");
+        }
+        return 0;
+    }
+    entry.compile_ms = u64::try_from(compile_ms).unwrap_or(u64::MAX);
+    // files that hold a path of this machine are kept under the key that has the raw values; a crate that has none is not kept
+    let held = held_places(&prepared, &blobs);
+    let save_key = match held.as_slice() {
+        [] => &prepared.key,
+        ["cargo"] => &prepared.cargo_key,
+        _ => &prepared.all_key,
+    };
+    let holds = if held.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = entry.outputs.iter().map(|o| o.name.clone()).collect();
+        format!(", holds the place {}: {}", held.join(" and "), place_held(&prepared, &blobs, &names).unwrap_or_default())
+    };
+    match chain.save(save_key, &entry, &blobs) {
+        Ok(()) => log_event(
+            config,
+            "miss",
+            &crate_name,
+            compile_ms,
+            &format!("kept {} bytes{holds}", blobs.iter().map(Vec::len).sum::<usize>()),
+        ),
+        Err(why) => {
+            eprintln!("AzCI: compile cache: {why}");
+            log_event(config, "error", &crate_name, compile_ms, &why);
+            if config.strict {
+                return 2;
+            }
+        }
+    }
+    0
+}
+
+/// The words of the event log, summed up for `azci cache stats`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub hits: u64,
+    pub misses: u64,
+    pub skips: u64,
+    pub errors: u64,
+    pub verified_ok: u64,
+    pub verified_bad: u64,
+    pub bad_keys: u64,
+    /// What hits saved: the compile time of the entry minus the time the hit took.
+    pub saved_ms: i128,
+    /// What compiles took (misses).
+    pub compile_ms: u128,
+    pub skip_reasons: std::collections::BTreeMap<String, u64>,
+}
+
+pub fn tally(log: &str) -> Tally {
+    let mut t = Tally::default();
+    for line in log.lines() {
+        let parts: Vec<&str> = line.splitn(5, '\t').collect();
+        let [_, event, _, took, note] = parts[..] else { continue };
+        match event {
+            "hit" => {
+                t.hits += 1;
+                if let Some(saved) = note.split("saved_ms=").nth(1).and_then(|v| v.trim().parse::<i128>().ok()) {
+                    t.saved_ms += saved;
+                }
+            }
+            "miss" => {
+                t.misses += 1;
+                t.compile_ms += took.parse::<u128>().unwrap_or(0);
+            }
+            "skip" => {
+                t.skips += 1;
+                let reason: String = note.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+                *t.skip_reasons.entry(reason).or_insert(0) += 1;
+            }
+            "verify-ok" => t.verified_ok += 1,
+            "verify-bad" => t.verified_bad += 1,
+            "bad" => t.bad_keys += 1,
+            "error" => t.errors += 1,
+            _ => {}
+        }
+    }
+    t
+}
+
+/// Whether this command line is the wrapper being called by cargo: `AZCI_RUSTC_CACHE` is set and the
+/// first word is a compiler.
+pub fn is_wrapper_call(args: &[String], enabled: Option<&str>) -> bool {
+    if matches!(enabled, None | Some("") | Some("0") | Some("off")) {
+        return false;
+    }
+    let Some(first) = args.first() else { return false };
+    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    name == "rustc" || name == "rustc.exe" || name == "clippy-driver" || name == "miri"
+}
+
+#[cfg(test)]
+#[path = "rustc_cache_test.rs"]
+mod tests;

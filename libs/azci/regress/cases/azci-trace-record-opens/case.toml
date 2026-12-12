@@ -1,0 +1,34 @@
+id = "azci-trace-record-opens"
+title = "trace record sees the files a step opens (Wasmer 7 logs them as path_open2)"
+guards = ["learnings:12.7.1"]
+kind = "fact"
+owner = "app"
+
+[needs]
+network = true
+
+[run]
+setup = '''
+set -e
+mkdir -p nomaster repo
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+cd repo
+git init -q
+git config user.email regress@example.invalid
+git config user.name regress
+cp {case}/*.yml . 2>/dev/null || true
+echo seed > seed.txt
+git add -A
+git commit -q -m seed
+'''
+command = '''
+cd repo && "$AZCI_BIN" trace record {case}/steps.txt --out ../rec 2>&1
+'''
+timeout = 600
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_has = ["steps recorded in", "step 1:", "paths opened"]
+stdout_not = [" 0 paths opened", "panicked"]
+[[pass.file]]
+path = "rec/trace.json"

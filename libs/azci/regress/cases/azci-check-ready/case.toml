@@ -1,0 +1,20 @@
+id = "azci-check-ready"
+title = "check --ready names what each job of a fixed workflow needs besides its tools"
+guards = ["learnings:19.4.1"]
+kind = "fact"
+owner = "app"
+
+[run]
+setup = '''
+mkdir -p nomaster
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+'''
+command = '''
+"$AZCI_BIN" check {case}/flow.yml --manifest {case}/tools.json --ready
+'''
+timeout = 120
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_has = ["alone                                ok       ready", "first                                ok       ready", "after                                ok       ready after first", "net                                  ok       needs network", "secret                               ok       needs secret DEPLOY_TOKEN", "context                              ok       needs context $GITHUB_STEP_SUMMARY", "A run is judged as a push"]
+stdout_not = ["panicked"]

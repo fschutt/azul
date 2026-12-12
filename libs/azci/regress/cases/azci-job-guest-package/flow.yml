@@ -1,0 +1,7 @@
+name: regress
+on: push
+jobs:
+  py:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: python3 -c "print(6 * 7)"

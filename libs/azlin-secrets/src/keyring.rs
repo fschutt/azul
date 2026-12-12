@@ -17,6 +17,10 @@ pub enum KeyringError {
     /// The item was not handed over: refused, or the user would have to be asked and this
     /// keyring must not ask.
     Denied,
+    /// The gate of the app's keyring is closed: the system was not asked. Nothing the person
+    /// did needs the keyring so far, so no prompt was shown and no item was read. Not a refusal
+    /// of the system: ask again after the person's first action.
+    Deferred,
     Failed(String),
 }
 
@@ -87,7 +91,14 @@ impl From<KeyringError> for SecretsError {
         match error {
             KeyringError::Unavailable => SecretsError::NoKeyring,
             KeyringError::Denied => SecretsError::KeyringDenied,
+            KeyringError::Deferred => SecretsError::Other(String::from(
+                "the keyring is not opened yet: nothing the person did needs it so far",
+            )),
             KeyringError::Failed(why) => SecretsError::Other(why),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "keyring_test.rs"]
+mod tests;

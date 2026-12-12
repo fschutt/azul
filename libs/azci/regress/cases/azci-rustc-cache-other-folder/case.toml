@@ -1,0 +1,40 @@
+id = "azci-rustc-cache-other-folder"
+title = "a crate built at another path with another target folder is a hit of the compile cache, and its rlib is the same file"
+guards = ["learnings:19.4.3"]
+kind = "fact"
+owner = "app"
+
+[run]
+setup = '''
+mkdir -p nomaster
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+'''
+command = '''
+command -v cargo > /dev/null || { echo "SKIP no cargo on this machine"; exit 0; }
+cp -R {case}/crate a
+cp -R {case}/crate b
+export CARGO_INCREMENTAL=0 RUSTC_WRAPPER="$AZCI_BIN" AZCI_RUSTC_CACHE=1 AZCI_CACHE_DIR="$PWD/cache"
+T=$(printf '\t')
+hits() { local n; n=$(grep -c "${T}hit${T}" cache/events.log 2> /dev/null); echo "${n:-0}"; }
+misses() { local n; n=$(grep -c "${T}miss${T}" cache/events.log 2> /dev/null); echo "${n:-0}"; }
+(cd a && CARGO_TARGET_DIR="$PWD/../ta" cargo build --offline -q 2>&1)
+echo "MEASURE first_misses $(misses)"
+h0=$(hits)
+(cd b && CARGO_TARGET_DIR="$PWD/../tb" cargo build --offline -q 2>&1)
+h1=$(hits)
+echo "MEASURE second_hits $((h1 - h0))"
+if cmp -s ta/debug/libregresscrate.rlib tb/debug/libregresscrate.rlib; then echo "MEASURE rlib_differs 0"; else echo "MEASURE rlib_differs 1"; fi
+'''
+timeout = 600
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+[[pass.measure]]
+name = "first_misses"
+min = 1
+[[pass.measure]]
+name = "second_hits"
+min = 1
+[[pass.measure]]
+name = "rlib_differs"
+max = 0

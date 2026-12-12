@@ -1,0 +1,16 @@
+# A made-up network of two machines, for `azci plan --network fake:2nodes.toml`.
+[[node]]
+name = "mac-mini"
+os = "macos"
+arch = "arm64"
+cores = 10
+memory_gb = 32
+native = true
+tools = ["cargo", "rustc", "git", "python", "bash", "coreutils", "node"]
+
+[[node]]
+name = "srv1"
+os = "linux"
+cores = 16
+memory_gb = 64
+tools = ["cargo", "rustc", "git", "bash", "coreutils"]

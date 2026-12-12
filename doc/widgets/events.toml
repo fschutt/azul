@@ -1,9 +1,11 @@
 # The events of EventFilter and its sub-enums, grouped from the basic ones (click, mouse over) to
 # the more complex, in the order of the page. An entry is the name of a variant: it stands for the
-# variant of every enum that has it. A variant that is in no group fails the build.
+# variant of every enum that has it. A variant that is in no group fails the build. A group may have
+# an `intro`: one sentence under its title, in plain words, with `code` for names.
 
 [[group]]
-title = "Where it fires"
+title = "Event filters"
+intro = "The outer variant sets the scope, the inner enum names the event: `MouseDown` exists as a hover, a focus and a window event."
 events = [
     "Hover",
     "Focus",

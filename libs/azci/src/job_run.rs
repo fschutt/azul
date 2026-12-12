@@ -1,0 +1,1182 @@
+//! One job of a workflow, run through AzCI: `azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native]`.
+//!
+//! The jobs this one waits for (`needs:`) are not run. They count as passed, and the report says so: it says "assumed" and never
+//! "passed". What an earlier job made for this one (an artifact) is taken from a folder: `--assume JOB=DIR` has one folder for
+//! each artifact the job uploads, and a `download-artifact` step copies from there into its `path`. The folder can come from a
+//! run of the job that makes it (`--collect DIR` keeps what its `upload-artifact` steps would send).
+//!
+//! The steps run one after the other, each in a shell of its own, with the `env` of the job and of the step and what the earlier
+//! steps wrote to `GITHUB_ENV` and `GITHUB_PATH`. In a guest each step has a guest of its own on the folder the earlier ones left.
+//! With `--native` they run on this machine in the current folder, which only a CI runner may do.
+//!
+//! Never run: a step that publishes (a release, a deploy, a signature, an upload to a registry or a cloud), the upload of an
+//! artifact (unless `--collect` copies it into a folder) and the cache of GitHub. A step that cannot run here is said, with the
+//! reason; the result is then "did not run completely". A step left out because its `if` cannot be known is "approximated".
+//! Nothing is called green that was assumed or approximated.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Instant,
+};
+
+use serde_json::{json, Value};
+
+use crate::{
+    check,
+    export::{self, Unknown},
+    expr::Tri,
+    job::{seconds, Spec, Store},
+    ready::{self, Scope},
+    lanes::{LaneModel, Reason},
+    runner, secrets,
+    shell::{self, Shell},
+    speculate::copy_tree,
+    step_class::{self, Class, Context as ClassContext, PathState},
+    stepwise::{tail_of, Workspace},
+    tool_use, workaround,
+    workflow::{self, Job, What, Workflow},
+};
+
+/// The folder of the files this command writes in the folder the steps run in.
+const WORK: &str = ".azci-job";
+/// An artifact larger than this is not copied.
+const MOST_ARTIFACT_BYTES: u64 = 4 << 30;
+const MOST_STEPS: usize = 500;
+/// The limit of a step when the job names none: what GitHub gives a job.
+const DEFAULT_LIMIT_S: u64 = 6 * 3600;
+const MOST_LINE: usize = 200;
+/// How deep a script of the checkout is read for a step that publishes.
+const DEEPEST_SCRIPT: usize = 2;
+
+// ---------------------------------------------------------------------------------------------------------------
+// the plan: what each step of the job is, here
+
+/// What a step is, and so what is done with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    Run { script: String, interpreter: &'static str, env: Vec<(String, String)>, dir: Option<String>, keep_going: bool },
+    Download { name: Option<String>, pattern: Option<String>, path: String, merge: bool },
+    Upload { name: String, paths: Vec<String> },
+    Toolchain { command: String },
+    Checkout,
+    /// Nothing to do, and the reason.
+    Skip(String),
+    /// A step that publishes: never run.
+    Never(String),
+    /// A step that cannot run here, and the reason.
+    NoRun(String),
+    /// A step of a local action: its own steps follow.
+    Opens(String),
+}
+
+impl Act {
+    /// A step that changes what the job does when it is left out.
+    fn matters(&self) -> bool {
+        matches!(self, Act::Run { .. } | Act::Download { .. } | Act::Toolchain { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Planned {
+    /// The place of the step in the list with the local actions opened, from 1.
+    pub number: usize,
+    pub label: String,
+    /// The place among the steps of the job itself (for the workaround entries), `None` inside a local action.
+    pub raw: Option<usize>,
+    /// The step was left out or run because its `if` is not known.
+    pub guess: bool,
+    pub act: Act,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub job_env: Vec<(String, String)>,
+    pub steps: Vec<Planned>,
+    /// Lines for what could not be resolved.
+    pub unresolved: Vec<String>,
+}
+
+/// The interpreter for the `shell:` of a step, else the word that names a shell that is not here.
+fn interpreter_of(shell: Option<&str>) -> Result<&'static str, String> {
+    match shell {
+        None | Some("bash") => Ok("bash -eo pipefail"),
+        Some("sh") => Ok("sh -e"),
+        Some(s) if s.starts_with("bash ") => Ok("bash -eo pipefail"),
+        Some("python") => Ok("python3"),
+        Some(other) => Err(other.to_string()),
+    }
+}
+
+/// A relative path without `..`, below the folder the job runs in.
+fn plain_relative(path: &str) -> bool {
+    let p = Path::new(path);
+    !path.is_empty() && p.is_relative() && p.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+}
+
+/// `*` in a pattern is any text. Nothing else is special.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((head, tail)) => {
+            let Some(rest) = text.strip_prefix(head) else { return false };
+            if !tail.contains('*') {
+                return rest.ends_with(tail) && rest.len() >= tail.len();
+            }
+            (0..=rest.len()).filter(|i| rest.is_char_boundary(*i)).any(|i| glob_match(tail, &rest[i..]))
+        }
+    }
+}
+
+/// The first command of a script (or of a script of the checkout it starts) that sends data out.
+fn publisher_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<String> {
+    let functions = step_class::functions_of(script);
+    let path_state = |p: &str| match fs::read_to_string(root.join(p)) {
+        Ok(_) => PathState::Script,
+        Err(_) => PathState::Missing,
+    };
+    let read_text = |p: &str| fs::read_to_string(root.join(p)).ok();
+    let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
+    let cx = ClassContext { path_state: &path_state, read_text: &read_text, earlier: &earlier, functions: &functions, artifacts: false, checkout: true };
+    for command in shell::commands(script, kind) {
+        match step_class::judge(&command, &cx) {
+            Some(judgement) if judgement.class == Some(Class::Publisher) => return Some(format!("{}: {}", command.text(), judgement.why)),
+            Some(_) => {}
+            None if depth < DEEPEST_SCRIPT => {
+                // `bash script.sh`, `./script.sh`
+                let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
+                if let Some(path) = word.filter(|w| plain_relative(w)) {
+                    if let Ok(text) = fs::read_to_string(root.join(path)) {
+                        if let Some(found) = publisher_in(root, &text, kind, depth + 1) {
+                            return Some(format!("{path}: {found}"));
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// The shell command that installs the toolchain a `rust-toolchain` step names, or why it cannot be said.
+fn toolchain_command(version: &str, with: &std::collections::BTreeMap<String, String>) -> Result<String, String> {
+    let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ','));
+    let toolchain = with.get("toolchain").map(String::as_str).unwrap_or(version);
+    if !plain(toolchain) {
+        return Err(format!("the toolchain {toolchain:?} is not a name"));
+    }
+    let mut command = format!("rustup toolchain install {toolchain} --profile minimal --no-self-update");
+    for (input, flag) in [("components", "-c"), ("targets", "-t")] {
+        for word in with.get(input).map(|t| t.split(',').map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>()).unwrap_or_default() {
+            if !plain(word) {
+                return Err(format!("the {input} {word:?} is not a name"));
+            }
+            command.push_str(&format!(" {flag} {word}"));
+        }
+    }
+    command.push_str(&format!(" && rustup default {toolchain}"));
+    Ok(command)
+}
+
+/// What a step that uses an action is.
+fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<String, String>) -> Act {
+    let is = |name: &str| action == name || action.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'));
+    if is("actions/checkout") {
+        return Act::Checkout;
+    }
+    if is("actions/download-artifact") {
+        let path = with.get("path").cloned().unwrap_or_else(|| ".".to_string());
+        if !plain_relative(&path) {
+            return Act::NoRun(format!("the path {path:?} of the download is not a folder below the job's"));
+        }
+        return Act::Download {
+            name: with.get("name").cloned().filter(|n| !n.is_empty()),
+            pattern: with.get("pattern").cloned().filter(|n| !n.is_empty()),
+            path,
+            merge: with.get("merge-multiple").is_some_and(|v| v == "true"),
+        };
+    }
+    if is("actions/upload-artifact") {
+        let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(str::to_string).collect()).unwrap_or_default();
+        return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths };
+    }
+    if is("actions/cache") || action.contains("rust-cache") {
+        return Act::Skip("a cache of GitHub: nothing is kept between runs here".to_string());
+    }
+    if is("dtolnay/rust-toolchain") || is("actions-rs/toolchain") {
+        return match toolchain_command(version, with) {
+            Ok(command) => Act::Toolchain { command },
+            Err(why) => Act::NoRun(why),
+        };
+    }
+    let judgement = step_class::judge_action(action);
+    if judgement.class == Some(Class::Publisher) {
+        return Act::Never(judgement.why);
+    }
+    Act::NoRun(format!("the action {action} is not run here"))
+}
+
+/// The plan of a job. `root` is the checkout, where scripts are read to see whether a step publishes.
+pub fn plan(workflow: &Workflow, job: &Job, unknown: Unknown, root: &Path) -> Result<Plan, String> {
+    let mut flat = Vec::new();
+    export::flat(workflow, &job.steps, 0, &mut Scope::of(job), &mut flat);
+    if flat.len() > MOST_STEPS {
+        return Err(format!("job {} has {} steps, more than {MOST_STEPS}", job.id, flat.len()));
+    }
+    let mut unresolved = Vec::new();
+    let mut job_env = Vec::new();
+    for (key, value) in &job.env {
+        job_env.push((export::env_name(key)?.to_string(), value.clone()));
+    }
+    let job_scope = Scope::of(job);
+    for (key, text) in &job.env_open {
+        let filled = job_scope.fill(text);
+        if filled.contains("${{") {
+            unresolved.push(format!("unresolved: job {}, env of the job: {key} = {filled}", job.id));
+        } else {
+            job_env.push((export::env_name(key)?.to_string(), filled));
+        }
+    }
+    let mut steps = Vec::new();
+    let mut raw = 0usize;
+    for (index, (step, depth, scope)) in flat.iter().enumerate() {
+        let number = index + 1;
+        let raw_index = (*depth == 0).then(|| {
+            raw += 1;
+            raw - 1
+        });
+        let label = if !step.name.is_empty() {
+            step.name.replace('\n', " ")
+        } else {
+            match &step.what {
+                What::Uses { action, .. } => action.clone(),
+                _ => format!("step {number}"),
+            }
+        };
+        let act = match &step.what {
+            What::Nothing => Act::Skip("nothing to run".to_string()),
+            What::Uses { action, .. } if action.starts_with("./") => Act::Opens(action.clone()),
+            What::Uses { action, version, with } => uses_act(action, version, &scope.fill_all(with)),
+            What::Run { script, shell } => match interpreter_of(shell.as_deref()) {
+                Err(other) => Act::NoRun(format!("the shell {other} is not here")),
+                Ok(interpreter) => {
+                    let script = scope.fill(script);
+                    for reference in export::open_parts(&script) {
+                        unresolved.push(format!("unresolved: job {}, step {number}: script = ${{{{ {reference} }}}}", job.id));
+                    }
+                    match publisher_in(root, &script, Shell::of(shell.as_deref(), false), 0) {
+                        Some(why) => Act::Never(why),
+                        None => {
+                            let mut env: Vec<(String, String)> = Vec::new();
+                            for (key, value) in &step.env {
+                                env.push((export::env_name(key)?.to_string(), value.clone()));
+                            }
+                            for (key, text) in &step.env_open {
+                                let filled = scope.fill(text);
+                                if filled.contains("${{") {
+                                    unresolved.push(format!("unresolved: job {}, step {number}: {key} = {filled}", job.id));
+                                } else {
+                                    env.push((export::env_name(key)?.to_string(), filled));
+                                }
+                            }
+                            Act::Run { script, interpreter, env, dir: step.working_directory.clone(), keep_going: step.continue_on_error }
+                        }
+                    }
+                }
+            },
+        };
+        let (act, guess) = match step.condition {
+            Tri::True => (act, false),
+            Tri::False => (Act::Skip("its `if` is false".to_string()), false),
+            Tri::Unknown if unknown == Unknown::Skip && act.matters() => {
+                (Act::Skip("its `if` is not known, so it is left out (--unknown run runs it)".to_string()), true)
+            }
+            Tri::Unknown => {
+                let matters = act.matters();
+                (act, matters)
+            }
+        };
+        steps.push(Planned { number, label, raw: raw_index, guess, act });
+    }
+    Ok(Plan { job_env, steps, unresolved })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// running a step
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Guest,
+    Native,
+}
+
+impl Place {
+    pub fn word(self) -> &'static str {
+        match self {
+            Place::Guest => "guest",
+            Place::Native => "native",
+        }
+    }
+}
+
+/// What a command came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ran {
+    pub exit: Option<i32>,
+    pub ms: u64,
+    pub tail: Vec<String>,
+}
+
+/// Where the steps run.
+pub trait Exec {
+    fn place(&self) -> Place;
+    /// The folder the steps run in. Files are put there (the scripts, the artifacts that are given).
+    fn work(&self) -> PathBuf;
+    /// Runs `command` (a shell command line) in the folder, at most `limit_s` seconds.
+    fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String>;
+}
+
+/// Each step in a guest of its own, on the folder the steps before it left.
+pub struct GuestExec<'a> {
+    pub store: &'a Store,
+    pub workspace: Workspace,
+    pub like: Spec,
+}
+
+impl Exec for GuestExec<'_> {
+    fn place(&self) -> Place {
+        Place::Guest
+    }
+
+    fn work(&self) -> PathBuf {
+        self.workspace.work()
+    }
+
+    fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
+        let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s)?;
+        Ok(Ran { exit: run.exit.or(run.passed.then_some(0)), ms: run.wall_ms, tail: run.tail })
+    }
+}
+
+/// On this machine, in the folder it is in. Only for a CI runner.
+pub struct NativeExec {
+    pub work: PathBuf,
+    count: usize,
+}
+
+impl NativeExec {
+    pub fn new(work: PathBuf) -> NativeExec {
+        NativeExec { work, count: 0 }
+    }
+}
+
+/// A variable that may hold a secret is not given to a step.
+pub(crate) fn withheld(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY"].iter().any(|w| upper.contains(w))
+}
+
+impl Exec for NativeExec {
+    fn place(&self) -> Place {
+        Place::Native
+    }
+
+    fn work(&self) -> PathBuf {
+        self.work.clone()
+    }
+
+    fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
+        self.count += 1;
+        let log = self.work.join(WORK).join(format!("log.{}", self.count));
+        let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let errors = file.try_clone().map_err(|e| e.to_string())?;
+        let limited = Command::new("timeout").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        let mut process = if limited {
+            let mut p = Command::new("timeout");
+            p.arg("--kill-after=10").arg(limit_s.to_string()).arg("bash").arg("-c").arg(command);
+            p
+        } else {
+            let mut p = Command::new("bash");
+            p.arg("-c").arg(command);
+            p
+        };
+        for (name, _) in std::env::vars() {
+            if withheld(&name) {
+                process.env_remove(&name);
+            }
+        }
+        let began = Instant::now();
+        let status = process
+            .current_dir(&self.work)
+            .stdin(Stdio::null())
+            .stdout(file)
+            .stderr(errors)
+            .status()
+            .map_err(|e| format!("starting bash: {e}"))?;
+        let ms = began.elapsed().as_millis() as u64;
+        let tail = tail_of(&log);
+        let _ = fs::remove_file(&log);
+        Ok(Ran { exit: status.code(), ms, tail })
+    }
+}
+
+/// The text of the script that runs one step: the variables of the job, what the earlier steps carried on, the variables of the
+/// step, its folder and its shell. The step's own script is a file next to it.
+fn wrapper_text(job_env: &[(String, String)], number: usize, interpreter: &str, env: &[(String, String)], dir: Option<&str>) -> String {
+    let mut text = String::from("#!/usr/bin/env bash\n");
+    // the files are in the folder of the job, so that the steps after this one find what it wrote there
+    text.push_str("export GITHUB_ENV=\"$PWD/.azci-github-env\" GITHUB_PATH=\"$PWD/.azci-github-path\" GITHUB_OUTPUT=\"$PWD/.azci-github-output\"\n");
+    text.push_str(": >> \"$GITHUB_ENV\"; : >> \"$GITHUB_PATH\"; : >> \"$GITHUB_OUTPUT\"\n");
+    text.push_str(&export::prelude());
+    text.push_str("AZCI_ROOT=\"$PWD\"\n");
+    for (key, value) in job_env {
+        text.push_str(&format!("export {key}={}\n", export::quote(value)));
+    }
+    text.push_str("azci_carry\n( ");
+    for (key, value) in env {
+        text.push_str(&format!("export {key}={}; ", export::quote(value)));
+    }
+    if let Some(dir) = dir {
+        text.push_str(&format!("cd {} && ", export::quote(dir)));
+    }
+    text.push_str(&format!("{interpreter} \"$AZCI_ROOT/{WORK}/script.{number}.sh\" )\n"));
+    text
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// artifacts
+
+/// The size of a file or of everything below a folder. Links are not followed.
+fn bytes_of(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    fs::read_dir(path).into_iter().flatten().flatten().map(|e| bytes_of(&e.path())).sum()
+}
+
+/// What `download-artifact` does: the folders of the artifacts that match, from the folders given with `--assume`.
+fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: &Option<String>, pattern: &Option<String>, path: &str, merge: bool) -> (StepState, String) {
+    let want = name.as_deref().or(pattern.as_deref()).unwrap_or("*");
+    let mut found: Vec<(String, PathBuf, String)> = Vec::new();
+    for (job, root) in &options.assume {
+        let mut names: Vec<(String, PathBuf)> = fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+            .filter(|(n, _)| glob_match(want, n))
+            .collect();
+        names.sort();
+        found.extend(names.into_iter().map(|(n, p)| (n, p, job.clone())));
+    }
+    if found.is_empty() {
+        let makers: Vec<&str> = uploads.iter().filter(|(_, n)| glob_match(n, want) || glob_match(want, n)).map(|(j, _)| j.as_str()).collect();
+        let why = if makers.is_empty() {
+            format!("no job of the file uploads {want}")
+        } else {
+            format!("artifact {want} is made by {}: --assume JOB=DIR gives it (a folder {want} in DIR)", makers.join(", "))
+        };
+        return (StepState::NotRun, why);
+    }
+    let total: u64 = found.iter().map(|(_, p, _)| bytes_of(p)).sum();
+    if total > MOST_ARTIFACT_BYTES {
+        return (StepState::NotRun, format!("artifact {want} is {total} bytes, more than {MOST_ARTIFACT_BYTES}"));
+    }
+    for (artifact, from, _) in &found {
+        let to = if name.is_some() || merge { work.join(path) } else { work.join(path).join(artifact) };
+        if let Err(why) = fs::create_dir_all(&to).map_err(|e| e.to_string()).and_then(|_| copy_tree(from, &to)) {
+            return (StepState::NotRun, format!("copying artifact {artifact}: {why}"));
+        }
+    }
+    let names: Vec<String> = found.iter().map(|(n, _, j)| format!("{n} (of {j})")).collect();
+    (StepState::Assumed, format!("assumed: {} from the folder given for it, {total} bytes", names.join(", ")))
+}
+
+/// What `upload-artifact` does with `--collect`: the files go into a folder of the artifact's name.
+fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState, String) {
+    if !plain_relative(name) || name.contains('/') {
+        return (StepState::NotRun, format!("the artifact name {name:?} is not a folder name"));
+    }
+    let target = into.join(name);
+    if let Err(why) = fs::create_dir_all(&target) {
+        return (StepState::NotRun, format!("{}: {why}", target.display()));
+    }
+    let mut copied = 0usize;
+    let mut sources: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !plain_relative(path.trim_end_matches('/')) {
+            return (StepState::NotRun, format!("the path {path:?} is not a path below the job's folder"));
+        }
+        let path = path.trim_end_matches('/');
+        match path.rsplit_once('/').map_or(("", path), |(a, b)| (a, b)) {
+            (folder, last) if last.contains('*') => {
+                let names: Vec<PathBuf> = fs::read_dir(work.join(folder))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|e| glob_match(last, &e.file_name().to_string_lossy()))
+                    .map(|e| e.path())
+                    .collect();
+                sources.extend(names);
+            }
+            _ => sources.push(work.join(path)),
+        }
+    }
+    if sources.iter().map(|s| bytes_of(s)).sum::<u64>() > MOST_ARTIFACT_BYTES {
+        return (StepState::NotRun, format!("artifact {name} is larger than {MOST_ARTIFACT_BYTES} bytes"));
+    }
+    let one_folder = sources.len() == 1 && sources[0].is_dir();
+    for source in sources {
+        let done = if source.is_dir() {
+            let to = if one_folder { target.clone() } else { target.join(source.file_name().unwrap_or_default()) };
+            fs::create_dir_all(&to).map_err(|e| e.to_string()).and_then(|_| copy_tree(&source, &to))
+        } else if source.exists() {
+            fs::copy(&source, target.join(source.file_name().unwrap_or_default())).map(|_| ()).map_err(|e| e.to_string())
+        } else {
+            continue;
+        };
+        if let Err(why) = done {
+            return (StepState::NotRun, format!("copying {}: {why}", source.display()));
+        }
+        copied += 1;
+    }
+    (StepState::Collected, format!("{copied} paths copied to {}", target.display()))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the run and its report
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Passed,
+    Failed,
+    /// What an earlier job made was given from a folder.
+    Assumed,
+    /// Taken as given: the checkout, the toolchain of a native run.
+    Provided,
+    Collected,
+    Skipped,
+    NotRun,
+}
+
+impl StepState {
+    pub fn word(self) -> &'static str {
+        match self {
+            StepState::Passed => "passed",
+            StepState::Failed => "failed",
+            StepState::Assumed => "assumed",
+            StepState::Provided => "provided",
+            StepState::Collected => "collected",
+            StepState::Skipped => "skipped",
+            StepState::NotRun => "not run",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepReport {
+    pub number: usize,
+    pub label: String,
+    pub state: StepState,
+    pub ms: u64,
+    pub reason: String,
+    /// Left out or run because its `if` is not known.
+    pub guess: bool,
+    pub tail: Vec<String>,
+    /// For a step that ran natively: why it did not run in a guest, from the closed list, or that no reason is known.
+    pub lane: String,
+}
+
+/// A step that stops the job from running here, and what could help.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocker {
+    pub number: usize,
+    pub label: String,
+    pub reason: String,
+    /// The workaround entries that match the step: id, and whether the entry is available.
+    pub workarounds: Vec<(String, bool)>,
+    /// Why the step cannot run in a guest: one of the closed list with what shows it, or "unknown, needs a look" with the error.
+    pub native: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub job: String,
+    pub place: Place,
+    pub steps: Vec<StepReport>,
+    pub blockers: Vec<Blocker>,
+    /// The jobs it waits for: counted as passed, said to be assumed.
+    pub needs: Vec<String>,
+    pub unresolved: Vec<String>,
+    pub wall_ms: u64,
+}
+
+impl Report {
+    pub fn failed(&self) -> bool {
+        self.steps.iter().any(|s| s.state == StepState::Failed)
+    }
+
+    /// A step that had to run could not.
+    pub fn incomplete(&self) -> bool {
+        self.steps.iter().any(|s| s.state == StepState::NotRun && !s.reason.starts_with("never run"))
+    }
+
+    pub fn assumed(&self) -> bool {
+        !self.needs.is_empty() || self.steps.iter().any(|s| s.state == StepState::Assumed)
+    }
+
+    pub fn approximated(&self) -> bool {
+        self.steps.iter().any(|s| s.guess)
+    }
+
+    /// Passed only when nothing was assumed, approximated or left out.
+    pub fn result(&self) -> String {
+        if self.failed() {
+            return "failed".to_string();
+        }
+        if self.incomplete() {
+            return "did not run completely".to_string();
+        }
+        match (self.assumed(), self.approximated()) {
+            (false, false) => "passed".to_string(),
+            (true, false) => "assumed".to_string(),
+            (false, true) => "approximated".to_string(),
+            (true, true) => "assumed, approximated".to_string(),
+        }
+    }
+
+    pub fn ran(&self) -> &'static str {
+        let executed = self.steps.iter().filter(|s| matches!(s.state, StepState::Passed | StepState::Failed)).count();
+        if executed == 0 {
+            "no"
+        } else if self.incomplete() {
+            "partly"
+        } else {
+            "yes"
+        }
+    }
+
+    /// 0 when it passed, was assumed or was approximated, 1 when a step failed, 2 when it did not run completely.
+    pub fn exit_code(&self) -> u8 {
+        if self.failed() {
+            1
+        } else if self.incomplete() {
+            2
+        } else {
+            0
+        }
+    }
+}
+
+/// How to run a job.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The jobs whose artifacts are given, and the folder of each.
+    pub assume: Vec<(String, PathBuf)>,
+    /// Where `upload-artifact` steps put what they would send.
+    pub collect: Option<PathBuf>,
+    pub keep_going: bool,
+    /// The most seconds of one step; without it the `timeout-minutes` of the job.
+    pub step_limit_s: Option<u64>,
+}
+
+/// What a step that failed says about why: the program that is not there, a binary of another machine, no network, a file.
+pub fn reason_of_failure(tail: &[String], place: Place) -> String {
+    let lower: Vec<String> = tail.iter().map(|l| l.to_ascii_lowercase()).collect();
+    let find = |words: &[&str]| lower.iter().position(|l| words.iter().any(|w| l.contains(w)));
+    if let Some(at) = find(&["command not found"]) {
+        let line = &tail[at];
+        let program = line.split(": command not found").next().and_then(|head| head.rsplit([' ', ':']).next()).unwrap_or("a program");
+        return format!("the program {program} is not {}", if place == Place::Guest { "in the guest" } else { "on this machine" });
+    }
+    if find(&["exec format error", "cannot execute binary file"]).is_some() {
+        return "a program built for another machine (x86_64 or ARM code) cannot run in a WASM guest".to_string();
+    }
+    if find(&["could not resolve host", "temporary failure in name resolution", "network is unreachable", "failed to lookup address", "dns error", "name or service not known"]).is_some() {
+        return "no network: a name does not resolve".to_string();
+    }
+    if find(&["not a git repository"]).is_some() {
+        return "there is no git repository here (the folder has the files git tracks, not .git)".to_string();
+    }
+    if find(&["externally-managed-environment"]).is_some() {
+        return "pip cannot install into this python (externally managed)".to_string();
+    }
+    if let Some(at) = find(&["no such file or directory"]) {
+        return format!("a file is missing: {}", short_line(&tail[at]));
+    }
+    if let Some(at) = find(&["error"]) {
+        return format!("the step printed: {}", short_line(&tail[at]));
+    }
+    match tail.last() {
+        Some(line) => format!("the step ended with: {}", short_line(line)),
+        None => "the step failed and printed nothing".to_string(),
+    }
+}
+
+fn short_line(line: &str) -> String {
+    let line: String = line.chars().filter(|c| !c.is_control()).collect();
+    if line.chars().count() > MOST_LINE {
+        format!("{}...", line.chars().take(MOST_LINE - 3).collect::<String>())
+    } else {
+        line
+    }
+}
+
+/// The interpreter of a step as the reader of scripts knows it.
+fn kind_of(interpreter: &str) -> Shell {
+    if interpreter.starts_with("python") {
+        Shell::Interpreter("python")
+    } else {
+        Shell::Bash
+    }
+}
+
+/// The Wasmer package that has a program the steps of the plan run, and the step that runs it first. A package named with
+/// `--use` is not added a second time.
+pub fn packages_wanted(plan: &Plan, named: &[String]) -> Vec<(&'static str, usize)> {
+    const PACKAGES: [(&str, &str); 2] = [("python3", "python/python"), ("python", "python/python")];
+    let mut found: Vec<(&'static str, usize)> = Vec::new();
+    for step in &plan.steps {
+        let Act::Run { script, interpreter, .. } = &step.act else { continue };
+        let kind = kind_of(interpreter);
+        for command in shell::commands(script, kind) {
+            let program = command.program.rsplit('/').next().unwrap_or("");
+            for (name, package) in PACKAGES {
+                let wanted = program == name || command.wrappers.iter().any(|w| w == name);
+                if wanted && !named.iter().any(|n| n == package) && !found.iter().any(|(p, _)| *p == package) {
+                    found.push((package, step.number));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The one reason of the closed list why a step cannot run in a guest, found by reading its script alone, and what shows it.
+/// `None`: no reason is known, so the step has to run in a guest. `wasm-lib-fails` is not found by reading: it needs a run
+/// that failed, and is named with the library and the run.
+pub fn guest_reason(script: &str, kind: Shell, lanes: &LaneModel) -> Option<(Reason, String)> {
+    let commands = shell::commands(script, kind);
+    let over = lanes.over_cap(&commands);
+    if !over.is_empty() {
+        // a crate is over the cap in more than one class of command (a test and a dev build): the largest is told
+        let mut largest: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+        for c in &over {
+            let peak = largest.entry(c.name.as_str()).or_default();
+            *peak = (*peak).max(c.peak_mb);
+        }
+        let crates: Vec<String> = largest.iter().map(|(name, mb)| format!("{name} ({mb} MB)")).collect();
+        return Some((Reason::Memory, format!("{} over the {} MB of a wasm instance; {}", crates.join(", "), lanes.cap_mb, lanes.source)));
+    }
+    commands.iter().find_map(|c| check::reason_of_program(&c.program))
+}
+
+/// What stops the steps after one that did not come out, unless `--keep-going` says to go on and see what each one says.
+fn halt(options: &Options, why: String) -> Option<String> {
+    (!options.keep_going).then_some(why)
+}
+
+/// Runs the plan. `found` are the workaround entries that match steps of this job (a step of a local action has none).
+pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn Exec, options: &Options, found: &[workaround::Found]) -> Report {
+    let began = Instant::now();
+    let work = exec.work();
+    let place = exec.place();
+    let limit_s = options.step_limit_s.unwrap_or_else(|| job.timeout_minutes.map_or(DEFAULT_LIMIT_S, |m| u64::from(m) * 60));
+    let _ = fs::create_dir_all(work.join(WORK));
+    let lanes = LaneModel::built_in();
+    let mut steps: Vec<StepReport> = Vec::new();
+    // set when a step that had to run did not: the steps after it would run on files that are not there
+    let mut stopped: Option<String> = None;
+    for planned in &plan.steps {
+        let halted = stopped.clone();
+        let mut report = StepReport {
+            number: planned.number,
+            label: planned.label.clone(),
+            state: StepState::Skipped,
+            ms: 0,
+            reason: String::new(),
+            guess: planned.guess,
+            tail: Vec::new(),
+            lane: String::new(),
+        };
+        let needs_run = matches!(planned.act, Act::Run { .. } | Act::Download { .. } | Act::Toolchain { .. });
+        match (&planned.act, &halted) {
+            (_, Some(why)) if needs_run => {
+                report.state = StepState::NotRun;
+                report.reason = why.clone();
+            }
+            (Act::Skip(why), _) => report.reason = why.clone(),
+            (Act::Opens(action), _) => report.reason = format!("the steps of the local action {action} follow"),
+            (Act::Never(why), _) => {
+                report.state = StepState::NotRun;
+                report.reason = format!("never run here: {why}");
+            }
+            (Act::NoRun(why), _) => {
+                report.state = StepState::NotRun;
+                report.reason = why.clone();
+                stopped = halt(options, format!("step {} could not run", planned.number));
+            }
+            (Act::Checkout, _) => {
+                report.state = StepState::Provided;
+                report.reason = match place {
+                    Place::Guest => "the guest has the files git tracks in this checkout".to_string(),
+                    Place::Native => "the folder the job runs in is this checkout".to_string(),
+                };
+            }
+            (Act::Toolchain { command }, _) => match place {
+                Place::Guest => {
+                    report.state = StepState::Skipped;
+                    report.guess = true;
+                    report.reason = "no toolchain is installed in a guest: a step that calls cargo or rustc fails there (--tool rustc --tool cargo gives them)".to_string();
+                }
+                Place::Native => {
+                    run_script(exec, plan, planned, &mut report, command, "bash -e", &[], None, limit_s);
+                    if report.state == StepState::Passed {
+                        report.state = StepState::Provided;
+                        report.reason = "installed with rustup".to_string();
+                    }
+                }
+            },
+            (Act::Download { name, pattern, path, merge }, _) => {
+                let (state, reason) = download(options, uploads, &work, name, pattern, path, *merge);
+                report.state = state;
+                report.reason = reason;
+                if state == StepState::NotRun {
+                    stopped = halt(options, format!("step {} could not run", planned.number));
+                }
+            }
+            (Act::Upload { name, paths }, _) => match &options.collect {
+                Some(into) => {
+                    let (state, reason) = collect(into, &work, name, paths);
+                    report.state = state;
+                    report.reason = reason;
+                }
+                None => report.reason = "not uploaded: nothing leaves this machine (--collect DIR keeps the files)".to_string(),
+            },
+            (Act::Run { script, interpreter, env, dir, keep_going }, _) => {
+                run_script(exec, plan, planned, &mut report, script, interpreter, env, dir.as_deref(), limit_s);
+                if place == Place::Native {
+                    report.lane = match guest_reason(script, kind_of(interpreter), &lanes) {
+                        Some((reason, why)) => format!("native because {}: {why}", reason.name()),
+                        None => "native with no reason known: unknown, needs a look (try it in a guest)".to_string(),
+                    };
+                }
+                if report.state == StepState::Failed && !*keep_going && !options.keep_going {
+                    stopped = halt(options, format!("step {} failed", planned.number));
+                }
+            }
+        }
+        steps.push(report);
+    }
+    let blockers = blockers_of(&steps, plan, found, job, &lanes);
+    Report {
+        job: job.id.clone(),
+        place,
+        steps,
+        blockers,
+        needs: job.needs.clone(),
+        unresolved: plan.unresolved.clone(),
+        wall_ms: began.elapsed().as_millis() as u64,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut StepReport, script: &str, interpreter: &str, env: &[(String, String)], dir: Option<&str>, limit_s: u64) {
+    let work = exec.work();
+    let number = planned.number;
+    let written = fs::write(work.join(WORK).join(format!("script.{number}.sh")), format!("{script}\n"))
+        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(&plan.job_env, number, interpreter, env, dir)));
+    if let Err(why) = written {
+        report.state = StepState::NotRun;
+        report.reason = format!("the script could not be written: {why}");
+        return;
+    }
+    match exec.run(&format!("bash {WORK}/step.{number}.sh"), limit_s) {
+        Ok(ran) => {
+            report.ms = ran.ms;
+            report.tail = ran.tail;
+            if ran.exit == Some(0) {
+                report.state = StepState::Passed;
+            } else {
+                report.state = StepState::Failed;
+                report.reason = match ran.exit {
+                    Some(code) => format!("exit {code}: {}", reason_of_failure(&report.tail, exec.place())),
+                    None => format!("ended by a signal or a limit: {}", reason_of_failure(&report.tail, exec.place())),
+                };
+            }
+        }
+        Err(why) => {
+            report.state = StepState::Failed;
+            report.reason = format!("the step could not be started: {why}");
+        }
+    }
+}
+
+/// The steps that stop the job from running here. A step that is not run because an earlier one is not there is a consequence,
+/// and a step that publishes is not run by design: neither is a blocker.
+fn blockers_of(steps: &[StepReport], plan: &Plan, found: &[workaround::Found], job: &Job, lanes: &LaneModel) -> Vec<Blocker> {
+    steps
+        .iter()
+        .filter(|s| matches!(s.state, StepState::Failed | StepState::NotRun))
+        .filter(|s| !s.reason.starts_with("never run") && !s.reason.starts_with("step ") || s.state == StepState::Failed)
+        .map(|s| {
+            let raw = plan.steps.iter().find(|p| p.number == s.number).and_then(|p| p.raw);
+            let workarounds = found
+                .iter()
+                .filter(|f| f.cell == job.id && Some(f.step) == raw)
+                .map(|f| (f.id.clone(), f.available))
+                .collect();
+            let planned = plan.steps.iter().find(|p| p.number == s.number);
+            let native = match planned.and_then(|p| match &p.act {
+                Act::Run { script, interpreter, .. } => guest_reason(script, kind_of(interpreter), lanes),
+                _ => None,
+            }) {
+                Some((reason, why)) => format!("{}: {why}", reason.name()),
+                None => format!("unknown, needs a look: {}", s.reason),
+            };
+            Blocker { number: s.number, label: s.label.clone(), reason: s.reason.clone(), workarounds, native }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the report as text and as json
+
+fn workarounds_text(list: &[(String, bool)]) -> String {
+    if list.is_empty() {
+        return "no workaround entry matches".to_string();
+    }
+    let words: Vec<String> = list.iter().map(|(id, available)| format!("{id} ({})", if *available { "available" } else { "not available yet" })).collect();
+    format!("a workaround entry matches: {}", words.join(", "))
+}
+
+/// One line: the job, whether it ran, where, how long, the result, and the first blocker.
+/// The reasons of the blockers and of the steps that ran natively, as `memory 1, unknown 2`.
+pub fn reasons_text(report: &Report) -> String {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let word = |text: &str| -> String {
+        let first = text.split(':').next().unwrap_or("").trim();
+        if Reason::parse(first).is_some() {
+            first.to_string()
+        } else {
+            "unknown".to_string()
+        }
+    };
+    for blocker in &report.blockers {
+        *counts.entry(word(&blocker.native)).or_default() += 1;
+    }
+    for step in report.steps.iter().filter(|s| !s.lane.is_empty()) {
+        let reason = step.lane.strip_prefix("native because ").unwrap_or("unknown");
+        *counts.entry(word(reason)).or_default() += 1;
+    }
+    if counts.is_empty() {
+        return "none".to_string();
+    }
+    counts.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+}
+
+pub fn line(report: &Report) -> String {
+    let first = report.blockers.first().map_or(String::new(), |b| format!(" | first blocker: step {} {}", b.number, b.reason));
+    format!(
+        "JOB {} | ran: {} | {} | {} | {} | blockers: {} | reasons: {}{}",
+        report.job,
+        report.ran(),
+        report.place.word(),
+        seconds(report.wall_ms),
+        report.result(),
+        report.blockers.len(),
+        reasons_text(report),
+        first
+    )
+}
+
+pub fn text(report: &Report) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("job {} in a {}: {}\n", report.job, report.place.word(), report.result()));
+    if !report.needs.is_empty() {
+        out.push_str(&format!("the jobs it waits for are assumed, not run: {}\n", report.needs.join(", ")));
+    }
+    for step in &report.steps {
+        let guess = if step.guess { " (approximated)" } else { "" };
+        let time = if step.ms > 0 { format!(" {}", seconds(step.ms)) } else { String::new() };
+        out.push_str(&format!("  step {:>2} {}: {}{}{}", step.number, step.label, step.state.word(), time, guess));
+        if !step.reason.is_empty() {
+            out.push_str(&format!("  [{}]", step.reason));
+        }
+        if !step.lane.is_empty() {
+            out.push_str(&format!("  [{}]", step.lane));
+        }
+        out.push('\n');
+        if step.state == StepState::Failed {
+            for line in step.tail.iter().rev().take(8).rev() {
+                out.push_str(&format!("        | {}\n", short_line(line)));
+            }
+        }
+    }
+    for line in &report.unresolved {
+        out.push_str(&format!("  {line}\n"));
+    }
+    for blocker in &report.blockers {
+        out.push_str(&format!(
+            "blocker: step {} {}: {}; reason for the native lane: {}; {}\n",
+            blocker.number,
+            blocker.label,
+            blocker.reason,
+            blocker.native,
+            workarounds_text(&blocker.workarounds)
+        ));
+    }
+    out.push_str(&line(report));
+    out.push('\n');
+    out
+}
+
+pub fn json(report: &Report) -> Value {
+    json!({
+        "job": report.job,
+        "place": report.place.word(),
+        "ran": report.ran(),
+        "result": report.result(),
+        "wall_ms": report.wall_ms,
+        "needs_assumed": report.needs,
+        "unresolved": report.unresolved,
+        "steps": report.steps.iter().map(|s| json!({
+            "n": s.number,
+            "label": s.label,
+            "state": s.state.word(),
+            "ms": s.ms,
+            "reason": s.reason,
+            "approximated": s.guess,
+            "lane": s.lane,
+        })).collect::<Vec<_>>(),
+        "blockers": report.blockers.iter().map(|b| json!({
+            "n": b.number,
+            "label": b.label,
+            "reason": b.reason,
+            "native": b.native,
+            "workarounds": b.workarounds.iter().map(|(id, available)| json!({ "id": id, "available": available })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the command
+
+const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E]";
+
+/// `azci job <file.yml> <job> [options]`
+pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
+    let (mut file, mut job_name, mut cell) = (None, None, None);
+    let (mut native, mut as_json, mut unknown) = (false, false, Unknown::Skip);
+    let mut json_to: Option<PathBuf> = None;
+    let mut options = Options::default();
+    let mut like = Spec::default();
+    let mut tool_names = Vec::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--assume" => {
+                let text = it.next().ok_or(USAGE)?;
+                let (job, dir) = text.split_once('=').ok_or("--assume takes JOB=DIR")?;
+                if job.is_empty() || !Path::new(dir).is_dir() {
+                    return Err(format!("--assume {job}={dir}: DIR is not a folder"));
+                }
+                options.assume.push((job.to_string(), PathBuf::from(dir)));
+            }
+            "--collect" => {
+                let dir = it.next().ok_or(USAGE)?;
+                export::below(dir).map_err(|e| e.replace("--dir", "--collect"))?;
+                options.collect = Some(PathBuf::from(dir));
+            }
+            "--native" => native = true,
+            "--json" => as_json = true,
+            "--json-to" => {
+                let dir = it.next().ok_or(USAGE)?;
+                export::below(dir).map_err(|e| e.replace("--dir", "--json-to"))?;
+                json_to = Some(PathBuf::from(dir));
+            }
+            "--keep-going" => options.keep_going = true,
+            "--step-limit" => {
+                options.step_limit_s = Some(it.next().and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..=DEFAULT_LIMIT_S).contains(n)).ok_or(USAGE)?);
+            }
+            "--cell" => cell = Some(it.next().ok_or(USAGE)?.clone()),
+            "--unknown" => {
+                unknown = match it.next().ok_or(USAGE)?.as_str() {
+                    "run" => Unknown::Run,
+                    "skip" => Unknown::Skip,
+                    other => return Err(format!("--unknown {other}: run or skip")),
+                }
+            }
+            "--use" => like.packages.push(it.next().ok_or(USAGE)?.clone()),
+            "--tool" => tool_names.push(it.next().ok_or(USAGE)?.clone()),
+            "--engine" => like.engine = crate::job::Engine::parse(it.next().ok_or(USAGE)?)?,
+            other if other.starts_with("--") => return Err(format!("unknown option {other}")),
+            other if file.is_none() => file = Some(other.to_string()),
+            other if job_name.is_none() => job_name = Some(other.to_string()),
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    let (Some(file), Some(job_name)) = (file, job_name) else { return Err(USAGE.to_string()) };
+    if native && std::env::var("GITHUB_ACTIONS").map_or(true, |v| v != "true") {
+        return Err("--native runs the steps on this machine in this folder: only on a CI runner (GITHUB_ACTIONS=true)".to_string());
+    }
+    let options_file = workflow::options_near(Path::new(&file));
+    let mut workflow = workflow::read_file(Path::new(&file), &options_file)?;
+    workflow.include_called(&options_file);
+    let cells = export::chosen(&workflow, std::slice::from_ref(&job_name))?;
+    let job = match &cell {
+        Some(value) => cells
+            .iter()
+            .find(|j| j.matrix.iter().any(|(_, v)| v == value) || j.id == *value)
+            .copied()
+            .ok_or_else(|| format!("no cell {value} in {job_name}"))?,
+        None => cells[0],
+    };
+    if cells.len() > 1 {
+        crate::say(&format!("job {job_name} has {} cells; this is {}", cells.len(), job.id));
+    }
+    let root = runner::checkout_root()?;
+    let plan = plan(&workflow, job, unknown, &root)?;
+    let set = crate::workaround_cmd::load(Some(store))?;
+    let facts = workaround::Facts::new(Some(root.clone()));
+    let found = workaround::scan(&workflow, &set, &facts);
+    let uploads = ready::uploads(&workflow);
+    let report = if native {
+        let mut exec = NativeExec::new(std::env::current_dir().map_err(|e| e.to_string())?);
+        run(&plan, job, &uploads, &mut exec, &options, &found)
+    } else {
+        let wasmer = runner::announced(store)?;
+        for (package, step) in packages_wanted(&plan, &like.packages) {
+            crate::say(&format!("package {package} added: step {step} runs a program that it has"));
+            like.packages.push(package.to_string());
+        }
+        crate::github::add(&mut like.variables, &root);
+        // the files of GITHUB_ENV and GITHUB_OUTPUT are in the folder of the job, where the steps after a step find them
+        like.variables.retain(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT");
+        like.tools = tool_use::fetch(store, &tool_names, &mut secrets::Wanted::default())?;
+        runner::warm_up(&wasmer, &like)?;
+        let workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
+        let mut exec = GuestExec { store, workspace, like };
+        let report = run(&plan, job, &uploads, &mut exec, &options, &found);
+        exec.workspace.finish(!report.failed());
+        report
+    };
+    if let Some(file) = &json_to {
+        let text = serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?;
+        fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    if as_json {
+        crate::say(&serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?);
+    } else {
+        crate::say(text(&report).trim_end());
+    }
+    Ok(report.exit_code())
+}
+
+#[cfg(test)]
+#[path = "job_run_test.rs"]
+mod tests;

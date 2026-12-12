@@ -1,0 +1,8 @@
+name: regress
+on: push
+jobs:
+  carry:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo "FOO=bar" >> "$GITHUB_ENV"
+      - run: test "$FOO" = bar

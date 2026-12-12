@@ -2,9 +2,9 @@
 
 ## Overview
 
-Add encrypted backups, multi-device file sync, and ordered logs to your apps and servers from one C library with bindings for many languages and no UI dependencies.
+Add encrypted backups, multi-device file sync, and ordered logs to apps and servers from one C library with bindings for many languages and no UI dependencies.
 
-What you can build:
+What can be built:
 
 - Nightly database backups.
 - Two-way synced folders across machines.
@@ -23,7 +23,7 @@ What you can build:
 
 The SDK shares the same account as AzDrive and the `azlin` CLI: a profile (cluster and account), device keys (system keychain, or file/secret store on servers), and a paper recovery code.
 
-Use Azlin storage or your own cluster; only the profile differs. Examples below use `storage.azlin.io` with a fictional sample login.
+Azlin storage and a self-hosted cluster work the same; only the profile differs. Examples below use `storage.azlin.io` with a fictional sample login.
 
 ## Encryption and keys
 
@@ -41,15 +41,15 @@ Each space has its own keys, members, groups, and quota, managed with audit and 
 - Roles: manager, editor, viewer, and uploader.
 - Grant access to a person, group, or single app per space.
 - Removing a member blocks future access and writes with new keys.
-- Single sign-on and group sync from your identity provider.
+- Single sign-on and group sync from an identity provider.
 
 ## Sync and versions
 
 Only changed parts of a file upload and download, running in parallel and resuming after interruptions.
 
-Your app gets an event when a sync pass plans its work, when it starts and when it ends. Two-way sync never overwrites conflicts: one copy keeps its name, the other gets the device name and date, and edits beat deletes.
+The app gets an event when a sync pass plans its work, when it starts, and when it ends. Two-way sync never overwrites conflicts: one copy keeps its name, the other gets the device name and date, and edits beat deletes.
 
-Every change keeps version history according to your plan, letting you restore one file or an entire space.
+Every change keeps version history according to the plan, so one file or an entire space can be restored.
 
 ## Sharing
 
@@ -65,11 +65,11 @@ Share links put the decryption key after `#` in the URL, so servers never see it
 
 Every call is listed below. Failing calls return a `SyncError` with `kind` and a plain `message`; unsupported calls return kind `Unsupported`.
 
-A type ending in `?` is optional. `strings` is a list of strings. `bytes` is a byte buffer. Timestamps are whole Unix seconds since 1970-01-01.
+A type ending in `?` is optional. `strings` is a list of strings. `bytes` is a byte buffer. Timestamps are whole Unix seconds since 1970-01-01. A result followed by `or SyncError` can fail. `nothing` means the call has no result.
 
 <!-- insert:api -->
 
-## How you pay
+## Payment
 
 Credits are prepaid and never billed after use, using the same fixed storage tiers as AzDrive.
 

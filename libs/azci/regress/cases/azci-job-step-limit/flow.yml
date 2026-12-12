@@ -1,0 +1,7 @@
+name: regress
+on: push
+jobs:
+  slow:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: while true; do :; done

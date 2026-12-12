@@ -1,0 +1,98 @@
+# The Debian packages that workflows install with apt-get, in four classes. `AzCI check --apt` reads
+# this table. A name that ends with * is a prefix; the longest match wins. A package that is not here is
+# "unknown" and is listed.
+#
+#   data       plain files, no native code: they can come from the tool store as files
+#   tool       a program that is in the store or could be built for WASIX
+#   toolchain  a compiler or its libraries: a native node until a WASM host exists
+#   native     headers and libraries for a native link, GUI test infrastructure, debuggers, servers
+#
+# [Debian package, class, note]. The class of a package that is not in the lists the owner gave is a
+# guess: it says so in the note.
+packages = [
+  # data
+  ["fonts-*", "data", "font files"],
+  ["ca-certificates", "data", "certificate files"],
+  ["gsettings-desktop-schemas", "data", "schema files (a guess)"],
+  ["tzdata", "data", "time zone files"],
+
+  # tool
+  ["curl", "tool", "program for the store"],
+  ["unzip", "tool", "program for the store"],
+  ["tree", "tool", "program for the store"],
+  ["git", "tool", "program for the store"],
+  ["openssl", "tool", "program for the store"],
+  ["jq", "tool", "program for the store"],
+  ["make", "tool", "program for the store"],
+  ["perl", "tool", "program for the store"],
+  ["python3", "tool", "program for the store"],
+  ["ruby", "tool", "program for the store"],
+  ["lua5.1", "tool", "program for the store"],
+  ["lua5.4", "tool", "program for the store (a guess: same as lua5.1)"],
+  ["luarocks", "tool", "a Lua program (a guess)"],
+  ["php-cli", "tool", "program for the store"],
+  ["gnupg", "tool", "gpg builds for WASM (a guess)"],
+  ["cmake", "tool", "builds for WASM (a guess)"],
+  ["ninja-build", "tool", "builds for WASM (a guess)"],
+  ["minisign", "tool", "a small C program (a guess)"],
+  ["dpkg-dev", "tool", "perl scripts (a guess)"],
+  ["cpanminus", "tool", "a perl script (a guess)"],
+  ["createrepo-c", "tool", "a C program (a guess)"],
+  ["nfpm", "tool", "a Go program (a guess)"],
+  ["time", "tool", "program for the store (a guess)"],
+  ["bloaty", "tool", "reads files only (a guess)"],
+  ["ffmpeg", "tool", "ffmpeg builds for WASM, a large one (a guess)"],
+  ["espeak-ng", "tool", "builds for WASM (a guess)"],
+
+  # toolchain
+  ["clang", "toolchain", "compiler"],
+  ["clang-*", "toolchain", "compiler"],
+  ["gcc", "toolchain", "compiler"],
+  ["g++", "toolchain", "compiler"],
+  ["gcc-*", "toolchain", "cross compiler"],
+  ["gfortran", "toolchain", "compiler"],
+  ["fpc", "toolchain", "compiler"],
+  ["fp-compiler", "toolchain", "compiler"],
+  ["golang-go", "toolchain", "compiler"],
+  ["ocaml", "toolchain", "compiler"],
+  ["ocaml-*", "toolchain", "compiler"],
+  ["libctypes-ocaml-dev", "toolchain", "library of the OCaml toolchain"],
+  ["luajit", "toolchain", "compiler"],
+  ["libc6-dev-*", "toolchain", "libraries of a cross compiler"],
+  ["libclang-rt-*", "toolchain", "compiler runtime"],
+  ["libc++-*", "toolchain", "C++ library of the compiler"],
+  ["libc++abi-*", "toolchain", "C++ library of the compiler"],
+  ["musl-tools", "toolchain", "compiler"],
+  ["build-essential", "toolchain", "compiler"],
+  ["binutils", "toolchain", "linker and object tools"],
+  ["lld", "toolchain", "linker"],
+
+  # native
+  ["libv4l-dev", "native", "headers for a native link"],
+  ["libgl1-mesa-dev", "native", "headers for a native link"],
+  ["libx11-dev", "native", "headers for a native link"],
+  ["libxext-dev", "native", "headers for a native link"],
+  ["libffi-dev", "native", "headers for a native link"],
+  ["libffi-platypus-perl", "native", "a perl module with native code"],
+  ["libgl*", "native", "graphics libraries"],
+  ["libegl*", "native", "graphics libraries"],
+  ["libglx-*", "native", "graphics libraries"],
+  ["libx*", "native", "X11 libraries"],
+  ["libpulse*", "native", "audio libraries"],
+  ["libglib*", "native", "libraries (a guess)"],
+  ["xvfb", "native", "GUI test infrastructure"],
+  ["x11-apps", "native", "GUI test infrastructure"],
+  ["xauth", "native", "GUI test infrastructure"],
+  ["dbus-x11", "native", "GUI test infrastructure"],
+  ["dconf-gsettings-backend", "native", "GUI test infrastructure"],
+  ["gdb", "native", "debugger"],
+  ["lldb", "native", "debugger"],
+  ["strace", "native", "needs ptrace"],
+  ["linux-tools-*", "native", "needs the kernel"],
+  ["imagemagick", "native", "native libraries"],
+  ["tesseract-ocr", "native", "native libraries"],
+  ["poppler-utils", "native", "native libraries"],
+  ["ufw", "native", "firewall"],
+  ["openssh-server", "native", "server"],
+  ["dovecot-*", "native", "server"],
+]

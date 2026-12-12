@@ -1,0 +1,2360 @@
+{
+ "all_seconds": 6163.268,
+ "cacheable_seconds": 5066.735,
+ "calls": 3797,
+ "files": [
+  "records-a.jsonl",
+  "records-b.jsonl"
+ ],
+ "pairs": [
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "68e33f0e37",
+   "old": "39b28284a2",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "887bf6e7ef",
+   "old": "68e33f0e37",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "517875f36c",
+   "old": "887bf6e7ef",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "68bc29c04f",
+   "old": "517875f36c",
+   "outside": 0,
+   "packages": [
+    "azul-forge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "ac80085e4c",
+   "old": "68bc29c04f",
+   "outside": 0,
+   "packages": [
+    "azul-forge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "94882769d7",
+   "old": "ac80085e4c",
+   "outside": 0,
+   "packages": [
+    "azul-forge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "cbea24f517",
+   "old": "94882769d7",
+   "outside": 0,
+   "packages": [
+    "azul-forge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "84e737d586",
+   "old": "cbea24f517",
+   "outside": 0,
+   "packages": [
+    "azul-forge",
+    "azul-forge-ui"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "7f01b5d86d",
+   "old": "84e737d586",
+   "outside": 0,
+   "packages": [
+    "azul-forge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "6716bfce74",
+   "old": "7f01b5d86d",
+   "outside": 0,
+   "packages": [
+    "azul-forge",
+    "azul-forge-ui"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "ea93dd408e",
+   "old": "6716bfce74",
+   "outside": 1,
+   "packages": [
+    "AzCode",
+    "AzDrive",
+    "azul-forge"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "048252c96e",
+   "old": "ea93dd408e",
+   "outside": 0,
+   "packages": [
+    "azul-forge-ui"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "64b4ac4a59",
+   "old": "048252c96e",
+   "outside": 0,
+   "packages": [
+    "azul-forge-ui"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "589f04eed9",
+   "old": "64b4ac4a59",
+   "outside": 0,
+   "packages": [
+    "azul-forge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "fefd6ed3ed",
+   "old": "589f04eed9",
+   "outside": 0,
+   "packages": [
+    "azul-forge-ui"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "1927bdbd0f",
+   "old": "fefd6ed3ed",
+   "outside": 0,
+   "packages": [
+    "azul-forge-ui"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "43c86e4b19",
+   "old": "1927bdbd0f",
+   "outside": 0,
+   "packages": [
+    "AzDrive"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "647eb596e0",
+   "old": "43c86e4b19",
+   "outside": 0,
+   "packages": [
+    "azul-forge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "3e6e38a72b",
+   "old": "647eb596e0",
+   "outside": 0,
+   "packages": [
+    "AzCode",
+    "azul-forge-ui"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "e434adbdbc",
+   "old": "3e6e38a72b",
+   "outside": 0,
+   "packages": [
+    "AzDrive"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "ee50948ca6",
+   "old": "e434adbdbc",
+   "outside": 0,
+   "packages": [
+    "azul-forge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "9457663de5",
+   "old": "ee50948ca6",
+   "outside": 0,
+   "packages": [
+    "AzCode",
+    "AzDrive",
+    "azul-forge-ui"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "58e1571001",
+   "old": "9457663de5",
+   "outside": 0,
+   "packages": [
+    "AzCode"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "2a285d0800",
+   "old": "58e1571001",
+   "outside": 0,
+   "packages": [
+    "azul-password-core",
+    "azul-srcgate"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "01c7a77e15",
+   "old": "2a285d0800",
+   "outside": 0,
+   "packages": [
+    "AzPasswordManager",
+    "azul-srcgate"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "1da39b53ce",
+   "old": "01c7a77e15",
+   "outside": 0,
+   "packages": [
+    "AzCompanion",
+    "AzReview",
+    "azul-review-link",
+    "azul-srcgate"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "8a00b977a8",
+   "old": "1da39b53ce",
+   "outside": 0,
+   "packages": [
+    "azul-srcgate"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "6d82c1ea7a",
+   "old": "8a00b977a8",
+   "outside": 0,
+   "packages": [
+    "azul-srcgate",
+    "azul-storage"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "16d59932c8",
+   "old": "6d82c1ea7a",
+   "outside": 0,
+   "packages": [
+    "azul-doc",
+    "azul-srcgate"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "4acba9f60a",
+   "old": "16d59932c8",
+   "outside": 0,
+   "packages": [
+    "azul-srcgate"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "c5ecc5a5d0",
+   "old": "4acba9f60a",
+   "outside": 0,
+   "packages": [
+    "azul-srcgate"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "8ae2b1ceb8",
+   "old": "c5ecc5a5d0",
+   "outside": 0,
+   "packages": [
+    "azlin-teamlog"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "b857e21732",
+   "old": "8ae2b1ceb8",
+   "outside": 0,
+   "packages": [
+    "azul-workspace-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "e7fae2d6a1",
+   "old": "b857e21732",
+   "outside": 0,
+   "packages": [
+    "AzWorkspace"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "f370082138",
+   "old": "e7fae2d6a1",
+   "outside": 0,
+   "packages": [
+    "AzChat"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "6e8c4330cd",
+   "old": "f370082138",
+   "outside": 1,
+   "packages": [
+    "AzChat"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "b7777c3a7e",
+   "old": "6e8c4330cd",
+   "outside": 2,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "d2e59717cf",
+   "old": "b7777c3a7e",
+   "outside": 0,
+   "packages": [
+    "azul-password-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "d5b0a82226",
+   "old": "d2e59717cf",
+   "outside": 0,
+   "packages": [
+    "AzPasswordManager"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8011588095865156,
+   "cache_hit_seconds": 0.7652073542802292,
+   "global": false,
+   "hit_calls": 0.9931524888069528,
+   "hit_seconds": 0.8876657643315202,
+   "new": "9d023daca3",
+   "old": "d5b0a82226",
+   "outside": 0,
+   "packages": [
+    "azul-crypto"
+   ],
+   "units_missing": 26
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "0a08d90624",
+   "old": "9d023daca3",
+   "outside": 0,
+   "packages": [
+    "azlin-merkle",
+    "azlin-tlog"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "52fdedf560",
+   "old": "0a08d90624",
+   "outside": 0,
+   "packages": [
+    "azlin-tlog"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8011588095865156,
+   "cache_hit_seconds": 0.7652073542802292,
+   "global": false,
+   "hit_calls": 0.9931524888069528,
+   "hit_seconds": 0.8876657643315202,
+   "new": "9117c3c547",
+   "old": "52fdedf560",
+   "outside": 0,
+   "packages": [
+    "azul-crypto"
+   ],
+   "units_missing": 26
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "8b4b7792f2",
+   "old": "9117c3c547",
+   "outside": 2,
+   "packages": [
+    "azlin-escrow"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "a5c12bf34c",
+   "old": "8b4b7792f2",
+   "outside": 1,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8011588095865156,
+   "cache_hit_seconds": 0.7652073542802292,
+   "global": false,
+   "hit_calls": 0.9931524888069528,
+   "hit_seconds": 0.8876657643315202,
+   "new": "3137c91955",
+   "old": "a5c12bf34c",
+   "outside": 0,
+   "packages": [
+    "AzPasswordManager",
+    "azul-crypto",
+    "azul-password-core"
+   ],
+   "units_missing": 26
+  },
+  {
+   "cache_hit_calls": 0.8037924677376876,
+   "cache_hit_seconds": 0.7769316537914626,
+   "global": false,
+   "hit_calls": 0.996049512773242,
+   "hit_seconds": 0.9138875674398712,
+   "new": "87fc5fed1d",
+   "old": "3137c91955",
+   "outside": 0,
+   "packages": [
+    "AzDrive",
+    "azul-storage"
+   ],
+   "units_missing": 15
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "a79a6a97af",
+   "old": "87fc5fed1d",
+   "outside": 0,
+   "packages": [
+    "azul-bridge"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "6a13668b53",
+   "old": "a79a6a97af",
+   "outside": 0,
+   "packages": [
+    "AzCompanion",
+    "azul-review-link"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8011588095865156,
+   "cache_hit_seconds": 0.7652073542802292,
+   "global": false,
+   "hit_calls": 0.9931524888069528,
+   "hit_seconds": 0.8876657643315202,
+   "new": "3d2e040be7",
+   "old": "6a13668b53",
+   "outside": 0,
+   "packages": [
+    "azul-crypto",
+    "azul-mail-core",
+    "azul-workspace-core"
+   ],
+   "units_missing": 26
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "08ad38416a",
+   "old": "3d2e040be7",
+   "outside": 0,
+   "packages": [
+    "azul-workspace-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8011588095865156,
+   "cache_hit_seconds": 0.7652073542802292,
+   "global": false,
+   "hit_calls": 0.9931524888069528,
+   "hit_seconds": 0.8876657643315202,
+   "new": "167ae1706b",
+   "old": "08ad38416a",
+   "outside": 0,
+   "packages": [
+    "azul-crypto"
+   ],
+   "units_missing": 26
+  },
+  {
+   "cache_hit_calls": 0.8011588095865156,
+   "cache_hit_seconds": 0.7652073542802292,
+   "global": false,
+   "hit_calls": 0.9931524888069528,
+   "hit_seconds": 0.8876657643315202,
+   "new": "0a6fa38c71",
+   "old": "167ae1706b",
+   "outside": 0,
+   "packages": [
+    "azul-crypto"
+   ],
+   "units_missing": 26
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "41c498535e",
+   "old": "0a6fa38c71",
+   "outside": 0,
+   "packages": [
+    "azlin-escrow"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "8b067adf3b",
+   "old": "41c498535e",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "5d0774a9f5",
+   "old": "8b067adf3b",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "a7fa8a47ac",
+   "old": "5d0774a9f5",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "2e55c00cc4",
+   "old": "a7fa8a47ac",
+   "outside": 2,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "2ec51628f7",
+   "old": "2e55c00cc4",
+   "outside": 1,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "a94de7b12d",
+   "old": "2ec51628f7",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "489a636790",
+   "old": "a94de7b12d",
+   "outside": 3,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "2a8a6ccf3f",
+   "old": "489a636790",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "9cc2502de7",
+   "old": "2a8a6ccf3f",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "5e8993181e",
+   "old": "9cc2502de7",
+   "outside": 1,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "e9c5b87b3a",
+   "old": "5e8993181e",
+   "outside": 0,
+   "packages": [
+    "azlin-escrow"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "bf741306a0",
+   "old": "e9c5b87b3a",
+   "outside": 1,
+   "packages": [
+    "azlin-escrow"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "b4b52b94e1",
+   "old": "bf741306a0",
+   "outside": 0,
+   "packages": [
+    "AzChat",
+    "azul-chat-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "aa1072c2ce",
+   "old": "b4b52b94e1",
+   "outside": 0,
+   "packages": [
+    "AzCalculator",
+    "AzCalendar",
+    "AzChat",
+    "AzClock",
+    "AzCode",
+    "AzCompanion",
+    "AzContacts",
+    "AzDashboard",
+    "AzDrive",
+    "AzERP",
+    "AzMail",
+    "AzMaps",
+    "AzMeet",
+    "AzMonitor",
+    "AzMusic",
+    "AzNews",
+    "AzNotes",
+    "AzPaint",
+    "AzPasswordManager",
+    "AzPdf",
+    "AzPhoto",
+    "AzPlayer",
+    "AzReader",
+    "AzReview",
+    "AzSetup",
+    "AzSheets",
+    "AzShow",
+    "AzTasks",
+    "AzTerm",
+    "AzVideoCut",
+    "AzWidgets",
+    "AzWorkspace",
+    "AzWriter",
+    "azul-appkit",
+    "azul-forge-ui",
+    "azul-room-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "61c15ec29a",
+   "old": "aa1072c2ce",
+   "outside": 1,
+   "packages": [
+    "AzDrive",
+    "AzMail",
+    "AzPasswordManager",
+    "AzVideoCut",
+    "AzWidgets",
+    "azul-pay",
+    "azul-review-link"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "eea08c713c",
+   "old": "61c15ec29a",
+   "outside": 1,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8053726626283908,
+   "cache_hit_seconds": 0.798074982298352,
+   "global": false,
+   "hit_calls": 0.9976297076639452,
+   "hit_seconds": 0.9350308959467607,
+   "new": "fc8a5bcd83",
+   "old": "eea08c713c",
+   "outside": 1,
+   "packages": [
+    "AzCalculator",
+    "AzCalendar",
+    "AzChat",
+    "AzClock",
+    "AzCode",
+    "AzCompanion",
+    "AzContacts",
+    "AzDashboard",
+    "AzDrive",
+    "AzERP",
+    "AzMail",
+    "AzMaps",
+    "AzMeet",
+    "AzMonitor",
+    "AzMusic",
+    "AzNews",
+    "AzNotes",
+    "AzPaint",
+    "AzPasswordManager",
+    "AzPdf",
+    "AzPhoto",
+    "AzPlayer",
+    "AzReader",
+    "AzReview",
+    "AzSetup",
+    "AzSheets",
+    "AzShow",
+    "AzTasks",
+    "AzTerm",
+    "AzVideoCut",
+    "AzWidgets",
+    "AzWorkspace",
+    "AzWriter",
+    "azcloud-kit",
+    "azul-appkit",
+    "azul-examples",
+    "azul-forge-ui",
+    "azul-room-core"
+   ],
+   "units_missing": 9
+  },
+  {
+   "cache_hit_calls": 0.8053726626283908,
+   "cache_hit_seconds": 0.798074982298352,
+   "global": false,
+   "hit_calls": 0.9976297076639452,
+   "hit_seconds": 0.9350308959467607,
+   "new": "a6c6b11ead",
+   "old": "fc8a5bcd83",
+   "outside": 0,
+   "packages": [
+    "AzCalendar",
+    "AzDrive",
+    "AzMail",
+    "AzMeet",
+    "AzReview",
+    "AzWidgets",
+    "azcloud-kit",
+    "azul-appkit",
+    "azul-pay"
+   ],
+   "units_missing": 9
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "a1f0b60716",
+   "old": "a6c6b11ead",
+   "outside": 0,
+   "packages": [
+    "azul-srcgate"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "c0678031aa",
+   "old": "a1f0b60716",
+   "outside": 6,
+   "packages": [
+    "AzMeet",
+    "AzSheets",
+    "AzShow",
+    "AzWidgets",
+    "AzWorkspace",
+    "AzWriter"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8053726626283908,
+   "cache_hit_seconds": 0.798074982298352,
+   "global": false,
+   "hit_calls": 0.9971029760337108,
+   "hit_seconds": 0.9203510215684276,
+   "new": "8fb38063fd",
+   "old": "c0678031aa",
+   "outside": 0,
+   "packages": [
+    "AzCalendar",
+    "AzChat",
+    "AzCode",
+    "AzDrive",
+    "AzMail",
+    "AzMeet",
+    "AzReview",
+    "AzSheets",
+    "AzShow",
+    "AzWidgets",
+    "AzWorkspace",
+    "AzWriter",
+    "azcloud-kit",
+    "azul-appkit",
+    "azul-doc",
+    "azul-forge-ui",
+    "azul-pay"
+   ],
+   "units_missing": 11
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "e5acf2da6d",
+   "old": "8fb38063fd",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "f947453832",
+   "old": "e5acf2da6d",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "fa33d60f1b",
+   "old": "f947453832",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "75bf87fe7d",
+   "old": "fa33d60f1b",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "7e17a2c54d",
+   "old": "75bf87fe7d",
+   "outside": 0,
+   "packages": [
+    "azlin-secrets"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "1f07e33975",
+   "old": "7e17a2c54d",
+   "outside": 2,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "2ba76273fb",
+   "old": "1f07e33975",
+   "outside": 3,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "724779b388",
+   "old": "2ba76273fb",
+   "outside": 1,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "e6eb416a2f",
+   "old": "724779b388",
+   "outside": 1,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "ec80519f8c",
+   "old": "e6eb416a2f",
+   "outside": 4,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "2d384b6ab4",
+   "old": "ec80519f8c",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.803002370292336,
+   "cache_hit_seconds": 0.7731966223114101,
+   "global": false,
+   "hit_calls": 0.9952594153278904,
+   "hit_seconds": 0.9101525359598187,
+   "new": "5407e4797f",
+   "old": "2d384b6ab4",
+   "outside": 0,
+   "packages": [
+    "azlin-compress",
+    "azul-srcgate"
+   ],
+   "units_missing": 18
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "6218a9d28b",
+   "old": "5407e4797f",
+   "outside": 0,
+   "packages": [
+    "azul-mail-core",
+    "azul-srcgate"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "3d852b9394",
+   "old": "6218a9d28b",
+   "outside": 0,
+   "packages": [
+    "AzMail"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "82cd76b156",
+   "old": "3d852b9394",
+   "outside": 0,
+   "packages": [
+    "azul-bridge",
+    "azul-mail-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "29b4b3c6c3",
+   "old": "82cd76b156",
+   "outside": 0,
+   "packages": [
+    "AzMeet",
+    "azul-room-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "c9e23c5a43",
+   "old": "29b4b3c6c3",
+   "outside": 0,
+   "packages": [
+    "azul-room-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "527d445d34",
+   "old": "c9e23c5a43",
+   "outside": 0,
+   "packages": [
+    "AzCalendar",
+    "AzMeet",
+    "azul-chat-core",
+    "azul-room-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "89c661ff2d",
+   "old": "527d445d34",
+   "outside": 1,
+   "packages": [
+    "AzMeet",
+    "azul-room-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "e664a51566",
+   "old": "89c661ff2d",
+   "outside": 2,
+   "packages": [
+    "azlin-room-wasm"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "6853984a20",
+   "old": "e664a51566",
+   "outside": 0,
+   "packages": [
+    "AzMeet"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.803002370292336,
+   "cache_hit_seconds": 0.6533967044756126,
+   "global": false,
+   "hit_calls": 0.9892020015801949,
+   "hit_seconds": 0.7312956373144897,
+   "new": "4f5cb003be",
+   "old": "6853984a20",
+   "outside": 0,
+   "packages": [
+    "azul-layout"
+   ],
+   "units_missing": 41
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9978930734790624,
+   "hit_seconds": 0.9558515060516596,
+   "new": "879fe278e6",
+   "old": "4f5cb003be",
+   "outside": 0,
+   "packages": [
+    "azul-dll"
+   ],
+   "units_missing": 7
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "700388ab84",
+   "old": "879fe278e6",
+   "outside": 0,
+   "packages": [
+    "AzMaps",
+    "azul-office-core",
+    "azul-search-index"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "5544611b3c",
+   "old": "700388ab84",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "3a340f9e55",
+   "old": "5544611b3c",
+   "outside": 0,
+   "packages": [
+    "AzBuilder",
+    "AzCalculator",
+    "AzCalendar",
+    "AzChat",
+    "AzClock",
+    "AzCode",
+    "AzCompanion",
+    "AzContacts",
+    "AzDrive",
+    "AzERP",
+    "AzMail",
+    "AzMaps",
+    "AzMeet",
+    "AzNotes",
+    "AzPaint",
+    "AzReader",
+    "AzSelfTest",
+    "AzSheets",
+    "AzShow",
+    "AzTasks",
+    "AzWidgets",
+    "AzWorkspace",
+    "AzWriter"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.803002370292336,
+   "cache_hit_seconds": 0.6533967044756126,
+   "global": false,
+   "hit_calls": 0.988148538319726,
+   "hit_seconds": 0.7307316508060334,
+   "new": "d24db16960",
+   "old": "3a340f9e55",
+   "outside": 0,
+   "packages": [
+    "azul-dll",
+    "azul-layout"
+   ],
+   "units_missing": 44
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "35dbe58efc",
+   "old": "d24db16960",
+   "outside": 0,
+   "packages": [
+    "azul-appkit"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "06ca9d2752",
+   "old": "35dbe58efc",
+   "outside": 0,
+   "packages": [
+    "AzMonitor",
+    "AzNews",
+    "azul-appkit"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "2e50b710c6",
+   "old": "06ca9d2752",
+   "outside": 5,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "3a1ff93a90",
+   "old": "2e50b710c6",
+   "outside": 6,
+   "packages": [
+    "AzPasswordManager",
+    "azlin-compress",
+    "azul-mail-core",
+    "azul-storage",
+    "azul-workspace-core",
+    "azul-workspace-testbeds",
+    "webrender"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "caf08f6de9",
+   "old": "3a1ff93a90",
+   "outside": 3,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "85dc14608f",
+   "old": "caf08f6de9",
+   "outside": 1,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "6081501473",
+   "old": "85dc14608f",
+   "outside": 3,
+   "packages": [],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9978930734790624,
+   "hit_seconds": 0.9558515060516596,
+   "new": "b2eb7863dc",
+   "old": "6081501473",
+   "outside": 0,
+   "packages": [
+    "azul-dll"
+   ],
+   "units_missing": 7
+  },
+  {
+   "cache_hit_calls": 0.7990518830655781,
+   "cache_hit_seconds": 0.5999718006745772,
+   "global": false,
+   "hit_calls": 0.976033710824335,
+   "hit_seconds": 0.6674872810982745,
+   "new": "8a931d2603",
+   "old": "b2eb7863dc",
+   "outside": 1,
+   "packages": [
+    "azul-core",
+    "azul-doc"
+   ],
+   "units_missing": 91
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "963db7ed0b",
+   "old": "8a931d2603",
+   "outside": 0,
+   "packages": [
+    "AzCalendar",
+    "azul-chat-core",
+    "azul-room-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.803002370292336,
+   "cache_hit_seconds": 0.6533967044756126,
+   "global": false,
+   "hit_calls": 0.988148538319726,
+   "hit_seconds": 0.7307316508060334,
+   "new": "8109785984",
+   "old": "963db7ed0b",
+   "outside": 0,
+   "packages": [
+    "azul-dll",
+    "azul-layout"
+   ],
+   "units_missing": 44
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "d019be8775",
+   "old": "8109785984",
+   "outside": 0,
+   "packages": [
+    "AzMeet"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "a124287398",
+   "old": "d019be8775",
+   "outside": 7,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "0030c7faba",
+   "old": "a124287398",
+   "outside": 4,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "a4e8bdfd69",
+   "old": "0030c7faba",
+   "outside": 16,
+   "packages": [
+    "azul-doc",
+    "azul-layout"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "691681bf3c",
+   "old": "a4e8bdfd69",
+   "outside": 1,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "078e367d55",
+   "old": "691681bf3c",
+   "outside": 2,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.7974716881748749,
+   "cache_hit_seconds": 0.563807869461461,
+   "global": false,
+   "hit_calls": 0.9670792731103502,
+   "hit_seconds": 0.6246179786437974,
+   "new": "f2f2b85657",
+   "old": "078e367d55",
+   "outside": 1,
+   "packages": [
+    "azul-core",
+    "azul-css",
+    "azul-layout"
+   ],
+   "units_missing": 124
+  },
+  {
+   "cache_hit_calls": 0.7990518830655781,
+   "cache_hit_seconds": 0.5999718006745772,
+   "global": false,
+   "hit_calls": 0.9762970766394522,
+   "hit_seconds": 0.6676696518794899,
+   "new": "3c6282d457",
+   "old": "f2f2b85657",
+   "outside": 0,
+   "packages": [
+    "azul-core",
+    "azul-layout"
+   ],
+   "units_missing": 90
+  },
+  {
+   "cache_hit_calls": 0.803002370292336,
+   "cache_hit_seconds": 0.6533967044756126,
+   "global": false,
+   "hit_calls": 0.988148538319726,
+   "hit_seconds": 0.7307316508060334,
+   "new": "f79721ea57",
+   "old": "3c6282d457",
+   "outside": 0,
+   "packages": [
+    "azul-dll",
+    "azul-layout"
+   ],
+   "units_missing": 44
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "e7b3ce6ffa",
+   "old": "f79721ea57",
+   "outside": 149,
+   "packages": [],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "ec0322cfa6",
+   "old": "e7b3ce6ffa",
+   "outside": 0,
+   "packages": [
+    "AzMail",
+    "AzMeet",
+    "azul-forge",
+    "azul-localai"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "d0742589a2",
+   "old": "ec0322cfa6",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "4e00b2454a",
+   "old": "d0742589a2",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "9a40be398d",
+   "old": "4e00b2454a",
+   "outside": 1,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "f4d6470f31",
+   "old": "9a40be398d",
+   "outside": 24,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "29e875e0b6",
+   "old": "f4d6470f31",
+   "outside": 3,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "fac7f2a684",
+   "old": "29e875e0b6",
+   "outside": 0,
+   "packages": [
+    "AzWorkspace",
+    "azul-workspace-core"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.0,
+   "cache_hit_seconds": 0.0,
+   "global": true,
+   "hit_calls": 0.0,
+   "hit_seconds": 0.0,
+   "new": "df8c1f5001",
+   "old": "fac7f2a684",
+   "outside": 0,
+   "packages": [
+    "azul-storage-azul",
+    "azul-workspace-core"
+   ],
+   "units_missing": 3530
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 1.0,
+   "hit_seconds": 1.0,
+   "new": "def4ea6882",
+   "old": "df8c1f5001",
+   "outside": 0,
+   "packages": [
+    "AzWorkspace"
+   ],
+   "units_missing": 0
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "255c89725a",
+   "old": "def4ea6882",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "7c9cdaca16",
+   "old": "255c89725a",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "438d557518",
+   "old": "7c9cdaca16",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "b20b73ed82",
+   "old": "438d557518",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "ee1ce86a42",
+   "old": "b20b73ed82",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "e80d778655",
+   "old": "ee1ce86a42",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "bcb313b0cc",
+   "old": "e80d778655",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "d6f2af33bf",
+   "old": "bcb313b0cc",
+   "outside": 1,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "39e66b88a5",
+   "old": "d6f2af33bf",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "a567b23300",
+   "old": "39e66b88a5",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "f5f47e6a8c",
+   "old": "a567b23300",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "5d07c9f8f3",
+   "old": "f5f47e6a8c",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "c95745ba87",
+   "old": "5d07c9f8f3",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "0eb1173631",
+   "old": "c95745ba87",
+   "outside": 1,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "4d601b6a27",
+   "old": "0eb1173631",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "2c5e2d4db7",
+   "old": "4d601b6a27",
+   "outside": 1,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "82ef59fa75",
+   "old": "2c5e2d4db7",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  },
+  {
+   "cache_hit_calls": 0.8069528575190941,
+   "cache_hit_seconds": 0.8220857830618432,
+   "global": false,
+   "hit_calls": 0.9994732683697656,
+   "hit_seconds": 0.9853201256216669,
+   "new": "69a5bb23fc",
+   "old": "82ef59fa75",
+   "outside": 0,
+   "packages": [
+    "azul-doc"
+   ],
+   "units_missing": 2
+  }
+ ],
+ "pairs_summary": {
+  "global_pairs": 17,
+  "mean": 0.7163520045966956,
+  "median": 0.8220857830618432,
+  "no_package_pairs": 13,
+  "p25": 0.8220857830618432,
+  "p75": 0.8220857830618432,
+  "pairs": 150,
+  "small_mean": 0.8074682342277276,
+  "small_median": 0.8220857830618432,
+  "small_pairs": 124
+ },
+ "units": 3530,
+ "within_run": {
+  "labels": {
+   "azul-doc-release": {
+    "cache_calls": 3,
+    "cache_ms": 76,
+    "cacheable_calls": 366,
+    "cacheable_ms": 824003,
+    "calls": 433,
+    "ms": 947529,
+    "repeat_calls": 7,
+    "repeat_ms": 608
+   },
+   "dll-dev": {
+    "cache_calls": 1,
+    "cache_ms": 24,
+    "cacheable_calls": 702,
+    "cacheable_ms": 593271,
+    "calls": 857,
+    "ms": 711670,
+    "repeat_calls": 4,
+    "repeat_ms": 502
+   },
+   "dll-e2e": {
+    "cache_calls": 3,
+    "cache_ms": 75,
+    "cacheable_calls": 717,
+    "cacheable_ms": 1959393,
+    "calls": 872,
+    "ms": 2178155,
+    "repeat_calls": 6,
+    "repeat_ms": 583
+   },
+   "dll-prod-shared": {
+    "cache_calls": 3,
+    "cache_ms": 43,
+    "cacheable_calls": 717,
+    "cacheable_ms": 1299152,
+    "calls": 872,
+    "ms": 1596548,
+    "repeat_calls": 6,
+    "repeat_ms": 404
+   },
+   "dll-wasm32-check": {
+    "cache_calls": 24,
+    "cache_ms": 14367,
+    "cacheable_calls": 257,
+    "cacheable_ms": 137750,
+    "calls": 318,
+    "ms": 170105,
+    "repeat_calls": 80,
+    "repeat_ms": 29223
+   },
+   "engine-tests": {
+    "cache_calls": 121,
+    "cache_ms": 62029,
+    "cacheable_calls": 305,
+    "cacheable_ms": 253166,
+    "calls": 445,
+    "ms": 559261,
+    "repeat_calls": 164,
+    "repeat_ms": 67782
+   }
+  },
+  "shares": {
+   "cache_calls": 0.04082170134316566,
+   "cache_seconds": 0.012430742911066012,
+   "repeat_calls": 0.07031867263629181,
+   "repeat_seconds": 0.016079456548052106
+  },
+  "total": {
+   "cache_calls": 155,
+   "cache_ms": 76614,
+   "cacheable_calls": 3064,
+   "cacheable_ms": 5066735,
+   "calls": 3797,
+   "ms": 6163268,
+   "repeat_calls": 267,
+   "repeat_ms": 99102
+  }
+ }
+}

@@ -1,0 +1,24 @@
+id = "azci-export-local-action"
+title = "export fills the inputs of a local action in the scripts of its steps"
+guards = ["learnings:19.4.2"]
+kind = "fact"
+owner = "app"
+
+[run]
+setup = '''
+mkdir -p nomaster
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+'''
+command = '''
+"$AZCI_BIN" export {case}/.github/workflows/flow.yml --dir ex --job j 2>&1
+n=$(grep -l "target/codegen" ex/*.sh 2>/dev/null | wc -l)
+echo "MEASURE scripts_with_input $n"
+'''
+timeout = 120
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_not = ["panicked"]
+[[pass.measure]]
+name = "scripts_with_input"
+min = 1
