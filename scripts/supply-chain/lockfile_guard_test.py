@@ -475,6 +475,37 @@ class TrackedLocks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(sc.tracked_locks(Path(d)), [Path("Cargo.lock")])
 
+    def test_the_lock_of_the_runtime_library_is_tracked(self):
+        # The runtime library of the on-device AI ships in the demo apps. Its lock is read by every gate only while git tracks it:
+        # the exception in .gitignore, and a lock that was committed.
+        if not (ROOT / ".git").exists():
+            self.skipTest("not a git checkout")
+        self.assertIn(RUNTIME_LOCK, sc.tracked_locks(ROOT))
+        self.assertEqual(sc.tracked_locks(ROOT)[0], Path("Cargo.lock"))
+
+    def test_the_runtime_lock_is_a_complete_lock_of_the_manifest(self):
+        lock = lg.parse_lock(ROOT / RUNTIME_LOCK)
+        names = {p["name"] for p in lock}
+        manifest = (ROOT / RUNTIME_LOCK.parent / "Cargo.toml").read_text(encoding="utf-8")
+        section = manifest.split("[dependencies]", 1)[1].split("\n[", 1)[0]
+        for dep in re.findall(r"(?m)^([A-Za-z0-9_-]+)\s*=", section):
+            self.assertIn(dep, names, f"{dep} is a dependency of the runtime crate and has no package in its lock")
+        for p in lock:
+            if p["source"] == lg.CRATES_IO:
+                self.assertRegex(p["checksum"] or "", r"^[0-9a-f]{64}$", p["name"])
+            else:
+                self.assertIsNone(p["source"], f'{p["name"]} comes from a source that is not crates.io')
+
+    def test_the_runtime_lock_is_covered_by_a_store_of_cargo_vet(self):
+        store = ROOT / RUNTIME_LOCK.parent / "supply-chain"
+        for name in ("config.toml", "audits.toml", "imports.lock"):
+            self.assertTrue((store / name).is_file(), f"{store / name} is missing: `cargo vet --locked` in the crate needs the store")
+        # the store trusts the same peers as the store of the workspace
+        peers = lambda text: sorted(re.findall(r"(?m)^\[imports\.([^\]]+)\]", text))
+        self.assertEqual(peers((store / "config.toml").read_text(encoding="utf-8")),
+                         peers((ROOT / "supply-chain" / "config.toml").read_text(encoding="utf-8")))
+
+
 class MetadataOfSeveralWorkspaces(unittest.TestCase):
     def doc(self, pkgs, edges):
         return {"packages": [{"id": p, "name": p.split(" ")[0]} for p in pkgs],
