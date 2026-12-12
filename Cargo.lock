@@ -1822,6 +1822,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-sdt"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-storage",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-seams"
 version = "0.1.0"
 dependencies = [

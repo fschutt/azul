@@ -1,0 +1,46 @@
+//! The `.sdt` container of Azlin Pages, version 1 of the format, in the cut of CUT.md: one writer and one
+//! reader. The writer packs a folder's files into one sealed container (AzDrive's "Package as page"); the
+//! reader opens it with the secret of a key slot and reads bodies by arithmetic (azproxy's `serve`).
+//!
+//! Every primitive (hash, key derivation, AES-256-GCM, X25519 and HPKE, Ed25519) is reached through
+//! `azlin-crypto`, in `suite.rs`, under the numbered suite of the prelude: no primitive is named anywhere
+//! else, and a later suite is a new arm there. What version 1 of the format has and this cut leaves out is
+//! refused with `sdt-not-in-cut` and a sentence, never guessed; the list is in CUT.md.
+//!
+//! The crate holds no global state and reads no environment: the limits are a value ([`Limits`]), the
+//! clock is a number the caller passes, the random source is a parameter.
+
+#![forbid(unsafe_code)]
+
+pub mod error;
+pub mod folder;
+pub mod json;
+pub mod keys;
+pub mod limits;
+pub mod manifest;
+pub mod meta;
+pub mod path;
+pub mod prelude;
+pub mod reader;
+pub mod source;
+pub mod suite;
+pub mod text;
+pub mod tree;
+pub mod writer;
+
+pub use error::{Kind, Result, SdtError};
+pub use keys::{BridgeKey, OwnerKeys};
+pub use limits::Limits;
+pub use manifest::{Body, Enc, FileRow, Manifest};
+pub use reader::{Container, OpenOptions, Verified};
+pub use source::{Content, DiskFile, FileSource, ReadAt};
+pub use suite::Suite;
+pub use writer::{write, Build, Input, Keys, Recipient, Written};
+
+#[cfg(test)]
+#[path = "fixtures_test.rs"]
+mod fixtures;
+
+#[cfg(test)]
+#[path = "vectors_test.rs"]
+mod vectors;

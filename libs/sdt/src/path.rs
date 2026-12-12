@@ -1,0 +1,132 @@
+//! Paths of a container (section 2.8 "A file row", rule 9 of section 2.14), the names the builder
+//! refuses unless the owner names them (section 2.6, rule 3), and the content type of an extension.
+
+use unicode_normalization::is_nfc;
+
+use crate::error::{Result, SdtError};
+
+/// Checks a path as the reader and the builder both hold it: percent-decoded, NFC, UTF-8, starting with
+/// `/`, at most `max_bytes` long, with no `.` or `..` segment, no empty segment, no backslash, no NUL
+/// and no control character.
+///
+/// # Errors
+///
+/// Rule 9 of section 2.14: `sdt-reject-path-length`, `-form`, `-char`, `-nfc` or `-segment`.
+pub fn check_path(path: &str, max_bytes: usize) -> Result<()> {
+    if path.len() > max_bytes {
+        return Err(SdtError::reject(9, "sdt-reject-path-length", format!("a path is {} bytes, the limit is {max_bytes} (the setting path-bytes)", path.len())));
+    }
+    if !path.starts_with('/') {
+        return Err(SdtError::reject(9, "sdt-reject-path-form", format!("the path {path:?} does not start with /")));
+    }
+    if path.chars().any(|c| c == '\\' || c == '\0' || c.is_control()) {
+        return Err(SdtError::reject(9, "sdt-reject-path-char", format!("the path {path:?} holds a backslash, a NUL or a control character")));
+    }
+    if !is_nfc(path) {
+        return Err(SdtError::reject(9, "sdt-reject-path-nfc", format!("the path {path:?} is not in Unicode normal form C")));
+    }
+    for segment in path[1..].split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(SdtError::reject(9, "sdt-reject-path-segment", format!("the path {path:?} has an empty segment, a . or a ..")));
+        }
+    }
+    Ok(())
+}
+
+/// The path with its case folded, for the check that two paths do not collide on a disk that folds case.
+#[must_use]
+pub fn fold(path: &str) -> String {
+    path.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// The folder of a path: `/a/b/c.html` is `/a/b`, `/c.html` is the empty text.
+#[must_use]
+pub fn folder(path: &str) -> &str {
+    path.rfind('/').map_or("", |at| &path[..at])
+}
+
+/// A scope as the reader holds it: `./x/` is `/x/`.
+#[must_use]
+pub fn scope_of(text: &str) -> Option<String> {
+    if let Some(rest) = text.strip_prefix("./") {
+        return Some(format!("/{rest}"));
+    }
+    text.starts_with('/').then(|| text.to_string())
+}
+
+/// Whether `path` lies inside `scope` (`/` holds everything; `/docs/` holds `/docs/a.html`).
+#[must_use]
+pub fn inside_scope(path: &str, scope: &str) -> bool {
+    if scope.ends_with('/') {
+        path.starts_with(scope)
+    } else {
+        path == scope || path.strip_prefix(scope).is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+/// Why the builder refuses this path unless the owner names it (section 2.6, rule 3): a folder or a
+/// file whose name says it holds a secret. `None` for every other path.
+#[must_use]
+pub fn secret_name(path: &str) -> Option<&'static str> {
+    for segment in path.split('/') {
+        if segment == ".env" {
+            return Some(".env");
+        }
+        if segment.ends_with(".pem") {
+            return Some("*.pem");
+        }
+        if segment.starts_with("id_") {
+            return Some("id_*");
+        }
+        if segment == ".git" {
+            return Some(".git/");
+        }
+    }
+    None
+}
+
+/// The `Content-Type` of a file by its extension. `text/*` carries `charset=utf-8`; `.wasm` is
+/// `application/wasm`.
+#[must_use]
+pub fn content_type(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let extension = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => extension.to_ascii_lowercase(),
+        _ => return "application/octet-stream",
+    };
+    match extension.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "txt" | "text" => "text/plain; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "xml" => "text/xml; charset=utf-8",
+        "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "wasm" => "application/wasm",
+        "pdf" => "application/pdf",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+#[path = "path_test.rs"]
+mod tests;

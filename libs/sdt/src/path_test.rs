@@ -1,0 +1,105 @@
+use super::*;
+
+const MAX: usize = 2048;
+
+fn code(path: &str) -> &'static str {
+    check_path(path, MAX).unwrap_err().code
+}
+
+#[test]
+fn ordinary_paths_pass() {
+    for path in ["/index.html", "/a/b/c.css", "/über/straße.html", "/a b/%41.txt", "/.well-known/x", "/a.b.c"] {
+        assert!(check_path(path, MAX).is_ok(), "{path}");
+    }
+}
+
+#[test]
+fn a_path_that_does_not_start_with_a_slash_is_refused() {
+    assert_eq!(code("index.html"), "sdt-reject-path-form");
+    assert_eq!(code(""), "sdt-reject-path-form");
+    assert_eq!(code("./a"), "sdt-reject-path-form");
+}
+
+#[test]
+fn dot_segments_empty_segments_and_a_bare_slash_are_refused() {
+    for path in ["/", "/a//b", "/a/", "/a/./b", "/a/../b", "/..", "/.", "//a"] {
+        assert_eq!(code(path), "sdt-reject-path-segment", "{path}");
+    }
+}
+
+#[test]
+fn a_backslash_a_nul_and_control_characters_are_refused() {
+    for path in ["/a\\b", "/a\0b", "/a\nb", "/a\tb", "/a\u{7f}b", "/a\u{85}b"] {
+        assert_eq!(code(path), "sdt-reject-path-char", "{path:?}");
+    }
+}
+
+#[test]
+fn a_path_that_is_not_normal_form_c_is_refused() {
+    // "e" and a combining acute accent: the same letter as U+00E9, in the other form
+    assert_eq!(code("/caf\u{65}\u{301}.html"), "sdt-reject-path-nfc");
+    assert!(check_path("/caf\u{e9}.html", MAX).is_ok());
+}
+
+#[test]
+fn a_path_over_the_limit_is_refused_at_the_limit() {
+    let at_limit = format!("/{}", "a".repeat(MAX - 1));
+    assert!(check_path(&at_limit, MAX).is_ok());
+    let over = format!("/{}", "a".repeat(MAX));
+    assert_eq!(code(&over), "sdt-reject-path-length");
+    assert!(check_path(&at_limit, 100).unwrap_err().detail.contains("path-bytes"));
+}
+
+#[test]
+fn case_folding_makes_two_names_collide() {
+    assert_eq!(fold("/Index.HTML"), fold("/index.html"));
+    assert_ne!(fold("/a.html"), fold("/b.html"));
+}
+
+#[test]
+fn the_folder_of_a_path_is_what_is_before_its_last_slash() {
+    assert_eq!(folder("/a/b/c.html"), "/a/b");
+    assert_eq!(folder("/c.html"), "");
+}
+
+#[test]
+fn the_scope_holds_what_is_below_it_and_nothing_else() {
+    assert!(inside_scope("/a.html", "/"));
+    assert!(inside_scope("/docs/a.html", "/docs/"));
+    assert!(!inside_scope("/docs", "/docs/"));
+    assert!(!inside_scope("/docsx/a.html", "/docs/"));
+    assert!(inside_scope("/docs", "/docs"));
+    assert!(inside_scope("/docs/a.html", "/docs"));
+    assert!(!inside_scope("/docsx/a.html", "/docs"));
+    assert_eq!(scope_of("./").as_deref(), Some("/"));
+    assert_eq!(scope_of("./docs/").as_deref(), Some("/docs/"));
+    assert_eq!(scope_of("/docs/").as_deref(), Some("/docs/"));
+    assert_eq!(scope_of("docs"), None);
+}
+
+#[test]
+fn the_names_of_secrets_are_found_in_any_segment() {
+    assert_eq!(secret_name("/.env"), Some(".env"));
+    assert_eq!(secret_name("/app/.env"), Some(".env"));
+    assert_eq!(secret_name("/keys/server.pem"), Some("*.pem"));
+    assert_eq!(secret_name("/ssh/id_ed25519"), Some("id_*"));
+    assert_eq!(secret_name("/.git/config"), Some(".git/"));
+    assert_eq!(secret_name("/sub/.git/HEAD"), Some(".git/"));
+    for fine in ["/index.html", "/identity.html", "/env.js", "/.gitignore", "/pem.txt", "/.environment"] {
+        assert_eq!(secret_name(fine), None, "{fine}");
+    }
+}
+
+#[test]
+fn text_types_carry_the_charset_and_wasm_is_wasm() {
+    assert_eq!(content_type("/index.html"), "text/html; charset=utf-8");
+    assert_eq!(content_type("/a/style.CSS"), "text/css; charset=utf-8");
+    assert_eq!(content_type("/app.js"), "text/javascript; charset=utf-8");
+    assert_eq!(content_type("/run.wasm"), "application/wasm");
+    assert_eq!(content_type("/logo.svg"), "image/svg+xml");
+    assert_eq!(content_type("/photo.jpeg"), "image/jpeg");
+    assert_eq!(content_type("/data.json"), "application/json");
+    assert_eq!(content_type("/unknown.xyz"), "application/octet-stream");
+    assert_eq!(content_type("/noextension"), "application/octet-stream");
+    assert_eq!(content_type("/.hidden"), "application/octet-stream");
+}
