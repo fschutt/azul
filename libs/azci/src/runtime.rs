@@ -75,6 +75,26 @@ fn patches_file(store: &Store) -> PathBuf {
     folder(store).join("patches")
 }
 
+/// The line among the patch lines of a build that is not a patch: the patch set of the engine, as the artifacts name it
+/// (`Provenance::patch_set`). It travels with the lines and is kept in a file of its own.
+const PATCH_SET_LINE: &str = "patch-set ";
+
+fn patch_set_file(store: &Store) -> PathBuf {
+    folder(store).join("patch-set")
+}
+
+/// The patch set of the Wasmer at `wasmer`, when it is the one AzCI took from the tool store and the record of the store
+/// had every patch with its digest. A Wasmer named in `AZCI_WASMER` or taken from the official release has none.
+pub fn patch_set_of(store: &Store, wasmer: &Path) -> Option<String> {
+    if wasmer != binary(store) {
+        return None;
+    }
+    let text = fs::read_to_string(patch_set_file(store)).ok()?;
+    let set = text.trim();
+    let whole = set.strip_prefix("sha384:").is_some_and(|hex| hex.len() == 96 && hex.chars().all(|c| c.is_ascii_hexdigit()));
+    whole.then(|| set.to_string())
+}
+
 fn runs(wasmer: &Path) -> bool {
     Command::new(wasmer)
         .arg("--version")
@@ -132,9 +152,13 @@ fn of_store(store: &Store, setup: &Setup, target: &str) -> Result<Build, String>
         eprintln!("tools: {line}")
     })?
     .ok_or_else(|| format!("the tool store has no Wasmer {WASMER_VERSION} for {target}"))?;
+    let mut patches = brought.tool.warnings();
+    if let Some(set) = brought.tool.provenance.patch_set() {
+        patches.push(format!("{PATCH_SET_LINE}{set}"));
+    }
     Ok(Build {
         file: tools.join("blobs").join(brought.digest.replace(':', "-")),
-        patches: brought.tool.warnings(),
+        patches,
         digest: brought.digest,
     })
 }
@@ -161,8 +185,16 @@ fn install(store: &Store, file: &Path, patches: &[String]) -> Result<(), String>
         return Err("the Wasmer of the tool store does not run on this machine".to_string());
     }
     fs::create_dir_all(folder(store).join("bin")).map_err(failed)?;
-    let lines: String = patches.iter().map(|line| format!("{line}\n")).collect();
+    let (set, lines): (Vec<&String>, Vec<&String>) = patches.iter().partition(|line| line.starts_with(PATCH_SET_LINE));
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
     fs::write(patches_file(store), lines).map_err(failed)?;
+    // the set of the Wasmer that was here before is not the set of this one
+    match set.first().and_then(|line| line.strip_prefix(PATCH_SET_LINE)) {
+        Some(set) => fs::write(patch_set_file(store), format!("{set}\n")).map_err(failed)?,
+        None => {
+            let _ = fs::remove_file(patch_set_file(store));
+        }
+    }
     fs::rename(&part, &own).map_err(failed)
 }
 
@@ -294,7 +326,7 @@ pub fn take(
 }
 
 fn send(node: &Node, build: &Build) -> Result<(), String> {
-    for line in &build.patches {
+    for line in build.patches.iter().filter(|line| !line.starts_with(PATCH_SET_LINE)) {
         eprintln!("{line}");
     }
     eprintln!("tools: sending Wasmer {WASMER_VERSION} to {}", node.name);
