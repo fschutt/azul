@@ -9,7 +9,7 @@
 //! and an `AzulKeyring` cannot be made outside it (`footprint_gate.rs`). Three rules keep it so:
 //!
 //! - `keyring-built-by-an-app`: `azlin_keyring(`, `azlin_keyring_of(` and the constructors of
-//!   `AppKeyrings` (`closed`, `closed_in`, `opened_for`) are called in the files of the list only,
+//!   `AppKeyrings` (`closed`, `closed_in`, `opened_for`, `opened_in`) are called in the files of the list only,
 //!   each file with the reason its keyrings are made there and why that is not the start. A new
 //!   call is a finding: the person who adds it says where its gate closes and what opens it.
 //! - `keyring-asked-by-hand`: `Keyring::get_blocking`, `store_blocking`, `delete_blocking` (and the
@@ -26,7 +26,9 @@
 
 use std::path::{Path, PathBuf};
 
-use azul_srcgate::{calls, method_calls, Allow, Budget, Gate, Located, Orphans, Root, Rule};
+use azul_srcgate::{
+    calls, code, method_calls, workspace, Allow, Budget, Gate, Located, Orphans, Root, Rule,
+};
 
 const ROOTS: &[Root] = &[
     Root { dir: "apps", min_files: 150 },
@@ -47,6 +49,7 @@ const BUILDERS: &[&str] = &[
     "AppKeyrings::closed",
     "AppKeyrings::closed_in",
     "AppKeyrings::opened_for",
+    "AppKeyrings::opened_in",
 ];
 
 /// The calls of azul's blocking keyring, as paths.
@@ -197,8 +200,8 @@ const ALLOWED: &[Allow] = &[
     Allow::rule(
         "libs/storage-azul/src/azul_keyring.rs",
         OPEN,
-        "AppKeyrings::opened_for: the constructor for a command line program (the bridge, git's helper) that the \
-         person's command started",
+        "AppKeyrings::opened_for and AppKeyrings::opened_in: the constructors for a command line program (the \
+         bridge, git's helper, a program with a service of its own) that the person's command started",
     ),
     Allow::rule(
         "apps/workspace/src/ws.rs",
@@ -217,6 +220,7 @@ fn rules() -> Vec<Rule> {
                 "let k = azul_storage_azul::azul_keyring::azlin_keyring_of(&gate, \"io.example\", Asking::Never);",
                 "let a = AppKeyrings::closed(\"an action\");",
                 "let a = azul_appkit::ai_page::AppKeyrings::opened_for(\"a command\");",
+                "let a = AppKeyrings::opened_in(\"io.example\", \"a command\");",
             ],
             &[
                 "pub fn azlin_keyring(gate: &KeyringGate, asking: Asking) -> GatedKeyring<AzulKeyring> { x }",
@@ -224,6 +228,7 @@ fn rules() -> Vec<Rule> {
                 "let k = holder.azlin_keyring(&gate);",
                 "let a = keyrings.user();",
                 "let a = AppKeyrings::clone(&other);",
+                "pub fn opened_in(service: &str, why: &'static str) -> AppKeyrings { x }",
             ],
         ),
         Rule::new(
@@ -351,4 +356,91 @@ fn a_keyring_named_in_a_comment_a_message_or_a_test_is_no_finding() {
     );
     assert_eq!(check(&base, &[]), Ok(0));
     let _ = std::fs::remove_dir_all(base);
+}
+
+/// The factory: the one file that holds `AppKeyrings`.
+const FACTORY: &str = "libs/storage-azul/src/azul_keyring.rs";
+
+/// The public functions of `impl AppKeyrings` that make an `AppKeyrings`: no receiver, and the type
+/// itself as the result. Comments and test items are not read.
+fn constructors_of(src: &str) -> Vec<String> {
+    let text = code(src);
+    let Some(start) = text.find("impl AppKeyrings {") else {
+        return Vec::new();
+    };
+    let body = &text[start..];
+    let mut depth = 0_i32;
+    let mut end = body.len();
+    for (at, c) in body.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = at;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rest = &body[..end];
+    let mut found = Vec::new();
+    while let Some(at) = rest.find("pub fn ") {
+        rest = &rest[at + "pub fn ".len()..];
+        let Some(open) = rest.find('{') else {
+            break;
+        };
+        let header = &rest[..open];
+        let name: String = header
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let params = header.split_once('(').map_or("", |(_, tail)| tail);
+        let receiver = params
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == "self");
+        let result = header.rsplit_once("->").map_or("", |(_, r)| r.trim());
+        if !receiver && (result == "AppKeyrings" || result == "Self") {
+            found.push(name);
+        }
+    }
+    found
+}
+
+#[test]
+fn the_constructor_finder_reads_a_planted_impl() {
+    let planted = "impl AppKeyrings {\n    /// pub fn in_a_comment() -> AppKeyrings {\n    pub fn made(why: &'static str) -> AppKeyrings {\n        x\n    }\n    pub fn made_in(service: &str, why: &'static str) -> Self {\n        x\n    }\n    fn private_one() -> AppKeyrings {\n        x\n    }\n    pub fn user(&self) -> std::sync::Arc<dyn KeyringStore> {\n        x\n    }\n    pub fn copy(&self) -> AppKeyrings {\n        x\n    }\n    pub fn gate(&self) -> &KeyringGate {\n        x\n    }\n}\npub fn outside() -> AppKeyrings {\n    x\n}\n";
+    assert_eq!(constructors_of(planted), ["made", "made_in"]);
+    assert!(constructors_of("pub fn alone() -> AppKeyrings { x }").is_empty());
+}
+
+/// A new way to build an `AppKeyrings` that the list of builders does not know would be a keyring
+/// made where no rule reads it; a builder that is no function any more is a stale line.
+#[test]
+fn every_public_constructor_of_app_keyrings_is_a_builder_of_the_list_and_the_list_has_no_other() {
+    let path = workspace().join(FACTORY);
+    let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let found = constructors_of(&src);
+    for known in ["closed", "closed_in", "opened_for", "opened_in"] {
+        assert!(
+            found.iter().any(|name| name == known),
+            "the finder did not find `AppKeyrings::{known}` in {FACTORY}: {found:?}"
+        );
+    }
+    for name in &found {
+        let builder = format!("AppKeyrings::{name}");
+        assert!(
+            BUILDERS.contains(&builder.as_str()),
+            "{FACTORY} makes `{builder}` and BUILDERS does not name it: add it, so that a call of it is read by the rule {BUILT}"
+        );
+    }
+    for builder in BUILDERS {
+        if let Some(name) = builder.strip_prefix("AppKeyrings::") {
+            assert!(
+                found.iter().any(|f| f == name),
+                "BUILDERS names `{builder}` and {FACTORY} has no such constructor: {found:?}"
+            );
+        }
+    }
 }

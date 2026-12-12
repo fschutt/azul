@@ -197,6 +197,14 @@ impl AppKeyrings {
         AppKeyrings::behind(KeyringGate::opened_for(why), KeyringNamespace::azlin_shared(), why)
     }
 
+    /// The keyrings of the service `service` behind a gate that is open from the start: for a
+    /// program whose whole run is one explicit action of the person (a command they typed), and
+    /// that keeps its items in a service of its own.
+    #[must_use]
+    pub fn opened_in(service: &str, why: &'static str) -> AppKeyrings {
+        AppKeyrings::behind(KeyringGate::opened_for(why), KeyringNamespace::named(service), why)
+    }
+
     fn behind(gate: KeyringGate, namespace: KeyringNamespace, why: &'static str) -> AppKeyrings {
         AppKeyrings {
             user: std::sync::Arc::new(keyring_in(&gate, namespace.clone(), Asking::User).opening_for(why)),
@@ -710,3 +718,7 @@ mod tests {
         drop(again);
     }
 }
+
+#[cfg(all(test, feature = "memory-keyring"))]
+#[path = "azul_keyring_opened_in_test.rs"]
+mod opened_in_tests;
