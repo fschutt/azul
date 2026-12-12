@@ -321,6 +321,11 @@ pub(crate) fn write_notes_here(
     let generator = local.as_mut().map(|writer| writer as &mut dyn Generator);
     let (output, model_error) = write_notes_checked(title, transcript, chat, generator, stop)?;
     let problem = local.as_ref().and_then(|writer| match (model_error, writer.problem()) {
+        // A reason with words of its own (the runtime library is missing) is said in the language of this thread.
+        (_, Some(_)) if writer.said().is_some() => writer.said().map(|said| {
+            let args: Vec<(&str, Arg)> = said.args.iter().map(|(name, value)| (*name, Arg::from(value.as_str()))).collect();
+            t_args(said.key, &args)
+        }),
         (_, Some(why)) => Some(why.to_string()),
         (Some(key), None) => Some(t(key)),
         (None, None) => None,

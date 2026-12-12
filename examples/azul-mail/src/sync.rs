@@ -312,6 +312,9 @@ pub struct SyncReport {
     pub ai: Option<crate::ai_run::Outcome>,
     /// Why the on-device sorting did not run, or stopped, this time. The next Send / Receive tries again.
     pub ai_problem: Option<String>,
+    /// The same reason in the words of the app, when it has some of its own (the runtime library is not on this computer): the window
+    /// says this instead of the text of `ai_problem`.
+    pub ai_problem_said: Option<azul_localai::local::Said>,
     /// A provider other than this device took part in the sorting: who, how many requests, why it stopped. `None`: the models on
     /// this device did it, or nothing ran.
     pub ai_remote: Option<crate::ai_run::AiRemote>,

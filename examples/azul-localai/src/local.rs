@@ -3,9 +3,11 @@
 //!
 //! What has to be on the disk, and where it comes from:
 //!
-//! * The runtime, one library: `libazul_localai_candle.so` (Linux, Android), `libazul_localai_candle.dylib` (macOS) or
-//!   `azul_localai_candle.dll` (Windows). It is built from `examples/azul-localai-candle` (`cargo build --release --lib` there) and
-//!   ships next to the app. It is looked for in the variable [`RUNTIME_VAR`], next to the executable, and in `runtime/` of the models folder.
+//! * The runtime, one library: `libazul_localai_candle.so` (Linux, Android), `libazul_localai_candle.dylib` (macOS, iOS) or
+//!   `azul_localai_candle.dll` (Windows). It is built from `examples/azul-localai-candle` (`scripts/ci/localai_runtime.sh`) and ships
+//!   with the app: in the archive of a desktop app next to the program, in `lib/<abi>/` of an Android app, in `Frameworks/` of an iOS app.
+//!   It is looked for in the variable [`RUNTIME_VAR`], next to the executable, in `Frameworks/` next to the executable, in `runtime/` of
+//!   the models folder and, on Android, in the library folder of the app (the loader finds it by its name).
 //! * The writers (Qwen3 0.6B, 1.7B, 4B): the Download button of the On-device AI page. The files are pinned in the catalog.
 //! * The Kev classifier: [`KEV_0_6B_GGUF`]. It is not published yet (ledger LAI-14), so it has no Download button. It is made from the
 //!   public adapter and the public base model by `bench/run.sh candle-kev`, which prints its size and SHA-384, and installed with
@@ -24,7 +26,7 @@ use crate::{
     ask::{AiError, Classifier, Flow, GenLimits, Generated, Generator},
     catalog::{ModelSpec, KEV_0_6B, KEV_0_6B_GGUF, QWEN3_0_6B, QWEN3_1_7B, QWEN3_4B},
     limits::ram_short,
-    loader::{LoadedGenerator, LoadedKev, Runtime},
+    loader::{LoadedGenerator, LoadedKev, LoaderError, Runtime},
     store::{ModelStore, Status},
 };
 
@@ -32,6 +34,10 @@ use crate::{
 pub const RUNTIME_VAR: &str = "AZLIN_LOCALAI_RUNTIME";
 /// The folder of the models folder where the runtime may be.
 pub const RUNTIME_DIR: &str = "runtime";
+/// The folder next to the executable where an iOS app keeps the libraries it ships (the system only loads code from there).
+pub const FRAMEWORKS_DIR: &str = "Frameworks";
+/// What an app names the library folder of an Android app in the list of places: the loader finds the file there by its name.
+pub const ANDROID_LIBRARY_FOLDER: &str = "the library folder of the app";
 
 /// The writers, the largest first: the order in which one is picked.
 pub static WRITERS: [&ModelSpec; 3] = [&QWEN3_4B, &QWEN3_1_7B, &QWEN3_0_6B];
@@ -48,7 +54,8 @@ pub const fn runtime_file_name() -> &'static str {
     }
 }
 
-/// The places the runtime is looked for, in order: the variable, the folder of the executable, `runtime/` of the models folder.
+/// The places the runtime is looked for, in order: the variable, the folder of the executable, `Frameworks/` next to the executable,
+/// `runtime/` of the models folder. (An Android app has one more place that is no file path: [`ANDROID_LIBRARY_FOLDER`].)
 #[must_use]
 pub fn runtime_candidates(var: Option<&str>, exe_dir: Option<&Path>, models_root: &Path) -> Vec<PathBuf> {
     let mut places = Vec::new();
@@ -57,6 +64,7 @@ pub fn runtime_candidates(var: Option<&str>, exe_dir: Option<&Path>, models_root
     }
     if let Some(dir) = exe_dir {
         places.push(dir.join(runtime_file_name()));
+        places.push(dir.join(FRAMEWORKS_DIR).join(runtime_file_name()));
     }
     places.push(models_root.join(RUNTIME_DIR).join(runtime_file_name()));
     places
@@ -80,8 +88,8 @@ pub fn find_runtime_in(var: Option<&str>, exe_dir: Option<&Path>, models_root: &
 ///
 /// # Errors
 ///
-/// [`AiError::Backend`] with the places that were looked at when there is no runtime, or why the file was refused;
-/// [`AiError::NoModel`] on a processor that cannot run it.
+/// [`AiError::RuntimeMissing`] with the places that were looked at when there is no runtime; [`AiError::Backend`] with why a file
+/// was refused; [`AiError::NoModel`] on a processor that cannot run it.
 pub fn open_runtime(models_root: &Path) -> Result<Runtime, AiError> {
     let var = std::env::var(RUNTIME_VAR).ok();
     let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
@@ -94,14 +102,23 @@ pub fn open_runtime(models_root: &Path) -> Result<Runtime, AiError> {
 ///
 /// As [`open_runtime`].
 pub fn open_runtime_in(var: Option<&str>, exe_dir: Option<&Path>, models_root: &Path) -> Result<Runtime, AiError> {
-    let Some(path) = find_runtime_in(var, exe_dir, models_root) else {
-        return Err(AiError::Backend(format!(
-            "the on-device AI runtime ({}) was not found: set {RUNTIME_VAR}, or put it next to the app or in {}",
-            runtime_file_name(),
-            models_root.join(RUNTIME_DIR).display()
-        )));
-    };
-    Ok(Runtime::open(&path)?)
+    if let Some(path) = find_runtime_in(var, exe_dir, models_root) {
+        return Ok(Runtime::open(&path)?);
+    }
+    // An Android app is no executable of its own: the library lies in the library folder of the app, where the loader finds a file by its name.
+    if cfg!(target_os = "android") {
+        match Runtime::open(Path::new(runtime_file_name())) {
+            Ok(runtime) => return Ok(runtime),
+            Err(LoaderError::Open(_)) => {}
+            Err(other) => return Err(other.into()),
+        }
+    }
+    let mut places: Vec<String> = Vec::new();
+    if cfg!(target_os = "android") {
+        places.push(ANDROID_LIBRARY_FOLDER.to_string());
+    }
+    places.extend(runtime_candidates(var, exe_dir, models_root).iter().map(|p| p.display().to_string()));
+    Err(AiError::RuntimeMissing { file: runtime_file_name().to_string(), places })
 }
 
 /// What the files of a model are: not there (or half way: nothing to run), or whole.
@@ -127,24 +144,44 @@ pub fn kev_onnx_only(store: &ModelStore) -> Option<&'static str> {
     )
 }
 
+/// A sentence the app says in the person's language: a key of this crate's words (`words::keys`) and its named arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub key: &'static str,
+    pub args: Vec<(&'static str, String)>,
+}
+
+impl Said {
+    fn of(error: &AiError) -> Option<Self> {
+        matches!(error, AiError::RuntimeMissing { .. }).then(|| Self { key: error.key(), args: error.args() })
+    }
+}
+
 /// The Kev classifier of this device. The model is loaded at the first question.
 pub struct LocalKev {
     store: ModelStore,
     loaded: Option<LoadedKev>,
     problem: Option<String>,
+    said: Option<Said>,
 }
 
 impl LocalKev {
     /// The classifier, or `None` when the Kev GGUF is not installed (the words decide alone then).
     #[must_use]
     pub fn of(store: &ModelStore) -> Option<Self> {
-        present(store, &KEV_0_6B_GGUF).then(|| Self { store: store.clone(), loaded: None, problem: None })
+        present(store, &KEV_0_6B_GGUF).then(|| Self { store: store.clone(), loaded: None, problem: None, said: None })
     }
 
     /// Why a question could not be asked: the sentence of the runtime or the store, when one failed.
     #[must_use]
     pub fn problem(&self) -> Option<&str> {
         self.problem.as_deref()
+    }
+
+    /// The same reason as words of the person's language, for the failures that have them (a runtime that is not on this device).
+    #[must_use]
+    pub fn said(&self) -> Option<&Said> {
+        self.said.as_ref()
     }
 
     fn load(&mut self) -> Result<&mut LoadedKev, AiError> {
@@ -158,6 +195,7 @@ impl LocalKev {
                 Ok(kev) => self.loaded = Some(kev),
                 Err(error) => {
                     self.problem = Some(sentence(&error));
+                    self.said = Said::of(&error);
                     return Err(error);
                 }
             }
@@ -186,13 +224,14 @@ pub struct LocalWriter {
     spec: &'static ModelSpec,
     loaded: Option<LoadedGenerator>,
     problem: Option<String>,
+    said: Option<Said>,
 }
 
 impl LocalWriter {
     /// The writer [`pick_writer`] picks among the installed ones, or `None` when there is none (the key sentences then).
     #[must_use]
     pub fn of(store: &ModelStore, free_mb: Option<u64>) -> Option<Self> {
-        pick_writer(|spec| present(store, spec), free_mb).map(|spec| Self { store: store.clone(), spec, loaded: None, problem: None })
+        pick_writer(|spec| present(store, spec), free_mb).map(|spec| Self { store: store.clone(), spec, loaded: None, problem: None, said: None })
     }
 
     /// The model that was picked.
@@ -207,6 +246,12 @@ impl LocalWriter {
         self.problem.as_deref()
     }
 
+    /// The same reason as words of the person's language, for the failures that have them (a runtime that is not on this device).
+    #[must_use]
+    pub fn said(&self) -> Option<&Said> {
+        self.said.as_ref()
+    }
+
     fn load(&mut self) -> Result<&mut LoadedGenerator, AiError> {
         if self.loaded.is_none() {
             let spec = self.spec;
@@ -219,6 +264,7 @@ impl LocalWriter {
                 Ok(generator) => self.loaded = Some(generator),
                 Err(error) => {
                     self.problem = Some(sentence(&error));
+                    self.said = Said::of(&error);
                     return Err(error);
                 }
             }
@@ -254,6 +300,9 @@ fn sentence(error: &AiError) -> String {
         AiError::NoModel => "this processor cannot run the on-device AI runtime".to_string(),
         AiError::Cancelled => "stopped".to_string(),
         AiError::TooLarge(_) => "the text is larger than the model takes".to_string(),
+        AiError::RuntimeMissing { file, places } => {
+            format!("the on-device AI runtime ({file}) was not found: it ships with the app and belongs next to it; looked in {}", places.join(", "))
+        }
     }
 }
 

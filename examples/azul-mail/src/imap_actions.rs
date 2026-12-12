@@ -372,7 +372,12 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
         ));
     }
     if let Some(why) = report.ai_problem.as_deref() {
-        sentences.push(t_args("azmail-ai-problem", &[("why", Arg::from(why))]));
+        // A reason that has words of its own (the runtime library is missing) is said in the language of the window.
+        let said = report.ai_problem_said.as_ref().map(|said| {
+            let args: Vec<(&str, Arg)> = said.args.iter().map(|(name, value)| (*name, Arg::from(value.as_str()))).collect();
+            t_args(said.key, &args)
+        });
+        sentences.push(t_args("azmail-ai-problem", &[("why", Arg::from(said.as_deref().unwrap_or(why)))]));
     }
     if let Some(remote) = report.ai_remote.as_ref() {
         // The badge: the text of mail left this device, and where it went.

@@ -2198,7 +2198,10 @@ fn sort_with_local(
     let classifier = kev.as_mut().map(|kev| kev as &mut dyn azul_localai::ask::Classifier);
     match ai_run::after_sync(store, rules, classifier, limits, &|| false) {
         Ok(outcome) => report.ai = Some(outcome),
-        Err(why) => report.ai_problem = Some(kev.as_ref().and_then(|k| k.problem()).map_or_else(|| why.to_string(), str::to_string)),
+        Err(why) => {
+            report.ai_problem = Some(kev.as_ref().and_then(|k| k.problem()).map_or_else(|| why.to_string(), str::to_string));
+            report.ai_problem_said = kev.as_ref().and_then(|k| k.said()).cloned();
+        }
     }
     // The only Kev file here is the ONNX one of the catalog: say why the words decide alone.
     if report.ai_problem.is_none() {

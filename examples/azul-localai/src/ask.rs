@@ -17,6 +17,8 @@ pub enum AiError {
     TooLarge(Note),
     /// The runtime failed: its sentence.
     Backend(String),
+    /// The runtime library is not on this device. It ships with the app: `file` is its name, `places` is where it was looked for.
+    RuntimeMissing { file: String, places: Vec<String> },
 }
 
 impl AiError {
@@ -28,6 +30,17 @@ impl AiError {
             AiError::Cancelled => "ai-error-cancelled",
             AiError::TooLarge(_) => "ai-error-too-large",
             AiError::Backend(_) => "ai-error-backend",
+            AiError::RuntimeMissing { .. } => "ai-error-runtime-missing",
+        }
+    }
+
+    /// The named arguments of the sentence of [`AiError::key`], for the errors that have any: `file` and `places` of a missing runtime
+    /// (the places are one text, separated by commas).
+    #[must_use]
+    pub fn args(&self) -> Vec<(&'static str, String)> {
+        match self {
+            AiError::RuntimeMissing { file, places } => vec![("file", file.clone()), ("places", places.join(", "))],
+            _ => Vec::new(),
         }
     }
 }
