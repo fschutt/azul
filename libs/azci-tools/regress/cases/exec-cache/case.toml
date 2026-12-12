@@ -23,5 +23,5 @@ name = "spawn_ms"
 max = 30
 
 [stock]
-result = "unknown"
-seen = "not yet run"
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, runs 49002300953 (spawn median 73.0 ms against 0.5 ms patched; all five steps ran the bytes on disk) and 49003285939 (66.8 ms against 0.5 ms); stock is correct, only slow"
