@@ -457,3 +457,72 @@ fn with_the_switch_off_no_file_of_the_site_links_the_reader_and_its_pages_are_st
     let xml = docgen::apps::site_map().sitemap_xml(&listed);
     assert!(!xml.contains("/apps/reader") && xml.contains("/apps/player</loc>"), "{xml}");
 }
+
+// ---- no page ends with the name of a product as a link ------------------------------------------------------------
+
+/// The link a page ends with, when its last paragraph is a link and nothing else, and no arrow says that it leads back: the address
+/// and the text. A designed link back (`&larr; Back to blog`) is not one of them.
+fn trailing_bare_link(html: &str) -> Option<(String, String)> {
+    let end = html.find("</main>")?;
+    let mut rest = html[..end].trim_end();
+    while let Some(shorter) = ["</div>", "</section>", "</article>"].iter().find_map(|c| rest.strip_suffix(c)) {
+        rest = shorter.trim_end();
+    }
+    let rest = rest.strip_suffix("</p>")?;
+    let open = rest.rfind("<p")?;
+    let paragraph = &rest[open..];
+    if !paragraph[2..].starts_with(|c: char| c == '>' || c == ' ') {
+        return None;
+    }
+    let inner = &paragraph[paragraph.find('>')? + 1..];
+    if !(inner.starts_with("<a ") && inner.ends_with("</a>") && inner.matches("<a ").count() == 1) {
+        return None;
+    }
+    let tag = &inner[..inner.find('>')?];
+    let href = tag.split("href=\"").nth(1)?.split('"').next()?.to_string();
+    let text = inner[inner.find('>')? + 1..inner.len() - "</a>".len()].to_string();
+    (!text.contains("&larr;") && !text.contains('\u{2190}')).then_some((href, text))
+}
+
+#[test]
+fn the_check_of_a_trailing_link_finds_the_bare_name_and_lets_a_link_back_with_an_arrow_pass() {
+    let page = |last: &str| format!("<main>\n<section>\n<div class=\"container\">\n<h2>x</h2>\n<p>text</p>\n{last}</div>\n</section>\n</main>");
+    assert_eq!(
+        trailing_bare_link(&page("<p><a href=\"/apps/contacts\">Contacts</a></p>\n")),
+        Some(("/apps/contacts".to_string(), "Contacts".to_string()))
+    );
+    assert_eq!(trailing_bare_link(&page("<p>Reader</p>\n")), None, "a name that is no link is not looked for here");
+    assert_eq!(trailing_bare_link(&page("<p><a href=\"/blog\">&larr; Back to blog</a></p>\n")), None);
+    assert_eq!(trailing_bare_link(&page("<p>Read the <a href=\"/apps/x\">page</a></p>\n")), None);
+    assert_eq!(trailing_bare_link(&page("<p class=\"app-links\"><a href=\"/apps/x\">&larr; X</a></p>\n<p>text</p>\n")), None);
+    assert_eq!(trailing_bare_link("<p><a href=\"/x\">X</a></p>"), None, "a page with no main part");
+}
+
+#[test]
+fn no_page_of_the_site_ends_with_the_name_of_a_product_or_an_app_as_a_bare_link() {
+    let (_dir, pages) = written_site();
+    let mut seen = 0;
+    let mut stray = Vec::new();
+    for page in pages.iter().filter(|p| p.extension().is_some_and(|e| e == "html")) {
+        let html = fs::read_to_string(page).unwrap();
+        seen += 1;
+        if let Some((href, text)) = trailing_bare_link(&html) {
+            stray.push(format!("{}: ends with <a href=\"{href}\">{text}</a>", page.display()));
+        }
+    }
+    assert!(seen > 100, "the check saw {seen} pages");
+    assert!(stray.is_empty(), "{} pages end with a stray link:\n{}", stray.len(), stray.join("\n"));
+}
+
+#[test]
+fn the_releases_page_of_an_app_leads_back_in_its_head_and_the_page_does_not_end_with_the_name() {
+    let (dir, _) = written_site();
+    for slug in ["contacts", "present", "drive"] {
+        let html = fs::read_to_string(dir.path().join(format!("apps/{slug}/releases/index.html"))).unwrap();
+        let back = format!("<p class=\"app-links\"><a href=\"/apps/{slug}\">&larr; ");
+        assert!(html.contains(&back), "apps/{slug}/releases has no link back: {html}");
+        // the link back stands before the downloads, and the page ends with the notes of its last release
+        assert!(html.find(&back).unwrap() < html.find("<h2>Downloads</h2>").unwrap_or(usize::MAX), "{slug}");
+        assert!(trailing_bare_link(&html).is_none(), "apps/{slug}/releases ends with a link");
+    }
+}

@@ -828,7 +828,7 @@ fn the_lists_of_a_text_hang_the_same_on_every_page() {
 
 #[test]
 fn the_release_notes_of_an_app_have_a_hierarchy_room_and_a_hanging_indent() {
-    // The page of `/apps/<app>/releases`: the version (h2), its date, the sentence under it, then a month (h3) with its bullets (ul).
+    // The page of `/apps/<app>/releases`: the version and its date (h2), the sentence under it, then a month (h3) with its bullets (ul).
     let all = families();
     let (releases, docs) = (&all[5], &all[0]);
     assert_eq!(releases.name, "the releases of an app");
@@ -841,19 +841,62 @@ fn the_release_notes_of_an_app_have_a_hierarchy_room_and_a_hanging_indent() {
         assert!(above_month >= 24.0 && above_month > below_text, "at {width} px the month has {above_month} px above, the sentence {below_text} px below");
         let above_version = margin_px(&releases.rules, &releases.heading("h2"), "top", width).unwrap();
         assert!(above_version > above_month, "at {width} px the version has {above_version} px above, a month {above_month}");
+        // the date stands on the line of the version, with room before it
         let date = {
             let mut c = releases.body.clone();
-            c.push(el("p", &["app-release-date"], ""));
+            c.push(el("h2", &["app-release-head"], ""));
+            c.push(el("time", &["app-release-date"], ""));
             c
         };
-        let gap = margin_px(&releases.rules, &date, "bottom", width).unwrap();
-        assert!(gap > 0.0, "the date of a release has room under it");
+        let gap = margin_px(&releases.rules, &date, "left", width).unwrap();
+        assert!(gap > 0.0, "the date of a release has room before it");
         // the bullets hang by the indent of the lists of the guide
         let mut ul = releases.body.clone();
         ul.push(el("ul", &[], ""));
         let mut docs_ul = docs.body.clone();
         docs_ul.push(el("ul", &[], ""));
         assert_eq!(value(&releases.rules, &ul, "padding-left", width), value(&docs.rules, &docs_ul, "padding-left", width));
+    }
+}
+
+#[test]
+fn the_notes_of_a_release_are_set_in_by_one_and_a_half_em_at_every_width_and_the_lists_keep_their_markers() {
+    let all = families();
+    let releases = &all[5];
+    assert_eq!(releases.name, "the releases of an app");
+    // one rule, in no media query: the notes are set in the same on a phone and on a laptop
+    let own: Vec<&Rule> = releases.rules.iter().filter(|r| r.selector.contains("app-release-notes")).collect();
+    assert_eq!(own.len(), 1, "one rule sets the notes of a release");
+    assert!(own[0].media.is_empty(), "the indent of the notes is the same at every width: {:?}", own[0].media);
+    for width in WIDTHS {
+        let mut notes = releases.body.clone();
+        notes.push(el("div", &["app-release-notes"], ""));
+        let em = font_px(&releases.rules, &notes, width);
+        let indent = margin_px(&releases.rules, &notes, "left", width).expect("the notes have an indent");
+        assert!((indent - 1.5 * em).abs() < 0.01, "at {width} px the notes are set in by {indent} px, 1.5 em is {}", 1.5 * em);
+        // the line with the version and the date stands at the left edge
+        let mut head = releases.body.clone();
+        head.push(el("h2", &["app-release-head"], ""));
+        assert!(
+            matches!(value(&releases.rules, &head, "margin-left", width).as_deref(), None | Some("0")),
+            "at {width} px the heading line is not set in"
+        );
+        // a list in the notes keeps the padding that holds its markers, and no rule takes the markers away
+        let mut ul = notes.clone();
+        ul.push(el("ul", &[], ""));
+        let pad = value(&releases.rules, &ul, "padding-left", width).expect("a list has a padding");
+        assert!(pad.trim_end_matches("px").parse::<f64>().is_ok_and(|n| n > 0.0), "at {width} px a list has the padding {pad}");
+        for prop in ["list-style", "list-style-type"] {
+            let found = value(&releases.rules, &ul, prop, width);
+            assert!(!matches!(found.as_deref(), Some(v) if v.starts_with("none")), "at {width} px {prop} of a list is {found:?}");
+        }
+        // the date is a word of the heading line, not a block of its own
+        let mut date = head.clone();
+        date.push(el("time", &["app-release-date"], ""));
+        for prop in ["display", "float", "position"] {
+            let found = value(&releases.rules, &date, prop, width);
+            assert!(matches!(found.as_deref(), None | Some("inline")), "at {width} px {prop} of the date is {found:?}");
+        }
     }
 }
 

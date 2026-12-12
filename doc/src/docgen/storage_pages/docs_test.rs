@@ -575,3 +575,17 @@ fn the_docs_say_azctl_is_the_window_and_the_command_line_and_show_a_sample() {
     assert!(html.contains("Sample output with made-up data:"));
     assert!(html.contains("3 disks, worst first") && html.contains("NODE  DISK  WAITING"));
 }
+
+#[test]
+fn the_releases_page_of_the_storage_server_leads_back_at_the_top_and_ends_with_no_link() {
+    let map = SiteMap::embedded();
+    let product = map.product(SERVER_PRODUCT).unwrap();
+    let html = storage_releases_page(product, &content(), "/storage/docs");
+    let back = format!("<p class=\"app-links\"><a href=\"/storage\">&larr; {}</a></p>", product.name);
+    assert!(html.contains(&back), "{html}");
+    assert!(html.find(&back).unwrap() < html.find("<h2>Downloads</h2>").unwrap(), "the way back stands before the downloads");
+    assert!(!html.contains("<p><a href=\"/storage\">"), "no paragraph of its own holds the name: {html}");
+    // nothing after the sentence about the checksums but the end of the page
+    let tail = &html[html.find("before using it.</p>").expect("the sentence about the checksums")..];
+    assert!(!tail[..tail.find("</main>").unwrap()].contains("<a "), "{tail}");
+}

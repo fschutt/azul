@@ -754,12 +754,14 @@ pub fn releases_html(
     } else {
         format!("<h2>Downloads</h2>\n{downloads}")
     };
-    let name = esc(name_of(map, app));
-    let back = if is_linked(map, app) { format!("<a href=\"/apps/{slug}\">{name}</a>") } else { name };
-    let body = format!(
-        "{downloads}{}<p>{back}</p>\n",
-        app_copy::changelog_html(copy, version, date),
-    );
+    // The way back to the page of the app is the first line under the title, in the row the page of the app has
+    // for its links. Nothing trails the page. An app that is not linked has no link to its page.
+    let back = if is_linked(map, app) {
+        format!("<p class=\"app-links\"><a href=\"/apps/{slug}\">&larr; {}</a></p>\n", esc(name_of(map, app)))
+    } else {
+        String::new()
+    };
+    let body = format!("{back}{downloads}{}", app_copy::changelog_html(copy, version, date));
     let main = format!(
         "{}{}",
         hero_html(&format!("{} releases", name_of(map, app)), ""),

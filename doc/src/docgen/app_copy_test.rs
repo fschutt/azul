@@ -340,14 +340,48 @@ fn a_release_without_a_date_shows_the_date_of_its_version() {
         notes: lines(&["- Oldest."]),
     });
     let html = changelog_html(Some(&c), "0.2.0", "2026-12-05");
-    assert!(html.contains("<h2>0.2.0</h2>\n<p class=\"app-release-date\"><time datetime=\"2026-12-05\">"), "{html}");
-    assert!(!html.contains("<h2>0.1.0</h2>\n<p class=\"app-release-date\">"), "{html}");
-    assert!(html.contains("<time datetime=\"2026-01-02\">2026-01-02</time>"), "{html}");
-    let order: Vec<usize> = ["<h2>0.2.0</h2>", "<h2>0.1.0</h2>", "<h2>0.0.9</h2>"]
+    assert!(
+        html.contains("<h2 class=\"app-release-head\">0.2.0 <time class=\"app-release-date\" datetime=\"2026-12-05\">2026-12-05</time></h2>"),
+        "{html}"
+    );
+    assert!(html.contains("<h2 class=\"app-release-head\">0.1.0</h2>"), "a release with no date has the version alone: {html}");
+    assert!(
+        html.contains("<h2 class=\"app-release-head\">0.0.9 <time class=\"app-release-date\" datetime=\"2026-01-02\">2026-01-02</time></h2>"),
+        "{html}"
+    );
+    let order: Vec<usize> = ["<h2 class=\"app-release-head\">0.2.0", "<h2 class=\"app-release-head\">0.1.0", "<h2 class=\"app-release-head\">0.0.9"]
         .iter()
         .map(|h| html.find(h).unwrap())
         .collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "the data's order is kept");
+}
+
+#[test]
+fn a_release_is_one_heading_line_and_its_notes_stand_in_a_box_of_their_own_with_their_lists() {
+    let mut c = copy();
+    c.changelog[0].notes = lines(&["The first release.", "", "### December 2026", "", "- Added a thing.", "- Added another."]);
+    c.changelog.push(ChangelogEntry {
+        version: "0.1.0".to_string(),
+        date: Some("2026-01-02".to_string()),
+        notes: lines(&["- Older."]),
+    });
+    let html = changelog_html(Some(&c), "0.2.0", "2026-12-05");
+    // the version and the date are the one heading, the date has no paragraph of its own
+    assert_eq!(html.matches("<h2").count(), 2, "{html}");
+    assert!(!html.contains("<p class=\"app-release-date\""), "{html}");
+    assert!(
+        html.contains("</time></h2>\n<div class=\"app-release-notes\">\n<p>The first release.</p>"),
+        "the notes follow the heading line in their box: {html}"
+    );
+    // the box holds the notes with their month and their list, and it closes before the section does
+    let first = &html[..html.find("</section>").unwrap()];
+    let notes = &first[first.find("<div class=\"app-release-notes\">").unwrap()..];
+    assert!(notes.contains("<h3>December 2026</h3>") && notes.contains("<ul>") && notes.contains("<li>Added a thing.</li>"), "{notes}");
+    assert!(notes.ends_with("</div>\n"), "{notes}");
+    assert!(!first[..first.find("<div class=\"app-release-notes\">").unwrap()].contains("<li>"), "no note stands before its box");
+    // every release has a box of its own
+    assert_eq!(html.matches("<div class=\"app-release-notes\">").count(), 2);
+    assert_eq!(html.matches("</section>").count(), 2);
 }
 
 #[test]

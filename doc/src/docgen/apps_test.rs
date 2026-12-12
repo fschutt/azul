@@ -823,11 +823,10 @@ fn the_releases_page_has_the_changelog_of_the_copy_and_the_date_of_the_release()
     let m = manifest();
     let c = copy();
     let html = releases_html(&map, app(&m, "AzReview"), "0.2.0", Some(&c), "2026-12-05");
-    assert!(html.contains("<h2>0.2.0</h2>") && html.contains("<h2>0.1.0</h2>"), "{html}");
-    assert!(html.contains("<time datetime=\"2026-12-05\">2026-12-05</time>"), "{html}");
-    assert!(html.contains("<time datetime=\"2026-01-02\">2026-01-02</time>"), "{html}");
+    let head = |version: &str, date: &str| format!("<h2 class=\"app-release-head\">{version} <time class=\"app-release-date\" datetime=\"{date}\">{date}</time></h2>");
+    assert!(html.contains(&head("0.2.0", "2026-12-05")) && html.contains(&head("0.1.0", "2026-01-02")), "{html}");
     assert!(
-        html.find("<h2>Downloads</h2>").unwrap() < html.find("<h2>0.2.0</h2>").unwrap(),
+        html.find("<h2>Downloads</h2>").unwrap() < html.find(&head("0.2.0", "2026-12-05")).unwrap(),
         "the builds come first: {html}"
     );
 }
@@ -1799,7 +1798,7 @@ fn with_the_switch_on_the_reader_is_linked_again_everywhere() {
         "{page}"
     );
     assert!(page.contains("class=\"app-web\"") && !page.contains(NOINDEX), "{page}");
-    assert!(releases_html(&map, reader, "0.2.0", Some(&c), "").contains("<p><a href=\"/apps/reader\">Reader</a></p>"));
+    assert!(releases_html(&map, reader, "0.2.0", Some(&c), "").contains("<p class=\"app-links\"><a href=\"/apps/reader\">&larr; Reader</a></p>"));
     assert!(!docs_html(&map, reader, None, &[], Some(&c)).contains(NOINDEX));
     // the sitemap and the search name it
     assert!(map.sitemap_xml(&[]).contains("/apps/reader</loc>"));
@@ -1808,4 +1807,31 @@ fn with_the_switch_on_the_reader_is_linked_again_everywhere() {
     // and the page needs its file in the finished site
     let dir = tempfile::tempdir().unwrap();
     assert!(map.verify_tree(dir.path()).iter().any(|p| p.contains("app-reader")));
+}
+
+#[test]
+fn no_page_of_an_app_has_a_paragraph_that_holds_only_the_name_of_an_app_or_a_link_to_one() {
+    // The releases page once ended with `<p><a href="/apps/<slug>">Name</a></p>`, and `<p>Name</p>` for an app that is not linked.
+    // The way back is a link of the row under the title now, and the page ends with its last block.
+    let map = site_map();
+    let m = manifest();
+    let all = pages("0.2.0", "2026-12-12", Path::new("/nonexistent"), Path::new("/nonexistent"), &IndexMap::new());
+    assert_eq!(all.len(), 1 + 3 * m.apps.len(), "the list and three pages for every app");
+    for (path, html) in &all {
+        let main = &html[..html.find("</main>").unwrap_or(html.len())];
+        assert!(!main.contains("<p><a href=\"/apps/"), "{path} has a paragraph that holds only a link to an app");
+        for app in &m.apps {
+            let name = esc(name_of(&map, app));
+            assert!(!main.contains(&format!("<p>{name}</p>")), "{path} has a paragraph that holds only the name {name}");
+        }
+    }
+    // the releases page of every app that is linked has the way back in the row under the title, once
+    for app in m.apps.iter().filter(|a| is_linked(&map, a)) {
+        let slug = slug(&map, app);
+        let (_, html) = all.iter().find(|(p, _)| *p == format!("apps/{slug}/releases")).expect("the releases page");
+        let back = format!("<p class=\"app-links\"><a href=\"/apps/{slug}\">&larr; {}</a></p>", esc(name_of(&map, app)));
+        assert_eq!(html.matches(&back).count(), 1, "{slug}: {html}");
+        let title = html.find("</h1>").expect("the title");
+        assert!(title < html.find(&back).unwrap(), "{slug}: the way back is under the title");
+    }
 }

@@ -4307,7 +4307,15 @@ body.nav-open .fl-beta { visibility: hidden; }
 .app-copy p { margin: 0 0 0.65em; }
 .app-card-text { margin: 0 0 14px; }
 .app-card-text p { margin: 0; }
-.app-copy .app-release-date { margin: -4px 0 8px; color: var(--fl-soft1); }
+/* A release: the version and its date are one heading line, and the notes under it are set in by 1.5em at every
+   width, a phone included. The list keeps its markers: its own padding hangs them inside the indent. */
+.app-release-head .app-release-date {
+    margin-left: 0.6em;
+    font-size: var(--fl-t4);
+    white-space: nowrap;
+    color: var(--fl-soft1);
+}
+.app-release-notes { margin-left: 1.5em; }
 /* ---- FEATURE SECTIONS of an app page ----------------------------------------------------
    The features one under the other: a heading and text beside a large picture, the next
    section mirrored. The markup comes from docgen::app_copy::sections_html. The text stands
