@@ -4,8 +4,11 @@
     demo_build.py desktop --leg linux|macos-arm64|macos-intel|windows --apps "AzA AzB" --lib <libazul.a|azul.lib>
                           --out <dir> --results <dir> [--target <triple>] [--deployment-target 11.0] [--run-check]
                           [--variant desktop-e2e]    the QA build against the artifact-only lib, staged as <Name>-e2e-<platform>
-    demo_build.py android --target <triple> --apps "..." --libs <dir of lib artifacts> --out <dir> --results <dir>
-    demo_build.py ios     --target <triple> --apps "..." --libs <dir of lib artifacts> --out <dir> --results <dir>
+    demo_build.py android --target <triple> --apps "..." --libs <dir of lib artifacts> --out <dir> --results <dir> [--runtime <dir>]
+    demo_build.py ios     --target <triple> --apps "..." --libs <dir of lib artifacts> --out <dir> --results <dir> [--runtime <dir>]
+    (android, ios)        [--runtime <dir>]: the folder with localai-runtime-<column>.so|dylib (scripts/ci/localai_runtime.sh): the app of the
+                          manifest that says `local_ai = true` takes it into the APK (lib/<abi>/) or the .app (Frameworks/) and its build
+                          fails when the file is not there or the bundle does not hold it
     (android, ios)        [--variant mobile-e2e]: the QA build against the artifact-only lib variant of the manifest (the engine's
                           debug server), staged as <Name>-e2e-<column>, its result a file of its own with "variant" set
 
@@ -33,7 +36,9 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "ci"))
 import android_elf_check  # noqa: E402
+import check_localai_bundle  # noqa: E402  (the runtime library of the on-device AI: where a bundle keeps it, and the check of it)
 import demo_apps  # noqa: E402
 import demo_gate  # noqa: E402
 
@@ -453,6 +458,16 @@ def phone(args, job, kind):
             job.result(app, column, args.target, "failed", f"the library {artifact_name} did not arrive",
                        seconds=time.time() - started, first_error=f"no libazul in {artifact_name}", variant=variant)
             continue
+        # an app that offers on-device AI carries the runtime library of its column (a QA build does not: it is an artifact for the scripts)
+        runtime = None
+        if app["local_ai"] and not variant:
+            runtime = pathlib.Path(args.runtime) / check_localai_bundle.staged_name(column) if args.runtime else None
+            if runtime is None or not runtime.is_file():
+                job.result(app, column, args.target, "failed", f"the runtime library {check_localai_bundle.staged_name(column)} did not arrive",
+                           seconds=time.time() - started, first_error=f"no runtime library for {column}: the on-device AI of {pkg} would not find it",
+                           variant=variant)
+                continue
+            runtime = runtime.resolve()
         env = dict(os.environ)
         env["CARGO_PROFILE_RELEASE_DEBUG"] = "0"
         json_log = job.logs / f"{tag}.json"
@@ -466,6 +481,8 @@ def phone(args, job, kind):
             if perms:
                 env["AZ_ANDROID_PERMISSIONS"] = ",".join(perms)
             env.update(documents_env(app, work / "documents"))
+            if runtime:
+                env["AZ_ANDROID_LOCALAI_RUNTIME"] = str(runtime)
             cmd = ["bash", "scripts/build-android.sh", args.target, pkg, app["bundle_id"], pkg]
         else:
             env.update(AZ_IOS_DRYRUN="1", AZ_IOS_LINK_LIB=str(lib), AZ_IOS_BUILD_JSON=str(json_log), APP_NAME=pkg,
@@ -477,6 +494,8 @@ def phone(args, job, kind):
             sd = strings_dir(app, work / "strings")
             if sd:
                 env["AZ_IOS_STRINGS_DIR"] = str(sd)
+            if runtime:
+                env["AZ_IOS_LOCALAI_RUNTIME"] = str(runtime)
             cmd = ["bash", "scripts/build-ios.sh", args.target, pkg]
         with open(err_log, "wb") as ef:
             code = subprocess.run(cmd, cwd=ROOT, env=env, stdout=ef, stderr=subprocess.STDOUT).returncode
@@ -505,7 +524,7 @@ def phone(args, job, kind):
             if kind == "android":
                 abi = {"aarch64-linux-android": "arm64-v8a", "x86_64-linux-android": "x86_64"}[args.target]
                 apk = ROOT / "target" / "android-bundle" / f"{pkg}-{abi}" / "aligned.apk"
-                page_aligned = verify_apk(apk, abi)
+                page_aligned = verify_apk(apk, abi, runtime_for=(app, column) if not variant else None)
                 shutil.copy2(apk, dst)
             else:
                 app_dir = ROOT / "target" / "ios-bundle" / args.target / f"{pkg}.app"
@@ -514,6 +533,10 @@ def phone(args, job, kind):
                 if dst.exists():
                     dst.unlink()
                 subprocess.run(["zip", "-qry", str(dst.resolve()), app_dir.name], cwd=app_dir.parent, check=True)
+                if not variant:
+                    problems = check_localai_bundle.check_bundle(dst, pkg, column, offers_ai=bool(app["local_ai"]), label=dst.name)
+                    if problems:
+                        raise RuntimeError("; ".join(problems))
         except Exception as e:  # noqa: BLE001  (a bad bundle is this app's failure, not the job's)
             job.result(app, column, args.target, "failed", "the bundle is not sound", seconds=time.time() - started,
                        gate=gate, first_error=str(e)[:300], variant=variant)
@@ -527,9 +550,10 @@ def phone(args, job, kind):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def verify_apk(apk, abi):
+def verify_apk(apk, abi, runtime_for=None):
     """What the phone checks before it runs anything (the old job's checks, kept). Returns how many libraries of the APK passed the
-    16 KiB page check (it raises when one does not)."""
+    16 KiB page check (it raises when one does not). `runtime_for`: (app, column) of a shipped build: the APK holds the runtime library of
+    the on-device AI when the app offers it, and none when it does not (scripts/ci/check_localai_bundle.py)."""
     if not apk.is_file():
         raise RuntimeError(f"no APK at {apk}")
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
@@ -541,6 +565,9 @@ def verify_apk(apk, abi):
     # a device with 16 KiB pages (Android 15 and later) cannot load a library whose segments are aligned to 4 KiB, NDK 27's default:
     # every library of the APK has p_align >= 0x4000 (the rustflags of .cargo/config.toml), the failing file is named
     problems = android_elf_check.check_apk(str(apk))
+    if runtime_for is not None:
+        app, column = runtime_for
+        problems += check_localai_bundle.check_bundle(apk, app["package"], column, offers_ai=bool(app["local_ai"]), label=apk.name)
     if problems:
         raise RuntimeError("; ".join(problems))
     if (bt / "apksigner").exists():
@@ -570,6 +597,7 @@ def main(argv):
         p.add_argument("--target", required=True)
         p.add_argument("--libs", required=True)
         p.add_argument("--variant", default="")
+        p.add_argument("--runtime", default="")
     for p in sub.choices.values():
         p.add_argument("--apps", required=True)
         p.add_argument("--out", required=True)

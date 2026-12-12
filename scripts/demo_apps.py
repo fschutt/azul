@@ -108,6 +108,7 @@ def load(path=MANIFEST):
         app.setdefault("e2e_desktop_lib", DEFAULT_E2E_DESKTOP_LIB)
         app.setdefault("desktop_lib", DEFAULT_DESKTOP_LIB)
         app.setdefault("iroh", False)
+        app.setdefault("local_ai", False)
     # An app that says `qa_only = true` is no app of the release: it is built only as a QA build, when a run asks for them, and it is no
     # row or link of the page, no release asset, no cell of the status table and no entry of the shipped plan. It is kept apart HERE, in
     # m["qa_app"], so that everything that reads m["app"] (the page, the asset list, the status table, the shipped plan, the publish step)
@@ -141,6 +142,19 @@ def staged_name(app, column, e2e=False):
         "ios-device": f"{p}-ios-device.app.zip",
         "ios-sim": f"{p}-ios-sim.app.zip",
     }[column]
+
+
+def local_ai_use(app):
+    """Whether the app's own Cargo.toml depends on azul-localai with the feature `loader`: the crate that opens the runtime library of the
+    on-device AI (the cdylib of examples/azul-localai-candle) when the person asks a model. Such an app needs the library in its bundle."""
+    with open(ROOT / app["dir"] / "Cargo.toml", "rb") as fh:
+        manifest = tomllib.load(fh)
+    tables = [manifest.get("dependencies", {})] + [t.get("dependencies", {}) for t in manifest.get("target", {}).values()]
+    for table in tables:
+        dep = table.get("azul-localai")
+        if isinstance(dep, dict) and "loader" in dep.get("features", []):
+            return True
+    return False
 
 
 @functools.lru_cache(maxsize=None)
@@ -464,6 +478,13 @@ def check(m=None):
                 if "ios" in a["platforms"] and not str((a.get("ios") or {}).get("local_network") or "").strip():
                     err(f"{where} uses the engine's iroh API ({used}) but [app.ios] has no local_network: iOS drops the local-network "
                         f"traffic of an app without NSLocalNetworkUsageDescription and NSBonjourServices _irohv1._udp")
+        # An app that opens the runtime library of the on-device AI says so (`local_ai = true`) and its bundles carry the library; an app that
+        # says so and does not open it would carry ten megabytes it never loads (scripts/ci/check_localai_bundle.py holds the bundles to this).
+        if not isinstance(a.get("local_ai"), bool):
+            err(f"{where} local_ai must be true or false, not {a.get('local_ai')!r}")
+        elif a["local_ai"] != local_ai_use(a):
+            err(f"{where} says local_ai = {str(a['local_ai']).lower()} and its Cargo.toml {'does not depend' if a['local_ai'] else 'depends'} on "
+                f"azul-localai with the feature `loader`: the two must agree, the bundles carry the runtime library of the on-device AI for the apps that open it")
         for k in a["known_failing"]:
             if k not in ARTIFACT_COLUMNS and k not in PLATFORMS:
                 err(f"{where} known_failing names {k!r}, which is no platform")
@@ -619,14 +640,20 @@ def plan(m=None, e2e=False, only=None):
         for variant in sorted(by_lib, key=lambda v: (v != DEFAULT_DESKTOP_LIB, v)):
             n = plan_cfg.get("groups", {}).get(leg, 4) if variant == DEFAULT_DESKTOP_LIB else 1
             groups += [(variant, group) for group in pack(by_lib[variant], n)]
+        runtime_leg_taken = False
         for i, (variant, group) in enumerate(groups, 1):
             t = desktop_targets[leg]
             suffix = "" if variant == DEFAULT_DESKTOP_LIB else "-" + variant
+            # the job of the FIRST group of this leg that holds an app which opens the on-device AI runtime also builds that library (one
+            # per leg, uploaded as demoruntime-<leg>); the publish job packs it next to the program of every such app
+            builds_runtime = not runtime_leg_taken and any(a["local_ai"] for a in apps if a["package"] in group)
+            runtime_leg_taken = runtime_leg_taken or builds_runtime
             apps_by_family[family[leg]].append(dict(
                 leg=leg, group=i, groups=len(groups), apps=" ".join(group), os=LEG_RUNNER[leg], os_suffix=OS_SUFFIX[leg],
                 bin_ext=BIN_EXT.get(leg, ""), codegen_os=LEG_CODEGEN_OS[leg], lib_artifact=f"demolib-{leg}{suffix}",
                 lib_file=t["lib_file"], target=t["target"], deployment_target=t.get("deployment_target", ""),
-                artifact=f"demoapps-{leg}-{i}", results_artifact=f"demoresults-{leg}-{i}", variant=""))
+                artifact=f"demoapps-{leg}-{i}", results_artifact=f"demoresults-{leg}-{i}", variant="",
+                runtime_column=leg if builds_runtime else "", runtime_artifact=f"demoruntime-{leg}"))
     if e2e:   # the QA builds of the desktop apps: one job per leg, against the QA library, in artifacts the shipped-files patterns never match
         for variant, lib in sorted(artifact_only_libs(m, "desktop").items()):
             for leg in lib["targets"]:
@@ -638,7 +665,8 @@ def plan(m=None, e2e=False, only=None):
                     leg=leg, group=1, groups=1, apps=" ".join(qa_apps), os=LEG_RUNNER[leg], os_suffix=OS_SUFFIX[leg],
                     bin_ext=BIN_EXT.get(leg, ""), codegen_os=LEG_CODEGEN_OS[leg], lib_artifact=f"demolib-{leg}-{variant}",
                     lib_file=t["lib_file"], target=t["target"], deployment_target=t.get("deployment_target", ""),
-                    artifact=f"demoe2e-{leg}", results_artifact=f"demoresults-{leg}-e2e", variant=variant))
+                    artifact=f"demoe2e-{leg}", results_artifact=f"demoresults-{leg}-e2e", variant=variant,
+                    runtime_column="", runtime_artifact=""))
     for k, v in apps_by_family.items():
         out["apps_" + k] = v
     # --- the editor proof: the apps that carry the engine's debug server are started the way a user starts them (nothing set), on Linux,
@@ -660,7 +688,9 @@ def plan(m=None, e2e=False, only=None):
                 leg=col, kind=kind, target=target, apps=" ".join(a["package"] for a in apps),
                 os="ubuntu-22.04" if kind == "android" else "macos-15", codegen_os="Linux" if kind == "android" else "macOS",
                 lib_artifacts=" ".join(sorted({f"demolib-{col}-{a['mobile_lib']}" for a in apps})),
-                artifact=f"demoapps-{col}", results_artifact=f"demoresults-{col}", variant=""))
+                artifact=f"demoapps-{col}", results_artifact=f"demoresults-{col}", variant="",
+                # a shipped build of an app that opens the on-device AI runtime takes the library into the app: this job builds it first
+                runtime_column=col if any(a["local_ai"] for a in apps) else ""))
         if e2e:   # the QA builds: the same app build against the artifact-only lib, in artifacts the shipped-files patterns never match
             for variant, lib in sorted(artifact_only_libs(m, "phone").items()):
                 for col, target in MOBILE_TARGETS.items():
@@ -670,7 +700,7 @@ def plan(m=None, e2e=False, only=None):
                             leg=col, kind=kind, target=target, apps=" ".join(a["package"] for a in apps),
                             os="ubuntu-22.04" if kind == "android" else "macos-15", codegen_os="Linux" if kind == "android" else "macOS",
                             lib_artifacts=f"demolib-{col}-{variant}", artifact=f"demoe2e-{col}-{variant}",
-                            results_artifact=f"demoresults-{col}-e2e-{variant}", variant=variant))
+                            results_artifact=f"demoresults-{col}-e2e-{variant}", variant=variant, runtime_column=""))
         out["apps_" + kind] = entries
     # the buttons the boot tests press after the first screenshot: {package: label}
     out["smoke_taps"] = json.dumps({a["package"]: a["smoke"]["tap"] for a in m["app"]

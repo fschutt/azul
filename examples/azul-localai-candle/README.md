@@ -22,7 +22,13 @@ The x86-64 build needs AVX2 (`.cargo/config.toml` sets `target-cpu=x86-64-v3`). 
 
 ## How the apps find it
 
-`azul_localai::local` (feature `loader`) finds the library in the variable `AZLIN_LOCALAI_RUNTIME`, then next to the executable, then in `runtime/` of the models folder. The file is `libazul_localai_candle.so` (Linux, Android), `libazul_localai_candle.dylib` (macOS) or `azul_localai_candle.dll` (Windows).
+The library ships with every app that offers on-device AI (`local_ai = true` in `scripts/demo_apps.toml`; AzMail and AzMeet). `scripts/ci/localai_runtime.sh <column> <out>` builds it for one platform and checks it. The jobs of `demos.yml` run that script, and `scripts/ci/check_localai_bundle.py` fails a publication whose bundle of such an app does not hold it:
+
+- Desktop: next to the program, in the `.tar.gz` of the app (`libazul_localai_candle.so`, `libazul_localai_candle.dylib` or `azul_localai_candle.dll`).
+- Android: `lib/<abi>/libazul_localai_candle.so` in the APK. The app opens it by its name, so the loader finds it in the library folder of the app.
+- iOS: `Frameworks/libazul_localai_candle.dylib` in the `.app`. iOS loads code from there. A static link was not tried: the engine archive (`libazul.a`) carries its own copy of the Rust standard library, so a second Rust archive would repeat its symbols.
+
+`azul_localai::local` (feature `loader`) looks for the file in the variable `AZLIN_LOCALAI_RUNTIME`, then next to the executable, then in `Frameworks/` next to the executable, then in `runtime/` of the models folder, and on Android in the library folder of the app. When it is nowhere, the person reads which places were searched, in the language of the app (`ai-error-runtime-missing`).
 
 AzMail loads Kev for the sorting pass and AzMeet loads the largest installed Qwen3 writer that fits in the free memory for "Write notes". A model is loaded at the first question and freed at the end of the pass. No model file is in git. The writers come from the Download button of the On-device AI page. The Kev GGUF is not published (ledger LAI-14): `bench/run.sh apps-proof` makes it on a runner and installs it with `azul_localai::fetch::CopyFetch`, which checks every file against the SHA-384 pin of the catalog.
 
