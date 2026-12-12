@@ -103,64 +103,54 @@ def outward_leaf(x, y, L, w, bend=0.0):
     return leaf(x, y, math.atan2(y, x), L, w, bend)
 
 
-def quadrant(kind, seed=0):
+def quadrant(kind):
     """The ornament of one quadrant (x >= 0, y >= 0, y down) of a medallion about 52 across. Bold shapes: they are seen small.
-    seed 0 is the drawing as designed; another seed bends it a little (curvature, lengths, widths, the angle of the leaves, the dots),
-    so that every app page can have its own medallion of the same family."""
-    import random
-    rng = random.Random("%s-%d" % (kind, seed)) if seed else None
-
-    def J(v, rel=0.12):          # a value, shifted by up to rel of itself
-        return v * (1 + rng.uniform(-rel, rel)) if rng else v
-
-    def A(v, d=0.10):            # an angle or an offset, shifted by up to d
-        return v + rng.uniform(-d, d) if rng else v
-
+    The four kinds are the motifs of the app pages: horns, vine, flame and wreath."""
     p = []
     if kind == "horns":
         # four horns round a small ring, like the scrolls of a pinwheel, a leaf on each axis between them
-        a = tendril(3.0, A(6.0, 1.2), A(0.40), J(33, .08), [(0, J(0.03, .5)), (0.3, 0.0), (0.55, J(-0.07, .3)), (0.8, J(-0.18, .2)), (1.0, J(-0.62, .15))])
-        p.append(ribbon(a, J(7.0), head=0.25, tail_pow=1.0))
-        (bx, by), th = point_at(a, A(0.45, .06))
-        p.append(leaf(bx, by, th + A(1.25, .15), J(11.5), J(4.4), A(-0.05, .04)))
-        p.append(leaf(1.0, 21.5, math.pi / 2, J(5.5), J(3.2)))
-        p.append(leaf(22.5, 1.0, 0.0, J(5.5), J(3.2)))
-        p.append(dot(A(19.5, 1.5), A(17.5, 1.5), J(1.9)))
-        p.append(dot(3.2, A(15.0, 1.5), J(1.4)))
+        a = tendril(3.0, 6.0, 0.40, 33, [(0, 0.03), (0.3, 0.0), (0.55, -0.07), (0.8, -0.18), (1.0, -0.62)])
+        p.append(ribbon(a, 7.0, head=0.25, tail_pow=1.0))
+        (bx, by), th = point_at(a, 0.45)
+        p.append(leaf(bx, by, th + 1.25, 11.5, 4.4, -0.05))
+        p.append(leaf(1.0, 21.5, math.pi / 2, 5.5, 3.2))
+        p.append(leaf(22.5, 1.0, 0.0, 5.5, 3.2))
+        p.append(dot(19.5, 17.5, 1.9))
+        p.append(dot(3.2, 15.0, 1.4))
     elif kind == "vine":
         # one long S across the quadrant, a leaf pair where it crosses the diagonal, a small scroll and a bud
-        a = tendril(2.5, 4.5, A(0.62, .08), J(44, .06), [(0, J(0.09, .3)), (0.3, 0.03), (0.5, J(-0.09, .3)), (0.75, J(-0.05, .5)), (1.0, J(0.42, .2))])
-        p.append(ribbon(a, J(6.4), head=0.14, tail_pow=0.8))
-        (bx, by), th = point_at(a, A(0.5, .06))
-        p.append(leaf(bx, by, th - A(1.25, .15), J(12.0), J(4.8), 0.05))
-        p.append(leaf(bx, by, th + A(1.2, .15), J(10.0), J(4.2), -0.05))
-        (cx, cy), th = point_at(a, A(0.2, .05))
-        c = tendril(cx, cy, th - A(1.05, .12), J(14), [(0, 0.0), (0.5, J(-0.12, .4)), (1.0, J(-0.60, .15))])
-        p.append(ribbon(c, J(3.8), head=0.3))
-        p.append(dot(A(21.0, 1.5), A(3.5, 1.0), J(1.7)))
-        p.append(dot(A(3.0, 1.0), A(21.5, 1.5), J(1.5)))
+        a = tendril(2.5, 4.5, 0.62, 44, [(0, 0.09), (0.3, 0.03), (0.5, -0.09), (0.75, -0.05), (1.0, 0.42)])
+        p.append(ribbon(a, 6.4, head=0.14, tail_pow=0.8))
+        (bx, by), th = point_at(a, 0.5)
+        p.append(leaf(bx, by, th - 1.25, 12.0, 4.8, 0.05))
+        p.append(leaf(bx, by, th + 1.2, 10.0, 4.2, -0.05))
+        (cx, cy), th = point_at(a, 0.2)
+        c = tendril(cx, cy, th - 1.05, 14, [(0, 0.0), (0.5, -0.12), (1.0, -0.60)])
+        p.append(ribbon(c, 3.8, head=0.3))
+        p.append(dot(21.0, 3.5, 1.7))
+        p.append(dot(3.0, 21.5, 1.5))
     elif kind == "flame":
         # a broad ogee flame on the axis, a scroll that hugs it and ends in an outward curl
-        p.append(leaf(0.0, -2.0, math.pi / 2, J(29, .08), J(12.0, .15)))
-        a = tendril(A(8.5, 1.0), A(24.0, 1.5), A(-1.35, .10), J(28, .08), [(0, J(0.04, .5)), (0.4, 0.00), (0.7, J(-0.10, .3)), (1.0, J(-0.62, .15))])
-        p.append(ribbon(a, J(5.6), head=0.18, tail_pow=1.0))
-        b = tendril(A(10.0, 1.0), A(7.5, 1.0), A(0.2, .12), J(18), [(0, 0.0), (0.5, J(0.10, .4)), (1.0, J(0.58, .15))])
-        p.append(ribbon(b, J(4.2), head=0.3))
-        p.append(leaf(A(17.0, 1.0), A(15.0, 1.0), A(0.55, .15), J(10.0), J(4.0), -0.05))
-        p.append(dot(A(22.0, 1.0), A(2.5, .8), J(1.6)))
+        p.append(leaf(0.0, -2.0, math.pi / 2, 29, 12.0))
+        a = tendril(8.5, 24.0, -1.35, 28, [(0, 0.04), (0.4, 0.00), (0.7, -0.10), (1.0, -0.62)])
+        p.append(ribbon(a, 5.6, head=0.18, tail_pow=1.0))
+        b = tendril(10.0, 7.5, 0.2, 18, [(0, 0.0), (0.5, 0.10), (1.0, 0.58)])
+        p.append(ribbon(b, 4.2, head=0.3))
+        p.append(leaf(17.0, 15.0, 0.55, 10.0, 4.0, -0.05))
+        p.append(dot(22.0, 2.5, 1.6))
     else:  # "wreath": a quarter of a ring of scroll with sprigs that grow outwards
-        a = tendril(A(19.5, 0.8), 1.0, math.pi / 2 + 0.06, J(31, .06), [(0, J(0.056, .1)), (0.7, J(0.056, .1)), (1.0, J(0.30, .25))])
-        p.append(ribbon(a, J(6.4), head=0.3, tail_pow=0.8))
+        a = tendril(19.5, 1.0, math.pi / 2 + 0.06, 31, [(0, 0.056), (0.7, 0.056), (1.0, 0.30)])
+        p.append(ribbon(a, 6.4, head=0.3, tail_pow=0.8))
         for fr, L, w in ((0.18, 9.5, 3.8), (0.46, 11.5, 4.4), (0.72, 9.0, 3.6)):
-            (x, y), th = point_at(a, A(fr, .05))
-            p.append(outward_leaf(x, y, J(L), J(w), A(0.04, .04)))
-        p.append(leaf(0.0, 0.0, math.pi / 4, J(12), J(5.2)))
-        p.append(dot(A(26.0, 1.0), A(13.0, 1.5), J(1.5)))
+            (x, y), th = point_at(a, fr)
+            p.append(outward_leaf(x, y, L, w, 0.04))
+        p.append(leaf(0.0, 0.0, math.pi / 4, 12, 5.2))
+        p.append(dot(26.0, 13.0, 1.5))
     return "".join('<path d="%s"/>' % d if not d.startswith("<") else d for d in p)
 
 
-def medallion(kind, seed=0):
-    q = quadrant(kind, seed)
+def medallion(kind):
+    q = quadrant(kind)
     return ('<g id="q_%s">%s</g>' % (kind, q),
             '<use href="#q_%s"/><use href="#q_%s" transform="scale(-1,1)"/><use href="#q_%s" transform="scale(1,-1)"/>'
             '<use href="#q_%s" transform="scale(-1,-1)"/>' % (kind, kind, kind, kind))
@@ -200,8 +190,8 @@ def tile_svg(T, cell_content, name):
     open(os.path.join(out, name), "w").write(s)
 
 
-def make_medallion_tile(kind, name, T=88, seed=0):
-    defs_q, use_q = medallion(kind, seed)
+def make_medallion_tile(kind, name, T=88):
+    defs_q, use_q = medallion(kind)
     h = T / 2
     cell = defs_q.replace('<g id=', '<g id=')  # the quadrant is defined once, inside the cell
     # A in the middle, B (A turned a quarter) at the corners, fleurons on the edge mid-points
@@ -256,8 +246,4 @@ for k in ("horns", "vine", "flame", "wreath"):
         '<defs>%s</defs><g fill="#c6b279">%s</g></svg>' % (dq, uq))
 make_rauten("rauten.svg")
 make_grain()
-# One medallion for every app page: the four families, each bent a little differently (APPS=name,name,... in the environment)
-KINDS = ("horns", "vine", "flame", "wreath")
-for i, app in enumerate([a for a in os.environ.get("APPS", "").split(",") if a]):
-    make_medallion_tile(KINDS[i % 4], "app_%s.svg" % app, seed=1 + i // 4)
 print("written to", out)
