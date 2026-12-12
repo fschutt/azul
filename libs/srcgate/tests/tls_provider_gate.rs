@@ -1,0 +1,165 @@
+//! Gate: the TLS provider of the tree (`rustls-rustcrypto-azul`, the owner's fork) is built in the files of the list
+//! only, each with the reason (azproxy, 2026-12-12).
+//!
+//! Every system must be able to exchange its algorithm, and a TLS provider is where the key exchange groups and the
+//! signature algorithms of a connection come from. So a call of `provider()`, `provider_hybrid()` or
+//! `provider_post_quantum_only()` is a decision (which groups, whether a classical fallback is allowed), and the
+//! person who writes a new one says where it is and why. The provider's README says that it is not audited and that
+//! its ML-KEM crate is not audited either; ring, the other provider in the tree's lock, has classical groups only and
+//! is not built by any program of ours.
+//!
+//! The counts are exact: one more call is a new site, one fewer a stale count. Comments, strings and test items are
+//! not read.
+
+use std::path::{Path, PathBuf};
+
+use azul_srcgate::{calls, Allow, Budget, Gate, Located, Orphans, Root, Rule};
+
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
+
+const BUILT: &str = "tls-provider-built";
+
+/// The functions that make the provider, as paths.
+const BUILDERS: &[&str] = &[
+    "rustls_rustcrypto::provider",
+    "rustls_rustcrypto::provider_hybrid",
+    "rustls_rustcrypto::provider_post_quantum_only",
+];
+
+fn built(t: &[Located]) -> Vec<usize> {
+    let mut lines: Vec<usize> = BUILDERS.iter().flat_map(|path| calls(t, path)).collect();
+    lines.sort_unstable();
+    lines
+}
+
+const ALLOWED: &[Allow] = &[
+    Allow::exactly(
+        "libs/azproxy/src/tls.rs",
+        BUILT,
+        2,
+        "Policy::provider: the HTTPS listener of azproxy. `provider_hybrid` (the hybrid post-quantum groups first, the \
+         classical groups after them, so every client is served) is the default; `provider_post_quantum_only` is the \
+         setting `groups post-quantum-only`, for an owner who prefers that a client without a hybrid group gets no \
+         answer. This is the only file of azproxy that names the provider; `azproxy status` counts the handshakes of \
+         each kind",
+    ),
+    Allow::exactly(
+        "apps/drive-cli/src/transport.rs",
+        BUILT,
+        1,
+        "the HTTPS client of the drive (S3 over ureq): hybrid groups first, classical after, because the object \
+         stores of today answer classical",
+    ),
+    Allow::exactly(
+        "apps/drive-cli/src/tools/ping.rs",
+        BUILT,
+        1,
+        "the same client for the reachability check of the drive",
+    ),
+    Allow::exactly(
+        "libs/mail-core/src/submit.rs",
+        BUILT,
+        1,
+        "the default provider of the mail submission path, installed once",
+    ),
+    Allow::exactly(
+        "libs/mail-core/src/tls.rs",
+        BUILT,
+        1,
+        "the client configuration of the mail connections (IMAP, SMTP): hybrid first, with the memory of the servers \
+         that did not take it",
+    ),
+    Allow::exactly(
+        "libs/routing/src/source.rs",
+        BUILT,
+        1,
+        "the HTTPS client that fetches the routing data: hybrid first, classical after",
+    ),
+];
+
+fn rules() -> Vec<Rule> {
+    vec![Rule::new(
+        BUILT,
+        built,
+        &[
+            "let p = rustls_rustcrypto::provider();",
+            "let p = rustls_rustcrypto::provider_hybrid();",
+            "let p = Arc::new(rustls_rustcrypto::provider_post_quantum_only());",
+        ],
+        &[
+            "let p = my_provider();",
+            "let p = other::provider_hybrid();",
+            "let p = rustls_rustcrypto::kx_memory::Notice::new();",
+            "pub fn provider_hybrid() -> CryptoProvider { x }",
+        ],
+    )]
+}
+
+fn gate(roots: &'static [Root], allowed: &'static [Allow]) -> Gate<'static> {
+    Gate {
+        name: "the TLS provider is built in the files the list names",
+        roots,
+        rules: rules(),
+        budget: Budget(allowed),
+        orphans: Orphans::Ignore,
+    }
+}
+
+#[test]
+fn the_tls_provider_is_built_only_where_the_list_says() {
+    gate(ROOTS, ALLOWED).run();
+}
+
+/// A tree on disk below a fresh base: (path below the base, text).
+fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("azul-srcgate-tls-provider-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    for (path, text) in files {
+        let full = base.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    base
+}
+
+const SMALL: &[Root] = &[Root { dir: "examples/azul-newapp/src", min_files: 1 }];
+
+const LISTED: &[Allow] = &[Allow::exactly("examples/azul-newapp/src/lib.rs", BUILT, 1, "the planted app")];
+
+fn check(base: &Path, allowed: &'static [Allow]) -> Result<usize, Vec<String>> {
+    gate(SMALL, allowed).check(base).map(|hits| hits.len())
+}
+
+#[test]
+fn a_planted_provider_in_a_new_file_is_caught_with_its_line_and_a_listed_one_passes() {
+    let planted = "pub fn start() {\n    let p = rustls_rustcrypto::provider_hybrid();\n}\n";
+    let base = base_with("planted", &[("examples/azul-newapp/src/lib.rs", planted)]);
+    let wrong = check(&base, &[]).expect_err("an unlisted file is a finding");
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert!(wrong[0].contains("lib.rs:2") && wrong[0].contains(BUILT), "{wrong:?}");
+    assert_eq!(check(&base, LISTED), Ok(1));
+    // a second call is a new site: the count is exact
+    std::fs::write(base.join("examples/azul-newapp/src/lib.rs"), format!("{planted}pub fn more() {{\n    let q = rustls_rustcrypto::provider();\n}}\n")).unwrap();
+    assert!(check(&base, LISTED).is_err(), "one more call than the list says");
+    // a listed file that stops using the provider leaves a stale count
+    std::fs::write(base.join("examples/azul-newapp/src/lib.rs"), "pub fn start() {}\n").unwrap();
+    assert!(check(&base, LISTED).is_err(), "a stale allowance");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_provider_named_in_a_comment_a_message_or_a_test_is_no_finding() {
+    let base = base_with(
+        "quiet",
+        &[(
+            "examples/azul-newapp/src/lib.rs",
+            "// rustls_rustcrypto::provider_hybrid()\npub fn a() {\n    println!(\"rustls_rustcrypto::provider() is said here\");\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        let p = rustls_rustcrypto::provider_hybrid();\n    }\n}\n",
+        )],
+    );
+    assert_eq!(check(&base, &[]), Ok(0));
+    let _ = std::fs::remove_dir_all(base);
+}

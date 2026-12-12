@@ -250,12 +250,16 @@ impl ResolvesServerCert for Certificates {
     }
 }
 
+/// The settings of the TLS server, shared by every connection: what the other files of azproxy hold, so that only this
+/// file names the TLS crates.
+pub type TlsConfig = Arc<ServerConfig>;
+
 /// A TLS 1.3 server over `certificates`, offering HTTP/1.1 only.
 ///
 /// # Errors
 ///
 /// A failure (1) if the provider does not take the setup, which a test of every build would have shown.
-pub fn server_config(certificates: Arc<Certificates>, policy: Policy) -> Result<Arc<ServerConfig>, Failure> {
+pub fn server_config(certificates: Arc<Certificates>, policy: Policy) -> Result<TlsConfig, Failure> {
     let builder = ServerConfig::builder_with_provider(Arc::new(policy.provider())).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|error| Failure::new(exit::FAILED, "tls-setup", format!("the TLS provider does not take TLS 1.3: {error}")))?;
     let mut config = builder.with_no_client_auth().with_cert_resolver(certificates);
     config.alpn_protocols = vec![ALPN.to_vec()];
@@ -293,7 +297,7 @@ impl TlsStream {
     /// # Errors
     ///
     /// The IO error of the socket, a timeout, or the error of the TLS layer (an alert is sent first).
-    pub fn accept(config: Arc<ServerConfig>, certificates: &Certificates, mut sock: TcpStream, deadline: Instant) -> io::Result<TlsStream> {
+    pub fn accept(config: TlsConfig, certificates: &Certificates, mut sock: TcpStream, deadline: Instant) -> io::Result<TlsStream> {
         let mut conn = ServerConnection::new(config).map_err(io::Error::other)?;
         loop {
             while conn.wants_write() {

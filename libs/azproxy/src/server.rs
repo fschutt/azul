@@ -26,9 +26,8 @@ use crate::{
     http,
     limits::Limits,
     site::Site,
-    tls::{Certificates, TlsStream},
+    tls::{Certificates, TlsConfig, TlsStream},
 };
-use rustls::ServerConfig;
 
 /// The seconds since 1970, as a function the caller hands in.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -77,7 +76,7 @@ pub enum Mode {
     /// Plain HTTP. Only on an address of this computer.
     Plain,
     /// HTTPS, with the certificates in use.
-    Tls { config: Arc<ServerConfig>, certificates: Arc<Certificates> },
+    Tls { config: TlsConfig, certificates: Arc<Certificates> },
     /// Plain HTTP that sends every visitor to HTTPS: to port `https_port` of the same host, if the certificate is for
     /// that host.
     Redirect { https_port: u16, certificates: Arc<Certificates> },
