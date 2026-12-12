@@ -394,9 +394,6 @@ body.ui-landing {
     box-shadow: var(--fl-shadow-3);
 }
 
-/* ---- Footer ---- */
-.ui-footer a { color: var(--color-accent); }
-
 /* ---- Product-band media: the azci terminal and the ShareDot mesh ----
    These are the right column of the band, not a separate section below it. */
 .hero .pf-media-terminal,
