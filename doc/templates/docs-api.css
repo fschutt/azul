@@ -484,7 +484,6 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 6px 10px;
-    margin: 0 0 20px;
 }
 .api-crumbs a,
 .api-crumbs a:visited,

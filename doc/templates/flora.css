@@ -513,9 +513,7 @@ html {
     top: -100px;
     left: 0;
     background: var(--fl-gem-sunken);
-    color: var(--fl-on-acc);
     padding: 12px 24px;
-    text-decoration: none;
     font-family: var(--font-caps);
     font-weight: 700;
     font-variant: all-small-caps;
@@ -580,7 +578,6 @@ body {
 h1, h2 {
     font-family: var(--font-display);
     font-weight: 500;
-    letter-spacing: 0.015em;
     color: var(--color-text);
 }
 
@@ -589,7 +586,6 @@ h1, h2 {
 h3, h4, h5, h6 {
     font-family: var(--font-ui);
     font-weight: 600;
-    letter-spacing: 0.01em;
     color: var(--color-text);
 }
 
@@ -765,7 +761,6 @@ img { max-width: 100%; height: auto; }
     border: 1px solid var(--fl-bd3);
     background: linear-gradient(180deg, var(--fl-pT) 0%, var(--fl-rT) 82%);
     box-shadow: 0 5px 12px rgba(48, 45, 38, 0.32);
-    transition: box-shadow var(--fl-dur) var(--fl-ease);
 }
 
 /* 2. the shadow the top lip throws down into the well */
@@ -775,7 +770,6 @@ img { max-width: 100%; height: auto; }
     border-radius: 50%;
     background: radial-gradient(ellipse 124% 80% at 50% -16%,
         var(--fl-recess) 0%, transparent 62%);
-    transition: opacity var(--fl-dur) var(--fl-ease);
 }
 
 /* 3. light coming back up off the far wall */
@@ -807,8 +801,6 @@ img { max-width: 100%; height: auto; }
     overflow: hidden;
     box-shadow: inset 0 -4px 7px rgba(0, 0, 0, 0.45),
                 0 1px 3px rgba(0, 0, 0, 0.45);
-    transition: transform var(--fl-dur) var(--fl-ease-out),
-                filter var(--fl-dur-slow) var(--fl-ease);
 }
 
 .fl-orb-stone img,
@@ -1338,14 +1330,12 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .hero-subtitle {
     font-size: var(--fl-sub);
-    line-height: 1.6;
     margin-bottom: 32px;
     font-weight: 400;
     max-width: 540px;
 }
 
 .hero-image-wrapper {
-    position: relative;
     width: 100%;
     max-width: 500px;
     border-radius: 8px;
@@ -1404,7 +1394,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 .btn {
     display: inline-block;
     padding: 7px 22px;
-    text-decoration: none;
     font-family: var(--font-caps);
     font-size: 19px;
     font-weight: 700;
@@ -1414,16 +1403,11 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     letter-spacing: 0.06em;
     vertical-align: middle;
     cursor: pointer;
-    transition: filter var(--fl-dur-slow) var(--fl-ease),
-                background var(--fl-dur-slow) var(--fl-ease),
-                border-color var(--fl-dur) var(--fl-ease),
-                box-shadow var(--fl-dur) var(--fl-ease);
 }
 
 /* -- the accent stone -- */
 .btn-primary {
     background: var(--fl-gem);
-    color: var(--fl-on-acc);
     border: 1px solid var(--fl-deep);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3),
                 inset 0 -2px 4px rgba(0, 0, 0, 0.3),
@@ -1439,7 +1423,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 /* -- raised paper: the standard command -- */
 .btn-secondary {
     background: linear-gradient(var(--fl-rT), var(--fl-rB));
-    color: var(--fl-ink);
     border: 1px solid var(--fl-bd2);
     box-shadow: var(--fl-lip), var(--fl-shadow-1);
 }
@@ -1461,7 +1444,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
         linear-gradient(var(--fl-rT), var(--fl-rB)) padding-box,
         var(--fl-leaf-a) border-box,
         var(--fl-leaf-b) border-box;
-    color: var(--fl-ink);
     border: 1px solid transparent;
     box-shadow: var(--fl-shadow-1);
 }
@@ -1478,7 +1460,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     background:
         var(--fl-gem) padding-box,
         var(--fl-rolled) border-box;
-    color: var(--fl-on-acc);
     border: 1px solid transparent;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3),
                 inset 0 -2px 4px rgba(0, 0, 0, 0.3),
@@ -1493,7 +1474,6 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .btn-hero-secondary {
     background: linear-gradient(var(--fl-rT), var(--fl-rB));
-    color: var(--fl-ink);
     border: 1px solid var(--fl-bd2);
     box-shadow: var(--fl-lip), var(--fl-shadow-1);
 }
@@ -1789,13 +1769,8 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     text-shadow: 0 1px 1px rgba(0, 0, 0, 0.3);
 }
 
-.feature-card.has-gradient:hover {
-    box-shadow: var(--fl-shadow-3);
-}
-
 .feature-card.has-gradient h3,
-.feature-card.has-gradient p,
-.feature-card.has-gradient ul li {
+.feature-card.has-gradient p {
     color: var(--fl-on-acc);
 }
 
@@ -2017,10 +1992,6 @@ a.feature-media:hover {
     color: var(--fl-on-acc);
     box-shadow: var(--fl-shadow-2);
     border: none;
-}
-
-.feature-category.has-gradient:hover {
-    box-shadow: var(--fl-shadow-3);
 }
 
 .feature-category h3 {
@@ -2367,7 +2338,6 @@ a.feature-media:hover {
     font-family: var(--font-serif);
     color: var(--color-text-light);
     font-size: var(--fl-text);
-    line-height: 1.7;
     margin: 0;
 }
 
@@ -2553,7 +2523,6 @@ footer {
     }
     
     .hero .container {
-        grid-template-columns: 1fr;
         gap: 40px;
     }
     
@@ -2976,7 +2945,6 @@ a:hover {
 
 /* ===== Responsive section headings (h2 is a fixed 42px display face, which
    overflows + has a cramped line-height on phones). ===== */
-h2 { line-height: 1.12; }
 @media (max-width: 768px) {
     h2 { font-size: 19.5px; line-height: 1.15; }
     .section-intro { font-size: 1rem; }
@@ -2999,7 +2967,6 @@ h2 { line-height: 1.12; }
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.3s ease;
-    z-index: 1400;
 }
 body.nav-open .nav-overlay { opacity: 1; pointer-events: auto; }
 
@@ -3288,15 +3255,11 @@ blockquote {
    button needs no script beyond flipping that attribute.
    ========================================================================== */
 .fl-lamp {
-    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 30px;
-    height: 30px;
     padding: 0;
     flex: none;
-    z-index: 5;
     cursor: pointer;
     border: 1px solid var(--fl-bd3);
     border-radius: 50%;
@@ -3310,8 +3273,6 @@ blockquote {
     box-shadow: inset 0 -3px 5px rgba(48, 45, 38, 0.28),
                 inset 0 2px 2px rgba(255, 255, 255, 0.9),
                 var(--fl-shadow-1);
-    transition: background 0.6s var(--fl-ease), color 0.4s ease,
-                box-shadow 0.4s ease, border-color 0.4s ease;
 }
 
 :root[data-theme="dark"] .fl-lamp {
@@ -3347,7 +3308,6 @@ blockquote {
     margin-right: -5px;
     z-index: 4;
 }
-.fl-lamp svg { width: 13px; height: 13px; }
 
 .fl-lamp:hover { filter: brightness(1.06); border-color: var(--fl-bd2); }
 .fl-lamp:active { filter: brightness(0.94); }
@@ -3533,8 +3493,6 @@ pre[class*="language-"] code {
     filter: blur(3px);
     opacity: 0.34;
     transform: translateX(0);
-    transition: opacity var(--fl-dur-slow) ease-in-out,
-                transform 2.4s var(--fl-ease-out);
 }
 
 .btn-primary::after,
@@ -3558,16 +3516,7 @@ pre[class*="language-"] code {
     transition: opacity var(--fl-dur-slow) ease-in-out;
 }
 
-.btn-primary:hover::before,
-.lang-grid button.active:hover::before,
-.feature-card.has-gradient:hover::before,
-.feature-category.has-gradient:hover::before {
-    opacity: 0.6;
-    transform: translateX(7px);
-}
-
 .btn-primary:hover::after,
-.lang-grid button.active:hover::after,
 .feature-card.has-gradient:hover::after,
 .feature-category.has-gradient:hover::after {
     opacity: 1;
@@ -3740,9 +3689,7 @@ pre[class*="language-"] code {
                 filter var(--fl-dur-slow) var(--fl-ease);
 }
 
-.btn:active,
-.fl-lamp:active,
-.lang-grid button:active {
+.fl-lamp:active {
     transition-duration: var(--fl-dur-fast);
 }
 

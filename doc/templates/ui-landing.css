@@ -55,7 +55,6 @@ body.ui-landing {
 .ui-hero-side {
     position: relative;
     display: flex;
-    align-items: flex-start;
     justify-content: center;
     /* the heading's cap-height sits a little below its box top; nudge the
        card down to match it optically */

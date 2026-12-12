@@ -103,7 +103,6 @@
   padding: 4px 8px;
   background: var(--azs-bg);
   border: 1px solid var(--azs-border);
-  border-radius: 6px;
   /* No box-shadow on the bar itself. */
   box-shadow: none;
 }
@@ -115,7 +114,6 @@
   background: transparent;
   font-family: inherit;
   font-size: 13px;
-  font-weight: normal;
   color: var(--azs-fg);
   outline: none;
   padding: 2px 0;
@@ -151,7 +149,6 @@
   z-index: 9001;
   background: var(--azs-bg);
   border: 1px solid var(--azs-border);
-  border-radius: 8px;
   box-shadow: var(--azs-shadow);
   display: none;
   max-height: min(60vh, 480px);
