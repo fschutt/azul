@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # `install --ssh`, `package`, `connect` and `serve` against the sshd of a CI runner: it edits ~/.ssh, adds a user and a
 # service, and opens a port. Runners only.
-#   bash libs/azproxy/smoke.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)>
+#   bash libs/azproxy/smoke.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)> <link_sim example>
 set -euo pipefail
 test -n "${CI:-}" || { echo "for CI runners only"; exit 1; }
 azproxy="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 server="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+link_sim="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
 base="$PWD/target/azproxy-smoke-$$"
 export AZPROXY_HOME="$base/home"
 port=18080
@@ -40,7 +41,7 @@ wait_for() {
     body="$(curl -fsS "$url/" || true)"
     case "$body" in
       "$want") return 0 ;;
-      "<h1>one</h1>"|"<h1>two</h1>") ;;
+      "<h1>one</h1>"|"<h1>two</h1>"|"<h1>three</h1>"|"<h1>four</h1>") ;;
       *) echo "FAIL: / answered \"$body\" while it waited for \"$want\""; return 1 ;;
     esac
     sleep 1
@@ -55,7 +56,7 @@ echo "== install: four steps, and the proxy answers 503 until it has a page"
 for step in '[1/4]' '[2/4]' '[3/4]' '[4/4]'; do has "$step" "$base/install.log"; done
 has '(changed)' "$base/install.log"
 has 'HTTP 503: no page yet' "$base/install.log"
-test "$(tail -n 1 "$base/install.log")" = "Next: azproxy connect PLACE-FILE --proxy here"
+test "$(tail -n 1 "$base/install.log")" = "Next: azproxy follow LINK --proxy here"
 expect_code / 503
 "$azproxy" list | tee "$base/list.log"
 has 'not connected' "$base/list.log"
@@ -158,4 +159,40 @@ if "$azproxy" cert --proxy here --cert "$base/one.pem" --key "$base/two.key" > "
 has 'not the key of the certificate' "$base/cert3.log"
 [ "$(served)" = "$(printed two)" ] || { echo "FAIL: the second certificate stopped serving after a refused pair"; exit 1; }
 wait_for '<h1>two</h1>' 30
-echo "ok: azproxy installed, connected, served two versions, updated itself, and served https with a rotation on $(id -un)@127.0.0.1"
+echo "== follow a public link: the proxy takes the newer file, asks again with its tag, and refuses an older one"
+link_port=18090
+mkdir -p "$base/link"
+printf '<h1>three</h1>' > "$base/site/index.html"
+"$azproxy" package "$base/site" --proxy here --out "$base/link/site.sdt" --version 3 | tee "$base/package3.log"
+pk="$(sed -n 's/^a link to this page ends with \(#pk=[0-9a-f]*\)$/\1/p' "$base/package3.log")"
+test -n "$pk" || { echo "FAIL: package printed no key for the link"; exit 1; }
+"$link_sim" --file "$base/link/site.sdt" --id abcdefghijkl --port "$link_port" > "$base/link-sim.log" 2>&1 &
+sim_pid=$!
+trap 'kill "$sim_pid" 2>/dev/null || true' EXIT
+for _ in $(seq 1 40); do curl -s -o /dev/null "http://127.0.0.1:$link_port/l/abcdefghijkl" && break; sleep 0.5; done
+"$azproxy" follow "http://127.0.0.1:$link_port/l/abcdefghijkl$pk" --proxy here 2>&1 | tee "$base/follow.log"
+has 'status: serving' "$base/follow.log"
+wait_for '<h1>three</h1>' 120
+"$azproxy" list | tee "$base/list.log"
+has "follows http://127.0.0.1:$link_port/l/abcdefghijkl" "$base/list.log"
+# the next look is one small request with the tag: the link answers 304
+for _ in $(seq 1 150); do grep -qF 'status: 304' "$base/link-sim.log" && break; sleep 1; done
+has 'status: 304' "$base/link-sim.log"
+"$azproxy" status --proxy here | tee "$base/status.log"
+has 'serving, version 3' "$base/status.log"
+
+echo "== push: a file by hand goes live at once; an older one is refused with the reason"
+printf '<h1>four</h1>' > "$base/site/index.html"
+"$azproxy" package "$base/site" --proxy here --out "$base/push4.sdt" --version 4 | tee "$base/package4.log"
+"$azproxy" push "$base/push4.sdt" --proxy here 2>&1 | tee "$base/push.log"
+has 'accepted: version 4 is live' "$base/push.log"
+test "$(tail -n 1 "$base/push.log")" = "Next: azproxy status --proxy here"
+wait_for '<h1>four</h1>' 30
+printf '<h1>one</h1>' > "$base/site/index.html"
+"$azproxy" package "$base/site" --proxy here --out "$base/push1.sdt" --version 2 | tee "$base/package5.log"
+if "$azproxy" push "$base/push1.sdt" --proxy here > "$base/push2.log" 2>&1; then echo "FAIL: an older file was taken"; exit 1; fi
+has 'an older version is refused' "$base/push2.log"
+expect_body / '<h1>four</h1>'
+"$azproxy" status --proxy here | tee "$base/status.log"
+has 'version 4' "$base/status.log"
+echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link and took a pushed file on $(id -un)@127.0.0.1"
