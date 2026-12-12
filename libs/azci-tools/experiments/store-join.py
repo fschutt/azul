@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""store-join.py <azci-out folder> [--exclusions <file>]
+"""store-join.py <azci-out folder> [--exclusions <file>] [--rekey <file>] [--tools-json <file>]
 
 The last step of `store-publish.sh prepare`: joins what other runs made into the folder of this one.
   tools      the ingest.json of the runs in <folder>/from-runs/<id>/ (ingest.sh on another machine): a tool that this folder does not have is added
@@ -9,8 +9,12 @@ The last step of `store-publish.sh prepare`: joins what other runs made into the
              - an entry that a rule of the exclusions file matches is not listed; it goes into <folder>/excluded.json with the reason of the rule
 The exclusions file (libs/azci-tools/store-exclusions.json) is a list of rules: {"match": {"cpu": "armv8-neon", "compiler": "llvm-"}, "reason": "..."}.
 A rule matches an entry when every key of "match" equals the entry's value, or, for "compiler", is a prefix of it. The reason is printed in the dry run.
-store-join.py <folder> --show prints <folder>/excluded.json as lines for the dry run (`store-publish.sh list` calls it).
+             - an entry whose patch_set and target a rule of the re-key file (libs/azci-tools/store-rekey.json) names gets the patch_set of the rule: the artifact
+               was made with an older patch file set and the proof (run ids, sha256 of the bytes with both sets) is in the rule. A rule applies only when its
+               "to" is the patch_set of tools.json now; otherwise the join stops with status 1 (the key of the rule is stale). <folder>/rekeyed.json lists what changed.
+store-join.py <folder> --show prints <folder>/excluded.json and <folder>/rekeyed.json as lines for the dry run (`store-publish.sh list` calls it).
 """
+import hashlib
 import json
 import pathlib
 import sys
@@ -29,7 +33,25 @@ def matches(rule, entry):
     return True
 
 
+def current_patch_set(tools_json):
+    """The patch_set key of tools.json: sha384 of the sha384 of each patch of the wasmer entry, one per line, in the order of the file."""
+    shas = [p["sha384"] for t in json.loads(pathlib.Path(tools_json).read_text())["tools"] if t["name"] == "wasmer" for p in t["patches"]]
+    return "sha384:" + hashlib.sha384("".join(s + "\n" for s in shas).encode()).hexdigest()
+
+
 def main(argv):
+    rekeys = []
+    tools_json = pathlib.Path(__file__).resolve().parent.parent / "tools.json"
+    if "--tools-json" in argv:
+        i = argv.index("--tools-json")
+        tools_json = pathlib.Path(argv[i + 1])
+        del argv[i : i + 2]
+    if "--rekey" in argv:
+        i = argv.index("--rekey")
+        path = pathlib.Path(argv[i + 1])
+        del argv[i : i + 2]
+        if path.is_file():
+            rekeys = json.loads(path.read_text())["rekey"]
     exclusions = []
     if "--exclusions" in argv:
         i = argv.index("--exclusions")
@@ -52,11 +74,18 @@ def main(argv):
             print("  excluded: %-34s %-12s %-14s %s" % (e["name"], e["cpu"], e["compiler"], e["file"]))
         for reason in sorted({e["reason"] for e in rows}):
             print("  reason: " + reason)
+        listing = out / "rekeyed.json"
+        done = json.loads(listing.read_text())["rekeyed"] if listing.is_file() else []
+        print("RE-KEYED (the patch_set of the artifact was changed by a proven rule, libs/azci-tools/store-rekey.json): %d artifacts" % len(done))
+        for r in sorted({(d["target"], d["from"][:14], d["to"][:14], d["proof"]) for d in done}):
+            n = sum(1 for d in done if (d["target"], d["from"][:14], d["to"][:14], d["proof"]) == r)
+            print("  %d artifacts for %s: %s to %s. Proof: %s" % (n, r[0], r[1], r[2], r[3]))
         return 0
     own = out / "ingest.json"
     data = json.loads(own.read_text()) if own.is_file() else {"tools": []}
     have = {(t["name"], t["version"], t.get("target")) for t in data["tools"]}
-    arts, keys, excluded = [], {}, []
+    arts, keys, excluded, rekeyed = [], {}, [], []
+    now = current_patch_set(tools_json) if rekeys else None
     for f in sorted((out / "from-runs").glob("*/**/ingest.json")):
         for t in json.loads(f.read_text())["tools"]:
             k = (t["name"], t["version"], t.get("target"))
@@ -70,6 +99,13 @@ def main(argv):
             if rule:
                 excluded.append({"name": a.get("name", a["file"]), "file": a["file"], "cpu": a["cpu"], "compiler": a["compiler"], "reason": rule["reason"]})
                 continue
+            rk = next((r for r in rekeys if r["from"] == a["patch_set"] and r["target"] == a["target"]), None)
+            if rk:
+                if rk["to"] != now:
+                    print("re-key refused: the rule for %s names %s, tools.json has %s now (a patch file changed after the proof). Rerun the proof or the artifacts." % (a["target"], rk["to"], now))
+                    return 1
+                rekeyed.append({"name": a.get("name", a["file"]), "file": a["file"], "target": a["target"], "cpu": a["cpu"], "from": a["patch_set"], "to": rk["to"], "proof": rk["proof"]})
+                a = {**a, "patch_set": rk["to"]}
             key = tuple(a[k] for k in KEY)
             if key in keys:
                 print("same key as %s, not listed again: %s" % (keys[key], a.get("name", a["file"])))
@@ -79,9 +115,12 @@ def main(argv):
     if data["tools"]:
         own.write_text(json.dumps(data, indent=1))
     (out / "excluded.json").write_text(json.dumps({"excluded": excluded}, indent=1))
+    (out / "rekeyed.json").write_text(json.dumps({"rekeyed": rekeyed}, indent=1))
     if arts:
         (out / "artifacts.json").write_text(json.dumps({"artifacts": arts}, indent=1))
         print("artifacts.json: %d artifacts (%s)" % (len(arts), ", ".join(sorted({a["cpu"] for a in arts}))))
+    if rekeyed:
+        print("re-keyed: %d artifacts (%s)" % (len(rekeyed), ", ".join(sorted({r["target"] for r in rekeyed}))))
     if excluded:
         print("excluded: %d artifacts (%s): %s" % (len(excluded), ", ".join(sorted({e["cpu"] + " " + e["compiler"] for e in excluded})), excluded[0]["reason"]))
     return 0

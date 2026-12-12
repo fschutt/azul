@@ -85,7 +85,7 @@ case "$MODE" in
         echo "ingest of run $id: $(ls "$(dirname "$ing")"/files 2>/dev/null | wc -l) files"
       fi
     done
-    python3 -I libs/azci-tools/experiments/store-join.py azci-out --exclusions libs/azci-tools/store-exclusions.json
+    python3 -I libs/azci-tools/experiments/store-join.py azci-out --exclusions libs/azci-tools/store-exclusions.json --rekey libs/azci-tools/store-rekey.json || exit 1
     [ "$MODE" = dry-run ] || exit 0
     env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run azci-out
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --show

@@ -217,6 +217,47 @@ def main():
     check("store-join --show: the exclusions are printed by name with the reason", code == 0 and "NOT IN THIS UPLOAD" in out and "excluded: rustc" in out and "reason: slow on Arm" in out, out)
     code, out = runpy(join, ["--exclusions", str(work / "join" / "no-such-file.json"), str(jd)])
     check("store-join: without rules nothing is excluded", code == 0 and len(json.loads((jd / "artifacts.json").read_text())["artifacts"]) == 5, out)
+    # the re-key rules: an artifact of the old patch set gets the key of tools.json now, per target, only when the rule's "to" is that key
+    import hashlib
+    rk = work / "rekey"
+    shas = ["aa" * 48, "bb" * 48]
+    (rk).mkdir()
+    (rk / "tools.json").write_text(json.dumps({"tools": [{"name": "wasmer", "patches": [{"sha384": h} for h in shas]}, {"name": "other", "patches": [{"sha384": "cc" * 48}]}]}))
+    now = "sha384:" + hashlib.sha384("".join(h + "\n" for h in shas).encode()).hexdigest()
+    old = "sha384:" + "00" * 48
+
+    def rk_folder(name, patch_sets):
+        d = rk / name / "from-runs" / "1" / "azci-out"
+        d.mkdir(parents=True)
+        (d / "artifacts.json").write_text(json.dumps({"artifacts": [
+            {"module": "sha384:m%d" % i, "engine": "7.6.0", "patch_set": ps, "compiler": "llvm-23.1.8", "settings": "a=b", "target": tg, "cpu": cpu,
+             "file": "artifacts/m%d.wasmu" % i, "name": "m%d" % i} for i, (ps, tg, cpu) in enumerate(patch_sets)]}))
+        return rk / name
+
+    folder = rk_folder("ok", [(old, "x86_64-unknown-linux-gnu", "x86-64-v3"), (old, "aarch64-unknown-linux-gnu", "armv8-neon"), ("sha384:other", "x86_64-unknown-linux-gnu", "x86-64-v3")])
+    rule = {"rekey": [{"from": old, "to": now, "target": "x86_64-unknown-linux-gnu", "proof": "run 1: the bytes are the same"}]}
+    (rk / "rule.json").write_text(json.dumps(rule))
+    code, out = runpy(join, ["--rekey", str(rk / "rule.json"), "--tools-json", str(rk / "tools.json"), str(folder)])
+    got = {a["name"]: a["patch_set"] for a in json.loads((folder / "artifacts.json").read_text())["artifacts"]}
+    check("store-join --rekey: the x86 artifact of the old set gets the key of tools.json, the Arm one and the unknown one stay",
+          code == 0 and got == {"m0": now, "m1": old, "m2": "sha384:other"} and "re-keyed: 1 artifacts (x86_64-unknown-linux-gnu)" in out, "%d %s %s" % (code, out, got))
+    code, out = runpy(join, [str(folder), "--show"])
+    check("store-join --show: the re-key is printed with its proof", code == 0 and "RE-KEYED" in out and "1 artifacts for x86_64-unknown-linux-gnu" in out and "Proof: run 1: the bytes are the same" in out, out)
+    stale = rk_folder("stale", [(old, "x86_64-unknown-linux-gnu", "x86-64-v3")])
+    (rk / "stale.json").write_text(json.dumps({"rekey": [{"from": old, "to": "sha384:" + "11" * 48, "target": "x86_64-unknown-linux-gnu", "proof": "run 1"}]}))
+    code, out = runpy(join, ["--rekey", str(rk / "stale.json"), "--tools-json", str(rk / "tools.json"), str(stale)])
+    check("store-join --rekey: a rule whose key is not the key of tools.json stops the join (status 1) and changes nothing",
+          code == 1 and "re-key refused" in out and not (stale / "artifacts.json").exists(), "%d %s" % (code, out))
+    nomatch = rk_folder("nomatch", [("sha384:" + "22" * 48, "x86_64-unknown-linux-gnu", "x86-64-v3")])
+    code, out = runpy(join, ["--rekey", str(rk / "rule.json"), "--tools-json", str(rk / "tools.json"), str(nomatch)])
+    check("store-join --rekey: an artifact that no rule names keeps its key", code == 0 and json.loads((nomatch / "artifacts.json").read_text())["artifacts"][0]["patch_set"] == "sha384:" + "22" * 48, out)
+    code, out = runpy(join, ["--rekey", str(rk / "no-such-rules.json"), "--tools-json", str(rk / "tools.json"), str(rk_folder("norule", [(old, "x86_64-unknown-linux-gnu", "x86-64-v3")]))])
+    check("store-join --rekey: without a rule file nothing is changed", code == 0 and "re-keyed" not in out, out)
+    realrk = json.loads((HERE.parent / "store-rekey.json").read_text())["rekey"]
+    tj = json.loads((HERE.parent / "tools.json").read_text())
+    real_now = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for t in tj["tools"] if t["name"] == "wasmer" for p in t["patches"]).encode()).hexdigest()
+    check("store-rekey.json: every rule has from, to, target and a proof, and every `to` is the patch_set of tools.json now (a changed patch file needs a new proof)",
+          all(r.get("from", "").startswith("sha384:") and r.get("target") and len(r.get("proof", "")) > 40 and r.get("to") == real_now for r in realrk) and len(realrk) >= 1, "%s now %s" % ([r.get("to") for r in realrk], real_now))
     real = json.loads((HERE.parent / "store-exclusions.json").read_text())["exclude"]
     check("store-exclusions.json: no rule now (the Arm LLVM artifacts are in), and every rule that is added has a match and a reason",
           isinstance(real, list) and all(r.get("match") and len(r.get("reason", "")) > 40 for r in real) and real == [], str(real))
