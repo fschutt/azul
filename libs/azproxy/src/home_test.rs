@@ -97,10 +97,10 @@ fn the_site_id_is_made_once_and_kept_for_the_proxy() {
     use azul_crypto::rng::testing::SeqRng;
     let dir = TempDir::new("azproxy-home");
     let home = Home::new(dir.path());
-    let first = home.site_id("web", &mut SeqRng::new(1)).unwrap();
-    assert_eq!(home.site_id("web", &mut SeqRng::new(2)).unwrap(), first);
-    assert_ne!(home.site_id("other", &mut SeqRng::new(3)).unwrap(), first);
-    assert_eq!(home.site_id("bad name", &mut SeqRng::new(1)).unwrap_err().exit, 64);
+    let first = home.site_id("web", &mut SeqRng::counting(1, 16)).unwrap();
+    assert_eq!(home.site_id("web", &mut SeqRng::counting(2, 16)).unwrap(), first);
+    assert_ne!(home.site_id("other", &mut SeqRng::counting(3, 16)).unwrap(), first);
+    assert_eq!(home.site_id("bad name", &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64);
     std::fs::write(dir.path().join("sites/web"), "azproxy-site-id 1\nid 12\n").unwrap();
-    assert_eq!(home.site_id("web", &mut SeqRng::new(1)).unwrap_err().exit, 78);
+    assert_eq!(home.site_id("web", &mut SeqRng::counting(1, 16)).unwrap_err().exit, 78);
 }

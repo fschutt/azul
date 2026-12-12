@@ -16,7 +16,7 @@ static INSTALL_FLAGS: [Flag; 7] = [
     Flag { name: "name", value: Some("NAME"), help: "what to call this proxy on this computer (default: the host)" },
     Flag { name: "binary", value: Some("FILE"), help: "the program for the server (default: azproxy-<triple> beside this program)" },
     Flag { name: "port", value: Some("N"), help: "the port the proxy listens on (default 8080); rewrites the settings" },
-    Flag { name: "bind", value: Some("ADDRESS"), help: "the address it listens on (default 0.0.0.0); rewrites the settings" },
+    Flag { name: "bind", value: Some("ADDRESS"), help: "the address it listens on: 127.0.0.1 (the default) or ::1, this computer only, until HTTPS exists; rewrites the settings" },
     Flag { name: "host-key", value: Some("SHA256:..."), help: "the fingerprint of the server's host key as your provider shows it; asked on the terminal when it is not given" },
 ];
 
@@ -39,7 +39,7 @@ static PACKAGE_FLAGS: [Flag; 6] = [
 static SERVE_FLAGS: [Flag; 5] = [
     CONFIG_FLAG,
     ROOT_FLAG,
-    Flag { name: "bind", value: Some("ADDRESS"), help: "listen on this address, whatever the settings say" },
+    Flag { name: "bind", value: Some("ADDRESS"), help: "listen on this address, whatever the settings say (127.0.0.1 or ::1: this computer only)" },
     Flag { name: "port", value: Some("N"), help: "listen on this port, whatever the settings say" },
     LIMIT_FLAG,
 ];
@@ -128,7 +128,7 @@ pub fn find(name: &str) -> Option<&'static Command> {
 }
 
 /// What this version leaves out.
-pub static LEFT_OUT: &str = "Not in this version:\n  HTTPS (put a TLS front in front)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root, no share link)\n  a drive link that renews its credentials (connect again to renew)\n  more than one place for a proxy\n  Windows servers";
+pub static LEFT_OUT: &str = "Not in this version:\n  HTTPS and certificates (it listens on 127.0.0.1 or ::1 only; use a TLS front)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root, no share link)\n  a drive link that renews its credentials (connect again to renew)\n  more than one place for a proxy\n  Windows servers";
 
 /// The text of `azproxy help`.
 #[must_use]

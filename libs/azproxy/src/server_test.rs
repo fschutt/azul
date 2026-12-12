@@ -129,6 +129,10 @@ fn an_address_that_is_none_and_a_port_that_is_taken_are_failures_with_a_hint() {
     let clock: Clock = Arc::new(|| 0);
     let none = Server::bind("localhost", 0, Arc::new(Shared::new(None)), Limits::default(), Arc::clone(&clock));
     assert_eq!(none.err().unwrap().exit, 78);
+    for public in ["0.0.0.0", "::", "203.0.113.7"] {
+        let refused = Server::bind(public, 0, Arc::new(Shared::new(None)), Limits::default(), Arc::clone(&clock));
+        assert_eq!(refused.err().unwrap().code, "plain-http-public", "{public}");
+    }
     let first = Server::bind("127.0.0.1", 0, Arc::new(Shared::new(None)), Limits::default(), Arc::clone(&clock)).unwrap();
     let taken = Server::bind("127.0.0.1", first.addr().port(), Arc::new(Shared::new(None)), Limits::default(), clock);
     let error = taken.err().unwrap();

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use azdrive_cli::tools::exit::Failure;
+use azdrive_cli::tools::exit::{self, Failure};
 
 use crate::strict::Lines;
 
@@ -12,9 +12,10 @@ use crate::strict::Lines;
 pub const HEADER: &str = "azproxy-config 1";
 /// Where the proxy keeps its state on a server.
 pub static DEFAULT_ROOT: &str = "/var/lib/azproxy";
-/// The default address the proxy listens on: every address, because the pages are public. It is plain HTTP;
-/// a TLS front of the owner's belongs in front of it.
-pub static DEFAULT_BIND: &str = "0.0.0.0";
+/// The default address the proxy listens on: this computer only. The proxy speaks plain HTTP, and a
+/// plain-HTTP listener on a public address would send every page and every visitor in the clear, so it is
+/// refused ([`check_bind`]); a TLS front of the owner's, on the same server, belongs in front of it.
+pub static DEFAULT_BIND: &str = "127.0.0.1";
 /// The default port: one a user without privileges can listen on.
 pub const DEFAULT_PORT: u16 = 8080;
 
@@ -37,6 +38,30 @@ impl Default for Config {
 #[must_use]
 pub fn valid_bind(bind: &str) -> bool {
     bind.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// Whether `bind` is an address of this computer only (`127.0.0.1`, `::1`).
+#[must_use]
+pub fn is_loopback(bind: &str) -> bool {
+    bind.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The rule for an address to listen on: plain HTTP only on this computer's own address. Any other
+/// address needs HTTPS, and this version has none, so it is refused with what to do (`tls` is whether
+/// HTTPS is set up for the listener; it is never true in this version).
+///
+/// # Errors
+///
+/// A refusal (2, `plain-http-public`) for an address that is not a loopback address while `tls` is false.
+pub fn check_bind(bind: &str, tls: bool) -> Result<(), Failure> {
+    if tls || is_loopback(bind) {
+        return Ok(());
+    }
+    Err(Failure::new(
+        exit::REFUSED,
+        "plain-http-public",
+        format!("{bind} is not an address of this computer only, and this version has no HTTPS. A proxy on a public address would send every page in plain text, so it listens on 127.0.0.1 or ::1 only. Put a TLS front of yours in front of it, on the same server. HTTPS with certificates comes in a later version"),
+    ))
 }
 
 impl Config {

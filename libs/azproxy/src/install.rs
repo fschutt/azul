@@ -30,7 +30,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    config::{valid_bind, DEFAULT_BIND, DEFAULT_PORT},
+    config::{check_bind, valid_bind, DEFAULT_BIND, DEFAULT_PORT},
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     random::hex_token,
     remote::{pick, state, trust_host, Remote, SCRIPT_SECONDS},
@@ -283,8 +283,9 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     }
     let bind = args.bind.clone().unwrap_or_else(|| DEFAULT_BIND.to_string());
     if !valid_bind(&bind) {
-        return Err(Failure::usage(format!("--bind {bind:?} is not an IP address (0.0.0.0 for every address, 127.0.0.1 for this computer only)")));
+        return Err(Failure::usage(format!("--bind {bind:?} is not an IP address (127.0.0.1 is this computer)")));
     }
+    check_bind(&bind, false)?;
     let port = args.port.unwrap_or(DEFAULT_PORT);
     if port == 0 {
         return Err(Failure::usage("--port is from 1 to 65535"));

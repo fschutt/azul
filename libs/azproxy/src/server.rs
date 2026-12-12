@@ -139,10 +139,12 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// A config failure (78) for an address that is none, an IO failure (74) for a port that cannot be
-    /// taken, with what to do about it.
+    /// A config failure (78) for an address that is none, a refusal (2) for an address that is not this
+    /// computer's own (plain HTTP only there: [`crate::config::check_bind`]), an IO failure (74) for a port
+    /// that cannot be taken, with what to do about it.
     pub fn bind(bind: &str, port: u16, shared: Arc<Shared>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
-        let ip: IpAddr = bind.parse().map_err(|_| Failure::config("bind", format!("{bind:?} is not an IP address (use 0.0.0.0 for every address, 127.0.0.1 for this computer only)")))?;
+        let ip: IpAddr = bind.parse().map_err(|_| Failure::config("bind", format!("{bind:?} is not an IP address (127.0.0.1 is this computer)")))?;
+        crate::config::check_bind(bind, false)?;
         let listener = TcpListener::bind(SocketAddr::new(ip, port)).map_err(|error| {
             let hint = match error.kind() {
                 std::io::ErrorKind::AddrInUse => " (another program listens there: choose another port)",

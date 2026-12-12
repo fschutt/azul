@@ -1,5 +1,5 @@
 use azlin_sdt::{BridgeKey, Container, OpenOptions, Suite};
-use azul_crypto::rng::{testing::SeqRng, OsRng};
+use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
@@ -58,7 +58,7 @@ fn the_site_id_and_the_owner_stay_the_same_and_the_default_version_is_the_time()
     let bench = bench();
     let out = bench.dir.path().join("site.sdt");
     let first = package(&bench.home, &request(&bench, &out), &SdtLimits::default(), &mut OsRng).unwrap();
-    let second = package(&bench.home, &Request { version: None, name: Some("Front page"), ..request(&bench, &out) }, &SdtLimits::default(), &mut SeqRng::new(5)).unwrap();
+    let second = package(&bench.home, &Request { version: None, name: Some("Front page"), ..request(&bench, &out) }, &SdtLimits::default(), &mut OsRng).unwrap();
     assert_eq!(first.site_id, second.site_id);
     assert_eq!(second.version, 1_800_000_000);
     let container = open(&bench, &out);

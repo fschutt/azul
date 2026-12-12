@@ -184,6 +184,10 @@ fn bad_arguments_are_refused_before_anything_is_asked() {
     let mut bench = bench(answers("changed"));
     bench.args.bind = Some("localhost".to_string());
     assert_eq!(go(&bench).0.unwrap_err().exit, 64);
+    bench.args.bind = Some("0.0.0.0".to_string());
+    let refused = go(&bench).0.unwrap_err();
+    assert_eq!((refused.exit, refused.code.as_str()), (2, "plain-http-public"));
+    assert!(bench.ssh.scripts().is_empty());
     bench.args.bind = None;
     bench.args.port = Some(0);
     assert_eq!(go(&bench).0.unwrap_err().exit, 64);
