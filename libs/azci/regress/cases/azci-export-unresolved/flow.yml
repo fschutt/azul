@@ -1,0 +1,12 @@
+name: regress
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: reads a secret
+        env:
+          X: ${{ secrets.S }}
+        run: echo "$X"
+      - name: second
+        run: echo two

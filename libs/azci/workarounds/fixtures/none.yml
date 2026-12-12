@@ -1,0 +1,8 @@
+name: none
+on: push
+jobs:
+  hello:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo hello
+      - uses: actions/checkout@v4

@@ -1,0 +1,51 @@
+# Replay of run 48049451745. Made by apps/azci/analysis/replay_inputs.py.
+# The account variant, and a wait before a runner is there that holds no slot: the median wait of each system in the other runs of the table ({'linux': 476, 'windows': 460, 'macos': 1586}).
+[[node]]
+name = "gh-linux"
+count = 20
+os = "linux"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh"]
+start_delay_s = 3
+queue_delay_s = 476
+
+[[node]]
+name = "gh-windows"
+count = 20
+os = "windows"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh"]
+start_delay_s = 3
+queue_delay_s = 460
+
+[[node]]
+name = "gh-mac"
+count = 5
+os = "macos"
+arch = "arm64"
+cores = 3
+memory_gb = 7
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh", "gh-mac"]
+start_delay_s = 3
+queue_delay_s = 1586
+
+[pool.gh]
+slots = 18
+
+[pool.gh-mac]
+slots = 5
+
+[busy]
+gh = [[0, 322], [0, 657], [0, 3363], [308, 1012], [1090, 2871]]
+gh-mac = []

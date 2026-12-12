@@ -1,0 +1,34 @@
+id = "azci-job-github-env"
+title = "a value one step writes to GITHUB_ENV is there in the next step"
+guards = ["learnings:12.8.4"]
+kind = "fact"
+owner = "app"
+
+[needs]
+network = true
+
+[run]
+setup = '''
+set -e
+mkdir -p nomaster repo
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+cd repo
+git init -q
+git config user.email regress@example.invalid
+git config user.name regress
+cp {case}/*.yml . 2>/dev/null || true
+echo seed > seed.txt
+git add -A
+git commit -q -m seed
+'''
+command = '''
+cd repo
+"$AZCI_BIN" job flow.yml carry --keep-going --unknown run 2>&1
+echo "azci exit $?"
+'''
+timeout = 600
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_has = ["job carry in a guest: passed"]
+stdout_not = ["failed", "panicked"]

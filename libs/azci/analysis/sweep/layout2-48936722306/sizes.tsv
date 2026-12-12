@@ -1,0 +1,9 @@
+cold			0	81471184	230674940	0
+base			0	81471184	230674940	0
+debuginfo1	azul_layout=-Cdebuginfo=1		0	81471184	230674940	0
+share-generics	azul_layout=-Zshare-generics		0	81135824	230674940	0
+lto-off	azul_layout=-Clto=off		0	81471184	230674940	0
+embed-bitcode-off	azul_layout=-Cembed-bitcode=no		0	81518288	230674940	0
+threads1	azul_layout=-Zthreads=1		0	81471184	230674940	0
+jobs1	azul_layout=	CARGO_BUILD_JOBS=1	0	81471184	230674940	0
+cgu16-jobs1	azul_layout=-Ccodegen-units=16	CARGO_BUILD_JOBS=1	0	82541904	230674940	0

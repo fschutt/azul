@@ -1,0 +1,12 @@
+name: apt
+on: push
+jobs:
+  tools:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get install -y curl jq fonts-dejavu-core
+      - run: echo done
+  native:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev curl

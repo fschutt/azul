@@ -1,0 +1,2 @@
+bash scripts/a.sh
+bash scripts/b.sh

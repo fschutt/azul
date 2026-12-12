@@ -1,0 +1,9 @@
+name: regress
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: ./.github/actions/x
+        with:
+          tree_path: 'target/codegen'

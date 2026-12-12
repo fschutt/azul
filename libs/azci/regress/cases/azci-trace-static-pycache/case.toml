@@ -1,0 +1,36 @@
+id = "azci-trace-static-pycache"
+title = "the steps read from their scripts alone: the second python step reruns after the first, because python writes __pycache__, and not when that is ignored"
+guards = ["learnings:12.7.4"]
+kind = "fact"
+owner = "app"
+
+[run]
+setup = '''
+set -e
+mkdir -p nomaster repo
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+cd repo
+git init -q
+git config user.email regress@example.invalid
+git config user.name regress
+cp {case}/*.yml . 2>/dev/null || true
+cp -R {case}/scripts scripts
+echo seed > seed.txt
+git add -A
+git commit -q -m seed
+'''
+command = '''
+cd repo
+"$AZCI_BIN" trace static {case}/steps.txt -j 2 2>&1
+n=$("$AZCI_BIN" trace static {case}/steps.txt -j 2 --ignore __pycache__ 2>&1 | grep -c "again: step" || true)
+echo "MEASURE again_ignored ${n:-0}"
+'''
+timeout = 120
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_has = ["again: step 1 wrote scripts/__pycache__"]
+stdout_not = ["panicked"]
+[[pass.measure]]
+name = "again_ignored"
+max = 0

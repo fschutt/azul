@@ -1,0 +1,33 @@
+# Replay of run 48331573245. Made by apps/azci/analysis/replay_inputs.py.
+# No limit, no start delay: only the needs and the seconds of the jobs count.
+[[node]]
+name = "gh-linux"
+count = 60
+os = "linux"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+
+[[node]]
+name = "gh-windows"
+count = 30
+os = "windows"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+
+[[node]]
+name = "gh-mac"
+count = 30
+os = "macos"
+arch = "arm64"
+cores = 3
+memory_gb = 7
+tier = "cloud"
+native = true
+same_os = true
+

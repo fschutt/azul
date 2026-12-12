@@ -1,0 +1,43 @@
+id = "azci-cache-control-socket"
+title = "a peer request works from a cache folder that is deep: the ssh control socket has a short name (CI runners only)"
+guards = ["learnings:19.4.3"]
+kind = "fact"
+owner = "app"
+
+[needs]
+os = ["linux"]
+
+[run]
+setup = '''
+mkdir -p nomaster
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+'''
+command = '''
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "SKIP only on a CI runner: it starts an sshd as root and puts a key in ~/.ssh"; exit 0; }
+[ -x /usr/sbin/sshd ] || { echo "SKIP no /usr/sbin/sshd"; exit 0; }
+sudo -n true 2> /dev/null || { echo "SKIP no sudo without a password"; exit 0; }
+W="$PWD"
+CP="$HOME/rg"
+pad=$((50 - ${#CP} - 1))
+[ "$pad" -ge 1 ] || { echo "SKIP the home folder is too long to make a cache folder of 50 characters"; exit 0; }
+CP="$CP/$(printf 'c%.0s' $(seq 1 "$pad"))"
+mkdir -p "$CP" "$W/server" ~/.ssh
+ssh-keygen -q -t ed25519 -N '' -f "$W/key"
+cat "$W/key.pub" >> ~/.ssh/authorized_keys
+chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
+sudo -n systemctl start ssh
+sudo -n /usr/sbin/sshd -p 2331 -o "SetEnv AZCI_CACHE_DIR=$W/server"
+"$AZCI_BIN" node add "$(id -un)@127.0.0.1:2331" --key "$W/key" --name rg --binary "$AZCI_BIN" 2>&1 | tail -n 2
+echo "MEASURE cache_folder_chars ${#CP}"
+"$AZCI_BIN" cache sync rg --dir "$CP" 2>&1
+'''
+timeout = 600
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_has = ["pulled 0 of 0 entries from rg", "pushed 0 of 0 entries to rg"]
+stdout_not = ["panicked", "too long"]
+[[pass.measure]]
+name = "cache_folder_chars"
+min = 50
+max = 50

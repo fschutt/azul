@@ -1,0 +1,38 @@
+name: regress
+on: push
+jobs:
+  alone:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo alone
+  first:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo made > out.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tree
+          path: out.txt
+  after:
+    needs: [first]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tree
+          path: tree
+      - run: ls tree
+  net:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: curl -sS https://example.invalid/x
+  secret:
+    runs-on: ubuntu-22.04
+    env:
+      DEPLOY: ${{ secrets.DEPLOY_TOKEN }}
+    steps:
+      - run: echo go
+  context:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo summary >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,1 @@
+{"cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C", "cores_logical": 4, "ram_mb": 15987, "kernel": "Linux 6.8.0-1073-azure", "os": "Ubuntu 22.04.5 LTS", "rustc": "release: 1.100.1", "runner_image": "20261207.385.1"}

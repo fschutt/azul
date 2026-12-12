@@ -1,0 +1,106 @@
+# The two lanes of a step (see src/lanes.rs). Numbers are data: change them here or give `AzCI plan --lanes <file>`.
+format = 1
+
+[model]
+# The wasm compiler takes this many times the native time (measured by the tools side; to calibrate on more crates).
+wasm_speed_ratio = 3.4
+# The heap of the wasm compiler against the native one. Measured: equal (learnings 18.6).
+wasm_heap_ratio = 1.0
+# A wasm rustc process holds, besides its heap, about 0.67 GB of its own. Measured by the tools side (learnings 18.6).
+wasm_private_mb = 670
+# The compiled compiler (the artifact) is shared by all the processes of a node: 0.53 GB, once for the node.
+wasm_shared_mb = 530
+# What a wasm instance holds (the heap), in MB.
+memory_cap_mb = 4096
+# What a node needs for the native lane, in MB (the runner of GitHub has 16 GB), besides native steps allowed and the lockdown.
+native_memory_mb = 16384
+# The share of the compile seconds that a hit of the compile cache takes away (0 = off). Measured on the calls of
+# analysis/measure: the mean over the last 150 pairs of consecutive commits before 69a5bb23fc (analysis/cache_share/cache_share.md);
+# only lib and rlib crates are cached (82.2 percent of the rustc seconds), and a pair that changes the lock file misses everything.
+# Other readings: median of the pairs 0.82; the 11 pairs that change azul-css, azul-core, azul-layout or azul-dll 0.55 (mean);
+# repeats within one run of the six measured cargo commands 0.012 (the unit graphs of all 196 commands say 0.137 of the seconds are identical).
+cache_hit_share = 0.72
+# The heap of the median, the 90th and the 99th percentile call of rustc (3819 calls, native).
+typical_rustc_mb = 139
+p90_rustc_mb = 257
+p99_rustc_mb = 902
+# Why the model has a native lane: the closed list is wasm-lib-fails, graphics, os-sdk, memory, kernel (flow 12.8). Here it is the crates
+# over the cap: a crate over `memory_cap_mb` cannot be compiled in a wasm instance.
+native_lane_reason = "memory"
+source = "peak memory and seconds: runs 48931330565 and 48931342951 (ubuntu-22.04, 4 vCPU AMD EPYC, 16 GB, rustc 1.100.1), native compiler"
+
+# The crates over 1 GiB that a cargo command compiles, by the package of `-p`. `workspace` is a command without -p or with --workspace.
+# From what the measured commands compiled: azul-dll (dll-prod-shared, dll-e2e, dll-dev, dll-wasm32-check), azul-doc (azul-doc-release),
+# the library tests of the engine crates (engine-tests).
+[packages]
+azul-dll = ["azcloud_kit", "azul", "azul_core", "azul_css", "azul_layout", "azul_storage", "iroh", "printpdf", "turso_core", "webrender"]
+azul-layout = ["azul_core", "azul_css", "azul_layout", "webrender"]
+azul-doc = ["azul_core", "azul_css", "azul_doc", "azul_layout"]
+azul-core = ["azul_core", "azul_css"]
+azul-css = ["azul_css"]
+workspace = ["azcloud_kit", "azul", "azul_core", "azul_css", "azul_doc", "azul_layout", "azul_storage", "iroh", "printpdf", "turso_core", "webrender"]
+
+# build = optimised build (release, prod-release, e2e-dll), dev = debug build, check = cargo check / clippy / doc, test = cargo test.
+# Each is [peak MB, seconds] of the largest measured call of the crate in that class.
+[[crate]]
+name = "azul_layout"
+build = [5346, 264]
+dev = [4270, 73]
+check = [2447, 23]
+test = [7828, 130]
+
+[[crate]]
+name = "azul"
+build = [4962, 166]
+dev = [4558, 45]
+check = [2431, 16]
+
+[[crate]]
+name = "turso_core"
+build = [2898, 106]
+dev = [1762, 41]
+
+[[crate]]
+name = "azul_doc"
+build = [2842, 89]
+
+[[crate]]
+name = "azul_core"
+build = [1805, 62]
+dev = [1241, 20]
+check = [994, 10]
+test = [2111, 42]
+
+[[crate]]
+name = "azul_css"
+build = [1175, 78]
+dev = [990, 18]
+check = [694, 7]
+test = [1705, 35]
+
+[[crate]]
+name = "printpdf"
+build = [1320, 38]
+dev = [1008, 7]
+
+[[crate]]
+name = "azul_storage"
+build = [1310, 38]
+dev = [782, 14]
+
+[[crate]]
+name = "azcloud_kit"
+build = [1303, 39]
+dev = [756, 14]
+
+[[crate]]
+name = "webrender"
+build = [1138, 38]
+dev = [901, 10]
+check = [577, 3]
+test = [784, 8]
+
+[[crate]]
+name = "iroh"
+build = [1058, 21]
+dev = [767, 10]

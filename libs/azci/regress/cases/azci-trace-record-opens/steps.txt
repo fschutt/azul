@@ -1,0 +1,2 @@
+echo hi > a.txt
+read x < a.txt

@@ -1,0 +1,153 @@
+{
+ "v": 1,
+ "machine": {
+  "cpu_model": "AMD EPYC 9V45 96-Core Processor",
+  "cores_logical": 4,
+  "ram_mb": 15988,
+  "kernel": "Linux 6.8.0-1073-azure",
+  "os": "Ubuntu 22.04.5 LTS",
+  "rustc": "release: 1.100.1",
+  "runner_image": "20261207.385.1"
+ },
+ "limit_mb": 4096,
+ "rows": [
+  {
+   "variant": "cgu16",
+   "flags": "azul_layout=-Ccodegen-units=16;azul=-Ccodegen-units=16",
+   "env": "",
+   "exit": 0,
+   "azul_layout": {
+    "peak_mb": 3900,
+    "wall_s": 190.0,
+    "exit": 0,
+    "added": [
+     "-Ccodegen-units=16"
+    ],
+    "opt": "3",
+    "cgu": "1",
+    "debuginfo": ""
+   },
+   "azul": {
+    "peak_mb": 5214,
+    "wall_s": 87.1,
+    "exit": 0,
+    "added": [
+     "-Ccodegen-units=16"
+    ],
+    "opt": "3",
+    "cgu": "1",
+    "debuginfo": ""
+   },
+   "layout_rlib_mb": 218.7,
+   "so_mb": 84.0,
+   "azul_rlib_mb": 262.3,
+   "peak_max_mb": 5214,
+   "under_4gib": false,
+   "phases": {}
+  },
+  {
+   "variant": "share-generics",
+   "flags": "*=-Zshare-generics",
+   "env": "",
+   "exit": 0,
+   "azul_layout": {
+    "peak_mb": 5295,
+    "wall_s": 215.7,
+    "exit": 0,
+    "added": [
+     "-Zshare-generics"
+    ],
+    "opt": "3",
+    "cgu": "1",
+    "debuginfo": ""
+   },
+   "azul": {
+    "peak_mb": 4510,
+    "wall_s": 102.1,
+    "exit": 0,
+    "added": [
+     "-Zshare-generics"
+    ],
+    "opt": "3",
+    "cgu": "1",
+    "debuginfo": ""
+   },
+   "layout_rlib_mb": 228.5,
+   "so_mb": 77.9,
+   "azul_rlib_mb": 209.7,
+   "peak_max_mb": 5295,
+   "under_4gib": false,
+   "phases": {}
+  },
+  {
+   "variant": "cgu16-share-generics",
+   "flags": "*=-Zshare-generics;azul_layout=-Ccodegen-units=16;azul=-Ccodegen-units=16",
+   "env": "",
+   "exit": 0,
+   "azul_layout": {
+    "peak_mb": 3783,
+    "wall_s": 162.2,
+    "exit": 0,
+    "added": [
+     "-Zshare-generics",
+     "-Ccodegen-units=16"
+    ],
+    "opt": "3",
+    "cgu": "1",
+    "debuginfo": ""
+   },
+   "azul": {
+    "peak_mb": 4789,
+    "wall_s": 70.8,
+    "exit": 0,
+    "added": [
+     "-Zshare-generics",
+     "-Ccodegen-units=16"
+    ],
+    "opt": "3",
+    "cgu": "1",
+    "debuginfo": ""
+   },
+   "layout_rlib_mb": 228.0,
+   "so_mb": 79.6,
+   "azul_rlib_mb": 219.6,
+   "peak_max_mb": 4789,
+   "under_4gib": false,
+   "phases": {}
+  },
+  {
+   "variant": "opt-level-s",
+   "flags": "azul_layout=-Copt-level=s;azul=-Copt-level=s",
+   "env": "",
+   "exit": 0,
+   "azul_layout": {
+    "peak_mb": 5406,
+    "wall_s": 189.1,
+    "exit": 0,
+    "added": [
+     "-Copt-level=s"
+    ],
+    "opt": "3",
+    "cgu": "1",
+    "debuginfo": ""
+   },
+   "azul": {
+    "peak_mb": 4377,
+    "wall_s": 104.1,
+    "exit": 0,
+    "added": [
+     "-Copt-level=s"
+    ],
+    "opt": "3",
+    "cgu": "1",
+    "debuginfo": ""
+   },
+   "layout_rlib_mb": 230.7,
+   "so_mb": 74.0,
+   "azul_rlib_mb": 214.3,
+   "peak_max_mb": 5406,
+   "under_4gib": false,
+   "phases": {}
+  }
+ ]
+}

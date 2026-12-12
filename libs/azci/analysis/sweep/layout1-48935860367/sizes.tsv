@@ -1,0 +1,7 @@
+cold			0	81471184	230674940	0
+base			0	81471184	230674940	0
+cgu4	azul_layout=-Ccodegen-units=4		0	82275664	230674940	0
+cgu16	azul_layout=-Ccodegen-units=16		0	82541904	230674940	0
+opt2	azul_layout=-Copt-level=2		0	80875472	230674940	0
+opts	azul_layout=-Copt-level=s		0	77937872	232971912	0
+time-passes	azul_layout=-Ztime-passes;azul=-Ztime-passes		0	81471184	230674940	0

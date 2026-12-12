@@ -1,0 +1,10 @@
+name: regress
+on: push
+jobs:
+  tc:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: echo ok

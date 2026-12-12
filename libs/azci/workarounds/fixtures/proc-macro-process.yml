@@ -1,0 +1,12 @@
+name: macros
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      # a crate with a derive: the lock file has serde_derive
+      - run: cargo build --target wasm32-wasip1
+  fmt:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo fmt --check

@@ -1,0 +1,26 @@
+id = "azci-workarounds-prove"
+title = "every entry of the workarounds has a proof that holds (path-from-store and cxx-link-line among them)"
+guards = ["path-from-store", "cxx-link-line", "apt-from-store", "rustc-wrapper-cache", "rustc-readonly-check", "proc-macro-process", "lto-refusal", "codegen-units-native-lane"]
+kind = "fact"
+owner = "app"
+
+[needs]
+os = ["linux"]
+
+[run]
+setup = '''
+mkdir -p nomaster
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+'''
+command = '''
+out=$("$AZCI_BIN" workaround prove)
+code=$?
+echo "$out" | tr -s ' '
+exit $code
+'''
+timeout = 300
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_has = ["path-from-store proof holds", "cxx-link-line proof holds", "apt-from-store proof holds"]
+stdout_not = ["proof FAILS", "panicked"]

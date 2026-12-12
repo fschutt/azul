@@ -1,0 +1,15 @@
+name: path
+on: push
+jobs:
+  guest:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: make all
+      - run: timeout 1 sleep 5
+      - run: which ls
+      - run: sh -c "ls /usr/bin"
+      - run: printf 'a b' | xargs -n1 echo
+      - run: env FOO=1 true
+      - run: echo hi
+      - run: sh build.sh
+      - run: cargo build

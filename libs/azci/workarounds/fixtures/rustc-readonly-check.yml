@@ -1,0 +1,12 @@
+name: lint
+on: push
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo check --workspace
+      - run: cargo clippy
+  fmt:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo fmt --check

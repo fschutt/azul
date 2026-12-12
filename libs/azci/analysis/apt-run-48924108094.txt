@@ -1,0 +1,284 @@
+apt: jammy: main/binary-amd64/Packages.gz
+apt: jammy: universe/binary-amd64/Packages.gz
+apt: jammy: Contents-amd64.gz
+apt: jammy-updates: main/binary-amd64/Packages.gz
+apt: jammy-updates: universe/binary-amd64/Packages.gz
+apt: jammy-updates: Contents-amd64.gz
+apt packages: 58 distinct, 91 install commands, 40 jobs. Table: apt-packages.toml (1 data, 2 tool, 3 toolchain, 4 native-only)
+
+package                      jobs  steps  class       note
+libv4l-dev                     22     28  4 native-only headers for a native link
+clang                          18     24  3 toolchain compiler
+libgl1-mesa-dev                17     23  4 native-only headers for a native link
+libx11-dev                     17     23  4 native-only headers for a native link
+fonts-dejavu-core              12     17  1 data      font files
+xvfb                            5      5  4 native-only GUI test infrastructure
+fonts-liberation                4      9  1 data      font files
+fonts-noto-core                 4      4  1 data      font files
+tree                            3      3  2 tool      program for the store
+curl                            2     15  2 tool      program for the store
+gdb                             2     15  4 native-only debugger
+fonts-noto-mono                 2      2  1 data      font files
+gfortran                        2      2  3 toolchain compiler
+libctypes-ocaml-dev             2      2  3 toolchain library of the OCaml toolchain
+libffi-dev                      2      2  4 native-only headers for a native link
+libgl1-mesa-dri                 2      2  4 native-only graphics libraries
+luajit                          2      2  3 toolchain compiler
+ca-certificates                 1     13  1 data      certificate files
+g++                             1     13  3 toolchain compiler
+gcc                             1     13  3 toolchain compiler
+git                             1     13  2 tool      program for the store
+unzip                           1     13  2 tool      program for the store
+gcc-aarch64-linux-gnu           1      8  3 toolchain cross compiler
+gcc-arm-linux-gnueabihf         1      8  3 toolchain cross compiler
+gcc-i686-linux-gnu              1      8  3 toolchain cross compiler
+libc6-dev-arm64-cross           1      8  3 toolchain libraries of a cross compiler
+libc6-dev-armhf-cross           1      8  3 toolchain libraries of a cross compiler
+libc6-dev-i386-cross            1      8  3 toolchain libraries of a cross compiler
+musl-tools                      1      8  3 toolchain compiler
+clang-18                        1      1  3 toolchain compiler
+cpanminus                       1      1  2 tool      a perl script (a guess)
+createrepo-c                    1      1  2 tool      a C program (a guess)
+dpkg-dev                        1      1  2 tool      perl scripts (a guess)
+fp-compiler                     1      1  3 toolchain compiler
+gnupg                           1      1  2 tool      gpg builds for WASM (a guess)
+golang-go                       1      1  3 toolchain compiler
+imagemagick                     1      1  4 native-only native libraries
+libclang-rt-18-dev              1      1  3 toolchain compiler runtime
+libffi-platypus-perl            1      1  4 native-only a perl module with native code
+libxext-dev                     1      1  4 native-only headers for a native link
+lldb                            1      1  4 native-only debugger
+lua5.1                          1      1  2 tool      program for the store
+lua5.4                          1      1  2 tool      program for the store (a guess: same as lua5.1)
+luarocks                        1      1  2 tool      a Lua program (a guess)
+nfpm                            1      1  2 tool      a Go program (a guess)
+ocaml                           1      1  3 toolchain compiler
+ocaml-dune                      1      1  3 toolchain compiler
+ocaml-nox                       1      1  3 toolchain compiler
+openssh-server                  1      1  4 native-only server
+openssl                         1      1  2 tool      program for the store
+perl                            1      1  2 tool      program for the store
+php-cli                         1      1  2 tool      program for the store
+poppler-utils                   1      1  4 native-only native libraries
+python3                         1      1  2 tool      program for the store
+ruby                            1      1  2 tool      program for the store
+tesseract-ocr                   1      1  4 native-only native libraries
+ufw                             1      1  4 native-only firewall
+x11-apps                        1      1  4 native-only GUI test infrastructure
+
+jobs by what their apt-get installs
+    8 jobs  only data and tools (1, 2): the tool store can give them  (3 of them held up by nothing else)
+    2 jobs  a toolchain (3), nothing native-only: a native node for now
+   30 jobs  native-only packages (4): a native node
+    0 jobs  a package not in the table, or a list made up at run time
+
+per job
+  app_tests                                    1 data, 4 native-only
+  autofix_check                                4 native-only  (something else blocks it too)
+  azlin_tests                                  1 data, 4 native-only
+  bindings_syntax_linux                        2 tool, 3 toolchain, 4 native-only  (something else blocks it too)
+  build_azuldbg                                3 toolchain, 4 native-only  (something else blocks it too)
+  build_binaries                               3 toolchain, 4 native-only  (something else blocks it too)
+  build_dll_e2e                                3 toolchain, 4 native-only  (something else blocks it too)
+  build_lib                                    3 toolchain, 4 native-only  (something else blocks it too)
+  build_linux_packages                         2 tool  (something else blocks it too)
+  build_pyext                                  3 toolchain, 4 native-only  (something else blocks it too)
+  build_website_skeleton                       2 tool  (something else blocks it too)
+  c_compile_check                              3 toolchain, 4 native-only  (something else blocks it too)
+  crates-io                                    3 toolchain, 4 native-only  (something else blocks it too)
+  cross_compile_check                          3 toolchain  (something else blocks it too)
+  demos / apps_linux                           1 data, 3 toolchain, 4 native-only  (something else blocks it too)
+  demos / editor_proof                         1 data, 4 native-only
+  demos / lib_linux                            3 toolchain, 4 native-only  (something else blocks it too)
+  deploy_pages                                 2 tool  (something else blocks it too)
+  dll_tests                                    1 data, 4 native-only
+  docs_pdf                                     4 native-only  (something else blocks it too)
+  double_drop                                  4 native-only
+  e2e_headless                                 1 data, 3 toolchain, 4 native-only  (something else blocks it too)
+  e2e_native                                   3 toolchain, 4 native-only, 7 made up at run time  (something else blocks it too)
+  e2e_native_expensive                         4 native-only, 2 made up at run time  (something else blocks it too)
+  export_code_e2e                              2 tool, 3 toolchain, 4 native-only  (something else blocks it too)
+  ffi_safety_tests                             3 toolchain, 4 native-only  (something else blocks it too)
+  frame_budgets                                1 data
+  luarocks                                     2 tool, 3 toolchain, 4 native-only  (something else blocks it too)
+  mail_corpus_vs_chrome                        1 data, 3 toolchain, 4 native-only  (something else blocks it too)
+  publish_safety                               3 toolchain, 4 native-only
+  pypi_wheels                                  3 toolchain, 4 native-only  (something else blocks it too)
+  sanitizers                                   3 toolchain, 4 native-only  (something else blocks it too)
+  site_app_shots                               1 data, 3 toolchain, 4 native-only  (something else blocks it too)
+  test_heavy                                   1 data  (something else blocks it too)
+  test_lib                                     1 data
+  test_lib_e2e                                 1 data
+  verify_install_linux                         1 data, 2 tool, 3 toolchain  (something else blocks it too)
+  widget_snippets                              2 tool, 3 toolchain, 4 native-only, 1 made up at run time  (something else blocks it too)
+  workspace_testbeds                           2 tool, 4 native-only  (something else blocks it too)
+  wpt_reference                                1 data  (something else blocks it too)
+
+deep apt inspection of ubuntu-22.04 (Release 6883c1cb0fcf+385a4f91299e); recommends installed
+
+package                    files say              hand table   progs  libs heads close  source
+ca-certificates            native programs        1 data           1     0     0    72  ca-certificates
+    no tool for update-ca-certificates (0 of 1 programs have one)
+clang                      some programs missing  3 toolchain      3     0     0   181  llvm-defaults
+    no tool for asan_symbolize (2 of 3 programs have one)
+clang-18                   unknown                3 toolchain      0     0     0     0  
+cpanminus                  native programs        2 tool           1     0     0   201  cpanminus
+    no tool for cpanm (0 of 1 programs have one)
+createrepo-c               native programs        2 tool           4     0     0   111  createrepo-c
+    no tool for createrepo_c, mergerepo_c, modifyrepo_c, sqliterepo_c (0 of 4 programs have one)
+curl                       store tools            2 tool           1     0     0    85  curl
+dpkg-dev                   native programs        2 tool          17     0     0   184  dpkg
+    no tool for dpkg-architecture, dpkg-buildflags, dpkg-buildpackage, dpkg-checkbuilddeps, dpkg-distaddfile and 12 more (0 of 17 programs have one)
+fonts-dejavu-core          data                   1 data           0     0     0     1  fonts-dejavu
+fonts-liberation           data                   1 data           0     0     0     1  fonts-liberation
+fonts-noto-core            data                   1 data           0     0     0     1  fonts-noto
+fonts-noto-mono            data                   1 data           0     0     0     1  fonts-noto
+fp-compiler                data                   3 toolchain      0     0     0    83  fpc
+g++                        some programs missing  3 toolchain      2     0     0   138  gcc-defaults
+    no tool for x86_64-linux-gnu-g++ (1 of 2 programs have one)
+gcc                        some programs missing  3 toolchain     16     1     0   135  gcc-defaults
+    no tool for c89-gcc, c99-gcc, gcc-ar, gcc-nm, gcc-ranlib and 10 more (1 of 16 programs have one)
+gcc-aarch64-linux-gnu      native programs        3 toolchain      7     0     0    99  gcc-defaults
+    no tool for aarch64-linux-gnu-gcc, aarch64-linux-gnu-gcc-ar, aarch64-linux-gnu-gcc-nm, aarch64-linux-gnu-gcc-ranlib, aarch64-linux-gnu-gcov and 2 more (0 of 7 programs have one)
+gcc-arm-linux-gnueabihf    native programs        3 toolchain      7     0     0    95  gcc-defaults
+    no tool for arm-linux-gnueabihf-gcc, arm-linux-gnueabihf-gcc-ar, arm-linux-gnueabihf-gcc-nm, arm-linux-gnueabihf-gcc-ranlib, arm-linux-gnueabihf-gcov and 2 more (0 of 7 programs have one)
+gcc-i686-linux-gnu         native programs        3 toolchain      7     0     0    97  gcc-defaults
+    no tool for i686-linux-gnu-gcc, i686-linux-gnu-gcc-ar, i686-linux-gnu-gcc-nm, i686-linux-gnu-gcc-ranlib, i686-linux-gnu-gcov and 2 more (0 of 7 programs have one)
+gdb                        native programs        4 native-only     4     0     1   124  gdb
+    no tool for gcore, gdb, gdb-add-index, gdbtui (0 of 4 programs have one)
+gfortran                   native programs        3 toolchain      2     0     0   139  gcc-defaults
+    no tool for gfortran, x86_64-linux-gnu-gfortran (0 of 2 programs have one)
+git                        some programs missing  2 tool           5     0     0   111  git
+    no tool for git-receive-pack, git-shell, git-upload-archive, git-upload-pack (1 of 5 programs have one)
+gnupg                      data                   2 tool           0     0     0    99  gnupg2
+golang-go                  native programs        3 toolchain      2     0     0   162  golang-defaults
+    no tool for go, gofmt (0 of 2 programs have one)
+imagemagick                data                   4 native-only     0     0     0   174  imagemagick
+libc6-dev-arm64-cross      link-only candidate    3 toolchain      0    21     0     3  cross-toolchain-base
+libc6-dev-armhf-cross      link-only candidate    3 toolchain      0    21     0     3  cross-toolchain-base
+libc6-dev-i386-cross       link-only candidate    3 toolchain      0    21     0     3  cross-toolchain-base
+libclang-rt-18-dev         unknown                3 toolchain      0     0     0     0  
+libctypes-ocaml-dev        link-only candidate    3 toolchain      0     6     0   160  ocaml-ctypes
+libffi-dev                 link-only candidate    4 native-only     0     3     2    73  libffi
+libffi-platypus-perl       run-time library       4 native-only     0     2     0    82  libffi-platypus-perl
+libgl1-mesa-dev            data                   4 native-only     0     0     0   140  mesa
+libgl1-mesa-dri            run-time library       4 native-only     0    13     0    97  mesa
+libv4l-dev                 link-only candidate    4 native-only     0     8     6    78  v4l-utils
+libx11-dev                 link-only candidate    4 native-only     0     2    12    88  libx11
+libxext-dev                link-only candidate    4 native-only     0     2    16    90  libxext
+lldb                       native programs        4 native-only     3     0     0   160  llvm-defaults
+    no tool for lldb, lldb-argdumper, lldb-server (0 of 3 programs have one)
+lua5.1                     native programs        2 tool           2     0     0    76  lua5.1
+    no tool for lua5.1, luac5.1 (0 of 2 programs have one)
+lua5.4                     native programs        2 tool           2     0     0    76  lua5.4
+    no tool for lua5.4, luac5.4 (0 of 2 programs have one)
+luajit                     native programs        3 toolchain      1     0     0    75  luajit
+    no tool for luajit (0 of 1 programs have one)
+luarocks                   native programs        2 tool          10     0     0   189  luarocks
+    no tool for luarocks, luarocks-5.1, luarocks-5.2, luarocks-5.3, luarocks-5.4 and 5 more (0 of 10 programs have one)
+musl-tools                 native programs        3 toolchain      2     0     0   138  musl
+    no tool for musl-gcc, musl-ldd (0 of 2 programs have one)
+nfpm                       unknown                2 tool           0     0     0     0  
+ocaml                      native programs        3 toolchain     36    19     0   151  ocaml
+    no tool for ocamlc, ocamlc.byte, ocamlc.opt, ocamlcmt, ocamlcp and 31 more (0 of 36 programs have one)
+ocaml-dune                 native programs        3 toolchain      1     0     0    73  ocaml-dune
+    no tool for dune (0 of 1 programs have one)
+ocaml-nox                  data                   3 toolchain      0     0     0   152  ocaml
+openssh-server             native programs        4 native-only     1     0     0   158  openssh
+    no tool for sshd (0 of 1 programs have one)
+openssl                    native programs        2 tool           2     0     0    72  openssl
+    no tool for c_rehash, openssl (0 of 2 programs have one)
+perl                       native programs        2 tool          29     0     0    78  perl
+    no tool for corelist, cpan, enc2xs, encguess, h2ph and 24 more (0 of 29 programs have one)
+php-cli                    native programs        2 tool           3     0     0   105  php-defaults
+    no tool for phar.default, phar.phar.default, php.default (0 of 3 programs have one)
+poppler-utils              native programs        4 native-only    13     0     0   113  poppler
+    no tool for pdfattach, pdfdetach, pdffonts, pdfimages, pdfinfo and 8 more (0 of 13 programs have one)
+python3                    native programs        2 tool           3     0     0    92  python3-defaults
+    no tool for pdb3, pydoc3, pygettext3 (0 of 3 programs have one)
+ruby                       native programs        2 tool           5     0     0    93  ruby-defaults
+    no tool for erb, irb, rdoc, ri, ruby (0 of 5 programs have one)
+tesseract-ocr              native programs        4 native-only    16     0     0   134  tesseract
+    no tool for ambiguous_words, classifier_tester, cntraining, combine_lang_model, combine_tessdata and 11 more (0 of 16 programs have one)
+tree                       native programs        2 tool           1     0     0    73  tree
+    no tool for tree (0 of 1 programs have one)
+ufw                        native programs        4 native-only     1     0     0   106  ufw
+    no tool for ufw (0 of 1 programs have one)
+unzip                      native programs        2 tool           5     0     0    73  unzip
+    no tool for funzip, unzip, unzipsfx, zipgrep, zipinfo (0 of 5 programs have one)
+x11-apps                   native programs        4 native-only    27     0    15   117  x11-apps
+    no tool for atobm, bitmap, bmtoa, ico, oclock and 22 more (0 of 27 programs have one)
+xvfb                       native programs        4 native-only     2     0     0   144  xorg-server
+    no tool for Xvfb, xvfb-run (0 of 2 programs have one)
+
+jobs by what their packages contain
+    5 jobs  data and store tools only
+    5 jobs  store, data and link-only candidates
+   29 jobs  native programs or run-time libraries
+    1 jobs  a package the index does not know
+
+per job
+  app_tests                                store, data and link-only candidates: fonts-dejavu-core (data), libv4l-dev (link-only candidate)
+  autofix_check                            store, data and link-only candidates: libv4l-dev (link-only candidate)
+  azlin_tests                              store, data and link-only candidates: fonts-dejavu-core (data), libv4l-dev (link-only candidate)
+  bindings_syntax_linux                    native programs or run-time libraries: cpanminus (native programs), gfortran (native programs), golang-go (native programs), libctypes-ocaml-dev (link-only candidate), libffi-dev (link-only candidate), libffi-platypus-perl (run-time library), luajit (native programs), ocaml (native programs), perl (native programs), php-cli (native programs), ruby (native programs)
+  build_azuldbg                            native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate), xvfb (native programs)
+  build_binaries                           native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  build_dll_e2e                            native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  build_lib                                native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate), xvfb (native programs)
+  build_linux_packages                     native programs or run-time libraries: dpkg-dev (native programs), gnupg (data), nfpm (unknown), tree (native programs)
+  build_pyext                              native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate), xvfb (native programs)
+  build_website_skeleton                   native programs or run-time libraries: tree (native programs)
+  c_compile_check                          native programs or run-time libraries: clang (some programs missing), libv4l-dev (link-only candidate)
+  crates-io                                native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  cross_compile_check                      native programs or run-time libraries: gcc-aarch64-linux-gnu (native programs), gcc-arm-linux-gnueabihf (native programs), gcc-i686-linux-gnu (native programs), libc6-dev-arm64-cross (link-only candidate), libc6-dev-armhf-cross (link-only candidate), libc6-dev-i386-cross (link-only candidate), musl-tools (native programs)
+  demos / apps_linux                       native programs or run-time libraries: clang (some programs missing), fonts-dejavu-core (data), libgl1-mesa-dev (data), libgl1-mesa-dri (run-time library), libv4l-dev (link-only candidate), libx11-dev (link-only candidate), xvfb (native programs)
+  demos / editor_proof                     native programs or run-time libraries: fonts-dejavu-core (data), imagemagick (data), libgl1-mesa-dri (run-time library), tesseract-ocr (native programs), x11-apps (native programs), xvfb (native programs)
+  demos / lib_linux                        native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  deploy_pages                             native programs or run-time libraries: createrepo-c (native programs), tree (native programs)
+  dll_tests                                store, data and link-only candidates: fonts-dejavu-core (data), libv4l-dev (link-only candidate)
+  docs_pdf                                 native programs or run-time libraries: poppler-utils (native programs)
+  double_drop                              store, data and link-only candidates: libv4l-dev (link-only candidate)
+  e2e_headless                             native programs or run-time libraries: clang (some programs missing), fonts-dejavu-core (data), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  e2e_native                               native programs or run-time libraries: clang (some programs missing), gdb (native programs), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  e2e_native_expensive                     native programs or run-time libraries: gdb (native programs)
+  export_code_e2e                          native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libx11-dev (link-only candidate), libxext-dev (link-only candidate), python3 (native programs)
+  ffi_safety_tests                         native programs or run-time libraries: clang (some programs missing), libv4l-dev (link-only candidate), lldb (native programs)
+  frame_budgets                            data and store tools only: fonts-dejavu-core (data), fonts-liberation (data)
+  luarocks                                 native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate), lua5.1 (native programs), luarocks (native programs)
+  mail_corpus_vs_chrome                    native programs or run-time libraries: clang (some programs missing), fonts-dejavu-core (data), fonts-noto-core (data), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  publish_safety                           native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  pypi_wheels                              native programs or run-time libraries: clang (some programs missing), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  sanitizers                               a package the index does not know: clang-18 (unknown), libclang-rt-18-dev (unknown), libgl1-mesa-dev (data), libx11-dev (link-only candidate)
+  site_app_shots                           native programs or run-time libraries: clang (some programs missing), fonts-dejavu-core (data), fonts-liberation (data), fonts-noto-core (data), libgl1-mesa-dev (data), libv4l-dev (link-only candidate), libx11-dev (link-only candidate)
+  test_heavy                               data and store tools only: fonts-noto-core (data), fonts-noto-mono (data)
+  test_lib                                 data and store tools only: fonts-dejavu-core (data), fonts-liberation (data)
+  test_lib_e2e                             data and store tools only: fonts-dejavu-core (data), fonts-liberation (data)
+  verify_install_linux                     native programs or run-time libraries: ca-certificates (native programs), curl (store tools), g++ (some programs missing), gcc (some programs missing), git (some programs missing), unzip (native programs)
+  widget_snippets                          native programs or run-time libraries: fp-compiler (data), gfortran (native programs), libctypes-ocaml-dev (link-only candidate), libffi-dev (link-only candidate), lua5.4 (native programs), luajit (native programs), ocaml-dune (native programs), ocaml-nox (data)
+  workspace_testbeds                       native programs or run-time libraries: curl (store tools), openssh-server (native programs), openssl (native programs), ufw (native programs)
+  wpt_reference                            data and store tools only: fonts-dejavu-core (data), fonts-noto-core (data), fonts-noto-mono (data)
+
+source packages that would unblock the most jobs (jobs they touch, jobs they unblock alone)
+  llvm-defaults                 18 jobs   11 alone
+  xorg-server                    5 jobs    0 alone
+  gcc-defaults                   4 jobs    0 alone
+  tree                           3 jobs    1 alone
+  gdb                            2 jobs    1 alone
+  luajit                         2 jobs    0 alone
+  poppler                        1 jobs    1 alone
+  ca-certificates                1 jobs    0 alone
+  cpanminus                      1 jobs    0 alone
+  createrepo-c                   1 jobs    0 alone
+  dpkg                           1 jobs    0 alone
+  git                            1 jobs    0 alone
+  golang-defaults                1 jobs    0 alone
+  lua5.1                         1 jobs    0 alone
+  lua5.4                         1 jobs    0 alone
+  luarocks                       1 jobs    0 alone
+  musl                           1 jobs    0 alone
+  ocaml                          1 jobs    0 alone
+  ocaml-dune                     1 jobs    0 alone
+  openssh                        1 jobs    0 alone
+STEP deep
+=== remote: finished with exit 0 ===

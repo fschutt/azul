@@ -1,0 +1,16 @@
+# The owner's Mac (10 cores, allows native steps such as codesign) and one simple server.
+[[node]]
+name = "mac"
+os = "macos"
+arch = "arm64"
+cores = 10
+memory_gb = 32
+tier = "own"
+native = true
+
+[[node]]
+name = "srv"
+os = "linux"
+cores = 16
+memory_gb = 64
+tier = "own"

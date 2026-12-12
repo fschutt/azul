@@ -1,0 +1,9 @@
+name: regress
+on: push
+jobs:
+  pub:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo before
+      - run: gh release create v1 --notes x
+      - run: echo after

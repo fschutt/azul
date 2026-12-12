@@ -1,0 +1,11 @@
+name: regress
+on: push
+jobs:
+  mac:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: xcrun --show-sdk-path
+  box:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: docker ps

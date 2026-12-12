@@ -1,0 +1,34 @@
+id = "azci-job-publisher-never"
+title = "a step that publishes is never run, and the report says so; the steps around it run"
+guards = ["learnings:12.8.5"]
+kind = "fact"
+owner = "app"
+
+[needs]
+network = true
+
+[run]
+setup = '''
+set -e
+mkdir -p nomaster repo
+echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+cd repo
+git init -q
+git config user.email regress@example.invalid
+git config user.name regress
+cp {case}/*.yml . 2>/dev/null || true
+echo seed > seed.txt
+git add -A
+git commit -q -m seed
+'''
+command = '''
+cd repo
+"$AZCI_BIN" job flow.yml pub --keep-going --unknown run 2>&1
+echo "azci exit $?"
+'''
+timeout = 600
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+
+[pass]
+stdout_has = ["never run here:", "step 1: passed", "step 3: passed", "step 2: not run", "azci exit 0"]
+stdout_not = ["step 2: passed", "panicked"]

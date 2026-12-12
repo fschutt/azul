@@ -1,0 +1,4 @@
+curl
+jq
+grep
+sed

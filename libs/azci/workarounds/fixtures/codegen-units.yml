@@ -1,0 +1,14 @@
+name: codegen units
+on: push
+jobs:
+  prod:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build --profile prod-release -p azul-dll --features=dist
+      - run: cargo build --profile prod-release -p azul-css
+      - run: cargo build --release -p azul-dll
+      - run: cargo build --profile e2e-dll -p azul-dll
+  other:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo test --profile prod-release -p azul-layout

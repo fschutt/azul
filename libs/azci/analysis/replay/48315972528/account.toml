@@ -1,0 +1,48 @@
+# Replay of run 48315972528. Made by apps/azci/analysis/replay_inputs.py.
+# The limits, and the jobs of other runs of the account as spans in which they hold slots.
+[[node]]
+name = "gh-linux"
+count = 20
+os = "linux"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh"]
+start_delay_s = 3
+
+[[node]]
+name = "gh-windows"
+count = 20
+os = "windows"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh"]
+start_delay_s = 3
+
+[[node]]
+name = "gh-mac"
+count = 5
+os = "macos"
+arch = "arm64"
+cores = 3
+memory_gb = 7
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh", "gh-mac"]
+start_delay_s = 3
+
+[pool.gh]
+slots = 18
+
+[pool.gh-mac]
+slots = 5
+
+[busy]
+gh = [[0, 1391], [19, 3904], [266, 525], [481, 1882], [810, 991], [1113, 3195], [1218, 1557], [1246, 1356], [1266, 1323], [1537, 1596], [1546, 1609], [1912, 3039], [1939, 2016], [2025, 2201], [2037, 2297], [2098, 2955], [2107, 2963], [2116, 2767], [2145, 2210], [2221, 2875], [2230, 2501], [2237, 3059], [2240, 2501], [2246, 2954], [2364, 2491], [2364, 3423], [2375, 2445], [2398, 2526], [2470, 3277], [2568, 2672], [2579, 2643], [2646, 2762], [2665, 3046], [2674, 3965], [2831, 2899], [2840, 2913], [2962, 3096], [3020, 3107], [3110, 3854], [3119, 4077], [3135, 4010], [3210, 3381], [3219, 4578], [3229, 5145], [3235, 3722], [3237, 9235], [3248, 8838], [3266, 3336], [3266, 3370], [3296, 3369], [3328, 3395], [3394, 3466], [3471, 3608], [3496, 3593], [3602, 5169], [3639, 3726], [3678, 3772]]
+gh-mac = [[2037, 2297], [2375, 2445]]

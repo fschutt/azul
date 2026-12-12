@@ -1,0 +1,51 @@
+# Replay of run 48049451745. Made by apps/azci/analysis/replay_inputs.py.
+# The account variant, and the median wait of this run's own jobs for each system ({'linux': 2, 'windows': 3, 'macos': 62}): a fit to this run, not a prediction.
+[[node]]
+name = "gh-linux"
+count = 20
+os = "linux"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh"]
+start_delay_s = 3
+queue_delay_s = 2
+
+[[node]]
+name = "gh-windows"
+count = 20
+os = "windows"
+cores = 4
+memory_gb = 16
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh"]
+start_delay_s = 3
+queue_delay_s = 3
+
+[[node]]
+name = "gh-mac"
+count = 5
+os = "macos"
+arch = "arm64"
+cores = 3
+memory_gb = 7
+tier = "cloud"
+native = true
+same_os = true
+pool = ["gh", "gh-mac"]
+start_delay_s = 3
+queue_delay_s = 62
+
+[pool.gh]
+slots = 18
+
+[pool.gh-mac]
+slots = 5
+
+[busy]
+gh = [[0, 322], [0, 657], [0, 3363], [308, 1012], [1090, 2871]]
+gh-mac = []

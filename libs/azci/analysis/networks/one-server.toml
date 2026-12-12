@@ -1,0 +1,9 @@
+# One simple server: 16 cores, 64 GB, 1 Gbit/s. A core is as fast as a core of a GitHub runner
+# (speed 1000): no speed advantage is assumed. It runs 4 jobs at a time.
+[[node]]
+name = "srv"
+os = "linux"
+cores = 16
+memory_gb = 64
+link_mbps = 1000
+tier = "own"
