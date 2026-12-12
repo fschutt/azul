@@ -1342,13 +1342,14 @@ first sample of the first job) and 49018318004 (commit 9746a4a192, the same Rust
   A copy by name does not touch artifacts.
 - `bring_artifact` (`artifact.rs`, `replicate.rs`) takes the compiled module of one machine: the row whose `module`, `engine`, `patch_set`, `compiler` and
   `settings` are the ones asked for, whose `target` is the machine's, and whose `cpu` is the best baseline the machine runs. A machine knows its target
-  (`runtime::target`: Linux x86_64, Linux aarch64, Apple silicon) and reads its baselines from the flags of `/proc/cpuinfo`: `x86-64-v3`, `x86-64-v2`, `x86-64`
-  on x86_64, `armv8.2-a` (asimd, crc32, atomics, asimdrdm), `armv8-a` on aarch64; Apple silicon has `armv8.2-a`. A machine that cannot tell has the generic
-  baseline only. An x86_64 node never takes an arm64 artifact and the other way round, and a row for a better CPU than the machine has is not taken. With no
-  store of its own, only the row that is taken is copied from the master into the cache. The plain bytes are laid out as `<folder>/blobs/sha384-<hex>`,
-  checked as every tool is. `azci tool artifact --module M --engine E --compiler C --settings S [--patch-set P] --to FOLDER` calls it and prints the file;
-  no artifact is an error, and the module is compiled here. The names of the baselines are the ones the owner gave (`x86-64-v3`, `armv8.2-a`). `BASELINES` in `artifact.rs` is
-  the one table to change if the tools agent writes others.
+  (`runtime::target`: Linux x86_64, Linux aarch64, Apple silicon) and reads its baseline from the flags of `/proc/cpuinfo`. There are two, the ones of the
+  tools agent's note 26.2: `x86-64-v3` on x86_64 (the twelve features sse2, pni, ssse3, sse4_1, sse4_2, popcnt, avx, avx2, bmi1, bmi2, fma, abm; a CPU that lacks
+  one, or a machine that does not say, takes no artifact) and `armv8-neon` on aarch64 (Advanced SIMD, which every 64-bit Arm machine has, Apple silicon
+  included). The older names (`x86-64-v2`, `x86-64`, `armv8.2-a`, `armv8-a`) are no baseline any more, and a row that names one is nobody's. An x86_64 node never takes an arm64
+  artifact and the other way round. With no store of its own, only the row that is taken is copied from the master into the cache. The plain bytes are laid out as
+  `<folder>/blobs/sha384-<hex>`, checked as every tool is. `azci tool artifact --module M --engine E --compiler C --settings S [--patch-set P] --to FOLDER` calls it
+  and prints the file; no artifact is an error. The compiler of a lookup is exact (`Compiler::Exactly`, the command) or the newest of a family (`Compiler::Newest("llvm-")`,
+  the run, 23.6). `BASELINES` in `artifact.rs` is the one table to change if the tools agent writes others.
 - The address of a store is on no command line and in no message (`location.rs`). `curl` reads `url = "…"` and the range from its stdin (`--config -`),
   a message names the file (`the tool store (index.json): …`), the text that `curl` or the libsql server answers has the address and the host replaced
   by "the tool store", and `replicate` does not print an address as the place of a copy. An address with a space, a quote, a backslash, a control
@@ -1364,9 +1365,7 @@ first sample of the first job) and 49018318004 (commit 9746a4a192, the same Rust
 
 ### 23.2 What is not built
 
-- Nothing in a run takes an artifact. `azci run` and `azci job` do not call `bring_artifact`: that needs the way Wasmer loads a compiled artifact (a file
-  for `wasmer run`, or the folder of its compiled modules) and the tools agent's 26.2, the exact strings of compiler, settings and cpu.
-  The store has no artifact yet either, so the first job of a node (23.4) still compiles its modules.
+- The store has no artifact yet, so the first job of a node (23.4) still compiles its modules. 23.6 is the part that takes one when there is one.
 - The digest does not use the crypto crate (23.3).
 
 ### 23.3 The program that makes the digest
@@ -1445,36 +1444,82 @@ client and 28 222 520 bytes (20 000 848 stripped) on the commit before it (0b94a
 (11.1 percent), or 2 881 856 stripped (14.4 percent). That is `azlin-compress` with the 20 crates it adds to this build, the decoder and the encoder.
 The default build, which links the window, is not measured for this.
 
+### 23.6 A compiled module on the way to a job
+
+`azci run` and `azci job` start Wasmer in one place, the supervisor (`runner.rs`), on this machine or on a node. Before it starts, `compiled::put` looks for the
+compiled module of each single program (`.wasm`) of the job's tools and puts it where Wasmer looks for it. A tool that is a package (`.webc`) is not looked up.
+The key is the seven parts of the tools agent's note 26.2:
+
+| part | where the client takes it |
+|---|---|
+| `module` | the sha384 of the plain bytes of the program (`Used::digest`) |
+| `engine` | `WASMER_VERSION`, 7.6.0 |
+| `patch_set` | the sha384 of the text that holds the sha384 of each patch of the `wasmer` entry of the store's record, in its order, each with a newline (`Provenance::patch_set`; the record is `provenance` of the tool row, as `tools.json` has it). `runtime.rs` keeps it in `wasmer/7.6.0/patch-set` when it installs the Wasmer of the store. A Wasmer from `AZCI_WASMER` or from the official release has none, and then no module is looked up and the log line says so. |
+| `compiler` | the newest of the family `llvm-` (today `llvm-23.1.8`, 26.9) |
+| `settings` | `m0-param=on;nan-canon=off;nonvolatile-memops=on;opt=aggressive` (`artifact::SETTINGS`, one place) |
+| `target` | `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`, from the machine |
+| `cpu` | `x86-64-v3` or `armv8-neon`, from the flags of the machine (23.1) |
+
+The file goes to `<cache dir>/compiled/cranelift-opts-rkyv-v25/<SHA256>.bin`, where `<SHA256>` is the sha256 of the plain bytes of the program in upper case, and the cache
+dir is `WASMER_CACHE_DIR`, else `WASMER_DIR/cache`, else `~/.wasmer/cache`. The folder name is one constant, `CACHE_SUBDIR` in `compiled.rs`, until `tools.json` has `cache_subdir`
+for the wasmer entry; then that line is the only one to change. The file is written through a temporary file in the same folder and a rename. A file that is there is never replaced.
+The sha256 is made once for a program (`sha256sum` or `shasum`; the crypto crate has no SHA-256 role) and kept in `tools/sha256/` next to the program, so the next start of a job
+asks neither the store nor a program. If the engine cannot load a file it deletes it and compiles the module as before, so a wrong file costs the artifact and not the run.
+
+What is said, one line on the log of the job: the module was put (`program: the compiled module for <target> (<cpu>) is in the cache of Wasmer`); the store has none for this machine
+(`... it is compiled here`); the master could not be reached (`no compiled module (<why>): it is compiled here`); no module is looked up because the Wasmer has no patch set. A store of the
+user's own (`AZCI_TOOLS`) that fails is an error of the job, because only that store is asked. The master that fails is said and the module is compiled, as `fetch` of a Wasmer does.
+
+Tests (`compiled_test.rs`, `artifact_test.rs`, `tools_test.rs`, `runtime_test.rs`, with a store that is a folder; x86_64 run 49029392556, arm64 headless run 49029406404 (the headless tests only)): the file is where the engine looks and named by the upper-case sha256
+(known vector from Python's hashlib); a second start asks nobody and a file that is there stays; a machine of another target, or an x86_64 machine without the twelve features, gets none;
+the newest llvm is taken and another family is not; a store of the user's that fails is an error and the master that fails is said; a package and a Wasmer without a patch set are not looked up;
+the patch set of known digests equals Python's sha384 of the text. Not shown: that Wasmer loads a file that was put there for a program that it starts as a package (`wasmer package build` of a single
+program: the engine takes the hash of the atom, which should be the hash of the file). The tools agent's step 8 of 26.3 (a fresh node, the number of compiles 0) is the test of that. Not run on arm64.
+
 ## 24. x64 and arm64: what treats them as equals and what does not
 
-AzCI is built for both. The owner's rule is that no part of it has a default architecture. This is the state of the code (read from the source on
-12 December; nothing of it was run on an arm64 machine).
+AzCI is built for both. The owner's rule is that no part of it has a default architecture. This is the state of the code after the commits of the arch
+work (12 December). Every sentence about arm64 says "not run on arm64" or names the run on an arm64 machine. The runs of this section are on GitHub
+runners of 4 vCPU: runs 49026409127 (the L5 tip) and 49029392556 (the merged tip with L6) on `ubuntu-22.04`, x86_64, and runs 49025339008 (the L5 tip) and 49029406404 (the merged tip) on `ubuntu-22.04-arm`, aarch64, CPU part 0xd49.
 
 Equal:
 - The label of a runner becomes an architecture for both (`Platform::from_labels`: `-arm` and `-arm64` labels, macOS by its number or `-intel`), and
   `runner.arch` is `X64` or `ARM64` from it. A node is Linux on `x86_64` or `aarch64` (`node.rs`), and `plan.rs` reads `x64`, `x86_64`, `amd64`, `arm64`
   and `aarch64` the same way. The machine itself is read with `std::env::consts::ARCH`.
-- Wasmer is pinned for Linux x86_64 and Linux aarch64 (`runtime.rs`), and the tool store names the target of a Wasmer build
-  (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`). `bring_build` takes the target as an argument, so no target is written into it.
+- The plan places a job by its architecture as it does by its system (gap 1). `PlanJob` has the architecture of its `runs-on`. A hosted runner (`same_os`)
+  takes only jobs of its own system and its own architecture, a job with a native step needs a node of that system and that architecture, and a job in the
+  native lane of an over-cap crate needs a node of both. A job whose `runs-on` names no architecture goes to any node. A node of the wasm lane takes jobs of
+  either architecture, as it takes jobs of either system: the guest is WASIX and does not care. `why_not` names the architecture ("it is x64 and the job
+  runs on arm64"), and a job that no hosted node can take by its architecture says "no node runs arm64 jobs". Tests: `a_hosted_runner_takes_only_jobs_of_its_own_architecture_and_the_reason_names_it`,
+  `a_native_step_runs_only_where_the_system_and_the_architecture_are_the_jobs` (x86_64: runs 49026409127 and 49029392556; arm64: runs 49025339008 and 49029406404).
+- A node entry with no `arch` is an error, and the message names the network file, the node and the two values (gap 2). Files that needed the line:
+  the four networks of `analysis/networks`, the 35 `account`, `ideal`, `limits`, `queued` and `waited` files of `analysis/replay` (five in each of seven replays), the generators
+  `replay_inputs.py`, `floor_network.py` and `whatif_network.py`, and the fixtures of `plan_test.rs`. `real_outputs.sh` and the made-up network of the real-outputs brief had
+  it already. No network file of the owner was found (his nodes are in the node store, which reports its own `arch`), and no other brief or planning note has a `[[node]]` entry.
+- The hosted model of the replays has two Macs: `gh-mac` (Apple silicon, 3 cores, 7 GB) and `gh-mac-intel` (x64, 4 cores, 14 GB), in the same pools. The
+  workflow has a `macos-15-intel` job, and five of the seven replays have Intel or macOS 13 jobs. The plan of the seven replays before and after (model output, not a measurement; run 49026409127): 350 lines each, 115 differ, the largest makespan moved 1.66 percent. Six of the seven replays differ. Five of them have Intel jobs. The sixth (47498680679) moved by at most 0.3 percent. The base took the replays of its own tip and the new one the replays with the Intel node, so the effect of the node and the effect of the rule are not told apart.
+- `export.rs` and `azci job` write `RUNNER_ARCH` of the job: `X64` for an x64 label, `ARM64` for an arm64 label, that of this machine when `runs-on` names none, and
+  none on a machine that is neither (gap 3). A real export of one job on each label wrote the right line (x86_64: run 49026409127; arm64: runs 49025339008 and 49029406404).
+- `check --apt --deep --image ubuntu-22.04-arm` (and `ubuntu-24.04-arm`) reads `binary-arm64/Packages.gz` and `Contents-arm64.gz` of the ports mirror, `ports.ubuntu.com/ubuntu-ports`
+  (gap 4). The images of x64 read the amd64 ones of the archive as before. A test reads a mirror in a folder with an arm image and with an x64 image. A real fetch on arm64 (run 49025339008): 6 index downloads from the ports mirror (`jammy` and `jammy-updates`: `main` and `universe` `binary-arm64/Packages.gz` and `Contents-arm64.gz`), and the cache then held 8 files, 495,952,772 bytes. The same on x64 (run 49026409127) took the amd64 indexes: 8 files, 418,208,920 bytes.
+- Wasmer is pinned for Linux x86_64, Linux aarch64 and Apple silicon (`runtime.rs`), and the tool store names the target of a Wasmer build
+  (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`). `bring_build` takes the target as an argument, so no target is written into it.
 - The tools of the store are `wasm32-wasix`: one file runs on both. The client has no fixed target or CPU: `bring_artifact` takes both from the machine
   (23.1), the tests give it x86_64 and arm64 machines, and the copy of a whole store copies every row of `artifacts`, whatever its target and cpu.
-- The tests of the crate ran on Linux x86_64 (724 passed) and on Apple silicon (729 passed, run 49007587762). No run was made on a Linux arm64 machine:
-  `remote.sh` has no such runner.
+- The tests of the crate ran on Linux x86_64 (752 headless and 759 default tests passed, run 49029392556; 741 and 748 at the L5 tip, run 49026409127) and on Linux arm64 (752 headless tests passed, run 49029406404; 741 at the L5 tip, run 49025339008; the headless build only) and on Apple silicon
+  (729 passed, run 49007587762, before the arch work).
 - The compile cache of rustc has the host of `rustc -vV` in its key, so an x86_64 entry is never taken by an arm64 node.
 - The cases of `regress` may name `x86_64` and `aarch64` in `needs.arch`.
 
-Not equal, or x64 only:
-- The plan does not look at the architecture of a node when it places a job. `PlanJob` has only the system, and `why_not` compares only the system
-  (`plan.rs`, "it runs only linux jobs"). A native step of a job that runs on an arm64 label can be placed on an x64 node, and the other way round. For jobs
-  in the wasm lane this does not matter. `NodeReport.arch` is printed and sent with a cache entry, and nothing compares it.
-- A node entry of a network file with no `arch` is x64 (`plan.rs`). It should be refused or read from the node.
-- `export.rs` writes `RUNNER_ARCH=X64` into every script it exports, whatever the job runs on.
-- `check --apt --deep` reads `binary-amd64/Packages.gz` and `Contents-amd64.gz` of one mirror (`apt_index.rs`). An arm64 image has other indexes
-  (`binary-arm64`, and the ports mirror).
-- Wasmer for macOS is pinned for Apple silicon only. An Intel Mac needs `AZCI_WASMER`.
-- `ensure` picks a tool by name and takes every row of that name, whatever the target. That is right while every tool is `wasm32-wasix`. A native tool in
-  the store needs a target filter first (`bring_build` has one, `ensure` has not).
-- `step_class.rs` and `check.rs` call a job on a Linux arm64 label "guest possible" (a guest could run its native programs). No x64 job gets that mark.
-  This one is deliberate (the guest is an arm64 Linux machine on an Apple silicon Mac) and is not symmetric.
+Not equal, or x64 only (known gaps):
+- Wasmer 7.6.0 has no release for an Intel Mac. Its files are `darwin-arm64`, `linux-amd64`, `linux-aarch64`, `linux-riscv64` and three for Windows (read from
+  the release with `gh api`, 12 December). So an Intel Mac has no pin (gap 5), and `runtime.rs` says so ("Wasmer 7.6.0 has no release for an Intel Mac ... set AZCI_WASMER").
+  The tool store may carry a build for it later. Until then an Intel Mac needs a Wasmer of its own in `AZCI_WASMER`.
+- `ensure` picks a tool by name and takes every row of that name, whatever the target (gap 6). That is right while every tool is `wasm32-wasix`. A native tool in the
+  store needs a target filter first (`bring_build` has one, `ensure` has not). It stays as it is: nothing in the store is native yet.
+- `step_class.rs` and `check.rs` call a job on a Linux arm64 label "guest possible" (a guest could run its native programs). No x64 job gets that mark (gap 7).
+  This one is deliberate (the guest is an arm64 Linux machine on an Apple silicon Mac) and is not symmetric. It stays as it is.
 - The tools agent's `ingest.sh` downloads the pinned Wasmer and wasixcc for Linux x86_64 only (a Linux arm64 machine needs `WASMER=<path>` and has no wasixcc),
-  and `fresh_node.sh` takes its Wasmer from there. That is the tools agent's file.
+  and `fresh_node.sh` takes its Wasmer from there (gap 8). That is the tools agent's file.
+- Not run on arm64: the real `azci run` of a job, the node procedure (`azci node add` on an arm64 machine), `bring_artifact` against a real store, the apt closure
+  of a real workflow beyond the fetch above, and the Windows arm64 label. The unit tests of the arch code and the arm64 index fetch are the only arm64 results of this section.
