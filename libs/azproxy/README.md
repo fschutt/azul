@@ -187,7 +187,9 @@ The owner makes the records on the computer that installed the proxy.
 * `azproxy control-key` prints the public half of the control key, and makes the key at the first run. The secret half is
   an entry of the keyring (service `io.azlin.azproxy`, item `control-key`) in a build with the `keyring` feature, and the
   file `control.key` (mode 0600) in the folder of azproxy otherwise, or when the system has no keyring. It is never
-  printed. Give the public half to the server once: `azproxy trust KEYFILE`.
+  printed. `azproxy install` makes the key if there is none and gives the public half to the proxy, which takes it as the
+  only key it takes records from. A proxy that has another owner key keeps it, and `install` says so; to change the owner
+  on purpose, run `azproxy trust KEYFILE --replace` on the server.
 * `azproxy site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]` signs a removal and sends it. It asks once
   before it does anything, and not at all with `--yes`. Without a terminal and without `--yes` it does nothing.
 * `azproxy set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--no-restart]` signs the settings and sends them.
@@ -201,14 +203,13 @@ The owner makes the records on the computer that installed the proxy.
 * The counter of a record is the time now, or one above the last one issued for the same counter, whichever is more. The
   last ones are in `issued/FINGERPRINT.txt` in the folder of azproxy, written before the bundle leaves.
 
-Not built yet: the pull of a control link, the key exchange at install (today `trust` sets the key by hand, on the
-server), sealing a record to the key of the proxy, the record kind `keys`, the page states `live` and `paused`, a key
+Not built yet: the pull of a control link, sealing a record to the key of the proxy, the record kind `keys`, the page states `live` and `paused`, a key
 export for the control key (the backup of the owner key has the same gap), and a check that the proxy is healthy after
 the restart.
 
 ## What is not here yet
 
-* The rest of the control plane (the pull of a control link, uninstall, the exchange of keys at install), and an
+* The rest of the control plane (the pull of a control link, and uninstall), and an
   optimisation of the pages.
 * Certificates from a certificate authority over ACME (a certificate is a file you give it).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.

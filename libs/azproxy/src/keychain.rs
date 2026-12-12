@@ -37,8 +37,8 @@ use zeroize::Zeroizing;
 use crate::home::Home;
 
 /// The commands that reach for the owner's keys: the key that signs pages (`package`, `connect`) and the control key that signs
-/// records (`control-key`, `site`, `set`). `install` and `update` join them when they take the key.
-pub static NEEDS_OWNER_KEYS: [&str; 5] = ["package", "connect", "control-key", "site", "set"];
+/// records (`control-key`, `site`, `set`), and `install`, which hands the public half of the control key to the proxy.
+pub static NEEDS_OWNER_KEYS: [&str; 6] = ["package", "connect", "install", "control-key", "site", "set"];
 
 /// The item of the control key in the keyring, beside the owner key.
 pub const CONTROL_ITEM: &str = "control-key";
