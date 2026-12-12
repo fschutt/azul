@@ -52,6 +52,17 @@ administrator, the roles and the seed data.
   accounts agree with the documents and with the asset records. `scripts/azerp_fixtures.py
   --verify` tests all of it on a SQLite database made from the same schema.
 
+## Who reads the files
+
+- `tests/rules_fixtures.rs` checks the files themselves: the shape, the invented data, and the global
+  invariants. `tests/rules_db.rs` loads them into the database and dumps them back (ignored until
+  the database is built).
+- `scripts/azerp_scenarios.py` cuts scenes out of them: `scripts/site_screens/states/erp-*.json`
+  and the `setup.app_state` of the e2e scenarios `examples/azul-erp/e2e/erp_*.json`.
+  `tests/rules_scenes.rs` checks that every scene decodes and holds rows of these files only.
+- The rules of the ledger and of the documents (design section 10.1) run on `mustermann.json` and
+  on the overlays in `azul-erp-glue/tests/rules_*.rs`, as the lanes build the functions.
+
 ## Changing a fixture
 
 ```text
