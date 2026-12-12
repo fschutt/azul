@@ -124,15 +124,6 @@ fn a_command_cannot_break_out_of_its_row() {
 }
 
 #[test]
-fn the_script_of_the_commands_copies_the_data_copy_of_the_button() {
-    let script = commands_script_html();
-    assert!(script.starts_with("<script>") && script.ends_with("</script>"));
-    assert!(script.contains("closest('[data-copy]')"));
-    assert!(script.contains("navigator.clipboard.writeText(b.getAttribute('data-copy'))"));
-    assert!(script.contains("Copied!"));
-}
-
-#[test]
 fn a_column_of_commands_may_carry_a_sample_output_under_its_rows() {
     let html = commands_output_column_html(&["azctl disks".to_string()], "3 disks <b>\nrow\n");
     assert!(html.contains("data-copy=\"azctl disks\">Copy</button>"));

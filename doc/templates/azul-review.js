@@ -27,6 +27,75 @@
  */
 (function () {
   'use strict';
+  // ---- IndexedDB (promise wrappers) ------------------------------------
+  // One transaction function serves every read and write. A node test loads this file
+  // as a module and gets the store back (the page never has `module`).
+  var Db = (function () {
+    var DB_NAME = 'azul-review';
+    var STORE = 'comments';
+    var EDITS = 'edits';        // WYSIWYG direct-edit records (one per edited block)
+
+    function openDb() {
+      return new Promise(function (resolve, reject) {
+        // v2 adds the `edits` store (keyPath `key` = stable per-block id, so an
+        // edit to the same block upserts in place instead of piling up rows).
+        var req = indexedDB.open(DB_NAME, 2);
+        req.onupgradeneeded = function (ev) {
+          var db = req.result;
+          if (!db.objectStoreNames.contains(STORE)) {
+            var os = db.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
+            os.createIndex('page', 'page', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(EDITS)) {
+            var es = db.createObjectStore(EDITS, { keyPath: 'key' });
+            es.createIndex('page', 'page', { unique: false });
+          }
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error); };
+      });
+    }
+    // `fn` gets the object store of `store` and may return the request whose result is
+    // wanted. The promise settles when the transaction is complete.
+    function inStore(store, mode, fn) {
+      return openDb().then(function (db) {
+        return new Promise(function (resolve, reject) {
+          var t = db.transaction(store, mode);
+          var out = fn(t.objectStore(store));
+          t.oncomplete = function () { resolve(out && out.result !== undefined ? out.result : out); };
+          t.onerror = function () { reject((out && out.error) || t.error); };
+        });
+      });
+    }
+    // A write of an edit has nothing to give back.
+    function noResult() {}
+    // Every record of `store` (an empty list when there is none).
+    function allOf(store) {
+      return inStore(store, 'readonly', function (os) { return os.getAll(); })
+        .then(function (rows) { return rows || []; });
+    }
+
+    return {
+      addComment: function (rec) { return inStore(STORE, 'readwrite', function (os) { return os.add(rec); }); },
+      deleteComment: function (id) { return inStore(STORE, 'readwrite', function (os) { return os.delete(id); }); },
+      getAll: function () { return allOf(STORE); },
+      // edits store: upsert by stable block key
+      putEdit: function (rec) {
+        return inStore(EDITS, 'readwrite', function (os) { return os.put(rec); }).then(noResult);
+      },
+      deleteEdit: function (key) {
+        return inStore(EDITS, 'readwrite', function (os) { return os.delete(key); }).then(noResult);
+      },
+      getAllEdits: function () { return allOf(EDITS); }
+    };
+  }());
+  if (typeof module === 'object' && module && module.exports) {
+    module.exports = Db;
+    return;
+  }
+  var addComment = Db.addComment, deleteComment = Db.deleteComment, getAll = Db.getAll;
+  var putEdit = Db.putEdit, deleteEdit = Db.deleteEdit, getAllEdits = Db.getAllEdits;
+
   if (window.__azulReviewLoaded) return;
   window.__azulReviewLoaded = true;
 
@@ -42,86 +111,7 @@
   var SECRET = 'azrev';
   var active = false;
 
-  var DB_NAME = 'azul-review';
-  var STORE = 'comments';
-  var EDITS = 'edits';        // WYSIWYG direct-edit records (one per edited block)
   var CTX = 40; // chars of context captured on each side of the selection
-
-  // ---- IndexedDB (promise wrappers) ------------------------------------
-  function openDb() {
-    return new Promise(function (resolve, reject) {
-      // v2 adds the `edits` store (keyPath `key` = stable per-block id, so an
-      // edit to the same block upserts in place instead of piling up rows).
-      var req = indexedDB.open(DB_NAME, 2);
-      req.onupgradeneeded = function (ev) {
-        var db = req.result;
-        if (!db.objectStoreNames.contains(STORE)) {
-          var os = db.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
-          os.createIndex('page', 'page', { unique: false });
-        }
-        if (!db.objectStoreNames.contains(EDITS)) {
-          var es = db.createObjectStore(EDITS, { keyPath: 'key' });
-          es.createIndex('page', 'page', { unique: false });
-        }
-      };
-      req.onsuccess = function () { resolve(req.result); };
-      req.onerror = function () { reject(req.error); };
-    });
-  }
-  function tx(mode, fn) {
-    return openDb().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var t = db.transaction(STORE, mode);
-        var os = t.objectStore(STORE);
-        var out = fn(os);
-        t.oncomplete = function () { resolve(out && out.result !== undefined ? out.result : out); };
-        t.onerror = function () { reject(t.error); };
-      });
-    });
-  }
-  function addComment(rec) { return tx('readwrite', function (os) { return os.add(rec); }); }
-  function deleteComment(id) { return tx('readwrite', function (os) { return os.delete(id); }); }
-  // Read every stored comment (resolves the getAll request explicitly).
-  function getAll() {
-    return openDb().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var req = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
-        req.onsuccess = function () { resolve(req.result || []); };
-        req.onerror = function () { reject(req.error); };
-      });
-    });
-  }
-
-  // ---- edits store (upsert by stable block key) ------------------------
-  function putEdit(rec) {
-    return openDb().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var t = db.transaction(EDITS, 'readwrite');
-        t.objectStore(EDITS).put(rec);
-        t.oncomplete = function () { resolve(); };
-        t.onerror = function () { reject(t.error); };
-      });
-    });
-  }
-  function deleteEdit(key) {
-    return openDb().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var t = db.transaction(EDITS, 'readwrite');
-        t.objectStore(EDITS).delete(key);
-        t.oncomplete = function () { resolve(); };
-        t.onerror = function () { reject(t.error); };
-      });
-    });
-  }
-  function getAllEdits() {
-    return openDb().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var req = db.transaction(EDITS, 'readonly').objectStore(EDITS).getAll();
-        req.onsuccess = function () { resolve(req.result || []); };
-        req.onerror = function () { reject(req.error); };
-      });
-    });
-  }
 
   // ---- Styles ----------------------------------------------------------
   var css = ''

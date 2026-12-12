@@ -35,6 +35,10 @@ turso = { package = "turso-azul", version = "0.7.4", default-features = false, o
 aegis = { version = "0.9", features = ["pure-rust"], optional = true }
 # The digests of the compile cache: one hash role, never a primitive.
 azlin-crypto = { path = "../../libs/crypto", default-features = false }
+# A tool of the store may be kept compressed (`encoding` azc1 or zstd): the one decoder of the AZC1 container, and the
+# frames of zstd. The version of zstd is the one of azlin-compress, so that one crate is built. `tool pack` writes both.
+azlin-compress = { path = "../../libs/compress" }
+zstd = { version = "0.14.3", default-features = false }
 # The workflow files `inventory` and `check` read.
 serde_yaml = "0.9"
 # The made-up networks `plan --network fake:<file>` reads, and the cost model of the planner.

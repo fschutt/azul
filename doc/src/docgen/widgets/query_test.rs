@@ -16,6 +16,7 @@ use super::{
     page::{page, THEMES},
     snippets::Language,
 };
+use crate::docgen::node_harness_test::node;
 use crate::docgen::test_support::lang;
 
 const WIDGETS_JS: &str = include_str!("../../../templates/docs-widgets.js");
@@ -107,19 +108,6 @@ fn the_script_reads_the_link_and_writes_every_switch_to_the_address() {
     );
     // a page without a query is the page of before: the stored choice, then the page's own default
     assert!(WIDGETS_JS.contains("asked.theme || Link.pick(stored, allowed.theme) || root.getAttribute('data-style')"));
-}
-
-/// `node`, if the machine has it. `AZ_REQUIRE_NODE=1` turns a missing node into a failure.
-fn node() -> Option<()> {
-    if Command::new("node").arg("--version").output().is_ok() {
-        return Some(());
-    }
-    assert!(
-        std::env::var_os("AZ_REQUIRE_NODE").is_none(),
-        "AZ_REQUIRE_NODE is set and node does not start"
-    );
-    eprintln!("SKIPPED: node is not on this machine; the structure tests above still ran");
-    None
 }
 
 const HARNESS: &str = r#"

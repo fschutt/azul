@@ -188,6 +188,11 @@ title = "Overview"
 href = "/ci"
 
 [[product.group.page]]
+id = "ci-docs"
+title = "Documentation"
+href = "/ci/docs"
+
+[[product.group.page]]
 id = "ci-ctl"
 title = "Azlin CI"
 href = "/ci/ctl"
@@ -195,8 +200,8 @@ noindex = true
 
 # ---------------------------------------------------------------------------------------------
 # ShareDot Pages is public and planned, like WASM CI: a tab, a flyover, a drawer entry, a page, a line
-# in the sitemap, the search and the sign-up form. Its color is black. A line `planned = true` on its
-# page would hide it everywhere again.
+# in the sitemap, the search and the sign-up form. Its color is black. A line `planned = true` on each
+# of its pages would hide it everywhere again.
 [[product]]
 id = "pages"
 name = "ShareDot Pages"
@@ -212,6 +217,11 @@ title = "About"
 id = "pages"
 title = "Overview"
 href = "/pages"
+
+[[product.group.page]]
+id = "pages-proxy-docs"
+title = "Documentation"
+href = "/pages/proxy/docs"
 
 [[product.group.page]]
 id = "pages-proxy"

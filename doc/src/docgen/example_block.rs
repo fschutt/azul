@@ -87,8 +87,8 @@ pub fn code_column_html(tabs: &str, id: &str, code_html: &str, install_style: &s
 
 /// The right column of a block that shows commands and no code: the dark panel of /ui with one
 /// row for each command and a Copy button on the row. There are no language tabs. A row keeps its
-/// command in `data-copy`, and [`commands_script_html`] copies it, so the column needs none of the
-/// script of the example blocks.
+/// command in `data-copy`, and `copy-button.js` in the footer of the page copies it, so the column
+/// needs none of the script of the example blocks.
 pub fn commands_column_html(commands: &[String]) -> String {
     commands_output_column_html(commands, "")
 }
@@ -119,8 +119,8 @@ pub fn commands_output_column_html(commands: &[String], output: &str) -> String 
 /// the prompt in the copy. The output lines up to the next command stand in the same panel and keep
 /// their spaces, so a table stays a table. An output line before the first command stands in the
 /// first panel, above its command. Each panel is a labelled region named after its command, and the
-/// panels stand one below the other with a small gap (`.term-stack`). [`commands_script_html`] copies
-/// the command.
+/// panels stand one below the other with a small gap (`.term-stack`). `copy-button.js` in the footer of
+/// the page copies the command.
 pub fn terminal_column_html(lines: &[String]) -> String {
     // (the command, the output lines under it); `lead` is the output before the first command
     let mut lead: Vec<&str> = Vec::new();
@@ -181,19 +181,6 @@ pub fn screen_column_html(label: &str, lines: &[String]) -> String {
         esc(label),
         esc(&lines.join("\n"))
     )
-}
-
-/// The script that copies the command of a row of [`commands_column_html`] or
-/// [`terminal_column_html`]: a click on a Copy
-/// button puts its `data-copy` on the clipboard and says "Copied!" for a moment.
-pub fn commands_script_html() -> String {
-    "<script>\n(function () {\n  document.addEventListener('click', function (e) {\n    \
-     var b = e.target.closest ? e.target.closest('[data-copy]') : null;\n    if (!b) return;\n    \
-     var done = function () {\n      var old = b.textContent;\n      b.textContent = 'Copied!';\n      \
-     setTimeout(function () { b.textContent = old; }, 1500);\n    };\n    \
-     if (navigator.clipboard && navigator.clipboard.writeText) {\n      \
-     navigator.clipboard.writeText(b.getAttribute('data-copy')).then(done, function () {});\n    }\n  });\n})();\n</script>"
-        .to_string()
 }
 
 /// The script of the example blocks: the data of the page and the code that every page shares.

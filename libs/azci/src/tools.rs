@@ -108,12 +108,14 @@ impl Database {
         if !token.is_empty() {
             headers.push(("Authorization", format!("Bearer {}", token.as_str())));
         }
-        let answer = transport.http(&HttpRequest {
-            method: "POST",
-            url: format!("{url}/v2/pipeline"),
-            headers,
-            body: Some(body.to_string()),
-        })?;
+        let answer = transport
+            .http(&HttpRequest {
+                method: "POST",
+                url: format!("{url}/v2/pipeline"),
+                headers,
+                body: Some(body.to_string()),
+            })
+            .map_err(|why| crate::location::hidden(&why, url))?;
         if answer.status != 200 {
             return Err(format!("the tool store answered HTTP {}", answer.status));
         }
@@ -339,7 +341,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
         Some("ls") if args.len() == 1 => show(),
         Some("replicate") => replicate::command(&args[1..]),
         Some("fetch") => replicate::fetch(&args[1..]),
-        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>...".to_string()),
+        Some("pack") => crate::pack::command(&args[1..]),
+        Some("artifact") => replicate::artifact_command(&args[1..]),
+        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>... | azci tool pack <file> … | azci tool artifact …"
+            .to_string()),
     }
 }
 
