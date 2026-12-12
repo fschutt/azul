@@ -116,6 +116,7 @@ members = [
     "libs/erp-glue", # azlin-erp-glue: AzERP's business functions without azul types (tool context and registry, ledger, ops, services), no libazul
     "libs/erp-sync", # azlin-erp-sync: AzERP's sync through a folder without azul types (hybrid logical clock, change files, replay, migration), no libazul
     "libs/sdt", # azlin-sdt: the .sdt container of Azlin Pages (writer and reader of version 1 in the cut of libs/sdt/CUT.md); every primitive through azlin-crypto
+    "libs/azproxy", # azlin-azproxy: the mini PageProxy (install over ssh, connect to a drive, serve the newest verified .sdt as static HTTP); the server side builds without the ssh layer
     "dll", # dll module with auto-gen C functions (optional pyO3 support), depends on layout, core and css
     "doc", # doc / test generator, depends on layout, core and css
     "layout", # layout depends on core + css
