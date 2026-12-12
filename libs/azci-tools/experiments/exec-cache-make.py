@@ -13,7 +13,9 @@ Why the key is safe. The identity is taken before the bytes are read, so a file 
 bytes, which the next spawn does not match: it reads again. A file replaced by rename has another inode. A file written in place has another change
 time, and the change time cannot be set from a program, so putting the old modification time back does not hide the change. A file that has no host
 identity (in memory, not a Unix host), a path that is not the same, a module cache that no longer holds the hash: each of these is a miss, and a miss does
-what Wasmer did before: read, hash, compile or load."""
+what Wasmer did before: read, hash, compile or load.
+One more rule. A file whose modification or change time is less than two seconds old is not remembered. The clock of a file system ticks every few
+milliseconds (every two seconds on FAT), so a second change within the tick of the first one leaves the same times; two seconds are longer than any tick."""
 import sys
 from pathlib import Path
 
@@ -94,10 +96,18 @@ edit(src / "lib/wasix/src/bin_factory/mod.rs", [
 """, """                    Executable::Wasm(bytes) => {
                         let data = HashedModuleData::new(bytes.clone());
                         if let Some(identity) = identity {
-                            self.exec_hashes
-                                .write()
-                                .unwrap()
-                                .insert(name.clone(), (identity, *data.hash()));
+                            // A file that was changed only a moment ago can be changed again within the same tick of the
+                            // clock of the file system, with the same times. Such a file is not remembered; the spawns that
+                            // come later than that find it unchanged or read it again.
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_nanos() as u64);
+                            if now.saturating_sub(identity[3].max(identity[4])) > 2_000_000_000 {
+                                self.exec_hashes
+                                    .write()
+                                    .unwrap()
+                                    .insert(name.clone(), (identity, *data.hash()));
+                            }
                         }
                         commit_script_args(&env, rewritten_args);
                         return spawn_exec_wasm(data, name.as_str(), env, &self.runtime).await;
