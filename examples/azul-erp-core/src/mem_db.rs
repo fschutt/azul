@@ -1,57 +1,88 @@
 //! The in-memory database of the tests and of `from_scene`: no file, no keyring, no network.
 //!
-//! This is a shell. It can be made, and every call that needs data says "not built" until lane L1
-//! fills it (design section 14.1: MemDb lands on day 3 of the plan). Other lanes write against the
-//! trait and the constructor now.
+//! It is [`crate::local_db::LocalDb`] on a database that lives in memory, so a test runs the same
+//! engine, the same SQL, the same triggers and the same caps as the app. Two `MemDb`s never see
+//! each other's rows. The database is gone when the `MemDb` is dropped.
 //!
 //! lane L1: owns this file.
 
-use crate::db::{DbError, ErpDb, Rows, Touched, Tx, Val};
-use crate::error::ErpError;
+use std::collections::BTreeSet;
+
+use crate::db::{DbError, ErpDb, Limits, Rows, Touched, Tx, Val};
+use crate::local_db::{ColumnInfo, LocalDb, PrepareReport};
 use crate::registry::Registry;
 
 /// A database that lives in memory and is gone when it is dropped.
 #[derive(Debug)]
 pub struct MemDb {
-    registry: Registry,
+    inner: LocalDb,
 }
 
 impl MemDb {
     /// An empty database with the tables of `registry`.
     ///
-    /// The shell opens nothing: it holds the registry, and every call that needs data returns
-    /// [`DbError::NotBuilt`].
+    /// # Errors
+    ///
+    /// What the engine says when a table cannot be made.
+    pub fn new(registry: Registry) -> Result<MemDb, DbError> {
+        Ok(MemDb { inner: LocalDb::in_memory(registry)? })
+    }
+
+    /// The limits of this database.
+    #[must_use]
+    pub fn limits(&self) -> Limits {
+        self.inner.limits()
+    }
+
+    /// Sets the limits (see [`LocalDb::set_limits`]): the sentences say which value was capped.
+    pub fn set_limits(&mut self, asked: Limits) -> Vec<String> {
+        self.inner.set_limits(asked)
+    }
+
+    /// Prepares the SQL of every statement without running it (see [`LocalDb::prepare_all`]).
+    #[must_use]
+    pub fn prepare_all(&self) -> PrepareReport {
+        self.inner.prepare_all()
+    }
+
+    /// The columns of `table` as the engine reports them (see [`LocalDb::table_info`]).
     ///
     /// # Errors
     ///
-    /// What the engine says when the tables cannot be created, once L1 writes it.
-    pub fn new(registry: Registry) -> Result<MemDb, DbError> {
-        Ok(MemDb { registry })
+    /// As [`LocalDb::table_info`].
+    pub fn table_info(&self, table: &str) -> Result<Vec<ColumnInfo>, DbError> {
+        self.inner.table_info(table)
+    }
+
+    /// The names of the tables, indices and triggers (see [`LocalDb::object_names`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`LocalDb::object_names`].
+    pub fn object_names(&self) -> Result<BTreeSet<String>, DbError> {
+        self.inner.object_names()
     }
 }
 
 impl ErpDb for MemDb {
     fn registry(&self) -> &Registry {
-        &self.registry
+        self.inner.registry()
     }
 
     fn run(&self, statement: &str, args: &[(&str, Val)]) -> Result<Rows, DbError> {
-        let _ = (statement, args);
-        Err(ErpError::not_built("MemDb::run", "L1").into())
+        self.inner.run(statement, args)
     }
 
     fn transaction(&self, f: &mut dyn FnMut(&mut dyn Tx) -> Result<(), DbError>) -> Result<Touched, DbError> {
-        let _ = f;
-        Err(ErpError::not_built("MemDb::transaction", "L1").into())
+        self.inner.transaction(f)
     }
 
     fn row_image(&self, table: &str, pk: &[Val]) -> Result<Option<Vec<(String, Val)>>, DbError> {
-        let _ = (table, pk);
-        Err(ErpError::not_built("MemDb::row_image", "L1").into())
+        self.inner.row_image(table, pk)
     }
 
     fn integrity_check(&self) -> Result<(), DbError> {
-        Err(ErpError::not_built("MemDb::integrity_check", "L1").into())
+        self.inner.integrity_check()
     }
 }
 
