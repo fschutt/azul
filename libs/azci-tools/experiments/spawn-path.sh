@@ -85,7 +85,7 @@ print("RESULT | spawn path | %-12s | round %s | %s crates compiled, finished %s 
     sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], t.get("wall"), t.get("user"), t.get("sys"), int(t.get("maxrss_kb", 0)) // 1024))
 PYX
   grep -E 'error' "$T/log/cargo-$variant-$round.log" | head -n 3 | cut -c1-200
-  python3 -I "$HERE/spawn-trace.py" "$tr" "$variant r$round" | grep -E "spawns|rustc: (find|hash|load|spawn\(\) total|instantiate|to main|fork|prepare|exec|bootstrap)|file reads|read:|loadexe|cache|folder loads" | cut -c1-230
+  python3 -I "$HERE/spawn-trace.py" "$tr" "$variant r$round" | grep -E "spawns|rustc: (find|hash|load|spawn\(\) total|instantiate|to main|fork|prepare|exec|bootstrap)|file reads|read:|sizes of the files|read rate|sha256 rate|loadexe|cache|folder loads" | cut -c1-230
 }
 
 declare -A SW=( [trace]="" [execcache]="AZCI_EXEC_CACHE=1" [singleflight]="AZCI_SINGLE_FLIGHT=1" [both]="AZCI_EXEC_CACHE=1 AZCI_SINGLE_FLIGHT=1" )
