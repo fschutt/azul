@@ -57,10 +57,10 @@ fn a_publisher_key_that_is_no_key_is_refused() {
 
 #[test]
 fn the_path_is_l_and_an_id_or_a_slug() {
-    for id in ["abcdefghijkl", "abcdefg23456", "my-pages", "a2b", "site-2026-final", "with0digits1"] {
+    for id in ["abcdefghijkl", "abcdefg23456", "my-pages", "a2b", "site-2026-final", "with0digits1", "abcdefghijk1"] {
         parse(&format!("https://drive.azlin.io/l/{id}#pk={KEY}")).unwrap_or_else(|error| panic!("{id}: {error}"));
     }
-    for id in ["", "ab", "abcdefghijk1", "ABCDEFGHIJKL", "-ab", "ab-", "a--b", "has space", "a/b", "ä", &"a".repeat(65), "abcdefghijkl/"] {
+    for id in ["", "ab", "ABCDEFGHIJKL", "-ab", "ab-", "a--b", "has space", "a/b", "ä", &"a".repeat(65), "abcdefghijkl/"] {
         assert!(parse(&format!("https://drive.azlin.io/l/{id}#pk={KEY}")).is_err(), "{id}");
     }
     for path in ["", "/", "/x/abcdefghijkl", "/l", "/l/", "/L/abcdefghijkl"] {

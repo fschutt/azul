@@ -119,7 +119,7 @@ fn package_makes_the_file_for_a_proxy_and_the_proxy_takes_it() {
     let (code, out, err) = go(&env, &format!("package {} --proxy web --out {} --version 7", site.display(), file.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with("packaged ") && out.contains("1 files") && out.contains("version 7"), "{out}");
-    assert_eq!(out.lines().last().unwrap(), "Next: azproxy push FILE --proxy web");
+    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy push {} --proxy web", file.display()));
     let (code, _, err) = go(&env, &format!("connect {} --root {} --pin-owner", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));

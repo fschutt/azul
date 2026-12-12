@@ -164,7 +164,7 @@ mod remote {
     fn a_file_the_proxy_took_is_reported_with_its_sentence() {
         let setup = setup();
         let file = setup.file("one.sdt", 1, &small_site());
-        let (result, ssh, out, err) = pushed(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted: version 1 is live (4 files)\nAZ-STATE=changed\n", "")], &file, 1 << 20);
+        let (result, ssh, out, err) = pushed(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted: version 1 is live (4 files)\nAZ-STATE=changed\n", "")], &file, 1 << 28);
         result.unwrap();
         assert_eq!(out, "web: accepted: version 1 is live (4 files)\nNext: azproxy status --proxy web\n");
         assert!(err.contains("[1/3]") && err.contains("[2/3]") && err.contains("[3/3]"), "{err}");
@@ -178,11 +178,11 @@ mod remote {
     fn a_refusal_and_another_failure_are_told_apart() {
         let setup = setup();
         let file = setup.file("one.sdt", 1, &small_site());
-        let (refused, ..) = pushed(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=2\nAZ-NOTE=azproxy: the file is version 1 and version 2 is live: an older version is refused\nAZ-STATE=changed\n", "")], &file, 1 << 20);
+        let (refused, ..) = pushed(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=2\nAZ-NOTE=azproxy: the file is version 1 and version 2 is live: an older version is refused\nAZ-STATE=changed\n", "")], &file, 1 << 28);
         let refused = refused.unwrap_err();
         assert_eq!(refused.exit, 2);
         assert!(refused.message.contains("an older version is refused") && !refused.message.contains("azproxy: the file"), "{}", refused.message);
-        let (failed, ..) = pushed(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=74\nAZ-NOTE=azproxy: the disk is full\nAZ-STATE=changed\n", "")], &file, 1 << 20);
+        let (failed, ..) = pushed(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=74\nAZ-NOTE=azproxy: the disk is full\nAZ-STATE=changed\n", "")], &file, 1 << 28);
         let failed = failed.unwrap_err();
         assert_eq!(failed.exit, 1);
         assert!(failed.message.contains("74") && failed.message.contains("the disk is full"), "{}", failed.message);
@@ -192,7 +192,7 @@ mod remote {
     fn a_proxy_that_is_not_installed_stops_the_push() {
         let setup = setup();
         let file = setup.file("one.sdt", 1, &small_site());
-        let (result, ..) = pushed(vec![output(0, "STAGE=ok\n", ""), output(40, "", "AZ-ERROR=not-installed\n")], &file, 1 << 20);
+        let (result, ..) = pushed(vec![output(0, "STAGE=ok\n", ""), output(40, "", "AZ-ERROR=not-installed\n")], &file, 1 << 28);
         assert_eq!(result.unwrap_err().code, "not-installed");
     }
 

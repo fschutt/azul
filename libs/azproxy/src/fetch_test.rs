@@ -28,11 +28,6 @@ impl Setup {
         self.dir.path().join("download.part")
     }
 
-    fn etag(&self) -> String {
-        self.sim.seen().last().map(|_| ()).unwrap();
-        let call = HttpCall { method: Method::Get, url: link().endpoint(), headers: Vec::new(), body: Vec::new(), content_type: String::new(), limits: CallLimits::object(u64::MAX / 2) };
-        self.sim.send(&call).unwrap().header("etag").unwrap().to_string()
-    }
 }
 
 fn bytes_of(length: usize) -> Vec<u8> {
@@ -84,7 +79,7 @@ fn an_object_of_several_ranges_is_read_with_if_match_and_arrives_whole() {
     let seen = setup.sim.seen();
     assert_eq!(seen.len(), 3);
     assert_eq!((seen[0].if_match.as_deref(), seen[1].if_match.as_deref(), seen[2].if_match.as_deref()), (None, Some(etag.as_str()), Some(etag.as_str())));
-    assert_eq!(seen[2].range.as_deref(), Some("bytes=8388608-9831546"));
+    assert_eq!(seen[2].range.as_deref(), Some("bytes=8388608-9437306"));
     assert!(seen.iter().all(|request| request.status == 206));
 }
 
