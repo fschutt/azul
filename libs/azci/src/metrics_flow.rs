@@ -48,6 +48,7 @@ pub trait Sink: Send {
 }
 
 /// What a memory place holds.
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemoryData {
     pub data: RunData,
@@ -55,8 +56,10 @@ pub struct MemoryData {
 }
 
 /// A place in memory, for tests and for a report that is not kept.
+#[cfg(test)]
 pub struct Memory(pub std::sync::Arc<Mutex<MemoryData>>);
 
+#[cfg(test)]
 impl Sink for Memory {
     fn name(&self) -> String {
         "memory".to_string()
@@ -189,6 +192,7 @@ impl Recorder {
     /// A step ran with a workaround, or matched one that is not available yet. `value`: 0 same, 1 approximate, 2 not
     /// available. Only the id is kept, and only when it is an id (lowercase letters, digits, dashes) that holds no
     /// secret: anything else is dropped and counted.
+    #[cfg(test)]
     pub fn workaround(&self, node: &str, step: usize, id: &str, value: i64) {
         let mut state = self.lock();
         let plain = !id.is_empty() && id.len() <= 60 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
@@ -228,6 +232,7 @@ impl Recorder {
     }
 
     /// What came from a node, in bytes.
+    #[cfg(test)]
     pub fn bytes_from(&self, node: &str) -> u64 {
         self.lock().bytes.get(node).copied().unwrap_or(0)
     }

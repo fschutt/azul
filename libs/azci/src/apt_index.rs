@@ -166,6 +166,7 @@ impl Index {
         );
     }
 
+    #[cfg(test)]
     pub fn get(&self, name: &str) -> Option<&PackageInfo> {
         self.packages.get(name)
     }
@@ -785,7 +786,6 @@ fn lines_of(file: &Path) -> Result<(std::process::Child, BufReader<std::process:
 
 /// The files of a mirror for one image.
 pub struct Mirror {
-    pub image: Image,
     pub packages: Vec<PathBuf>,
     pub contents: Vec<PathBuf>,
     /// The SHA-256 of the `Release` files, joined: what the answer was made from.
@@ -823,7 +823,7 @@ pub fn load_mirror(image: Image, folder: &Path, say: &mut dyn FnMut(String)) -> 
     if packages.is_empty() {
         return Err(format!("{}: no package index", image.name));
     }
-    Ok(Mirror { image, packages, contents, release: releases.join("+") })
+    Ok(Mirror { packages, contents, release: releases.join("+") })
 }
 
 pub fn read_packages(files: &[PathBuf]) -> Result<Index, String> {

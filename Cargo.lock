@@ -835,6 +835,8 @@ dependencies = [
  "azlin-sdt",
  "azlin-storage",
  "azlin-workspace-core",
+ "rustls",
+ "rustls-rustcrypto-azul",
  "serde_json",
  "zeroize",
 ]

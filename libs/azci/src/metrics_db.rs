@@ -19,7 +19,7 @@ use turso::{params::Params, Builder, Connection, Database, Value};
 use crate::{
     metrics::{Event, Kind, Sample, FIELDS},
     metrics_flow::Sink,
-    metrics_report::{EventRow, RunData, SampleRow, Spread, StepSummary},
+    metrics_report::{EventRow, RunData, SampleRow, StepSummary},
 };
 
 /// What the table `meta` names as the format.
@@ -159,6 +159,7 @@ fn maybe(value: &Value) -> Option<u64> {
     }
 }
 
+#[cfg(test)]
 fn real(value: &Value) -> f64 {
     match value {
         Value::Real(r) => *r,
@@ -263,7 +264,9 @@ impl Db {
     }
 
     /// The rows of the table `steps`, as they were written.
+    #[cfg(test)]
     pub fn steps(&self) -> Result<Vec<StepSummary>, String> {
+        use crate::metrics_report::Spread;
         let names: Vec<&str> = STEP_COLUMNS.iter().map(|(name, _)| *name).collect();
         let rows = self.rows(&format!("SELECT {} FROM steps", names.join(", ")))?;
         let mut steps: Vec<StepSummary> = rows

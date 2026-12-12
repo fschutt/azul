@@ -98,7 +98,6 @@ fn a_network_file_makes_nodes_and_counts_them() {
     assert_eq!(network.nodes[0].cores, 8);
     assert!(network.nodes[0].tools.contains("cargo"));
     assert!(network.connected());
-    assert_eq!(network.name(), "fake:n.toml");
 }
 
 #[test]
@@ -717,7 +716,12 @@ fn a_hosted_runner_takes_only_jobs_of_its_own_system() {
     let hosted = "[[node]]\nname = \"m\"\nos = \"macos\"\narch = \"arm64\"\nsame_os = true\n";
     let plan = plan_of(text, costs, hosted, &Model::default());
     assert_eq!(plan.placed_count(), 0);
-    assert!(plan.unrunnable[0].1[0].contains("it runs only macos jobs"), "{:?}", plan.unrunnable);
+    assert_eq!(plan.unrunnable[0].1, vec!["no node runs linux jobs".to_string()]);
+    // a node of the system that is closed says so, and the system is not the reason
+    let closed = "[[node]]\nname = \"l\"\nos = \"linux\"\nsame_os = true\nstate = \"closed\"\n";
+    let plan = plan_of(text, costs, closed, &Model::default());
+    assert_eq!(plan.placed_count(), 0);
+    assert!(plan.unrunnable[0].1[0].contains("l: it is closed"), "{:?}", plan.unrunnable);
     let loose = "[[node]]\nname = \"m\"\nos = \"macos\"\narch = \"arm64\"\n";
     assert_eq!(plan_of(text, costs, loose, &Model::default()).placed_count(), 1);
 }

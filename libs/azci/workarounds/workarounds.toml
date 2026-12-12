@@ -187,3 +187,40 @@ fixture = "cxx-link-line.yml"
 matches = ["guest:0", "guest:1", "guest:2", "guest:3"]
 not_matches = ["guest:4", "guest:5", "guest:6", "guest:7"]
 applied = "add -lc++ -lc++abi to the link line and never -lunwind"
+
+[[workaround]]
+id = "open-crate-on-wasi"
+title = "the crate open 5.x has no code for WASI: two edits of its src/lib.rs before it is built"
+keeps = "approximate"
+available = false
+note = "open 5.x stops with compile_error on WASI. Edit 1: every target_os = \"haiku\" becomes any(target_os = \"haiku\", target_os = \"wasi\"). Edit 2, needed by 5.4.5: a block #[cfg(target_os = \"wasi\")] that returns Err(io::Error::from(io::ErrorKind::Unsupported)) goes into spawn_detached, in front of its #[cfg(windows)] block. The marker #[cfg(windows)] stands in two functions with the same lines under it, and the first is in status_detached_with_timeout, so the edit looks for the signature of spawn_detached first and takes the marker after it. The program builds, and opening a browser or a file fails when it runs. Proof of the build: the regress case open-crate-on-wasi, on both engines (runs 48992474388 and 48993106608). Nothing edits a crate in a run yet."
+
+[workaround.when]
+programs = ["cargo"]
+args_any = ["build", "test", "check", "clippy", "doc", "bench"]
+lock_crate_any = ["open"]
+
+[workaround.does]
+kind = "edit_source"
+crate = "open"
+file = "src/lib.rs"
+
+[[workaround.does.edit]]
+replace = 'target_os = "haiku"'
+with = 'any(target_os = "haiku", target_os = "wasi")'
+
+[[workaround.does.edit]]
+after = "fn spawn_detached(&mut self) -> io::Result<()> {"
+before = "        #[cfg(windows)]\n        {\n            use std::os::windows::process::CommandExt;"
+insert = '''        #[cfg(target_os = "wasi")]
+        {
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        }
+'''
+
+[workaround.proof]
+fixture = "open-crate-on-wasi.yml"
+lock_crates = ["open"]
+matches = ["build:0"]
+not_matches = ["fmt:0"]
+applied = "not available yet: open 5.x stops with compile_error on WASI. Edit 1: every target_os = \"haiku\" becomes any(target_os = \"haiku\", target_os = \"wasi\"). Edit 2, needed by 5.4.5: a block #[cfg(target_os = \"wasi\")] that returns Err(io::Error::from(io::ErrorKind::Unsupported)) goes into spawn_detached, in front of its #[cfg(windows)] block. The marker #[cfg(windows)] stands in two functions with the same lines under it, and the first is in status_detached_with_timeout, so the edit looks for the signature of spawn_detached first and takes the marker after it. The program builds, and opening a browser or a file fails when it runs. Proof of the build: the regress case open-crate-on-wasi, on both engines (runs 48992474388 and 48993106608). Nothing edits a crate in a run yet."

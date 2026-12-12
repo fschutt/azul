@@ -37,7 +37,6 @@ fn a_job_has_its_steps_and_needs() {
          needs: first\n    runs-on: windows-2022\n    steps:\n      - run: echo hi\n  third:\n    \
          needs: [first, second]\n    runs-on: macos-15\n    steps: []\n",
     );
-    assert_eq!(workflow.name, "T");
     assert_eq!(workflow.events, ["push", "pull_request"]);
     assert_eq!(workflow.defined_jobs, 3);
     assert_eq!(ids(&workflow), ["first", "second", "third"]);

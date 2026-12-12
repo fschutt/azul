@@ -1,0 +1,732 @@
+//! What an agent reads while a job runs. It starts a command in the background and reads one answer at the end, or one short
+//! line when something changes. It never loops on `status`.
+//!
+//! - `wait <job>... [--any|--all] [--timeout T] [--json]` prints nothing until the answer. The answer is one line, and for a
+//!   failed job the failed step, its exit code, the last 20 lines of its log and the command for the whole log. Exit 10: still
+//!   running, call it again.
+//! - `watch [<job>...] [--json]` prints one short line for each change of a job, the id first, for a monitor.
+//! - `run --json` prints the estimate at once, `run --and-wait` the answer of a short job.
+//! - `install claude` prints the text of the skill an agent reads.
+
+use std::{
+    fs,
+    io::Write,
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{json, Value};
+
+use crate::{
+    exit_code, say,
+    job::{seconds, Job, State, Status, Store},
+};
+
+/// The exit code of `wait` and `run --and-wait` while a job still runs: call it again.
+pub const STILL_RUNNING: u8 = 10;
+/// How often the folder of a job is looked at while waiting.
+const LOOK: Duration = Duration::from_millis(100);
+/// How often `watch` looks. A look reads the folder of each job it watches.
+const WATCH_LOOK: Duration = Duration::from_millis(250);
+/// More jobs than this in one `wait` or `watch` are refused.
+pub const MOST_JOBS: usize = 64;
+/// A timeout of more than a day is a day, one of less than a second is a second.
+const LONGEST_S: u64 = 24 * 3600;
+/// How many lines of the log of a failed step the answer shows.
+pub const DIGEST_LINES: usize = 20;
+/// Digests after this many failed jobs are left out of an answer. The ids are still listed.
+const MOST_DIGESTS: usize = 3;
+/// A job that is short is waited for this long by `run --and-wait`, unless `--timeout` says more.
+pub const AND_WAIT_S: u64 = 120;
+/// How many of the newest jobs are read for the estimate of a command.
+const HISTORY_JOBS: usize = 200;
+/// The longest label of a step in a line of `watch`.
+const LABEL_CHARS: usize = 60;
+
+pub const WAIT_USAGE: &str = "usage: azci wait <job>... [--any | --all] [--timeout 90s|30m|2h] [--json]";
+pub const WATCH_USAGE: &str = "usage: azci watch [<job>...] [--json] [--timeout 90s|30m|2h]";
+
+const WAIT_HELP: &str = "usage: azci wait <job>... [--any | --all] [--timeout 90s|30m|2h] [--json]
+
+Waits for jobs and prints one answer. It prints nothing while it waits.
+  --all          the answer comes when every job has ended (the default)
+  --any          the answer comes when the first job has ended
+  --timeout T    after T the answer says what still runs and the exit code is 10: call it again
+  --json         the answer as one JSON object
+A failed job comes with its failed step, its exit code, the last 20 lines of its log and the command for the whole log.
+Exit codes: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
+
+Start it as a background command. Never loop on `azci status`: every look costs a call and says nothing that this does not.";
+
+const WATCH_HELP: &str = "usage: azci watch [<job>...] [--json] [--timeout 90s|30m|2h]
+
+Prints one short line for each change of a job: queued, started, step N done, failed, finished. The id comes first.
+Without a job it follows every job that runs now. It ends when the jobs have ended, with exit 0 (passed), 1 (one failed)
+or 10 (the timeout came first).
+  --json         one JSON object a line
+
+Start it as a background command (the Monitor tool of Claude Code does) and read the lines as they come.
+Never loop on `azci status`: every look costs a call and says nothing that this does not.";
+
+// ---------------------------------------------------------------------------------------------------------------
+// the steps of a job
+
+/// One step of a workflow job, written to its `steps` file when the step ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepLine {
+    pub number: usize,
+    /// The word of `StepState`: passed, failed, skipped, not run ...
+    pub state: String,
+    pub ms: u64,
+    pub exit: Option<i32>,
+    /// The guest job that ran the step: its log is the log of the step.
+    pub job: Option<u64>,
+    pub label: String,
+}
+
+fn dash<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| "-".to_string(), |v| v.to_string())
+}
+
+impl StepLine {
+    pub fn to_text(&self) -> String {
+        let label: String = self.label.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect();
+        format!("{}\t{}\t{}\t{}\t{}\t{}\n", self.number, self.state, self.ms, dash(self.exit), dash(self.job), label)
+    }
+
+    pub fn parse(line: &str) -> Option<StepLine> {
+        let mut fields = line.splitn(6, '\t');
+        Some(StepLine {
+            number: fields.next()?.parse().ok()?,
+            state: fields.next()?.to_string(),
+            ms: fields.next()?.parse().ok()?,
+            exit: fields.next()?.parse().ok(),
+            job: fields.next()?.parse().ok(),
+            label: fields.next()?.to_string(),
+        })
+    }
+
+    /// The word of a line of `watch`, for a step that ran or should have: the others end in no time and say nothing.
+    fn event_word(&self) -> Option<&'static str> {
+        match self.state.as_str() {
+            "passed" => Some("done"),
+            "failed" => Some("failed"),
+            "not run" => Some("not run"),
+            _ => None,
+        }
+    }
+}
+
+/// The steps a job has ended so far. A half-written last line is not read yet.
+pub fn read_steps(job: &Job) -> Vec<StepLine> {
+    fs::read_to_string(job.steps_path()).unwrap_or_default().lines().filter_map(StepLine::parse).collect()
+}
+
+/// Adds the step that has just ended.
+pub fn append_step(job: &Job, line: &StepLine) -> std::io::Result<()> {
+    let mut file = fs::OpenOptions::new().append(true).create(true).open(job.steps_path())?;
+    file.write_all(line.to_text().as_bytes())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the arguments
+
+/// `30m`, `90s`, `2h` or a number of seconds. The second value says what was changed: a day at most, a second at least.
+pub fn parse_timeout(text: &str) -> Result<(Duration, Option<String>), String> {
+    let bad = || format!("{text:?} is not a time: write 90s, 30m or 2h");
+    let (digits, unit) = match text.chars().last() {
+        Some(c) if c.is_ascii_digit() => (text, 1u64),
+        Some('s') => (&text[..text.len() - 1], 1),
+        Some('m') => (&text[..text.len() - 1], 60),
+        Some('h') => (&text[..text.len() - 1], 3600),
+        _ => return Err(bad()),
+    };
+    let count: u64 = digits.parse().map_err(|_| bad())?;
+    let wanted = count.saturating_mul(unit);
+    let used = wanted.clamp(1, LONGEST_S);
+    let note = (used != wanted).then(|| format!("--timeout {text} is taken as {used} s: a wait is a second at least and 24 hours at most"));
+    Ok((Duration::from_secs(used), note))
+}
+
+/// What `wait` and `watch` were asked for.
+#[derive(Debug, PartialEq)]
+pub struct Args {
+    pub ids: Vec<u64>,
+    pub any: bool,
+    pub timeout: Option<Duration>,
+    pub json: bool,
+    /// What was changed in the arguments, for stderr.
+    pub notes: Vec<String>,
+}
+
+fn parse_common(args: &[String], usage: &str) -> Result<Args, String> {
+    let mut out = Args { ids: Vec::new(), any: false, timeout: None, json: false, notes: Vec::new() };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--any" => out.any = true,
+            "--all" => out.any = false,
+            "--json" => out.json = true,
+            "--timeout" => {
+                let (time, note) = parse_timeout(it.next().ok_or(usage)?)?;
+                out.timeout = Some(time);
+                out.notes.extend(note);
+            }
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}\n{usage}")),
+            number => {
+                let id = number.parse().map_err(|_| format!("{number:?} is not a job number"))?;
+                if !out.ids.contains(&id) {
+                    out.ids.push(id);
+                }
+            }
+        }
+    }
+    if out.ids.len() > MOST_JOBS {
+        return Err(format!("{} jobs: at most {MOST_JOBS} in one call", out.ids.len()));
+    }
+    Ok(out)
+}
+
+pub fn parse_wait(args: &[String]) -> Result<Args, String> {
+    let out = parse_common(args, WAIT_USAGE)?;
+    if out.ids.is_empty() {
+        return Err("which job? (its number, see `azci status`)".to_string());
+    }
+    Ok(out)
+}
+
+pub fn parse_watch(args: &[String]) -> Result<Args, String> {
+    let out = parse_common(args, WATCH_USAGE)?;
+    if out.any {
+        return Err("watch has no --any: it follows every job it is given".to_string());
+    }
+    Ok(out)
+}
+
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h")
+}
+
+/// A time as a person says it: seconds under two minutes, minutes under two hours, then hours.
+fn human(time: Duration) -> String {
+    let s = time.as_secs();
+    if s < 120 {
+        format!("{s} s")
+    } else if s < 7200 {
+        format!("{} min", s / 60)
+    } else {
+        format!("{} h", s / 3600)
+    }
+}
+
+fn ids_of(jobs: &[Job]) -> String {
+    jobs.iter().map(|j| j.number.to_string()).collect::<Vec<_>>().join(" ")
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// wait
+
+/// How a wait came out.
+pub struct Outcome {
+    /// The jobs that have ended, in the order of the ids, with how they ended.
+    pub ended: Vec<(Job, State)>,
+    pub running: Vec<Job>,
+    /// The time ran out before the jobs were done.
+    pub timed_out: bool,
+}
+
+/// Looks at the jobs until all of them (or, with `any`, one of them) have ended, or until `timeout`. It prints nothing.
+pub fn wait_for(jobs: Vec<Job>, any: bool, timeout: Option<Duration>) -> Outcome {
+    let began = Instant::now();
+    loop {
+        let states: Vec<State> = jobs.iter().map(Job::state).collect();
+        let done = states.iter().filter(|s| s.status.is_final()).count();
+        let finished = if any { done > 0 } else { done == jobs.len() };
+        if finished || timeout.is_some_and(|t| began.elapsed() >= t) {
+            let (mut ended, mut running) = (Vec::new(), Vec::new());
+            for (job, state) in jobs.into_iter().zip(states) {
+                if state.status.is_final() {
+                    ended.push((job, state));
+                } else {
+                    running.push(job);
+                }
+            }
+            return Outcome { ended, running, timed_out: !finished };
+        }
+        thread::sleep(LOOK);
+    }
+}
+
+/// What a failed job says about itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Digest {
+    pub id: u64,
+    pub status: Status,
+    /// The failed step of a workflow job, else the command of the job.
+    pub step: String,
+    pub number: Option<usize>,
+    pub exit: Option<i32>,
+    /// The job whose log is the log of the step: the guest of the step, or the job itself.
+    pub log_job: u64,
+    pub tail: Vec<String>,
+}
+
+impl Digest {
+    pub fn log_command(&self) -> String {
+        format!("azci log {}", self.log_job)
+    }
+
+    fn text(&self) -> String {
+        let mut out = match self.number {
+            Some(n) => format!("step {n}: {}\n", self.step),
+            None => format!("step: {}\n", self.step),
+        };
+        match (self.status, self.exit) {
+            (Status::Lost, _) => out.push_str("exit: none, the job was lost: nothing is left that runs it\n"),
+            (_, Some(code)) => out.push_str(&format!("exit: {code}\n")),
+            (_, None) => out.push_str("exit: none\n"),
+        }
+        if self.tail.is_empty() {
+            out.push_str("its log is empty\n");
+        } else {
+            match self.tail.len() {
+                1 => out.push_str("the last line of its log:\n"),
+                n => out.push_str(&format!("the last {n} lines of its log:\n")),
+            }
+            for line in &self.tail {
+                out.push_str(&format!("  {line}\n"));
+            }
+        }
+        out.push_str(&format!("the whole log: {}", self.log_command()));
+        out
+    }
+}
+
+fn lines_of(text: String) -> Vec<String> {
+    text.lines().map(str::to_string).collect()
+}
+
+/// The digest of a job that failed or was lost, else nothing.
+pub fn digest(store: &Store, job: &Job, state: &State) -> Option<Digest> {
+    if !matches!(state.status, Status::Failed | Status::Lost) {
+        return None;
+    }
+    let steps = read_steps(job);
+    let failed = steps.iter().find(|s| s.state == "failed");
+    let log = failed.and_then(|s| s.job).and_then(|n| store.job(n).ok()).unwrap_or_else(|| job.clone());
+    Some(Digest {
+        id: job.number,
+        status: state.status,
+        step: failed.map_or_else(|| crate::short(&job.spec().command), |s| s.label.clone()),
+        number: failed.map(|s| s.number),
+        exit: failed.and_then(|s| s.exit).or(state.exit),
+        log_job: log.number,
+        tail: lines_of(log.log_tail(DIGEST_LINES)),
+    })
+}
+
+fn count_words(ended: &[(Job, State)]) -> String {
+    let mut parts = Vec::new();
+    for status in [Status::Passed, Status::Failed, Status::Cancelled, Status::Lost] {
+        let n = ended.iter().filter(|(_, s)| s.status == status).count();
+        if n > 0 {
+            parts.push(format!("{n} {}", status.name()));
+        }
+    }
+    parts.join(", ")
+}
+
+/// The answer of a wait, as text or as one JSON object, and the exit code.
+pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json: bool) -> (String, u8) {
+    let digests: Vec<Digest> = outcome.ended.iter().filter_map(|(job, state)| digest(store, job, state)).collect();
+    let first_bad = outcome.ended.iter().find(|(_, s)| s.status != Status::Passed);
+    let code = if outcome.timed_out { STILL_RUNNING } else { first_bad.map_or(0, |(_, s)| exit_code(s)) };
+    let running = ids_of(&outcome.running);
+    if json {
+        let state = if outcome.timed_out {
+            "running"
+        } else if first_bad.is_some() {
+            "failed"
+        } else {
+            "passed"
+        };
+        let jobs: Vec<String> = outcome
+            .ended
+            .iter()
+            .map(|(job, s)| match digests.iter().find(|d| d.id == job.number) {
+                Some(d) => ordered(&[
+                    ("id", json!(job.number)),
+                    ("state", json!(s.status.name())),
+                    ("exit", json!(d.exit)),
+                    ("ms", json!(s.duration_ms())),
+                    ("step", json!(d.step)),
+                    ("step_number", json!(d.number)),
+                    ("tail", json!(d.tail)),
+                    ("log", json!(d.log_command())),
+                ]),
+                None => ordered(&[("id", json!(job.number)), ("state", json!(s.status.name())), ("exit", json!(s.exit)), ("ms", json!(s.duration_ms()))]),
+            })
+            .collect();
+        let still: Vec<u64> = outcome.running.iter().map(|j| j.number).collect();
+        let line = format!("{{\"state\":{},\"jobs\":[{}],\"running\":{},\"exit\":{code}}}", json!(state), jobs.join(","), json!(still));
+        return (line, code);
+    }
+    let mut out = String::new();
+    if outcome.timed_out {
+        let after = timeout.map_or_else(String::new, |t| format!(" after {}", human(t)));
+        out.push_str(&format!("still running{after}: {running}. Call azci wait {running} again."));
+        if !outcome.ended.is_empty() {
+            out.push_str(&format!("\nended: {}", count_words(&outcome.ended)));
+        }
+    } else if let ([(job, state)], true) = (outcome.ended.as_slice(), outcome.running.is_empty()) {
+        out.push_str(&format!("job {}: {}", job.number, state.describe()));
+    } else {
+        let ids = outcome.ended.iter().map(|(j, _)| j.number.to_string()).collect::<Vec<_>>().join(" ");
+        out.push_str(&format!("jobs {ids}: {}", count_words(&outcome.ended)));
+        if !outcome.running.is_empty() {
+            out.push_str(&format!("; still running: {running}"));
+        }
+    }
+    for d in digests.iter().take(MOST_DIGESTS) {
+        // a wait for one job has said which one in its first line
+        let heading = if outcome.ended.len() == 1 { String::new() } else { format!("job {} failed\n", d.id) };
+        out.push_str(&format!("\n{heading}{}", d.text()));
+    }
+    if digests.len() > MOST_DIGESTS {
+        let more: Vec<String> = digests[MOST_DIGESTS..].iter().map(|d| format!("azci log {}", d.log_job)).collect();
+        out.push_str(&format!("\n{} more failed: {}", more.len(), more.join(", ")));
+    }
+    (out, code)
+}
+
+/// `azci wait <job>... [--any|--all] [--timeout T] [--json]`
+pub fn wait_command(store: &Store, args: &[String]) -> Result<u8, String> {
+    if wants_help(args) {
+        say(WAIT_HELP);
+        return Ok(0);
+    }
+    let args = parse_wait(args)?;
+    for note in &args.notes {
+        eprintln!("AzCI: {note}");
+    }
+    let jobs = args.ids.iter().map(|n| store.job(*n)).collect::<Result<Vec<_>, _>>()?;
+    let outcome = wait_for(jobs, args.any, args.timeout);
+    let (text, code) = answer(store, &outcome, args.timeout, args.json);
+    say(&text);
+    Ok(code)
+}
+
+/// What `run --and-wait` does after it has started the job: the answer of a wait, for a short job.
+pub fn and_wait(store: &Store, job: Job, json: bool, timeout: Option<Duration>) -> u8 {
+    let timeout = timeout.unwrap_or(Duration::from_secs(AND_WAIT_S));
+    let outcome = wait_for(vec![job], false, Some(timeout));
+    let (text, code) = answer(store, &outcome, Some(timeout), json);
+    say(&text);
+    code
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// watch
+
+/// What a job has come to, as `watch` looks at it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub status: Status,
+    pub exit: Option<i32>,
+    pub ms: u64,
+    pub steps: Vec<StepLine>,
+}
+
+/// The state is read before the steps: a job that has ended has written every step.
+pub fn snapshot(job: &Job) -> Snapshot {
+    let state = job.state();
+    Snapshot { status: state.status, exit: state.exit, ms: state.duration_ms(), steps: read_steps(job) }
+}
+
+/// What was told about a job already.
+#[derive(Clone, Debug, Default)]
+pub struct Seen {
+    /// The command of the job, for a failure that no step explains.
+    pub what: String,
+    queued: bool,
+    started: bool,
+    steps: usize,
+    ended: bool,
+}
+
+impl Seen {
+    pub fn of(job: &Job) -> Seen {
+        Seen { what: crate::short(&job.spec().command), ..Seen::default() }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.ended
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Queued,
+    Started,
+    Step { number: usize, word: &'static str, ms: u64, label: String },
+    Failed { status: Status, exit: Option<i32>, step: Option<(usize, String)>, what: String },
+    Finished { status: Status, ms: u64 },
+}
+
+/// The changes since the last look: each one is told once.
+pub fn events(seen: &mut Seen, now: &Snapshot) -> Vec<Event> {
+    let mut out = Vec::new();
+    match now.status {
+        Status::Preparing if !seen.queued => {
+            seen.queued = true;
+            out.push(Event::Queued);
+        }
+        Status::Running if !seen.started => {
+            seen.started = true;
+            out.push(Event::Started);
+        }
+        _ => {}
+    }
+    for step in now.steps.iter().skip(seen.steps) {
+        if let Some(word) = step.event_word() {
+            out.push(Event::Step { number: step.number, word, ms: step.ms, label: step.label.clone() });
+        }
+    }
+    seen.steps = now.steps.len();
+    if now.status.is_final() && !seen.ended {
+        seen.ended = true;
+        let failed = now.steps.iter().find(|s| s.state == "failed");
+        out.push(match now.status {
+            Status::Failed | Status::Lost => Event::Failed {
+                status: now.status,
+                exit: failed.and_then(|s| s.exit).or(now.exit),
+                step: failed.map(|s| (s.number, s.label.clone())),
+                what: seen.what.clone(),
+            },
+            status => Event::Finished { status, ms: now.ms },
+        });
+    }
+    out
+}
+
+fn label_of(label: &str) -> String {
+    let mut short: String = label.chars().take(LABEL_CHARS).collect();
+    if short.len() < label.len() {
+        short.push_str("...");
+    }
+    short
+}
+
+/// A JSON object whose keys stay in the order given. `serde_json` sorts them, and a line that is read as it comes
+/// should start with the id.
+fn ordered(pairs: &[(&str, Value)]) -> String {
+    let mut out = String::from("{");
+    for (at, (key, value)) in pairs.iter().enumerate() {
+        if at > 0 {
+            out.push(',');
+        }
+        out.push_str(&Value::from(*key).to_string());
+        out.push(':');
+        out.push_str(&value.to_string());
+    }
+    out.push('}');
+    out
+}
+
+/// One line: the id first, short.
+pub fn render(id: u64, event: &Event, json: bool) -> String {
+    if json {
+        return match event {
+            Event::Queued => ordered(&[("id", json!(id)), ("event", json!("queued"))]),
+            Event::Started => ordered(&[("id", json!(id)), ("event", json!("started"))]),
+            Event::Step { number, word, ms, label } => ordered(&[
+                ("id", json!(id)),
+                ("event", json!("step")),
+                ("n", json!(number)),
+                ("state", json!(word)),
+                ("ms", json!(ms)),
+                ("label", json!(label_of(label))),
+            ]),
+            Event::Failed { status, exit, step, what } => ordered(&[
+                ("id", json!(id)),
+                ("event", json!("failed")),
+                ("state", json!(status.name())),
+                ("exit", json!(exit)),
+                ("step", json!(step.as_ref().map(|(n, _)| n))),
+                ("label", json!(label_of(step.as_ref().map_or(what.as_str(), |(_, l)| l.as_str())))),
+                ("digest", json!(format!("azci wait {id}"))),
+            ]),
+            Event::Finished { status, ms } => ordered(&[("id", json!(id)), ("event", json!("finished")), ("state", json!(status.name())), ("ms", json!(ms))]),
+        };
+    }
+    match event {
+        Event::Queued => format!("{id} queued"),
+        Event::Started => format!("{id} started"),
+        Event::Step { number, word, ms, label } => format!("{id} step {number} {word} {}: {}", seconds(*ms), label_of(label)),
+        Event::Failed { status, exit, step, what } => {
+            let code = match (status, exit) {
+                (Status::Lost, _) => "lost".to_string(),
+                (_, Some(code)) => format!("exit {code}"),
+                (_, None) => "no exit code".to_string(),
+            };
+            let place = match step {
+                Some((n, label)) => format!("at step {n} \"{}\"", label_of(label)),
+                None => format!("\"{}\"", label_of(what)),
+            };
+            format!("{id} failed {code} {place}: azci wait {id}")
+        }
+        Event::Finished { status, ms } => format!("{id} finished {} {}", status.name(), seconds(*ms)),
+    }
+}
+
+/// Looks at the jobs until they have ended or the time is out. Each line goes to `out` as it is made. True when every job ended.
+pub fn watch_jobs(jobs: &[Job], json: bool, timeout: Option<Duration>, out: &mut dyn FnMut(String)) -> bool {
+    let began = Instant::now();
+    let mut seen: Vec<Seen> = jobs.iter().map(Seen::of).collect();
+    loop {
+        for (job, seen) in jobs.iter().zip(seen.iter_mut()) {
+            for event in events(seen, &snapshot(job)) {
+                out(render(job.number, &event, json));
+            }
+        }
+        if seen.iter().all(Seen::is_done) {
+            return true;
+        }
+        if timeout.is_some_and(|t| began.elapsed() >= t) {
+            return false;
+        }
+        thread::sleep(WATCH_LOOK);
+    }
+}
+
+/// `azci watch [<job>...] [--json] [--timeout T]`
+pub fn watch_command(store: &Store, args: &[String]) -> Result<u8, String> {
+    if wants_help(args) {
+        say(WATCH_HELP);
+        return Ok(0);
+    }
+    let args = parse_watch(args)?;
+    for note in &args.notes {
+        eprintln!("AzCI: {note}");
+    }
+    let jobs: Vec<Job> = if args.ids.is_empty() {
+        let mut running: Vec<Job> = store.jobs().into_iter().filter(|j| !j.state().status.is_final()).collect();
+        running.sort_by_key(|j| j.number);
+        running.truncate(MOST_JOBS);
+        running
+    } else {
+        args.ids.iter().map(|n| store.job(*n)).collect::<Result<Vec<_>, _>>()?
+    };
+    if jobs.is_empty() {
+        say("nothing runs");
+        return Ok(0);
+    }
+    let all_ended = watch_jobs(&jobs, args.json, args.timeout, &mut |line: String| say(&line));
+    if !all_ended {
+        return Ok(STILL_RUNNING);
+    }
+    Ok(u8::from(jobs.iter().any(|j| j.state().status != Status::Passed)))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the estimate of `run --json`
+
+/// What the plan says of a job that has just started: where it runs, how many ahead of it, and about how long.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Estimate {
+    pub id: u64,
+    /// `queued` until the job has started, then `started`.
+    pub state: &'static str,
+    pub node: String,
+    /// Jobs on the node that were running when this one began.
+    pub position: usize,
+    /// How many jobs the plan lets the node run at once.
+    pub slots: u32,
+    pub eta_min: Option<f64>,
+    pub basis: String,
+}
+
+impl Estimate {
+    pub fn json(&self) -> String {
+        ordered(&[
+            ("id", json!(self.id)),
+            ("state", json!(self.state)),
+            ("node", json!(self.node)),
+            ("position", json!(self.position)),
+            ("slots", json!(self.slots)),
+            ("over_slots", json!(self.position >= self.slots as usize)),
+            ("eta_min", json!(self.eta_min)),
+            ("basis", json!(self.basis)),
+        ])
+    }
+}
+
+/// The estimate of `job`, which is on `node` that the plan lets run `slots` jobs at once. The minutes are the median of the
+/// earlier passed runs of the same command in the store, as the plan takes the seconds of a job from the cost model.
+pub fn estimate(store: &Store, job: &Job, node: &str, slots: u32) -> Estimate {
+    let all = store.jobs();
+    let position = all.iter().filter(|o| o.number < job.number && !o.state().status.is_final()).count();
+    let command = job.spec().command;
+    let mut times: Vec<u64> = all
+        .iter()
+        .take(HISTORY_JOBS)
+        .filter(|o| o.number != job.number)
+        .filter_map(|o| {
+            let state = o.state();
+            (state.status == Status::Passed && state.duration_ms() > 0 && o.spec().command == command).then(|| state.duration_ms())
+        })
+        .collect();
+    times.sort_unstable();
+    let (eta_min, basis) = match times.get(times.len() / 2) {
+        Some(ms) => {
+            let minutes = ((*ms as f64 / 60_000.0) * 10.0).round().max(1.0) / 10.0;
+            (Some(minutes), format!("the median of {} earlier passed run{} of this command", times.len(), if times.len() == 1 { "" } else { "s" }))
+        }
+        None => (None, "no earlier passed run of this command".to_string()),
+    };
+    let state = if job.state().status == Status::Preparing { "queued" } else { "started" };
+    Estimate { id: job.number, state, node: node.to_string(), position, slots, eta_min, basis }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the skill of an agent
+
+/// The text of the skill that tells an agent how to use azci.
+pub const SKILL: &str = "---
+name: azci
+description: Run long builds and tests as azci jobs, in the background. Use it for a command that takes over 30 seconds.
+---
+
+1. Start the job: `azci run --json -- '<command>'`. It returns at once with one line: the id, the node, the place in line and an estimate.
+2. Wait for it as a BACKGROUND command, never in a loop: `azci wait <id> [<id>...] [--any] --timeout 30m`. It prints nothing until the answer. Exit 10 means the job still runs: call it again.
+3. To follow the steps, start `azci watch --json <id>` as a background command (the Monitor tool does). It prints one short line for each change, the id first.
+4. Never loop on `azci status`. Every look costs a call and says nothing that `wait` does not.
+5. A failed job comes with its failed step, its exit code, the last 20 lines of its log and the command for the whole log. For more: `azci log <id> -n 150`.
+6. A job of a few seconds: `azci run --and-wait -- '<command>'` starts it and prints the answer in one call.
+7. Never put a secret in a command. Name it with `--secret NAME`.
+8. Exit codes of `wait`: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
+";
+
+/// `azci install claude [--to FILE]`: prints the skill text, or writes it to a file that does not exist yet.
+pub fn install(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: azci install claude [--to FILE]";
+    match args {
+        [target] if target == "claude" => say(SKILL.trim_end()),
+        [target, flag, file] if target == "claude" && flag == "--to" => {
+            let mut out = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(file)
+                .map_err(|e| format!("{file}: {e} (an existing file is never replaced)"))?;
+            out.write_all(SKILL.as_bytes()).map_err(|e| format!("{file}: {e}"))?;
+            say(&format!("the skill of azci is in {file}"));
+        }
+        [target, ..] if target != "claude" => return Err(format!("{target}: only claude is built\n{USAGE}")),
+        _ => return Err(USAGE.to_string()),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "follow_test.rs"]
+mod tests;

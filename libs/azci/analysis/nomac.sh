@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The plan with the hosted macOS jobs left out, swept over the speed ratio of the wasm lane, the number of own machines and the cache.
 # MODEL OUTPUT, not a measurement. CI runners only (the workflow of the run is fetched from git).
-#   bash libs/azci/analysis/nomac.sh [run id] [detail]
+#   bash libs/azci/analysis/nomac.sh [run id] [detail|floor]
+# `floor` runs no sweep either: FLOOR lines for own 4 and 8 machines at cache 0.72, as they are, without the spans of other runs, with one own Windows
+# machine, and both (floor_network.py).
 # `detail` runs no sweep: it prints, for four cells of both workflows, which jobs were left out and why, and what ends the plan.
 # How macOS is left out: FILTERED. The network has no macOS node (nomac_network.py), and `plan --skip-unrunnable` does not place a job that
 # no node can take and does not hold back the jobs that wait for it. The jobs of other runs of the account stay as the busy spans of the pool.
@@ -29,13 +31,28 @@ detail() { # label workflow costs network flags...
   echo "DETAIL $label"
   grep -A9 "cannot run on any node" "$T/detail.txt" | cut -c1-200
   sed -n '/what ends the plan/,/the chain has/p' "$T/detail.txt" | cut -c1-200
+  # the jobs left out, each with its reason
+  $B plan "$flow" --manifest $M --costs "$costs" --network "fake:$net" --assume-runnable --json "$@" > "$T/detail.json" 2> /dev/null
+  python3 -I -c '
+import json, sys
+text = open(sys.argv[1]).read()
+try:
+    plan = json.loads(text[text.index("{"):])
+except ValueError:
+    print("LEFT the plan JSON could not be read")
+    raise SystemExit
+left = [j for j in plan["jobs"] if j.get("cannot_run")]
+print("LEFT %d jobs" % len(left))
+for j in left:
+    print("LEFT %s | %s" % (j["name"][:62], j["cannot_run"][0][:120]))
+' "$T/detail.json"
 }
 cell() { # label workflow costs network flags...
   local label=$1 flow=$2 costs=$3 net=$4
   shift 4
   local line
   line=$($B plan "$flow" --manifest $M --costs "$costs" --network "fake:$net" --assume-runnable --summary "$@" 2>&1 | tail -1)
-  echo "NOMAC $label $line"
+  echo "${PREFIX:-NOMAC} $label $line"
 }
 for which in run master; do
   if [ $which = run ]; then
@@ -46,6 +63,22 @@ for which in run master; do
     flow=libs/azci/testdata/rust.yml.master
     costs=libs/azci/testdata/costs.rust.toml
     label=master
+  fi
+  if [ "${2:-}" = floor ]; then
+    # what the floor is made of: own machines, ratio and cache as in the table, then without the spans of other runs, with one own Windows machine, both, and without the spans with three
+    PREFIX=FLOOR
+    for n in 4 8; do
+      python3 -I libs/azci/analysis/floor_network.py "$T/own$n-nomac.toml" "$T/own$n-nobusy.toml" nobusy
+      python3 -I libs/azci/analysis/floor_network.py "$T/own$n-nomac.toml" "$T/own$n-win.toml" win1
+      python3 -I libs/azci/analysis/floor_network.py "$T/own$n-nomac.toml" "$T/own$n-nobusy-win.toml" nobusy win1
+      python3 -I libs/azci/analysis/floor_network.py "$T/own$n-nomac.toml" "$T/own$n-nobusy-win3.toml" nobusy win3
+      for variant in nomac nobusy win nobusy-win nobusy-win3; do
+        for ratio in 3.4 2.0 1.0; do
+          cell "$label own$n-$variant ratio=$ratio cache=0.72" "$flow" "$costs" "$T/own$n-$variant.toml" --skip-unrunnable --lanes builtin --wasm-speed-ratio $ratio --cache-hit-share 0.72
+        done
+      done
+    done
+    continue
   fi
   if [ "${2:-}" = detail ]; then
     detail "$label hosted-nomac" "$flow" "$costs" "$T/account-nomac.toml" --skip-unrunnable

@@ -6,7 +6,10 @@
 #      files of part N given for the jobs that need them.
 #      The files of part N are given when they are there (part G in a run of its own has none: the download step is then a
 #      blocker of its own, and says so).
-#   bash libs/azci/analysis/job_e2e.sh <AzCI> [native|guest|tools|all]
+#   T  the jobs that stopped on a program the guest lacks, again, with tools of the master store (not up: every job stops at once)
+#   O  the same jobs with a store built in this run: coreutils, tar and awk made by the scripts of the tools branch, in a database file
+#      that AZCI_TOOLS names, the tools kept as they are. The master is not asked.
+#   bash libs/azci/analysis/job_e2e.sh <AzCI> [native|guest|tools|own|all]
 # One line starting with JOB for each job, and the report of each job after it. CI runners only.
 set -u
 AZCI=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -73,6 +76,39 @@ if [ "$PART" = tools ]; then
   one t6-export_code_e2e export_code_e2e --keep-going --unknown run --step-limit 120 $T
   one t7-build_dll_e2e build_dll_e2e --keep-going --unknown run --step-limit 120 $T
   one t8-e2e_native e2e_native --keep-going --unknown run --step-limit 120 $T
+fi
+
+# O: a store of our own, built here. The scripts are the tools agent's (branch ci-wip/azci-tools): they are taken into this runner's
+#    checkout and never written back.
+if [ "$PART" = own ]; then
+  echo "J part O: guest, with a store built in this run"
+  if [ ! -f libs/azci-tools/ingest.sh ]; then
+    git fetch -q --depth=1 origin ci-wip/azci-tools 2>&1 | head -n 3
+    git checkout -q FETCH_HEAD -- libs/azci-tools 2>&1 | head -n 3
+  fi
+  echo "J scripts of the tools branch: $(ls libs/azci-tools 2>/dev/null | tr '\n' ' ')"
+  INGEST="$PWD/target/ingest"
+  mkdir -p "$INGEST"
+  start=$(date +%s)
+  AZCI_OUT="$INGEST" bash libs/azci-tools/ingest.sh coreutils tar awk 2>&1 | tail -n 40 | cut -c1-200 | sed 's/^/J ingest: /'
+  echo "J ingest took $(( $(date +%s) - start )) s"
+  ls -l "$INGEST/files" 2>/dev/null | awk 'NR > 1 {print "J ingested: " $5 " " $9}'
+  STORE="$PWD/target/own-store.db"
+  # the tools are kept as they are (identity), whatever the policy file of the tools branch says
+  printf '{"default":"identity","kinds":{}}\n' > "$W/policy-identity.json"
+  AZCI_POLICY="$W/policy-identity.json" AZCI_SQLITE="$STORE" python3 -I libs/azci-tools/upload.py "$INGEST" 2>&1 | tail -n 20 | cut -c1-200 | sed 's/^/J upload: /'
+  if [ -x "$INGEST/wasmer/bin/wasmer" ]; then export AZCI_WASMER="$INGEST/wasmer/bin/wasmer"; fi
+  export AZCI_TOOLS="$STORE"
+  "$AZCI" tool ls 2>&1 | head -n 20 | cut -c1-200 | sed 's/^/J tool ls: /'
+  T="--tool coreutils --tool tar --tool awk"
+  one o2-test_lib_e2e-shard1 test_lib_e2e --cell 1 --keep-going --unknown run --step-limit 120 $T $(given test_lib_e2e_build "$ART/a")
+  one o4-e2e_headless e2e_headless --keep-going --unknown run --step-limit 120 $T $(given codegen_linux "$ART/b")
+  one o6-export_code_e2e export_code_e2e --keep-going --unknown run --step-limit 120 $T
+  one o7-build_dll_e2e build_dll_e2e --keep-going --unknown run --step-limit 120 $T
+  one o8-e2e_native e2e_native --keep-going --unknown run --step-limit 120 $T
+  one o1-test_lib_e2e_build test_lib_e2e_build --keep-going --unknown run --step-limit 120 $T
+  one o3-codegen_linux codegen_linux --keep-going --unknown run --step-limit 120 $T
+  one o5-test_lib_e2e_total test_lib_e2e_total --keep-going --unknown run --step-limit 120 $T
 fi
 
 # S: the steps of the jobs that ran natively, read from their scripts alone, with the seconds each took

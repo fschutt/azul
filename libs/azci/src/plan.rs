@@ -67,14 +67,6 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub fn name(self) -> &'static str {
-        match self {
-            Tier::Own => "own",
-            Tier::Team => "team",
-            Tier::Cloud => "cloud",
-        }
-    }
-
     fn parse(text: &str) -> Option<Tier> {
         match text {
             "own" => Some(Tier::Own),
@@ -95,15 +87,6 @@ impl Tier {
 pub enum Lane {
     Wasm,
     Native,
-}
-
-impl Lane {
-    pub fn name(self) -> &'static str {
-        match self {
-            Lane::Wasm => "wasm",
-            Lane::Native => "native",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +174,6 @@ impl NodeReport {
 
 /// A provider of node reports. The planner never knows which one it has.
 pub trait Network {
-    fn name(&self) -> String;
     fn reports(&self) -> Vec<NodeReport>;
     /// Slots shared by the nodes of a pool.
     fn pools(&self) -> BTreeMap<String, u32> {
@@ -215,10 +197,6 @@ pub trait Network {
 pub struct NoNetwork;
 
 impl Network for NoNetwork {
-    fn name(&self) -> String {
-        "none".to_string()
-    }
-
     fn reports(&self) -> Vec<NodeReport> {
         Vec::new()
     }
@@ -227,17 +205,12 @@ impl Network for NoNetwork {
 /// A made-up network: the nodes of a small file, or of a test.
 #[derive(Clone, Debug, Default)]
 pub struct FakeNetwork {
-    pub label: String,
     pub nodes: Vec<NodeReport>,
     pub pools: BTreeMap<String, u32>,
     pub busy: BTreeMap<String, Vec<(u64, u64)>>,
 }
 
 impl Network for FakeNetwork {
-    fn name(&self) -> String {
-        format!("fake:{}", self.label)
-    }
-
     fn reports(&self) -> Vec<NodeReport> {
         self.nodes.clone()
     }
@@ -345,7 +318,7 @@ impl FakeNetwork {
             .get("node")
             .and_then(|v| v.as_array())
             .ok_or_else(|| format!("{label}: there is no [[node]]"))?;
-        let mut out = FakeNetwork { label: label.to_string(), ..FakeNetwork::default() };
+        let mut out = FakeNetwork::default();
         for (index, entry) in entries.iter().enumerate() {
             let at = index + 1;
             let entry = entry.as_table().ok_or_else(|| format!("{label}: node {at} is not a table"))?;
@@ -499,10 +472,6 @@ impl RealNetwork {
 }
 
 impl Network for RealNetwork {
-    fn name(&self) -> String {
-        "nodes".to_string()
-    }
-
     fn reports(&self) -> Vec<NodeReport> {
         self.reports.clone()
     }
@@ -561,6 +530,11 @@ fn local_tools() -> BTreeSet<String> {
         Ok(tools) => tools.iter().map(|t| t.name.clone()).collect(),
         Err(_) => BTreeSet::new(),
     }
+}
+
+/// How many jobs the plan lets this machine run at once.
+pub fn slots_here() -> u32 {
+    local_report().slots(JOB_CORES)
 }
 
 /// This machine as a node.
@@ -794,6 +768,7 @@ impl Costs {
         self.jobs.keys()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.jobs.len()
     }
@@ -835,12 +810,10 @@ pub struct PlanJob {
     /// Seconds from the start of this job to the end of the longest chain behind it.
     pub rank: u64,
     pub os: Os,
-    pub label: String,
     /// A step runs natively: only a node of that system that allows it can take the job.
     pub native: bool,
     /// Why no node can run it, if so.
     pub blocked: Vec<String>,
-    pub unsure: usize,
     /// `strategy.max-parallel` of the job: the cells with the same `key` never run more at a time.
     pub max_parallel: Option<u32>,
     pub tools: BTreeSet<String>,
@@ -919,6 +892,7 @@ fn compile_seconds(job: &workflow::Job, hit: &Hit) -> Option<u64> {
 
 /// The jobs of a workflow that run. `assume`: take every program for available, and every job
 /// that is not Linux for one that needs a node of its own system that allows native steps.
+#[cfg(test)]
 pub fn jobs_of(
     workflow: &Workflow,
     report: &check::Report,
@@ -978,7 +952,7 @@ pub fn jobs_and_drops(
             by_id.insert(job.id.clone(), Vec::new());
             continue;
         }
-        let (mut blocked, mut native, mut unsure) = (Vec::new(), false, 0);
+        let (mut blocked, mut native) = (Vec::new(), false);
         let mut tools = BTreeSet::new();
         for finding in findings.get(job.id.as_str()).into_iter().flatten() {
             match finding.verdict {
@@ -989,7 +963,7 @@ pub fn jobs_and_drops(
                     }
                 }
                 Verdict::Native => native = true,
-                Verdict::Unsure => unsure += 1,
+                Verdict::Unsure => {}
                 Verdict::Ok | Verdict::Patched => {
                     if finding.kind == Need::Program {
                         if let Some(entry) = catalogue.tool_of(&finding.what) {
@@ -1039,10 +1013,8 @@ pub fn jobs_and_drops(
                 level: 1,
                 rank: 0,
                 os: job.platform.os,
-                label: job.platform.label.clone(),
                 native,
                 blocked: blocked.clone(),
-                unsure,
                 max_parallel: job.max_parallel,
                 tools: tools.clone(),
                 artifacts: artifacts.clone(),
@@ -1651,11 +1623,13 @@ pub fn schedule(
     for (i, job) in jobs.iter().enumerate() {
         let mut reasons = job.blocked.clone();
         if reasons.is_empty() && !nodes.iter().any(|node| scheduler.why_not(job, node).is_none()) {
-            let mut why: Vec<String> = nodes
-                .iter()
-                .filter_map(|node| scheduler.why_not(job, node).map(|r| format!("{}: {r}", node.name)))
-                .take(3)
-                .collect();
+            // every node takes only jobs of its own system, and none has the system of this job: one reason for all of them
+            let by_system = job.os != Os::Unknown && nodes.iter().all(|node| node.same_os && node.os != job.os);
+            let mut why: Vec<String> = if by_system {
+                vec![format!("no node runs {} jobs", os_name(job.os))]
+            } else {
+                nodes.iter().filter_map(|node| scheduler.why_not(job, node).map(|r| format!("{}: {r}", node.name))).take(3).collect()
+            };
             if why.is_empty() {
                 why.push("there is no node".to_string());
             }
@@ -2515,10 +2489,8 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
         level: 1,
         rank: hit.seconds,
         os: this_os(),
-        label: String::new(),
         native,
         blocked: blocked.clone(),
-        unsure: 0,
         max_parallel: None,
         tools,
         artifacts: Vec::new(),

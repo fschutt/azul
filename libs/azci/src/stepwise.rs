@@ -12,9 +12,6 @@ use crate::{
     speculate::{apply, changes, copy_tree, read_trace, scan, Change, Reads},
 };
 
-/// More changed paths than this of one step are not kept in the record (the number is).
-pub const MOST_WRITES: usize = 200_000;
-
 /// The folder the steps carry on: a job that is made and never started.
 pub struct Workspace {
     pub job: Job,
@@ -62,6 +59,10 @@ impl Workspace {
     pub fn new(store: &Store, checkout: &Path, like: &Spec, name: &str) -> Result<Workspace, String> {
         let spec = Spec { command: name.to_string(), engine: like.engine, ..Spec::default() };
         let job = runner::prepare(store, &spec, |work| runner::copy_checkout(checkout, work))?;
+        // the steps run in guests of their own: this job has started when its workspace is ready
+        let mut state = State::new(Status::Running);
+        state.started_ms = now_ms();
+        let _ = job.write_state(&state);
         Ok(Workspace { job })
     }
 
@@ -72,7 +73,10 @@ impl Workspace {
     /// Records how the whole run came out, so that `status` does not show the workspace as preparing for ever.
     pub fn finish(&self, passed: bool) {
         let mut state = State::new(if passed { Status::Passed } else { Status::Failed });
-        state.started_ms = now_ms();
+        state.started_ms = match self.job.state().started_ms {
+            0 => now_ms(),
+            began => began,
+        };
         state.ended_ms = now_ms();
         let _ = self.job.write_state(&state);
     }

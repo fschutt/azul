@@ -46,7 +46,7 @@ fn the_built_in_entries_load_and_every_one_has_a_proof() {
     let ids: Vec<&str> = set.entries.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["apt-from-store", "rustc-wrapper-cache", "rustc-readonly-check", "proc-macro-process", "lto-refusal", "codegen-units-native-lane", "path-from-store", "cxx-link-line"]
+        ["apt-from-store", "rustc-wrapper-cache", "rustc-readonly-check", "proc-macro-process", "lto-refusal", "codegen-units-native-lane", "path-from-store", "cxx-link-line", "open-crate-on-wasi"]
     );
     for entry in &set.entries {
         assert!(!entry.proof.fixture.is_empty() && !entry.proof.matches.is_empty() && !entry.proof.applied.is_empty(), "{}", entry.id);
@@ -344,7 +344,7 @@ fn a_file_of_entries_replaces_a_built_in_one_with_its_id() {
     fs::write(dir.join("a.toml"), &text).unwrap();
     fs::write(dir.join("notes.txt"), "not read").unwrap();
     let loaded = Set::load(Some(&dir)).unwrap();
-    assert_eq!(loaded.entries.len(), 9);
+    assert_eq!(loaded.entries.len(), 10);
     assert_eq!(loaded.get("rustc-wrapper-cache").unwrap().keeps, Keeps::Approximate);
     assert_eq!(loaded.sources.len(), 2);
     // a file that cannot be read is an error, not a missing entry
@@ -638,3 +638,137 @@ applied = "x"
     let none = GOOD.replace("kind = \"add_flag\"\nflags = [\"--fast\"]", "kind = \"link_args\"");
     assert!(entry(&none).unwrap_err().contains("adds no words"));
 }
+
+/// The lines of open 5.4.5 that matter, in the order of the file: the trait with the two methods, then their bodies. The marker
+/// `#[cfg(windows)]` with the same lines under it stands in both bodies, and the first is in `status_detached_with_timeout`.
+const OPEN_LIB: &str = r#"
+#[cfg(target_os = "haiku")]
+mod haiku;
+
+pub trait Launcher {
+    fn status_detached_with_timeout(&mut self, timeout: Duration) -> io::Result<LauncherStatus>;
+    fn spawn_detached(&mut self) -> io::Result<()>;
+}
+
+impl Launcher for Command {
+    fn status_detached_with_timeout(&mut self, timeout: Duration) -> io::Result<LauncherStatus> {
+        self.stdin(Stdio::null());
+        #[cfg(unix)]
+        unsafe {
+            self.pre_exec(|| Ok(()));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            self.creation_flags(1);
+        }
+
+        let mut child = self.spawn()?;
+        wait(child, timeout)
+    }
+
+    fn spawn_detached(&mut self) -> io::Result<()> {
+        self.stdin(Stdio::null());
+        #[cfg(unix)]
+        {
+            self.spawn()?.wait().map(|_| ())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            self.creation_flags(1);
+            self.spawn().map(|_| ())
+        }
+    }
+}
+
+#[cfg(target_os = "haiku")]
+use haiku as imp;
+"#;
+
+/// What the edits of an entry do to a text. Only the test needs it: nothing in a run applies an edit yet.
+fn edited(text: &str, edits: &[SourceEdit]) -> Result<String, String> {
+    let mut out = text.to_string();
+    for edit in edits {
+        match edit {
+            SourceEdit::Replace { find, with } => out = out.replace(find.as_str(), with),
+            SourceEdit::Insert { after, before, text } => {
+                let from = out.find(after.as_str()).ok_or_else(|| format!("{after:?} is not in the text"))?;
+                let at = from + out[from..].find(before.as_str()).ok_or_else(|| format!("{before:?} is not after {after:?}"))?;
+                out.insert_str(at, text);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[test]
+fn the_entry_for_the_open_crate_names_its_two_edits_and_waits() {
+    let set = set();
+    let entry = set.get("open-crate-on-wasi").unwrap();
+    assert!(!entry.available, "nothing edits a crate in a run yet");
+    assert_eq!(entry.keeps, Keeps::Approximate);
+    let Does::EditSource { krate, file, edits } = &entry.does else { panic!("{:?}", entry.does) };
+    assert_eq!((krate.as_str(), file.as_str(), edits.len()), ("open", "src/lib.rs", 2));
+    assert!(matches!(&edits[0], SourceEdit::Replace { find, with } if find == "target_os = \"haiku\"" && with == "any(target_os = \"haiku\", target_os = \"wasi\")"));
+    // the second edit has a place: the signature of the function, never the bare marker
+    let SourceEdit::Insert { after, before, text } = &edits[1] else { panic!("{:?}", edits[1]) };
+    assert_eq!(after, "fn spawn_detached(&mut self) -> io::Result<()> {");
+    assert!(before.starts_with("        #[cfg(windows)]\n"));
+    assert!(text.contains("#[cfg(target_os = \"wasi\")]") && text.contains("return Err(io::Error::from(io::ErrorKind::Unsupported));"), "{text}");
+    // it matches a cargo build of a program whose lock file has open, and nothing else
+    let mut with_open = facts();
+    with_open.lock_given = Some(["open".to_string()].into());
+    assert!(matches(entry, &subject("cargo build --target wasm32-wasip1"), &with_open).unwrap().iter().any(|w| w.contains("open")));
+    assert!(matches(entry, &subject("cargo fmt --check"), &with_open).is_none());
+    let mut without = facts();
+    without.lock_given = Some(BTreeSet::new());
+    assert!(matches(entry, &subject("cargo build"), &without).is_none());
+    assert_eq!(prove(entry, None), Ok(()));
+}
+
+#[test]
+fn the_second_edit_of_open_goes_into_spawn_detached_and_not_before_the_first_marker() {
+    let set = set();
+    let Does::EditSource { edits, .. } = &set.get("open-crate-on-wasi").unwrap().does else { panic!("not an edit") };
+    let text = edited(OPEN_LIB, edits).unwrap();
+    let block = "        #[cfg(target_os = \"wasi\")]\n        {\n            return Err(io::Error::from(io::ErrorKind::Unsupported));\n        }\n";
+    assert_eq!(text.matches(block).count(), 1, "one block, and in one place");
+    // the first edit: every marker of haiku, and no bare one left
+    assert!(!text.contains("#[cfg(target_os = \"haiku\")]"));
+    assert_eq!(text.matches("any(target_os = \"haiku\", target_os = \"wasi\")").count(), 2);
+    // the block stands after the signature of spawn_detached (the one with a body, not the one of the trait) ...
+    let body = text.find("fn spawn_detached(&mut self) -> io::Result<()> {").unwrap();
+    let placed = text.find(block).unwrap();
+    assert!(placed > body, "after the signature of spawn_detached");
+    // ... directly in front of the #[cfg(windows)] block of that function ...
+    let windows = text[body..].find("        #[cfg(windows)]").unwrap() + body;
+    assert_eq!(placed + block.len(), windows);
+    // ... and the first marker, in status_detached_with_timeout, is as it was
+    let first = text.find("        #[cfg(windows)]").unwrap();
+    assert!(first < body, "the first marker belongs to the other function");
+    assert_eq!(&text[..body], &edited(OPEN_LIB, &edits[..1]).unwrap()[..body], "nothing before spawn_detached changed but the first edit");
+    // an edit at the first marker would have put the block before it
+    assert!(!text[..first].contains("return Err(io::Error::from(io::ErrorKind::Unsupported))"));
+}
+
+#[test]
+fn an_edit_without_a_place_is_refused() {
+    let entry = |does: &str| {
+        format!(
+            "format = 1\n[[workaround]]\nid = \"x-edit\"\nkeeps = \"approximate\"\nnote = \"n\"\n[workaround.when]\nprograms = [\"cargo\"]\n[workaround.does]\nkind = \"edit_source\"\n{does}[workaround.proof]\nfixture = \"none.yml\"\nmatches = [\"hello:0\"]\napplied = \"x\"\n"
+        )
+    };
+    // an insert needs after, before and insert
+    let bare = entry("crate = \"open\"\nfile = \"src/lib.rs\"\n[[workaround.does.edit]]\nbefore = \"#[cfg(windows)]\"\ninsert = \"x\"\n");
+    assert!(Set::parse(&bare, "t.toml").unwrap_err().contains("`after`, `before` and `insert`"));
+    // a file outside the crate
+    let outside = entry("crate = \"open\"\nfile = \"../lib.rs\"\n[[workaround.does.edit]]\nreplace = \"a\"\nwith = \"b\"\n");
+    assert!(Set::parse(&outside, "t.toml").unwrap_err().contains("not a path inside the crate"));
+    // no edits at all
+    let none = entry("crate = \"open\"\nfile = \"src/lib.rs\"\n");
+    assert!(Set::parse(&none, "t.toml").unwrap_err().contains("has no [[workaround.does.edit]]"));
+    let good = entry("crate = \"open\"\nfile = \"src/lib.rs\"\n[[workaround.does.edit]]\nreplace = \"a\"\nwith = \"b\"\n");
+    assert!(Set::parse(&good, "t.toml").is_ok(), "{:?}", Set::parse(&good, "t.toml"));
+}
+

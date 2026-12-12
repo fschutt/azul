@@ -77,11 +77,13 @@ struct Fake {
     commands: Vec<String>,
     /// The exit code and tail of the runs, in order; after them every run passes.
     answers: Vec<(i32, Vec<String>)>,
+    /// The steps it was told had ended: number and result.
+    told: Vec<(usize, &'static str)>,
 }
 
 impl Fake {
     fn new(name: &str, place: Place, answers: Vec<(i32, Vec<String>)>) -> Fake {
-        Fake { work: scratch(name), place, commands: Vec::new(), answers }
+        Fake { work: scratch(name), place, commands: Vec::new(), answers, told: Vec::new() }
     }
 }
 
@@ -98,6 +100,10 @@ impl Exec for Fake {
         self.commands.push(command.to_string());
         let (exit, tail) = if self.answers.is_empty() { (0, Vec::new()) } else { self.answers.remove(0) };
         Ok(Ran { exit: Some(exit), ms: 1500, tail })
+    }
+
+    fn progress(&mut self, report: &StepReport) {
+        self.told.push((report.number, report.state.word()));
     }
 }
 
@@ -156,6 +162,26 @@ fn an_assumed_artifact_is_copied_where_the_step_wants_it_and_the_job_is_never_ca
     assert!(wrapper.contains("export WIDE='one two'"), "{wrapper}");
     assert!(wrapper.contains("export LEVEL='high'; cd 'sub' && bash -eo pipefail \"$AZCI_ROOT/.azci-job/script.4.sh\""), "{wrapper}");
     assert!(wrapper.find("export GITHUB_ENV=").unwrap() < wrapper.find("azci_carry()").unwrap());
+}
+
+#[test]
+fn whoever_follows_the_job_is_told_of_each_step_as_it_ends_and_of_the_failure() {
+    let (workflow, plan) = planned(Unknown::Skip);
+    let mut exec = Fake::new("told-work", Place::Guest, vec![(0, Vec::new())]);
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
+    // every step is told, those that were left out too, in the order of the steps
+    let numbers: Vec<usize> = exec.told.iter().map(|(n, _)| *n).collect();
+    assert_eq!(numbers, report.steps.iter().map(|s| s.number).collect::<Vec<_>>());
+    assert_eq!(numbers.len(), plan.steps.len());
+    let told: Vec<&str> = exec.told.iter().map(|(_, word)| *word).collect();
+    let said: Vec<&str> = report.steps.iter().map(|s| s.state.word()).collect();
+    assert_eq!(told, said);
+    // a failed step is told as failed, and the ones after it that had to run as not run
+    let mut exec = Fake::new("told-failed-work", Place::Native, vec![(0, Vec::new()), (3, vec!["boom".to_string()])]);
+    let options = Options { assume: vec![("lint".to_string(), scratch("told-failed-assume"))], ..Options::default() };
+    fs::create_dir_all(scratch("told-failed-assume").join("tool-bin")).unwrap();
+    run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &options, &[]);
+    assert!(exec.told.contains(&(4, "failed")), "{:?}", exec.told);
 }
 
 #[test]

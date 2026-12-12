@@ -204,12 +204,9 @@ pub struct LocalAction {
 
 #[derive(Clone, Debug, Default)]
 pub struct Workflow {
-    pub name: String,
     pub file: String,
     pub events: Vec<String>,
     pub env: BTreeMap<String, String>,
-    /// The `env` of the workflow whose value needs the run, as written.
-    pub env_open: BTreeMap<String, String>,
     /// One for each cell of each matrix.
     pub jobs: Vec<Job>,
     /// The jobs in the file, before the matrices.
@@ -695,10 +692,8 @@ pub fn read(text: &str, file: &str, options: &Options) -> Result<Workflow, Strin
     let workflow_defaults = defaults_of(get(&yaml, "defaults"), &Defaults::default());
 
     let mut out = Workflow {
-        name: get(&yaml, "name").and_then(text_of).unwrap_or_default(),
         file: file.to_string(),
         env: workflow_env,
-        env_open: workflow_env_open.clone(),
         defined_jobs: jobs.len(),
         ..Workflow::default()
     };

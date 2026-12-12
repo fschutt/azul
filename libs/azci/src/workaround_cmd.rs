@@ -1,7 +1,10 @@
 //! `azci workaround ls|prove`, `azci explain <run>/<job>`, and the part of `azci check` that lists, for each job, the
 //! workarounds it would use and the steps that are still without one.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{json, Value};
 
@@ -10,7 +13,6 @@ use crate::{
     job::Store,
     metrics::Kind,
     metrics_cmd, metrics_report,
-    run_state::{Summary, Used},
     say,
     step_class::Class,
     workaround::{self, Facts, Keeps, Set},
@@ -109,15 +111,12 @@ pub fn for_check(workflow: &Workflow, report: &Report, root: Option<&Path>, set:
         text.push_str("workarounds: none would be used, and no step is without one\n");
     } else {
         text.push_str(&format!(
-            "workarounds: {used_same} same, {approximate} approximated, {waiting} matched and not available yet; {steps_without} steps are still without one; {publishers} publisher steps never run in best effort\n"
+            "workarounds: {used_same} same, {approximate} approximated, {waiting} matched and not available yet; {steps_without} steps are still without one; {publishers} publisher steps never run\n"
         ));
         let shown: Vec<_> = plans.iter().take(limit).cloned().collect();
         text.push_str(&workaround::plan_text(&shown));
         if plans.len() > shown.len() {
             text.push_str(&format!("  ... {} more jobs (--all lists them)\n", plans.len() - shown.len()));
-        }
-        if approximate > 0 {
-            text.push_str("  an approximated step is a pass (approximated); with --strict it is a failure\n");
         }
         if to_confirm > 0 {
             text.push_str(&format!("  {to_confirm} of them are to confirm: the entry rests on something that is not known yet (its note says what)\n"));
@@ -169,14 +168,22 @@ fn rows_of(data: &metrics_report::RunData, report: &metrics_report::Report) -> V
     rows
 }
 
-fn used_of(rows: &[Row]) -> Vec<Used> {
-    rows.iter()
-        .filter_map(|r| match r.keeps.as_str() {
-            "same" => Some(Used { id: r.id.clone(), keeps: Keeps::Same }),
-            "approximate" => Some(Used { id: r.id.clone(), keeps: Keeps::Approximate }),
-            _ => None,
-        })
-        .collect()
+/// `ran with 3 workarounds (2 same, 1 approximated)`. Each workaround counts once, however many steps ran with it.
+fn workaround_line(rows: &[Row]) -> String {
+    let mut seen: BTreeMap<&str, bool> = BTreeMap::new();
+    for row in rows {
+        match row.keeps.as_str() {
+            "same" => seen.entry(row.id.as_str()).or_insert(true),
+            "approximate" => seen.entry(row.id.as_str()).or_insert(false),
+            _ => continue,
+        };
+    }
+    let same = seen.values().filter(|same| **same).count();
+    match seen.len() {
+        0 => "ran with no workarounds".to_string(),
+        1 => format!("ran with 1 workaround ({})", if same == 1 { "same" } else { "approximated" }),
+        n => format!("ran with {n} workarounds ({same} same, {} approximated)", n - same),
+    }
 }
 
 /// Whether a row is of the job asked for: a job number, or `node:number`.
@@ -222,7 +229,7 @@ fn explain_text(store: &Store, args: &[String]) -> Result<String, String> {
     let report = metrics_report::build(&data);
     let set = load(Some(store))?;
     let all = rows_of(&data, &report);
-    let summary = Summary::of(&[], &used_of(&all));
+    let line = workaround_line(&all);
     if let Some(job) = &job {
         if !report.steps.iter().any(|s| match job.split_once(':') {
             Some((node, number)) => s.node == node && number.parse::<u64>().is_ok_and(|n| n == s.job),
@@ -244,10 +251,10 @@ fn explain_text(store: &Store, args: &[String]) -> Result<String, String> {
                 })
             })
             .collect();
-        say(&serde_json::to_string_pretty(&json!({"format": 1, "run": run, "line": summary.workaround_line(), "workarounds": list})).map_err(|e| e.to_string())?);
+        say(&serde_json::to_string_pretty(&json!({"format": 1, "run": run, "line": line, "workarounds": list})).map_err(|e| e.to_string())?);
         return Ok(out);
     }
-    say(&format!("run {run}: {}", summary.workaround_line()));
+    say(&format!("run {run}: {line}"));
     if rows.is_empty() {
         say(match job {
             Some(_) => "this job used no workaround",

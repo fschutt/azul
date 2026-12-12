@@ -119,6 +119,7 @@ pub(crate) fn prelude() -> String {
 }
 
 /// The files for one job: `<name>.sh` and `<name>.<n>.sh` for each step that runs a command.
+#[cfg(test)]
 pub fn job_files(workflow: &Workflow, job: &Job, folder: &str, unknown: Unknown) -> Result<Vec<File>, String> {
     job_files_with(workflow, job, folder, unknown).map(|(files, _)| files)
 }
